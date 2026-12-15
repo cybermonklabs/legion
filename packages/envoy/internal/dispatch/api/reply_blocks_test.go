@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -649,5 +650,73 @@ func TestRepliesWrittenBeforeThisChangeStillShow(t *testing.T) {
 	askRef := "dispatch://" + issue.Key + "/ask/" + askID
 	if edges := readGraph(t, handler, url.Values{"to": {askRef}, "kind": {"replies_to"}}).Edges; len(edges) != 1 || edges[0].Node.ID != askReply || edges[0].Block != nil {
 		t.Fatalf("?to= the ask lists the replies %#v, want the older ask reply", edges)
+	}
+}
+
+// A reply may quote a part of an ask from the U+FEFF the part's text starts with, as the build
+// before this one took it: both store an ask's question and options as written and serve them so,
+// so an agent that copies a part from the ask's read copies the mark, and that build read the part
+// with the mark as its first character. This build reads a part as the whole text it is and drops
+// the mark (pmdoc.Parse), so setQuote tries such a quote again with the one mark dropped and keeps
+// the words that matched, at the occurrence sent or 0.
+//
+// The controls: a quote without the mark matches as it did; words the part does not hold, behind
+// the mark, and a quote behind two marks match neither way and are refused 404; a mark before the
+// words of a part that starts with none is no part of it for either build and is refused; an
+// occurrence past the one match is refused; and a block of a comment's body keeps the mark it
+// starts with as its first character (pmdoc.PieceMarkdown), so a quote from that mark matches as
+// sent there, and one before a block that starts with no mark is not tried again without it.
+func TestAReplyQuoteMayCopyTheMarkAnAskPartStartsWith(t *testing.T) {
+	t.Parallel()
+	const question = "\ufeffWhich one ships?"
+	for _, row := range []struct {
+		name        string
+		kind        refs.ItemKind
+		text, quote string
+		occurrence  *int
+		// refused is the code the quote is refused with, "" for a quote the block keeps as kept.
+		refused, kept string
+	}{
+		{name: "the question's words from its mark", kind: refs.ItemAsk, text: question, quote: "\ufeffWhich one", kept: "Which one"},
+		{name: "the whole question, its mark first", kind: refs.ItemAsk, text: question, quote: question, kept: "Which one ships?"},
+		{name: "the question's words from its mark, at occurrence 0", kind: refs.ItemAsk, text: question, quote: "\ufeffWhich",
+			occurrence: new(0), kept: "Which"},
+		{name: "an option's whole text, its mark first", kind: refs.ItemAsk, text: "\ufeffShip it", quote: "\ufeffShip it", kept: "Ship it"},
+		{name: "the question's words without the mark", kind: refs.ItemAsk, text: question, quote: "Which one", kept: "Which one"},
+		{name: "words the question does not hold, behind the mark", kind: refs.ItemAsk, text: question, quote: "\ufeffWhich two",
+			refused: "TARGET_NOT_FOUND"},
+		{name: "the question's words behind two marks", kind: refs.ItemAsk, text: question, quote: "\ufeff\ufeffWhich one",
+			refused: "TARGET_NOT_FOUND"},
+		{name: "an unmarked option's words behind the mark", kind: refs.ItemAsk, text: "Hold it", quote: "\ufeffHold it",
+			refused: "TARGET_NOT_FOUND"},
+		{name: "the question's words from its mark, past its one match", kind: refs.ItemAsk, text: question, quote: "\ufeffWhich",
+			occurrence: new(1), refused: "TARGET_NOT_FOUND"},
+		{name: "a comment block's words from the mark it starts with", kind: refs.ItemComment, text: question, quote: "\ufeffWhich one",
+			kept: "\ufeffWhich one"},
+		{name: "a comment block's words behind a mark it does not start with", kind: refs.ItemComment, text: "Which one ships?",
+			quote: "\ufeffWhich one", refused: "TARGET_NOT_FOUND"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			block := &namedBlock{kind: row.kind, node: fmt.Sprintf("%s/x#b1", row.kind), item: "x", id: "b1"}
+			quote := row.quote
+			err := block.setQuote(row.text, &quote, row.occurrence)
+			if row.refused != "" {
+				var refusal *apiError
+				if !errors.As(err, &refusal) || refusal.code.Name() != row.refused {
+					t.Fatalf("setQuote(%q, %q) = %v, want the refusal %s", row.text, row.quote, err, row.refused)
+				}
+				if block.quote != nil || block.occurrence != nil {
+					t.Fatalf("setQuote(%q, %q) refused, but the block keeps the quote %v at %v, want it as it was", row.text, row.quote, block.quote, block.occurrence)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("setQuote(%q, %q) = %v, want the block to keep %q", row.text, row.quote, err, row.kept)
+			}
+			if block.quote == nil || *block.quote != row.kept || block.occurrence == nil || *block.occurrence != 0 {
+				t.Fatalf("setQuote(%q, %q) keeps the quote %v at %v, want %q at 0", row.text, row.quote, block.quote, block.occurrence, row.kept)
+			}
+		})
 	}
 }

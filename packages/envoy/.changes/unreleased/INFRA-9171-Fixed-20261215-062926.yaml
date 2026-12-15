@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch takes a reply quote that copies the U+FEFF an ask's question, option or answer starts
+  with, as earlier releases did, instead of answering `404 TARGET_NOT_FOUND`: a quote of an ask
+  part that matches nowhere is tried again without that one leading mark.
+time: 2026-12-15T06:29:26Z
+custom:
+  Issue: INFRA-9171
