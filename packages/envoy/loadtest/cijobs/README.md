@@ -182,7 +182,7 @@ The final line includes installation, start/end, calls, `actions_state_answers`,
 `collect -actions-state <dir>` names a directory in the Actions-history cache format: runs.tsv and jobs/DAY.tsv.
 `-actions-records <dir>`, which needs `-actions-state`, names beside it the records directory of the same owner: the whole job and attempt records the cache's lines come from.
 Both come from the loader, theorem-labs/agent-infra's `spend/github-actions/load.sh`, which `.github/workflows/spend-github-actions.yaml` runs every hour.
-The cache directory is that workflow's artifact `spend-github-actions-state` for theorem-labs and `spend-github-actions-cybermonklabs-state` for cybermonklabs; the records directory is a copy of the loader's records bucket, `gs://<records bucket>/<owner>/`.
+The cache directory is that workflow's artifact `spend-github-actions-state` for theorem-labs and `spend-github-actions-cybermonklabs-state` for cybermonklabs; the records directory is a copy of the loader's records bucket, `gs://theorem-app-spend-actions-records/<owner>/`.
 agent-infra's `superfans/scanners/actions_state.py download --owner <owner> --dir <dir>` fetches the newest artifact the workflow uploaded on `main`, and `actions_state.py records --repo <owner>/<name> --from <day> --to <day> --dir <dir>` copies a repository's days of the bucket into the records directory's layout.
 For the repositories of the directory's owner, the collector takes these reads from the two directories and sends them to GitHub no more:
 
