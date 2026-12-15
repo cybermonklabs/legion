@@ -27,13 +27,12 @@
   },
   "dispatch-two-builds": null,
   "envoy-smoke": null,
-  "envoy-go-build": {
-    "envoy-go-build": null
-  },
   "dispatch-ui": {
     "dispatch-ui": null
   },
-  "text-checks": null,
+  "text-checks": {
+    "text-checks": null
+  },
   "envoy-session-stall": null,
   "envoy-refill": null,
   "lint": {

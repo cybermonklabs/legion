@@ -86,6 +86,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -508,14 +509,36 @@ var (
 // compileV2Query reads a row's Query into the schema the decoder reads requests by, and refuses a
 // declaration it cannot read: among them a `renders` tag on two fields, or on a query that takes
 // no limit (compileQueryField refuses one on a field that is no list, or naming a member its enum
-// does not hold).
+// does not hold). Its answer for a type is read once (compiledQueries) and shared by every caller,
+// so no caller writes to the schema it answers.
 func compileV2Query(query any) (v2QuerySchema, error) {
 	if query == nil {
 		return v2QuerySchema{}, nil
 	}
 	typ := reflect.TypeOf(query)
+	if read, ok := compiledQueries.Load(typ); ok {
+		return read.(compiledQuery).schema, read.(compiledQuery).err
+	}
+	schema, err := compileV2QueryType(typ)
+	read, _ := compiledQueries.LoadOrStore(typ, compiledQuery{schema: schema, err: err})
+	return read.(compiledQuery).schema, read.(compiledQuery).err
+}
+
+// compiledQueries holds compileV2Query's answer for each query type it has read. Every server
+// builds a decoder for each row it mounts, and reads each row's query again for its route index
+// and for undecodableRoutes, so one process would read each type many times over.
+var compiledQueries sync.Map
+
+// compiledQuery is one query type's schema, or the refusal of its declaration.
+type compiledQuery struct {
+	schema v2QuerySchema
+	err    error
+}
+
+// compileV2QueryType is compileV2Query for the type of a query that is not nil.
+func compileV2QueryType(typ reflect.Type) (v2QuerySchema, error) {
 	if typ.Kind() != reflect.Struct {
-		return v2QuerySchema{}, fmt.Errorf("%T is no struct: a query is a zero value of a struct whose fields carry query tags", query)
+		return v2QuerySchema{}, fmt.Errorf("%s is no struct: a query is a zero value of a struct whose fields carry query tags", typ)
 	}
 	schema := v2QuerySchema{typ: typ}
 	if err := schema.collect(typ, nil); err != nil {
