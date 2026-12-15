@@ -548,28 +548,28 @@ Where that code read a page in two passes, the row reads it once and makes the c
 `bun e2e/tools/check-table-controls-coverage.ts <report.json>`, run from this package, compares the records of a Playwright JSON report of those rows in both projects with the inventory, prints each problem, each tuple a record lacks among them, and exits 1, and exits 0 once each record holds one way of each fork it reaches and every base check of the ways it took.
 A check added to one of those rows records itself through the row's `CoverageSpot`, and its name joins `CHECKS` in `e2e/table-controls-coverage.ts`: the tool refuses a record that names a check `CHECKS` does not hold, and it requires no check that the inventory, frozen at its commit, does not list.
 
-`e2e/settled.ts` keeps Playwright's normal actionability wait with a trial click before it bounds the real click.
-While the trial click waits, the helper asks the page to answer `page.evaluate(() => 1 + 1)` after each second.
-A probe normally waits for the suite's expect timeout (`e2e/expect-timeout.ts`, 15 s) before reporting that the renderer stopped answering.
-Before the trial passes, that full silence bound applies to the first state read and to probes during actionability.
+`e2e/settled.ts` bounds each real click it makes and names why one does not finish.
+It makes no trial click first: Playwright's actionability wait runs inside each real click's own bound, and a trial before it would pass the same checks once more on every click.
+While a click has not finished, the helper asks the page to answer `page.evaluate(() => 1 + 1)` after each second.
+A probe waits for the suite's expect timeout (`e2e/expect-timeout.ts`, 15 s) before reporting that the renderer stopped answering, so a renderer that stops before or after the click's input is named within 16 s.
+Such a probe runs only while its whole 15 s fits before the deadline below: one the deadline cut short could take a busy renderer for a stopped one, so from then on the click's own bound and the probe after it decide.
 
-When the trial passes, the helper takes one deadline 40 s later.
+When the helper starts its first click, it takes one deadline 40 s later.
 Every real click, retry, renderer probe and expected-state wait is capped by its own bound and the time remaining before that deadline.
 A probe or a retry with less than one 1 s probe window left does not start, and that time counts as spent: a probe with a few milliseconds measures no silence, so it may not report a stopped renderer.
 An expected-state read measures what it reads in any time, so it takes whatever time is left, down to 1 ms: a control that reaches its state in the last second passes.
 At the deadline it reports the cause the newest probe with a full window measured, leaving 5 s under the suite's 45 s action timeout (`actionTimeout` in `e2e/playwright.config.ts`) to report the failure.
 
-The real click also gets 15 s, with 250 ms for Playwright to report its own timeout before the watchdog ends the wait; a click capped by the deadline keeps those 250 ms.
+The real click gets 15 s, its actionability wait included, with 250 ms for Playwright to report its own timeout before the watchdog ends the wait; a click capped by the deadline keeps those 250 ms.
 A click that finishes inside that bound passes even if its renderer was busy for several seconds.
 `clickExpandedControl` judges a click that may have sent its input by its expected `aria-expanded` state.
 It starts its 15 s state-judgment budget after the bounded click attempt and any post-click probe return, and reads the state in windows of 1 s, the last one cut to the time left before the deadline.
 After each window that misses the state, it probes the renderer again while a full probe window is left, so the last window and its probe can end after that judgment budget, but never beyond the shared 40 s deadline.
 
 `setExpanded` clicks only when the control does not already show the requested state.
-Its first read of that state uses the same windows and silence bound as the trial click.
-Both click helpers retry once, and only when Playwright's call log confirms that no input was dispatched.
-The normal actionability trial runs only before the first attempt.
-The retry uses the real click's 15 s bound, capped by the remaining shared time, instead of starting another 45 s trial wait.
+Its first read of that state is probed after each second the same way, with the whole 15 s silence bound, before the deadline starts.
+Both click helpers retry once, and only when Playwright's call log confirms that no input was dispatched, so a control that is not actionable for one 15 s click gets a second one.
+The retry uses the real click's 15 s bound, capped by the remaining shared time.
 `clickWithRendererDiagnosis` checks click completion alone, so callers keep their own waits for results.
 
 The bounds above are `clickBounds` in `e2e/settled.ts`, which every caller of the helpers takes unless it passes its own `ClickBounds`, as `openIssueDetails` passes on whatever it is given.

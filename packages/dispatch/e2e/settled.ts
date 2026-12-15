@@ -75,26 +75,26 @@ export function expandedState(what: string, control: Locator): Promise<"open" | 
 export interface ClickBounds {
   /** A real click's own action timeout. */
   readonly clickActionTimeoutMs: number;
+  /** The deadline that starts with the helper's first click, which caps every later wait. */
+  readonly deadlineMs: number;
   /** How long a click that may have sent its input is judged by its expected state. */
   readonly judgmentTimeoutMs: number;
   /** One read of a control's expected `aria-expanded` state. */
   readonly landingTimeoutMs: number;
-  /** The deadline that starts when the trial click passes, which caps every later wait. */
-  readonly postTrialTimeoutMs: number;
-  /** How long a wait before the click runs between two probes, and the least time a probe or a
-   *  retry after the trial may start with. */
+  /** How long a wait runs between two probes, and the least time a probe or a retry may start
+   *  with. */
   readonly preflightWindowMs: number;
   /** How long a probe waits for the page to answer before it names a stopped renderer. */
   readonly rendererProbeTimeoutMs: number;
 }
 
 // A busy renderer is not a stopped renderer. Each probe and real click is capped by the suite's
-// expect timeout and, after the trial, the shared deadline.
+// expect timeout and the shared deadline.
 export const clickBounds: ClickBounds = {
   clickActionTimeoutMs: expectTimeout,
+  deadlineMs: 40_000,
   judgmentTimeoutMs: expectTimeout,
   landingTimeoutMs: 1_000,
-  postTrialTimeoutMs: 40_000,
   preflightWindowMs: 1_000,
   rendererProbeTimeoutMs: expectTimeout,
 };
@@ -105,10 +105,10 @@ export const clickBounds: ClickBounds = {
 const clickWatchdogMarginMs = 250;
 const landingWatchdogMarginMs = 250;
 
-/** How long a probe or a click after the trial may take: its own bound, capped by the time left
- *  before `deadline`. Less than one probe window counts as none. A watchdog capped to the deadline
- *  can fire a few milliseconds before `performance.now()` reaches it, and a probe given that
- *  remainder measures no silence, so it may not name a stopped renderer. */
+/** How long a probe or a click may take: its own bound, capped by the time left before
+ *  `deadline`. Less than one probe window counts as none. A watchdog capped to the deadline can
+ *  fire a few milliseconds before `performance.now()` reaches it, and a probe given that remainder
+ *  measures no silence, so it may not name a stopped renderer. */
 function remainingTime(bounds: ClickBounds, deadline: number, timeoutMs: number): number {
   const left = Math.floor(deadline - performance.now());
   return left < bounds.preflightWindowMs ? 0 : Math.min(timeoutMs, left);
@@ -189,7 +189,12 @@ function endedBeforeDispatch(click: Bounded<void>): boolean {
 }
 
 /** Clicks `control` within `completionTimeoutMs`, a budget the caller read from the deadline and
- *  found above one probe window, so every attempt it starts is a real click. */
+ *  found above one probe window, so every attempt it starts is a real click. Playwright's own
+ *  actionability wait runs inside that budget. After each `preflightWindowMs` the click has not
+ *  settled in, the page must answer a probe while a whole probe bound fits before `deadline`, so a
+ *  renderer that stops before or after the click's input fails within one window and one probe.
+ *  A probe the deadline would cut short could take a busy renderer for a stopped one, so from
+ *  then on the click's own bound and the probe after it decide. */
 async function boundedClick(
   what: string,
   control: Locator,
@@ -199,10 +204,29 @@ async function boundedClick(
 ): Promise<Bounded<void>> {
   const page = control.page();
   const actionTimeoutMs = completionTimeoutMs - clickWatchdogMarginMs;
-  const click = await settlesWithin(
-    control.click({ timeout: actionTimeoutMs }),
-    completionTimeoutMs
+  const clickEnds = performance.now() + completionTimeoutMs;
+  const clicking = control.click({ timeout: actionTimeoutMs });
+  let click = await settlesWithin(
+    clicking,
+    Math.min(bounds.preflightWindowMs, completionTimeoutMs)
   );
+  while (click.state === "timed-out" && performance.now() < clickEnds) {
+    if (deadline - performance.now() >= bounds.rendererProbeTimeoutMs) {
+      const probe = await rendererProbe(page, bounds.rendererProbeTimeoutMs);
+      if (probe.state === "timed-out") {
+        throw new Error(
+          `${what}: the renderer stopped answering during its click; ` +
+            `page.evaluate(() => 1 + 1) did not answer within ${bounds.rendererProbeTimeoutMs} ms`
+        );
+      }
+      // A probe that fails, as when the click's own navigation destroys its context, leaves the
+      // click to decide.
+    }
+    click = await settlesWithin(
+      clicking,
+      Math.max(0, Math.min(bounds.preflightWindowMs, Math.floor(clickEnds - performance.now())))
+    );
+  }
   if (click.state === "finished") return click;
   if (
     click.state === "failed" &&
@@ -216,7 +240,7 @@ async function boundedClick(
   const probe = await rendererProbe(page, probeTimeoutMs);
   if (probe.state === "timed-out") {
     throw new Error(
-      `${what}: the renderer stopped answering after its click did not finish within ` +
+      `${what}: the renderer stopped answering during its click, which did not finish within ` +
         `${completionTimeoutMs} ms; page.evaluate(() => 1 + 1) did not answer within ` +
         `${probeTimeoutMs} ms`
     );
@@ -230,17 +254,18 @@ async function boundedClick(
   return click;
 }
 
-/** Diagnoses a failed click within `bounds.postTrialTimeoutMs` (the suite's 40 s) after its
- *  normal actionability trial passes.
- *  Each wait keeps its own bound and the time left before that shared deadline.
+/** Clicks `control` and diagnoses a click that does not finish within `bounds.deadlineMs` (the
+ *  suite's 40 s), a deadline that starts with the click. It makes no trial click first: the real
+ *  click keeps Playwright's actionability wait inside its own bound, and a trial would pass the
+ *  same checks once more before every click. Each wait keeps its own bound and the time left
+ *  before that shared deadline.
  *  It clicks once more only when Playwright ended the first click before it sent its input. */
 export async function clickWithRendererDiagnosis(
   what: string,
   control: Locator,
   bounds: ClickBounds = clickBounds
 ): Promise<void> {
-  await waitBeforeClick(what, control.page(), control.click({ trial: true }), bounds);
-  const deadline = performance.now() + bounds.postTrialTimeoutMs;
+  const deadline = performance.now() + bounds.deadlineMs;
   const clickCompletionTimeoutMs = bounds.clickActionTimeoutMs + clickWatchdogMarginMs;
   let clickBudgetMs = remainingTime(bounds, deadline, clickCompletionTimeoutMs);
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -264,7 +289,7 @@ export async function clickWithRendererDiagnosis(
  * answering instead of spending the suite's full action timeout at the click.
  *
  * A click that may have sent its input is judged by `expected` until `bounds.judgmentTimeoutMs`
- * (the suite's expect timeout) or the post-trial deadline ends, whichever comes first, so a state
+ * (the suite's expect timeout) or the shared deadline ends, whichever comes first, so a state
  * that arrives late still passes. A retry is sound only after Playwright ended the first action
  * before it sent its input (`endedBeforeDispatch`). One retry distinguishes a transient
  * pre-action delay from a stable fault. More retries hide that fault.
@@ -277,8 +302,7 @@ export async function clickExpandedControl(
   bounds: ClickBounds = clickBounds
 ): Promise<void> {
   const expectedAttribute = expected === "open" ? "true" : "false";
-  await waitBeforeClick(what, control.page(), control.click({ trial: true }), bounds);
-  const deadline = performance.now() + bounds.postTrialTimeoutMs;
+  const deadline = performance.now() + bounds.deadlineMs;
   const clickCompletionTimeoutMs = bounds.clickActionTimeoutMs + clickWatchdogMarginMs;
   let clickBudgetMs = remainingTime(bounds, deadline, clickCompletionTimeoutMs);
   for (let attempt = 0; attempt < 2; attempt += 1) {
