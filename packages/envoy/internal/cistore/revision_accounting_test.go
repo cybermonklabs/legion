@@ -1817,6 +1817,27 @@ func TestTheAccountingStateTable(t *testing.T) {
 		if line["complete"] != false || !slices.Contains(reasons, any("series unconfirmed")) {
 			t.Fatalf("the hour of a row whose series no leader read confirmed is %v, want it incomplete for the unconfirmed series", line)
 		}
+		// With no read since, the row is as unproven in the next hour.
+		line = a.endHour(t)[ghostRepo]
+		reasons, _ = line["incomplete"].([]any)
+		if line["complete"] != false || !slices.Contains(reasons, any("series unconfirmed")) {
+			t.Fatalf("the next hour of the row no read has confirmed since is %v, want it incomplete for the unconfirmed series", line)
+		}
+		// A read whose leader answers finds nothing of the series and lets the row go; the hour it
+		// falls in still spans the time the row stood unproven.
+		a.loop.mu.Lock()
+		read = kvwatch.Read{Epoch: 1, LastSeq: a.loop.acct.applied}
+		a.loop.read++
+		a.loop.beginReadLocked(read)
+		a.loop.completeReadLocked(read)
+		_, unproven := a.loop.acct.unconfirmed[ghostKey]
+		lost := a.loop.rows[ghostKey] == nil
+		a.loop.mu.Unlock()
+		line = a.endHour(t)[ghostRepo]
+		reasons, _ = line["incomplete"].([]any)
+		if !lost || unproven || !slices.Contains(reasons, any("expiry outcome missing")) {
+			t.Fatalf("the read whose leader answered left the row (lost %t, still unconfirmed %t) and the hour %v, want the row lost for its missing outcome", lost, unproven, line)
+		}
 	})
 
 	t.Run("a rolling overlap", func(t *testing.T) {

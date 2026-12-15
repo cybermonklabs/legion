@@ -128,9 +128,9 @@ const (
 	// incompleteCounter: a series' cumulative counter went back between two ledgers the watch
 	// applied.
 	incompleteCounter
-	// incompleteUnconfirmed: a completed read found nothing of a head's series that owed a revision,
-	// and no leader read confirmed whether the bucket still holds that series, so its row stays
-	// unproven.
+	// incompleteUnconfirmed: a row a completed read found nothing of owes a revision in the segment,
+	// and no leader read since has confirmed whether the bucket still holds its series, so the row
+	// stays unproven until a later completed read confirms or loses it.
 	incompleteUnconfirmed
 )
 
@@ -191,6 +191,10 @@ type accounts struct {
 	// maxAge is the bucket's MaxAge as the watch's last read found it, which removes a source series'
 	// message that long after the leader stored it.
 	maxAge time.Duration
+	// unconfirmed are the rows the last completed read kept with no leader read confirming their
+	// series (unheldLocked): each segment they span is incomplete, until a completed read confirms
+	// or loses them.
+	unconfirmed map[string]struct{}
 }
 
 // repoAccount is one repository's accounting: the revisions its live heads owe now, its live rows,
@@ -455,6 +459,7 @@ func (l *RevisionLoop) loseLocked(key string, row *revisionRow) {
 	repo.owed -= int64(row.count)
 	repo.rows--
 	delete(l.rows, key)
+	delete(l.acct.unconfirmed, key)
 }
 
 // beginReadLocked starts a read of the bucket in the accounting. A read of a bucket made again ends
@@ -491,7 +496,12 @@ func (l *RevisionLoop) completeReadLocked(read kvwatch.Read) {
 	for _, key := range gone {
 		l.loseLocked(key, l.rows[key])
 	}
+	if l.acct.unconfirmed == nil {
+		l.acct.unconfirmed = make(map[string]struct{})
+	}
+	clear(l.acct.unconfirmed)
 	for _, key := range unconfirmed {
+		l.acct.unconfirmed[key] = struct{}{}
 		if row := l.rows[key]; row.count > 0 && !row.expired && l.acct.counting {
 			l.repoLocked(row.head.Owner + "/" + row.head.Repo).seg.reasons |= incompleteUnconfirmed
 		}
@@ -613,8 +623,9 @@ func (l *RevisionLoop) endSegmentLocked(to time.Time, toSeq, cut uint64, reasons
 
 // startSegmentLocked starts a segment at from and after the stream sequence fromSeq, at the
 // checkpoint cut where it is one: each repository's owed revisions now are its owed_start, each live
-// head's owed revisions its first most-owed figures, and the tombstones of the segment before are let
-// go, with each repository that holds no live head and owes nothing.
+// head's owed revisions its first most-owed figures, each row a read kept unconfirmed marks the
+// segment incomplete where it owes, and the tombstones of the segment before are let go, with each
+// repository that holds no live head and owes nothing.
 func (l *RevisionLoop) startSegmentLocked(from time.Time, fromSeq, cut uint64) {
 	l.acct.segment++
 	l.acct.from, l.acct.fromSeq, l.acct.startCut, l.acct.reasons = from, fromSeq, cut, 0
@@ -629,6 +640,14 @@ func (l *RevisionLoop) startSegmentLocked(from time.Time, fromSeq, cut uint64) {
 			continue
 		}
 		repo.seg.noteMost(row.sending, row.count)
+	}
+	for key := range l.acct.unconfirmed {
+		row := l.rows[key]
+		if row == nil {
+			delete(l.acct.unconfirmed, key)
+		} else if row.count > 0 {
+			l.acct.repos[row.head.Owner+"/"+row.head.Repo].seg.reasons |= incompleteUnconfirmed
+		}
 	}
 	for repo, account := range l.acct.repos {
 		if account.rows <= 0 && account.owed == 0 {
