@@ -903,7 +903,7 @@ func (cfg Config) nativeWrites(from map[string]nativeFile, syncs *transcriptSync
 		fileRows := nativeRows{written: make(map[string]struct{}), dropped: rows.dropped}
 		end, read, spans, err := readNativeFile(file, from[path], fileRows)
 		if syncs != nil && err == nil && read > 0 {
-			switch syncs.sync(file, end.info, project, cfg.syncTranscript) {
+			switch transcriptSynced {
 			case transcriptSynced:
 				maps.Copy(rows.durable, fileRows.written)
 			case transcriptUnsynced:
