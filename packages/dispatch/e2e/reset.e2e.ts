@@ -2,6 +2,7 @@
  *  The row stays on the real stack for the reason its exemption in e2e/no-browser-rows.ts gives:
  *  its claim is `resetDatabase()` itself, on the harness's real Dispatch, the database that
  *  server migrated and the psql session a worker holds. */
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
@@ -39,9 +40,21 @@ import { expect, test } from "./test";
 // left still vouching for the count.
 //
 // And the row holds the reset to every table of the schema the server migrated: each base or
-// partitioned table of `public` has to be in one of the reset's four groups (the comment above
-// `tables`, e2e/reset.ts), and the row fails naming each table in none, whether or not it holds a
-// row (`tablesTheResetMisses`), since a table empty now is one the next row can write.
+// partitioned table of `public` has to be in one of the reset's five groups (the comment above
+// `tables`, e2e/reset.ts), or be a partition of a table the reset empties, and the row fails naming
+// each table in none, whether or not it holds a row (`tablesTheResetMisses`), since a table empty
+// now is one the next row can write. A partition the row attaches to meaning_vectors, which the
+// reset empties, is not named, and a partitioned table of its own with a partition, which the
+// reset leaves, is named with that partition: that is the control.
+//
+// Last, the row runs a reset beside a CREATE INDEX CONCURRENTLY on that partition, as the server
+// builds each partition's index (rowLocked, e2e/reset.ts, says why the reset locks meaning_vectors
+// in ROW EXCLUSIVE): the reset has to finish, empty the partition, and leave the build to finish
+// with a valid index. Its control runs ACCESS EXCLUSIVE on meaning_vectors from a DO block beside
+// another such build, and one of the two has to fail with "deadlock detected". The index
+// expression sleeps for each row, so each build's first pass over the partition takes seconds (its
+// validating pass forms the expression only for a row the first pass did not index), and the lock
+// comes while the build holds the partition, before it waits for older snapshots.
 //
 // The holder of the advisory lock is a psql under another name, as a server process or a person's
 // session is: the reset may not end it, and it holds no table the reset locks, so it is what keeps
@@ -118,14 +131,74 @@ async function expectPairsOfTheLog(when: string, pairs: string): Promise<void> {
   ).toBe(pairs);
 }
 
+/** The partition of meaning_vectors the row attaches, and its psql that builds the index on it:
+ *  a session under another name than the harness's, as the server's build is, so the reset may
+ *  not end it. */
+const probe = "meaning_vectors_reset_row";
+const builderName = "dispatch-e2e-reset-row-builder";
+
+/** The partition, a partitioned table of the row's own with a partition (the schema check's
+ *  control), and the index expression, which sleeps 50 ms a row. */
+const probeStatements = [
+  `create table ${probe} partition of meaning_vectors for values in ('reset-row')`,
+  "create table reset_row_parent (k text) partition by list (k)",
+  "create table reset_row_part partition of reset_row_parent for values in ('a')",
+  "create function reset_row_slow(text) returns text language plpgsql immutable as $$ begin perform pg_sleep(0.05); return $1; end $$",
+];
+
+/** The 40 vectors that make a build's first pass over the partition take 2 s. */
+const probeRows = `insert into ${probe} (project_key, kind, id, owner_id, model, embedding)
+  select 'reset-row', 'issue', 'RROW-' || g, 'RROW-' || g, 'reset-row', array_fill(0::real, array[1536])::halfvec(1536)
+    from generate_series(1, 40) g`;
+
+/** Starts a concurrent build of the index `name` on the partition in `builder`, and waits until it
+ *  scans the partition, holding SHARE UPDATE EXCLUSIVE on it. */
+async function startBuild(builder: ChildProcessWithoutNullStreams, name: string): Promise<void> {
+  builder.stdin.write(`create index concurrently ${name} on ${probe} (reset_row_slow(id));\n`);
+  await expect
+    .poll(
+      () =>
+        sql(
+          `select count(*) from pg_stat_progress_create_index
+            where relid = '${probe}'::regclass and phase like 'building index%'`
+        ),
+      { message: `the build of ${name} scans ${probe}`, timeout: 15_000 }
+    )
+    .toBe("1");
+}
+
+/** Waits until the builder's statement has ended, and answers whether the index `name` is valid:
+ *  `true`, `false`, or `none` where there is no index of that name. */
+async function builtIndex(name: string): Promise<string> {
+  await expect
+    .poll(
+      () =>
+        sql(
+          `select count(*) from pg_stat_activity where datname = current_database()
+            and application_name = ${sqlLiteral(builderName)} and state <> 'idle'`
+        ),
+      { message: `the build of ${name} ended`, timeout: 30_000 }
+    )
+    .toBe("0");
+  return sql(
+    `select coalesce((select indisvalid::text from pg_index where indexrelid = to_regclass(${sqlLiteral(name)})), 'none')`
+  );
+}
+
 test("a reset ends the backend of a reset its row gave up on, then empties the database", async () => {
   const holderName = "dispatch-e2e-reset-row-holder";
   const holder = spawnPsql(holderName);
   const abandoned = spawnPsql();
+  const builder = spawnPsql(builderName);
+  // What the builder's psql reports, which holds a build's error.
+  let builderErrors = "";
+  builder.stderr.on("data", (chunk: Buffer) => {
+    builderErrors += chunk.toString();
+  });
   // A psql that could not be started is an `error` of its child: held here rather than thrown at
   // the process, and thrown by the first poll, which a started psql answers.
   let spawnError: Error | undefined;
-  for (const child of [holder, abandoned]) {
+  for (const child of [holder, abandoned, builder]) {
     child.on("error", (error) => {
       spawnError ??= error;
     });
@@ -239,14 +312,68 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
           "the server counted again, and stamped, the issue key and version the row wrote again after the reset",
       })
       .toBe(`1/2 at 1, stamped 1 ${taskProgressRule}`);
+
+    await sql(...probeStatements, probeRows);
+    expect(
+      await tablesTheResetMisses(),
+      `the tables the reset misses beside a partition of meaning_vectors, which it empties, and a partitioned table of the row's own, which it leaves`
+    ).toEqual(["reset_row_parent", "reset_row_part"]);
+    await sql("drop table reset_row_parent");
+
+    // The control: ACCESS EXCLUSIVE on meaning_vectors from a DO block, as the reset took it on
+    // every table it empties, beside a build on its partition.
+    await startBuild(builder, "reset_row_control");
+    let controlError = "";
+    try {
+      await sql(
+        "do $$ begin perform 1; lock table meaning_vectors in access exclusive mode; end $$"
+      );
+    } catch (error) {
+      controlError = String(error);
+    }
+    await builtIndex("reset_row_control");
+    expect(
+      `${controlError}\n${builderErrors}`,
+      "ACCESS EXCLUSIVE on meaning_vectors from a DO block beside a concurrent build on its partition: the DO block's error, then the build's"
+    ).toContain("deadlock detected");
+    await sql("drop index if exists reset_row_control");
+    builderErrors = "";
+
+    await startBuild(builder, "reset_row_built");
+    await resetDatabase();
+    // Read at once, and held to after the build's own result, which says more where it failed.
+    const runningAfterReset = await sql(
+      `select count(*) from pg_stat_progress_create_index where relid = '${probe}'::regclass`
+    );
+    expect(
+      await builtIndex("reset_row_built"),
+      `whether the build beside the reset made a valid index (the build's psql said: ${builderErrors || "nothing"})`
+    ).toBe("true");
+    expect(builderErrors, "what the build beside the reset reported").toBe("");
+    expect(
+      runningAfterReset,
+      "builds still running on the partition when the reset ended, which is what puts the reset beside one"
+    ).toBe("1");
+    expect(
+      await sql(`select count(*) from ${probe}`),
+      "the vectors the reset left in a partition of meaning_vectors"
+    ).toBe("0");
   } finally {
     abandoned.kill("SIGTERM");
-    // A holder that already exited fired its `exit` before this line, and one that never started
-    // fires none, so only a holder still running is waited for.
-    if (holder.exitCode === null && holder.signalCode === null && spawnError === undefined) {
-      const closed = once(holder, "exit");
-      holder.stdin.end();
-      await closed;
+    // A holder or builder that already exited fired its `exit` before this line, and one that
+    // never started fires none, so only one still running is waited for. The builder's psql ends
+    // once a build it still runs has ended.
+    for (const child of [holder, builder]) {
+      if (child.exitCode === null && child.signalCode === null && spawnError === undefined) {
+        const closed = once(child, "exit");
+        child.stdin.end();
+        await closed;
+      }
     }
+    await sql(
+      `drop table if exists ${probe}`,
+      "drop table if exists reset_row_parent",
+      "drop function if exists reset_row_slow(text)"
+    );
   }
 });
