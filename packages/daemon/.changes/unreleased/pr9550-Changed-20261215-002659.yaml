@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    Role write tokens minted by the daemon now request `checks: read` and `statuses: read`.
+    A script posting a check run or commit status with one of those tokens is refused.
+    Deployments using `token_command` keep their broker profiles' existing permissions until their
+    operators narrow the `LEGION_IMPLEMENT_APP` and `LEGION_REVIEW_APP` write profiles.
+time: 2026-12-15T00:26:59Z
+custom:
+    Issue: pr9550
