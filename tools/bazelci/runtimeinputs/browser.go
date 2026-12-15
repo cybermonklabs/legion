@@ -9,7 +9,7 @@ import (
 )
 
 // BrowserLanes are the lanes a Dispatch browser shard runs.
-var BrowserLanes = [...]string{"full", "pull-request", "references"}
+var BrowserLanes = [...]string{"full", "pull-request"}
 
 // PostgreSQLServerBinaries is the directory of the CI image's PostgreSQL server, which every
 // stack of a browser leg starts.
@@ -52,7 +52,7 @@ func BrowserService(b Browser) (images, settings map[string]any, err error) {
 		known = known || b.Lane == lane
 	}
 	if !known {
-		return nil, nil, fmt.Errorf("unknown browser lane %q: want full, pull-request or references", b.Lane)
+		return nil, nil, fmt.Errorf("unknown browser lane %q: want full or pull-request", b.Lane)
 	}
 	r := &runner{
 		host:      Host{Path: b.Path},
