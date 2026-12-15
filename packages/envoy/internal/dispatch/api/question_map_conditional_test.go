@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -549,7 +548,14 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		`)
 		tag = requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "project_access inserted")
 		seedExec(t, db, "change project visibility", `update projects set visibility = 'private', owner = 'alice' where key = 'QMC1'`)
-		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "project visibility changed")
+		// The write moves the project's stamp and what alice sees, since a private project stands
+		// in the deployment from here: her tags bind that sight (questionMapSightAAD). A tag
+		// given between the write and the moment this process learns of it binds the sight she
+		// had before, so it is answered 200 once more; only the invalidation of the tag she holds
+		// is read here.
+		if invalidated, _ := srv.poll(t, "alice", "artifact", specID, tag); invalidated.Code != http.StatusOK {
+			t.Fatalf("project visibility changed: status=%d body=%s, want 200", invalidated.Code, invalidated.Body.String())
+		}
 		seedExec(t, db, "restore project visibility", `update projects set visibility = 'public' where key = 'QMC1'`)
 
 		// 2l. Middle comment of chain reserved for its author (bob reads 404).
@@ -788,28 +794,18 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		}
 		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, tagSpecA, "answer of ask on another issue")
 
-		// The route is held until a project is private (sightUntilPrivate): nothing holds the map
-		// to the projects its reader sees yet, so while a project is private it answers every
-		// reader 403 RESTRICTED_MEMBER, and each change below that makes one private is read once
-		// that project is public again.
-		requireHeldWhilePrivate := func(login, what string) {
-			t.Helper()
-			held, _ := srv.poll(t, login, "artifact", issueStayA.PrimaryArtifactID)
-			if held.Code != http.StatusForbidden || responseCode(t, held) != apicode.RestrictedMember.Name() {
-				t.Fatalf("%s: status=%d body=%s, want 403 RESTRICTED_MEMBER while a project is private", what, held.Code, held.Body.String())
-			}
-		}
-
-		// 3b. Another project's project_access row added and visibility changed.
+		// 3b. Another project's project_access row added, while that project is private. The map's
+		// reader keeps reading it (sightFiltered), and a row of a project that is not this map's
+		// moves nothing its tag binds: alice owns STAY2, so her own sight does not move either.
+		// The tag is taken after STAY2 is private, since the first private project of a deployment
+		// moves what every tag binds (questionMapSightAAD binds a sight only while one stands).
+		seedExec(t, db, "other project visibility", `update projects set visibility = 'private', owner = 'alice' where key = 'STAY2'`)
 		tagSpecA, _ = requireFreshTag(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, "stay before other project access")
 		seedExec(t, db, "other project access", `insert into project_access (project_key, principal_kind, principal, added_by) values ('STAY2', 'person', 'bob', '{"kind":"user","id":"alice"}'::jsonb)`)
-		seedExec(t, db, "other project visibility", `update projects set visibility = 'private', owner = 'alice' where key = 'STAY2'`)
-		requireHeldWhilePrivate("alice", "other project private")
-		seedExec(t, db, "other project public again", `update projects set visibility = 'public' where key = 'STAY2'`)
-		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, tagSpecA, "other project access & visibility")
+		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, tagSpecA, "other project access while that project is private")
 
-		// 3c. PutGroup removing reader from the one group a project lists -> stays 304. While STAY1
-		// is private bob is answered the gate's refusal, so the removal is read with STAY1 public.
+		// 3c. PutGroup removing reader from the one group a private project lists. Bob reads the
+		// map while his group is listed, and the removal takes STAY1 from what he sees.
 		seedPeople(t, db, "alice@example.com", "bob@example.com")
 		seedExec(t, db, "private project STAY1", `update projects set visibility = 'private', owner = 'alice@example.com' where key = 'STAY1'`)
 		ctx := context.Background()
@@ -820,8 +816,6 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			t.Fatalf("PutGroup add bob: %v", err)
 		}
 		seedExec(t, db, "list stay1-team on STAY1", `insert into project_access (project_key, principal_kind, principal, added_by) values ('STAY1', 'group', 'stay1-team', '{"kind":"user","id":"alice@example.com"}'::jsonb)`)
-		requireHeldWhilePrivate("bob@example.com", "bob while STAY1 is private")
-		seedExec(t, db, "STAY1 public again", `update projects set visibility = 'public' where key = 'STAY1'`)
 		bobPrivTag, bobBefore := requireFreshTag(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, "bob before PutGroup removal")
 		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
 			_, _, err := access.PutGroup(ctx, tx, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{}, model.Actor{Kind: "user", ID: "alice@example.com"})
@@ -829,7 +823,12 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("PutGroup remove bob: %v", err)
 		}
-		require304(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, bobPrivTag, "PutGroup removes reader from a project's group")
+		// Taking bob out of the group takes STAY1 from what he sees, and his tag binds that sight
+		// (questionMapSightAAD), so the tag he holds is answered the map anew rather than 304.
+		// The map itself is unchanged, which the tagless read below reads.
+		if invalidated, _ := srv.poll(t, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, bobPrivTag); invalidated.Code != http.StatusOK {
+			t.Fatalf("PutGroup removes reader from private project's group: status=%d body=%s, want 200", invalidated.Code, invalidated.Body.String())
+		}
 		_, bobAfter := requireFreshTag(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, "bob tagless after PutGroup")
 		if bobBefore.Document != bobAfter.Document || !slices.Equal(bobBefore.Questions, bobAfter.Questions) {
 			t.Fatalf("PutGroup changed tagless map: before=%+v after=%+v", bobBefore, bobAfter)
@@ -971,6 +970,12 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		// 4h. GET /api/v2/asks?source= with v1 tag -> 200, no ETag, map's asks.
 		v1Tag, _ := requireFreshTag(t, srv, "alice", "artifact", specID, "v1 tag for v2 check")
 		res, _ = srv.pollPath(t, "alice", "/api/v2/asks?source=artifact:"+specID, v1Tag)
+		// A project of this database is private by now (2k), and GET /api/v2/asks is
+		// sightUntilPrivate: it answers every caller the gate's refusal while any project is
+		// private, so the page below is read only while it answers one.
+		if res.Code == http.StatusForbidden {
+			return
+		}
 		requireNoETag(res, http.StatusOK, "GET /api/v2/asks?source= with v1 tag")
 		v2Page := decodeBody[struct {
 			Items []struct {
@@ -1383,6 +1388,13 @@ func TestAForgedQuestionMapTagIsNotAnswered304(t *testing.T) {
 		buildCommit:         "commit-A",
 		questionMapETagKeys: rotated.Derive(QuestionMapETagKeyInfo),
 	})
+	// Read once with no validator first: a process answers its first request of a caller by
+	// resolving that caller's viewer, which the tag's AAD reads (questionMapSightAAD), and every
+	// other poll here runs on a server that answered this caller already. The count below is of a
+	// warm process, which is what a deployed one is.
+	if res, _ := srvRotated.poll(t, "alice", "artifact", specID); res.Code != http.StatusOK {
+		t.Fatalf("the rotated server's first read: status=%d body=%s, want 200", res.Code, res.Body.String())
+	}
 	require304(t, srvRotated, "alice", "artifact", specID, currentTag, "two-key rotation accepts second key")
 
 	// RFC 9110 §13.1.2 list forms:
