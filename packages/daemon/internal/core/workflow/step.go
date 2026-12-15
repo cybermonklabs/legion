@@ -414,6 +414,10 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 		st.rememberHeldRetroAgent(t.ID)
 		return
 	}
+	// holdsStart may reset the task (it empties RetroHeldTold as a new retro run begins); keep that
+	// result for the busy wait and the ready entry below, rather than the task the move passed in.
+	ti, _ := taskIndex(st.s.Tasks, t.ID)
+	t = st.s.Tasks[ti]
 	step := t.Line[t.At-1]
 	claim := claimOf(st.s, t, t.At)
 	if step.Phase == Accepting {
