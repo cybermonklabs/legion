@@ -522,3 +522,38 @@ test(
   },
   rowLimit("short")
 );
+
+// `noCheck` in a project's own options, or in a file it extends, makes tsc check nothing in that
+// program, whether a `tsc -b` walk reaches it (the app's, through the dispatch typecheck script)
+// or a `tsc -p` names it (the editor's, through its script).
+test(
+  "CP19: a program whose options set noCheck is no program CI compiles, and fails",
+  async () => {
+    expect(await census(committed(scratch, clean))).toEqual({
+      code: 0,
+      lines: [...cleanPrograms, counts(4, 4)],
+    });
+    const tree = {
+      ...clean,
+      "packages/dispatch/web/tsconfig.app.json": json({
+        compilerOptions: { noCheck: true },
+        include: ["src/**/*.ts", "src/**/*.tsx"],
+      }),
+      "packages/proof-editor/tsconfig.base.json": json({ compilerOptions: { noCheck: true } }),
+      "packages/proof-editor/tsconfig.check.json": json({
+        extends: "./tsconfig.base.json",
+        include: ["src/**/*.ts"],
+      }),
+    };
+    expect(await census(committed(scratch, tree))).toEqual({
+      code: 1,
+      lines: [
+        ...cleanPrograms,
+        counts(4, 4),
+        "a program no CI target compiles: packages/dispatch/web/tsconfig.app.json",
+        "a program no CI target compiles: packages/proof-editor/tsconfig.check.json",
+      ],
+    });
+  },
+  rowLimit("short")
+);

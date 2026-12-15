@@ -196,11 +196,12 @@ function manifestScripts(dir: string): Record<string, unknown> | null {
  *  turn; a solution among them, a project with references and no root file of its own, stands
  *  for its references alone. A `tsc -b --clean` deletes outputs and compiles nothing, and a `tsc`
  *  given `--noCheck` (in any case, as tsc reads its options) writes outputs and checks nothing,
- *  so neither compiles a program here. Any other `tsc` compiles the project of its `-p`
- *  (`--project`), else the `tsconfig.json` of its directory, but where it names files of its
- *  own, `--showConfig` or `--listFilesOnly`. A `bun run` whose next word is an option is
- *  followed no further. Each package with no BUILD.bazel, and each script a target runs that its
- *  manifest does not hold, is said as UNKNOWN through `say`. */
+ *  so neither compiles a program here; nor does a project whose own options, with every `extends`
+ *  read, set `noCheck`. Any other `tsc` compiles the project of its `-p` (`--project`), else the
+ *  `tsconfig.json` of its directory, but where it names files of its own, `--showConfig` or
+ *  `--listFilesOnly`. A `bun run` whose next word is an option is followed no further. Each
+ *  package with no BUILD.bazel, and each script a target runs that its manifest does not hold, is
+ *  said as UNKNOWN through `say`. */
 function ciCompiled(root: string, say: (line: string) => void): Compiled[] {
   const { steps, missing } = bazelSteps(root);
   for (const pkg of missing) {
@@ -217,9 +218,8 @@ function ciCompiled(root: string, say: (line: string) => void): Compiled[] {
         if (walked.has(config)) return;
         walked.add(config);
         const parsed = parseProgram(config);
-        if (parsed.references.length === 0 || parsed.roots.length > 0) {
-          compiled.push({ project: config, target });
-        }
+        const stands = parsed.references.length === 0 || parsed.roots.length > 0;
+        if (stands && parsed.options.noCheck !== true) compiled.push({ project: config, target });
         for (const reference of parsed.references) walk(reference);
       };
       for (const project of named.length > 0 ? named : ["."]) walk(projectFile(cwd, project));
@@ -228,10 +228,8 @@ function ciCompiled(root: string, say: (line: string) => void): Compiled[] {
     if (args.some((arg) => arg === "--showConfig" || arg === "--listFilesOnly")) return;
     const flag = args.findIndex((arg) => arg === "-p" || arg === "--project");
     if (flag === -1 && args.some((arg) => !arg.startsWith("-"))) return;
-    compiled.push({
-      project: projectFile(cwd, flag === -1 ? "." : (args[flag + 1] ?? ".")),
-      target,
-    });
+    const project = projectFile(cwd, flag === -1 ? "." : (args[flag + 1] ?? "."));
+    if (parseProgram(project).options.noCheck !== true) compiled.push({ project, target });
   };
   const follow = (
     dir: string,
