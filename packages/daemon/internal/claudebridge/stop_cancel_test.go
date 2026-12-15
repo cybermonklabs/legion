@@ -1051,3 +1051,108 @@ func TestAStopSettledAtItsBoundByRuleBAnswersWithAWithdrawalPending(t *testing.T
 		t.Fatalf("the bridge wrote G %d times and H %d times, want never:\n%s", g, h, claudeRead(r.recorded()))
 	}
 }
+
+// A stop whose interrupt Claude Code answered, and whose step has no result by its bound, answers
+// from the withdrawals it has made. A claude-envoy 7.3.0 card waits on Dispatch's read, so the stop
+// withdraws it in the batch it makes durable before its interrupt. Where that batch is durable
+// before the bound, the card is answered withdrawn then, and at the bound the stop has stopped its
+// turn. G, a marked line of a person's Send, and H, claude-envoy 7.3.0's line of another Send,
+// wait in the bridge's queue: the stop withdraws G at once and H once H's record is durable, and is
+// answered stopped, naming the card's Send and G, not H, whose record the held syncs keep pending;
+// once that record is durable H is withdrawn, unnamed, and its withdrawal is posted to Dispatch.
+// Where the journal holds the batch past the bound the stop has withdrawn nothing: it is answered
+// not_taken, and once the batch is durable the card is answered withdrawn and its Send's
+// withdrawal posted to Dispatch, which no answer told. No Send the stop withdrew runs. A head that
+// answers such a stop not_taken whatever it withdrew denies a withdrawal it made, and one that
+// never posts a withdrawal no answer named leaves Dispatch without it.
+func TestAStopWhoseInterruptIsAnsweredButWhoseStepHasNoResultAnswersFromItsWithdrawals(t *testing.T) {
+	const hMessage = "7a1f3c5e-2b4d-4e6f-8a9b-0c1d2e3f4a5b"
+	for _, durable := range []bool{true, false} {
+		t.Run(map[bool]string{true: "the card's withdrawal is durable", false: "the journal holds the batch"}[durable], func(t *testing.T) {
+			held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead {
+				return WithdrawalRead{Err: errors.New("Dispatch cannot be reached")}
+			}}
+			files, clock := &journalFiles{}, &stopClock{}
+			files.holdSyncs(t)
+			holding(files, false)
+			// Where the batch is not durable by the bound, the store stalls on the stop's
+			// withdrawals alone, as a store that stalls at the press does.
+			sink := &stopStallStore{kind: JournalWithdrawn, entered: make(chan struct{}), release: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(sink.release) })
+			r := cancelRig(t, clock, func(cfg *Config) {
+				cfg.Held, cfg.journalFile = held, files.open
+				if !durable {
+					cfg.JournalSink = sink
+				}
+			})
+			// Registered after the rig, so that it runs before the rig waits for the bridge to end:
+			// a case that fails early still lets the store, the syncs and the turn go on.
+			t.Cleanup(func() {
+				release()
+				freeHeldSyncs(files)
+				_ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "no-result"), nil, 0o600)
+			})
+			w := r.idleWatch()
+			cards := r.dialInbox()
+			cards.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card must not run")))
+			r.logged("Envoy delivery " + releasedCardEvent + " is held: Dispatch's record of Dispatch message " + releasedCardMessage + " cannot be read")
+			fc := r.dialInbox()
+			fc.writeLine(marked("f", cancelF, "cancelscript queued,started,init,echo,line:F-started,waitinterrupt,gate:no-result,aborted:self"))
+			turn := w.turnState("watch", true)
+			r.logged(notJSONLogged("F-started"))
+			var g, h *inboxClient
+			if durable {
+				g = r.dialInbox()
+				g.writeLine(marked("g", cancelG, "say G must not run"))
+				r.logged("Envoy delivery g waits for the next step")
+				h = r.dialInbox()
+				h.writeLine(releasedSendLine(hMessage, "say H must not run"))
+				r.logged("Envoy delivery " + hMessage + " waits for the next step")
+			}
+			withdrawn := "withdrawn by a stop of turn " + turn
+			stop := r.requestStop("stop", turn)
+			if durable {
+				r.waitInterrupts(1)
+				cards.withdrawnAnswer(releasedCardEvent)
+				holding(files, true)
+			} else {
+				testwait.Receive(t, "the store to hold the stop's records", sink.entered)
+				clock.raise(pressBound)
+				r.waitInterrupts(1)
+			}
+			r.waitFor("Claude Code to answer the interrupt", func() bool { return strings.Contains(r.recorded(), "interrupt observed") })
+			stop.noAnswer()
+			clock.raise(turnStopTimeout)
+			var got unansweredStopAnswer
+			stop.readLine(&got)
+			if durable {
+				if got.ID != "stop" || !got.OK || got.Outcome != "stopped" || got.Unanswered ||
+					!slices.Equal(slices.Sorted(slices.Values(got.Withdrawn)), []string{releasedCardMessage, "dispatch-g"}) {
+					t.Fatalf("the stop was answered %+v at its bound, want stopped naming the card's Send %s and G's dispatch-g, not H's %s, whose record is pending", got, releasedCardMessage, hMessage)
+				}
+				g.deliveryAnswer("g", withdrawn, "withdrawn")
+				sync := heldSyncWithin(t, r, files, JournalWithdrawn, heldTag(hMessage))
+				h.noAnswer()
+				holding(files, false)
+				sync.free()
+				h.deliveryAnswer(hMessage, withdrawn, "withdrawn")
+				r.reported(held, heldCall{method: "WithdrawalReply", message: hMessage, why: withdrawn})
+			} else {
+				if got.ID != "stop" || !got.OK || got.Outcome != "not_taken" || got.Withdrawn != nil || got.Unanswered {
+					t.Fatalf("the stop was answered %+v at its bound, want not_taken: none of its withdrawals is durable", got)
+				}
+				cards.noAnswer()
+				release()
+				cards.withdrawnAnswer(releasedCardEvent)
+				reply := heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: withdrawn}
+				if !testwait.Holds(5*time.Second, 5*time.Millisecond, func() bool { return slices.Contains(held.taken(), reply) }) {
+					t.Fatalf("the card's Send was withdrawn after a not_taken answer and its withdrawal was never posted to Dispatch: %+v", held.taken())
+				}
+			}
+			r.release("no-result")
+			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return strings.Contains(claudeRead(r.recorded()), "must not run") }) {
+				t.Fatalf("Claude Code read a Send the stop withdrew:\n%s", claudeRead(r.recorded()))
+			}
+		})
+	}
+}

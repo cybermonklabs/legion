@@ -616,7 +616,13 @@ func (b *bridge) expireStopIfReady() {
 // its answer says the interrupt had no answer (unanswered); one that names none is answered
 // not_taken (answerStop). One that stopped a turn ahead of its step's frame, which waits only on
 // the stop's cancel, settles as at that turn's result (stoppedAnotherTurn), answered at once
-// (settleAtBound). Otherwise it is answered not_taken, withdrawing nothing.
+// (settleAtBound). One whose interrupt Claude Code answered and that has withdrawn a Send already
+// stopped its turn, as at a result (stopsTurn): it withdraws what it captured queued and is
+// answered stopped at once, naming those and the Sends whose withdrawals are durable
+// (answerAtBound); not_taken would deny a withdrawal that was made, and Dispatch records a
+// withdrawal only from a stopped answer. Otherwise it is answered not_taken, withdrawing nothing;
+// a withdrawal of it still waiting for its record is made once that record is durable, unnamed
+// (expireRecords).
 func (b *bridge) expireStop() {
 	p := b.pendingStop
 	if b.stoppedAnotherTurn(p) {
@@ -627,7 +633,18 @@ func (b *bridge) expireStop() {
 		b.startQueued()
 		return
 	}
+	if p != nil && !p.held && p.interruptAnswered && !b.claudeExited && len(p.withdrawn) > 0 {
+		b.log.Printf("stop %s has no result of its step within its bound, and has withdrawn a Send: it stopped its turn", p.requests[0].id)
+		b.pendingStop = nil
+		p.outcome = "stopped"
+		b.withdrawForStop(p, true)
+		b.answerAtBound(p)
+		return
+	}
 	if p == nil || p.held || !p.pressed || p.interruptFrom == 0 || p.interruptAnswered || b.claudeExited {
+		if p != nil && !p.held {
+			b.expireRecords(p)
+		}
 		b.dropStop("not_taken", nil)
 		return
 	}
