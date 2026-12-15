@@ -21,10 +21,13 @@ const DaemonAPIFirstFloor = 293
 // one outside that range is relaunched onto the current plugin (supervise.ServesPlugin), so an
 // entry that adds to the contract relaunches no session. A change raises it the way it raises
 // DaemonAPIFloor, by naming its own entry here, when the daemon can no longer serve a plugin
-// older than that entry. It names the entry that made staleness a floor: before that entry every
-// contract but the daemon's own was stale, so no older plugin was ever served under this rule. It
-// is never below ServingFloor, the oldest contract the daemon shapes an answer for.
-func PluginFloor() int { return entryNumber(pluginServingFloorContract) }
+// older than that entry. It names suspension-removed, the newest entry of the release that made
+// staleness a floor: each entry that release adds from plugin-serving-floor on changes what a
+// session must do (the role makes its task's working copy with `legion working-copy`, a task keeps
+// one delivery id across its sends, no agent is suspended alone), so the daemon serves no plugin
+// that speaks one of them, and no release carries a plugin at any of them. It is never below
+// ServingFloor, the oldest contract the daemon shapes an answer for.
+func PluginFloor() int { return entryNumber(suspensionRemovedContract) }
 
 // This file is the history of DaemonAPIVersion (contracts.go), the contract this daemon speaks
 // with the Legion plugin (@sjawhar/pi-legion): the claim, credential, workflow, controller and

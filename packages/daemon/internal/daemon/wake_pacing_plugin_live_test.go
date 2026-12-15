@@ -270,12 +270,13 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 	}
 	wakePluginCommand(r, oldRoot, "git", "diff", "--exit-code", "HEAD", "--", "packages", "scripts", "skills", "bun.lock", "package.json")
 	oldContract, err := strconv.Atoi(wakePluginCommand(r, oldRoot, "bash", "scripts/daemon-contract.sh"))
-	// The floor is read from the build's numbering, as lookIDOldContract reads its entry, so the
-	// guide's control on a main with no plugin-serving-floor entry still compiles; there the bound
-	// is the daemon's own contract, since that daemon judges staleness by equality.
+	// The floor is read from the build's numbering, the number of the entry api.PluginFloor names, as
+	// lookIDOldContract reads its entry, so the guide's control on a main with no such entry still
+	// compiles; there the bound is the daemon's own contract, since that daemon judges staleness by
+	// equality.
 	floor := api.DaemonAPIVersion()
 	for _, entry := range api.NumberedEntries() {
-		if entry.Slug == "plugin-serving-floor" {
+		if entry.Slug == "suspension-removed" {
 			floor = entry.Number
 		}
 	}

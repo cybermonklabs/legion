@@ -524,6 +524,32 @@ func TestAPluginAtOrAboveTheFloorIsServedAndOneBelowItIsStale(t *testing.T) {
 	}
 }
 
+// The release that made staleness a floor serves no plugin older than its newest entry: each entry
+// it adds from plugin-serving-floor on changes what a session must do (W9's stable delivery id
+// among them), so a session whose plugin speaks one of them is relaunched rather than served as a
+// plugin it is not. A plugin at suspension-removed, that newest entry, is served.
+func TestThePluginFloorServesNoEntryOfItsReleaseBelowSuspensionRemoved(t *testing.T) {
+	floor, daemon := PluginFloor(), DaemonAPIVersion()
+	checked := 0
+	for _, entry := range registeredEntries {
+		if entry.id < pluginServingFloorContract || entry.id >= suspensionRemovedContract {
+			continue
+		}
+		checked++
+		if contract := entryNumber(entry.id); supervise.ServesPlugin(contract, floor, daemon) {
+			t.Errorf("a plugin at %s, contract %d, is served under the floor %d and this daemon's %d, want it relaunched",
+				entry.fileName(), contract, floor, daemon)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no entry of this build sorts from plugin-serving-floor up to suspension-removed: this proves nothing")
+	}
+	if newest := entryNumber(suspensionRemovedContract); !supervise.ServesPlugin(newest, floor, daemon) {
+		t.Errorf("a plugin at suspension-removed, contract %d, is not served under the floor %d and this daemon's %d, want it served",
+			newest, floor, daemon)
+	}
+}
+
 // refusalSentence is the sentence of a refusal answered with status, in either shape a route
 // refuses with: a claim route's {"error": …} or a Failure that adds a code.
 func refusalSentence(t *testing.T, answer *httptest.ResponseRecorder, status int) string {

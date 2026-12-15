@@ -3,7 +3,9 @@ body: |-
   A new plugin contract relaunches no running session. The daemon serves every plugin at or
   above its serving floor (`PluginFloor`) and not above its own contract, shaping each answer for
   the contract the session speaks; only a release that raises the floor makes a session stale.
-  The floor is contract entry 20261214075104 (`plugin-serving-floor`), which records the change.
+  Contract entry 20261214075104 (`plugin-serving-floor`) records the change. The floor is this
+  release's newest entry, 20261215015351 (`suspension-removed`), since each entry the release adds
+  from `plugin-serving-floor` on changes what a session must do.
   A stale registration's 409 now says "a session on a plugin contract below this daemon's floor
   that does not register again is served until the daemon's next task to it, which relaunches
   it".

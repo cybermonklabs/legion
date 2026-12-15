@@ -2,7 +2,7 @@ package api
 
 // 20261214075104 plugin-serving-floor: a plugin is stale only below the daemon's serving floor
 // (PluginFloor), or above the daemon's own contract, where it was stale at every contract but the
-// daemon's own. The floor is this entry's number, and a later release raises it, by naming its own
+// daemon's own. The floor was this entry's number, and a later release raises it, by naming its own
 // entry there, only when it stops serving an older plugin; an entry that adds to the contract
 // moves the daemon's contract and not the floor, so it relaunches no running session. A session at
 // or above the floor is served as it is: its calls and its registration are answered as a current
