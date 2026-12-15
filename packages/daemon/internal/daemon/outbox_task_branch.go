@@ -165,7 +165,7 @@ func (r *outbox) joinBranch(ctx context.Context, row record.OutboxRow, kept map[
 	if err != nil {
 		return nil, err
 	}
-	heads, err := r.needHeads(ctx, github, repo, row, kept, issue.Key, needs)
+	heads, err := r.needHeads(ctx, github, repo, row, kept, needs)
 	if err != nil {
 		return nil, err
 	}
@@ -220,14 +220,14 @@ func (r *outbox) joinBranch(ctx context.Context, row record.OutboxRow, kept map[
 // keeps no head: every row of the task moves the join branch, but the lifecycle lane runs one row
 // of an issue at a time, so the join branch's head after this run's merges of the needs is the
 // work to merge.
-func (r *outbox) needHeads(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, row record.OutboxRow, kept map[string]string, issue string, needs []record.PlanTask) (map[string]string, error) {
+func (r *outbox) needHeads(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, row record.OutboxRow, kept map[string]string, needs []record.PlanTask) (map[string]string, error) {
 	heads := maps.Clone(kept)
 	if heads == nil {
 		heads = map[string]string{}
 	}
 	read := false
 	for _, need := range needs {
-		branch := need.BranchOf(issue)
+		branch := need.BranchOf(row.Issue)
 		if heads[branch] != "" {
 			continue
 		}
@@ -254,10 +254,10 @@ func (r *outbox) needHeads(ctx context.Context, github githubrest.Client, repo g
 		return nil, err
 	}
 	if !held {
-		return nil, fmt.Errorf("keep the needs' heads on task branch row %d of %s: %w", row.ID, issue, record.ErrOutboxLeaseLost)
+		return nil, fmt.Errorf("keep the needs' heads on task branch row %d of %s: %w", row.ID, row.Issue, record.ErrOutboxLeaseLost)
 	}
 	if !saved {
-		r.log.Info("outbox task branch row has a newer row of its task; joins the needs as they stand, keeping no head", "row", row.ID, "issue", issue)
+		r.log.Info("outbox task branch row has a newer row of its task; joins the needs as they stand, keeping no head", "row", row.ID, "issue", row.Issue)
 	}
 	return heads, nil
 }
