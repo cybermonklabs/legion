@@ -657,6 +657,76 @@
       "test": "TestLean_agent_available"
     },
     {
+      "name": "Workflow.start_point_coverage",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_start_point_coverage"
+    },
+    {
+      "name": "Workflow.staleBy_duplicate_ids",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_staleBy_duplicate_ids"
+    },
+    {
+      "name": "Workflow.inputReturn_step",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_inputReturn_step"
+    },
+    {
+      "name": "Workflow.inputReturns_trace",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_inputReturns_trace"
+    },
+    {
+      "name": "Workflow.attesting_pass_waits",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_attesting_pass_waits"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_12",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_12"
+    },
+    {
+      "name": "Workflow.mootAgentTask_spec",
+      "module": "Cores.Workflow.ProofsAttest",
+      "test": "TestLean_mootAgentTask_spec"
+    },
+    {
+      "name": "Workflow.staleWait_eq",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_staleWait_eq"
+    },
+    {
+      "name": "Workflow.agentBusy_iff",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_agentBusy_iff"
+    },
+    {
+      "name": "Workflow.waitReady_iff",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_waitReady_iff"
+    },
+    {
+      "name": "Workflow.runsUnder_iff",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_runsUnder_iff"
+    },
+    {
+      "name": "Workflow.taskWithId_eq",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_taskWithId_eq"
+    },
+    {
+      "name": "Workflow.taskWithId_any",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_taskWithId_any"
+    },
+    {
+      "name": "Workflow.sameAgent_iff",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_sameAgent_iff"
+    },
+    {
       "name": "Workflow.Witnesses.live_hold_keeps_record_and_obligations",
       "module": "Cores.Workflow.Witnesses.Restated",
       "test": "TestLean_Witnesses_live_hold_keeps_record_and_obligations"
@@ -710,6 +780,16 @@
       "name": "Workflow.enter_attests",
       "module": "Cores.Workflow.ProofsReturn",
       "test": "TestLean_enter_attests"
+    },
+    {
+      "name": "Workflow.enter_append",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_enter_append"
+    },
+    {
+      "name": "Workflow.enter_shape",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_enter_shape"
     },
     {
       "name": "Workflow.Faults.ReturnOweFailure.refutes_first",
