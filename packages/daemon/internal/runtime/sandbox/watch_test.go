@@ -36,8 +36,9 @@ func next(t *testing.T, observations <-chan runtime.Observation) runtime.Observa
 }
 
 // sameReport is whether b is a repeat of a: the same verdict about the same incarnation. Observe
-// evaluates a claim again whenever anything about its Sandbox or pod reaches the runtime (Observe's
-// doc), and only Gone and NotRecordedProcess take a claim out of the watch, so an Alive, an
+// evaluates a claim again whenever anything about its Sandbox, its pod or its launcher's state
+// reaches the runtime (Observe's doc), and only Gone and NotRecordedProcess take a claim out of the
+// watch, so an Alive, an
 // Uncertain or a StaleAddress may come again at its recorded locator: before a change a test makes
 // reaches the runtime, or, since the runtime evaluates the smallest marked claim first
 // (nextDirty), before another claim's first report. A loaded machine makes a repeat more likely,

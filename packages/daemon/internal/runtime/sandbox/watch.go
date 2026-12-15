@@ -240,8 +240,9 @@ func (r *Runtime) logLiveDispatchTokens(live int, moved bool) {
 }
 
 // Observe reports on every watched claim: each one at once, again whenever its Sandbox or pod
-// changes, and every claim again each probe interval. Every observation carries the recorded
-// locator, whatever pod it saw, so the supervisor's incarnation fence holds (B3). Gone and
+// changes or its launcher reports its state (launcherReported), and every claim again each probe
+// interval. Every observation carries the recorded locator, whatever pod it saw, so the
+// supervisor's incarnation fence holds (B3). Gone and
 // NotRecordedProcess are final for an incarnation, so once one is delivered the claim leaves the
 // watch; Alive and Uncertain stay. The recorded incarnation is read again after each evaluation,
 // and a verdict whose locator stopped being the claim's recorded one meanwhile — Suspend, Release,
