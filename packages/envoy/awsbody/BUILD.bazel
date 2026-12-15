@@ -15,6 +15,7 @@ go_test(
         "forced_close_order_test.go",
     ],
     embed = [":awsbody"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/testwait",
         "@com_github_aws_aws_sdk_go_v2//aws",

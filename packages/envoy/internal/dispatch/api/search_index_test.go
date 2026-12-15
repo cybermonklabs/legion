@@ -1538,10 +1538,20 @@ var searchMeaningArmKinds = map[string]string{
 
 // growWithTheData adds to fixture two thousand issues of its project and two thousand each of
 // comments, asks and messages on them, none holding documentSearchWord, and five blocks of each of
-// its two thousand documents, and analyzes the database, so each of those tables holds as many
-// rows as its documents do or more. They are written as SQL, as newDocumentSearchFixture writes
-// its documents, and the tables' own triggers fill each row's search vector. A block written so
-// names no graph node, which the ask arms' test of a block (askBlockNodeSQL) does not read.
+// its two thousand documents, and analyzes the database once search_items holds them, so each of
+// those tables holds as many rows as its documents do or more and the planner's statistics say
+// so. They are written as SQL, as newDocumentSearchFixture writes its documents, and the tables'
+// own triggers fill each row's search vector. A block written so names no graph node, which the
+// ask arms' test of a block (askBlockNodeSQL) does not read.
+//
+// These writes reach search_items through search_items_queue, which the fixture's test server
+// runs no worker to drain, so the queue is drained before the analyze and the analyze sees every
+// row (drainSearchItems). Analyzed before the drain, search_items kept an empty table's statistics
+// until an autovacuum pass analyzed it again, and a pass part way through the drain, with the
+// documents and issues in and the comments not yet, records almost no comment. Under those
+// statistics the generic plan of a statement for comments alone (set 27) reads search_items
+// through a hashed scan of every comment's row in search_items_kind_written_at, not one row by its
+// key in search_items_pkey, which requireSearchItemsReadThroughTheCount refuses.
 func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 	t.Helper()
 	ctx := context.Background()
@@ -1577,6 +1587,7 @@ func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 			t.Fatalf("seed %s: %v", bulk.what, err)
 		}
 	}
+	drainSearchItems(t, ctx, fixture.database)
 	if _, err := fixture.database.Pool.Exec(ctx, "analyze"); err != nil {
 		t.Fatalf("analyze the grown fixture: %v", err)
 	}

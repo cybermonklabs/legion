@@ -375,14 +375,17 @@ func takesContextFirst(info *types.Info, call *ast.CallExpr) bool {
 
 // contextDerivations are the functions the daemon's transaction bodies derive a context with, each
 // named by its one kind of caller: intake.OpenSettlers, the run settlers that ApplyFact, the
-// reconcile (reconcileListing) and the outbox's settling bodies open on their own context; and
-// intake.beforeNextFact, which ApplyFact's body uses for the hooks that run before the next fact.
-// Each takes a context first and answers, as its first result, that context with its hooks added,
-// so the context it answers is still in the body's commit scope. A derivation no body uses is not
-// admitted: the body that first needs one names it here.
+// reconcile (reconcileListing) and the outbox's settling bodies open on their own context;
+// intake.beforeNextFact, which ApplyFact's body uses for the hooks that run before the next fact;
+// and intake.withRecording, which ApplyFact's body uses to carry the fact's recording to its
+// handlers (intake.NoteRecorded). Each takes a context first and answers, as its first result, that
+// context with its hooks or its value added, so the context it answers is still in the body's
+// commit scope. A derivation no body uses is not admitted: the body that first needs one names it
+// here.
 var contextDerivations = []string{
 	modulePath + "/internal/intake.OpenSettlers",
 	modulePath + "/internal/intake.beforeNextFact",
+	modulePath + "/internal/intake.withRecording",
 }
 
 // bodyContexts is what R4 admits as a context argument in one transaction body: the body's own

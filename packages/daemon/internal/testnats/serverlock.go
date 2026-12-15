@@ -21,12 +21,14 @@ func lockKey(url string) string {
 }
 
 // lockExternal holds the external server at url for t under its lock, waiting while a test of
-// another binary holds it, and returns its release. The wait ends at testwait.Context's end, and
-// then fails t.
+// another binary holds it, and returns its release. The wait gives up testwait.Margin before the
+// test binary's deadline, as testwait.Context ends, and then fails t; under -timeout 0 it never
+// gives up.
 func lockExternal(t testing.TB, url string) (release func()) {
 	t.Helper()
 	name := externalLockName(url)
 	end := testwait.Context(t)
+	began := time.Now()
 	waiting := false
 	for {
 		release, held, err := tryLockExternal(name)
@@ -42,7 +44,7 @@ func lockExternal(t testing.TB, url string) (release func()) {
 		}
 		select {
 		case <-end.Done():
-			t.Fatalf("testnats: a test of another binary still holds %s, the lock on the external NATS server %s, at this binary's deadline", name, url)
+			t.Fatalf("testnats: gave up after %s waiting for %s, the lock on the external NATS server %s, which a test of another binary still holds: the wait gives up %s before the test binary's deadline", time.Since(began).Round(time.Millisecond), name, url, testwait.Margin)
 		case <-time.After(lockPoll):
 		}
 	}

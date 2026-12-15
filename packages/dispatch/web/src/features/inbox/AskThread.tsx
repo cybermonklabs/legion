@@ -480,7 +480,7 @@ export function AskReplyComposer({
       ask,
       inboxSend: inInbox,
       questionWords: question.line(),
-      text: draft.text.trim(),
+      text: draft.text,
     });
   };
 

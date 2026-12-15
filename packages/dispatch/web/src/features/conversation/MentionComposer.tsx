@@ -173,6 +173,7 @@ import {
 } from "./composer-words";
 import { draftSource, useDraftPills } from "./draft-pills";
 import { sendOnEnter } from "./held-composer";
+import { heldText } from "./held-sends";
 import type { GoneReplyWords, KeptReplyWords } from "./KeptReply";
 import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "./MentionField";
 import { OutlineKindChips } from "./OutlineKindChips";
@@ -930,7 +931,7 @@ export function MentionComposer({
       edit !== undefined &&
       held.status === "refused" &&
       offeredBesideComment(held.request, held.refusal)
-        ? offerRefused(held.draft.draft)
+        ? offerRefused(heldText(held))
         : replaceDraft(held.draft.draft),
   });
   const inInbox = outgoing.inboxThreadId !== undefined;
