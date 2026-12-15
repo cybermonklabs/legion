@@ -22,8 +22,8 @@ import (
 // before intake.ScopeOf gave such an update the exclusive barrier it took its tree's key, was
 // refused and ran again (or, for an issue the daemon does not record, was refused at the take).
 // The fourth type, a review App approval that moves its issue out of reviewing, is measured in the
-// load cell; its scope is held by intake's TestEveryFactTypeHasItsScope. Only a fallback the runner
-// logs fails this test: a fact whose handlers answer an error or a refusal is logged, not judged.
+// load cell. Only a fallback the runner logs fails this test: a fact whose handlers answer an error
+// or a refusal is logged, not judged.
 func TestTheLoadMixsFactsRunUnderTheirScopes(t *testing.T) {
 	// Not parallel: the default logger, where the runner writes each fallback, is the process's.
 	const holder, line, child, unrecorded = "CAPTURE-1", "CAPTURE-2", "CAPTURE-3", "CAPTURE-50"

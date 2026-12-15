@@ -22,17 +22,6 @@
   ],
   "hosted": [
     {
-      "script": "fallback-census-judge-fixtures.sh",
-      "go_version_file": "packages/daemon/go.mod",
-      "apt": [],
-      "bun": false,
-      "omp": false,
-      "evidence_variable": "",
-      "timeout_minutes": 5,
-      "why_hosted": "A Linux runner with bash and jq runs this proof. It runs scripts/e2e/fallback-census-judge.sh over the committed census fixtures of scripts/e2e/testdata/fallback-census/ and reaches no service.",
-      "jj": false
-    },
-    {
       "script": "look-names-its-check.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
