@@ -1113,6 +1113,36 @@ test("an entry row that adds one enumerated value twice is refused, naming the e
   }
 });
 
+// A route an entry removes answers `410 ROUTE_REMOVED` and serves no answer, so the build's table
+// no longer names it on an answer's row, though the composed rows keep it: an entry fixture adds
+// routes to a row and edits none it holds. The census of the client's parse sites reads that
+// table. The composed row still naming the routes is the control that the table did the dropping.
+test("the build's table serves no answer on a route an entry removed", () => {
+  const removed = ["POST /legion/v1/agents/resume", "POST /legion/v1/agents/suspend"];
+  const build = daemonApiRecords(fixtureDir);
+  const served = build.answers.find((row) => row.id === "agent-action")?.routes;
+  expect(served).toEqual(["POST /legion/v1/agents/stop", "POST /legion/v1/agents/retry"]);
+  for (const route of removed) {
+    expect(build.requests.filter((request) => request.contract === build.contract).map((request) => request.route)).not.toContain(route);
+  }
+  const base: ContractRecords = {
+    contract: build.last,
+    records: build.records.filter((record) => record.contract === build.last),
+    requests: build.requests.filter((request) => request.contract === build.last),
+    answers: JSON.parse(readFileSync(path.join(fixtureDir, "answers.json"), "utf8")),
+    enumeratedFields: JSON.parse(readFileSync(path.join(fixtureDir, "enumerated-fields.json"), "utf8")),
+  };
+  const entries = entryFixtures(path.join(fixtureDir, "contracts"), true).map((file, rank) => ({
+    name: file.name,
+    number: build.last + rank + 1,
+    fixture: file.fixture,
+  }));
+  const composedRow = composeEntries(base, entries).at(-1)?.answers.find((row) => row.id === "agent-action");
+  for (const route of removed) {
+    expect(composedRow?.routes).toContain(route);
+  }
+});
+
 // An entry opens a row of `enumerated-fields.json` that a row before it declares and no entry
 // before it opened, as the daemon's gate requires (`withEnumeratedRows` in `internal/api`): a row
 // no record before it declares is refused, naming the entry, and so is an entry that opens a row

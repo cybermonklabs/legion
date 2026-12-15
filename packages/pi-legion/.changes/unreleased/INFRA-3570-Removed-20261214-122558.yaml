@@ -1,6 +1,6 @@
 kind: Removed
 body: |-
-  The controller's `legion` tool no longer has the `suspend` and `resume_agent` operations, since the daemon removed their routes (daemon API contract entry `20261214081740`, `suspension-removed`); the plugin speaks the daemon API contract that includes that entry. Its four actions on an agent are `fresh_session`, `compact`, `stop` and `retry`, and its description no longer names a suspension that holds against the daemon's rules: to stop an issue's work the controller moves the issue to `backlog` with `set_status`, and to start a suspended role again it uses `fresh_session`, or `stop` and then `retry`.
+  The controller's `legion` tool no longer has the `suspend` and `resume_agent` operations, since the daemon removed their routes (daemon API contract entry `20261215015351`, `suspension-removed`); the plugin speaks the daemon API contract that includes that entry. Its four actions on an agent are `fresh_session`, `compact`, `stop` and `retry`, and its description no longer names a suspension that holds against the daemon's rules: to stop an issue's work the controller moves the issue to `backlog` with `set_status`, and to start a suspended role again it uses `fresh_session`, or `stop` and then `retry`.
 time: 2026-12-14T12:25:58Z
 custom:
     Issue: INFRA-3570

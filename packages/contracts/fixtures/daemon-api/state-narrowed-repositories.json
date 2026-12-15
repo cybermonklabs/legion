@@ -420,10 +420,6 @@
         "index": 1,
         "admittedAt": "2126-09-21T19:05:26Z"
       },
-      "why": {
-        "state": "claim_stopped",
-        "reason": "Its phase is held and its implementer is stranded at failed, so nothing will wake it."
-      },
       "architectStalls": [
         "claim-unreachable"
       ],
@@ -731,10 +727,6 @@
         "index": 3,
         "admittedAt": "2126-09-22T08:14:52Z"
       },
-      "why": {
-        "state": "claim_stopped",
-        "reason": "Its phase is reviewing and its tree's architect claim is stranded at suspended, so nothing will wake it."
-      },
       "mergeWait": {
         "waitsOn": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
         "headUpdatedAt": "2126-09-22T08:58:40Z",
@@ -834,10 +826,6 @@
       "slot": {
         "index": 4,
         "admittedAt": "2126-09-19T10:27:44Z"
-      },
-      "why": {
-        "state": "claim_stopped",
-        "reason": "Its phase is reviewing and its tree's architect claim is stranded at retired, so nothing will wake it."
       },
       "mergeWait": {
         "waitsOn": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
@@ -996,10 +984,6 @@
       "slot": {
         "index": 7,
         "admittedAt": "2126-09-22T07:41:20Z"
-      },
-      "why": {
-        "state": "claim_stopped",
-        "reason": "Its phase is held and its checker is stranded at failed, so nothing will wake it."
       },
       "treeMovedAt": "2126-09-22T08:12:47Z",
       "quietHours": 1.0869444444444445

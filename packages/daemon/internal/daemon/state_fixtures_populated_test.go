@@ -335,6 +335,9 @@ func populatedRecord(s *seeding) {
 	} {
 		s.in("the slot of "+slot.Issue, func(ctx context.Context, tx pgx.Tx) error { return s.records.PutSlot(ctx, tx, slot) })
 	}
+	s.in("the time LEGION-210's hold began", func(ctx context.Context, tx pgx.Tx) error {
+		return s.records.MarkHoldBegan(ctx, tx, "LEGION-210", at(22, 8, 55, 0))
+	})
 	// The promotion of each root it started opened that root's tree (record.Store.OpenTreeLifecycle).
 	// LEGION-207's stays open while its tree lingers: the outbox reserves its cleanup when the linger
 	// ends (outbox's reservedTreeClose).

@@ -1,6 +1,6 @@
 package api
 
-// 20261214081740 suspension-removed: no single agent is suspended or resumed on its own any more,
+// 20261215015351 suspension-removed: no single agent is suspended or resumed on its own any more,
 // and the state no longer reports claims nothing will wake. To stop an issue's work, a person or
 // the controller moves the issue to backlog. So the controller's `POST /legion/v1/agents/suspend`
 // and `/resume`, and the operator's `POST /legion/v1/operator/claims/{token}/suspend` and
@@ -10,7 +10,7 @@ package api
 // No answer serves `operator` or `controller` as `suspendedBy` or `suspensionHeldBy` again, nor
 // `claim_stopped` as an issue's `why.state`; the readers of older contracts still admit those
 // words, so their domains stay as recorded.
-const suspensionRemovedContract = 20261214081740
+const suspensionRemovedContract = 20261215015351
 
 func init() {
 	registerEntry(contractEntry{

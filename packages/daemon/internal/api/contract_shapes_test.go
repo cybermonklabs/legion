@@ -2602,8 +2602,8 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 // entry that stopped it. The suspension-removed entry serves a caller below it `strandedClaims: []`
 // (withStrandedClaimsStandIn), so no body carries a stranded entry's role or state.
 var keyPathsNoLongerWritten = map[string]string{
-	"strandedClaims.*.role":  "suspension-removed (20261214081740)",
-	"strandedClaims.*.state": "suspension-removed (20261214081740)",
+	"strandedClaims.*.role":  "suspension-removed (20261215015351)",
+	"strandedClaims.*.state": "suspension-removed (20261215015351)",
 }
 
 // sortedAnswerFields is the keys of fields, by answer, then by type, then by field name.

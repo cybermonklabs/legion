@@ -771,7 +771,7 @@ const legionWaitingLineView = z.object({
  * the sentence of whichever holds the issue, so an issue carries one answer and never two. `state`
  * is a `z.enum` for the reason `part` and `kind` above are, and it arrives with the line's own
  * `partPlace` and the rest of its fields at contract 85. `claim_stopped`, a claim nothing would
- * wake, is served by no daemon from the suspension-removed entry (20261214081740) on; the
+ * wake, is served by no daemon from the suspension-removed entry (20261215015351) on; the
  * enumeration still names it, as the daemon's row of the field does, because every reader from
  * contract 85 on admits it. */
 const legionWhyView = z.object({
