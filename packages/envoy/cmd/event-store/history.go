@@ -11,20 +11,30 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// `event-store history` copies, once, the rows Dispatch's Postgres wrote before the writer's first
-// stored message into events.dispatch_history_by_issue, each row as its JSON beside its table and
-// id. Its cut for a table is the publish time of the oldest message events.bus holds in the capture
-// family that carries that table's facts after it. It reads the front door's history route only, as
-// the ClickHouse login that route names, and keeps no state of its own: a restart reads, for each
-// table, the highest id it stored and goes on after it.
+// `event-store history` copies, once, the rows Dispatch's Postgres wrote before the bus began
+// carrying their writes into events.dispatch_history_by_issue, each row as its JSON beside its
+// table and id. A table's cut is the publish time of the oldest message events.bus holds on the
+// subjects that carry the table's writes, plus a clock margin (cutSources); legion_observations,
+// which Dispatch writes after the daemon publishes, is cut per project instead
+// (observationCuts). A row written before its cut is copied: a row is written before its message
+// is published, so a row whose message the stream no longer held when the writer started is
+// written before the cut and never lost. A row both the copy and the bus hold is read once, from
+// the bus, matched by the id each copied row carries. It reads the front door's history route only,
+// as the ClickHouse login that route names, and keeps no state of its own: a restart reads, for
+// each table, the highest id it stored and goes on after it.
 
 // historyTarget is ordered by issue first, so one issue's timeline reads its history rows alone.
 const historyTarget = "events.dispatch_history_by_issue"
@@ -36,41 +46,113 @@ const (
 	// the table's primary key from the last row read, so it stays well inside the read-only login's
 	// statement timeout however many rows lie after the cut. workflow_nodes is read in the byte order
 	// of kind/id, the order ClickHouse compares its stored source_id in, which its primary key does
-	// not hold, so each of its reads scans and sorts the whole table.
+	// not hold, and pull_requests in the order of a key no table holds, so each of their reads scans
+	// and sorts the whole table.
 	historyPageRows = 5000
 	// historyRequestBytes is the most body bytes one insert carries: far below the front door's body
 	// limit, and an insert of that size uses a small part of the history profile's fixed memory and
 	// run time, which the copy cannot raise.
 	historyRequestBytes = 16 << 20
+	// cutMargin is added to every cut the bus gives: Postgres stamps a row's write and the stream a
+	// message's publish, each on its own clock. The copy refuses to start while the two disagree by
+	// more than half of it (checkSkew), so a row written before its message's publish is written
+	// before the cut.
+	cutMargin = 10 * time.Minute
 )
 
-// The cuts that are no family's oldest message. stepRecorded and planRecorded are Dispatch's
-// events of a step's and a plan's write, each published on the issue's lane with a subject that
-// ends in its type; the publish time of the first of each the store holds is the cut of that
-// kind's node and tuples, since the bus carries every such write from then on. copyStart is the
-// copy's own start, the cut of the rows the bus never carries.
+// The types of Dispatch's events of a step's write and of a plan's write, each published on its
+// issue's lane under a subject that ends in its type.
 const (
 	stepRecorded = "step.recorded"
 	planRecorded = "plan.recorded"
-	copyStart    = "the copy's start"
 )
 
-// nodeEvents are the events whose first stored message is a cut: a step's write and a plan's.
-var nodeEvents = []string{stepRecorded, planRecorded}
+// The names a page binds its cuts by (historyTable.args), besides its key and its page's size.
+const (
+	// The cuts cutSources give, each the publish time of the oldest stored message on its subjects
+	// plus cutMargin.
+	dispatchLanesCut = "dispatch_lanes"
+	stepRecordedCut  = "step_recorded"
+	planRecordedCut  = "plan_recorded"
+	// copyStartCut is the copy's start on Dispatch's clock: the cut of the rows no bus event
+	// carries.
+	copyStartCut = "copy_start"
+	// observationProjects and observationCutTimes are legion_observations' cuts, a project's at the
+	// same place in each (observationCuts).
+	observationProjects = "observation_projects"
+	observationCutTimes = "observation_cuts"
+)
+
+// A cutSource is a set of subjects of events.bus: the copy refuses to start while none of its
+// messages is stored, and the publish time of its oldest stored message, plus margin, is the cut a
+// page binds by name. lacking names, in the refusal, what the copy waits for.
+type cutSource struct {
+	name     string
+	subjects string
+	margin   time.Duration
+	lacking  string
+}
+
+// natsMatch is the ClickHouse condition that a message's subject matches the NATS filter pattern,
+// '*' one token and '>' the rest, as a NATS consumer's filter matches it.
+func natsMatch(pattern string) string {
+	expression := regexp.QuoteMeta(pattern)
+	expression = strings.ReplaceAll(expression, `\*`, `[^.]+`)
+	expression = strings.ReplaceAll(expression, ">", ".+")
+	return "match(subject, " + clickHouseString("^"+expression+"$") + ")"
+}
+
+// clickHouseString is s as a ClickHouse string literal.
+func clickHouseString(s string) string {
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'"
+}
+
+// dispatchLanes are the subjects Dispatch's outbox publishes its events on: an issue's lanes, a
+// document's and a project's (outbox's envelope). Its other subjects, notifications.dispatch.server.started
+// among them, carry no write of a table the copy reads.
+var dispatchLanes = "(" + natsMatch(bus.DispatchTopicPrefix+"issue.>") + " OR " +
+	natsMatch(bus.DispatchTopicPrefix+"document.>") + " OR " + natsMatch(bus.DispatchTopicPrefix+"project.>") + ")"
+
+// stateLane is the daemons' state lane as Dispatch's intake filters it (legion's intake.go,
+// stateSubject): a Legion deployment's token and then `.state`. The Legion family's other lanes,
+// the wake reports, the hand-offs to a session and the controller's notices, carry no observation.
+var stateLane = natsMatch(contracts.LegionNoticeTopicPrefix + "*" + contracts.LegionStateSuffix)
+
+// cutSources are the subjects every cut is read from, and the presence the copy waits for, in the
+// order the refusal and the log name them. The three capture families are cut too but bound no
+// table: the copy waits for each, as the writer's stream carries each. legion_observations is cut
+// per project from the state lane (observationCuts).
+var cutSources = []cutSource{
+	{name: "legion_family", subjects: natsMatch(legionFamily), margin: cutMargin, lacking: "message of " + legionFamily},
+	{name: "dispatch_family", subjects: natsMatch(dispatchFamily), margin: cutMargin, lacking: "message of " + dispatchFamily},
+	{name: "github_family", subjects: natsMatch(githubFamily), margin: cutMargin, lacking: "message of " + githubFamily},
+	{name: "state_lane", subjects: stateLane, margin: cutMargin,
+		lacking: "state message (" + contracts.LegionNoticeTopicPrefix + "*" + contracts.LegionStateSuffix + "), which cuts legion_observations"},
+	{name: dispatchLanesCut, subjects: dispatchLanes, margin: cutMargin,
+		lacking: "message on Dispatch's issue, document or project lanes, which cut the event log, the handoffs and the versions"},
+	{name: stepRecordedCut, subjects: natsMatch(bus.DispatchTopicPrefix+"issue.>") + " AND endsWith(subject, '." + stepRecorded + "')", margin: cutMargin,
+		lacking: stepRecorded + ", Dispatch's event of a step's write, which cuts the step nodes and tuples"},
+	{name: planRecordedCut, subjects: natsMatch(bus.DispatchTopicPrefix+"issue.>") + " AND endsWith(subject, '." + planRecorded + "')", margin: cutMargin,
+		lacking: planRecorded + ", Dispatch's event of a plan's write, which cuts the plan nodes and tuples"},
+}
 
 // historyTable is one table of Dispatch's Postgres the copy reads.
 type historyTable struct {
 	name string
-	// cuts name the times the page reads as $2, $4, $5 and on, in order: a capture family, whose
-	// oldest stored message is the cut, or one of stepRecorded, planRecorded and copyStart.
-	cuts []string
+	// args are the names page binds besides @after and @rows, each a cut or a list of them the
+	// run sets (bound): page is run with exactly these (pgx.StrictNamedArgs), so a name page uses
+	// and args lacks, or one no run sets, stops the copy rather than reading as time zero.
+	args []string
 	// numeric marks a bigint id, whose highest stored value is read as a number; every other id is
 	// text that sorts in ClickHouse as its read sorts in Postgres.
 	numeric bool
 	// start is the key before the first row.
 	start string
-	// page reads the rows after the key $1, at most $3 of them, in key order: each row's key and,
-	// for a row written before its cut that a reader beyond its parties may read, its line for
+	// resume marks a table a restart goes on with after the highest key stored; a table without it
+	// is copied whole at every run.
+	resume bool
+	// page reads the rows after the key @after, at most @rows of them, in key order: each row's key
+	// and, for a row written before its cut that a reader beyond its parties may read, its line for
 	// historyInsert.
 	page string
 }
@@ -82,12 +164,12 @@ func historyLine(table, id, at, project, issue, row string) string {
 		`'row', %s::text)::text`, table, id, at, project, issue, row)
 }
 
-// historyPage is the SQL of a page read: each row's key, and the line of a row written before its
-// cut that keep holds for, from the rows after the key $1 in key order. A row skipped for either
-// reason still advances the key.
+// historyPage is the SQL of a page read: each row's key, and the line of a row written (at) before
+// its cut that keep holds for, from the rows after the key @after in key order. A row skipped for
+// either reason still advances the key.
 func historyPage(key, at, cut, keep, line, from, after, order string) string {
 	return "SELECT " + key + ", CASE WHEN " + at + " < " + cut + " AND " + keep + " THEN " + line + " END FROM " + from +
-		" WHERE " + after + " ORDER BY " + order + " LIMIT $3"
+		" WHERE " + after + " ORDER BY " + order + " LIMIT @rows"
 }
 
 // historyBodyColumns are the columns of artifact_versions that hold a version's document rather
@@ -99,18 +181,17 @@ const nilUUID = "00000000-0000-0000-0000-000000000000"
 // nodeAttributesAt is a node's attributes as they stood at its cut, read from its value tuples,
 // each the record of one attribute's setting with its time. An attribute no tuple sets at or after
 // the cut keeps the value the node holds; one set again after the cut takes the newest value tuple
-// before it; and one set only at or after the cut is left out. A string attribute's tuple text is
-// its value; another attribute's text is read as JSON of that attribute's type where it reads as
-// one.
+// before it; and one set only at or after the cut is left out. A tuple holds the text Dispatch's
+// writer made of the value (workflowstore's write.go and plans.go): a string's own text, and the
+// JSON of any other value (a number's digits, a list's JSON). So a string attribute takes the text
+// as it is, and any other attribute the text read as JSON.
 func nodeAttributesAt(cut string) string {
 	return `(SELECT coalesce(jsonb_object_agg(a.key, held.value), '{}')
 	FROM jsonb_each(n.attributes) a
 	CROSS JOIN LATERAL (SELECT CASE
 		WHEN NOT EXISTS (SELECT FROM workflow_tuples v WHERE v.from_kind = n.kind AND v.from_id = n.id
 			AND v.kind = a.key AND v.to_kind = 'value' AND v.at >= ` + cut + `) THEN a.value
-		ELSE (SELECT CASE WHEN jsonb_typeof(a.value) = 'string' THEN to_jsonb(v.to_id)
-				ELSE coalesce(CASE WHEN pg_input_is_valid(v.to_id, 'jsonb') THEN
-					CASE WHEN jsonb_typeof(v.to_id::jsonb) = jsonb_typeof(a.value) THEN v.to_id::jsonb END END, to_jsonb(v.to_id)) END
+		ELSE (SELECT CASE WHEN jsonb_typeof(a.value) = 'string' THEN to_jsonb(v.to_id) ELSE v.to_id::jsonb END
 			FROM workflow_tuples v WHERE v.from_kind = n.kind AND v.from_id = n.id AND v.kind = a.key
 				AND v.to_kind = 'value' AND v.at < ` + cut + ` ORDER BY v.at DESC, v.seq DESC LIMIT 1)
 		END AS value) held
@@ -120,13 +201,11 @@ func nodeAttributesAt(cut string) string {
 // historyTables are the tables the copy reads, in the order it copies them, each cut where the bus
 // began carrying its writes. Dispatch publishes each owned event on its lanes, the event log
 // itself; a handoff with handoff.recorded and a document version with artifact.version, both on
-// Dispatch's lanes; a step's write, its node and tuples, with step.recorded, and a plan's with
-// plan.recorded. The daemon's field changes reach Dispatch as its state lane's events, and a whole
-// read of the daemon's state, which Dispatch makes over HTTP, writes the same fields with no event
-// of its own; they keep the state lane's cut, after which the state lane carries the same facts. A
-// node of another kind has no cut and is not copied; workflow_nodes holds steps and plans alone.
-// The columns of artifact_versions are read from the catalogue, so a column a later migration adds
-// is copied unless it is one of historyBodyColumns.
+// its lanes; a step's write, its node and tuples, with step.recorded, and a plan's with
+// plan.recorded. A node of another kind has no cut and is not copied; workflow_nodes holds steps
+// and plans alone. The daemon's field changes are the one table Dispatch writes after the daemon
+// publishes (observationCuts). The columns of artifact_versions are read from the catalogue, so a
+// column a later migration adds is copied unless it is one of historyBodyColumns.
 //
 // Every caller of the store reads the history table, so the copy leaves out the rows Dispatch keeps
 // for their parties alone, which the bus never carries either: a document a session owns, with no
@@ -136,7 +215,7 @@ func nodeAttributesAt(cut string) string {
 // belongs to no project, issue or document, and references.published when the document its payload
 // names has a project. A session's message or state, and any other event with no owner, is not
 // copied. The bus never carries an event with no owner, so the copy takes each of the kept kinds
-// written before its own start (copyStart), and one written after it reaches no store.
+// written before its own start, and one written after it reaches no store.
 //
 // A row written before its cut can still change after it, and the bus carries what changes then.
 // So the copy writes a step or plan node's attributes as they stood at its cut (nodeAttributesAt)
@@ -149,22 +228,26 @@ func nodeAttributesAt(cut string) string {
 // A pull request's credited issue is the one table here no bus event carries the history of:
 // Dispatch re-resolves it with no event until its attribution fix deploys. So the copy writes, as
 // pull_requests, one row a pull request with the issue it is credited to as it stands at the copy,
-// stamped with the copy's start; a move after the copy reaches the store only as an event. The
-// credit is the one Dispatch's issue read answers, pull_request_heads.issue_key, where Dispatch
-// holds a head row, and delivery_pull_requests.issue_key for a merged pull request it holds no head
-// row of; each table keeps GitHub's spelling of the repository, so the two are matched without
-// case, and a pull request's key is its repository in lower case, '#', and its number.
+// stamped with the copy's start, at every run, so a reader takes each pull request's newest row; a
+// move after the copy reaches the store only as an event. The credit is the one Dispatch's issue
+// read answers, pull_request_heads.issue_key, where Dispatch holds a head row, and
+// delivery_pull_requests.issue_key for a merged pull request it holds no head row of, which no
+// attribution event keeps current. Each table keeps GitHub's spelling of the repository, so the two
+// are matched without case, a pull request's key is its repository in lower case, '#', and its
+// number, and among several rows of one key the head row Dispatch heard of last, then the
+// repository's exact name, decides.
 func historyTables(ctx context.Context, db *dispatchDB) ([]historyTable, error) {
 	owned := "coalesce(e.issue_key, e.project_key, e.artifact_id::text) IS NOT NULL"
-	eventCut := "(CASE WHEN " + owned + " THEN $2::timestamptz ELSE $4::timestamptz END)"
-	nodeCut := "(CASE n.kind WHEN 'step' THEN $2::timestamptz WHEN 'plan' THEN $4::timestamptz END)"
-	tupleCut := "(CASE t.from_kind WHEN 'step' THEN $2::timestamptz WHEN 'plan' THEN $4::timestamptz END)"
+	eventCut := "(CASE WHEN " + owned + " THEN @" + dispatchLanesCut + "::timestamptz ELSE @" + copyStartCut + "::timestamptz END)"
+	nodeCut := func(kind string) string {
+		return "(CASE " + kind + " WHEN 'step' THEN @" + stepRecordedCut + "::timestamptz WHEN 'plan' THEN @" + planRecordedCut + "::timestamptz END)"
+	}
 	metadata, err := metadataColumns(ctx, db)
 	if err != nil {
 		return nil, err
 	}
 	return []historyTable{{
-		name: "events", cuts: []string{dispatchFamily, copyStart}, numeric: true, start: "0",
+		name: "events", args: []string{dispatchLanesCut, copyStartCut}, numeric: true, start: "0", resume: true,
 		page: historyPage("e.id::text", "e.created_at", eventCut,
 			"(coalesce(e.issue_key, e.project_key, ar.issue_key, ar.project_key) IS NOT NULL OR "+
 				"(NOT "+owned+" AND "+
@@ -175,65 +258,66 @@ func historyTables(ctx context.Context, db *dispatchDB) ([]historyTable, error) 
 			"events e LEFT JOIN issues i ON i.key = e.issue_key LEFT JOIN artifacts ar ON ar.id = e.artifact_id "+
 				"LEFT JOIN artifacts referenced ON referenced.id = CASE WHEN e.type = 'references.published' AND e.payload ->> 'artifact_id' ~ "+
 				"'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (e.payload ->> 'artifact_id')::uuid END",
-			"e.id > $1::text::bigint", "e.id"),
+			"e.id > @after::text::bigint", "e.id"),
 	}, {
-		name: "legion_observations", cuts: []string{legionFamily}, numeric: true, start: "0",
-		page: historyPage("o.id::text", "o.observed_at", "$2", "true",
+		// Each project's cut, the copy's start for a project observationCuts gives none.
+		name: "legion_observations", args: []string{observationProjects, observationCutTimes, copyStartCut}, numeric: true, start: "0", resume: true,
+		page: historyPage("o.id::text", "o.observed_at", "coalesce(c.cut, @"+copyStartCut+"::timestamptz)", "true",
 			historyLine("legion_observations", "o.id::text", "o.observed_at", "o.project", "o.issue_key", "row_to_json(o)"),
-			"legion_observations o", "o.id > $1::text::bigint", "o.id"),
+			"legion_observations o LEFT JOIN unnest(@"+observationProjects+"::text[], @"+observationCutTimes+"::timestamptz[]) AS c(project, cut) ON c.project = o.project",
+			"o.id > @after::text::bigint", "o.id"),
 	}, {
-		name: "handoffs", cuts: []string{dispatchFamily}, start: nilUUID,
-		page: historyPage("h.id::text", "h.created_at", "$2", "true",
+		name: "handoffs", args: []string{dispatchLanesCut}, start: nilUUID, resume: true,
+		page: historyPage("h.id::text", "h.created_at", "@"+dispatchLanesCut+"::timestamptz", "true",
 			historyLine("handoffs", "h.id::text", "h.created_at", "coalesce(i.project_key, '')", "h.issue_key", "row_to_json(h)"),
-			"handoffs h LEFT JOIN issues i ON i.key = h.issue_key", "h.id > $1::text::uuid", "h.id"),
+			"handoffs h LEFT JOIN issues i ON i.key = h.issue_key", "h.id > @after::text::uuid", "h.id"),
 	}, {
 		// The node's key is two columns, read as one text key in byte order, which is the order
 		// ClickHouse compares the stored source_id in.
-		name: "workflow_nodes", cuts: nodeEvents, start: "",
-		page: historyPage("n.kind || '/' || n.id", "n.made_at", nodeCut, "true",
+		name: "workflow_nodes", args: []string{stepRecordedCut, planRecordedCut}, start: "", resume: true,
+		page: historyPage("n.kind || '/' || n.id", "n.made_at", nodeCut("n.kind"), "true",
 			historyLine("workflow_nodes", "n.kind || '/' || n.id", "n.made_at",
 				"coalesce(n.attributes ->> 'project', '')", "coalesce(n.attributes ->> 'issue', '')",
-				"(to_jsonb(n) || jsonb_build_object('attributes', "+nodeAttributesAt(nodeCut)+"))"),
-			"workflow_nodes n", `(n.kind || '/' || n.id) COLLATE "C" > $1::text`, `(n.kind || '/' || n.id) COLLATE "C"`),
+				"(to_jsonb(n) || jsonb_build_object('attributes', "+nodeAttributesAt(nodeCut("n.kind"))+"))"),
+			"workflow_nodes n", `(n.kind || '/' || n.id) COLLATE "C" > @after::text`, `(n.kind || '/' || n.id) COLLATE "C"`),
 	}, {
-		name: "workflow_tuples", cuts: nodeEvents, numeric: true, start: "0",
-		page: historyPage("t.seq::text", "t.at", tupleCut, "true",
+		name: "workflow_tuples", args: []string{stepRecordedCut, planRecordedCut}, numeric: true, start: "0", resume: true,
+		page: historyPage("t.seq::text", "t.at", nodeCut("t.from_kind"), "true",
 			historyLine("workflow_tuples", "t.seq::text", "t.at", "coalesce(n.attributes ->> 'project', '')",
 				"coalesce(n.attributes ->> 'issue', CASE WHEN t.to_kind = 'issue' THEN t.to_id END, '')", "row_to_json(t)"),
 			"workflow_tuples t LEFT JOIN workflow_nodes n ON n.kind = t.from_kind AND n.id = t.from_id",
-			"t.seq > $1::text::bigint", "t.seq"),
+			"t.seq > @after::text::bigint", "t.seq"),
 	}, {
-		name: "artifact_versions", cuts: []string{dispatchFamily}, start: nilUUID,
-		page: historyPage("v.id::text", "v.created_at", "$2", "coalesce(ar.issue_key, ar.project_key) IS NOT NULL",
+		name: "artifact_versions", args: []string{dispatchLanesCut}, start: nilUUID, resume: true,
+		page: historyPage("v.id::text", "v.created_at", "@"+dispatchLanesCut+"::timestamptz", "coalesce(ar.issue_key, ar.project_key) IS NOT NULL",
 			historyLine("artifact_versions", "v.id::text", "v.created_at", "coalesce(ar.project_key, '')",
 				"coalesce(ar.issue_key, '')", "row_to_json(m)"),
 			"artifact_versions v LEFT JOIN artifacts ar ON ar.id = v.artifact_id CROSS JOIN LATERAL (SELECT "+metadata+") m",
-			"v.id > $1::text::uuid", "v.id"),
+			"v.id > @after::text::uuid", "v.id"),
 	}, {
-		// The key is no column of either table, so each page reads and sorts every pull request.
-		name: "pull_requests", cuts: []string{copyStart}, start: "",
-		page: historyPage("p.key", "$2::timestamptz", "'infinity'::timestamptz", "true",
-			historyLine("pull_requests", "p.key", "$2::timestamptz", "coalesce(i.project_key, '')", "coalesce(p.issue_key, '')",
-				"json_build_object('repo', p.repo, 'number', p.number, 'url', p.url, 'issue_key', p.issue_key, 'credited_by', p.credited_by)"),
+		// Every pull request is copied: its time is the copy's start and its cut 'infinity', so
+		// every row is before its cut, stamped with the copy's start.
+		name: "pull_requests", args: []string{copyStartCut}, start: "",
+		page: historyPage("p.key", "@"+copyStartCut+"::timestamptz", "'infinity'::timestamptz", "true",
+			historyLine("pull_requests", "p.key", "@"+copyStartCut+"::timestamptz", "coalesce(i.project_key, '')", "coalesce(p.issue_key, '')",
+				"json_build_object('repo', p.repo, 'number', p.number, 'url', p.url, 'issue_key', p.issue_key, "+
+					"'credited_by', p.credited_by, 'events_keep_current', p.credited_by = 'pull_request_heads')"),
 			`(SELECT DISTINCT ON (key) lower(coalesce(h.repo, d.repo)) || '#' || coalesce(h.number, d.number) AS key,
 				coalesce(h.repo, d.repo) AS repo, coalesce(h.number, d.number) AS number, coalesce(nullif(h.url, ''), d.url) AS url,
 				CASE WHEN h.repo IS NOT NULL THEN h.issue_key ELSE d.issue_key END AS issue_key,
 				CASE WHEN h.repo IS NOT NULL THEN 'pull_request_heads' ELSE 'delivery_pull_requests' END AS credited_by
 			FROM pull_request_heads h FULL JOIN delivery_pull_requests d ON lower(d.repo) = lower(h.repo) AND d.number = h.number
-			ORDER BY key, h.repo IS NULL) p LEFT JOIN issues i ON i.key = p.issue_key`,
-			`p.key COLLATE "C" > $1::text`, `p.key COLLATE "C"`),
+			ORDER BY key, h.repo IS NULL, h.event_at DESC NULLS LAST, h.repo COLLATE "C", d.updated_at DESC NULLS LAST, d.repo COLLATE "C"
+			) p LEFT JOIN issues i ON i.key = p.issue_key`,
+			`p.key COLLATE "C" > @after::text`, `p.key COLLATE "C"`),
 	}}, nil
 }
 
 // metadataColumns is the select list of artifact_versions' metadata, every column but
 // historyBodyColumns, each qualified by the alias v.
 func metadataColumns(ctx context.Context, db *dispatchDB) (string, error) {
-	rows, err := db.query(ctx, `SELECT attname FROM pg_attribute
-		WHERE attrelid = 'artifact_versions'::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum`)
-	if err != nil {
-		return "", fmt.Errorf("read the columns of artifact_versions: %w", err)
-	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	names, err := dispatchRead(ctx, db, func(rows pgx.Rows) ([]string, error) { return pgx.CollectRows(rows, pgx.RowTo[string]) },
+		`SELECT attname FROM pg_attribute WHERE attrelid = 'artifact_versions'::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum`)
 	if err != nil {
 		return "", fmt.Errorf("read the columns of artifact_versions: %w", err)
 	}
@@ -312,6 +396,34 @@ func (d historyDoor) query(ctx context.Context, sql string) ([]byte, error) {
 	return d.post(ctx, url.Values{"query": {sql}}, nil)
 }
 
+// queryRows runs sql, a statement ending in FORMAT JSONEachRow, and decodes each row it answers
+// into a new T.
+func queryRows[T any](ctx context.Context, d historyDoor, sql string) ([]T, error) {
+	body, err := d.query(ctx, sql)
+	if err != nil {
+		return nil, err
+	}
+	var rows []T
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	for decoder.More() {
+		var row T
+		if err := decoder.Decode(&row); err != nil {
+			return nil, err
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+
+// nanoseconds is the time a ClickHouse toUnixTimestamp64Nano wrote as text.
+func nanoseconds(text string) (time.Time, error) {
+	nanos, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Unix(0, nanos).UTC(), nil
+}
+
 type history struct {
 	door     historyDoor
 	pageRows int
@@ -335,16 +447,11 @@ func runHistory(ctx context.Context) error {
 	return newHistory(doorURL, tokenFile).run(ctx, databaseURL)
 }
 
-// historySources are the tables of Dispatch's database the copy reads, the pull request credits'
-// two among them.
-var historySources = []string{"events", "issues", "artifacts", "legion_observations", "handoffs",
-	"workflow_nodes", "workflow_tuples", "artifact_versions", "pull_request_heads", "delivery_pull_requests"}
-
-// run reads the cuts, refusing to start while a family or a node event has none or while its
-// Dispatch login cannot read a table it copies from, and then copies each table through one
-// Postgres connection.
+// run reads the cuts, refusing to start while a source of one holds no message, while the stream's
+// clock and Dispatch's disagree by more than half the margin, or while its Dispatch login cannot
+// read a table it copies from; then it copies each table through one Postgres connection.
 func (h *history) run(ctx context.Context, databaseURL string) error {
-	cuts, err := h.cuts(ctx)
+	bound, err := h.cuts(ctx)
 	if err != nil {
 		return err
 	}
@@ -360,53 +467,241 @@ func (h *history) run(ctx context.Context, databaseURL string) error {
 		return err
 	}
 	defer func() { _ = db.conn.Close(context.Background()) }()
-	if err := canReadSources(ctx, db); err != nil {
+	if bound[copyStartCut], err = h.checkSkew(ctx, db); err != nil {
 		return err
 	}
-	// The copy's start, on the clock that stamps Dispatch's rows.
-	started, err := db.query(ctx, "SELECT clock_timestamp()")
+	projects, cuts, err := h.observationCuts(ctx, db)
 	if err != nil {
-		return fmt.Errorf("read Dispatch's clock: %w", err)
+		return refuseDenied(config.User, err)
 	}
-	if cuts[copyStart], err = pgx.CollectExactlyOneRow(started, pgx.RowTo[time.Time]); err != nil {
-		return fmt.Errorf("read Dispatch's clock: %w", err)
-	}
-	slog.Info("history cut", "of", copyStart, "at", cuts[copyStart].UTC().Format(time.RFC3339Nano))
+	bound[observationProjects], bound[observationCutTimes] = projects, cuts
 	tables, err := historyTables(ctx, db)
 	if err != nil {
+		return refuseDenied(config.User, err)
+	}
+	if err := h.checkGrants(ctx, db, config.User, tables, bound); err != nil {
+		return err
+	}
+	if err := h.recordRun(ctx, bound[copyStartCut].(time.Time)); err != nil {
 		return err
 	}
 	for _, table := range tables {
-		if err := h.copyTable(ctx, db, table, cuts); err != nil {
+		if err := h.copyTable(ctx, db, table, bound); err != nil {
 			return fmt.Errorf("copy %s: %w", table.name, err)
 		}
 	}
 	return nil
 }
 
-// canReadSources refuses, before anything is copied, a login that cannot SELECT one of
-// historySources, naming the grant it needs: a read-only login made before a source was added, the
-// pull request credits' tables among them, would otherwise stop the copy part-way.
-func canReadSources(ctx context.Context, db *dispatchDB) error {
-	rows, err := db.query(ctx, `SELECT current_user::text, coalesce(array_agg(source ORDER BY ord) FILTER (WHERE NOT has_table_privilege(source, 'SELECT')), '{}')
-		FROM unnest($1::text[]) WITH ORDINALITY AS sources(source, ord)`, historySources)
+// recordRun measures the largest lag between a stored state message's commit, its payload's `at`,
+// and its publish, and stores it with the run as copy_runs, one row a run keyed by its start, before
+// the copy writes anything else. An intake observation is stamped with its message's commit time,
+// so a reader matching a copied observation to a stored state item looks that far past it: the
+// larger of cutMargin and the measured lag (window_tail_ms).
+func (h *history) recordRun(ctx context.Context, started time.Time) error {
+	lags, err := queryRows[struct{ Lag string }](ctx, h.door, "SELECT toString(greatest(ifNull(max(toUnixTimestamp64Milli(published_at) - "+
+		"toUnixTimestamp64Milli(parseDateTime64BestEffortOrNull(JSONExtractString(JSONExtractString(raw, 'payload'), 'at'), 3, 'UTC'))), 0), 0)) AS lag "+
+		"FROM events.bus WHERE "+stateLane+" FORMAT JSONEachRow")
+	if err != nil || len(lags) != 1 {
+		return fmt.Errorf("measure the state lane's publish lag: %d rows, %w", len(lags), err)
+	}
+	lag, err := strconv.ParseInt(lags[0].Lag, 10, 64)
 	if err != nil {
-		return fmt.Errorf("read the Dispatch login's grants: %w", err)
+		return fmt.Errorf("measure the state lane's publish lag: %w", err)
 	}
-	type grants struct {
-		User    string
-		Missing []string
-	}
-	held, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[grants])
+	margin := cutMargin.Milliseconds()
+	id := started.UTC().Format(time.RFC3339Nano)
+	row, err := json.Marshal(map[string]any{"started_at": id, "margin_ms": margin, "state_publish_lag_ms": lag, "window_tail_ms": max(margin, lag)})
 	if err != nil {
-		return fmt.Errorf("read the Dispatch login's grants: %w", err)
+		return err
 	}
-	if len(held.Missing) > 0 {
-		tables := strings.Join(held.Missing, ", ")
-		return fmt.Errorf("the Dispatch login %s cannot SELECT %s, which the copy reads, so it refuses to start: the login needs GRANT SELECT ON %s TO %s",
-			held.User, tables, tables, pgx.Identifier{held.User}.Sanitize())
+	line, err := json.Marshal(map[string]string{"source_table": "copy_runs", "source_id": id, "at": started.UTC().Format("2006-01-02 15:04:05.000"),
+		"project": "", "issue_key": "", "row": string(row)})
+	if err != nil {
+		return err
+	}
+	slog.Info("history run", "started_at", id, "state_publish_lag_ms", lag, "window_tail_ms", max(margin, lag))
+	return h.store(ctx, []string{string(line)})
+}
+
+// cuts reads, for each of cutSources, the publish time of the oldest message events.bus holds on
+// its subjects, in one scan of the stream's subjects and publish times, and answers each cut, that
+// time plus the source's margin rounded up to the microsecond Postgres keeps, by name. It refuses
+// while any source holds no message, naming each such.
+func (h *history) cuts(ctx context.Context) (map[string]any, error) {
+	var columns []string
+	for _, source := range cutSources {
+		columns = append(columns, fmt.Sprintf("toString(toUnixTimestamp64Nano(minIf(published_at, %s))) AS `%s`, toString(countIf(%s)) AS `%s_count`",
+			source.subjects, source.name, source.subjects, source.name))
+	}
+	rows, err := queryRows[map[string]string](ctx, h.door, "SELECT "+strings.Join(columns, ", ")+" FROM events.bus FORMAT JSONEachRow")
+	if err != nil || len(rows) != 1 {
+		return nil, fmt.Errorf("read the oldest stored message of each cut's subjects: %d rows, %w", len(rows), err)
+	}
+	bound := map[string]any{}
+	var lacking []string
+	for _, source := range cutSources {
+		if rows[0][source.name+"_count"] == "0" {
+			lacking = append(lacking, source.lacking)
+			continue
+		}
+		oldest, err := nanoseconds(rows[0][source.name])
+		if err != nil {
+			return nil, fmt.Errorf("read the oldest stored message of %s: %w", source.name, err)
+		}
+		cut := microsecondAfter(oldest.Add(source.margin))
+		bound[source.name] = cut
+		slog.Info("history cut", "of", source.name, "oldest_published", oldest.Format(time.RFC3339Nano), "cut", cut.Format(time.RFC3339Nano))
+	}
+	if len(lacking) > 0 {
+		return nil, fmt.Errorf("events.bus holds no %s: the cut of each is the oldest such message the writer stored, so the copy starts once the writer has stored one of each", strings.Join(lacking, "; no "))
+	}
+	return bound, nil
+}
+
+// checkSkew reads the publish time of the newest message events.bus holds and, right after it,
+// Dispatch's clock, and refuses to start while they are more than half the margin apart: either
+// the two clocks disagree that much or the writer has stored nothing that recent, and a cut is
+// then no longer the time it names on Dispatch's clock. It answers Dispatch's clock, the copy's
+// start.
+func (h *history) checkSkew(ctx context.Context, db *dispatchDB) (time.Time, error) {
+	rows, err := queryRows[struct{ Newest string }](ctx, h.door, "SELECT toString(toUnixTimestamp64Nano(max(published_at))) AS newest FROM events.bus FORMAT JSONEachRow")
+	if err != nil || len(rows) != 1 {
+		return time.Time{}, fmt.Errorf("read the newest stored message: %d rows, %w", len(rows), err)
+	}
+	newest, err := nanoseconds(rows[0].Newest)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the newest stored message: %w", err)
+	}
+	now, err := dispatchRead(ctx, db, func(rows pgx.Rows) (time.Time, error) { return pgx.CollectExactlyOneRow(rows, pgx.RowTo[time.Time]) },
+		"SELECT clock_timestamp()")
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read Dispatch's clock: %w", err)
+	}
+	now = now.UTC()
+	skew := now.Sub(newest)
+	slog.Info("history clocks", "dispatch_now", now.Format(time.RFC3339Nano), "newest_published", newest.Format(time.RFC3339Nano), "skew", skew)
+	if skew.Abs() > cutMargin/2 {
+		return time.Time{}, fmt.Errorf("the newest message events.bus holds was published at %s and Dispatch's clock reads %s, %s apart, more than half the %s margin: "+
+			"the stream's clock and Dispatch's disagree, or the writer has stored nothing lately, so the copy refuses to start",
+			newest.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), skew.Abs(), cutMargin)
+	}
+	return now, nil
+}
+
+// observationCuts answers legion_observations' cut of each project, in two lists, a project's at
+// the same place in each. Dispatch writes an observation after the daemon publishes it, from its
+// state intake or from its once-a-minute whole read of the daemon's state, and keeps no id of the
+// message it came from. So a project's cut is its first good whole read (legion_reads) after its
+// oldest stored state message, plus cutMargin: that read wrote every field as the daemon held it,
+// and each change after it is on the stored state lane. A project with no such read, or with no
+// stored state message, is not in the lists, and its cut is the copy's start. A state message's
+// project is its payload's, read for each lane's oldest message alone, so the scan reads the
+// lane's subjects and publish times only.
+func (h *history) observationCuts(ctx context.Context, db *dispatchDB) ([]string, []time.Time, error) {
+	lanes, err := queryRows[struct{ Subject, Oldest string }](ctx, h.door,
+		"SELECT subject, toString(toUnixTimestamp64Nano(min(published_at))) AS oldest FROM events.bus WHERE "+stateLane+" GROUP BY subject FORMAT JSONEachRow")
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the oldest stored message of each state lane: %w", err)
+	}
+	if len(lanes) == 0 {
+		return nil, nil, errors.New("events.bus holds no state message")
+	}
+	var oldest []string
+	for _, lane := range lanes {
+		oldest = append(oldest, "("+clickHouseString(lane.Subject)+", "+lane.Oldest+")")
+	}
+	named, err := queryRows[struct{ Subject, Project, Oldest string }](ctx, h.door,
+		"SELECT subject, JSONExtractString(JSONExtractString(raw, 'payload'), 'project') AS project, toString(toUnixTimestamp64Nano(published_at)) AS oldest "+
+			"FROM events.bus WHERE (subject, toUnixTimestamp64Nano(published_at)) IN ("+strings.Join(oldest, ", ")+") LIMIT 1 BY subject FORMAT JSONEachRow")
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the project of each state lane's oldest message: %w", err)
+	}
+	first := map[string]time.Time{}
+	for _, lane := range named {
+		published, err := nanoseconds(lane.Oldest)
+		if err != nil {
+			return nil, nil, fmt.Errorf("read the oldest stored message of %s: %w", lane.Subject, err)
+		}
+		if lane.Project == "" {
+			slog.Warn("the oldest stored state message of a lane names no project; that lane cuts nothing", "subject", lane.Subject)
+			continue
+		}
+		if held, ok := first[lane.Project]; !ok || published.Before(held) {
+			first[lane.Project] = published
+		}
+	}
+	var projects []string
+	var oldestTimes []time.Time
+	for project, published := range first {
+		projects, oldestTimes = append(projects, project), append(oldestTimes, published)
+	}
+	type read struct {
+		Project string
+		At      *time.Time
+	}
+	reads, err := dispatchRead(ctx, db, func(rows pgx.Rows) ([]read, error) { return pgx.CollectRows(rows, pgx.RowToStructByPos[read]) },
+		`SELECT s.project, (SELECT min(r.read_at) FROM legion_reads r WHERE r.project = s.project AND r.ok AND r.read_at > s.oldest)
+		FROM unnest($1::text[], $2::timestamptz[]) AS s(project, oldest)`, projects, oldestTimes)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read each project's first good whole read: %w", err)
+	}
+	var cutProjects []string
+	var cuts []time.Time
+	for _, read := range reads {
+		if read.At == nil {
+			slog.Info("history observation cut", "project", read.Project, "oldest_state_message", first[read.Project].Format(time.RFC3339Nano), "cut", "the copy's start: no good whole read after it")
+			continue
+		}
+		cut := microsecondAfter(read.At.UTC().Add(cutMargin))
+		cutProjects, cuts = append(cutProjects, read.Project), append(cuts, cut)
+		slog.Info("history observation cut", "project", read.Project, "oldest_state_message", first[read.Project].Format(time.RFC3339Nano),
+			"first_good_read", read.At.UTC().Format(time.RFC3339Nano), "cut", cut.Format(time.RFC3339Nano))
+	}
+	return cutProjects, cuts, nil
+}
+
+// checkGrants runs each table's page with a page of no rows before anything is copied: Postgres
+// checks a statement's privileges on every table it reads when the statement starts, so a login
+// that cannot read one is refused here, naming each table, rather than part-way through the copy.
+func (h *history) checkGrants(ctx context.Context, db *dispatchDB, user string, tables []historyTable, bound map[string]any) error {
+	var denied []string
+	for _, table := range tables {
+		_, err := h.readPage(ctx, db, table, table.start, bound, 0)
+		if err != nil && db.closed() {
+			_, err = h.readPage(ctx, db, table, table.start, bound, 0)
+		}
+		var refused *pgconn.PgError
+		if errors.As(err, &refused) && refused.Code == "42501" {
+			denied = append(denied, strings.TrimPrefix(refused.Message, "permission denied for table "))
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read %s: %w", table.name, err)
+		}
+	}
+	if len(denied) > 0 {
+		return deniedRefusal(user, denied)
 	}
 	return nil
+}
+
+// refuseDenied answers a read the login was refused as checkGrants refuses one, and any other
+// error as it is.
+func refuseDenied(user string, err error) error {
+	var refused *pgconn.PgError
+	if errors.As(err, &refused) && refused.Code == "42501" {
+		return deniedRefusal(user, []string{strings.TrimPrefix(refused.Message, "permission denied for table ")})
+	}
+	return err
+}
+
+// deniedRefusal names the tables the login cannot read and asks for the reader role, which grants
+// each table's columns the reader may read, rather than a grant of a whole table, which could hold
+// a column the reader is not to read.
+func deniedRefusal(user string, tables []string) error {
+	return fmt.Errorf("the Dispatch login %s cannot read %s, which the copy reads, so it refuses to start: ask for the reader role",
+		user, strings.Join(tables, ", "))
 }
 
 // dispatchDB is the copy's one connection to Dispatch's database. The read-only login's server ends
@@ -440,92 +735,22 @@ func (d *dispatchDB) query(ctx context.Context, sql string, args ...any) (pgx.Ro
 // closed reports a session the server ended, which a read opens again.
 func (d *dispatchDB) closed() bool { return d.conn.IsClosed() }
 
-// writtenAt names, for each cut a table reads, the member of a message's payload that holds the
-// time its source wrote it: a Dispatch event's created_at, the time Dispatch stamps on the event
-// log's row and on the rows written with it; and a state transaction's at, the daemon's commit
-// time, which Dispatch stamps on the observations it writes from it (observed_at). The GitHub
-// family bounds no table and has none.
-var writtenAt = map[string]string{
-	dispatchFamily: "created_at",
-	legionFamily:   "at",
-	stepRecorded:   "created_at",
-	planRecorded:   "created_at",
-}
-
-// cuts reads, for each capture family, the oldest message events.bus holds, and for each of
-// nodeEvents the first it holds: a subject on Dispatch's lanes that ends in the event's type, as
-// each of Dispatch's issue subjects ends. Each cut is the time that message's source wrote it
-// (writtenAt), not the time the bus published it: a row Dispatch wrote at the cut or after is the
-// bus's, and one before it the copy's. A family with no message, or a node event with none, has no
-// cut yet, and the copy refuses to start.
-func (h *history) cuts(ctx context.Context) (map[string]time.Time, error) {
-	var family strings.Builder
-	family.WriteString("multiIf(")
-	for _, filter := range captureFilters {
-		fmt.Fprintf(&family, "startsWith(subject, '%s'), '%s', ", strings.TrimSuffix(filter, ">"), filter)
-	}
-	family.WriteString("'')")
-	oldest := "toString(toUnixTimestamp64Nano(min(published_at))) AS published, JSONExtractString(argMin(raw, published_at), 'payload') AS payload"
-	query := "SELECT family, " + oldest + " FROM " +
-		"(SELECT " + family.String() + " AS family, published_at, raw FROM events.bus) WHERE family != '' GROUP BY family"
-	for _, event := range nodeEvents {
-		query += " UNION ALL SELECT '" + event + "' AS family, " + oldest + " " +
-			"FROM events.bus WHERE startsWith(subject, '" + strings.TrimSuffix(dispatchFamily, ">") + "') " +
-			"AND endsWith(subject, '." + event + "') HAVING count() > 0"
-	}
-	body, err := h.door.query(ctx, query+" FORMAT JSONEachRow")
-	if err != nil {
-		return nil, fmt.Errorf("read the oldest stored message of each family: %w", err)
-	}
-	cuts, published := map[string]time.Time{}, map[string]time.Time{}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	for decoder.More() {
-		var row struct{ Family, Published, Payload string }
-		if err := decoder.Decode(&row); err != nil {
-			return nil, fmt.Errorf("read the oldest stored message of each family: %w", err)
-		}
-		nanos, err := strconv.ParseInt(row.Published, 10, 64)
+// dispatchRead runs sql and hands its rows to collect, and runs both again on a new session when
+// the server ended the session they ran on.
+func dispatchRead[T any](ctx context.Context, d *dispatchDB, collect func(pgx.Rows) (T, error), sql string, args ...any) (T, error) {
+	read := func() (T, error) {
+		rows, err := d.query(ctx, sql, args...)
 		if err != nil {
-			return nil, fmt.Errorf("read the oldest stored message of %s: %w", row.Family, err)
+			var none T
+			return none, err
 		}
-		published[row.Family] = time.Unix(0, nanos).UTC()
-		member, bounds := writtenAt[row.Family]
-		if !bounds {
-			cuts[row.Family] = published[row.Family]
-			continue
-		}
-		var payload map[string]any
-		written, ok := "", false
-		if json.Unmarshal([]byte(row.Payload), &payload) == nil {
-			written, ok = payload[member].(string)
-		}
-		at, err := time.Parse(time.RFC3339Nano, written)
-		if !ok || err != nil {
-			return nil, fmt.Errorf("the oldest stored message of %s holds no %s, the time its source wrote it, so its cut cannot be read", row.Family, member)
-		}
-		cuts[row.Family] = at.UTC()
+		return collect(rows)
 	}
-	if missing := absent(cuts, captureFilters); len(missing) > 0 {
-		return nil, fmt.Errorf("events.bus holds no message of %s, so the cut, the oldest message the writer stored in each family, does not exist yet; the copy starts once the writer has stored one of each", strings.Join(missing, ", "))
+	value, err := read()
+	if err != nil && d.closed() {
+		value, err = read()
 	}
-	if missing := absent(cuts, nodeEvents); len(missing) > 0 {
-		return nil, fmt.Errorf("events.bus holds no %s, Dispatch's events of a step's and a plan's write, so the cut of those nodes does not exist yet: until Dispatch publishes them the bus carries no such write, and the copy starts once the writer has stored one of each", strings.Join(missing, ", "))
-	}
-	for _, name := range append(slices.Clone(captureFilters), nodeEvents...) {
-		slog.Info("history cut", "of", name, "written_at", cuts[name].Format(time.RFC3339Nano), "published_at", published[name].Format(time.RFC3339Nano))
-	}
-	return cuts, nil
-}
-
-// absent are the names cuts holds no time for.
-func absent(cuts map[string]time.Time, names []string) []string {
-	var missing []string
-	for _, name := range names {
-		if _, ok := cuts[name]; !ok {
-			missing = append(missing, name)
-		}
-	}
-	return missing
+	return value, err
 }
 
 // lastStored is the key of the last row of table the store holds, or the table's start.
@@ -549,26 +774,23 @@ func (h *history) lastStored(ctx context.Context, table historyTable) (string, e
 }
 
 // copyTable stores the rows of table written before their cut, from the row after the last one
-// stored, a page at a time, each page's rows in key order. The highest stored key is therefore the
-// end of what is stored, and a page read again after the session ended starts after the last key
-// read.
-func (h *history) copyTable(ctx context.Context, db *dispatchDB, table historyTable, cuts map[string]time.Time) error {
-	after, err := h.lastStored(ctx, table)
-	if err != nil {
-		return err
+// stored where the table resumes, a page at a time, each page's rows in key order. The highest
+// stored key is therefore the end of what is stored, and a page read again after the session ended
+// starts after the last key read.
+func (h *history) copyTable(ctx context.Context, db *dispatchDB, table historyTable, bound map[string]any) error {
+	after := table.start
+	if table.resume {
+		var err error
+		if after, err = h.lastStored(ctx, table); err != nil {
+			return err
+		}
 	}
 	resumed := after
-	var bounds []time.Time
-	logged := []any{"table", table.name}
-	for _, name := range table.cuts {
-		bounds = append(bounds, microsecondAfter(cuts[name]))
-		logged = append(logged, "cut of "+name, cuts[name].Format(time.RFC3339Nano))
-	}
 	copied, skipped := 0, 0
 	for {
-		page, err := h.readPage(ctx, db, table, after, bounds)
+		page, err := h.readPage(ctx, db, table, after, bound, h.pageRows)
 		if err != nil && db.closed() {
-			page, err = h.readPage(ctx, db, table, after, bounds)
+			page, err = h.readPage(ctx, db, table, after, bound, h.pageRows)
 		}
 		if err != nil {
 			return fmt.Errorf("read a page: %w", err)
@@ -583,15 +805,15 @@ func (h *history) copyTable(ctx context.Context, db *dispatchDB, table historyTa
 			break
 		}
 	}
-	slog.Info("history copied a table", append(logged, "resumed_after", resumed, "rows_copied", copied, "rows_skipped", skipped)...)
+	slog.Info("history copied a table", "table", table.name, "resumed_after", resumed, "rows_copied", copied, "rows_skipped", skipped)
 	return nil
 }
 
-// microsecondAfter is cut rounded up to the microsecond, which keeps every row Postgres, with its
-// microseconds, wrote before cut.
-func microsecondAfter(cut time.Time) time.Time {
-	before := cut.Truncate(time.Microsecond)
-	if before.Before(cut) {
+// microsecondAfter is t rounded up to the microsecond, which keeps every row Postgres, with its
+// microseconds, wrote before t.
+func microsecondAfter(t time.Time) time.Time {
+	before := t.Truncate(time.Microsecond)
+	if before.Before(t) {
 		before = before.Add(time.Microsecond)
 	}
 	return before
@@ -605,22 +827,26 @@ type historyRead struct {
 	lines []string
 }
 
-// readPage reads the page after the key after: bounds are the table's cuts, $2 the first and $4, $5
-// and on the others.
-func (h *history) readPage(ctx context.Context, db *dispatchDB, table historyTable, after string, bounds []time.Time) (historyRead, error) {
+// readPage reads at most rows rows of table after the key after, binding each of the table's args
+// by its name from bound. A name bound lacks stops the read: no cut is ever read as time zero.
+func (h *history) readPage(ctx context.Context, db *dispatchDB, table historyTable, after string, bound map[string]any, rows int) (historyRead, error) {
 	var page historyRead
-	args := []any{after, bounds[0], h.pageRows}
-	for _, bound := range bounds[1:] {
-		args = append(args, bound)
+	args := pgx.StrictNamedArgs{"after": after, "rows": rows}
+	for _, name := range table.args {
+		value, ok := bound[name]
+		if !ok {
+			return page, fmt.Errorf("%s's page binds %s, which this run has not set", table.name, name)
+		}
+		args[name] = value
 	}
-	rows, err := db.query(ctx, table.page, args...)
+	read, err := db.query(ctx, table.page, args)
 	if err != nil {
 		return page, err
 	}
-	defer rows.Close()
-	for rows.Next() {
+	defer read.Close()
+	for read.Next() {
 		var line *string
-		if err := rows.Scan(&page.last, &line); err != nil {
+		if err := read.Scan(&page.last, &line); err != nil {
 			return page, err
 		}
 		page.read++
@@ -628,7 +854,7 @@ func (h *history) readPage(ctx context.Context, db *dispatchDB, table historyTab
 			page.lines = append(page.lines, *line)
 		}
 	}
-	return page, rows.Err()
+	return page, read.Err()
 }
 
 // store inserts lines in order, in requests of at most maxBytes each (a single longer line goes

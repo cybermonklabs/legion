@@ -192,68 +192,78 @@ The bus never carries such rows, and every caller of the store reads the history
 It reads `DISPATCH_DATABASE_URL`, a read-only login it holds one connection of, opened again when
 the server ends an idle session; `HISTORY_URL`, the front door's history route; and
 `HISTORY_TOKEN_FILE`, the projected token it reads again before every request.
-A table's cut is when the bus began carrying its writes, read from `events.bus`: the time the
-source of the oldest stored message of a family, or of the first stored event of a kind, wrote it,
-not the time the bus published it.
-That is a Dispatch event's `created_at`, the time Dispatch stamps on the event log's row and on
-the rows written with it, and a state transaction's `at`, the daemon's commit time, which Dispatch
-stamps on the observations it writes from it.
-A row written at the cut or after it is the bus's, and one written before it is the copy's:
 
-- the event log: Dispatch publishes each event that has an owner on its lanes, so its cut is the
-  oldest stored message of `notifications.dispatch.>`; an event with no owner reaches no bus
-  event, so the three such kinds the copy keeps are cut at the copy's own start, on Dispatch's
-  clock, and one written after the copy started reaches no store;
+A table's cut is the publish time of the oldest message `events.bus` holds on the subjects that
+carry the table's writes, plus a 10-minute margin between Postgres's clock, which stamps a row's
+write, and the stream's, which stamps a message's publish.
+The copy takes every row written before its cut.
+A row is written before its message is published, so a row whose message the stream no longer held
+when the writer started was written before the cut and is copied: no write is lost however the
+outbox orders its publishes.
+The subjects:
 
-- the handoffs and the document versions: a handoff's write appends `handoff.recorded`, and a
-  version's write `artifact.version`, so they keep that cut;
+- the event log, the handoffs (`handoff.recorded`) and the document versions (`artifact.version`):
+  Dispatch's issue, document and project lanes (`notifications.dispatch.issue.>`, `.document.>`,
+  `.project.>`), never `notifications.dispatch.server.started`;
 
-- a step's node and tuples: a step's write publishes `step.recorded`, so their cut is the first
-  stored `step.recorded`;
+- a step's node and tuples: the first stored `step.recorded`, and a plan's the first stored
+  `plan.recorded`, each a subject under `notifications.dispatch.issue.` that ends in its type;
 
-- a plan's node and tuples: a plan's write publishes `plan.recorded`, so their cut is the first
-  stored `plan.recorded`;
+- the three kinds of event with no owner the copy keeps reach no bus event at all: they are cut at
+  the copy's own start, on Dispatch's clock, and one written after it reaches no store.
 
-- the daemon's field changes (`legion_observations`): the state lane's events write them, so their
-  cut is the oldest stored message of `notifications.legion.>`; a whole read of the daemon's state,
-  which Dispatch makes over HTTP, writes them too and reaches no bus event, and keeps that cut,
-  since after it the state lane carries the same facts.
+`legion_observations` is the reverse: Dispatch writes each row after the daemon publishes, from
+its state intake or its once-a-minute whole read of the daemon's state, and the row keeps no id of
+the message it came from.
+So each project is cut at its first good whole read (`legion_reads`) after its oldest stored state
+message (`notifications.legion.*.state`, the filter Dispatch's intake reads), plus the margin; a
+project with no such read, or no stored state message, is cut at the copy's start.
+A reader takes a copied observation once when a stored state item of its project with the same
+issue, field and value was published from that project's oldest stored state message to the
+observation's `observed_at` plus the window's tail.
+The tail is the larger of the margin and the largest lag between a stored state message's commit
+(`at`) and its publish, which each run measures and records as a `copy_runs` row
+(`state_publish_lag_ms`, `window_tail_ms`), before it copies anything else.
+An intake observation is stamped with its message's commit time, before the publish, and a whole
+read's with Dispatch's read time, after it; an intake row is stamped 1 µs after the field's newest
+observation when Dispatch's clock is ahead of the daemon's, so it can fall after its publish, and
+the match still holds.
+The residual: two changes of one field to the same value inside that window read as one.
+A change whose observation lags its message does not lose the change, since the whole read's state
+covers it.
 
-Dispatch's issue subjects end in the event's type, so the copy reads a `step.recorded` or a
-`plan.recorded` as a subject under `notifications.dispatch.` that ends in it.
-`workflow_nodes` holds steps and plans alone; a node of another kind would have no cut and is not
-copied.
-An event written before the cut but stored only after the copy ran, from a late outbox backlog,
-is in both the copy and the bus; a reader takes it once, from the bus, matched by the record's
-`id`.
-Before it copies anything the copy checks that its Dispatch login can `SELECT` every table it
-reads, the pull request credits' `pull_request_heads` and `delivery_pull_requests` among them, and
-refuses to start naming the grant the login needs where it cannot.
+A write in both the copy and the bus (published after the oldest stored message, inside the margin,
+or from a late outbox backlog stored only after the copy ran) is read once, from the bus, matched
+by the id the copied row carries: the event's id for an event, the node's `id` (the record id
+`step.recorded` and `plan.recorded` carry) for a node, and the content match above for an
+observation.
 
 Some writes reach no bus event at all; each has its ruling:
 
-- the observations a whole read of the daemon's state writes: the state lane's cut, since after it
-  the state lane carries the same facts;
+- the observations a whole read of the daemon's state writes: the per-project cut above;
 
 - a plan's write, until Dispatch publishes `plan.recorded`: the copy waits for the first one and
   cuts plans there;
 
-- the events with no owner the copy keeps (`priority.updated`, `access_group.changed`,
-  `references.published` of a project's document): copied up to the copy's start, and none after
-  it reaches the store;
+- the events with no owner the copy keeps: copied up to the copy's start, and none after it
+  reaches the store;
 
 - a pull request's credited issue, which Dispatch re-resolves with no event until its attribution
   fix deploys: copied as it stands at the copy, as `pull_requests`, one row a pull request stamped
-  with the copy's start, keyed by its repository in lower case, `#` and its number; the credit is
-  the one Dispatch's issue read answers, `pull_request_heads.issue_key`, where Dispatch holds a
-  head row, else `delivery_pull_requests.issue_key`, the two matched without case; a move after
-  the copy reaches the store only as an event.
+  with the copy's start and written again at every run, so a reader takes each pull request's
+  newest row; it is keyed by its repository in lower case, `#` and its number; the credit is the
+  one Dispatch's issue read answers, `pull_request_heads.issue_key`, where Dispatch holds a head
+  row (the one it heard of last, then the repository's exact name, among several), else
+  `delivery_pull_requests.issue_key`, the two matched without case; a credit from
+  `delivery_pull_requests` is marked `events_keep_current: false`, since no attribution event keeps
+  it current; a move after the copy reaches the store only as an event.
 
 A row written before its cut can change after it, and the bus carries what changes then, so the
 copy writes the fields whose changes Dispatch times as they stood at the cut: a step or plan node's
 attributes from its value tuples, each attribute the newest value set before the cut (a string
-attribute's text as it is, another's as JSON of its type) and none where every setting is at or
-after it; and an event without its `published_at` when that is at or after the cut.
+attribute's text as it is, another's text read as JSON, as Dispatch's writer makes the text) and
+none where every setting is at or after it; and an event without its `published_at` when that is
+at or after the cut.
 A step's or a plan's write after its cut reaches the store through the bus alone.
 The other fields that change keep no time of their own, so the moment they changed cannot be known
 and they are copied as they stand at the copy: an event's outbox bookkeeping (`attempt_count`,
@@ -262,12 +272,18 @@ and they are copied as they stand at the copy: an event's outbox bookkeeping (`a
 `summary`, `renamed_by_delete`, `accepted_from` and render stamp (`head_version`, `doc_update_row`,
 `document_token`, `renderer_version`).
 The observations, the handoffs and the tuples never change.
-It refuses to start while any captured family, `step.recorded` or `plan.recorded` has no stored
-message.
+
+It refuses to start while any captured family, any state message, any message on Dispatch's
+lanes, `step.recorded` or `plan.recorded` has no stored message; while the newest stored message's
+publish time and Dispatch's clock are more than half the margin apart (the clocks disagree, or the
+writer has stored nothing lately); and while its Dispatch login cannot read a table it copies from,
+which it finds by running each table's read with no rows before it copies anything, naming the
+table and asking for the reader role.
 It reads each table in pages along its key and stores each page in key order, in inserts of at
 most 16 MiB; an insert ClickHouse stops at the history profile's memory or run-time limit, or the
 door refuses for its size, is sent again as two halves.
-A restart reads the highest key stored of each table and goes on after it.
+A restart reads the highest key stored of each table and goes on after it; the pull requests are
+copied whole again.
 ClickHouse 26.8 inserts asynchronously by default (`async_insert`), so an insert in flight when the
 copy is killed can still land after the restart read its resume point; the resume then stores those
 rows again, and every reader's `FINAL` collapses them.

@@ -37,7 +37,7 @@ import (
 // party: a priority's change, a group's change, and the published references of a document that
 // no session owns; the bus never carries them either, so their cut is the copy's start. A step's
 // node and tuples are cut at the first stored step.recorded and a plan's at the first stored
-// plan.recorded.
+// plan.recorded, each plus the margin.
 var historyTablesCopied = []struct{ name, keyTimeSharedCut string }{
 	{"events", `SELECT e.id::text, e.created_at, CASE
 		WHEN e.issue_key IS NOT NULL OR e.project_key IS NOT NULL THEN true
@@ -47,7 +47,9 @@ var historyTablesCopied = []struct{ name, keyTimeSharedCut string }{
 		ELSE false END,
 		CASE WHEN e.issue_key IS NULL AND e.project_key IS NULL AND e.artifact_id IS NULL THEN 'start' ELSE 'dispatch' END
 		FROM events e LEFT JOIN artifacts a ON a.id = e.artifact_id`},
-	{"legion_observations", "SELECT id::text, observed_at, true, 'legion' FROM legion_observations"},
+	// HIST's observations are cut at its first good whole read after its oldest stored state
+	// message; HOLD, with no such read, at the copy's start.
+	{"legion_observations", "SELECT id::text, observed_at, true, CASE project WHEN 'HIST' THEN 'obs_hist' ELSE 'start' END FROM legion_observations"},
 	{"handoffs", "SELECT id::text, created_at, true, 'dispatch' FROM handoffs"},
 	{"workflow_nodes", "SELECT kind || '/' || id, made_at, true, kind FROM workflow_nodes"},
 	{"workflow_tuples", "SELECT seq::text, at, true, from_kind FROM workflow_tuples"},
@@ -61,11 +63,15 @@ var historyTablesCopied = []struct{ name, keyTimeSharedCut string }{
 // The history copy against Dispatch's migrated schema in PostgreSQL, read through a login that
 // holds the read-only login's settings, and the replicated store behind the stand-in door, signed
 // in as the history login with the history profile's fixed limits and its grants. It refuses to
-// start while a family has no stored message; it is killed after ClickHouse stored an insert and
-// before the copy heard back, and again before an insert reached ClickHouse; its token expires
-// once with no refresh; and every row written before its cut that a reader beyond its parties may
-// read is stored once, with its JSON, its project and its issue, and no other. Then a login whose
-// profile holds a smaller memory limit makes ClickHouse stop the copy's inserts, and the copy
+// start while a lane that carries a table's writes has no stored message, older messages on lanes
+// that carry none notwithstanding, while its clocks disagree, and while its login cannot read a
+// table; it is killed after ClickHouse stored an insert and before the copy heard back, and again
+// before an insert reached ClickHouse; its token expires once with no refresh; and every row
+// written before its cut that a reader beyond its parties may read is stored once, with its JSON,
+// its project and its issue, and no other, a row whose message expired before the writer started
+// among them. A copied observation matches a stored state item by content within the window the
+// run records. A credit that moves before the next run is read from the newer row. Then a login
+// whose profile holds a smaller memory limit makes ClickHouse stop the copy's inserts, and the copy
 // stores every row anyway.
 func TestHistoryAcceptance(t *testing.T) {
 	first, second := os.Getenv("EVENTSTORE_FIRST_URL"), os.Getenv("EVENTSTORE_SECOND_URL")
@@ -173,24 +179,32 @@ func TestHistoryAcceptance(t *testing.T) {
 	}
 	defer func() { _ = dispatch.Close(ctx) }()
 
-	// Each cut is the time the source of the oldest stored message wrote it. The legion cut is 20
-	// days into the seed's 30, at a nanosecond the daemon's clock gives; the dispatch cut 25 days
-	// in, the write time of the event log's row HIST-1 1001, the second of the seed's edge rows, a
-	// microsecond after the first; the plans' cut, the first plan.recorded, 25 days 12 hours in; and
-	// the steps' cut, the first step.recorded, 27 days in. Both node events are messages of
-	// Dispatch's lanes, so neither comes before the dispatch cut.
+	// The cuts: each the publish time of the oldest stored message on the subjects that carry a
+	// table's writes, plus the 10-minute margin. The oldest message on Dispatch's lanes carries
+	// HIST-1 999, written at t0, 25 days and 0.654321 s into the seed's 30, and published 90 s later;
+	// the first plan.recorded is published 25 days 12 hours in and the first step.recorded 27 days
+	// in. legion_observations is cut per project: HIST 10 minutes after its first good whole read
+	// after its oldest stored state message, HOLD, which has no such read, at the copy's start.
+	// Older messages on lanes that carry no write, a listener's wake report, a hand-off and
+	// Dispatch's start, cut nothing.
+	const margin = 10 * time.Minute
 	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	legionCut := base.Add(20 * 24 * time.Hour).Add(123456789 * time.Nanosecond)
-	dispatchEdge := base.Add(25*24*time.Hour + 654321*time.Microsecond)
-	dispatchCut := dispatchEdge.Add(time.Microsecond)
-	githubCut := base.Add(26 * 24 * time.Hour)
-	planCut := base.Add(25*24*time.Hour + 12*time.Hour)
-	stepCut := base.Add(27 * 24 * time.Hour)
+	days := func(n int) time.Duration { return time.Duration(n) * 24 * time.Hour }
+	t0 := base.Add(days(25) + 654321*time.Microsecond)
+	dispatchPublished := t0.Add(90 * time.Second)
+	dispatchCut := dispatchPublished.Add(margin)
+	planPublished := base.Add(days(25) + 12*time.Hour)
+	stepPublished := base.Add(days(27))
+	stateCommit := base.Add(days(20))
+	lateCommit := stateCommit.Add(20 * time.Minute)
+	goodRead := stateCommit.Add(30 * time.Minute)
+	observationCut := goodRead.Add(margin)
 	seed, err := os.ReadFile("testdata/history-seed.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedSQL := strings.NewReplacer(":'base'", "'"+base.Format(time.RFC3339Nano)+"'", ":'dispatch_cut'", "'"+dispatchEdge.Format(time.RFC3339Nano)+"'").Replace(string(seed))
+	seedSQL := strings.NewReplacer(":'base'", "'"+base.Format(time.RFC3339Nano)+"'",
+		":'dispatch_cut'", "'"+dispatchCut.Add(-time.Microsecond).Format(time.RFC3339Nano)+"'").Replace(string(seed))
 	if _, err := dispatch.Exec(ctx, seedSQL); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -231,8 +245,8 @@ func TestHistoryAcceptance(t *testing.T) {
 	// may read, read here by key and time and compared at the nanosecond; and what it must not, the
 	// party-scoped rows before the cut. The copy starts after this reading, so a row before now is
 	// before the copy's start.
-	cuts := map[string]time.Time{legionFamily: legionCut, dispatchFamily: dispatchCut, githubFamily: githubCut, stepRecorded: stepCut, planRecorded: planCut}
-	rowCuts := map[string]time.Time{"legion": legionCut, "dispatch": dispatchCut, "step": stepCut, "plan": planCut, "start": time.Now()}
+	rowCuts := map[string]time.Time{"dispatch": dispatchCut, "step": stepPublished.Add(margin), "plan": planPublished.Add(margin),
+		"obs_hist": observationCut, "start": time.Now()}
 	want, scoped := map[string][]string{}, map[string][]string{}
 	total, after, scopedTotal := 0, 0, 0
 	for _, table := range historyTablesCopied {
@@ -267,6 +281,8 @@ func TestHistoryAcceptance(t *testing.T) {
 		}
 		slices.Sort(want[table.name])
 	}
+	// The pull requests are copied whole at every run; every other table once.
+	physical := total - len(want["pull_requests"])
 	t.Logf("the seed holds %d rows before their cuts, %d party-scoped rows before them and %d rows at or after them", total, scopedTotal, after)
 	if total < 10000 || after == 0 || len(scoped["events"]) == 0 || len(scoped["artifact_versions"]) == 0 {
 		t.Fatalf("the seed holds %d rows before their cuts, %d after, and %d party-scoped events and %d party-scoped versions before them: want at least 10,000, some after and some of each party-scoped kind",
@@ -292,11 +308,41 @@ func TestHistoryAcceptance(t *testing.T) {
 	defer doorServer.Close()
 	binary := cmdtest.Build(t, "event-store")
 
+	// A stored message as the writer stores it: raw is the message, an envelope whose payload is a
+	// JSON string where its lane has one.
+	insertRaw := func(subject string, published time.Time, raw map[string]any) {
+		t.Helper()
+		text, err := json.Marshal(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		admin(first, fmt.Sprintf("INSERT INTO events.bus (stream, stream_seq, subject, published_at, written_at, raw) VALUES "+
+			"('%s', 1, '%s', fromUnixTimestamp64Nano(%d, 'UTC'), now64(3), '%s')", streamName, subject, published.UnixNano(),
+			strings.ReplaceAll(strings.ReplaceAll(string(text), `\`, `\\`), "'", `\'`)))
+	}
+	insertBus := func(subject string, published time.Time, payload map[string]any) {
+		t.Helper()
+		inner, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		insertRaw(subject, published, map[string]any{"payload": string(inner)})
+	}
+	// While fresh is set, each run is preceded by a listener's wake report published now, as a live
+	// stream holds one every few minutes, so the copy's clocks agree.
+	fresh := false
+	wake := func(at time.Time) map[string]any {
+		return map[string]any{"type": "listener_ready", "at": at.UnixMilli(), "host": "listener-1"}
+	}
+
 	var mu sync.Mutex
 	var child *exec.Cmd
 	var exited chan struct{}
 	runCopy := func(name string, server *httptest.Server, tokenFile string) (string, error) {
 		t.Helper()
+		if fresh {
+			insertBus("notifications.legion.wake", time.Now(), wake(time.Now()))
+		}
 		var output bytes.Buffer
 		cmd := exec.Command(binary, "history")
 		cmd.Env = append(os.Environ(), "DISPATCH_DATABASE_URL="+readerURL, "HISTORY_URL="+server.URL+"/history/", "HISTORY_TOKEN_FILE="+tokenFile)
@@ -355,104 +401,128 @@ func TestHistoryAcceptance(t *testing.T) {
 		}
 		return got
 	}
+	// storedCount counts the rows of the tables copied once, as they are stored, every duplicate
+	// included.
 	storedCount := func() int {
+		n, _ := strconv.Atoi(admin(first, "SELECT count() FROM "+historyTarget+" WHERE source_table NOT IN ('copy_runs', 'pull_requests')"))
+		return n
+	}
+	anyStored := func() int {
 		n, _ := strconv.Atoi(admin(first, "SELECT count() FROM "+historyTarget))
 		return n
 	}
 
-	// The refusal: on an empty bus, and with the GitHub family alone missing.
-	if out, err := runCopy("refusal-empty", doorServer, tokens.path); err == nil || !strings.Contains(out, "events.bus holds no message of "+strings.Join(captureFilters, ", ")) {
-		t.Fatalf("copy on an empty bus = %v, want the refusal naming every family:\n%s", err, out)
-	}
-	// A stored message as the writer stores it: raw is the envelope, whose payload is a JSON
-	// string, published some time after its source wrote it.
-	insertBus := func(subject string, published time.Time, payload map[string]any) {
+	// The refusals. Each names exactly the cut sources that hold no message.
+	refuses := func(name string, lacking ...string) {
 		t.Helper()
-		inner, err := json.Marshal(payload)
-		if err != nil {
-			t.Fatal(err)
+		out, err := runCopy(name, doorServer, tokens.path)
+		if err == nil {
+			t.Fatalf("%s: the copy ran, want a refusal naming %q:\n%s", name, lacking, out)
 		}
-		raw, err := json.Marshal(map[string]any{"payload": string(inner)})
-		if err != nil {
-			t.Fatal(err)
+		for _, source := range cutSources {
+			if named := strings.Contains(out, "no "+source.lacking); named != slices.Contains(lacking, source.name) {
+				t.Fatalf("%s: the refusal names %s %t, want %t:\n%s", name, source.name, named, !named, out)
+			}
 		}
-		admin(first, fmt.Sprintf("INSERT INTO events.bus (stream, stream_seq, subject, published_at, written_at, raw) VALUES "+
-			"('%s', 1, '%s', fromUnixTimestamp64Nano(%d, 'UTC'), now64(3), '%s')", streamName, subject, published.UnixNano(),
-			strings.ReplaceAll(strings.ReplaceAll(string(raw), `\`, `\\`), "'", `\'`)))
 	}
-	// dispatchEvent is a Dispatch event as its outbox publishes it: the event log's row, with
-	// created_at, the time Dispatch wrote it.
+	var every []string
+	for _, source := range cutSources {
+		every = append(every, source.name)
+	}
+	refuses("refusal-empty", every...)
+	// Messages on lanes that carry no write, older than every message that does: a listener's wake
+	// report, whose `at` is a number; a hand-off to a session, which has no payload; and Dispatch's
+	// start, whose payload is no event. And GitHub's family. The copy still waits for the lanes that
+	// carry writes, and takes no cut from these.
+	insertBus("notifications.legion.wake", base.Add(days(15)), wake(base.Add(days(15))))
+	insertRaw("notifications.legion.HIST.agents.session-1", base.Add(days(15)+time.Hour), map[string]any{
+		"original_topic": "notifications.role.HIST.reviewer", "target_session": "session-1", "role_token": "legion-HIST-reviewer",
+		"project": "HIST", "envelope": map[string]any{"event_id": "handoff-1"}})
+	insertBus("notifications.dispatch.server.started", base.Add(days(15)+2*time.Hour), map[string]any{"commit": "abc123",
+		"started_at": base.Add(days(15) + 2*time.Hour).Format(time.RFC3339Nano)})
+	insertBus("notifications.github.acme.widgets.pull_request", base.Add(days(26)), map[string]any{"kind": "review", "action": "submitted",
+		"repo": "acme/widgets", "number": "7", "head_ref": "legion/HIST-3"})
+	refuses("refusal-no-carrying-lane", "state_lane", dispatchLanesCut, stepRecordedCut, planRecordedCut)
+
+	// The daemons' state lanes (packages/contracts' legionStateMessage), each message's `at` its
+	// commit time: HIST's oldest, published 30 s after its commit; one published 15 minutes after
+	// its commit, the largest lag the copy measures; and HOLD's.
+	change := func(issue, field, value string) map[string]any {
+		return map[string]any{"seq": 1, "kind": "change", "issue": issue, "changes": []map[string]any{{"field": field, "new": value}}}
+	}
+	state := func(project string, seq int, commit time.Time, events ...map[string]any) map[string]any {
+		return map[string]any{"project": project, "run": "r1", "stateId": "s1", "firstSeq": seq, "seq": seq,
+			"at": commit.Format(time.RFC3339Nano), "events": events}
+	}
+	insertBus("notifications.legion.legion-hist.state", stateCommit.Add(30*time.Second), state("HIST", 1, stateCommit, change("HIST-1", "phase", "implement")))
+	insertBus("notifications.legion.legion-hist.state", lateCommit.Add(15*time.Minute), state("HIST", 2, lateCommit, change("HIST-2", "phase", "review")))
+	insertBus("notifications.legion.legion-hold.state", base.Add(days(22)+time.Minute), state("HOLD", 1, base.Add(days(22)), change("HOLD-1", "phase", "planning")))
+	// Dispatch's events as its outbox publishes them: the event log's row, with its id and created_at.
 	dispatchEvent := func(id int64, issue, eventType string, written time.Time, payload map[string]any) map[string]any {
 		return map[string]any{"id": id, "issue_key": issue, "project": strings.Split(issue, "-")[0], "type": eventType,
 			"actor": map[string]string{"kind": "system", "id": "test"}, "created_at": written.Format(time.RFC3339Nano), "payload": payload, "quiet": false}
 	}
-	// A daemon state transaction (packages/contracts' legionStateMessage), whose at is its commit
-	// time; and the messages of Dispatch's lanes and of GitHub, each published a while after its
-	// source wrote it, so a cut read from the publish time would fall later than the one wanted.
-	insertBus("notifications.legion.HIST.state", legionCut.Add(30*time.Second), map[string]any{"project": "HIST", "run": "r1", "stateId": "s1",
-		"firstSeq": 1, "seq": 1, "at": legionCut.Format(time.RFC3339Nano), "events": []map[string]any{{"seq": 1, "kind": "change", "issue": "HIST-1"}}})
-	insertBus("notifications.legion.HIST.state", legionCut.Add(time.Hour), map[string]any{"project": "HIST", "run": "r1", "stateId": "s1",
-		"firstSeq": 2, "seq": 2, "at": legionCut.Add(time.Hour).Format(time.RFC3339Nano), "events": []map[string]any{}})
-	// The oldest Dispatch message carries the event log's row HIST-1 1001, written at the dispatch
-	// cut: that row is the bus's, and the copy leaves it out.
-	var edgeID int64
-	if err := dispatch.QueryRow(ctx, "SELECT id FROM events WHERE issue_key = 'HIST-1' AND seq = 1001").Scan(&edgeID); err != nil {
-		t.Fatal(err)
+	eventID := func(issue string, seq int) int64 {
+		t.Helper()
+		var id int64
+		if err := dispatch.QueryRow(ctx, "SELECT id FROM events WHERE issue_key = $1 AND seq = $2", issue, seq).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
 	}
-	insertBus("notifications.dispatch.issue.HIST-1.comment.created", dispatchCut.Add(90*time.Second),
-		dispatchEvent(edgeID, "HIST-1", "comment.created", dispatchCut, map[string]any{"edge": "after"}))
-	if out, err := runCopy("refusal-github", doorServer, tokens.path); err == nil || !strings.Contains(out, "events.bus holds no message of "+githubFamily) || strings.Contains(out, "message of "+legionFamily) {
-		t.Fatalf("copy with no GitHub message = %v, want the refusal naming that family alone:\n%s", err, out)
-	}
-	insertBus("notifications.github.example.pr", githubCut, map[string]any{"kind": "review", "action": "submitted", "repo": "acme/widgets", "number": "7", "head_ref": "legion/HIST-3"})
-	if out, err := runCopy("refusal-nodes", doorServer, tokens.path); err == nil || !strings.Contains(out, "events.bus holds no "+stepRecorded+", "+planRecorded) {
-		t.Fatalf("copy with no node event = %v, want the refusal naming %s and %s:\n%s", err, stepRecorded, planRecorded, out)
-	}
-	// Dispatch's event of a step's write, on its issue's lane, in the subject form Dispatch gives
-	// an issue's events, ending in the event's type.
-	insertBus("notifications.dispatch.issue.HIST-4.step.recorded", stepCut.Add(time.Minute),
-		dispatchEvent(1_000_001, "HIST-4", stepRecorded, stepCut, map[string]any{"id": "HIST-4/run-1"}))
-	if out, err := runCopy("refusal-plans", doorServer, tokens.path); err == nil || !strings.Contains(out, "events.bus holds no "+planRecorded+",") {
-		t.Fatalf("copy with no %s = %v, want the refusal naming it alone:\n%s", planRecorded, err, out)
-	}
-	if n := storedCount(); n != 0 {
-		t.Fatalf("the refused copies stored %d rows", n)
-	}
+	// The oldest message on Dispatch's lanes, HIST-1 999's, published 90 s after its write; and
+	// HIST-3 2000's, written inside the margin and stored too. HIST-2 2000's message expired.
+	oldestID, marginID := eventID("HIST-1", 999), eventID("HIST-3", 2000)
+	insertBus("notifications.dispatch.issue.HIST-1.comment.created", dispatchPublished, dispatchEvent(oldestID, "HIST-1", "comment.created", t0, nil))
+	insertBus("notifications.dispatch.issue.HIST.HIST-3.comment.created", dispatchPublished.Add(6*time.Minute),
+		dispatchEvent(marginID, "HIST-3", "comment.created", dispatchPublished.Add(5*time.Minute), nil))
+	refuses("refusal-nodes", stepRecordedCut, planRecordedCut)
+	// Dispatch's event of a step's write, carrying the step's record and its id.
+	insertBus("notifications.dispatch.issue.HIST-4.step.recorded", stepPublished,
+		dispatchEvent(1_000_001, "HIST-4", stepRecorded, stepPublished.Add(-time.Second), map[string]any{"id": "HIST-4/overlap", "issue": "HIST-4"}))
+	refuses("refusal-plans", planRecordedCut)
 	// Dispatch's event of a plan's write, in the other subject form of an issue's lane, with the
 	// project before the key, its payload the record the plan route answers.
-	insertBus("notifications.dispatch.issue.HIST.HIST-5.plan.recorded", planCut.Add(time.Minute),
-		dispatchEvent(1_000_002, "HIST-5", planRecorded, planCut, map[string]any{"id": "HIST-5/plan", "issue": "HIST-5", "generation": 1,
+	insertBus("notifications.dispatch.issue.HIST.HIST-5.plan.recorded", planPublished,
+		dispatchEvent(1_000_002, "HIST-5", planRecorded, planPublished.Add(-time.Second), map[string]any{"id": "HIST-5/plan", "issue": "HIST-5", "generation": 1,
 			"source": "owner", "artifact_id": nil, "version": 1, "tasks": []string{}, "changed": true}))
+	// The newest stored message was published weeks before Dispatch's clock: the copy refuses.
+	out, err := runCopy("refusal-skew", doorServer, tokens.path)
+	if err == nil || !strings.Contains(out, "more than half the 10m0s margin") {
+		t.Fatalf("copy whose newest stored message is weeks old = %v, want the refusal for the clocks' skew:\n%s", err, out)
+	}
+	fresh = true
 	// A Dispatch login that cannot read the table a pull request's credit comes from: the copy
-	// refuses before it copies anything, and names the grant.
+	// refuses before it copies anything, naming the table and asking for the reader role.
 	if _, err := dispatch.Exec(ctx, "REVOKE SELECT ON pull_request_heads FROM "+reader); err != nil {
 		t.Fatal(err)
 	}
-	out, err := runCopy("refusal-grant", doorServer, tokens.path)
-	if want := "the login needs GRANT SELECT ON pull_request_heads TO "; err == nil || !strings.Contains(out, want) || !strings.Contains(out, "TO \\\""+reader+"\\\"") {
-		t.Fatalf("copy whose login cannot read pull_request_heads = %v, want the refusal %q:\n%s", err, want, out)
+	out, err = runCopy("refusal-grant", doorServer, tokens.path)
+	if err == nil || !strings.Contains(out, "cannot read pull_request_heads") || !strings.Contains(out, "ask for the reader role") {
+		t.Fatalf("copy whose login cannot read pull_request_heads = %v, want the refusal naming it and the reader role:\n%s", err, out)
 	}
-	if n := storedCount(); n != 0 {
-		t.Fatalf("the copy refused for its grants stored %d rows", n)
+	if n := anyStored(); n != 0 {
+		t.Fatalf("the refused copies stored %d rows", n)
 	}
 	if _, err := dispatch.Exec(ctx, "GRANT SELECT ON pull_request_heads TO "+reader); err != nil {
 		t.Fatal(err)
 	}
 
-	// Killed after its second insert was stored and before it heard back.
+	// Killed after its second insert, its first page of events after the run's record, was stored
+	// and before it heard back.
 	killAt(2, true)
 	if _, err := runCopy("killed-after-store", doorServer, tokens.path); err == nil {
 		t.Fatal("the copy killed after an insert was stored exited cleanly")
 	}
 	afterFirstKill := storedCount()
-	// Killed again, as its second insert reached the door and before it reached ClickHouse.
-	killAt(2, false)
+	// Killed again, as its third insert reached the door and before it reached ClickHouse.
+	killAt(3, false)
 	if _, err := runCopy("killed-before-store", doorServer, tokens.path); err == nil {
 		t.Fatal("the copy killed before an insert was stored exited cleanly")
 	}
 	afterSecondKill := storedCount()
-	if afterFirstKill == 0 || afterSecondKill <= afterFirstKill || afterSecondKill >= total {
-		t.Fatalf("stored %d rows after the first kill and %d after the second, of %d: want each kill mid-copy", afterFirstKill, afterSecondKill, total)
+	if afterFirstKill == 0 || afterSecondKill <= afterFirstKill || afterSecondKill >= physical {
+		t.Fatalf("stored %d rows after the first kill and %d after the second, of %d: want each kill mid-copy", afterFirstKill, afterSecondKill, physical)
 	}
 	// With no refresh, the token held at the start expires during the copy and the door refuses it.
 	door.setHooks(nil, nil)
@@ -466,7 +536,7 @@ func TestHistoryAcceptance(t *testing.T) {
 	if refusals := door.refused()[refusedBefore:]; len(refusals) != 1 || refusals[0] != "the token's time does not cover now" {
 		t.Fatalf("door refusals %q, want one for the expired token", refusals)
 	}
-	if afterExpiry := storedCount(); afterExpiry < afterSecondKill || afterExpiry >= total {
+	if afterExpiry := storedCount(); afterExpiry < afterSecondKill || afterExpiry >= physical {
 		t.Fatalf("stored %d rows when the token expired, after %d: want it mid-copy", afterExpiry, afterSecondKill)
 	}
 	// The kubelet refreshes it, and the copy finishes, spanning several token lifetimes.
@@ -496,24 +566,25 @@ func TestHistoryAcceptance(t *testing.T) {
 				}
 			}
 		}
-		if n := storedCount(); n != total {
-			t.Errorf("%s: %d physical rows, want %d: none lost or doubled", label, n, total)
+		if n := storedCount(); n != physical {
+			t.Errorf("%s: %d physical rows of the tables copied once, want %d: none lost or doubled", label, n, physical)
 		}
 	}
 	checkStored("after the kills and the expiry")
-	checkRows(t, dispatch, cuts, func(sql string) string { return admin(first, sql) })
+	checkRows(t, dispatch, rowCuts, func(sql string) string { return admin(first, sql) })
 	// By name, the rows each cut and a string attribute's text decide: the run whose end was written
-	// after the state lane's cut and before the first step.recorded holds its end; the plan written
-	// as version 2 after the state lane's cut and before the first plan.recorded is stored as
-	// version 2, its summary's text with its quotes; and of the two events with no owner after the
-	// dispatch cut, the one before the copy's start is stored and the one after it is not.
+	// after the Dispatch lanes' cut and before the steps' holds its end; the plan written as version
+	// 2 after the Dispatch lanes' cut and before the plans' is stored as version 2, its summary's text
+	// with its quotes; of the two events with no owner after the dispatch cut, the one before the
+	// copy's start is stored and the one after it is not; and the row written after the oldest
+	// Dispatch message's write, whose own message expired before the writer started, is stored.
 	attribute := func(node, name string) string {
 		t.Helper()
 		return admin(first, "SELECT JSONExtractRaw(row, 'attributes', '"+name+"') FROM "+historyTarget+
 			" FINAL WHERE source_table = 'workflow_nodes' AND source_id = '"+node+"' FORMAT TSVRaw")
 	}
-	if got := attribute("step/HIST-2/late-end", "ended_at"); got != `"2026-11-23T00:00:00Z"` {
-		t.Errorf("the run that ended before the steps' cut holds ended_at %s, want \"2026-11-23T00:00:00Z\"", got)
+	if got := attribute("step/HIST-2/late-end", "ended_at"); got != `"2026-11-27T00:00:00Z"` {
+		t.Errorf("the run that ended before the steps' cut holds ended_at %s, want \"2026-11-27T00:00:00Z\"", got)
 	}
 	if got := attribute("plan/HIST-1/plan", "version"); got != "2" {
 		t.Errorf("the plan written as version 2 before the plans' cut is stored as version %q, want 2", got)
@@ -528,17 +599,154 @@ func TestHistoryAcceptance(t *testing.T) {
 	if ownerless != "priority.updated:priority-2" {
 		t.Errorf("the events with no owner a person wrote after the dispatch cut stored as %q, want priority.updated:priority-2 alone", ownerless)
 	}
+	if got := admin(first, "SELECT count() FROM "+historyTarget+" FINAL WHERE source_table = 'events' AND JSONExtractString(row, 'payload', 'message') = 'expired'"); got != "1" {
+		t.Errorf("the row whose message expired before the writer started is stored %s times, want once", got)
+	}
+	// A write both the copy and the bus hold carries the id a reader takes it once by: each event
+	// whose message is stored and which the copy holds is stored under the event's id, and the step
+	// whose step.recorded is stored carries that record's id.
+	if got := admin(first, "SELECT arrayStringConcat(arraySort(groupArray(source_id)), ',') FROM "+historyTarget+" FINAL WHERE source_table = 'events' AND source_id IN ("+
+		"SELECT toString(JSONExtractUInt(JSONExtractString(raw, 'payload'), 'id')) FROM events.bus WHERE startsWith(subject, 'notifications.dispatch.issue.') "+
+		"AND NOT endsWith(subject, '.recorded'))"); got != strings.Join(slices.Sorted(slices.Values([]string{fmt.Sprint(oldestID), fmt.Sprint(marginID)})), ",") {
+		t.Errorf("the events both the copy and the bus hold are stored under %q, want the ids %d and %d their messages carry", got, oldestID, marginID)
+	}
+	if got := admin(first, "SELECT JSONExtractString(row, 'id') FROM "+historyTarget+" FINAL WHERE source_table = 'workflow_nodes' AND source_id = 'step/HIST-4/overlap' FORMAT TSVRaw"); got != "HIST-4/overlap" {
+		t.Errorf("the step whose step.recorded is stored carries id %q, want HIST-4/overlap, the record's", got)
+	}
 	// Each pull request once, credited as Dispatch's issue read credits it: the head row's issue
-	// where a head row exists, matched without case, else the merged population row's; stamped at
-	// the copy's start.
-	credits := admin(first, "SELECT source_id, issue_key, project, JSONExtractString(row, 'credited_by'), at >= toDateTime64('"+
+	// where a head row exists, matched without case, the newest-heard head row among several, else
+	// the merged population row's; stamped at the copy's start.
+	credits := admin(first, "SELECT source_id, issue_key, project, JSONExtractString(row, 'credited_by'), JSONExtractBool(row, 'events_keep_current'), at >= toDateTime64('"+
 		rowCuts["start"].UTC().Truncate(time.Millisecond).Format("2006-01-02 15:04:05.000")+"', 3, 'UTC') FROM "+historyTarget+
 		" FINAL WHERE source_table = 'pull_requests' ORDER BY source_id FORMAT TSVRaw")
-	if want := "acme/gadgets#3\tHIST-2\tHIST\tpull_request_heads\t1\n" +
-		"acme/widgets#1\tHIST-1\tHIST\tpull_request_heads\t1\n" +
-		"acme/widgets#2\t\t\tpull_request_heads\t1\n" +
-		"acme/widgets#4\tHIST-3\tHIST\tdelivery_pull_requests\t1"; credits != want {
+	if want := "acme/gadgets#3\tHIST-2\tHIST\tpull_request_heads\t1\t1\n" +
+		"acme/tools#5\tHIST-5\tHIST\tpull_request_heads\t1\t1\n" +
+		"acme/widgets#1\tHIST-1\tHIST\tpull_request_heads\t1\t1\n" +
+		"acme/widgets#2\t\t\tpull_request_heads\t1\t1\n" +
+		"acme/widgets#4\tHIST-3\tHIST\tdelivery_pull_requests\t0\t1"; credits != want {
 		t.Errorf("pull requests stored as\n%s\nwant\n%s", credits, want)
+	}
+
+	// The run's record: the largest commit-to-publish lag over the stored state messages, 15
+	// minutes, and the match window's tail it sets.
+	var tail time.Duration
+	for line := range strings.SplitSeq(admin(first, "SELECT JSONExtractInt(row, 'state_publish_lag_ms'), JSONExtractInt(row, 'window_tail_ms'), "+
+		"JSONExtractInt(row, 'margin_ms') FROM "+historyTarget+" FINAL WHERE source_table = 'copy_runs' FORMAT TSVRaw"), "\n") {
+		if line != "900000\t900000\t600000" {
+			t.Errorf("a run's record holds lag, tail and margin %q, want 900000, 900000 and 600000", line)
+			continue
+		}
+		tail = 15 * time.Minute
+	}
+	if tail == 0 {
+		t.Fatal("no run recorded its window's tail")
+	}
+	// The timeline's content match (plan v82) over the copied observations: one is read once when a
+	// stored state item of its project with the same issue, field and value was published from the
+	// project's oldest stored state message to its observed_at plus the tail. An intake observation
+	// is stamped with its message's commit time, before the publish; a whole read's after it.
+	type stateItem struct {
+		project, issue, field, value string
+		published                    time.Time
+	}
+	var items []stateItem
+	oldestState := map[string]time.Time{}
+	for line := range strings.SplitSeq(admin(first, "SELECT toString(toUnixTimestamp64Nano(published_at)), JSONExtractString(raw, 'payload') FROM events.bus "+
+		"WHERE match(subject, '^notifications\\\\.legion\\\\.[^.]+\\\\.state$') FORMAT TSVRaw"), "\n") {
+		nanos, payload, _ := strings.Cut(line, "\t")
+		published, err := nanoseconds(nanos)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var message struct {
+			Project string
+			Events  []struct {
+				Issue   string
+				Changes []struct {
+					Field string
+					New   json.RawMessage
+				}
+			}
+		}
+		if err := json.Unmarshal([]byte(payload), &message); err != nil {
+			t.Fatal(err)
+		}
+		if held, ok := oldestState[message.Project]; !ok || published.Before(held) {
+			oldestState[message.Project] = published
+		}
+		for _, event := range message.Events {
+			for _, change := range event.Changes {
+				items = append(items, stateItem{message.Project, event.Issue, change.Field, string(change.New), published})
+			}
+		}
+	}
+	type observation struct {
+		Project  string          `json:"project"`
+		Issue    string          `json:"issue_key"`
+		Field    string          `json:"field"`
+		Value    json.RawMessage `json:"value"`
+		Observed string          `json:"observed_at"`
+	}
+	copiedObservation := func(issue string, at time.Time) observation {
+		t.Helper()
+		var found observation
+		for line := range strings.SplitSeq(admin(first, "SELECT row FROM "+historyTarget+" FINAL WHERE source_table = 'legion_observations' AND issue_key = '"+issue+"' FORMAT TSVRaw"), "\n") {
+			var o observation
+			if err := json.Unmarshal([]byte(line), &o); err != nil {
+				t.Fatal(err)
+			}
+			if observed, err := time.Parse(time.RFC3339Nano, o.Observed); err == nil && observed.Equal(at) {
+				found = o
+			}
+		}
+		if found.Project == "" {
+			t.Fatalf("no copied observation of %s at %s", issue, at)
+		}
+		return found
+	}
+	matched := func(o observation, from, to time.Time) bool {
+		for _, item := range items {
+			if item.project == o.Project && item.issue == o.Issue && item.field == o.Field && item.value == string(o.Value) &&
+				!item.published.Before(from) && !item.published.After(to) {
+				return true
+			}
+		}
+		return false
+	}
+	hist := oldestState["HIST"]
+	for _, c := range []struct {
+		name           string
+		o              observation
+		control        string
+		from, to       time.Time
+		controlMatches bool
+	}{
+		{"the intake observation of HIST's oldest state message", copiedObservation("HIST-1", stateCommit),
+			"a window ending at its observed_at", hist, stateCommit, false},
+		{"the whole read's observation of the same value", copiedObservation("HIST-1", goodRead),
+			"a window of the margin around its observed_at", goodRead.Add(-margin), goodRead.Add(margin), false},
+		{"the intake observation of the message published 15 minutes after its commit", copiedObservation("HIST-2", lateCommit),
+			"a tail of the margin alone", hist, lateCommit.Add(margin), false},
+	} {
+		observed, _ := time.Parse(time.RFC3339Nano, c.o.Observed)
+		if !matched(c.o, hist, observed.Add(tail)) {
+			t.Errorf("%s is read twice: no stored state item matches it within the window", c.name)
+		}
+		if matched(c.o, c.from, c.to) != c.controlMatches {
+			t.Errorf("control: %s under %s matches %t, want %t", c.name, c.control, !c.controlMatches, c.controlMatches)
+		}
+	}
+
+	// A credit that moves before the copy runs again: the new run writes the pull request again,
+	// dated with its own start, and the newest row names the issue it moved to.
+	if _, err := dispatch.Exec(ctx, "UPDATE pull_request_heads SET issue_key = 'HIST-6' WHERE repo = 'acme/gadgets' AND number = 3"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runCopy("credit-moved", doorServer, tokens.path); err != nil {
+		t.Fatalf("copy after a credit moved: %v\n%s", err, out)
+	}
+	if got := admin(first, "SELECT argMax(issue_key, at), count() FROM "+historyTarget+" FINAL WHERE source_table = 'pull_requests' AND source_id = 'acme/gadgets#3' FORMAT TSVRaw"); got != "HIST-6\t2" {
+		t.Errorf("the pull request whose credit moved reads, newest first, %q, want HIST-6 over two rows", got)
 	}
 
 	// Every stored row reaches the other replica.
@@ -651,9 +859,9 @@ func checkRows(t *testing.T, dispatch *pgx.Conn, cuts map[string]time.Time, quer
 			s = &setting{}
 			settings[node][attribute] = s
 		}
-		cut := cuts[stepRecorded]
+		cut := cuts["step"]
 		if strings.HasPrefix(node, "plan/") {
-			cut = cuts[planRecorded]
+			cut = cuts["plan"]
 		}
 		switch {
 		case !at.Before(cut):
@@ -699,7 +907,7 @@ func checkRows(t *testing.T, dispatch *pgx.Conn, cuts map[string]time.Time, quer
 				// An event with no owner is cut at the copy's start, after every time the seed
 				// writes; an owned one at the dispatch cut.
 				owned := row["issue_key"] != nil || row["project_key"] != nil || row["artifact_id"] != nil
-				if published, err := time.Parse(time.RFC3339Nano, jsonText(row["published_at"])); err == nil && owned && !published.Before(cuts[dispatchFamily]) {
+				if published, err := time.Parse(time.RFC3339Nano, jsonText(row["published_at"])); err == nil && owned && !published.Before(cuts["dispatch"]) {
 					delete(row, "published_at")
 					dropped[key]++
 				}
@@ -787,15 +995,18 @@ func checkRows(t *testing.T, dispatch *pgx.Conn, cuts map[string]time.Time, quer
 	}
 }
 
-// asStoodAtTheCut is an attribute's value from the text of its value tuple: the text itself for a
-// string attribute, whose text is its value; for another, the JSON the text holds where it holds
-// JSON of that attribute's kind, and the text otherwise.
+// asStoodAtTheCut is an attribute's value from the text of its value tuple, as Dispatch's writer
+// makes the text: the text itself for a string attribute, and the JSON the text holds for any
+// other.
 func asStoodAtTheCut(text string, now any) any {
-	var decoded any
-	if _, isString := now.(string); !isString && json.Unmarshal([]byte(text), &decoded) == nil && fmt.Sprintf("%T", decoded) == fmt.Sprintf("%T", now) {
-		return decoded
+	if _, isString := now.(string); isString {
+		return text
 	}
-	return text
+	var decoded any
+	if err := json.Unmarshal([]byte(text), &decoded); err != nil {
+		return text
+	}
+	return decoded
 }
 
 func jsonText(v any) string {

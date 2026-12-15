@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -15,17 +17,17 @@ import (
 )
 
 // fakeHistoryStore answers the history copy's requests as ClickHouse would behind the door: the
-// oldest stored message of each family it holds, published an hour after its source wrote it at
-// the time families holds, and inserts, which it keeps line by line in the order they arrived. An
-// insert of more lines than limit is refused with code.
+// scan of the oldest stored message on each cut source's subjects, published at the time sources
+// holds under the source's name, and inserts, which it keeps line by line in the order they
+// arrived. An insert of more lines than limit is refused with code.
 type fakeHistoryStore struct {
-	mu       sync.Mutex
-	families map[string]int64
-	lines    []string
-	bodies   []int
-	limit    int
-	code     string
-	status   int
+	mu      sync.Mutex
+	sources map[string]int64
+	lines   []string
+	bodies  []int
+	limit   int
+	code    string
+	status  int
 }
 
 func (s *fakeHistoryStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -34,13 +36,17 @@ func (s *fakeHistoryStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
-	case strings.HasPrefix(query, "SELECT family"):
-		for family, written := range s.families {
-			at := time.Unix(0, written).UTC().Format(time.RFC3339Nano)
-			payload, _ := json.Marshal(map[string]string{"created_at": at, "at": at})
-			row, _ := json.Marshal(map[string]string{"family": family, "published": fmt.Sprint(written + int64(time.Hour)), "payload": string(payload)})
-			fmt.Fprintf(w, "%s\n", row)
+	case strings.HasPrefix(query, "SELECT toString(toUnixTimestamp64Nano(minIf("):
+		row := map[string]string{}
+		for _, source := range cutSources {
+			published, held := s.sources[source.name]
+			row[source.name], row[source.name+"_count"] = fmt.Sprint(published), "0"
+			if held {
+				row[source.name+"_count"] = "1"
+			}
 		}
+		answer, _ := json.Marshal(row)
+		fmt.Fprintf(w, "%s\n", answer)
 	case query == historyInsert:
 		lines := strings.Split(strings.TrimSuffix(string(body), "\n"), "\n")
 		if s.limit > 0 && len(lines) > s.limit || slices.Contains(lines, "unsendable") {
@@ -189,49 +195,126 @@ func TestHistoryKeepsEachInsertWithinItsByteBound(t *testing.T) {
 	}
 }
 
-func TestHistoryRefusesToStartWhileAFamilyHasNoStoredMessage(t *testing.T) {
+func TestHistoryRefusesToStartWhileACutSourceHasNoStoredMessage(t *testing.T) {
 	// The database URL names a port nothing listens on: reaching it is a connection error, which a
 	// refusal comes before.
 	const unreachable = "postgres://history@127.0.0.1:1/dispatch?connect_timeout=1"
 	oldest := time.Date(2026, 12, 14, 12, 0, 0, 123456789, time.UTC).UnixNano()
-	store := &fakeHistoryStore{families: map[string]int64{legionFamily: oldest, dispatchFamily: oldest}}
+	every := map[string]int64{}
+	for at, source := range cutSources {
+		every[source.name] = oldest + int64(at)*int64(time.Hour)
+	}
+	without := func(names ...string) map[string]int64 {
+		held := maps.Clone(every)
+		for _, name := range names {
+			delete(held, name)
+		}
+		return held
+	}
+	lacking := func(name string) string {
+		for _, source := range cutSources {
+			if source.name == name {
+				return "no " + source.lacking
+			}
+		}
+		t.Fatalf("no cut source %s", name)
+		return ""
+	}
+	store := &fakeHistoryStore{}
 	h, _ := historyBehindDoor(t, store, 0, false)
+	for _, missing := range [][]string{
+		{"github_family"},
+		{"state_lane"},
+		{dispatchLanesCut},
+		{stepRecordedCut, planRecordedCut},
+		{planRecordedCut},
+	} {
+		store.sources = without(missing...)
+		err := h.run(context.Background(), unreachable)
+		if err == nil {
+			t.Fatalf("run with no message of %q = nil, want a refusal", missing)
+		}
+		for _, source := range cutSources {
+			if named := strings.Contains(err.Error(), lacking(source.name)); named != slices.Contains(missing, source.name) {
+				t.Errorf("run with no message of %q = %v: names %s %t, want %t", missing, err, source.name, named, !named)
+			}
+		}
+	}
+	store.sources = map[string]int64{}
 	err := h.run(context.Background(), unreachable)
-	if err == nil || !strings.Contains(err.Error(), "events.bus holds no message of "+githubFamily) || strings.Contains(err.Error(), legionFamily) {
-		t.Fatalf("run = %v, want a refusal naming %s alone", err, githubFamily)
+	for _, source := range cutSources {
+		if err == nil || !strings.Contains(err.Error(), lacking(source.name)) {
+			t.Errorf("run on an empty bus = %v, want it to name %s", err, source.name)
+		}
 	}
-	store.families = map[string]int64{}
-	err = h.run(context.Background(), unreachable)
-	if want := "events.bus holds no message of " + strings.Join(captureFilters, ", "); err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("run on an empty bus = %v, want %q", err, want)
-	}
-	// Every family stored, and no node event: neither steps nor plans have a cut yet.
-	store.families = map[string]int64{legionFamily: oldest, dispatchFamily: oldest, githubFamily: oldest}
-	err = h.run(context.Background(), unreachable)
-	if want := "events.bus holds no " + stepRecorded + ", " + planRecorded; err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("run with no node event = %v, want %q", err, want)
-	}
-	// A step.recorded stored, and no plan.recorded: plans have no cut yet.
-	stepCut, planCut := oldest+int64(time.Hour), oldest+int64(2*time.Hour)
-	store.families[stepRecorded] = stepCut
-	err = h.run(context.Background(), unreachable)
-	if err == nil || !strings.Contains(err.Error(), "events.bus holds no "+planRecorded+",") {
-		t.Fatalf("run with no %s = %v, want the refusal naming it alone", planRecorded, err)
-	}
-	// The control: with every family and each node event stored, the copy goes on to Postgres.
-	store.families[planRecorded] = planCut
+	// The control: with a message of every source stored, the copy goes on to Postgres, each cut
+	// the oldest message's publish time plus the margin, rounded up to the microsecond.
+	store.sources = every
 	cuts, err := h.cuts(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each message was published an hour after its source wrote it; the cut is the write time.
-	for name, want := range map[string]int64{dispatchFamily: oldest, legionFamily: oldest, stepRecorded: stepCut, planRecorded: planCut} {
-		if got := cuts[name]; !got.Equal(time.Unix(0, want)) {
-			t.Errorf("cut of %s %s, want the time the oldest stored message's source wrote it, %s", name, got, time.Unix(0, want).UTC())
+	for _, source := range cutSources {
+		want := microsecondAfter(time.Unix(0, every[source.name]).Add(10 * time.Minute))
+		if got, _ := cuts[source.name].(time.Time); !got.Equal(want) {
+			t.Errorf("cut of %s %s, want the oldest stored message's publish time plus 10 minutes, %s", source.name, got, want)
 		}
 	}
 	err = h.run(context.Background(), unreachable)
 	if err == nil || !strings.Contains(err.Error(), "connect to Dispatch's database") {
-		t.Fatalf("run with every family stored = %v, want it to reach the database", err)
+		t.Fatalf("run with every source stored = %v, want it to reach the database", err)
+	}
+}
+
+// TestHistoryCutSourcesReadTheLanesThatCarryWrites holds each cut's subjects to the lanes that
+// carry its table's writes, matching each condition's patterns with Go's RE2, as ClickHouse's
+// match() does.
+func TestHistoryCutSourcesReadTheLanesThatCarryWrites(t *testing.T) {
+	literal := regexp.MustCompile(`match\(subject, '((?:[^'\\]|\\.)*)'\)`)
+	matches := func(condition, subject string) bool {
+		// The conditions are an OR of patterns, or one pattern and an endsWith.
+		any := false
+		for _, found := range literal.FindAllStringSubmatch(condition, -1) {
+			pattern := strings.NewReplacer(`\\`, `\`, `\'`, `'`).Replace(found[1])
+			if regexp.MustCompile(pattern).MatchString(subject) {
+				any = true
+			}
+		}
+		if suffix := regexp.MustCompile(`endsWith\(subject, '([^']*)'\)`).FindStringSubmatch(condition); suffix != nil {
+			return any && strings.HasSuffix(subject, suffix[1])
+		}
+		return any
+	}
+	source := map[string]string{}
+	for _, s := range cutSources {
+		source[s.name] = s.subjects
+	}
+	for _, c := range []struct {
+		source, subject string
+		carries         bool
+	}{
+		{"state_lane", "notifications.legion.legion-hist.state", true},
+		{"state_lane", "notifications.legion.wake", false},
+		{"state_lane", "notifications.legion.legion-hist.wake", false},
+		{"state_lane", "notifications.legion.HIST.agents.session-1", false},
+		{"state_lane", "notifications.legion.HIST.controller", false},
+		{"state_lane", "notifications.legion.a.b.state", false},
+		{dispatchLanesCut, "notifications.dispatch.issue.HIST-1.comment.created", true},
+		{dispatchLanesCut, "notifications.dispatch.issue.HIST.HIST-1.comment.created", true},
+		{dispatchLanesCut, "notifications.dispatch.document.HIST.spec.artifact.version", true},
+		{dispatchLanesCut, "notifications.dispatch.project.HIST.project.updated", true},
+		{dispatchLanesCut, "notifications.dispatch.server.started", false},
+		{stepRecordedCut, "notifications.dispatch.issue.HIST-4.step.recorded", true},
+		{stepRecordedCut, "notifications.dispatch.issue.HIST.HIST-4.step.recorded", true},
+		{stepRecordedCut, "notifications.dispatch.issue.HIST-4.plan.recorded", false},
+		{planRecordedCut, "notifications.dispatch.issue.HIST.HIST-5.plan.recorded", true},
+		{planRecordedCut, "notifications.dispatch.server.plan.recorded", false},
+		{"legion_family", "notifications.legion.wake", true},
+		{"dispatch_family", "notifications.dispatch.server.started", true},
+		{"github_family", "notifications.github.acme.widgets.pull_request", true},
+	} {
+		if got := matches(source[c.source], c.subject); got != c.carries {
+			t.Errorf("%s on %s = %t, want %t (condition %s)", c.source, c.subject, got, c.carries, source[c.source])
+		}
 	}
 }
