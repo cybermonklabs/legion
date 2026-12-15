@@ -208,7 +208,27 @@ func askSearchTextOf(ask string) string {
 // Separators are pieces of their own, so joining fields cannot manufacture a task or comment.
 // The pmdoc reader verifies their byte-for-byte concatenation against txt.text before using them.
 func askSearchPiecesOf(ask string) string {
-	return `(with answer as (select ` + asks.NodeAnswerJSONOf(ask) + ` as value),
+	return `(` + askSearchPiecesWith(ask) + `
+	select array_agg(value order by section, n, part) from pieces where value is not null)`
+}
+
+// askSearchPieceFieldsOf is the lateral select of the pieces of the ask aliased ask, as
+// askSearchPiecesOf gives them, beside the field each piece is: its section (0 the question, 2 an
+// option, 4 the answer's own words, 6 a chosen label, and 1, 3 and 5 the spaces between them),
+// its ordinal n within the options or the chosen labels, and its part of an option (1 the label,
+// 3 the description, 0 and 2 the spaces before them), and of a chosen label (1 the label, 0 the
+// space before it).
+func askSearchPieceFieldsOf(ask string) string {
+	return `lateral (` + askSearchPiecesWith(ask) + `
+	select array_agg(value order by section, n, part) as pieces, array_agg(section order by section, n, part) as sections,
+	       array_agg(n order by section, n, part) as ordinals, array_agg(part order by section, n, part) as parts
+	  from pieces where value is not null)`
+}
+
+// askSearchPiecesWith is the WITH list whose pieces (section, n, part, value) askSearchPiecesOf
+// and askSearchPieceFieldsOf read.
+func askSearchPiecesWith(ask string) string {
+	return `with answer as (select ` + asks.NodeAnswerJSONOf(ask) + ` as value),
 	options as (
 	  select value, ord from jsonb_array_elements(case when jsonb_typeof(` + ask + `.options) = 'array' then ` + ask + `.options else '[]'::jsonb end) with ordinality as o(value, ord)
 	), selected as (
@@ -227,8 +247,7 @@ func askSearchPiecesOf(ask string) string {
 	  union all select 5, 0, 0, ' '
 	  union all select 6, ord, 0, case when ord > 1 then ' ' else '' end from selected
 	  union all select 6, ord, 1, value from selected
-	)
-	select array_agg(value order by section, n, part) from pieces where value is not null)`
+	)`
 }
 
 // askReadFrom is askRowFrom with the three joins askedOfPersonExpression reads beside the ask

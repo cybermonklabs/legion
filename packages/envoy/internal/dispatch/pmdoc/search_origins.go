@@ -230,8 +230,10 @@ type searchOriginPiece struct {
 
 type searchOrigins struct {
 	source SearchSource
-	// grammar is the grammar each authored piece is read in: the grammar of the text the hit is.
+	// grammar is the grammar each authored piece is read in: the grammar of the text the hit is,
+	// unless grammars names each piece's own (DisplaySearchPiecesJSON).
 	grammar     DisplayGrammar
+	grammars    []DisplayGrammar
 	windowStart int
 	alignment   []sourcePiece
 	pieces      []searchOriginPiece
@@ -331,7 +333,11 @@ func (origins *searchOrigins) form(at int) (bool, error) {
 				text = origins.source.Pieces[index]
 			}
 			read := htmlSourceRead{qualify: true}
-			doc, lineFed := readForDisplay(text, DisplayLatest, origins.grammar, &read)
+			grammar := origins.grammar
+			if origins.grammars != nil {
+				grammar = origins.grammars[index]
+			}
+			doc, lineFed := readForDisplay(text, DisplayLatest, grammar, &read)
 			tree := displayModeSteps(doc, DisplayLatest)
 			placed, err := htmlNodeSpans(tree, read.comments)
 			if err != nil {

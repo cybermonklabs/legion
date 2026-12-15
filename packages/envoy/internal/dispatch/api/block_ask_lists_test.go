@@ -146,11 +146,11 @@ func TestASearchHitOfABlockAskDrawsItsSnippetsDollarsAsText(t *testing.T) {
 	})
 }
 
-// A block ask's text is read in the base grammar on every build, which can draw no formula across
-// the bounded window ts_headline reads, so its snippet is set back into that window, as an
-// ordinary build sets it, where an authored ask's text holding a dollar is set back into the
-// whole text on a build that creates math.
-func TestASearchHitOfABlockAskSetsItsSnippetBackIntoTheBoundedWindow(t *testing.T) {
+// A block ask's text holds its answer's own words, which read in this build's input grammar, where
+// a formula can cross the bounded window ts_headline reads. So on a build that creates math its
+// snippet is set back into the whole text where that text holds a dollar, as an authored ask's
+// is, and an ordinary build sets either back into the bounded window.
+func TestASearchHitOfABlockAskSetsItsSnippetBackAsAnAuthoredAsks(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	database := storetest.Open(t)
 	source := "Cost $n$ now? " + strings.Repeat("a ", 3000) + "Pay $n$"
@@ -164,7 +164,7 @@ cross join (select 'ask'::text as kind) r`
 			name         string
 			block, whole bool
 		}{
-			{"block ask", true, false},
+			{"block ask", true, creating},
 			{"authored ask", false, creating},
 		} {
 			var got string

@@ -538,7 +538,7 @@ var searchPresentTexts = `  -- A document hit's latest version: its markdown and
 // asks is the asks shadow at a cut: false for every hit of another kind, which the case keeps
 // from casting an id that is no uuid.
 const searchBlockAskSQL = `case when r.kind = 'ask'
-      then exists (select 1 from asks k where k.id = r.id::uuid and k.block_id is not null)
+      then coalesce((select k.block_id is not null from asks k where k.id = r.id::uuid), false)
       else false end`
 
 // searchHeadlineSelectSQL and searchSentinelLateralSQL give each hit of the page the pair of
@@ -570,11 +570,12 @@ const (
 
 // searchSnippetSourceSQL keeps the whole text where its grammar may read math:
 // the bounded headline source can start inside a formula and lose its opener.
-// Text that cannot hold math keeps the bounded source and its bounded display read, a block
-// ask's among them, whose flat text is read in the base grammar on every build (scanSearchRows).
+// Text that cannot hold math keeps the bounded source and its bounded display read. A block ask's
+// text holds its answer's own words, which read in this build's input grammar, so it is kept as
+// every other text with no stamp is (scanSearchRows).
 func searchSnippetSourceSQL() string {
 	return fmt.Sprintf(`case when (case when r.kind = 'document'
-           then coalesce(txt.stamp >= %d, false) when txt.block_ask then false else %t end)
+           then coalesce(txt.stamp >= %d, false) else %t end)
          and (strpos(txt.text, '$') > 0 or strpos(txt.text, 'math') > 0)
        then search_text(txt.text) else src.text end`, pmdoc.MathRendererVersion, pmdoc.WritesMath(nil))
 }
@@ -2611,6 +2612,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		return displaymodel.SearchResponse{}, err
 	}
 	parameters.engine = &engine
+	parameters.snippets = newBlockAskSnippets(parameters.trees)
 	response, err := s.runSearch(ctx, origin, parameters)
 	// A statement its bound ended did not finish, so the search's result is unknown, and a later
 	// search, or a narrower one, may answer: 503, naming the bound of the statement that ran out
@@ -2647,7 +2649,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	// TookMS counts the reads for the search's reader.
 	started := time.Now()
 	step := trace.start(searchStepDisplay)
-	err = s.readSearchDisplay(ctx, response.Results, parameters.trees)
+	err = s.readSearchDisplay(ctx, response.Results, parameters.trees, parameters.snippets)
 	step.endWith(ctx, err)
 	if err != nil {
 		trace.fail(ctx, err)
@@ -2660,9 +2662,10 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 // readSearchDisplay is what a route search reads for its reader once runSearch has answered
 // results: where each ask hit stands, and who wrote each comment, message and ask hit
 // (attachAskStates, attachItemAuthors), with the display trees of the texts they carry for a
-// caller that reads them (trees). It is read for the search routes alone: the write-time
-// suggestions (relatedSearch) rank the same bodies but never show either.
-func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.SearchResult, trees bool) error {
+// caller that reads them (trees), and the snippet tree of each block ask hit snippets kept, drawn
+// once the ask's pieces are read (drawBlockAskSnippets). It is read for the search routes alone: the
+// write-time suggestions (relatedSearch) rank the same bodies but never show either.
+func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.SearchResult, trees bool, snippets *blockAskSnippets) error {
 	reader := s.readDisplayTrees(ctx, trees)
 	if s.beforeSearchAskStates != nil {
 		if err := s.beforeSearchAskStates(ctx); err != nil {
@@ -2673,6 +2676,9 @@ func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.S
 		return err
 	}
 	if err := attachItemAuthors(ctx, s.deps.Store.Pool, results); err != nil {
+		return err
+	}
+	if err := s.drawBlockAskSnippets(ctx, results, snippets); err != nil {
 		return err
 	}
 	return reader.resolve()
@@ -3217,7 +3223,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	}
 	defer rows.Close()
 
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	response, err := scanSearchPage(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees, parameters.snippets)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3299,7 +3305,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	defer rows.Close()
 
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	response, err := scanSearchPage(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees, parameters.snippets)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3508,7 +3514,14 @@ const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`
 // document hit's text and whether the hit is a block ask, then whether the total was capped. q is
 // the original query text for searchHref.
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
+	return scanSearchPage(rows, q, limit, offset, trees, nil)
+}
+
+// scanSearchPage is scanSearchRows for a search that keeps its block ask hits' snippet reads in
+// snippets, to draw their trees once the statement is done (blockAskSnippets).
+func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees bool, snippets *blockAskSnippets) (displaymodel.SearchResponse, error) {
 	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}
+	var pending map[int]searchSnippetRead
 	for rows.Next() {
 		var result displaymodel.SearchResult
 		var kind, ownerKind, id, headline, source *string
@@ -3601,40 +3614,42 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		// the snippet's check of where it draws code as by its tree, so the check reads the tree
 		// the reader is shown, and in that text's grammar: a document hit's text is a stored
 		// version's markdown, read by that version's renderer_version (txt.stamp), as every read
-		// of a stored version is; a block ask's is its block's flat text (txt.block_ask) with its
-		// answer beside it, and every other hit's text has no stamp (pmdoc.UnstampedRead).
+		// of a stored version is, and every other hit's text has no stamp (pmdoc.UnstampedRead).
+		// A block ask's text (txt.block_ask) is its block's flat text, with its answer's own words
+		// beside it, which a request wrote: its one read is in the flat-text grammar, and its cut
+		// is checked in this build's input grammar, which the answer's words read in, so the cut
+		// draws no part of a formula of theirs where its tree is drawn from its pieces
+		// (drawBlockAskSnippets). On an ordinary build the two grammars are one.
 		mode := texttrees.ModeOfKind(result.Kind)
 		grammar := pmdoc.UnstampedRead(blockAsk).Grammar()
+		cutGrammar := pmdoc.DisplayGrammarNow()
 		if result.Kind == "document" {
 			grammar = pmdoc.DisplayRenderingGrammar(pmdoc.StampReadsMath(stamp))
+			cutGrammar = grammar
 		}
 		setBackInto := deref(source)
 		if !pairFree {
 			setBackInto = ""
 		}
-		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode, grammar)
+		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode, cutGrammar)
 		result.Snippet = markSnippet(snippet.Markdown, start, stop)
 		// A snippet's tree is no stored tree and is never primed from the table or stored in it:
 		// it is one query's own headline, cut and marked for this search alone
 		// (pmdoc.DisplaySnippetJSON), so there is nothing two readers would share. A null
-		// headline is the empty snippet here too, for the reason above: the tree of no text.
+		// headline is the empty snippet here too, for the reason above: the tree of no text. A
+		// block ask hit a route search keeps is drawn once its pieces are read
+		// (drawBlockAskSnippets), from them or by this one read.
 		if trees {
-			var tree json.RawMessage
-			var eligible []int
-			var err error
-			if result.Kind == "ask" && originText != nil && originPieces == nil {
-				err = errors.New("search snippet origin: ask source has no authored pieces")
+			read := searchSnippetRead{cut: snippet, source: deref(source), start: start, stop: stop, mode: mode, grammar: grammar,
+				origin: originText, windowStart: windowStart, pieces: originPieces}
+			if blockAsk && snippets != nil && setBackInto != "" {
+				if pending == nil {
+					pending = map[int]searchSnippetRead{}
+				}
+				pending[len(response.Results)] = read
 			} else {
-				tree, eligible, err = pmdoc.DisplaySearchSnippetJSON(snippet, deref(source), start, stop, mode, grammar,
-					pmdoc.SearchSource{Text: deref(originText), WindowStart: windowStart, Pieces: originPieces})
+				result.SnippetTree, result.SnippetTreeTaskComments = read.tree(result.Kind, result.ID)
 			}
-			if err != nil {
-				// A failed trace keeps this hit's comments visible without failing the page.
-				slog.Warn(searchSnippetOriginMissEvent, "kind", result.Kind, "id", result.ID, "error", err)
-				tree, eligible = pmdoc.DisplaySnippetJSON(snippet.Markdown, start, stop, mode, grammar), nil
-			}
-			result.SnippetTree = displaymodel.DisplayTree(tree)
-			result.SnippetTreeTaskComments = eligible
 		}
 		result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, matchBlockID, q)
 		response.Results = append(response.Results, result)
@@ -3642,7 +3657,43 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 	if err := rows.Err(); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
+	snippets.keep(response.Results, pending)
 	return response, nil
+}
+
+// searchSnippetRead is what the one read of a hit's snippet tree reads: its cut, the text the
+// statement cut it from (snippet_source.text), the hit's sentinel pair, the mode and grammar of
+// the hit's text, and the statement's whole source with its start in that text and an ask's
+// authored pieces (searchOriginLateral), which trace its task-form comments.
+type searchSnippetRead struct {
+	cut         pmdoc.SearchCut
+	source      string
+	start, stop string
+	mode        pmdoc.DisplayMode
+	grammar     pmdoc.DisplayGrammar
+	origin      *string
+	windowStart int
+	pieces      []string
+}
+
+// tree is the one read of the snippet of the hit of kind and id (pmdoc.DisplaySearchSnippetJSON).
+// A failed trace keeps the hit's comments visible without failing the page: it draws the snippet
+// with no task-comment ordinals (pmdoc.DisplaySnippetJSON), and is logged.
+func (read searchSnippetRead) tree(kind, id string) (displaymodel.DisplayTree, []int) {
+	var tree json.RawMessage
+	var eligible []int
+	var err error
+	if kind == "ask" && read.origin != nil && read.pieces == nil {
+		err = errors.New("search snippet origin: ask source has no authored pieces")
+	} else {
+		tree, eligible, err = pmdoc.DisplaySearchSnippetJSON(read.cut, read.source, read.start, read.stop, read.mode, read.grammar,
+			pmdoc.SearchSource{Text: deref(read.origin), WindowStart: read.windowStart, Pieces: read.pieces})
+	}
+	if err != nil {
+		slog.Warn(searchSnippetOriginMissEvent, "kind", kind, "id", id, "error", err)
+		tree, eligible = pmdoc.DisplaySnippetJSON(read.cut.Markdown, read.start, read.stop, read.mode, read.grammar), nil
+	}
+	return displaymodel.DisplayTree(tree), eligible
 }
 
 // embedQuery embeds q for meaning search (embed.InputQuery - Cohere's embed-v4 asymmetric mode

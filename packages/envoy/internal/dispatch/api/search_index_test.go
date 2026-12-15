@@ -101,8 +101,8 @@ func TestSearchSnippetOriginsAreStatementArguments(t *testing.T) {
 	statement := `with q as (select $1::jsonb as viewer),
 r as (select 'document'::text as kind, '00000000-0000-4000-8000-000000000001'::text as id),
 txt as (select '` + text + `'::text as text),
-src as (select txt.text from txt)
-select origin.text, $3::timestamptz from q cross join r cross join txt cross join src
+snippet_source as (select txt.text from txt)
+select origin.text, $3::timestamptz from q cross join r cross join txt cross join snippet_source
 ` + searchOriginLateral(0)
 	cut := asof.CutAt(time.Unix(1700000000, 0))
 	for _, atCut := range []bool{false, true} {
