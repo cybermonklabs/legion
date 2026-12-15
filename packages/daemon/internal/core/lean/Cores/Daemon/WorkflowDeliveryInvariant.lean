@@ -350,6 +350,61 @@ theorem NoticeFrame.applyPublished (st : Delivery.St) (e : Delivery.Event)
   exact NoticeFrame.published _ _
 
 
+theorem NoticeFrame.ensureSession (st : Delivery.St) (agent : String) :
+    NoticeFrame st (st.ensureSession agent) := by
+  unfold Delivery.St.ensureSession
+  split <;> rfl
+
+theorem NoticeFrame.endOwed (st : Delivery.St) (p : Delivery.Owed → Bool)
+    (mk : Delivery.Owed → Delivery.Effect) : NoticeFrame st (st.endOwed p mk) := by
+  unfold Delivery.St.endOwed
+  dsimp only
+  have h := NoticeFrame.foldSt (fun st o => if p o then st.emit (mk o) else st)
+    (by
+      intro s o
+      split
+      · exact NoticeFrame.emit _ _
+      · exact NoticeFrame.refl _) st.s.owed st
+  exact h
+
+theorem NoticeFrame.mootAgent (st : Delivery.St) (agent by_ : String) :
+    NoticeFrame st (st.mootAgent agent by_) := by
+  unfold Delivery.St.mootAgent
+  exact NoticeFrame.endOwed _ _ _
+
+theorem NoticeFrame.facts (st : Delivery.St) (ev : Delivery.AgentFacts) :
+    NoticeFrame st (st.facts ev) := by
+  unfold Delivery.St.facts
+  dsimp only
+  apply NoticeFrame.trans (NoticeFrame.ensureSession _ _)
+  apply NoticeFrame.trans (NoticeFrame.onSession _ _ _)
+  split
+  · exact NoticeFrame.mootAgent _ _ _
+  · split
+    · apply NoticeFrame.foldSt
+      intro s seq
+      repeat' (first | dsimp only | split)
+      all_goals first | exact NoticeFrame.refl _ | exact NoticeFrame.openDeliver _ _ _
+    · exact NoticeFrame.refl _
+
+theorem NoticeFrame.applyFacts (st : Delivery.St) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventFacts) : NoticeFrame st (st.apply e) := by
+  have h : st.apply e = st.facts e.facts := by
+    unfold Delivery.St.apply
+    simp +decide [hk, Delivery.EventFacts]
+  rw [h]
+  exact NoticeFrame.facts _ _
+
+theorem NoticeFrame.restart (st : Delivery.St) : NoticeFrame st st.restart := rfl
+
+theorem NoticeFrame.applyRestart (st : Delivery.St) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventRestart) : NoticeFrame st (st.apply e) := by
+  have h : st.apply e = st.restart := by
+    unfold Delivery.St.apply
+    simp +decide [hk, Delivery.EventRestart]
+  rw [h]
+  exact NoticeFrame.restart _
+
 theorem bindInv_of_notice_frame (s t : WorkflowDeliveryState) (hinv : BindInv s)
     (hn : t.delivery.notices.map noticeKey = s.delivery.notices.map noticeKey)
     (hb : t.notices = s.notices) (ht : t.workflow.table.entries = s.workflow.table.entries) :
@@ -478,6 +533,20 @@ theorem external_notice_ready_preserves (l : Limits) (dl : Delivery.Limits) (s :
 #guard_msgs in #print axioms NoticeFrame.applyUp
 /-- info: 'Daemon.NoticeFrame.applyPublished' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms NoticeFrame.applyPublished
+/-- info: 'Daemon.NoticeFrame.ensureSession' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.ensureSession
+/-- info: 'Daemon.NoticeFrame.endOwed' does not depend on any axioms -/
+#guard_msgs in #print axioms NoticeFrame.endOwed
+/-- info: 'Daemon.NoticeFrame.mootAgent' depends on axioms: [propext] -/
+#guard_msgs in #print axioms NoticeFrame.mootAgent
+/-- info: 'Daemon.NoticeFrame.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.facts
+/-- info: 'Daemon.NoticeFrame.applyFacts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.applyFacts
+/-- info: 'Daemon.NoticeFrame.restart' does not depend on any axioms -/
+#guard_msgs in #print axioms NoticeFrame.restart
+/-- info: 'Daemon.NoticeFrame.applyRestart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.applyRestart
 /-- info: 'Daemon.bindInv_of_notice_frame' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms bindInv_of_notice_frame
 /-- info: 'Daemon.external_notice_ready_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
