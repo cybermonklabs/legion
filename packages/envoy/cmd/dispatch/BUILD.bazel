@@ -249,6 +249,7 @@ go_test(
         "memory_test.go",
         "merge_bot_retry_test.go",
         "merge_bot_runtime_control_anchors_test.go",
+        "merge_bot_runtime_github_test.go",
         "merge_bot_runtime_harness_test.go",
         "merge_bot_runtime_inputs_test.go",
         "merge_bot_runtime_jobs_test.go",

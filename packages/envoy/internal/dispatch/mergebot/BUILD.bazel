@@ -130,6 +130,7 @@ go_test(
         "tells_issue_test.go",
         "tree_check_budget_test.go",
         "tree_check_convergence_test.go",
+        "tree_check_dispatch_test.go",
         "tree_check_resume_test.go",
         "tree_check_test.go",
         "unexplained_job_test.go",
