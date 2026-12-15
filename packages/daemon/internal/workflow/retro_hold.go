@@ -130,7 +130,8 @@ func (e *Engine) tellRetroHeld(ctx context.Context, tx pgx.Tx, parent record.Iss
 // to (releaseHeldRoot). from is the phase its held task's hold is from (TaskScope.placedAt), which
 // both answers name. held is the first of the three holds on its acceptance that holds it
 // (acceptanceHeld). With none holding it its tree alone holds it, since the settle of every fact
-// and every admission pass release such a parent in a tree that runs (releaseHeldParents, admit's
+// and every admission pass release such a parent in a tree that runs (settleBeside, the workflow
+// core's releaseHeldRetro, admit's
 // childrenWaits): the tree lingers after its root left the workflow, where lingers says so, and
 // otherwise its root waits in the line for the promotion that opens it, a hand-over among them
 // (record.TreeRuns, record.QueuedRoot).

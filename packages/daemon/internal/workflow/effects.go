@@ -678,8 +678,9 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // carries (startMarks.roundNamed). Its callers are startMove, for the transition and the release of
 // a retro held for children (StartHeldRetro), and, through start with no mark, the return out of
 // awaiting_children (ReturnFromChildren), the start of each ready task at its first step
-// (startReady), the start again of a stopped task there (startAtFirstStep) and the hand-on of a
-// freed agent (handOn), so a move into a phase starts the same things whichever makes it: a held
+// (startReady), the start again of a stopped task there (startAtFirstStep) and the start the
+// workflow core makes once a freed agent takes a waiting step (StartWaitedStep), so a move into a
+// phase starts the same things whichever makes it: a held
 // accepting whose pull request merged during the wait goes back on today's path into accepting.
 //
 // A phase worker, role, is started on work, the task composed for it, in a start stamped with that

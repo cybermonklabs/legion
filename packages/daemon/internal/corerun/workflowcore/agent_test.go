@@ -7,7 +7,7 @@ import (
 )
 
 // An await_agent is carried through the engine's own start, which decides by the record whether the
-// step's agent is busy (waitForAgent: it keeps the start whole on the task's row while busy, and
+// step's agent is busy (agentBusyFor: it keeps the start whole on the task's row while busy, and
 // starts it once free): the core owes no task and raises no entry, so the apply holds the engine to
 // no entry, keeps nothing, and any start the engine queues names no owed effect. Here the record
 // holds no other task, so the engine finds the agent free and starts the step.

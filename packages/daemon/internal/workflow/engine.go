@@ -4038,7 +4038,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// whose phase names no role of its own, so only the moved task's
 	// step names its role; the release of a held parent enters only the retro or the merge, and
 	// reads its role on its walk too (StartHeldRetro). Where the step's agent does a step of another
-	// task, the step waits for it (waitForAgent) and keeps this start whole: the report of the step
+	// task, the step waits for it (agentBusyFor, the core's wait) and keeps this start whole: the report of the step
 	// that ended and the pull request, the move's reason, and its mark of a move back with the phase
 	// it left, which the start after the wait tells and raises in its turn. The gate's opening of a
 	// next change starts its first phase, whose task names each reason the change carries, whatever

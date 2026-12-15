@@ -28,7 +28,7 @@ type CoreEvents interface {
 	// place (the engine's settleStart), the run of that place among them, in the fact's transaction.
 	SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace) error
 	// AwaitAgent hands the core the start of task's step at place of issue that the engine's start
-	// found the step's agent busy for (waitForAgent), with begun, the start whole: the core holds
+	// found the step's agent busy for (agentBusyFor), with begun, the start whole: the core holds
 	// the one wait for that agent, and the engine writes no wait of its own.
 	AwaitAgent(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
 		begun record.WaitedStart) error

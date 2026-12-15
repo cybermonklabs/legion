@@ -56,7 +56,8 @@ func owedStartMarks(owed record.ObligationRef, obligationGeneration uint64) star
 }
 
 // obligationStartKind is the obligation kind of an await for an agent (agent_wait.go opens it): its
-// start keeps the effect's id on the task's row so the legacy hand-on fences a core-owned wait.
+// start keeps the effect's id on the task's row, the mark by which the loader reads the wait as the
+// core's (workflowcore's agentWaiters, ownsWait).
 const obligationStartKind = "start"
 
 // agentWaitEffectOf is the id a start writes to plan_tasks.agent_wait_effect: the episode of a start
