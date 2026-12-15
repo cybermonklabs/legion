@@ -11,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -135,6 +138,60 @@ func TestTheAgentStreamOfAHiddenSessionIsRefused(t *testing.T) {
 	}
 	if viewers := source.Viewers(sightSeenAgent); viewers != 0 {
 		t.Fatalf("SEEN's agent holds %d viewers once %s may no longer read it, want none", viewers, sightOutsider)
+	}
+}
+
+// TestAHistoryPageOfASessionHiddenWhileItWasAskedIsRefused: while no project is private,
+// sightOutsider asks for the history of a session that acted in HIDDEN, and HIDDEN turns private
+// while the relay asks the session for the page. The page does not go out: the read is answered
+// byte for byte as a read of a session nobody answers for. sightControl, on HIDDEN's list and tied
+// to the session, asked the same way, is answered the page.
+func TestAHistoryPageOfASessionHiddenWhileItWasAskedIsRefused(t *testing.T) {
+	t.Parallel()
+	memory := agentstream.NewMemory()
+	memory.SetHistory(sightHiddenAgent, "probe", agentstream.Frame(sightHistoryPage(sightHiddenAgent)))
+	var f *sightFixture
+	asked := 0
+	source := &historyTestSource{Memory: memory, history: func(ctx context.Context, session, cursor string) (agentstream.Frame, error) {
+		if session == sightHiddenAgent {
+			asked++
+			accessWrite(t, f.rig.database, "make HIDDEN private while its session's page is asked for", func(tx pgx.Tx) error {
+				_, _, err := access.SetVisibility(context.Background(), tx, f.rig.deps.Events, sightHidden, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+				return err
+			})
+		}
+		return memory.History(ctx, session, cursor)
+	}}
+	f = sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{agentStream: source}), nil)
+	for _, seed := range []struct{ what, statement, session, value string }{
+		{"place HIDDEN's agent in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, sightHiddenAgent, sightHidden},
+		{"tie HIDDEN's agent to " + sightControl, `insert into session_owners (session_id, login) values ($1, $2)`, sightHiddenAgent, sightControl},
+		{"place SEEN's agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, sightSeenAgent, sightSeen},
+		{"tie SEEN's agent to " + sightOutsider, `insert into session_owners (session_id, login) values ($1, $2)`, sightSeenAgent, sightOutsider},
+	} {
+		seedExec(t, f.rig.database, seed.what, seed.statement, seed.session, seed.value)
+	}
+	history := func(session, login string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/agents/"+session+"/stream/history?before=probe", nil, login)
+	}
+
+	f.hiddenNoLonger(t)
+	hidden := history(sightHiddenAgent, sightOutsider)
+	if asked != 1 {
+		t.Fatalf("the relay was asked for HIDDEN's agent's page %d times, want once: %s's read passes the check before the page while no project is private",
+			asked, sightOutsider)
+	}
+	silent := history(sightSeenAgent, sightOutsider)
+	requireHistoryRefusal(t, silent, apicode.AgentHistoryNoAnswer)
+	if hidden.Code != silent.Code || hidden.Body.String() != silent.Body.String() {
+		t.Errorf("the history of HIDDEN's agent as %s, once HIDDEN turned private while it was asked: %d %s, and of a session nobody answers for %d %s; want one answer",
+			sightOutsider, hidden.Code, hidden.Body.String(), silent.Code, silent.Body.String())
+	}
+
+	f.hiddenNoLonger(t)
+	requireHistoryPage(t, history(sightHiddenAgent, sightControl), sightHistoryPage(sightHiddenAgent))
+	if asked != 2 {
+		t.Fatalf("the relay was asked for HIDDEN's agent's page %d times, want twice", asked)
 	}
 }
 

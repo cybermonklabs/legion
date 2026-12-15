@@ -7,8 +7,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 type agentStreamHistoryQuery struct {
@@ -64,10 +67,12 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.StreamUnavailable, "the agent conversation relay could not request history")
 		return
 	case agentstream.ValidHistoryPage(frame, sessionID):
-		// The page holds what the session read while the request waited, and a write that
-		// placed the session in a project the caller does not see may have committed meanwhile,
-		// so the rule is asked again before the page goes out.
-		if hidden, err = s.sessionContentHidden(r, sessionID); err != nil {
+		// The page holds what the session read, and while the request waited the caller may have
+		// lost sight of the session: a project turned private, a list dropped the caller, or a
+		// write placed the session in a project the caller does not see. The viewer the request
+		// carries was resolved before all of that, so the rule is asked again under what the
+		// caller sees now.
+		if hidden, err = s.sessionHiddenNow(r, sessionID); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -80,6 +85,24 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeAgentHistoryNoAnswer(w, r)
+}
+
+// sessionHiddenNow is agentSessionHidden under what the caller of r sees now: its viewer resolved
+// again (access.Resolve), not the one r carries, on a context its access-log line is masked from,
+// as callerViewer resolves it. A server with no store holds every caller to *model.ServerViewer.
+func (s *server) sessionHiddenNow(r *http.Request, sessionID string) (bool, error) {
+	if s.deps.Store == nil {
+		return false, nil
+	}
+	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
+	if err != nil {
+		return false, err
+	}
+	viewer, err := access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, caller)
+	if err != nil {
+		return false, err
+	}
+	return s.agentSessionHidden(r.Context(), viewer, sessionID)
 }
 
 func writeAgentHistoryNoAnswer(w http.ResponseWriter, r *http.Request) {
