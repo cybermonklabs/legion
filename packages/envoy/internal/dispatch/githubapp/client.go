@@ -539,8 +539,6 @@ func (c *Client) RequestDeadline() clock.Deadline {
 	return c.requestDeadline
 }
 
-// callTimeout is the bound on one API call in the REST transport (buildREST) or
-// send (GraphQL). It uses WithRequestTimeout, or RequestTimeout when the call is sent.
 func (c *Client) callTimeout() time.Duration {
 	if c.requestTimeout > 0 {
 		return c.requestTimeout

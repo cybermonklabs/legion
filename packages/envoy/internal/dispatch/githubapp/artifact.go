@@ -81,9 +81,6 @@ func (c *Client) ArtifactZip(ctx context.Context, token, owner, repo string, id,
 	return c.fromStorage(ctx, what, location.String(), limit)
 }
 
-// fromStorage asks storage for location, where GitHub redirected the download of what, with a
-// request that carries no Authorization header, with its own call timeout. Only a 200 within
-// the bound is accepted. An error names the artifact and, if available, the status.
 func (c *Client) fromStorage(ctx context.Context, what, location string, limit int64) ([]byte, int, http.Header, error) {
 	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), githubrate.WithoutCounting(ctx), c.callTimeout())
 	defer cancel()

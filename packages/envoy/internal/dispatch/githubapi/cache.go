@@ -226,7 +226,7 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 	} else if element != nil {
 		upstreamFailure := answer.status/100 == 5
 		limited, rateLimited := githubapp.AsRateLimit(err)
-		var failedErr error // the error of a read GitHub did not answer
+		var failedErr error
 		if githubapp.NoAnswer(err) {
 			failedErr = err
 		}
@@ -254,8 +254,6 @@ func (c *responseCache) remove(element *list.Element) {
 	c.bytes -= len(entry.answer.body)
 }
 
-// knownAbsent reports whether the lookup found no active installation less than
-// proxyAbsentWindow ago. If so, suspended distinguishes a suspended installation from none.
 func (c *responseCache) knownAbsent(repository responseKey) (suspended, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

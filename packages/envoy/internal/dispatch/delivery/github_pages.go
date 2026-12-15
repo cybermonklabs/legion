@@ -75,7 +75,6 @@ func queryGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Cli
 	})
 }
 
-// pageRetry binds the shared paginator's retry hook to the caller's clock.
 func pageRetry(waits pageClock) githubapp.PageRetry {
 	return func(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
 		return askGitHubPage(ctx, waits, ask)

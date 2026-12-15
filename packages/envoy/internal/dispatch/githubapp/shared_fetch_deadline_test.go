@@ -306,8 +306,6 @@ func TestEachCachedLookupSizesItsDeadlineByItsOwnCalls(t *testing.T) {
 	}
 }
 
-// pagingGitHub links to another full page on every listing response. It also
-// answers a grant and mint for installation 7, and counts every request.
 type pagingGitHub struct{ requests atomic.Int64 }
 
 func (p *pagingGitHub) RoundTrip(r *http.Request) (*http.Response, error) {

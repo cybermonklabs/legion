@@ -45,8 +45,6 @@ func ListMainRecordArtifacts(ctx context.Context, waits pageClock, client *githu
 	})
 }
 
-// decodeMainRecordArtifactsPage decodes one page of a repository's artifacts listing: its
-// artifacts with their publication times, and how many the listing has in all.
 func decodeMainRecordArtifactsPage(body []byte) ([]MainRecordArtifact, int, error) {
 	var payload struct {
 		Total     int `json:"total_count"`

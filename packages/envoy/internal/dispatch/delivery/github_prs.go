@@ -504,7 +504,6 @@ const searchMergedPullRequestsWindow = githubResultCap
 // 2,000 of the longest names GitHub allows make 292 KB, under a 390 KB query it answered.
 const searchQueryRepositories = 2000
 
-// mergedSearch is one search query of a window and how far its pages have been read.
 type mergedSearch struct {
 	query, cursor string
 	listed, total int

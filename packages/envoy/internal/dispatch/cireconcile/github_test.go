@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// object is a JSON fixture for a check run, check suite or commit status.
 type object = map[string]any
 
 // fakeGitHub is an httptest stand-in for the GitHub App and REST APIs a read of a head calls,
@@ -105,8 +104,7 @@ type fakeGitHub struct {
 	answerCodes map[string]int
 	// countable makes every answer a route gives name GitHub's core counter and its reset, as
 	// GitHub's own answers do, so a client's rate counter counts the call (githubrate.Counter).
-	countable bool
-	// unmintable lists additional installations whose token mint GitHub refuses.
+	countable  bool
 	unmintable map[string]unmintableInstallation
 }
 
@@ -273,8 +271,6 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, body)
 	})
-	// The App's installations: the one that covers every repository the stand-in knows,
-	// then any additional installations whose token mint GitHub refuses.
 	f.mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		installID := f.installID
@@ -603,7 +599,6 @@ func (f *fakeGitHub) encode(w http.ResponseWriter, payload any) {
 	}
 }
 
-// onePage slices items to the request's page and links to the next page, if any.
 func onePage[T any](w http.ResponseWriter, r *http.Request, items []T) []T {
 	perPage := queryNumber(r.URL.Query(), "per_page", 30)
 	page := queryNumber(r.URL.Query(), "page", 1)
@@ -864,8 +859,6 @@ func (f *fakeGitHub) installationID() int64 {
 	return f.installID
 }
 
-// refuseInstallationMint lists an installation and refuses its mint. When suspended,
-// GitHub names the suspension in the installation listing as well.
 func (f *fakeGitHub) refuseInstallationMint(id int64, account string, suspended bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

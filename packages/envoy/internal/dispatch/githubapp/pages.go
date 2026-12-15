@@ -137,7 +137,6 @@ func (c *Client) walkPagesBackward(path, what string, perPage, maxPages int, rea
 	return fmt.Errorf("%s exceed the %d-page limit", what, maxPages)
 }
 
-// readListPage returns the last attempt's SDK response along with the bounded body.
 func (c *Client) readListPage(ctx context.Context, token, target string, options restOptions, retry PageRetry) ([]byte, int, http.Header, *github.Response, error) {
 	var response *github.Response
 	ask := func(ctx context.Context) ([]byte, int, http.Header, error) {

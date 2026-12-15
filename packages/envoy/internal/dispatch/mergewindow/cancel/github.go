@@ -284,8 +284,6 @@ func (p *pass) merged(ctx context.Context, head, base string) (bool, error) {
 	return compared.Status == "identical" || compared.Status == "ahead", nil
 }
 
-// get is GET path with the read token, under the same observed attempts and retry
-// policy as a listing page (retryRead).
 func (p *pass) get(ctx context.Context, kind, path string) ([]byte, int, http.Header, error) {
 	return p.retryRead(ctx, kind, func(ctx context.Context) ([]byte, int, http.Header, error) {
 		return p.w.GitHub.Read(ctx, p.owner, p.name, path, "")
@@ -326,8 +324,6 @@ func (p *pass) retryRead(ctx context.Context, kind string, ask func(context.Cont
 	}
 }
 
-// retried reports whether a read that failed with err is sent again.
-// It refuses an answer past the response limit, a grant without read access, and no App key.
 func retried(err error) bool {
 	var tooLarge *githubapp.ResponseTooLargeError
 	return !errors.As(err, &tooLarge) && !errors.Is(err, githubapp.ErrNoActionsRead) &&

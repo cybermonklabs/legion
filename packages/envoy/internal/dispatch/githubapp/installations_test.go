@@ -48,9 +48,6 @@ func TestAListingPastOneHundredThousandEntriesFailsWithANamedError(t *testing.T)
 	}
 }
 
-// shortInstallationPages answers each listing of installations or of an installation's
-// repositories from page, which gives page n's entries and whether its Link names page n+1, and
-// counts the listing's pages. A page past maxPages fails the test.
 func shortInstallationPages(t *testing.T, maxPages int, page func(n int) (entries int, next bool)) (*Client, *atomic.Int32) {
 	t.Helper()
 	var pages atomic.Int32
@@ -83,8 +80,6 @@ func shortInstallationPages(t *testing.T, maxPages int, page func(n int) (entrie
 	return pageTestClient(t, base), &pages
 }
 
-// installationListings are the three reads of an installation listing, each answering how many
-// entries it listed.
 func installationListings(ctx context.Context) []struct {
 	name string
 	list func(*Client) (int, error)

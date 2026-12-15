@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// Each field the observation keeps of a commit status GitHub's REST answer lists (context, state,
-// created_at, target_url, description) reaches its own field, and a null link and description map
-// as empty.
 func TestAListedCommitStatusMapsEachFieldAndANullLinkAndDescriptionAsEmpty(t *testing.T) {
 	t.Parallel()
 	const sha = "89abcdef0123456789abcdef0123456789abcdef"
