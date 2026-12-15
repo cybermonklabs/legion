@@ -53,12 +53,6 @@ type record struct {
 	// entry some other record names, or one no record names at all, is a stray a sweep that reads
 	// it deletes, so this is what makes that repair exact.
 	Pending string `json:"pending,omitempty"`
-	// Hook is the hook of the sweeper that wrote the record (Sweeper.Hook), left out for the App
-	// hook whose state the bucket's unprefixed keys hold, so that hook's records are written as
-	// they always were. A sweep decides only the records of its own hook: another App's sweep
-	// asking GitHub for this delivery would be answered 404 and close a delivery its own hook
-	// still owes.
-	Hook string `json:"hook,omitempty"`
 }
 
 // claimDeadline is how long a claim stands: three times githubapp.RequestTimeout, the longest one
@@ -91,15 +85,17 @@ type cursorRecord struct {
 	Indexed bool `json:"indexed"`
 }
 
-// stateKey is the key under which this sweeper keeps the state named base: base itself for the
-// App hook, whose state the bucket's unprefixed keys have always held, and base, a dot and the
-// hook for any other, so each hook has its own cursor, listing progress and back-fill marker in
-// the one bucket.
-func (s *Sweeper) stateKey(base string) string {
+// key is the key under which this sweeper keeps the state named base: base itself for the App
+// hook, whose state the bucket's unprefixed keys have always held, and the hook, a dot and base for
+// any other. So each hook has its own cursor, listing progress, back-fill marker, records and index
+// entries in the one bucket. Records and entries have to be apart, not only told apart: GitHub
+// gives an event one GUID on every webhook it reaches, so two hooks' deliveries of one event would
+// otherwise share one record, and one hook's sweep would decide, claim and close the other's.
+func (s *Sweeper) key(base string) string {
 	if s.Hook == "" {
 		return base
 	}
-	return base + "." + s.Hook
+	return s.Hook + "." + base
 }
 
 type openRecord struct {
@@ -115,8 +111,8 @@ func sortOpenRecords(open []openRecord) {
 	})
 }
 
-// scanOpenRecords reads every record the bucket holds and returns the deliveries of this
-// sweeper's hook, newest first, whose record is open (neither Delivered nor Expired) and which
+// scanOpenRecords reads every record of this sweeper's hook and returns the deliveries, newest
+// first, whose record is open (neither Delivered nor Expired) and which
 // this sweep has not decided already from its listing. A refused request adds no attempt to
 // GitHub's log, and a failed attempt leaves the listing long before 72 hours have passed, so once a
 // delivery's failed attempts are older than the listing, its record is all that brings it back:
@@ -143,8 +139,9 @@ func sortOpenRecords(open []openRecord) {
 func (s *Sweeper) scanOpenRecords(decided map[string]bool) ([]openRecord, error) {
 	var open []openRecord
 	var stops kvwatch.ScanStops
-	_, err := kvwatch.ScanExistingKeys(stops.Context(context.Background()), s.state, recordPrefix+"*", "webhook redelivery records", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
-		guid := strings.TrimPrefix(entry.Key, recordPrefix)
+	prefix := s.key(recordPrefix)
+	_, err := kvwatch.ScanExistingKeys(stops.Context(context.Background()), s.state, prefix+"*", "webhook redelivery records", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
+		guid := strings.TrimPrefix(entry.Key, prefix)
 		if decided[guid] {
 			return nil
 		}
@@ -152,7 +149,7 @@ func (s *Sweeper) scanOpenRecords(decided map[string]bool) ([]openRecord, error)
 		if err := json.Unmarshal(entry.Value, &current); err != nil {
 			return fmt.Errorf("decode the redelivery record of %s: %w", githubapp.ShownBody(guid), err)
 		}
-		if !current.open() || current.Hook != s.Hook {
+		if !current.open() {
 			return nil
 		}
 		if current.Delivery.GUID != guid {
@@ -219,20 +216,22 @@ func (s *Sweeper) openState(ctx context.Context) error {
 // readCursor reads the cursor whole, since what wrote it matters as much as where it is
 // (cursorRecord). A bucket with no cursor answers the zero value at revision zero.
 func (s *Sweeper) readCursor() (cursorRecord, uint64, error) {
-	return readState[cursorRecord](s.state, s.stateKey(cursorKey), "cursor")
+	return readState[cursorRecord](s.state, s.key(cursorKey), "cursor")
 }
 
 // writeCursor records the sweep's start, marked as this build's (cursorRecord). A lost race means
 // another sweeper wrote a cursor at the same moment; either value serves.
 func (s *Sweeper) writeCursor(at time.Time, revision uint64) {
-	if _, err := writeState(s.state, s.stateKey(cursorKey), cursorRecord{At: at, Indexed: true}, revision); err != nil && !bus.IsCASConflict(err) {
+	if _, err := writeState(s.state, s.key(cursorKey), cursorRecord{At: at, Indexed: true}, revision); err != nil && !bus.IsCASConflict(err) {
 		s.Logger.Warn("webhook redelivery cursor not written", "error", bucketErr(err))
 	}
 }
 
 func (s *Sweeper) readRecord(guid string) (record, uint64, error) {
-	return readState[record](s.state, recordPrefix+guid, "record of "+githubapp.ShownBody(guid))
+	return readState[record](s.state, s.recordKey(guid), "record of "+githubapp.ShownBody(guid))
 }
+
+func (s *Sweeper) recordKey(guid string) string { return s.key(recordPrefix + guid) }
 
 // putRecord writes next only if the record is still at revision (absent when zero), so two
 // sweepers never both request one attempt, and returns the new revision. It is the record write on
@@ -244,8 +243,7 @@ func (s *Sweeper) readRecord(guid string) (record, uint64, error) {
 // carries nothing on at all: the record still holds what it held, so its caller is what keeps the
 // delivery from being lost (writeRecord, undoClaim).
 func (s *Sweeper) putRecord(guid string, next record, revision uint64) (uint64, bool, error) {
-	next.Hook = s.Hook
-	written, err := writeState(s.state, recordPrefix+guid, next, revision)
+	written, err := writeState(s.state, s.recordKey(guid), next, revision)
 	switch {
 	case err == nil:
 		return written, true, nil

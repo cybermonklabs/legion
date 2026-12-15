@@ -18,10 +18,11 @@ body: |-
   `budget_stop`; the pass line also carries `resumed`.
 
   `DISPATCH_REDELIVERY_HOOK` names the hook the sweep keeps its state under, for two Apps' sweeps
-  over one bucket: its cursor `cursor.<hook>`, its progress `listing.<hook>`, its back-fill marker
-  `index.<hook>`, and the records of its deliveries, which carry `"hook":"<hook>"` and which only
-  that sweep decides and asks GitHub for. Unset, the sweep keeps the bucket's unprefixed keys and
-  writes its records byte for byte as before. `redeliver-webhooks` reads it too.
+  over one bucket: under keys that start with the hook and a dot, its cursor, its progress, its
+  back-fill marker, and the records and index entries of its deliveries, which only that sweep
+  reads, decides and asks GitHub for. GitHub gives an event one GUID on every webhook it reaches,
+  so each hook keeps its own record of that GUID. Unset, the sweep keeps the bucket's unprefixed
+  keys and writes its records byte for byte as before. `redeliver-webhooks` reads it too.
 time: 2026-12-15T03:46:13Z
 custom:
   Issue: INFRA-4192

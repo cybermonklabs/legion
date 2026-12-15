@@ -18,7 +18,7 @@ import (
 // short is taken up by the next sweep at the first page this one did not finish.
 
 // progressKey holds a running sweep's listing progress (listingProgress), under the hook's own
-// key (stateKey). The bucket holds it only while a listing is unfinished: the sweep that ends one
+// key (Sweeper.key). The bucket holds it only while a listing is unfinished: the sweep that ends one
 // writes its cursor and deletes it.
 const progressKey = "listing"
 
@@ -364,7 +364,7 @@ func (r *sweepRun) act(guid string, attempts []githubapp.Delivery, delivered boo
 }
 
 // openRedelivered reads the record of a delivery whose OK redelivery the listing returned and no
-// failed attempt of, and answers it when it is this hook's and still open, so the sweep closes it
+// failed attempt of, and answers it when it is still open, so the sweep closes it
 // then (decide): its index entry may not be due for most of an hour, by when a listing back to the
 // cursor no longer returns that attempt, and a record left to its entry would be asked for again
 // and again until it expired. A delivery has a record only because an attempt of it failed, so
@@ -380,7 +380,7 @@ func (s *Sweeper) openRedelivered(guid string, now time.Time) (openRecord, bool,
 	if err != nil {
 		return openRecord{}, false, err
 	}
-	if revision == 0 || !current.open() || current.Hook != s.Hook {
+	if revision == 0 || !current.open() {
 		return openRecord{}, false, nil
 	}
 	return openRecord{guid: guid, record: current, revision: revision}, true, nil
@@ -435,7 +435,7 @@ func (r *sweepRun) dropProgress() {
 // lost or overwritten write does is make a later sweep read again what one of them read. A write
 // that fails is logged and no more, for the same reason.
 func (r *sweepRun) saveProgress() {
-	key := r.s.stateKey(progressKey)
+	key := r.s.key(progressKey)
 	var err error
 	if r.progress.held() {
 		var value []byte
@@ -454,6 +454,6 @@ func (r *sweepRun) saveProgress() {
 
 // readProgress reads the running sweeps' listing progress, the zero value when none is held.
 func (s *Sweeper) readProgress() (listingProgress, error) {
-	progress, _, err := readState[listingProgress](s.state, s.stateKey(progressKey), "listing progress")
+	progress, _, err := readState[listingProgress](s.state, s.key(progressKey), "listing progress")
 	return progress, err
 }

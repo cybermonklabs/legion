@@ -20,8 +20,9 @@ import (
 // A JetStream KV selects by subject filter and by nothing else: dots separate a key's tokens, `*`
 // stands for one of them and `>` for one or more, and there is no filter on a value, no range scan
 // and no secondary index (internal/bus/kv.go). So the due time has to be in the key, which is
-// `pending.<YYYYMMDD>.<HH>.<MM>.<GUID>`, UTC and zero-padded, with an empty value: the record it
-// names is read by its own key, and a window of minutes is a handful of filters (pendingFilters).
+// `pending.<YYYYMMDD>.<HH>.<MM>.<GUID>`, UTC and zero-padded, with an empty value, under the
+// sweeper's hook (Sweeper.key): the record it names is read by its own key, and a window of
+// minutes is a handful of filters (pendingFilters).
 //
 // Dispatch's NATS grant already covers these keys. It names the bucket's keys and its consumers
 // whole -- `$KV.envoy_webhook_redelivery.>` and
@@ -38,12 +39,12 @@ const (
 	pendingHourLayout = "20060102.15"
 )
 
-func pendingKey(at time.Time, guid string) string {
-	return pendingPrefix + at.UTC().Format(pendingLayout) + "." + guid
+func pendingKey(prefix string, at time.Time, guid string) string {
+	return prefix + at.UTC().Format(pendingLayout) + "." + guid
 }
 
-func parsePendingKey(key string) (at time.Time, guid string, ok bool) {
-	rest, found := strings.CutPrefix(key, pendingPrefix)
+func parsePendingKey(prefix, key string) (at time.Time, guid string, ok bool) {
+	rest, found := strings.CutPrefix(key, prefix)
 	if !found {
 		return time.Time{}, "", false
 	}
@@ -57,6 +58,9 @@ func parsePendingKey(key string) (at time.Time, guid string, ok bool) {
 	}
 	return at, tokens[3], true
 }
+
+// pendingPrefix is the prefix of this sweeper's index entries.
+func (s *Sweeper) pendingPrefix() string { return s.key(pendingPrefix) }
 
 // attention is the next moment a record needs a sweep: the end of the claim it is held by, so a
 // claim is looked at once it can be void and not before, and otherwise the time its next request is
@@ -77,7 +81,7 @@ func attention(r record) time.Time {
 // That floor on the key is what makes a sweep's own floor safe (Sweep): an entry is never keyed
 // before the moment it was written, so an entry waiting to be acted on can fall behind the cursor
 // of the sweep that wrote it by less than the minute it was truncated to.
-func pendingFor(r record, guid string, now time.Time) string {
+func (s *Sweeper) pendingFor(r record, guid string, now time.Time) string {
 	if r.closed() {
 		return ""
 	}
@@ -85,7 +89,7 @@ func pendingFor(r record, guid string, now time.Time) string {
 	if at.Before(now) {
 		at = now
 	}
-	return pendingKey(at, guid)
+	return pendingKey(s.pendingPrefix(), at, guid)
 }
 
 // maxPendingFilters is the most filters a window of retention or less decomposes into, which is
@@ -97,12 +101,12 @@ func pendingFor(r record, guid string, now time.Time) string {
 const maxPendingFilters = 60 + 23 + 2 + 1
 
 // pendingFilters decomposes the minutes from floor to ceiling, both included, into the
-// pairwise-disjoint subject filters a watch of that window reads: whole days, whole hours and
-// single minutes, taken greedily from the floor, largest first. They have to be disjoint because
-// the server refuses a consumer whose filter subjects overlap; it caps how many there are nowhere.
-// A floor past the ceiling -- a cursor from a clock ahead of this one -- is read as the ceiling's
-// own minute, so a window is never empty.
-func pendingFilters(floor, ceiling time.Time) []string {
+// pairwise-disjoint subject filters under prefix a watch of that window reads: whole days, whole
+// hours and single minutes, taken greedily from the floor, largest first. They have to be disjoint
+// because the server refuses a consumer whose filter subjects overlap; it caps how many there are
+// nowhere. A floor past the ceiling -- a cursor from a clock ahead of this one -- is read as the
+// ceiling's own minute, so a window is never empty.
+func pendingFilters(prefix string, floor, ceiling time.Time) []string {
 	from, to := minute(floor), minute(ceiling)
 	if from.After(to) {
 		from = to
@@ -112,13 +116,13 @@ func pendingFilters(floor, ceiling time.Time) []string {
 	for !from.After(to) {
 		switch {
 		case from.Hour() == 0 && from.Minute() == 0 && !from.Add(24*time.Hour).After(end):
-			filters = append(filters, pendingPrefix+from.Format(pendingDayLayout)+".>")
+			filters = append(filters, prefix+from.Format(pendingDayLayout)+".>")
 			from = from.Add(24 * time.Hour)
 		case from.Minute() == 0 && !from.Add(time.Hour).After(end):
-			filters = append(filters, pendingPrefix+from.Format(pendingHourLayout)+".>")
+			filters = append(filters, prefix+from.Format(pendingHourLayout)+".>")
 			from = from.Add(time.Hour)
 		default:
-			filters = append(filters, pendingPrefix+from.Format(pendingLayout)+".>")
+			filters = append(filters, prefix+from.Format(pendingLayout)+".>")
 			from = from.Add(time.Minute)
 		}
 	}
@@ -174,7 +178,7 @@ func (s *Sweeper) openDue(decided map[string]bool, floor, now time.Time, dryRun 
 	// value, and the keys are taken first: a Get for each inside the watch's loop would hold the
 	// watch open for as long as the records take to read.
 	var keys []string
-	scan, err := kvwatch.ScanFilteredKeys(s.state, pendingFilters(floor, now), "webhook redelivery index", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
+	scan, err := kvwatch.ScanFilteredKeys(s.state, pendingFilters(s.pendingPrefix(), floor, now), "webhook redelivery index", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
 		keys = append(keys, entry.Key)
 		return nil
 	}, kvwatch.ScanMetaOnly())
@@ -187,7 +191,7 @@ func (s *Sweeper) openDue(decided map[string]bool, floor, now time.Time, dryRun 
 	// name now.
 	repairable := now.Add(-strayMargin)
 	for _, key := range keys {
-		at, guid, ok := parsePendingKey(key)
+		at, guid, ok := parsePendingKey(s.pendingPrefix(), key)
 		if !ok {
 			continue
 		}
@@ -199,9 +203,6 @@ func (s *Sweeper) openDue(decided map[string]bool, floor, now time.Time, dryRun 
 			if !dryRun && at.Before(repairable) {
 				s.dropPending(key)
 			}
-			continue
-		}
-		if current.Hook != s.Hook {
 			continue
 		}
 		// The filters are disjoint, so every key reaches this loop once, and of two keys naming
@@ -226,7 +227,7 @@ func (s *Sweeper) openDue(decided map[string]bool, floor, now time.Time, dryRun 
 }
 
 // indexKey marks the hook's records as all having an index entry, and holds the moment the
-// back-fill that wrote it worked from (backfillIndex); each hook keeps its own (stateKey), since
+// back-fill that wrote it worked from (backfillIndex); each hook keeps its own (Sweeper.key), since
 // each back-fill reads its own hook's records alone. A sweep that finds that moment no further
 // behind than Lookback reads only the window its index names; one that finds it further behind,
 // or finds no marker at all, reads every record the bucket holds once more. So the whole-bucket
@@ -325,7 +326,7 @@ func (s *Sweeper) backfillIndex(decided map[string]bool, now time.Time, dryRun, 
 	}
 	marker, err := json.Marshal(indexMarker{At: now})
 	if err == nil {
-		_, err = s.state.Put(s.stateKey(indexKey), marker)
+		_, err = s.state.Put(s.key(indexKey), marker)
 	}
 	if err != nil {
 		s.Logger.Warn("webhook redelivery index not marked back-filled; the next sweep reads every record again", "error", bucketErr(err))
@@ -339,7 +340,7 @@ func (s *Sweeper) backfillIndex(decided map[string]bool, now time.Time, dryRun, 
 // build wrote before the marker carried one -- says nothing about when its back-fill ran, so it
 // is read as a marker to replace rather than as an error.
 func (s *Sweeper) indexFresh(now time.Time) (bool, error) {
-	entry, err := s.state.Get(s.stateKey(indexKey))
+	entry, err := s.state.Get(s.key(indexKey))
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false, nil
 	}
@@ -376,7 +377,7 @@ func (s *Sweeper) indexClaimEnd(guid string, current record, now time.Time) erro
 	if current.Pending != "" {
 		return nil
 	}
-	return s.putPending(guid, pendingFor(current, guid, now))
+	return s.putPending(guid, s.pendingFor(current, guid, now))
 }
 
 // errNotWritten is a write of a delivery's state the bucket refused, its index entry or its
@@ -407,7 +408,7 @@ var errNotWritten = errors.New("webhook redelivery state not written")
 //   - A delete that fails is logged and no more: what it leaves is that same stray.
 func (s *Sweeper) writeRecord(guid string, next *record, revision uint64, now time.Time) (uint64, bool, error) {
 	previous := next.Pending
-	want := pendingFor(*next, guid, now)
+	want := s.pendingFor(*next, guid, now)
 	next.Pending = want
 	if want != "" && want != previous {
 		if err := s.putPending(guid, want); err != nil {

@@ -55,11 +55,13 @@
 // stretch it was reading on, which bounds them: a stretch that ends where its window starts sends
 // at most deliveries_in_window/100+1 requests.
 //
-// A sweeper sweeps one hook (Sweeper.Hook) and keeps that hook's state apart in the one bucket: its
-// cursor, its listing's progress, its back-fill marker, and the records of its deliveries, which it
-// alone decides. Two sweepers of two Apps' webhooks over one bucket, as a deployment runs while it
-// moves its webhook from one App to another, so never ask GitHub for each other's deliveries,
-// which the asking App would be answered 404 for and close as gone.
+// A sweeper sweeps one hook (Sweeper.Hook) and keeps that hook's state apart in the one bucket,
+// under keys of its own (Sweeper.key): its cursor, its listing's progress, its back-fill marker,
+// and the records and index entries of its deliveries, which it alone reads and decides. GitHub
+// gives an event one GUID on every webhook it reaches, so two sweepers of two Apps' webhooks over
+// one bucket, as a deployment runs while it moves its webhook from one App to another, each keep
+// their own record of such a GUID, and neither asks its App for the other's delivery, which the
+// asking App would be answered 404 for and close as gone.
 //
 // A delivery's GUID, event and action are GitHub's text, and so is every key that holds a GUID, so
 // each line and error of this package shows them as githubapp.ShownBody shows GitHub's text: whole
@@ -88,6 +90,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -151,15 +154,22 @@ type GitHub interface {
 
 // ValidHook refuses a hook name a sweeper cannot keep its state under (Sweeper.Hook): anything but
 // one to 64 letters, digits, '-' and '_', which keeps every key it adds one token longer and no
-// more.
+// more, and any first token of the App hook's own keys, whose records a scan of `guid.*` would
+// otherwise meet beside that hook's own state.
 func ValidHook(name string) error {
 	if len(name) == 0 || len(name) > 64 || strings.IndexFunc(name, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_')
 	}) >= 0 {
 		return fmt.Errorf("a webhook redelivery hook is 1 to 64 letters, digits, '-' and '_'; got %q", githubapp.ShownBody(name))
 	}
+	if slices.Contains(appHookTokens, name) {
+		return fmt.Errorf("a webhook redelivery hook cannot be %q, a first token of the App hook's own keys (%s)", name, strings.Join(appHookTokens, ", "))
+	}
 	return nil
 }
+
+// appHookTokens are the first tokens of the App hook's keys, none of which a hook may be named.
+var appHookTokens = []string{strings.TrimSuffix(recordPrefix, "."), strings.TrimSuffix(pendingPrefix, "."), cursorKey, indexKey, progressKey}
 
 // OpenState opens the sweep's KV bucket on conn, through js, creating it on first use with
 // replicas copies, the deployment's ENVOY_NATS_REPLICAS, and raising a bucket found with fewer
@@ -306,10 +316,10 @@ type Options struct {
 type Sweeper struct {
 	GitHub GitHub
 	// Hook names the webhook GitHub lists to this sweeper (GitHub), and keeps that hook's state
-	// apart in the bucket: its cursor, its listing's progress, its back-fill marker, and the
-	// records of its deliveries, which this sweeper alone decides. Empty is the App hook whose
-	// state the bucket's unprefixed keys have always held, and whose records carry no hook; any
-	// other name is one ValidHook takes.
+	// apart in the bucket under keys that start with it (key): its cursor, its listing's progress,
+	// its back-fill marker, and the records and index entries of its deliveries, which this
+	// sweeper alone reads and decides. Empty is the App hook whose state the bucket's unprefixed
+	// keys have always held; any other name is one ValidHook takes.
 	Hook string
 	// Open opens the sweep's state bucket (OpenState) under the sweep's context. A sweep calls it
 	// until it has once succeeded, and every later sweep uses that bucket: a sweep it fails for
@@ -897,7 +907,7 @@ func (s *Sweeper) clearBackoff(ctx context.Context, backoff ratelimit.Limit) {
 // delete (Delete's bound is looser still). The refusal quotes the key, so it is shown through
 // bucketErr.
 func (s *Sweeper) keyRefusal(guid string, now time.Time) error {
-	return bucketErr(s.state.RefusesWrite(pendingKey(now, guid)))
+	return bucketErr(s.state.RefusesWrite(pendingKey(s.pendingPrefix(), now, guid)))
 }
 
 // attrs are the attributes every line about one delivery carries. The GUID, the event and the

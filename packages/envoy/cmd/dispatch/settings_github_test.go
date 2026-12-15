@@ -288,7 +288,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": " other-app "}); boot.RedeliveryHook != "other-app" {
 			t.Errorf("RedeliveryHook = %q, want other-app", boot.RedeliveryHook)
 		}
-		for _, value := range []string{"two.tokens", "a b", strings.Repeat("h", 65)} {
+		for _, value := range []string{"two.tokens", "a b", strings.Repeat("h", 65), "guid"} {
 			refusedWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": value}, "DISPATCH_REDELIVERY_HOOK")
 			var out bytes.Buffer
 			if code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
@@ -314,19 +314,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if err != nil {
 			t.Fatalf("open the redelivery bucket: %v", err)
 		}
-		for guid, hook := range map[string]string{"guid-other": "other-app", "guid-app": ""} {
-			record := map[string]any{"attempts": 0, "refusals": 0, "delivery": map[string]any{
+		// A hook's records are keyed under it (redeliver's Sweeper.key): a change of that layout
+		// leaves guid-other unread and fails this case.
+		for key, guid := range map[string]string{"other-app.guid.guid-other": "guid-other", "guid.guid-app": "guid-app"} {
+			value, err := json.Marshal(map[string]any{"attempts": 0, "refusals": 0, "delivery": map[string]any{
 				"id": 7, "guid": guid, "delivered_at": time.Now().Add(-30 * time.Minute).UTC(), "redelivery": false,
 				"status": "Invalid HTTP Response: 503", "status_code": 503, "event": "check_run", "action": "completed", "repository_id": 1,
-			}}
-			if hook != "" {
-				record["hook"] = hook
-			}
-			value, err := json.Marshal(record)
+			}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := state.Put("guid."+guid, value); err != nil {
+			if _, err := state.Put(key, value); err != nil {
 				t.Fatalf("write the record of %s: %v", guid, err)
 			}
 		}

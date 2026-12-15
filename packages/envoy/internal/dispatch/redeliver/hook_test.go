@@ -1,9 +1,12 @@
 package redeliver_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -54,48 +57,63 @@ func (o *otherHook) sweep(h *harness, opts redeliver.Options) redeliver.Report {
 	return report
 }
 
-// record is the record of guid as the bucket holds it, decoded to its members.
-func (h *harness) record(guid string) map[string]any {
+// record is the record a sweeper of hook keeps of guid, decoded to its members.
+func (h *harness) record(hook, guid string) map[string]any {
 	h.t.Helper()
-	entry, err := h.state.Get("guid." + guid)
+	entry, err := h.state.Get(redeliver.RecordKey(hook, guid))
 	if err != nil {
-		h.t.Fatalf("read the record of %s: %v", guid, err)
+		h.t.Fatalf("read the record hook %q keeps of %s: %v", hook, guid, err)
 	}
 	var members map[string]any
-	if err := json.Unmarshal(entry.Value(), &members); err != nil {
-		h.t.Fatalf("decode the record of %s: %v", guid, err)
+	decoder := json.NewDecoder(bytes.NewReader(entry.Value()))
+	decoder.UseNumber()
+	if err := decoder.Decode(&members); err != nil {
+		h.t.Fatalf("decode the record hook %q keeps of %s: %v", hook, guid, err)
 	}
 	return members
 }
 
-func requested(requests []int64, id int64) int {
-	n := 0
-	for _, request := range requests {
-		if request == id {
-			n++
+// foreign returns the requests of requests that name no attempt of log.
+func foreign(requests []int64, log []githubapptest.Delivery) []int64 {
+	own := map[int64]bool{}
+	for _, attempt := range log {
+		own[attempt.ID] = true
+	}
+	var out []int64
+	for _, id := range requests {
+		if !own[id] {
+			out = append(out, id)
 		}
 	}
-	return n
+	return out
+}
+
+func requested(requests []int64, id int64) int {
+	return len(slices.DeleteFunc(slices.Clone(requests), func(request int64) bool { return request != id }))
 }
 
 // While a deployment moves its webhook from one App to another, two sweeps write one bucket: the
 // running sweep of the App the server holds and the sweep of the other App, which also runs as a
-// sweep given a window of its own and reads every record. Each lists its own App's webhook alone,
-// and decides and asks GitHub for its own hook's deliveries alone: the other's deliveries are no
-// delivery its App can ask for, GitHub would answer 404, and the sweep would close them as gone
-// while their own hook still owes them a request. Here both GitHubs refuse every request, so
-// each delivery stays open and leaves its listing within a few sweeps, after which its index entry
-// alone brings it back, to whichever sweep reads the index; the sweeps take turns going first, so
-// each meets the other's delivery when it falls due.
+// sweep given a window of its own and reads every record. GitHub gives an event one GUID on every
+// webhook it reaches ("shared with all deliveries for all webhooks that subscribe to this event",
+// the REST description of a hook delivery), so with the listener down both webhooks fail a
+// delivery of one GUID. Each sweep lists its own App's webhook alone, keeps its own record of that
+// GUID, and asks its own App for its own delivery alone: the other's delivery is none its App can
+// ask for, GitHub would answer 404, and the sweep would close it as gone while its own hook still
+// owes it a request. Here both GitHubs refuse every request, so each delivery stays open and
+// leaves its listing within a few sweeps, after which its index entry alone brings it back; the
+// other App's first request meets a rate limit, which undoes its claim; and the sweeps take turns
+// going first, so each meets the other's record when it falls due.
 func TestTwoHooksOverOneBucketNeverTouchEachOthersDeliveries(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	other := h.otherHook("other-app")
-	ownFailed := h.fail("guid-own", http.StatusServiceUnavailable, time.Minute)
+	ownFailed := h.fail("guid-shared", http.StatusServiceUnavailable, time.Minute)
 	h.webhook.Refuse(ownFailed.ID, http.StatusUnprocessableEntity)
-	otherFailed := other.webhook.Record(githubapptest.Attempt{GUID: "guid-other", Event: "check_run", Payload: []byte(`{}`)},
+	otherFailed := other.webhook.Record(githubapptest.Attempt{GUID: "guid-shared", Event: "check_run", Payload: []byte(`{}`)},
 		"completed", 7, http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
 	other.webhook.Refuse(otherFailed.ID, http.StatusUnprocessableEntity)
+	other.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}})
 
 	ownSweep := func() {
 		listed := other.webhook.Listings()
@@ -116,41 +134,39 @@ func TestTwoHooksOverOneBucketNeverTouchEachOthersDeliveries(t *testing.T) {
 			otherSweeps()
 			ownSweep()
 		}
+		if turn == 0 {
+			// The limits are judged by the database's clock, which the test's clock does not move.
+			other.webhook.Limit(http.MethodPost, 0, nil)
+			githubapptest.PassLimits(t, h.database)
+		}
 		h.clock.Advance(redeliver.Interval)
 	}
 
 	ownRequests, otherRequests := h.requests(), other.webhook.Requests()
-	if requested(ownRequests, otherFailed.ID) != 0 || requested(otherRequests, ownFailed.ID) != 0 {
-		t.Fatalf("a sweep asked its GitHub for the other hook's delivery: the App hook's requests %v, the other hook's %v", ownRequests, otherRequests)
+	if crossed, crossedBack := foreign(ownRequests, h.webhook.Log()), foreign(otherRequests, other.webhook.Log()); len(crossed) != 0 || len(crossedBack) != 0 {
+		t.Fatalf("a sweep asked its GitHub for the other hook's delivery: the App hook for %v, the other hook for %v", crossed, crossedBack)
 	}
-	if requested(ownRequests, ownFailed.ID) < 4 || requested(otherRequests, otherFailed.ID) < 4 {
+	if requested(ownRequests, ownFailed.ID) < 3 || requested(otherRequests, otherFailed.ID) < 3 {
 		t.Fatalf("each hook's delivery was asked for %d and %d times over forty minutes, want each on its backoff past its listing: the App hook's requests %v, the other hook's %v",
 			requested(ownRequests, ownFailed.ID), requested(otherRequests, otherFailed.ID), ownRequests, otherRequests)
 	}
-	own, theirs := h.record("guid-own"), h.record("guid-other")
+	own, theirs := h.record("", "guid-shared"), h.record("other-app", "guid-shared")
 	if own["expired"] == true || theirs["expired"] == true {
 		t.Fatalf("a delivery was closed as gone: the App hook's record %v, the other hook's %v", own, theirs)
 	}
-	if _, tagged := own["hook"]; tagged {
-		t.Fatalf("the App hook's record carries a hook, which its records have never held: %v", own)
-	}
-	if theirs["hook"] != "other-app" {
-		t.Fatalf("the other hook's record names the hook %v, want other-app", theirs["hook"])
+	if id := own["delivery"].(map[string]any)["id"]; fmt.Sprint(id) != strconv.FormatInt(ownFailed.ID, 10) {
+		t.Fatalf("the App hook's record names the delivery %v, want its own %d", id, ownFailed.ID)
 	}
 	keys := h.keys()
-	for _, key := range []string{"cursor", "cursor.other-app"} {
+	for _, key := range []string{"cursor", "other-app.cursor"} {
 		if !slices.Contains(keys, key) {
 			t.Fatalf("the bucket holds no %s, each hook's own cursor: %v", key, keys)
 		}
 	}
-	for _, key := range keys {
-		if strings.HasPrefix(key, "cursor.") && key != "cursor.other-app" {
-			t.Fatalf("the bucket holds the cursor %s of a hook no sweep sweeps", key)
-		}
-	}
 }
 
-// A hook a sweeper keeps its state under is one key token: letters, digits, '-' and '_'.
+// A hook a sweeper keeps its state under is one key token: letters, digits, '-' and '_', and none
+// of the first tokens of the App hook's own keys, so no scan of one hook's keys meets another's.
 func TestAHookIsOneKeyToken(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"legion-implementer", "app_5341240", "A1"} {
@@ -158,7 +174,7 @@ func TestAHookIsOneKeyToken(t *testing.T) {
 			t.Errorf("ValidHook(%q) = %v, want nil", name, err)
 		}
 	}
-	for _, name := range []string{"", "two.tokens", "a b", "star*", "gt>", strings.Repeat("h", 65)} {
+	for _, name := range []string{"", "two.tokens", "a b", "star*", "gt>", strings.Repeat("h", 65), "guid", "pending", "cursor", "index", "listing"} {
 		if err := redeliver.ValidHook(name); err == nil {
 			t.Errorf("ValidHook(%q) took it", name)
 		}
