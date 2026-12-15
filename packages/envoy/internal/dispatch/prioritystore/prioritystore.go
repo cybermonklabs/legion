@@ -106,7 +106,7 @@ type Node struct {
 type Attributes struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
-	Owner       string `json:"owner"`
+	Owner       string `json:"owner" sight:"person"`
 	Rank        string `json:"rank"`
 }
 
@@ -116,7 +116,7 @@ func (Attributes) HasSupertag(name string) bool { return name == KindPriority }
 type AttributesPatch struct {
 	Title       *string `json:"title,omitempty"`
 	Description *string `json:"description,omitempty"`
-	Owner       *string `json:"owner,omitempty"`
+	Owner       *string `json:"owner,omitempty" sight:"person"`
 	Rank        *string `json:"rank,omitempty"`
 }
 

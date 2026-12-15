@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -712,6 +713,41 @@ func TestAWriteNamesNoHiddenSessionInItsAudience(t *testing.T) {
 			}
 			if !slices.Equal(sessions, []string{want}) || strings.Contains(response.Body.String(), f.hiddenSession) != (want != "") {
 				t.Errorf("%s: %s names the session recipients %q, want the one session %q: %s", login, attempt, sessions, want, response.Body.String())
+			}
+		}
+	}
+}
+
+// TestARestrictedReaderReadsNoLoginOfAPersonOutsideItsProjects drives the person half of the writer
+// pass. SEEN's issue is assigned to a restricted member listed on HIDDEN alone, whom
+// sightRestricted, listed on SEEN alone, does not see (access.PersonClause). sightRestricted reads
+// the issue in both versions with no assignee and nothing of that login, and sightControl, a full
+// member, who sees every person, reads the login as the assignee.
+func TestARestrictedReaderReadsNoLoginOfAPersonOutsideItsProjects(t *testing.T) {
+	t.Parallel()
+	const collaborator = "hidden-collaborator@example.com"
+	f := newSightFixture(t)
+	seedMember(t, f.rig.database, f.rig.deps, collaborator, "restricted", sightHidden)
+	seedExec(t, f.rig.database, "assign SEEN's issue to HIDDEN's collaborator", `update issues set assignee = $2 where key = $1`,
+		f.seen.issue, collaborator)
+	for _, path := range []string{"/api/v1/issues/" + f.seen.issue, "/api/v2/issues/" + f.seen.issue} {
+		for _, login := range []string{sightControl, sightRestricted} {
+			response := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, login)
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: GET %s: %d %s, want 200", login, path, response.Code, response.Body.String())
+			}
+			var want *string
+			if login == sightControl {
+				want = new(string)
+				*want = collaborator
+			}
+			read := decodeBody[struct {
+				Key      string  `json:"key"`
+				Assignee *string `json:"assignee"`
+			}](t, response)
+			body := response.Body.String()
+			if read.Key != f.seen.issue || !reflect.DeepEqual(read.Assignee, want) || strings.Contains(body, collaborator) != (want != nil) {
+				t.Errorf("%s: GET %s answers %s assigned to %v, want %s assigned to %v: %s", login, path, read.Key, read.Assignee, f.seen.issue, want, body)
 			}
 		}
 	}
