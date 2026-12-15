@@ -336,6 +336,48 @@ test("after a failed fsync and a restart, a Send whose row the file held at the 
   ])
 })
 
+// A session that synced its own rows beside no bridge that takes receipts, and then runs beside
+// one, keeps what it saved. The bridge's handle cannot see a writeback error the earlier handle
+// saw, so each Send whose row the file held at that failure stays held, with no fsync of the
+// plugin's own; and each reservation restored, one made beside no such bridge among them, waits
+// for the bridge's take of its line before its receipt posts, as one made beside it does.
+test("after a failed fsync and a restart beside a bridge that takes receipts, a Send whose row the file held at the failure stays held with no fsync, and each restored reservation waits for the bridge's take", async () => {
+  const first = messageOf(1)
+  const unasked = messageOf(2)
+  const later = messageOf(3)
+  const transcript = await transcriptOf(first, unasked)
+  const file = join(scratch(), "turns.json")
+  const failing = rowSync(async () => transcript, recordingFiles([], { fail: "EIO" }))
+  const state = userTurnState(file, reserved(first, unasked, later), undefined, undefined, failing)
+  await expect(state.settleNativeWrite(keyOf(first), async () => undefined)).rejects.toBeInstanceOf(
+    NativeRowUnsyncedError,
+  )
+  const events: string[] = []
+  const restarted = userTurnState(
+    file,
+    await readUserTurnState(file),
+    undefined,
+    undefined,
+    rowSync(async () => transcript, recordingFiles(events)),
+  )
+  restarted.leaveRowSyncToBridge()
+  await appendFile(transcript, userRow(later))
+  const posts: string[] = []
+  const settle = (messageId: string) =>
+    restarted.settleNativeWrite(keyOf(messageId), async () => {
+      posts.push(messageId)
+    })
+  await expect(settle(unasked)).rejects.toBeInstanceOf(NativeRowUnsyncedError)
+  await settle(later)
+  expect(posts).toEqual([])
+  expect(restarted.rowUnsynced(keyOf(unasked))).toBe(true)
+  expect(restarted.nativeWritten(keyOf(later))).toBe(true)
+  expect(restarted.takePending(keyOf(later))).toBe(true)
+  expect(events.filter((event) => event.startsWith("fsync"))).toEqual([])
+  expect(await savedWritten(file, keyOf(later))).toBe(true)
+  expect((await readUserTurnState(file)).take_pending).toContain(keyOf(later))
+})
+
 // A failed fsync of the transcript's directory is saved the same way: after a restart every Send
 // of that file stays held, one written after the failure too, with no fsync, though the new
 // process has fsynced neither the file nor its directory.
@@ -448,6 +490,33 @@ test("a Send's row written after the sync began is read on for, from where the l
     "wait 20",
     `read session.jsonl@${size}`,
     "fsync session.jsonl",
+    "post",
+  ])
+})
+
+// A row longer than the reads' chunk, as tool output can make one, is read once, chunk after
+// chunk, and the Send's row after it is still found where it starts.
+test("a row that spans several of the sync's reads is read once, and the Send's row after it is fsynced", async () => {
+  const transcript = await transcriptOf()
+  await appendFile(
+    transcript,
+    `${JSON.stringify({ type: "assistant", text: "x".repeat(700 * 1024) })}\n${userRow(MESSAGE)}`,
+  )
+  const events: string[] = []
+  const state = userTurnState(
+    join(scratch(), "turns.json"),
+    reserved(MESSAGE),
+    undefined,
+    undefined,
+    rowSync(async () => transcript, recordingFiles(events)),
+  )
+  await state.settleNativeWrite(keyOf(MESSAGE), async () => {
+    events.push("post")
+  })
+  expect(events.filter((event) => event.startsWith("read") || event === "post")).toEqual([
+    "read session.jsonl@0",
+    "read session.jsonl@262144",
+    "read session.jsonl@524288",
     "post",
   ])
 })

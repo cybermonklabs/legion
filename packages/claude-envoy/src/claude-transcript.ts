@@ -1049,18 +1049,33 @@ export interface RowSyncFailures {
 
 /** Makes Claude Code's transcript row of a Send durable before the turn state saves its write and
  *  posts its receipt (`claudeTranscriptRowSync`). A host with no such transcript, Codex's, has
- *  none, and a pane whose bridge takes receipts uses none (`UserTurnState.leaveRowSyncToBridge`). */
+ *  none. A pane whose bridge takes receipts makes no fsync of it, and only asks `held` of the rows
+ *  a failure saved by an earlier process may hold (`UserTurnState.leaveRowSyncToBridge`). */
 export interface NativeRowSync {
   /** Reads on to a row that holds one of `rows` written and fsyncs the transcript, answering
    *  `"synced"`, or `"failed"` where a failed fsync may have dropped that row, which is never
    *  tried again for it; a row written after the failure gets a later fsync of its own.
-   *  `failures` holds the failed fsyncs, which the turn state saves before the answer and
+   *  `failures` holds the failed fsyncs, which the turn state saves with its next save and
    *  restores after a restart. A step before any fsync that fails rejects, and the next sync
    *  tries it again. */
   sync(rows: ReadonlySet<string>, failures: RowSyncFailures): Promise<"synced" | "failed">
+  /** Reads on to a row that holds one of `rows` written, as `sync` does, and answers whether a
+   *  failure in `failures` holds it, with no fsync. */
+  held(rows: ReadonlySet<string>, failures: RowSyncFailures): Promise<boolean>
   /** Closes the transcript handle the syncs keep open, once every sync under way has ended; a
    *  sync after it rejects. The session closes it when it ends. */
   close(): Promise<void>
+}
+
+/** The bytes of `chunks`, `length` in all, in one array. */
+function joinChunks(chunks: readonly Uint8Array[], length: number): Uint8Array {
+  const joined = new Uint8Array(length)
+  let at = 0
+  for (const chunk of chunks) {
+    joined.set(chunk, at)
+    at += chunk.length
+  }
+  return joined
 }
 
 /**
@@ -1143,37 +1158,45 @@ export function claudeTranscriptRowSync(
     return reader
   }
 
-  /** Reads `current`'s handle, of `size` bytes, on from where its last read ended. */
+  /** Reads `current`'s handle, of `size` bytes, on from where its last read ended. A line that
+   *  spans chunks is kept as those chunks and joined once, when its end comes, so no byte is
+   *  copied or searched for a line's end more than once. */
   const readOn = async (current: Reader, size: number): Promise<void> => {
-    let carried = new Uint8Array(0)
+    let carried: Uint8Array[] = []
+    let carriedLength = 0
     let position = current.offset
     while (position < size) {
       const chunk = new Uint8Array(Math.min(ROW_SYNC_CHUNK_BYTES, size - position))
       const { bytesRead } = await current.handle.read(chunk, 0, chunk.length, position)
       if (bytesRead === 0) return
       position += bytesRead
-      const bytes = new Uint8Array(carried.length + bytesRead)
-      bytes.set(carried)
-      bytes.set(chunk.subarray(0, bytesRead), carried.length)
+      const read = chunk.subarray(0, bytesRead)
       let start = 0
-      for (let end = bytes.indexOf(10); end >= 0; end = bytes.indexOf(10, start)) {
-        const data = parseRow(decoder.decode(bytes.subarray(start, end)))
+      for (let end = read.indexOf(10); end >= 0; end = read.indexOf(10, start)) {
+        const tail = read.subarray(start, end)
+        const line =
+          carriedLength === 0 ? tail : joinChunks([...carried, tail], carriedLength + tail.length)
+        const data = parseRow(decoder.decode(line))
         for (const input of data === undefined ? [] : writtenInputs(data)) {
-          current.written.set(input, current.offset + start)
+          current.written.set(input, current.offset)
         }
+        current.offset += line.length + 1
+        carried = []
+        carriedLength = 0
         start = end + 1
       }
-      current.offset += start
-      carried = bytes.slice(start)
+      if (start < read.length) {
+        carried.push(read.subarray(start))
+        carriedLength += read.length - start
+      }
     }
   }
 
-  /** Reads on and, where the transcript now holds one of `wanted`, fsyncs it: undefined where
-   *  it does not hold one yet. */
-  const syncOnce = async (
+  /** Reads on to the latest row that holds one of `wanted` written: its reader and where it
+   *  starts, or undefined where the transcript does not hold one yet. */
+  const rowOf = async (
     wanted: ReadonlySet<string>,
-    failures: RowSyncFailures,
-  ): Promise<"synced" | "failed" | undefined> => {
+  ): Promise<{ current: Reader; path: string; start: number } | undefined> => {
     if (closed) throw new Error("the session ended, and its transcript's row sync with it")
     const path = await locate()
     if (path === undefined) return undefined
@@ -1190,10 +1213,26 @@ export function claudeTranscriptRowSync(
     }
     if (rowStart() === undefined) await readOn(current, size)
     const start = rowStart()
-    if (start === undefined) return undefined
-    const { inode } = current
+    return start === undefined ? undefined : { current, path, start }
+  }
+
+  /** Whether a failure in `failures` holds the row of the file `inode` that starts at `start`. */
+  const heldBy = (failures: RowSyncFailures, inode: string, start: number): boolean => {
     const failed = failures.of(inode)
-    if (failed !== undefined && (failed.directory || start < failed.size)) return "failed"
+    return failed !== undefined && (failed.directory || start < failed.size)
+  }
+
+  /** Reads on and, where the transcript now holds one of `wanted`, fsyncs it: undefined where
+   *  it does not hold one yet. */
+  const syncOnce = async (
+    wanted: ReadonlySet<string>,
+    failures: RowSyncFailures,
+  ): Promise<"synced" | "failed" | undefined> => {
+    const row = await rowOf(wanted)
+    if (row === undefined) return undefined
+    const { current, path, start } = row
+    const { inode } = current
+    if (heldBy(failures, inode, start)) return "failed"
     try {
       await current.handle.sync()
     } catch {
@@ -1220,18 +1259,27 @@ export function claudeTranscriptRowSync(
     return "synced"
   }
 
-  return {
-    async sync(wanted, failures) {
-      const deadline = clock.now() + ROW_SYNC_WAIT_MS
-      for (;;) {
-        const outcome = await exclusive(() => syncOnce(wanted, failures))
-        if (outcome !== undefined) return outcome
-        if (clock.now() >= deadline) {
-          throw new Error("the Send's row has not reached Claude Code's transcript")
-        }
-        await clock.sleep(ROW_SYNC_POLL_MS)
+  /** Runs `step` until it answers, as each sync or check of a row does, and rejects once the row
+   *  has not come within `ROW_SYNC_WAIT_MS`. */
+  const untilRow = async <T>(step: () => Promise<T | undefined>): Promise<T> => {
+    const deadline = clock.now() + ROW_SYNC_WAIT_MS
+    for (;;) {
+      const outcome = await exclusive(step)
+      if (outcome !== undefined) return outcome
+      if (clock.now() >= deadline) {
+        throw new Error("the Send's row has not reached Claude Code's transcript")
       }
-    },
+      await clock.sleep(ROW_SYNC_POLL_MS)
+    }
+  }
+
+  return {
+    sync: (wanted, failures) => untilRow(() => syncOnce(wanted, failures)),
+    held: (wanted, failures) =>
+      untilRow(async () => {
+        const row = await rowOf(wanted)
+        return row === undefined ? undefined : heldBy(failures, row.current.inode, row.start)
+      }),
     close: () =>
       exclusive(async () => {
         closed = true
