@@ -4545,7 +4545,9 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		Data:    data,
 		Header:  headers,
 	}
-	err = c.publishConfirmedOn(ctx, watch, forward)
+	watched, stopWatching := watch.bound(ctx)
+	err = c.publishConfirmedOn(ctx, watched, watch, forward)
+	stopWatching()
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		endReplies(replies, false)
 		return nil, err

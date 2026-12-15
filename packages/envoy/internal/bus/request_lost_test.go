@@ -1277,3 +1277,142 @@ func interruptedFlushCases(t *testing.T, core bool) {
 		})
 	}
 }
+
+// pausedFlushClock holds a confirmed publish between its publish and its flush: the first timeout
+// armed on it after arm, the flush's (flushWithin), waits in WithTimeout until release, before
+// nats.go's FlushWithContext sends the flush's PING.
+type pausedFlushClock struct {
+	clock.Clock
+	armed   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (c *pausedFlushClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if c.armed.CompareAndSwap(true, false) {
+		close(c.entered)
+		<-c.release
+	}
+	return c.Clock.WithTimeout(ctx, d)
+}
+
+func (c *pausedFlushClock) unblock() {
+	c.once.Do(func() { close(c.release) })
+}
+
+// flushAfterDropWindow is the window of each request the flush-after-drop rows make: a request
+// whose flush waits for the reconnect the cut refuses answers only at its end, so an answer before
+// it is one the loss gave. It is long enough that no other step of a row on a loaded machine comes
+// near it.
+const flushAfterDropWindow = 30 * time.Second
+
+// A confirmed request whose connection drops after its publish was written and before its flush
+// is sent answers the loss of that connection (ErrRequestLostWithConnection), sent, at the drop:
+// nats.go fails only the flushes pending when it reports the drop, and a flush sent while it
+// reconnects waits for the connection, which a caller that holds a lock across the request
+// (WithLockHeld) would wait for with that lock held. Each row holds its request at its flush
+// (pausedFlushClock) until the hold has withheld the server's answer to it, so the publish reached
+// the server; it then cuts the link and refuses every redial (ReplyHold.Cut), waits for the
+// connection to read RECONNECTING, and lets the flush go. The request must answer before its own
+// window, flushAfterDropWindow, ends; every other wait is the test's own deadline (testwait).
+//
+// The negative control is publishConfirmedOn flushing under the caller's context alone, not under
+// the watch of its connection: each row's flush waits out its window for a reconnect the cut
+// refuses, and the row fails at its check of the answer.
+func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *testing.T) {
+	t.Parallel()
+	const session = "ses_flush_after_drop"
+	for _, form := range []struct {
+		name string
+		// prefix is the subject of the request whose answer the hold withholds.
+		prefix string
+		setUp  func(t *testing.T, owner *Client)
+		call   func(ctx context.Context, client *Client) error
+	}{
+		{
+			name:   "stored read",
+			prefix: storedMessageAPI,
+			setUp: func(t *testing.T, owner *Client) {
+				if _, err := owner.JS().Publish(KeptRoleSubject("flush-after-drop"), []byte(`{"copy":1}`)); err != nil {
+					t.Fatalf("store a kept copy: %v", err)
+				}
+			},
+			call: func(ctx context.Context, client *Client) error {
+				_, err := client.LastStoredMessage(ctx, KeptRoleSubject("flush-after-drop"))
+				return err
+			},
+		},
+		{
+			name:   "stored forward",
+			prefix: contracts.LegacyAgentSubject(session),
+			setUp:  func(*testing.T, *Client) {},
+			call: func(ctx context.Context, client *Client) error {
+				item := contracts.Envelope{EventID: "evt-flush-after-drop", Topic: contracts.LegacyAgentSubject(session)}
+				forward, err := client.StartRequestStoredWithin(ctx, contracts.LegacyAgentSubject(session), item, "flush-after-drop-1", Keep{})
+				if err != nil {
+					return err
+				}
+				_, err = forward.Wait()
+				return err
+			},
+		},
+		{
+			name:   "core request",
+			prefix: "notifications.test.flush-after-drop",
+			setUp: func(t *testing.T, owner *Client) {
+				if _, err := owner.Connection().Subscribe("notifications.test.flush-after-drop", func(msg *nats.Msg) {
+					_ = msg.Respond([]byte("answer"))
+				}); err != nil {
+					t.Fatalf("subscribe the core responder: %v", err)
+				}
+				if err := owner.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+					t.Fatalf("flush the core responder: %v", err)
+				}
+			},
+			call: func(ctx context.Context, client *Client) error {
+				_, err := client.RequestCore(ctx, "notifications.test.flush-after-drop", client.Connection().NewInbox(), nil)
+				return err
+			},
+		},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			owner, err := ConnectOwningStream([]string{uri})
+			if err != nil {
+				t.Fatalf("connect the stream's owner: %v", err)
+			}
+			t.Cleanup(owner.Close)
+			form.setUp(t, owner)
+			hold := testnats.StartReplyHold(t, uri)
+			gate := &pausedFlushClock{Clock: clock.Real(), entered: make(chan struct{}), release: make(chan struct{})}
+			client, err := Connect([]string{hold.URL()}, WithWindowClock(gate), WithStreamSubjectsRefresh(time.Hour))
+			if err != nil {
+				t.Fatalf("connect through the hold: %v", err)
+			}
+			t.Cleanup(client.Close)
+			t.Cleanup(gate.unblock)
+			conn := client.Connection()
+			held := hold.Hold(form.prefix)
+			ctx, cancel := context.WithTimeout(context.Background(), flushAfterDropWindow)
+			defer cancel()
+			gate.armed.Store(true)
+			answers := make(chan error, 1)
+			go func() { answers <- form.call(ctx, client) }()
+			testwait.Receive(t, "the request's flush", gate.entered)
+			testwait.Receive(t, "the hold's withholding of the server's answer to the request", held.Withheld())
+			hold.Cut()
+			t.Cleanup(hold.Restore)
+			testwait.Until(t, "the connection to read RECONNECTING once the hold was cut (the last read is its status)", func() (nats.Status, bool) {
+				status := conn.Status()
+				return status, status == nats.RECONNECTING
+			})
+			gate.unblock()
+			got := testwait.Receive(t, "the request's answer", answers)
+			if !errors.Is(got, ErrRequestLostWithConnection) || RequestUnsent(got) || ctx.Err() != nil {
+				t.Fatalf("a request whose flush followed the drop answered %v (its window ended: %v), want ErrRequestLostWithConnection, sent, before its window ended", got, ctx.Err())
+			}
+		})
+	}
+}
