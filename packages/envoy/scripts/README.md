@@ -1032,7 +1032,7 @@ They run on the linked server alone and need the job's Postgres service and `DIS
 The topology row runs `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` and `TestForcedOrderTheRemakeConfirmsAnUnansweredDelete` on the linked server alone; both hold `meta.apply`.
 It needs no Postgres service.
 The v2.15.3 target runs hooktest, `./internal/bus/`, `./consumernames/`, `./cmd/event-store/` and listener; listener's row holds `dedupe.reset`.
-The event store's row runs on both targets: on a three-member cluster it holds `stream.apply` on the member that leads the writer's durable, a follower of the stream, and checks that the coverage check does not cover the message the stream's leader has acknowledged.
+The event store's row runs on both targets: on a three-member cluster it holds `stream.apply` on a follower of the notification stream and checks that the writer stores a message the stream's leader has acknowledged to its publisher, which that follower has not applied.
 It needs no Postgres service.
 Both targets keep the job's 10-minute `GO_TEST_TIMEOUT`, which each package's run must fit: every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
 The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.

@@ -540,7 +540,7 @@ exports_files(
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
 # envoy's runs on the linked server and on v2.15.3 take the hooks' own tests (hooktest), the
 # session consumers' rows (internal/bus), the naming protocol's rows (consumernames), the event
-# store's coverage row (cmd/event-store) and the listener durable's (cmd/listener), and the linked
+# store's follower row (cmd/event-store) and the listener durable's (cmd/listener), and the linked
 # run also the consumer remake's row (internal/topology), under the job's 10-minute
 # GO_TEST_TIMEOUT: every row of internal/bus and consumernames runs on one copy, an R1 cluster and
 # R3, and internal/bus, the longest of them, took 175 to 197 s in four-CPU build Jobs. The

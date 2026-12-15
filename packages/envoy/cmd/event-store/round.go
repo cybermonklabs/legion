@@ -386,6 +386,9 @@ func (w *writer) round(ctx context.Context) (roundOutcome, error) {
 	if again.last < read.through || !again.created.Equal(w.created) {
 		return out, errStreamRestored
 	}
+	// The round can hold two readings of the message at b: the get that took it and, when b is
+	// seen, step 2.1's read at L. Each must still be the message there.
+	heldAtB := bKey
 	holds, deleted, err := w.anchorHolds(ctx, read.through, bKey, w.created, again, d)
 	if err != nil {
 		return out, err
@@ -396,7 +399,7 @@ func (w *writer) round(ctx context.Context) (roundOutcome, error) {
 	if deleted {
 		bKey = ""
 	}
-	if seen.seq != read.through {
+	if seen.seq != read.through || seen.key != heldAtB {
 		holds, deleted, err := w.anchorHolds(ctx, seen.seq, seen.key, seen.created, again, d)
 		if err != nil {
 			return out, err
@@ -551,21 +554,25 @@ func (w *writer) refresh(ctx context.Context) (bool, error) {
 	if err != nil || quorum == 0 {
 		return false, err
 	}
-	marks, err := w.readMarks(ctx)
+	keys, err := w.readKeys(ctx)
 	if err != nil {
 		return false, err
 	}
-	newest := map[string]mark{}
-	for _, m := range marks {
-		if held, ok := newest[m.stream]; m.stream != w.current && (!ok || m.at.After(held.at)) {
-			newest[m.stream] = m
-		}
-	}
 	var fresh []mark
-	for _, key := range slices.Sorted(maps.Keys(newest)) {
-		m := newest[key].clone()
+	for _, k := range keys {
+		if k.key == w.current {
+			continue
+		}
+		newest, err := w.newestMark(ctx, k.key)
+		if err != nil {
+			return false, err
+		}
+		if newest == nil {
+			continue
+		}
+		m := newest.clone()
 		m.prevCanaries = slices.Clone(m.canaries)
-		if held := w.seen[key]; held.seq > m.seen {
+		if held := w.seen[k.key]; held.seq > m.seen {
 			m.seen, m.seenKey = held.seq, held.key
 		}
 		fresh = append(fresh, m)

@@ -118,6 +118,15 @@ func heldMarks(r *fakeReplica) []string {
 	return marks
 }
 
+// marksAt posts the walk's read of key's marks at throughs, as the writer sends it.
+func marksAt(r *fakeReplica, key string, throughs ...uint64) fakeAnswer {
+	text := make([]string, len(throughs))
+	for i, through := range throughs {
+		text[i] = strconv.FormatUint(through, 10)
+	}
+	return fakePost(r, url.Values{"param_key": {key}, "param_throughs": {"[" + strings.Join(text, ",") + "]"}}, fakeMarksAtStatement)
+}
+
 // fakeReplicaRow is one line of the replica read.
 type fakeReplicaRow struct {
 	Table   string           `json:"table"`
@@ -500,8 +509,7 @@ func TestFakeOptimizeFinalAppliesTheMarksTTL(t *testing.T) {
 				c.setMarksTTL(time.Hour)
 			}
 			a.seed(fakeMarks, testMark("w", 1, 1, now.Add(-2*time.Hour)).row(), testMark("w", 2, 2, now).row())
-			read := fmt.Sprintf("SELECT %s FROM events.writer_marks WHERE startsWith(stream, '%s@') FORMAT JSONEachRow", fakeMarksSelect, bus.Stream)
-			if answer := fakePost(a, nil, read); strings.Count(answer.body, "\n") != 2 {
+			if answer := marksAt(a, fakeTestKey, 1, 2); strings.Count(answer.body, "\n") != 2 {
 				t.Fatalf("marks read before the merge: %q; want both marks, since only a merge applies the TTL", answer.body)
 			}
 			a.optimizeFinal(fakeMarks)
@@ -513,7 +521,7 @@ func TestFakeOptimizeFinalAppliesTheMarksTTL(t *testing.T) {
 				if marks := heldMarks(r); !slices.Equal(marks, want) {
 					t.Errorf("after OPTIMIZE FINAL %s holds %v; want %v", r.name, marks, want)
 				}
-				if answer := fakePost(r, nil, read); strings.Count(answer.body, "\n") != len(want) {
+				if answer := marksAt(r, fakeTestKey, 1, 2); strings.Count(answer.body, "\n") != len(want) {
 					t.Errorf("marks read on %s after the merge: %q; want %d marks", r.name, answer.body, len(want))
 				}
 			}
@@ -528,15 +536,14 @@ func TestFakeMergeCollapsesBySortingKey(t *testing.T) {
 	a.seed(fakeMarks, testMark("1", 5, 5, at).row())
 	a.seed(fakeMarks, testMark("1", 5, 9, at).row())
 	a.seed(fakeMarks, testMark("2", 5, 7, at).row())
-	read := fmt.Sprintf("SELECT %s FROM events.writer_marks WHERE startsWith(stream, '%s@') FORMAT JSONEachRow", fakeMarksSelect, bus.Stream)
-	if answer := fakePost(b, nil, read); strings.Count(answer.body, "\n") != 3 {
+	if answer := marksAt(b, fakeTestKey, 5); strings.Count(answer.body, "\n") != 3 {
 		t.Fatalf("marks read before the merge: %q; want every row, unmerged", answer.body)
 	}
 	if marks := heldMarks(b); !slices.Equal(marks, []string{"1/5/9", "2/5/7"}) {
 		t.Fatalf("FINAL on b holds %v; want writer 1's later mark and writer 2's", marks)
 	}
 	a.optimizeFinal(fakeMarks)
-	if answer := fakePost(b, nil, read); strings.Count(answer.body, "\n") != 2 || !strings.Contains(answer.body, `"seen":"9"`) || strings.Contains(answer.body, `"seen":"5"`) {
+	if answer := marksAt(b, fakeTestKey, 5); strings.Count(answer.body, "\n") != 2 || !strings.Contains(answer.body, `"seen":"9"`) || strings.Contains(answer.body, `"seen":"5"`) {
 		t.Fatalf("marks read after the merge: %q; want one row per sorting key, the later seen 9", answer.body)
 	}
 }
@@ -608,27 +615,43 @@ func TestFakeIdentityAndLookups(t *testing.T) {
 	rows := testMessages("m-1", "m-2")
 	a.seed(fakeBus, rows...)
 	held := contractKey(rows[0].textOf("subject"), rows[0].timeOf("published_at"), rows[0].textOf("raw"))
-	lookup := fmt.Sprintf("%s'%s' AND message_key IN ('%s', 'missing'%s", fakeBusLookupPrefix, bus.Stream, held, fakeLookupEnd)
-	if answer := fakePost(a, nil, lookup); answer.body != fmt.Sprintf("{\"message_key\":%q}\n", held) {
+	lookup := url.Values{"param_name": {bus.Stream}, "param_keys": {fmt.Sprintf("['%s','missing']", held)}}
+	if answer := fakePost(a, lookup, fakeBusLookupStatement); answer.body != fmt.Sprintf("{\"message_key\":%q}\n", held) {
 		t.Fatalf("bus lookup: %q; want the one held key", answer.body)
 	}
-	other := fmt.Sprintf("%s'OTHER' AND message_key IN ('%s'%s", fakeBusLookupPrefix, held, fakeLookupEnd)
-	if answer := fakePost(a, nil, other); answer.body != "" {
+	other := url.Values{"param_name": {"OTHER"}, "param_keys": {fmt.Sprintf("['%s']", held)}}
+	if answer := fakePost(a, other, fakeBusLookupStatement); answer.body != "" {
 		t.Fatalf("bus lookup under another stream: %q; want nothing", answer.body)
 	}
 	a.seed(fakeGaps, fakeGap{Stream: "S@1", First: 3, Last: 4, FoundAt: fakeTestTime, Reason: "it's restored; count unknown"}.row())
-	gapLookup := fakeGapLookupPrefix + `('S@1', 3, 4, 'it\'s restored; count unknown'), ('S@1', 3, 5, 'x')` + fakeLookupEnd
-	if answer := fakePost(a, nil, gapLookup); answer.body != `{"stream":"S@1","first_seq":"3","last_seq":"4","reason":"it's restored; count unknown"}`+"\n" {
+	gapLookup := url.Values{"param_rows": {`[('S@1',3,4,'it\'s restored; count unknown'),('S@1',3,5,'x')]`}}
+	if answer := fakePost(a, gapLookup, fakeGapLookupStatement); answer.body != `{"stream":"S@1","first_seq":"3","last_seq":"4","reason":"it's restored; count unknown"}`+"\n" {
 		t.Fatalf("gap lookup: %q; want the one held gap", answer.body)
 	}
 	a.seed(fakeMarks, testMark("w", 7, 9, fakeTestTime).row(), fakeMark{Stream: "ENVOY_CI_EVENTS@2", At: fakeTestTime, Created: fakeTestTime}.row())
-	read := fmt.Sprintf("SELECT %s FROM events.writer_marks WHERE startsWith(stream, '%s@') FORMAT JSONEachRow", fakeMarksSelect, bus.Stream)
 	wantMark := fmt.Sprintf(`{"stream":%q,"filters":"notifications.legion.>","through":"7","through_key":"key-7","created":"2026-12-15 10:00:00.000000000","seen":"9","seen_key":"key-9","canaries":["c-1"],"prev_canaries":[],"writer":"w","at":"2026-12-15 10:00:00.000"}`+"\n", fakeTestKey)
-	if answer := fakePost(a, nil, read); answer.body != wantMark {
-		t.Fatalf("marks read:\n%s\nwant\n%s", answer.body, wantMark)
+	key := url.Values{"param_key": {fakeTestKey}}
+	reads := []struct {
+		name, statement string
+		params          url.Values
+		want            string
+	}{
+		{"walk page", fakeThroughsStatement, key, "7\tkey-7\t2026-12-15 10:00:00.000000000\n"},
+		{"walk page below 7", fakeThroughsBelowStatement, url.Values{"param_key": {fakeTestKey}, "param_below": {"7"}}, ""},
+		{"walk page below 8", fakeThroughsBelowStatement, url.Values{"param_key": {fakeTestKey}, "param_below": {"8"}}, "7\tkey-7\t2026-12-15 10:00:00.000000000\n"},
+		{"marks of a walk page", fakeMarksAtStatement, url.Values{"param_key": {fakeTestKey}, "param_throughs": {"[6,7]"}}, wantMark},
+		{"newest mark", fakeNewestMarkStatement, key, wantMark},
+		{"newer seen, before the mark", fakeNewerSeenStatement, url.Values{"param_key": {fakeTestKey}, "param_at": {"2026-12-15 09:59:59.999"}}, wantMark},
+		{"newer seen, at the mark", fakeNewerSeenStatement, url.Values{"param_key": {fakeTestKey}, "param_at": {"2026-12-15 10:00:00.000"}}, ""},
+		{"keys", fakeKeysStatement, url.Values{"param_prefix": {bus.Stream + "@"}}, fmt.Sprintf(`{"stream":%q,"seen":"9","seen_key":"key-9"}`+"\n", fakeTestKey)},
 	}
-	if a.requests(fakeBusLookup) != 2 || a.requests(fakeGapLookup) != 1 || a.requests(fakeMarksRead) != 1 || a.requests(fakeIdentify) != 2 {
-		t.Errorf("request counts: bus %d, gap %d, marks %d, identify %d", a.requests(fakeBusLookup), a.requests(fakeGapLookup), a.requests(fakeMarksRead), a.requests(fakeIdentify))
+	for _, read := range reads {
+		if answer := fakePost(a, read.params, read.statement); answer.status != http.StatusOK || answer.body != read.want {
+			t.Errorf("%s: %d\n%s\nwant\n%s", read.name, answer.status, answer.body, read.want)
+		}
+	}
+	if a.requests(fakeBusLookup) != 2 || a.requests(fakeGapLookup) != 1 || a.requests(fakeMarksRead) != len(reads) || a.requests(fakeThroughsRead) != 3 || a.requests(fakeNewerSeenRead) != 2 || a.requests(fakeIdentify) != 2 {
+		t.Errorf("request counts: bus %d, gap %d, marks %d, walk pages %d, newer seen %d, identify %d", a.requests(fakeBusLookup), a.requests(fakeGapLookup), a.requests(fakeMarksRead), a.requests(fakeThroughsRead), a.requests(fakeNewerSeenRead), a.requests(fakeIdentify))
 	}
 }
 
@@ -640,6 +663,10 @@ func TestFakeFlagsRequestsOutsideTheContract(t *testing.T) {
 	for i := range keys {
 		keys[i] = fmt.Sprintf("'k%d'", i)
 	}
+	lookup := func(keys []string) url.Values {
+		return url.Values{"param_name": {"S"}, "param_keys": {"[" + strings.Join(keys, ",") + "]"}}
+	}
+	key := url.Values{"param_key": {"S@1"}}
 	busRow := fakeBody(fakeBus, testMessages("m-1")...)
 	auto := contractInsert(fakeBus, 2, time.Second)
 	auto.Set("insert_quorum", "auto")
@@ -650,9 +677,13 @@ func TestFakeFlagsRequestsOutsideTheContract(t *testing.T) {
 	}{
 		{"identify with a trailing newline", nil, fakeIdentifyStatement + "\n"},
 		{"replica read with a doubled space", nil, strings.Replace(fakeReplicaReadStatement, " FROM", "  FROM", 1)},
-		{"marks read of other columns", nil, "SELECT * FROM events.writer_marks WHERE startsWith(stream, 'S@') FORMAT JSONEachRow"},
-		{"marks read of a bare stream name", nil, "SELECT " + fakeMarksSelect + " FROM events.writer_marks WHERE startsWith(stream, 'S') FORMAT JSONEachRow"},
-		{"bus lookup of 513 keys", nil, fakeBusLookupPrefix + "'S' AND message_key IN (" + strings.Join(keys, ", ") + fakeLookupEnd},
+		{"marks read of other columns", key, "SELECT * FROM events.writer_marks WHERE stream = {key:String} ORDER BY at DESC LIMIT 1 FORMAT JSONEachRow"},
+		{"marks read with an undeclared parameter", url.Values{"param_key": {"S@1"}, "param_extra": {"1"}}, fakeNewestMarkStatement},
+		{"marks read with a literal key", nil, strings.Replace(fakeNewestMarkStatement, "{key:String}", "'S@1'", 1)},
+		{"keys read of a bare stream name", url.Values{"param_prefix": {"S"}}, fakeKeysStatement},
+		{"keys read with unqualified columns", url.Values{"param_prefix": {"S@"}}, strings.ReplaceAll(fakeKeysStatement, "m.", "")},
+		{"bus lookup of 513 keys", lookup(keys), fakeBusLookupStatement},
+		{"bus lookup with no key", lookup(nil), fakeBusLookupStatement},
 		{"insert into bus_items", contractInsert(fakeItems, 0, 0), busRow},
 		{"bus row with message_key", contractInsert(fakeBus, 0, 0), strings.Replace(busRow, `"raw"`, `"message_key":"k","raw"`, 1)},
 		{"bus row without written_at", contractInsert(fakeBus, 0, 0), strings.Replace(busRow, `"written_at"`, `"other_at"`, 1)},
@@ -660,10 +691,20 @@ func TestFakeFlagsRequestsOutsideTheContract(t *testing.T) {
 		{"insert_quorum auto", auto, busRow},
 	}
 	// Control: every request of the contract raises nothing on the same recorder.
-	read := fmt.Sprintf("SELECT %s FROM events.writer_marks WHERE startsWith(stream, 'S@') FORMAT JSONEachRow", fakeMarksSelect)
-	for _, statement := range []string{fakeIdentifyStatement, fakeReplicaReadStatement, read, fakeBusLookupPrefix + "'S' AND message_key IN (" + strings.Join(keys[:fakeLookupLimit], ", ") + fakeLookupEnd} {
-		if answer := fakePost(a, nil, statement); answer.status != http.StatusOK {
-			t.Fatalf("contract statement %.80q: %d %q", statement, answer.status, answer.body)
+	reads := []struct {
+		params    url.Values
+		statement string
+	}{
+		{nil, fakeIdentifyStatement},
+		{nil, fakeReplicaReadStatement},
+		{key, fakeThroughsStatement},
+		{key, fakeNewestMarkStatement},
+		{url.Values{"param_prefix": {"S@"}}, fakeKeysStatement},
+		{lookup(keys[:fakeLookupLimit]), fakeBusLookupStatement},
+	}
+	for _, read := range reads {
+		if answer := fakePost(a, read.params, read.statement); answer.status != http.StatusOK {
+			t.Fatalf("contract statement %.80q: %d %q", read.statement, answer.status, answer.body)
 		}
 	}
 	gapRow := fakeBody(fakeGaps, testGap(1, 2).row())

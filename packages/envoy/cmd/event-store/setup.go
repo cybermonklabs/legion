@@ -27,22 +27,12 @@ func (w *writer) setup(ctx context.Context) error {
 	if err := w.setupTail(ctx, info, d); err != nil {
 		return err
 	}
-	marks, err := w.readMarks(ctx)
-	if err != nil {
-		return err
-	}
 	lookups := w.newCanaryLookups()
-	chosen, err := w.chooseMark(ctx, info, marks, lookups, d)
+	chosen, mine, err := w.chooseMark(ctx, info, lookups, d)
 	if err != nil {
 		return err
 	}
 
-	var mine []mark
-	for _, m := range marks {
-		if m.stream == key {
-			mine = append(mine, m)
-		}
-	}
 	start := seenState{seq: info.floor(), created: info.created}
 	var seen seenState
 	switch {
@@ -51,15 +41,19 @@ func (w *writer) setup(ctx context.Context) error {
 		// The stream restored over what was seen: the chosen mark, every mark of this key newer
 		// than it, and the seen held in memory.
 		top := seenState{seq: chosen.seen, key: chosen.seenKey, created: chosen.created}
-		for _, m := range mine {
-			if m.at.After(chosen.at) && m.seen > top.seq {
-				top = seenState{seq: m.seen, key: m.seenKey, created: m.created}
-			}
+		newer, err := w.highestSeenAfter(ctx, key, chosen.at)
+		if err != nil {
+			return err
+		}
+		if newer != nil && newer.seen > top.seq {
+			top = seenState{seq: newer.seen, key: newer.seenKey, created: newer.created}
 		}
 		if held := w.seen[key]; held.seq > top.seq {
 			top = held
 		}
-		seen, err = w.restoredOverSeen(ctx, key, start.seq, start, top, info, d, captured)
+		if seen, err = w.restoredOverSeen(ctx, key, start.seq, start, top, info, d, captured); err != nil {
+			return err
+		}
 	case len(mine) == 0:
 		if start.key, err = w.stream.keyAt(ctx, start.seq); err != nil {
 			return err
@@ -67,7 +61,9 @@ func (w *writer) setup(ctx context.Context) error {
 		if info.first > 1 {
 			w.holdGap(heldGap{stream: key, first: 1, last: info.first - 1, base: reasonBeforeStore, ending: endingFor(reasonBeforeStore, captured)})
 		}
-		seen, err = w.restoredOverSeen(ctx, key, start.seq, start, w.seenFrom(key, nil), info, d, captured)
+		if seen, err = w.restoredOverSeen(ctx, key, start.seq, start, w.seenFrom(key, nil), info, d, captured); err != nil {
+			return err
+		}
 	default:
 		if start.key, err = w.stream.keyAt(ctx, start.seq); err != nil {
 			return err
@@ -79,19 +75,18 @@ func (w *writer) setup(ctx context.Context) error {
 		if info.first > 1 {
 			w.holdGap(heldGap{stream: key, first: 1, last: info.first - 1, base: reason, ending: endingFor(reason, captured)})
 		}
-		t, present, err := highestPresent(ctx, key, marks, lookups)
+		t, present, err := highestPresent(ctx, mine, lookups)
 		if err != nil {
 			return err
 		}
 		if !present {
 			t = info.floor()
 		}
-		seen, err = w.restoredOverSeen(ctx, key, t, start, w.seenFrom(key, marks), info, d, captured)
+		if seen, err = w.restoredOverSeen(ctx, key, t, start, w.seenFrom(key, mine), info, d, captured); err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return err
-	}
-	if err := w.otherKeys(ctx, key, marks, lookups); err != nil {
+	if err := w.otherKeys(ctx, key, lookups); err != nil {
 		return err
 	}
 
@@ -145,7 +140,7 @@ func (w *writer) setup(ctx context.Context) error {
 func (w *writer) seenFrom(key string, marks []mark) seenState {
 	s := w.seen[key]
 	for _, m := range marks {
-		if m.stream == key && m.seen > s.seq {
+		if m.seen > s.seq {
 			s = seenState{seq: m.seen, key: m.seenKey, created: m.created}
 		}
 	}
@@ -180,24 +175,31 @@ func (w *writer) restoredOverSeen(ctx context.Context, key string, from uint64, 
 // that the writer holds a seen for, the gap (t, s] "stream recreated" under that key, t being the
 // highest through of its marks whose canaries are present and s the highest seen of its marks
 // and the one held, unless the row is already there.
-func (w *writer) otherKeys(ctx context.Context, key string, marks []mark, lookups *canaryLookups) error {
-	others := map[string]bool{}
-	for _, m := range marks {
-		if m.stream != key {
-			others[m.stream] = true
+func (w *writer) otherKeys(ctx context.Context, key string, lookups *canaryLookups) error {
+	keys, err := w.readKeys(ctx)
+	if err != nil {
+		return err
+	}
+	others := map[string]uint64{}
+	for _, k := range keys {
+		if k.key != key {
+			others[k.key] = k.seen
 		}
 	}
-	for other := range w.seen {
+	for other, held := range w.seen {
 		if other != key && keyStream(other) == w.stream.name {
-			others[other] = true
+			others[other] = max(others[other], held.seq)
 		}
 	}
 	for _, other := range slices.Sorted(maps.Keys(others)) {
-		t, _, err := highestPresent(ctx, other, marks, lookups)
+		s := others[other]
+		if s == 0 {
+			continue
+		}
+		t, err := w.presentThrough(ctx, other, lookups)
 		if err != nil {
 			return err
 		}
-		s := w.seenFrom(other, marks).seq
 		if s <= t {
 			continue
 		}

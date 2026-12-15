@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -110,29 +111,46 @@ var fakeSchema = func() map[string]*fakeTable {
 	return schema
 }()
 
-// fakeMarksSelect is the column list of the writer's marks read: every column of the mark row,
-// UInt64 and DateTime64 columns through toString.
-var fakeMarksSelect = fakeSchema[fakeMarks].selectList()
+// fakeMarksColumns is the column list of the writer's mark reads: every column of the mark row,
+// in the table's order.
+var fakeMarksColumns = fakeSchema[fakeMarks].columnList()
 
-// The statements of the writer's contract that carry no argument.
+// The statements of the writer's contract, spelled here rather than taken from the writer, so a
+// writer that sends another text fails against the fakes. A read's values arrive as param_<name>
+// URL arguments.
 const (
-	fakeIdentifyStatement    = "SELECT getMacro('replica')"
-	fakeReplicaReadStatement = "SELECT table, is_session_expired, replica_is_active FROM system.replicas WHERE database = 'events' AND table IN ('bus', 'gaps', 'writer_marks', 'bus_items') FORMAT JSONEachRow"
-	fakeBusLookupPrefix      = "SELECT message_key FROM events.bus WHERE stream = "
-	fakeGapLookupPrefix      = "SELECT stream, toString(first_seq) AS first_seq, toString(last_seq) AS last_seq, reason FROM events.gaps WHERE (stream, first_seq, last_seq, reason) IN ("
-	fakeLookupEnd            = ") FORMAT JSONEachRow"
-	// fakeLookupLimit is the most keys one canary lookup names.
+	fakeIdentifyStatement      = "SELECT getMacro('replica')"
+	fakeReplicaReadStatement   = "SELECT table, total_replicas, active_replicas, is_session_expired, queue_size, replica_is_active FROM system.replicas WHERE database = 'events' AND table IN ('bus', 'gaps', 'writer_marks', 'bus_items') FORMAT JSONEachRow"
+	fakeThroughsStatement      = "SELECT DISTINCT through, through_key, created FROM events.writer_marks WHERE stream = {key:String} ORDER BY through DESC LIMIT 512"
+	fakeThroughsBelowStatement = "SELECT DISTINCT through, through_key, created FROM events.writer_marks WHERE stream = {key:String} AND through < {below:UInt64} ORDER BY through DESC LIMIT 512"
+	fakeKeysStatement          = "SELECT m.stream AS stream, max(m.seen) AS seen, argMax(m.seen_key, m.seen) AS seen_key FROM events.writer_marks AS m WHERE startsWith(m.stream, {prefix:String}) GROUP BY m.stream FORMAT JSONEachRow"
+	fakeBusLookupStatement     = "SELECT message_key FROM events.bus WHERE stream = {name:String} AND message_key IN ({keys:Array(String)}) FORMAT JSONEachRow"
+	fakeGapLookupStatement     = "SELECT stream, first_seq, last_seq, reason FROM events.gaps WHERE (stream, first_seq, last_seq, reason) IN ({rows:Array(Tuple(String, UInt64, UInt64, String))}) FORMAT JSONEachRow"
+	// fakeLookupLimit is the most keys one canary lookup names, the most through values one read
+	// of a walk page's marks names, and the LIMIT of a walk page.
 	fakeLookupLimit = 512
 )
 
-// The kinds of request a fake replica counts, for requests.
+var (
+	fakeMarksAtStatement    = "SELECT " + fakeMarksColumns + " FROM events.writer_marks WHERE stream = {key:String} AND through IN ({throughs:Array(UInt64)}) ORDER BY through DESC, at DESC FORMAT JSONEachRow"
+	fakeNewestMarkStatement = "SELECT " + fakeMarksColumns + " FROM events.writer_marks WHERE stream = {key:String} ORDER BY at DESC LIMIT 1 FORMAT JSONEachRow"
+	fakeNewerSeenStatement  = "SELECT " + fakeMarksColumns + " FROM events.writer_marks WHERE stream = {key:String} AND at > {at:DateTime64(3, 'UTC')} ORDER BY seen DESC LIMIT 1 FORMAT JSONEachRow"
+)
+
+// The kinds of request a fake replica counts, for requests. fakeMarksRead counts every read of
+// events.writer_marks, beside the kind of each.
 const (
-	fakeIdentify    = "identify"
-	fakeReplicaRead = "replica read"
-	fakeMarksRead   = "marks read"
-	fakeBusLookup   = "bus canary lookup"
-	fakeGapLookup   = "gap canary lookup"
-	fakeOptimize    = "optimize"
+	fakeIdentify       = "identify"
+	fakeReplicaRead    = "replica read"
+	fakeMarksRead      = "marks read"
+	fakeThroughsRead   = "walk page"
+	fakeMarksAtRead    = "marks of a walk page"
+	fakeNewestMarkRead = "newest mark"
+	fakeNewerSeenRead  = "newer seen"
+	fakeKeysRead       = "keys"
+	fakeBusLookup      = "bus canary lookup"
+	fakeGapLookup      = "gap canary lookup"
+	fakeOptimize       = "optimize"
 )
 
 // fakeDisplayHeader is ClickHouse's own header, spelled here rather than taken from the writer, so
@@ -155,8 +173,8 @@ var (
 	fakeOptimizeQuery = regexp.MustCompile(`^OPTIMIZE TABLE events\.(\w+) FINAL$`)
 	fakeDDLPattern    = regexp.MustCompile(`^CREATE TABLE IF NOT EXISTS events\.(\w+) \((.*)\) ENGINE = \w+(?:\(\))? ORDER BY \(([^)]*)\)(?: TTL toDateTime\((\w+)\) \+ INTERVAL (\d+) (SECOND|MINUTE|HOUR|DAY))?$`)
 	fakeDateTime64    = regexp.MustCompile(`^DateTime64\(([0-9]), 'UTC'\)$`)
-	// fakeGapTuple is one ('<key>', <f>, <l>, '<reason>') of the gap canary lookup.
-	fakeGapTuple = regexp.MustCompile(`^\(('(?:[^'\\]|\\.)*'), (\d+), (\d+), ('(?:[^'\\]|\\.)*')\)`)
+	// fakeGapTuple is one ('<key>',<f>,<l>,'<reason>') of the gap canary lookup's rows parameter.
+	fakeGapTuple = regexp.MustCompile(`^\(('(?:[^'\\]|\\.)*'),(\d+),(\d+),('(?:[^'\\]|\\.)*')\)`)
 )
 
 // fakeKind is how the fakes hold a column's values: string, uint64, time.Time or []string.
@@ -281,13 +299,11 @@ func (tb *fakeTable) column(name string) (fakeColumn, bool) {
 	return fakeColumn{}, false
 }
 
-func (tb *fakeTable) selectList() string {
+// columnList is the table's columns, comma-separated in the table's order.
+func (tb *fakeTable) columnList() string {
 	names := make([]string, len(tb.columns))
 	for i, column := range tb.columns {
 		names[i] = column.name
-		if column.kind == fakeUInt || column.kind == fakeTime {
-			names[i] = "toString(" + column.name + ") AS " + column.name
-		}
 	}
 	return strings.Join(names, ", ")
 }
@@ -448,8 +464,9 @@ type fakeNumbers int
 const (
 	// fakeInsertForm writes UInt64 as numbers, as an insert body does.
 	fakeInsertForm fakeNumbers = iota
-	// fakeToStringForm writes them as strings, as a read through toString answers.
-	fakeToStringForm
+	// fakeAnswerForm writes UInt64 as strings, as ClickHouse 26.8's JSONEachRow answer does by
+	// default (output_format_json_quote_64bit_integers).
+	fakeAnswerForm
 )
 
 // line writes row as one JSONEachRow line of every column but the MATERIALIZED ones.
@@ -1210,48 +1227,7 @@ func (r *fakeReplica) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		r.outsideContract(w, query, statement)
 		return
 	}
-	if statement == fakeIdentifyStatement {
-		r.answered[fakeIdentify]++
-		fmt.Fprintln(w, r.name)
-		return
-	}
-	if statement == fakeReplicaReadStatement {
-		r.answered[fakeReplicaRead]++
-		r.answerReplicas(w)
-		return
-	}
-	if prefix, ok := fakeParseMarksRead(statement); ok {
-		r.answered[fakeMarksRead]++
-		for _, part := range r.orderedParts(fakeMarks) {
-			for _, row := range part.rows {
-				if strings.HasPrefix(row.textOf("stream"), prefix) {
-					_, _ = w.Write(fakeSchema[fakeMarks].line(row, fakeToStringForm))
-				}
-			}
-		}
-		return
-	}
-	if stream, keys, ok := fakeParseBusLookup(statement); ok {
-		r.answered[fakeBusLookup]++
-		for _, part := range r.orderedParts(fakeBus) {
-			for _, row := range part.rows {
-				if row.textOf("stream") == stream && slices.Contains(keys, row.textOf("message_key")) {
-					fmt.Fprintf(w, "{\"message_key\":%s}\n", fakeJSON(row.textOf("message_key")))
-				}
-			}
-		}
-		return
-	}
-	if gaps, ok := fakeParseGapLookup(statement); ok {
-		r.answered[fakeGapLookup]++
-		for _, part := range r.orderedParts(fakeGaps) {
-			for _, row := range part.rows {
-				gap := fakeGap{Stream: row.textOf("stream"), First: row.uintOf("first_seq"), Last: row.uintOf("last_seq"), Reason: row.textOf("reason")}
-				if slices.Contains(gaps, gap) {
-					fmt.Fprintf(w, "{\"stream\":%s,\"first_seq\":\"%d\",\"last_seq\":\"%d\",\"reason\":%s}\n", fakeJSON(gap.Stream), gap.First, gap.Last, fakeJSON(gap.Reason))
-				}
-			}
-		}
+	if r.answerRead(w, req, statement) {
 		return
 	}
 	if match := fakeOptimizeQuery.FindStringSubmatch(statement); match != nil && slices.Contains(fakeTableNames, match[1]) {
@@ -1268,15 +1244,224 @@ func (r *fakeReplica) outsideContract(w http.ResponseWriter, query, statement st
 	fakeException(w, 62, "SYNTAX_ERROR", "the fake replicas answer only the writer's contract")
 }
 
+// answerRead answers a read of the contract, and reports whether statement and its parameters
+// are one. The caller holds the cluster's lock.
+func (r *fakeReplica) answerRead(w http.ResponseWriter, req *http.Request, statement string) bool {
+	switch statement {
+	case fakeIdentifyStatement:
+		if _, ok := fakeParams(req); ok {
+			r.answered[fakeIdentify]++
+			fmt.Fprintln(w, r.name)
+			return true
+		}
+	case fakeReplicaReadStatement:
+		if _, ok := fakeParams(req); ok {
+			r.answered[fakeReplicaRead]++
+			r.answerReplicas(w)
+			return true
+		}
+	case fakeThroughsStatement, fakeThroughsBelowStatement:
+		names := []string{"key"}
+		if statement == fakeThroughsBelowStatement {
+			names = append(names, "below")
+		}
+		params, ok := fakeParams(req, names...)
+		key, keyOK := fakeParamText(params["key"])
+		below := uint64(math.MaxUint64)
+		if statement == fakeThroughsBelowStatement {
+			var belowOK bool
+			below, belowOK = fakeParamUint(params["below"])
+			keyOK = keyOK && belowOK
+		}
+		if ok && keyOK {
+			r.answered[fakeMarksRead]++
+			r.answered[fakeThroughsRead]++
+			r.answerThroughs(w, key, below)
+			return true
+		}
+	case fakeMarksAtStatement:
+		params, ok := fakeParams(req, "key", "throughs")
+		key, keyOK := fakeParamText(params["key"])
+		throughs, throughsOK := fakeParamUints(params["throughs"])
+		if ok && keyOK && throughsOK && len(throughs) <= fakeLookupLimit {
+			r.answered[fakeMarksRead]++
+			r.answered[fakeMarksAtRead]++
+			r.answerMarks(w, key, func(row fakeRow) bool { return slices.Contains(throughs, row.uintOf("through")) }, fakeByThroughThenAt)
+			return true
+		}
+	case fakeNewestMarkStatement:
+		params, ok := fakeParams(req, "key")
+		if key, keyOK := fakeParamText(params["key"]); ok && keyOK {
+			r.answered[fakeMarksRead]++
+			r.answered[fakeNewestMarkRead]++
+			r.answerMarks(w, key, func(fakeRow) bool { return true }, fakeNewestFirst)
+			return true
+		}
+	case fakeNewerSeenStatement:
+		params, ok := fakeParams(req, "key", "at")
+		key, keyOK := fakeParamText(params["key"])
+		at, atOK := fakeParamMillis(params["at"])
+		if ok && keyOK && atOK {
+			r.answered[fakeMarksRead]++
+			r.answered[fakeNewerSeenRead]++
+			r.answerMarks(w, key, func(row fakeRow) bool { return row.timeOf("at").After(at) }, fakeHighestSeen)
+			return true
+		}
+	case fakeKeysStatement:
+		params, ok := fakeParams(req, "prefix")
+		prefix, prefixOK := fakeParamText(params["prefix"])
+		if ok && prefixOK && len(prefix) >= 2 && strings.HasSuffix(prefix, "@") {
+			r.answered[fakeMarksRead]++
+			r.answered[fakeKeysRead]++
+			r.answerKeys(w, prefix)
+			return true
+		}
+	case fakeBusLookupStatement:
+		params, ok := fakeParams(req, "name", "keys")
+		stream, streamOK := fakeParamText(params["name"])
+		keys, keysOK := fakeParamTexts(params["keys"])
+		if ok && streamOK && keysOK && len(keys) <= fakeLookupLimit {
+			r.answered[fakeBusLookup]++
+			for _, part := range r.orderedParts(fakeBus) {
+				for _, row := range part.rows {
+					if row.textOf("stream") == stream && slices.Contains(keys, row.textOf("message_key")) {
+						fmt.Fprintf(w, "{\"message_key\":%s}\n", fakeJSON(row.textOf("message_key")))
+					}
+				}
+			}
+			return true
+		}
+	case fakeGapLookupStatement:
+		params, ok := fakeParams(req, "rows")
+		if gaps, gapsOK := fakeParamGapRows(params["rows"]); ok && gapsOK && len(gaps) <= fakeLookupLimit {
+			r.answered[fakeGapLookup]++
+			for _, part := range r.orderedParts(fakeGaps) {
+				for _, row := range part.rows {
+					gap := fakeGap{Stream: row.textOf("stream"), First: row.uintOf("first_seq"), Last: row.uintOf("last_seq"), Reason: row.textOf("reason")}
+					if slices.Contains(gaps, gap) {
+						fmt.Fprintf(w, "{\"stream\":%s,\"first_seq\":\"%d\",\"last_seq\":\"%d\",\"reason\":%s}\n", fakeJSON(gap.Stream), gap.First, gap.Last, fakeJSON(gap.Reason))
+					}
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// marksOf is every row of events.writer_marks the replica holds under key, unmerged, oldest part
+// first. The caller holds the cluster's lock.
+func (r *fakeReplica) marksOf(key string) []fakeRow {
+	var rows []fakeRow
+	for _, part := range r.orderedParts(fakeMarks) {
+		for _, row := range part.rows {
+			if row.textOf("stream") == key {
+				rows = append(rows, row)
+			}
+		}
+	}
+	return rows
+}
+
+// answerThroughs answers a page of the walk: the distinct (through, through_key, created) of
+// key's marks below below, from the highest through down, at most fakeLookupLimit of them, in
+// TabSeparated lines, since the statement names no format.
+func (r *fakeReplica) answerThroughs(w http.ResponseWriter, key string, below uint64) {
+	type anchor struct {
+		through uint64
+		key     string
+		created int64
+	}
+	held := map[anchor]bool{}
+	var anchors []anchor
+	for _, row := range r.marksOf(key) {
+		a := anchor{row.uintOf("through"), row.textOf("through_key"), row.timeOf("created").UnixNano()}
+		if a.through < below && !held[a] {
+			held[a] = true
+			anchors = append(anchors, a)
+		}
+	}
+	slices.SortFunc(anchors, func(a, b anchor) int {
+		return cmp.Or(cmp.Compare(b.through, a.through), cmp.Compare(a.key, b.key), cmp.Compare(a.created, b.created))
+	})
+	created, _ := fakeSchema[fakeMarks].column("created")
+	for _, a := range anchors[:min(len(anchors), fakeLookupLimit)] {
+		fmt.Fprintf(w, "%d\t%s\t%s\n", a.through, fakeTSV(a.key), created.text(time.Unix(0, a.created)))
+	}
+}
+
+// fakeMarkOrder is the order a marks read answers in, and whether it answers only the first.
+type fakeMarkOrder int
+
+const (
+	// fakeByThroughThenAt is ORDER BY through DESC, at DESC.
+	fakeByThroughThenAt fakeMarkOrder = iota
+	// fakeNewestFirst is ORDER BY at DESC LIMIT 1.
+	fakeNewestFirst
+	// fakeHighestSeen is ORDER BY seen DESC LIMIT 1.
+	fakeHighestSeen
+)
+
+// answerMarks answers a read of key's marks that keep holds, in order. Rows that tie keep their
+// insert order, the later first.
+func (r *fakeReplica) answerMarks(w http.ResponseWriter, key string, keep func(fakeRow) bool, order fakeMarkOrder) {
+	var rows []fakeRow
+	for _, row := range slices.Backward(r.marksOf(key)) {
+		if keep(row) {
+			rows = append(rows, row)
+		}
+	}
+	slices.SortStableFunc(rows, func(a, b fakeRow) int {
+		switch order {
+		case fakeHighestSeen:
+			return cmp.Compare(b.uintOf("seen"), a.uintOf("seen"))
+		case fakeNewestFirst:
+			return b.timeOf("at").Compare(a.timeOf("at"))
+		}
+		return cmp.Or(cmp.Compare(b.uintOf("through"), a.uintOf("through")), b.timeOf("at").Compare(a.timeOf("at")))
+	})
+	if order != fakeByThroughThenAt {
+		rows = rows[:min(len(rows), 1)]
+	}
+	for _, row := range rows {
+		_, _ = w.Write(fakeSchema[fakeMarks].line(row, fakeAnswerForm))
+	}
+}
+
+// answerKeys answers the keys read: per key under prefix, the highest seen of its marks and that
+// row's seen_key, sorted by key.
+func (r *fakeReplica) answerKeys(w http.ResponseWriter, prefix string) {
+	type highest struct {
+		seen    uint64
+		seenKey string
+	}
+	keys := map[string]highest{}
+	for _, part := range r.orderedParts(fakeMarks) {
+		for _, row := range part.rows {
+			stream := row.textOf("stream")
+			if !strings.HasPrefix(stream, prefix) {
+				continue
+			}
+			if held, ok := keys[stream]; !ok || row.uintOf("seen") > held.seen {
+				keys[stream] = highest{row.uintOf("seen"), row.textOf("seen_key")}
+			}
+		}
+	}
+	for _, stream := range slices.Sorted(maps.Keys(keys)) {
+		fmt.Fprintf(w, "{\"stream\":%s,\"seen\":\"%d\",\"seen_key\":%s}\n", fakeJSON(stream), keys[stream].seen, fakeJSON(keys[stream].seenKey))
+	}
+}
+
 // answerReplicas answers the replica read. From Keeper, it names every replica of the cluster for
-// each table and whether it is active; a replica with no session reads none. The caller holds the
-// cluster's lock.
+// each table and whether it is active; a replica with no session reads none. queue_size counts
+// the parts the replica still lacks of those other replicas hold. The caller holds the cluster's
+// lock.
 func (r *fakeReplica) answerReplicas(w http.ResponseWriter) {
 	if r.readRefused {
-		fakeException(w, 497, "ACCESS_DENIED", "events_writer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT(table, is_session_expired, replica_is_active) ON system.replicas")
+		fakeException(w, 497, "ACCESS_DENIED", "events_writer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT(table, total_replicas, active_replicas, is_session_expired, queue_size, replica_is_active) ON system.replicas")
 		return
 	}
-	expired, active := uint8(1), map[string]uint8{}
+	expired, active, live := uint8(1), map[string]uint8{}, 0
 	if r.live() {
 		expired = 0
 		for _, x := range r.cluster.replicas {
@@ -1287,12 +1472,26 @@ func (r *fakeReplica) answerReplicas(w http.ResponseWriter) {
 			}
 		}
 	}
+	for _, state := range active {
+		live += int(state)
+	}
 	for _, table := range fakeTableNames {
+		queued := map[*fakePart]bool{}
+		for _, x := range r.cluster.replicas {
+			for _, part := range x.parts[table] {
+				if x != r && r.lacks(table, part) {
+					queued[part] = true
+				}
+			}
+		}
 		line := fakeJSON(struct {
 			Table   string           `json:"table"`
+			Total   int              `json:"total_replicas"`
+			Active  int              `json:"active_replicas"`
 			Expired uint8            `json:"is_session_expired"`
-			Active  map[string]uint8 `json:"replica_is_active"`
-		}{table, expired, active})
+			Queue   int              `json:"queue_size"`
+			Live    map[string]uint8 `json:"replica_is_active"`
+		}{table, len(active), live, expired, len(queued), active})
 		_, _ = w.Write(append(line, '\n'))
 	}
 }
@@ -1482,12 +1681,14 @@ func (r *fakeReplica) optimize(w http.ResponseWriter, table string) {
 	c.touch()
 }
 
+// fakeEscapes are the backslash escapes of ClickHouse's literals and escaped values.
+var fakeEscapes = map[byte]byte{'n': '\n', 't': '\t', 'r': '\r', '0': 0, 'b': '\b', 'f': '\f'}
+
 // fakeScanLiteral reads a ClickHouse string literal at the start of s.
 func fakeScanLiteral(s string) (value, rest string, ok bool) {
 	if !strings.HasPrefix(s, "'") {
 		return "", s, false
 	}
-	escapes := map[byte]byte{'n': '\n', 't': '\t', 'r': '\r', '0': 0, 'b': '\b', 'f': '\f'}
 	var out strings.Builder
 	for i := 1; i < len(s); i++ {
 		switch s[i] {
@@ -1495,7 +1696,7 @@ func fakeScanLiteral(s string) (value, rest string, ok bool) {
 			if i++; i == len(s) {
 				return "", s, false
 			}
-			if escaped, named := escapes[s[i]]; named {
+			if escaped, named := fakeEscapes[s[i]]; named {
 				out.WriteByte(escaped)
 			} else {
 				out.WriteByte(s[i])
@@ -1509,71 +1710,120 @@ func fakeScanLiteral(s string) (value, rest string, ok bool) {
 	return "", s, false
 }
 
-// fakeParseMarksRead reads the marks read, which names a stream's keys by the prefix <STREAM>@.
-func fakeParseMarksRead(statement string) (string, bool) {
-	rest, ok := strings.CutPrefix(statement, "SELECT "+fakeMarksSelect+" FROM events.writer_marks WHERE startsWith(stream, ")
-	if !ok {
-		return "", false
-	}
-	prefix, rest, ok := fakeScanLiteral(rest)
-	if !ok || rest != ") FORMAT JSONEachRow" || len(prefix) < 2 || !strings.HasSuffix(prefix, "@") {
-		return "", false
-	}
-	return prefix, true
-}
-
-// fakeParseBusLookup reads the bus canary lookup.
-func fakeParseBusLookup(statement string) (string, []string, bool) {
-	rest, ok := strings.CutPrefix(statement, fakeBusLookupPrefix)
-	if !ok {
-		return "", nil, false
-	}
-	stream, rest, ok := fakeScanLiteral(rest)
-	if !ok {
-		return "", nil, false
-	}
-	if rest, ok = strings.CutPrefix(rest, " AND message_key IN ("); !ok {
-		return "", nil, false
-	}
-	var keys []string
-	for {
-		var key string
-		if key, rest, ok = fakeScanLiteral(rest); !ok {
-			return "", nil, false
-		}
-		keys = append(keys, key)
-		var more bool
-		if rest, more = strings.CutPrefix(rest, ", "); !more {
-			break
-		}
-	}
-	return stream, keys, rest == fakeLookupEnd && len(keys) <= fakeLookupLimit
-}
-
-// fakeParseGapLookup reads the gap canary lookup.
-func fakeParseGapLookup(statement string) ([]fakeGap, bool) {
-	rest, ok := strings.CutPrefix(statement, fakeGapLookupPrefix)
-	if !ok {
+// fakeParams is a read's query parameters by name, when the request sends exactly names as
+// param_<name> URL arguments, each once, and no other argument.
+func fakeParams(req *http.Request, names ...string) (map[string]string, bool) {
+	sent := req.URL.Query()
+	if len(sent) != len(names) {
 		return nil, false
 	}
-	var gaps []fakeGap
-	for {
-		match := fakeGapTuple.FindStringSubmatch(rest)
-		if match == nil {
+	params := map[string]string{}
+	for _, name := range names {
+		values := sent["param_"+name]
+		if len(values) != 1 {
 			return nil, false
 		}
-		rest = rest[len(match[0]):]
+		params[name] = values[0]
+	}
+	return params, true
+}
+
+// fakeParamText reads a String parameter, whose value ClickHouse takes in its escaped form.
+func fakeParamText(value string) (string, bool) {
+	var out strings.Builder
+	for i := 0; i < len(value); i++ {
+		if value[i] != '\\' {
+			out.WriteByte(value[i])
+			continue
+		}
+		if i++; i == len(value) {
+			return "", false
+		}
+		if escaped, named := fakeEscapes[value[i]]; named {
+			out.WriteByte(escaped)
+		} else {
+			out.WriteByte(value[i])
+		}
+	}
+	return out.String(), true
+}
+
+// fakeParamUint reads a UInt64 parameter.
+func fakeParamUint(value string) (uint64, bool) {
+	n, err := strconv.ParseUint(value, 10, 64)
+	return n, err == nil
+}
+
+// fakeParamMillis reads a DateTime64(3, 'UTC') parameter.
+func fakeParamMillis(value string) (time.Time, bool) {
+	t, err := time.ParseInLocation("2006-01-02 15:04:05.999999999", value, time.UTC)
+	return fakeTruncate(t, 3), err == nil
+}
+
+// fakeParamList reads a non-empty array parameter, [item,item,…], each item read by item.
+func fakeParamList(value string, item func(string) (rest string, ok bool)) bool {
+	rest, ok := strings.CutPrefix(value, "[")
+	if !ok {
+		return false
+	}
+	for {
+		if rest, ok = item(rest); !ok {
+			return false
+		}
+		var more bool
+		if rest, more = strings.CutPrefix(rest, ","); !more {
+			return rest == "]"
+		}
+	}
+}
+
+// fakeParamTexts reads an Array(String) parameter.
+func fakeParamTexts(value string) ([]string, bool) {
+	var texts []string
+	ok := fakeParamList(value, func(s string) (string, bool) {
+		text, rest, ok := fakeScanLiteral(s)
+		texts = append(texts, text)
+		return rest, ok
+	})
+	return texts, ok
+}
+
+// fakeParamUints reads an Array(UInt64) parameter.
+func fakeParamUints(value string) ([]uint64, bool) {
+	var values []uint64
+	ok := fakeParamList(value, func(s string) (string, bool) {
+		end := strings.IndexAny(s, ",]")
+		if end < 0 {
+			return s, false
+		}
+		n, ok := fakeParamUint(s[:end])
+		values = append(values, n)
+		return s[end:], ok
+	})
+	return values, ok
+}
+
+// fakeParamGapRows reads the gap canary lookup's Array(Tuple(String, UInt64, UInt64, String)).
+func fakeParamGapRows(value string) ([]fakeGap, bool) {
+	var gaps []fakeGap
+	ok := fakeParamList(value, func(s string) (string, bool) {
+		match := fakeGapTuple.FindStringSubmatch(s)
+		if match == nil {
+			return s, false
+		}
 		stream, _, _ := fakeScanLiteral(match[1])
 		reason, _, _ := fakeScanLiteral(match[4])
 		first, _ := strconv.ParseUint(match[2], 10, 64)
 		last, _ := strconv.ParseUint(match[3], 10, 64)
 		gaps = append(gaps, fakeGap{Stream: stream, First: first, Last: last, Reason: reason})
-		var more bool
-		if rest, more = strings.CutPrefix(rest, ", "); !more {
-			break
-		}
-	}
-	return gaps, rest == fakeLookupEnd && len(gaps) <= fakeLookupLimit
+		return s[len(match[0]):], true
+	})
+	return gaps, ok
+}
+
+// fakeTSV is a String as a TabSeparated answer writes it.
+func fakeTSV(value string) string {
+	return strings.NewReplacer(`\`, `\\`, "\t", `\t`, "\n", `\n`).Replace(value)
 }
 
 // The helpers below drive the writer itself over the fakes.

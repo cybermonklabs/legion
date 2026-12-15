@@ -25,8 +25,6 @@ const displayHeader = "X-ClickHouse-Server-Display-Name"
 // them because events.bus_items_mv fills it inside each insert into events.bus, under its quorum.
 var replicatedTables = []string{"bus", "gaps", "writer_marks", "bus_items"}
 
-const replicasQuery = "SELECT table, is_session_expired, replica_is_active FROM system.replicas WHERE database = 'events' AND table IN ('bus', 'gaps', 'writer_marks', 'bus_items') FORMAT JSONEachRow"
-
 // clickhouseError is a refused request: its HTTP status, the exception code ClickHouse gave in
 // X-ClickHouse-Exception-Code (0 for none), and the start of the answer.
 type clickhouseError struct {
@@ -125,7 +123,7 @@ func (c *clickhouse) macros() map[string]int {
 func (c *clickhouse) identify(ctx context.Context, i int) error {
 	idCtx, cancel := context.WithTimeout(ctx, c.replicaWait)
 	defer cancel()
-	body, header, err := c.do(idCtx, i, nil, []byte("SELECT getMacro('replica')"))
+	body, header, err := c.do(idCtx, i, nil, []byte(identifyStatement))
 	if err != nil {
 		return err
 	}
@@ -201,11 +199,11 @@ func (c *clickhouse) order() []int {
 	return order
 }
 
-// query runs sql on the first address that answers it.
-func (c *clickhouse) query(ctx context.Context, sql string) ([]byte, error) {
+// query runs statement with its query parameters on the first address that answers it.
+func (c *clickhouse) query(ctx context.Context, statement string, params url.Values) ([]byte, error) {
 	var errs []error
 	for _, i := range c.order() {
-		answer, err := c.send(ctx, i, nil, []byte(sql))
+		answer, err := c.send(ctx, i, params, []byte(statement))
 		if err == nil {
 			return answer, nil
 		}
@@ -233,7 +231,7 @@ func (c *clickhouse) readReplicas(ctx context.Context) (replicaRead, error) {
 			continue
 		}
 		readCtx, cancel := context.WithTimeout(ctx, c.replicaWait)
-		answer, err := c.send(readCtx, i, nil, []byte(replicasQuery))
+		answer, err := c.send(readCtx, i, nil, []byte(replicaReadStatement))
 		cancel()
 		if errors.As(err, new(stopError)) {
 			return nil, err
@@ -322,20 +320,6 @@ func (c *clickhouse) recheck(ctx context.Context) error {
 	defer c.mu.Unlock()
 	c.stop = nil
 	return nil
-}
-
-// insertParams are the settings every insert carries (rule 1): one synchronous part, no
-// deduplication, and no view error ignored. Each table's key collapses a repeated row, and after
-// a store rollback Keeper can still hold the block of an insert the writer must make again, which
-// deduplication would drop. On ClickHouse 26.8 deduplicate_insert supersedes insert_deduplicate.
-func insertParams(table string) url.Values {
-	return url.Values{
-		"query":                            {"INSERT INTO events." + table + " FORMAT JSONEachRow"},
-		"wait_end_of_query":                {"1"},
-		"async_insert":                     {"0"},
-		"deduplicate_insert":               {"disable"},
-		"materialized_views_ignore_errors": {"0"},
-	}
 }
 
 // insertQuorum inserts body into events.table on the first address that answers, returning only

@@ -43,7 +43,8 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   `cmd/cipher-refgen` writes the broker's reference pages from doc comments.
 
 - `cmd/event-store` copies the retained Legion, Dispatch and GitHub notification messages to ClickHouse.
-  It acknowledges each batch only after the insert and records potentially expired sequence ranges.
+  It reads each stream itself in sequence order, stores every batch where a quorum of replicas holds
+  it before the mark that claims it, and records the ranges the stream dropped before it read them.
 
 - `deploy/`, `loadtest/` and `scripts/` each have a README; `docker/Dockerfile` builds the Envoy image and `docker/merge-window.Dockerfile` the merge window's conflict worker; `infra/` is a Go module of its own, with its own guide.
 
