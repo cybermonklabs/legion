@@ -151,12 +151,13 @@ type refusalProof struct {
 	rows []refusedRow
 }
 
-// refusedRow is one large row the proof put on the outbox: its id, its kind and the topic its
-// publish goes to.
+// refusedRow is one large row the proof put on the outbox: its id, its kind, its producer's dedupe
+// key and the topic its publish goes to.
 type refusedRow struct {
 	id    int64
 	kind  record.OutboxKind
 	topic string
+	key   string
 }
 
 // supervising keeps the supervisor a boot hands the proof (rigOptions.supervising), and not the
@@ -313,7 +314,7 @@ func (p *refusalProof) setUp() {
 		{record.CapPrompt{Role: claim.RoleMerger, Claim: p.merger, Body: pad}, mergerTopic, len(pad)},
 		{record.RoleMessage{Role: string(p.merger), Body: record.ConflictNotice(&conflicting), Conflict: &record.ConflictDelivery{
 			Generation: 1, Phase: phase.Merging, Repo: liveRepo, Number: 87, Head: conflict}}, mergerTopic, len(conflict)},
-		{record.UpdateAsk{Role: claim.RoleMerger, Round: round, Pod: pod, Text: pad}, mergerTopic, len(pad)},
+		{record.UpdateAsk{Role: claim.RoleMerger, Claim: p.merger, Round: round, Pod: pod, Text: pad}, mergerTopic, len(pad)},
 	}
 	rows := make([]record.OutboxRow, 0, len(large))
 	for _, each := range large {
@@ -338,13 +339,17 @@ func (p *refusalProof) setUp() {
 	}
 	p.rows = p.rows[:0]
 	for at, row := range rows {
-		p.rows = append(p.rows, refusedRow{id: ids[at], kind: row.Kind, topic: large[at].topic})
+		key := record.OutboxKey(ids[at])
+		if ask, ok := large[at].payload.(record.UpdateAsk); ok {
+			key = record.UpdateAskKey(ask.Claim, ids[at])
+		}
+		p.rows = append(p.rows, refusedRow{id: ids[at], kind: row.Kind, topic: large[at].topic, key: key})
 		p.note("row %d (%s), its padded field %d bytes, publishes to %s", ids[at], row.Kind, large[at].padded, large[at].topic)
 	}
 }
 
-// refusedOnce reads the front's record of each large row's publishes (rigPublishes, by the row's
-// key, record.OutboxKey): within refusedWithin every row has one, which went to the topic of the
+// refusedOnce reads the front's record of each large row's publishes (rigPublishes, by the
+// producer's dedupe key, refusedRow.key): within refusedWithin every row has one, which went to the topic of the
 // role the row is for, as a request under the listener's body bound, and the listener answered it
 // 413 with NATS's refusal, whose text the note quotes. It then waits refusedSettle past the last
 // of those answers and reads that each row was published once: a row the daemon retried would
@@ -356,7 +361,7 @@ func (p *refusalProof) refusedOnce() {
 	}
 	testwait.Holds(refusedWithin, time.Second, func() bool {
 		for _, row := range p.rows {
-			if len(p.publishes.of(record.OutboxKey(row.id))) == 0 {
+			if len(p.publishes.of(row.key)) == 0 {
 				return false
 			}
 		}
@@ -364,7 +369,7 @@ func (p *refusalProof) refusedOnce() {
 	})
 	var missing []string
 	for _, row := range p.rows {
-		if len(p.publishes.of(record.OutboxKey(row.id))) == 0 {
+		if len(p.publishes.of(row.key)) == 0 {
 			missing = append(missing, p.rowState(row))
 		}
 	}
@@ -374,7 +379,7 @@ func (p *refusalProof) refusedOnce() {
 	}
 	var last time.Time
 	for _, row := range p.rows {
-		first := p.publishes.of(record.OutboxKey(row.id))[0]
+		first := p.publishes.of(row.key)[0]
 		switch {
 		case first.topic != row.topic:
 			p.fails("topic", "row %d (%s) was published to %s, want %s", row.id, row.kind, first.topic, row.topic)
@@ -396,7 +401,7 @@ func (p *refusalProof) refusedOnce() {
 	p.keepPublishes()
 	var again []string
 	for _, row := range p.rows {
-		seen := p.publishes.of(record.OutboxKey(row.id))
+		seen := p.publishes.of(row.key)
 		if len(seen) == 1 {
 			continue
 		}
@@ -541,7 +546,7 @@ func (p *refusalProof) keepPublishes() {
 	}
 	var all []kept
 	for _, row := range p.rows {
-		for _, seen := range p.publishes.of(record.OutboxKey(row.id)) {
+		for _, seen := range p.publishes.of(row.key) {
 			all = append(all, kept{Row: row.id, Kind: string(row.kind), Topic: seen.topic, At: seen.at.UTC().Format(time.RFC3339Nano),
 				RequestBytes: seen.size, Status: seen.status, Answer: seen.answer})
 		}

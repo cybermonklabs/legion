@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -58,11 +57,6 @@ func TestADroppedHandOverFenceEndsTheMergeItHeldOpen(t *testing.T) {
 				Tree: "LEGION-208", Parent: &parent, Project: "LEGION", Title: "member", Phase: phase.Merging, Generation: 1,
 				Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
 			putOutboxIssue(t, pool, records, member)
-			merge := record.StepPlace{Task: "default", Kind: "merge", Place: 0}
-			merger, err := claim.NewToken("legion", "LEGION-209", claim.RoleMerger)
-			if err != nil {
-				t.Fatal(err)
-			}
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestClosed, Issue: "LEGION-209", Repo: "sjawhar/legion",
 					Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}}); err != nil {
@@ -71,11 +65,14 @@ func TestADroppedHandOverFenceEndsTheMergeItHeldOpen(t *testing.T) {
 				if err := records.PutHandover(ctx, tx, record.Handover{Issue: "LEGION-209", Tree: "LEGION-208", Generation: 1}); err != nil {
 					return err
 				}
-				_, err := records.RaiseStepStarts(ctx, tx, "LEGION-209", merge, func(starts int64) record.StepRecord {
-					return record.StepRecord{ID: workflow.StepID("LEGION-209", 1, merge, starts), Task: "default", Kind: "merge", Role: "merger",
-						Agent: string(merger), Generation: 1}
-				})
-				return err
+				run, found, err := records.LatestRun(ctx, tx, member.Key, record.StepPlace{Task: "default", Kind: record.PlaceMerge})
+				if err != nil {
+					return err
+				}
+				if !found || run.Mark != record.RunOpen || run.Ref.Starts() != 1 {
+					return fmt.Errorf("the issue's seed (seedIssueAt) left the merge %+v (found %t), want its first run open", run, found)
+				}
+				return nil
 			}); err != nil {
 				t.Fatalf("seed the merging member, its closed pull request, its fence and its open merge: %v", err)
 			}
