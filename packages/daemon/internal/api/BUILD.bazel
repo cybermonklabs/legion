@@ -80,6 +80,7 @@ go_library(
         "contract_20261211144214_retired-owed-bridge.go",
         "contract_20261213110235_review-assignment.go",
         "contract_20261214231304_repository-visibility.go",
+        "contract_20261215031312_gh-session-rest-budget-removed.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
@@ -398,6 +399,7 @@ go_test(
     # the test's action holds that server's state, so no pass of it is reused.
     tags = [
         "external",
+        "requires-network",
         "x86_64",
     ],  # keep
     deps = [
@@ -454,6 +456,18 @@ go_test(
         "@org_golang_x_tools//go/packages",
         "@org_golang_x_tools//go/types/typeutil",
     ],
+)
+
+# The skill-scenario rig runs this executable with its own -test.run selection.
+go_test_part(
+    name = "rig_binary",
+    of = "api_test",
+    args = [],
+    data = [],
+    gotags = ["e2e"],
+    services = [],
+    tags = ["manual"],
+    visibility = ["//packages/daemon:__pkg__"],
 )
 
 # The shape gate in main's merge order (daemon-go's merge-order unit): the two shape tests linked

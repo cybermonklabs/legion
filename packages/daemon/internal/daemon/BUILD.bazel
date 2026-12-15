@@ -1348,6 +1348,20 @@ go_test(
     }),
 )
 
+# The skill-scenario rig runs this executable with its own -test.run selection.
+# The rig runs it directly, not under `bazel test`, so no inherited test env reaches it: env = {}.
+go_test_part(
+    name = "rig_binary",
+    of = "daemon_test",
+    args = [],
+    data = [],
+    env = {},
+    gotags = ["e2e"],
+    services = [],
+    tags = ["manual"],
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
 # Group 1's TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord reads daemon
 # source and runs go list -deps -export through testtypes.CompiledDependencies.
 # Its declared inputs include the module trees and workspace files that go list reads.
