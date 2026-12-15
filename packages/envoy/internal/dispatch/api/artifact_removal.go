@@ -57,7 +57,7 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if refusal := deletedNotDocumentRefusal(artifact, "restored"); refusal != nil {
+	if refusal := deletedNotDocumentRefusal(artifact); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
 		return
 	}
@@ -74,20 +74,20 @@ func (s *server) beginRemovalWrite(w http.ResponseWriter, r *http.Request) (pgx.
 	return tx, artifact, open, ok
 }
 
-// deletedNotDocumentRefusal is the 400 ARTIFACT_KIND_MISMATCH refusing the restore (write names
-// what was refused) of an artifact that is no document of an issue or a project, or nil: a file or
-// an image, which is replaced by another upload, and a file of an agent's conversation, which names
-// neither an issue nor a project and is never a document.
-func deletedNotDocumentRefusal(artifact model.Artifact, write string) error {
+// deletedNotDocumentRefusal is the 400 ARTIFACT_KIND_MISMATCH refusing the restore of an artifact
+// that is no document of an issue or a project, or nil: a file or an image, which is replaced by
+// another upload, and a file of an agent's conversation, which names neither an issue nor a project
+// and is never a document.
+func deletedNotDocumentRefusal(artifact model.Artifact) error {
 	switch {
 	case artifact.IssueKey == nil && artifact.Project == "":
 		return errorf(apicode.ArtifactKindMismatch,
-			"artifact %s (%s) is a file of an agent's conversation; only a document of an issue or a project is %s",
-			artifact.Slug, artifact.Name, write)
+			"artifact %s (%s) is a file of an agent's conversation; only a document of an issue or a project is restored",
+			artifact.Slug, artifact.Name)
 	case artifact.Kind != "doc":
 		return errorf(apicode.ArtifactKindMismatch,
-			"artifact %s (%s) is a %s; only a document of an issue or a project is %s",
-			artifact.Slug, artifact.Name, artifact.Kind, write)
+			"artifact %s (%s) is a %s; only a document of an issue or a project is restored",
+			artifact.Slug, artifact.Name, artifact.Kind)
 	}
 	return nil
 }
