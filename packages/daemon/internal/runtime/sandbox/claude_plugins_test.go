@@ -105,7 +105,6 @@ func (r claudeArgvRecorder) run(t *testing.T, argv []string, credential *syscall
 	return run
 }
 
-// searchableClaudeFixture is a directory of the test's own that an unprivileged run can search.
 func searchableClaudeFixture(t *testing.T) string {
 	t.Helper()
 	dir := testtmp.Dir(t, "")
@@ -200,7 +199,9 @@ func checkClaudePluginLayout(t *testing.T, row claudePluginLayoutRow, role claim
 	root := filepath.Join(dir, "plugin root 'quoted' $value [glob]")
 	// Keep the complete current image fixture owned by capabilitiestest. These
 	// rows remove or damage only the parts needed to model the selected image.
-	if err := os.Rename(capabilitiestest.ClaudeRoot(t, "1"), root); err != nil {
+	// Copied, not renamed: testtmp.Dir can fall back to /tmp, another filesystem
+	// than t.TempDir's.
+	if err := os.CopyFS(root, os.DirFS(capabilitiestest.ClaudeRoot(t, "1"))); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(root, 0o755); err != nil {
