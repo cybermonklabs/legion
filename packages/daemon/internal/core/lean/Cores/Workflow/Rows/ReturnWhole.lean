@@ -89,6 +89,26 @@ theorem quiet_wrong (sp : StartSpec) {e : Effect}
     (h : e.kind = EffectPost ∨ e.kind = EffectNotice ∨ e.kind = EffectTell) : wrongStart sp e = false := by
   simp [wrongStart, quiet_start sp.task h]
 
+theorem opensAfter_markFresh (st : Stepping) (owed : Nat) (id : String) (h : OpensAfter st.effects) :
+    OpensAfter (markFresh st owed id).effects := by
+  obtain ⟨ws, cw, hm⟩ := markFresh_eq st owed id
+  rw [hm]
+  exact opensAfter_oweFreshFrom _ _ _ h
+
+/-- What a return writes after its entry keeps every owed start followed at once by its obligation. -/
+theorem opensAfter_rerunTail (E : Stepping) (owed : Nat) (id : String) (t : Task) (again : Bool)
+    (tells : List Effect) (hq : Quiet tells) (h : OpensAfter E.effects) :
+    OpensAfter (rerunTail E owed id t again tells).effects := by
+  have hQ : Quiet (tells ++ (rerunTells E.s t again).2) := fun e he => by
+    rcases List.mem_append.mp he with he | he
+    · exact hq e he
+    · exact rerunTells_quiet E.s t again e he
+  unfold rerunTail
+  refine opensAfter_tellsLoop _ hQ _ ?_
+  split
+  · exact opensAfter_markFresh E owed id h
+  · exact h
+
 /-! ## The theorem -/
 
 theorem return_exact : ReturnExact returnWork := by
@@ -100,12 +120,16 @@ theorem return_exact : ReturnExact returnWork := by
     (returnAttested_implements c round (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
   rw [hTdef] at heq
   let P := returnPlace T rt
-  let T2 : Task := { T with wait := "", «at» := P.1, pass := T.pass + 1 }
+  let T2 : Task := { T with wait := "", «at» := P.1, pass := T.pass + 1,
+                            reruns := if (P.1 == T.«at») = true then T.reruns + 1 else 0 }
   let ct := if (round || P.2) = true then countRound st.s T2 st.s.pullRequest T.«at» else (T2, [])
   let w : StepRecord := { worked with result := ResultFailed, returnedTo := P.1 }
   let st1 : Stepping := { st with s.tasks := putTask st.s.tasks ti ct.1 }
   let E := enter st1 ct.1 true c reason ended
-  let L := tellsLoop ct.2 E
+  let R := rerunTells E.s ct.1 (P.1 == T.«at»)
+  let M := if R.1 = true then markFresh E st.effects.length ct.1.id else E
+  let L := rerunTail E st.effects.length ct.1.id ct.1 (P.1 == T.«at») ct.2
+  have hL : L = tellsLoop (ct.2 ++ R.2) M := rfl
   let endE : Effect := { (default : Effect) with kind := EffectEndStep, step := w }
   have hout : returnWork st ti rt c reason round ended worked = (emit L endE).2 := heq
   rw [hout]
@@ -135,8 +159,7 @@ theorem return_exact : ReturnExact returnWork := by
   -- the destination the output names
   have hframe := enter_frame st1 ct.1 true c reason ended hk
   rw [hidx] at hframe
-  have hLt : L.s.tasks = E.s.tasks :=
-    (emitTells isDefect (fun e h => quiet_defect h) ct.2 hq E).1
+  have hLt : L.s.tasks = E.s.tasks := rerunTail_tasks _ _ _ _ _ _
   have hd : ((emit L endE).2.s.tasks.getD ti default).«at» = P.1 := by
     have := hframe.key_eq ti
     rw [hget] at this
@@ -156,14 +179,16 @@ theorem return_exact : ReturnExact returnWork := by
   refine ⟨fun i => ?_, ?_, fun ho => ?_, fun hn => ?_⟩
   · -- exactly one start of the task, none of another
     have h1 := starts_enter_exact i st1 ct.1 true c reason ended hk ha hr hm
-    have h2 := (emitTells (isStart i) (fun e h => quiet_start i h) ct.2 hq E).2
+    have h2 := (rerunTail_spec (isStart i) (fun e h => quiet_start i h) (isStart_fresh i) E st.effects.length ct.1.id
+      ct.1 (P.1 == T.«at») ct.2 hq).2
     show count (isStart i) (emit L endE).2 = count (isStart i) st + one T.id i
     rw [count_emit, hendStart, ← hcid]
     simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
     exact h2.trans h1
   · -- the start carries the spec
     have h1 := wrong_enter st1 ct.1 c reason ended hk ha hr hm
-    have h2 := (emitTells (wrongStart (specOf st1.s ct.1 c reason)) (fun e h => quiet_wrong _ h) ct.2 hq E).2
+    have h2 := (rerunTail_spec (wrongStart (specOf st1.s ct.1 c reason)) (fun e h => quiet_wrong _ h) (fun _ => rfl) E
+      st.effects.length ct.1.id ct.1 (P.1 == T.«at») ct.2 hq).2
     rw [count_emit]
     have hw' : wrongStart (specOf st1.s ct.1 c reason) { endE with id := L.s.lastEffect + 1 } = false := by
       simp [wrongStart, hendStart]
@@ -172,25 +197,36 @@ theorem return_exact : ReturnExact returnWork := by
     exact h2.trans h1
   · -- obligations follow their starts
     refine opensAfter_emit _ _ (by simp [endE, EffectEndStep, EffectOweTask, EffectAwaitAgent])
-      (opensAfter_tellsLoop ct.2 hq E (opensAfter_enter st1 ct.1 true c reason ended ho))
+      (opensAfter_rerunTail E _ _ _ _ ct.2 hq (opensAfter_enter st1 ct.1 true c reason ended ho))
   · -- the cap's tells, exactly
     have hE := cap_enter ended hn st1 ct.1 true c reason
-    have hL := count_tellsLoop isCap isCap_id ct.2 E
+    have hLc := count_tellsLoop isCap isCap_id (ct.2 ++ R.2) M
+    have hMc : count isCap M = count isCap E := by
+      show count isCap (if R.1 = true then markFresh E st.effects.length ct.1.id else E) = count isCap E
+      split
+      · exact count_markFresh isCap (fun _ => rfl) E _ _
+      · rfl
+    have hRc : R.2.countP isCap = 0 := List.countP_eq_zero.mpr fun e he => by
+      rw [rerunTells_cap E.s ct.1 (P.1 == T.«at») e he]; decide
     have hcount : count isCap (emit L endE).2 = count isCap st + ct.2.countP isCap := by
       rw [count_emit, hendCap]
       simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
-      exact hL.trans (by rw [hE]; rfl)
+      rw [hL, hLc, hMc, hE, List.countP_append, hRc, Nat.add_zero]
+      rfl
     have hcounts := counts_iff T rt round hok hN
     refine ⟨fun ⟨hC, hmg, hcap⟩ => ?_, fun hnd => ?_⟩
     · have hc : (round || P.2) = true := hcounts.mp hC
       have hct' : ct = countRound st.s T2 st.s.pullRequest T.«at» := by simp only [ct, hc, ↓reduceIte]
       have htells : ct.2 = capTells st.s T2 T.«at» := by
         rw [hct']; exact countRound_tells_exact st.s T2 st.s.pullRequest T.«at» hmg hcap
+      have hT2 : capTells st.s T2 T.«at» = capTells st.s { T with wait := "", «at» := P.1, pass := T.pass + 1 } T.«at» :=
+        capTells_reruns st.s { T with wait := "", «at» := P.1, pass := T.pass + 1 } T.«at» _
+      rw [hT2] at htells
       refine ⟨?_, fun e he => ?_⟩
-      · rw [hcount, htells, List.countP_eq_length.mpr (capTells_cap st.s T2 T.«at»)]
+      · rw [hcount, htells, List.countP_eq_length.mpr (capTells_cap _ _ _)]
       · rw [← htells] at he
-        obtain ⟨i, hi⟩ := (tells_loop_mem ct.2 E).2 e he
-        exact ⟨i, mem_emit_of_mem _ hi⟩
+        obtain ⟨i, hi⟩ := (tells_loop_mem (ct.2 ++ R.2) M).2 e (List.mem_append_left _ he)
+        exact ⟨i, mem_emit_of_mem _ (hL ▸ hi)⟩
     · have hnil : ct.2 = [] := by
         by_cases hc : (round || P.2) = true
         · have hct' : ct = countRound st.s T2 st.s.pullRequest T.«at» := by simp only [ct, hc, ↓reduceIte]

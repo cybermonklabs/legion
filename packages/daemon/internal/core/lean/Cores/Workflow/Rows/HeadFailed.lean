@@ -117,15 +117,15 @@ theorem emitTells_eq (tells : List Effect) (x : Stepping) :
     Id.run (forIn tells x fun e r => pure (ForInStep.yield (emit r e).2)) =
       (forIn tells x fun e r => pure (ForInStep.yield (emit r e).2) : Id Stepping) := rfl
 
-/-- Entering `u`, written at `k`, then emitting quiet tells: only `k` written, `u`'s key kept there, no
-defect recorded, `u`'s start owed or held, no start removed. -/
-theorem enterTail_spec (st : Stepping) (k : Nat) (u : Task) (tells : List Effect) (c : Handoff) (reason : String)
-    (n : Notice) (hkk : (taskIndex st.s.tasks u.id).1 = k) (hk : k < st.s.tasks.length)
+/-- Entering `u`, written at `k`, then marking the rerun's start fresh and emitting quiet tells: only `k`
+written, `u`'s key kept there, no defect recorded, `u`'s start owed or held, no start removed. -/
+theorem enterTail_spec (st : Stepping) (k : Nat) (u : Task) (id : String) (tells : List Effect) (again : Bool)
+    (c : Handoff) (reason : String) (n : Notice) (hkk : (taskIndex st.s.tasks u.id).1 = k) (hk : k < st.s.tasks.length)
     (hid : (st.s.tasks.getD k default).id = u.id)
     (ha : (stepAt u u.«at»).1.phase ≠ Accepting) (hr : (stepAt u u.«at»).1.phase ≠ Retro)
     (hm : (stepAt u u.«at»).1.phase ≠ Merging) (htells : Quiet tells) :
-    let out := Id.run (forIn tells (enter { st with s.tasks := putTask st.s.tasks k u } u true c reason n)
-      fun e r => pure (ForInStep.yield (emit r e).2))
+    let out := rerunTail (enter { st with s.tasks := putTask st.s.tasks k u } u true c reason n) st.effects.length
+      id u again tells
     Frame k (putTask st.s.tasks k u) out.s.tasks ∧ key (out.s.tasks.getD k default) = key u ∧
       defects out = defects st ∧ starts u.id st < starts u.id out ∧ ∀ i, starts i st ≤ starts i out := by
   intro out
@@ -141,8 +141,10 @@ theorem enterTail_spec (st : Stepping) (k : Nat) (u : Task) (tells : List Effect
   have hdef := defects_enter st1 u true c reason n
   have hst := enter_starts st1 u true c reason n hkey ha hr hm
   have hge := fun i => starts_enter_ge i st1 u true c reason n
-  obtain ⟨hTt, hTd⟩ := emitTells isDefect (fun e h => quiet_defect h) tells htells (enter st1 u true c reason n)
-  have hTs := fun i => (emitTells (isStart i) (fun e h => quiet_start i h) tells htells (enter st1 u true c reason n)).2
+  obtain ⟨hTt, hTd⟩ := rerunTail_spec isDefect (fun e h => quiet_defect h) isDefect_fresh
+    (enter st1 u true c reason n) st.effects.length id u again tells htells
+  have hTs := fun i => (rerunTail_spec (isStart i) (fun e h => quiet_start i h) (isStart_fresh i)
+    (enter st1 u true c reason n) st.effects.length id u again tells htells).2
   simp only [defects, starts] at hTd hTs hdef hst hge ⊢
   have h1 : count isDefect st1 = count isDefect st := rfl
   have h1s : ∀ i, count (isStart i) st1 = count (isStart i) st := fun _ => rfl
@@ -172,8 +174,40 @@ theorem prefixOf_spec (s : State) (at_ : Core.Time) (T : Task) :
   · simp only [defects, prefixOf, count_forget, count_mootOwed _ moot_not_defect]; rfl
   · simp only [starts, prefixOf, count_forget, count_mootOwed _ (moot_not_start i)]; rfl
 
-def tellsLoop (tells : List Effect) (x : Stepping) : Stepping :=
-  Id.run (forIn tells x fun e r => pure (ForInStep.yield (emit r e).2))
+/-- The arm of `headFailed` for a task that implements, from its count of the round on, as the copy writes
+it, so that `headFailed_current` compares like with like. -/
+def implCode (st : Stepping) (ti : Nat) (counted : Task) (tells : List Effect) (again : Bool) (id why : String)
+    (ran : Option StepRecord) (target : Int64) : State × List Effect := Id.run do
+  let mut st := { st with s.tasks := putTask st.s.tasks ti counted }
+  let owed := st.effects.length
+  st := enter st counted true default why default
+  let (fresh, rerunTold) := rerunTells st.s counted again
+  if fresh then
+    let (effects, waited, held) := oweFreshFrom st.effects owed id
+    st := { st with effects }
+    if let some episode := waited then st := setAgentWaitFresh st episode
+    if held then st := setChildrenWaitFresh st id
+  for e in tells ++ rerunTold do
+    st := (emit st e).2
+  st := endFailedRun st ran target
+  return (st.s, st.effects)
+
+theorem implCode_eq (st : Stepping) (ti : Nat) (counted : Task) (tells : List Effect) (again : Bool)
+    (id why : String) (ran : Option StepRecord) (target : Int64) :
+    implCode st ti counted tells again id why ran target =
+      let r := endFailedRun (rerunTail (enter { st with s.tasks := putTask st.s.tasks ti counted } counted true default
+        why default) st.effects.length id counted again tells) ran target
+      (r.s, r.effects) := by
+  unfold implCode rerunTail markFresh tellsLoop
+  simp only [Id.run_bind, id_pure, id_run, id_bind]
+  generalize enter { st with s.tasks := putTask st.s.tasks ti counted } counted true default why default = E
+  generalize rerunTells E.s counted again = R
+  obtain ⟨fresh, told⟩ := R
+  cases fresh
+  · rfl
+  · generalize oweFreshFrom E.effects st.effects.length id = r
+    obtain ⟨effects, waited, held⟩ := r
+    cases waited <;> cases held <;> rfl
 
 /-- `headFailed` past its guard, branch by branch, as the copy writes it. -/
 def branches (s : State) (at_ : Core.Time) (hf : HeadFailed) : State × List Effect :=
@@ -183,11 +217,11 @@ def branches (s : State) (at_ : Core.Time) (hf : HeadFailed) : State × List Eff
   let P := prefixOf s at_ t
   if implements t then
     let target := (returnPlace t 0).1
-    let ct := countRound P.s { t with «at» := target, state := TaskRunning, wait := "", pass := t.pass + 1, passedHead := "" }
+    let again := target == t.«at»
+    let ct := countRound P.s { t with «at» := target, state := TaskRunning, wait := "", pass := t.pass + 1,
+                                      passedHead := "", reruns := if again = true then t.reruns + 1 else 0 }
       (ownPull t) t.«at»
-    let r := endFailedRun (tellsLoop ct.2 (enter { P with s.tasks := putTask P.s.tasks ti ct.1 } ct.1 true default why default))
-      (openRunOf s t) target
-    (r.s, r.effects)
+    implCode P ti ct.1 ct.2 again t.id why (openRunOf s t) target
   else if (implementationInputs s.tasks t).all (fun id => onMain (taskOf s.tasks id).1) then
     let defectWhy := headFailedDefectWords s.issue t.id hf.head hf.kind
     let P1 := (emit P { (default : Effect) with
@@ -203,6 +237,7 @@ def branches (s : State) (at_ : Core.Time) (hf : HeadFailed) : State × List Eff
       { (default : FailedInput) with task := t.id, place := t.«at» } true default why) (openRunOf s t) 0
     (r.s, r.effects)
 
+set_option maxHeartbeats 2000000 in
 theorem headFailed_current (s : State) (at_ : Core.Time) (hf : HeadFailed) (h : CurrentHead s hf) :
     headFailed s at_ hf = branches s at_ hf := by
   obtain ⟨hm, hl, hne, hph, hrun, hok⟩ := h
@@ -212,7 +247,7 @@ theorem headFailed_current (s : State) (at_ : Core.Time) (hf : HeadFailed) (h : 
   have e5 : ((named s hf).state == TaskRunning || (named s hf).state == TaskPassed) = true := by
     rcases hrun with h | h <;> rw [h] <;> decide
   simp only [named] at e4 e5 hok
-  unfold headFailed
+  unfold headFailed branches
   simp only [Id.run_bind, id_pure, id_run, id_bind, e1, hl, e3, e4, e5, hok, Bool.not_true, Bool.or_false,
     Bool.false_or, Bool.false_eq_true, ↓reduceIte]
   rfl
@@ -265,25 +300,28 @@ theorem branch_impl (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : Contra
   let P := prefixOf s at_ T
   let why := headFailedWords s.issue T.id hf.head hf.kind
   let target := (returnPlace T 0).1
-  let T1 : Task := { T with «at» := target, state := TaskRunning, wait := "", pass := T.pass + 1, passedHead := "" }
+  let again := target == T.«at»
+  let T1 : Task := { T with «at» := target, state := TaskRunning, wait := "", pass := T.pass + 1, passedHead := "",
+                            reruns := if again = true then T.reruns + 1 else 0 }
   let ct := countRound P.s T1 (ownPull T) T.«at»
   obtain ⟨hcid, hcat, hcpass, hcrounds, hcline⟩ := countRound_key P.s T1 (ownPull T) T.«at»
   have hq : Quiet ct.2 := countRound_tells P.s T1 (ownPull T) T.«at»
   let E := enter { P with s.tasks := putTask P.s.tasks ti ct.1 } ct.1 true default why default
-  let L := Id.run (forIn ct.2 E fun e r => pure (ForInStep.yield (emit r e).2))
+  let L := rerunTail E P.effects.length T.id ct.1 again ct.2
   let R := endFailedRun L (openRunOf s T) target
   have hout : branches s at_ hf = (R.s, R.effects) := by
     unfold branches
     simp only [hTti, htidef, himp, ↓reduceIte]
-    rfl
+    exact implCode_eq P ti ct.1 ct.2 again T.id why (openRunOf s T) target
   rw [hout]
   have hs : stepAt ct.1 ct.1.«at» = stepAt T target := by
     rw [hcat, stepAt_congr hcline]; exact stepAt_congr rfl _
   obtain ⟨ha, hr, hm⟩ := target_phases T (hsteps T hTmem) (hN T hTmem) hret
   have hkk : (taskIndex P.s.tasks ct.1.id).1 = ti := by
     rw [hPt, hcid]; show (taskIndex s.tasks T.id).1 = ti; rw [← hTti, hTid, htidef]
-  obtain ⟨hfr, hkey, hdef, hst, -⟩ := enterTail_spec P ti ct.1 ct.2 default why default hkk (by rw [hPt]; exact hti)
-    (by rw [hPt, hcid, hTti]) (by rw [hs]; exact ha) (by rw [hs]; exact hr) (by rw [hs]; exact hm) hq
+  obtain ⟨hfr, hkey, hdef, hst, -⟩ := enterTail_spec P ti ct.1 T.id ct.2 again default why default hkk
+    (by rw [hPt]; exact hti) (by rw [hPt, hcid, hTti]) (by rw [hs]; exact ha) (by rw [hs]; exact hr)
+    (by rw [hs]; exact hm) hq
   obtain ⟨hEt, hEd, hEs⟩ := endFailedRun_spec L (openRunOf s T) target
   have hk : key (R.s.tasks.getD ti default) = key ct.1 := by rw [hEt]; exact hkey
   simp only [key, Prod.mk.injEq] at hk

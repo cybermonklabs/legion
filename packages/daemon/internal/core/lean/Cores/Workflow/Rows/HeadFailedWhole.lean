@@ -79,18 +79,20 @@ theorem impl_start (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : PlanCon
   let P := prefixOf s at_ T
   let why := headFailedWords s.issue T.id hf.head hf.kind
   let target := (returnPlace T 0).1
-  let T1 : Task := { T with «at» := target, state := TaskRunning, wait := "", pass := T.pass + 1, passedHead := "" }
+  let again := target == T.«at»
+  let T1 : Task := { T with «at» := target, state := TaskRunning, wait := "", pass := T.pass + 1, passedHead := "",
+                            reruns := if again = true then T.reruns + 1 else 0 }
   let ct := countRound P.s T1 (ownPull T) T.«at»
   obtain ⟨hcid, hcat, -, -, hcline⟩ := countRound_key P.s T1 (ownPull T) T.«at»
   have hq : Quiet ct.2 := countRound_tells P.s T1 (ownPull T) T.«at»
   let st1 : Stepping := { P with s.tasks := putTask P.s.tasks ti ct.1 }
   let E := enter st1 ct.1 true default why default
-  let L := Id.run (forIn ct.2 E fun e r => pure (ForInStep.yield (emit r e).2))
+  let L := rerunTail E P.effects.length T.id ct.1 again ct.2
   let R := endFailedRun L (openRunOf s T) target
   have hout : branches s at_ hf = (R.s, R.effects) := by
     unfold branches
     simp only [hTti, htidef, himp, ↓reduceIte]
-    rfl
+    exact implCode_eq P ti ct.1 ct.2 again T.id why (openRunOf s T) target
   rw [hout]
   have hs : stepAt ct.1 ct.1.«at» = stepAt T target := by
     rw [hcat, stepAt_congr hcline]; try exact stepAt_congr rfl _
@@ -116,7 +118,8 @@ theorem impl_start (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : PlanCon
   · show starts i R = one T.id i
     rw [hEs]
     have h1 := starts_enter_exact i st1 ct.1 true default why default hk ha' hr' hm'
-    have h2 := (emitTells (isStart i) (fun e h => quiet_start i h) ct.2 hq E).2
+    have h2 := (rerunTail_spec (isStart i) (fun e h => quiet_start i h) (isStart_fresh i) E P.effects.length T.id
+      ct.1 again ct.2 hq).2
     simp only [starts] at h1 h2 ⊢
     rw [h2, h1, hcid]
     have h0 : count (isStart i) st1 = 0 := hPs i
@@ -124,7 +127,8 @@ theorem impl_start (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : PlanCon
   · rw [hspec]
     show count (wrongStart (specOf st1.s ct.1 default why)) (endFailedRun L (openRunOf s T) target) = 0
     have h1 := wrong_enter st1 ct.1 default why default hk ha' hr' hm'
-    have h2 := (emitTells (wrongStart (specOf st1.s ct.1 default why)) (fun e h => quiet_wrong _ h) ct.2 hq E).2
+    have h2 := (rerunTail_spec (wrongStart (specOf st1.s ct.1 default why)) (fun e h => quiet_wrong _ h) (fun _ => rfl)
+      E P.effects.length T.id ct.1 again ct.2 hq).2
     have h3 : count (wrongStart (specOf st1.s ct.1 default why)) (endFailedRun L (openRunOf s T) target) =
         count (wrongStart (specOf st1.s ct.1 default why)) L := by
       unfold endFailedRun
@@ -136,7 +140,8 @@ theorem impl_start (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : PlanCon
     have h5 : starts (specOf st1.s ct.1 default why).task st1 = 0 := hPs _
     omega
   · show OpensAfter (endFailedRun L (openRunOf s T) target).effects
-    have hL : OpensAfter L.effects := opensAfter_tellsLoop ct.2 hq E (opensAfter_enter st1 ct.1 true default why default hPo)
+    have hL : OpensAfter L.effects :=
+      opensAfter_rerunTail E _ _ _ _ ct.2 hq (opensAfter_enter st1 ct.1 true default why default hPo)
     unfold endFailedRun
     split
     · exact hL

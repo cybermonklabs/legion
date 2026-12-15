@@ -94,6 +94,21 @@ theorem capTells_cap (s : State) (t : Task) (p : Int64) : ∀ e ∈ capTells s t
     · simp [isCap]
     · simp [isCap]
 
+/-- The cap's tells read no count of runs again. -/
+theorem capTells_reruns (s : State) (t : Task) (p r : Int64) : capTells s { t with reruns := r } p = capTells s t p := by
+  unfold capTells capAgents capPromptedWords capPromptWords taskSentence taskLabel isStepPlace stepAt
+  rfl
+
+/-- A rerun's tell is a notice of a kind other than the cap's. -/
+theorem rerunTells_cap (s : State) (t : Task) (again : Bool) : ∀ e ∈ (rerunTells s t again).2, isCap e = false := by
+  unfold rerunTells
+  dsimp only
+  repeat' split
+  all_goals
+    intro e he
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at he
+    try (subst he; simp (config := { decide := true }) [isCap, EffectPost, EffectTell, EffectNotice,
+      NoticePullRequestBlocked, NoticeRerunFresh, NoticeRerunController])
 
 /-! ## Entering a task adds no effect of the cap's kinds -/
 

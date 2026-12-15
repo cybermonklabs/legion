@@ -4,9 +4,11 @@ import Cores.Workflow.Rows.Frame
 # The return of a failed step, read from the copy
 
 `returnWork` (`step.go`), past its defect and its return of attested inputs, puts the task at the
-place `returnPlace` answers, counts a round where it should, enters that place and ends the failed
-run. `returnWork_eq` writes that part as `tailOf`, and `tailOf_spec` says what it leaves: the task at
-its index keeps its place, counts and line as written, and the last effect is the run's `end_step`.
+place `returnPlace` answers, counts a round where it should, counts the run again where the place is
+the one it failed at, enters that place, marks the start fresh where `rerunTells` says (design row 4),
+emits the round's and the rerun's tells and ends the failed run. `returnWork_eq` writes that part as
+`tailOf`, and `tailOf_spec` says what it leaves: the task at its index keeps its place, counts and line
+as written, and the last effect is the run's `end_step`.
 
 `returnTarget_spec` reads `returnTarget` (`Stepping.lean`) as the rule's words: the first step place
 before the task's of the type implementation, by `ImplBefore`, else 0.
@@ -218,16 +220,65 @@ theorem countRound_key (s : State) (t : Task) (pr : PullRequest) (p : Int64) :
 
 /-! ## The tail of a return -/
 
-/-- `returnWork` from where it has its place: it writes `t` at `ti`, enters it moved back, emits the
-round's `tells` and ends the failed run as `worked` says. -/
-def tailOf (st : Stepping) (ti : Nat) (t : Task) (tells : List Effect) (carried : Handoff) (reason : String)
-    (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
+/-- Emits each of `tells`, in order. -/
+def tellsLoop (tells : List Effect) (x : Stepping) : Stepping :=
+  Id.run (forIn tells x fun e r => pure (ForInStep.yield (emit r e).2))
+
+/-- `oweFreshFrom` on the effects of `st` from `owed` on: the last start of `id` there begins a new session,
+and so does the agent wait, or the wait on open children, that holds it. -/
+def markFresh (st : Stepping) (owed : Nat) (id : String) : Stepping :=
+  let r := oweFreshFrom st.effects owed id
+  let st1 : Stepping := { st with effects := r.1 }
+  let st2 := match r.2.1 with
+    | some episode => setAgentWaitFresh st1 episode
+    | none => st1
+  if r.2.2 = true then setChildrenWaitFresh st2 id else st2
+
+/-- What a return writes once it entered `t` (`E`, from a stepping of `owed` effects): the start of `id`
+marked fresh where `rerunTells` says, then the round's `tells` and the rerun's. -/
+def rerunTail (E : Stepping) (owed : Nat) (id : String) (t : Task) (again : Bool) (tells : List Effect) :
+    Stepping :=
+  tellsLoop (tells ++ (rerunTells E.s t again).2)
+    (if (rerunTells E.s t again).1 = true then markFresh E owed id else E)
+
+/-- `returnWork` from where it has its place: it writes `t` at `ti`, enters it moved back, marks the rerun's
+start fresh where it should, emits the round's `tells` and the rerun's, and ends the failed run as `worked`
+says. -/
+def tailOf (st : Stepping) (ti : Nat) (t : Task) (tells : List Effect) (again : Bool) (carried : Handoff)
+    (reason : String) (ended : Notice) (worked : StepRecord) : Stepping :=
+  (emit (rerunTail (enter { st with s.tasks := putTask st.s.tasks ti t } t true carried reason ended)
+    st.effects.length t.id t again tells) { (default : Effect) with kind := EffectEndStep, step := worked }).2
+
+/-- The tail of `returnWork` as the copy writes it, so that `returnWork_eq` compares like with like. -/
+def tailCode (st : Stepping) (ti : Nat) (t : Task) (tells : List Effect) (again : Bool) (carried : Handoff)
+    (reason : String) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let mut st := { st with s.tasks := putTask st.s.tasks ti t }
+  let owed := st.effects.length
   st := enter st t true carried reason ended
-  for e in tells do
+  let (fresh, rerunTold) := rerunTells st.s t again
+  if fresh then
+    let (effects, waited, held) := oweFreshFrom st.effects owed t.id
+    st := { st with effects }
+    if let some episode := waited then st := setAgentWaitFresh st episode
+    if held then st := setChildrenWaitFresh st t.id
+  for e in tells ++ rerunTold do
     st := (emit st e).2
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
+
+theorem tailCode_eq (st : Stepping) (ti : Nat) (t : Task) (tells : List Effect) (again : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (worked : StepRecord) :
+    tailCode st ti t tells again c reason ended worked = tailOf st ti t tells again c reason ended worked := by
+  unfold tailCode tailOf rerunTail markFresh tellsLoop
+  simp only [Id.run_bind, id_pure, id_run, id_bind]
+  generalize enter { st with s.tasks := putTask st.s.tasks ti t } t true c reason ended = E
+  generalize rerunTells E.s t again = R
+  obtain ⟨fresh, told⟩ := R
+  cases fresh
+  · rfl
+  · generalize oweFreshFrom E.effects st.effects.length t.id = r
+    obtain ⟨effects, waited, held⟩ := r
+    cases waited <;> cases held <;> rfl
 
 /-- `returnWork` past a defect and a return of inputs that do not apply, with a place to return to. -/
 theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (round : Bool)
@@ -238,11 +289,14 @@ theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (rea
     returnWork st ti rt c reason round ended worked =
       let T := st.s.tasks.getD ti default
       let P := returnPlace T rt
-      let T2 := { T with wait := "", «at» := P.1, pass := T.pass + 1 }
+      let T2 := { T with wait := "", «at» := P.1, pass := T.pass + 1,
+                         reruns := if (P.1 == T.«at») = true then T.reruns + 1 else 0 }
       let ct := if (round || P.2) = true then countRound st.s T2 st.s.pullRequest T.«at» else (T2, [])
-      tailOf st ti ct.1 ct.2 c reason ended { worked with result := ResultFailed, returnedTo := P.1 } := by
+      tailOf st ti ct.1 ct.2 (P.1 == T.«at») c reason ended
+        { worked with result := ResultFailed, returnedTo := P.1 } := by
   have hne' : ((returnPlace (st.s.tasks.getD ti default) rt).1 == 0) = false := by simpa using hne
-  unfold returnWork tailOf
+  simp only [← tailCode_eq]
+  unfold returnWork tailCode
   simp only [Id.run_bind, hdef, hret, hne', id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
   split <;> rfl
 
@@ -261,13 +315,76 @@ theorem ids_put {a : List Task} {k : Nat} {u : Task} (h : (a.getD k default).id 
   · simp only [List.length_map, Nat.not_lt] at hk ⊢
     exact List.set_eq_of_length_le (by simpa using hk)
 
+theorem tellsLoop_tasks (tells : List Effect) (x : Stepping) : (tellsLoop tells x).s.tasks = x.s.tasks :=
+  forIn_inv (β := Stepping) _ _ _ (fun p => p.s.tasks = x.s.tasks) rfl (fun _ _ hp => hp)
+
+/-- `setAgentWaitFresh` writes only the agent waiters. -/
+theorem setAgentWaitFresh_eq (st : Stepping) (ep : Core.EffectID) :
+    ∃ ws, setAgentWaitFresh st ep = { st with s.agentWaiters := ws } := by
+  unfold setAgentWaitFresh
+  simp only [Id.run_bind, id_pure, id_run, id_bind]
+  split
+  · rename_i r heq
+    exact (forIn_inv (β := Option Stepping × Nat) _ _ _
+      (fun q => ∀ r, q.1 = some r → ∃ ws, r = { st with s.agentWaiters := ws })
+      (fun r h => by cases h)
+      (fun w q _ r hr => by
+        revert hr
+        split
+        · intro hr
+          simp only [ForInStep.val, Option.some.injEq] at hr
+          subst hr
+          exact ⟨_, rfl⟩
+        · intro hr
+          simp [ForInStep.val] at hr)) r heq
+  · exact ⟨st.s.agentWaiters, rfl⟩
+
+/-- Marking a start fresh writes only the effects, the agent waiters and the wait on open children. -/
+theorem markFresh_eq (st : Stepping) (owed : Nat) (id : String) :
+    ∃ ws cw, markFresh st owed id =
+      { st with effects := (oweFreshFrom st.effects owed id).1, s.agentWaiters := ws, s.childrenWait := cw } := by
+  unfold markFresh
+  generalize oweFreshFrom st.effects owed id = r
+  obtain ⟨effects, waited, held⟩ := r
+  have h2 : ∃ ws, (match waited with
+      | some episode => setAgentWaitFresh { st with effects } episode
+      | none => { st with effects } : Stepping) = { st with effects, s.agentWaiters := ws } := by
+    cases waited with
+    | none => exact ⟨st.s.agentWaiters, rfl⟩
+    | some ep =>
+      obtain ⟨ws, hws⟩ := setAgentWaitFresh_eq { st with effects } ep
+      exact ⟨ws, hws⟩
+  obtain ⟨ws, hws⟩ := h2
+  dsimp only
+  rw [hws]
+  cases held
+  · exact ⟨ws, st.s.childrenWait, rfl⟩
+  · simp only [↓reduceIte]
+    unfold setChildrenWaitFresh
+    split
+    · exact ⟨ws, { st.s.childrenWait with fresh := true }, rfl⟩
+    · exact ⟨ws, st.s.childrenWait, rfl⟩
+
+theorem markFresh_tasks (st : Stepping) (owed : Nat) (id : String) :
+    (markFresh st owed id).s.tasks = st.s.tasks := by
+  obtain ⟨ws, cw, h⟩ := markFresh_eq st owed id
+  rw [h]
+
+theorem rerunTail_tasks (E : Stepping) (owed : Nat) (id : String) (t : Task) (again : Bool) (tells : List Effect) :
+    (rerunTail E owed id t again tells).s.tasks = E.s.tasks := by
+  unfold rerunTail
+  rw [tellsLoop_tasks]
+  split
+  · exact markFresh_tasks E owed id
+  · rfl
+
 /-- What `tailOf` leaves: the task at `ti` keeps the place, counts and line it was written with, and
 the last effect is the run's `end_step`. -/
-theorem tailOf_spec (st : Stepping) (ti : Nat) (t : Task) (tells : List Effect) (c : Handoff) (reason : String)
-    (ended : Notice) (w : StepRecord) (hti : ti < st.s.tasks.length)
+theorem tailOf_spec (st : Stepping) (ti : Nat) (t : Task) (tells : List Effect) (again : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (w : StepRecord) (hti : ti < st.s.tasks.length)
     (hid : (st.s.tasks.getD ti default).id = t.id) (hfirst : (taskIndex st.s.tasks t.id).1 = ti) :
-    key ((tailOf st ti t tells c reason ended w).s.tasks.getD ti default) = key t ∧
-      ∃ i, (tailOf st ti t tells c reason ended w).effects.getLast? =
+    key ((tailOf st ti t tells again c reason ended w).s.tasks.getD ti default) = key t ∧
+      ∃ i, (tailOf st ti t tells again c reason ended w).effects.getLast? =
         some { (default : Effect) with id := i, kind := EffectEndStep, step := w } := by
   let st1 : Stepping := { st with s.tasks := putTask st.s.tasks ti t }
   have hids : st1.s.tasks.map (·.id) = st.s.tasks.map (·.id) := ids_put hid
@@ -278,13 +395,10 @@ theorem tailOf_spec (st : Stepping) (ti : Nat) (t : Task) (tells : List Effect) 
   have hframe := enter_frame st1 t true c reason ended (by rw [hidx, hget])
   rw [hidx] at hframe
   unfold tailOf
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
-  generalize hl : (forIn tells (enter st1 t true c reason ended) fun e r =>
-    (pure (ForInStep.yield (emit r e).2) : Id (ForInStep Stepping))) = loop
+  generalize hl : rerunTail (enter st1 t true c reason ended) st.effects.length t.id t again tells = loop
   have htasks : loop.s.tasks = (enter st1 t true c reason ended).s.tasks := by
     rw [← hl]
-    exact forIn_inv (β := Stepping) _ _ _ (fun p => p.s.tasks = (enter st1 t true c reason ended).s.tasks) rfl
-      (fun e p hp => hp)
+    exact rerunTail_tasks _ _ _ _ _ _
   refine ⟨?_, loop.s.lastEffect + 1, ?_⟩
   · show key ((emit loop _).2.s.tasks.getD ti default) = key t
     rw [emit_tasks, htasks, hframe.key_eq ti, hget]

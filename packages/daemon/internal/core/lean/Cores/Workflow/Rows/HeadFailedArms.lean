@@ -43,17 +43,19 @@ theorem impl_fields (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : PlanCo
   let P := prefixOf s at_ T
   let why := headFailedWords s.issue T.id hf.head hf.kind
   let target := (returnPlace T 0).1
-  let T1 : Task := { T with «at» := target, state := TaskRunning, wait := "", pass := T.pass + 1, passedHead := "" }
+  let again := target == T.«at»
+  let T1 : Task := { T with «at» := target, state := TaskRunning, wait := "", pass := T.pass + 1, passedHead := "",
+                            reruns := if again = true then T.reruns + 1 else 0 }
   let ct := countRound P.s T1 (ownPull T) T.«at»
   obtain ⟨hcid, hcat, -, -, hcline⟩ := countRound_key P.s T1 (ownPull T) T.«at»
   obtain ⟨hcp, hcs, hcw⟩ := countRound_fields P.s T1 (ownPull T) T.«at»
   let E := enter { P with s.tasks := putTask P.s.tasks ti ct.1 } ct.1 true default why default
-  let L := Id.run (forIn ct.2 E fun e r => pure (ForInStep.yield (emit r e).2))
+  let L := rerunTail E P.effects.length T.id ct.1 again ct.2
   let R := endFailedRun L (openRunOf s T) target
   have hout : branches s at_ hf = (R.s, R.effects) := by
     unfold branches
     simp only [hTti, htidef, himp, ↓reduceIte]
-    rfl
+    exact implCode_eq P ti ct.1 ct.2 again T.id why (openRunOf s T) target
   rw [hout]
   have hs : stepAt ct.1 ct.1.«at» = stepAt T target := by
     rw [hcat, stepAt_congr hcline]; exact stepAt_congr rfl _
@@ -74,7 +76,7 @@ theorem impl_fields (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : PlanCo
   have hRt : R.s.tasks = E.s.tasks := by
     show (endFailedRun L _ _).s.tasks = _
     rw [(endFailedRun_spec L _ _).1]
-    exact (emitTells isDefect (fun e h => quiet_defect h) ct.2 (countRound_tells P.s T1 (ownPull T) T.«at») E).1
+    exact rerunTail_tasks _ _ _ _ _ _
   rw [hRt]
   obtain ⟨hp, hst, hw⟩ := hent
   refine ⟨hp.trans (hcp.trans rfl), ?_, ?_⟩
@@ -100,7 +102,7 @@ theorem end_last (s : State) (at_ : Core.Time) (hf : HeadFailed) (hrun : HasOpen
   simp only [hTti]
   by_cases himp : implements T = true
   · obtain ⟨r, hr, hre⟩ := openRunOf_some s T hrun (returnPlace T 0).1
-    simp only [himp, ↓reduceIte, hr]
+    simp only [himp, ↓reduceIte, hr, implCode_eq]
     exact ⟨_, (endFailedRun_last _ r _).trans (by rw [← hre]; rfl)⟩
   · obtain ⟨r, hr, hre⟩ := openRunOf_some s T hrun 0
     have himp' : implements T = false := by simpa using himp

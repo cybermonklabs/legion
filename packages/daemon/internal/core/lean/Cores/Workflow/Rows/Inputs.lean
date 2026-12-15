@@ -1,4 +1,4 @@
-import Cores.Workflow.Rows.Effects
+import Cores.Workflow.Rows.StartsExact
 import Cores.Workflow.Rows.EnterFields
 import Cores.Workflow.Rows.LastImpl
 
@@ -72,7 +72,7 @@ theorem returnInput_eq (st : Stepping) (id : String) (place : Int64) (why : Fail
     (carried : Handoff) (reason : String) :
     returnInput st id place why counts carried reason =
       let X := st.s.tasks.getD (taskIndex st.s.tasks id).1 default
-      let X1 := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
+      let X1 := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1, reruns := 0 }
       let ct := if counts = true then countRound st.s X1 (ownPull X1) X.«at» else (X1, [])
       inputTail st id ct.1 ct.2 why carried reason := by
   unfold returnInput inputTail
@@ -98,18 +98,6 @@ theorem setAgentWaitFailure_tasks (st : Stepping) (ep : Core.EffectID) (why : Fa
         · intro hr
           simp [ForInStep.val] at hr)) r heq
   · exact ⟨rfl, rfl⟩
-
-theorem countP_set_same {α : Type} [Inhabited α] (p : α → Bool) :
-    ∀ (l : List α) (i : Nat) (v : α), p v = p (l.getD i default) → (l.set i v).countP p = l.countP p
-  | [], _, _, _ => rfl
-  | x :: xs, 0, v, h => by
-    simp only [List.set_cons_zero, List.countP_cons]
-    simp only [List.getD_cons_zero] at h
-    rw [h]
-  | x :: xs, i + 1, v, h => by
-    simp only [List.set_cons_succ, List.countP_cons]
-    simp only [List.getD_cons_succ] at h
-    rw [countP_set_same p xs i v h]
 
 /-- Marking an owed start failed keeps every count of effects that reads only their kind and task. -/
 theorem countP_oweFailedFrom (p : Effect → Bool) (hp : ∀ (e : Effect) (w : FailedInput), p { e with owe.failed := w } = p e)
@@ -151,6 +139,44 @@ theorem emitTells (p : Effect → Bool) (hp : ∀ e, (e.kind = EffectPost ∨ e.
   show count p (emit r e).2 = count p x
   rw [count_emit, hp { e with id := r.s.lastEffect + 1 } (h e he), hr.2]
   simp
+
+theorem rerunTells_quiet (s : State) (t : Task) (again : Bool) : Quiet (rerunTells s t again).2 := by
+  unfold rerunTells
+  dsimp only
+  repeat' split
+  all_goals
+    intro e he
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at he
+    try (subst he; exact Or.inr (Or.inl rfl))
+
+theorem isStart_fresh (i : String) (e : Effect) : isStart i { e with owe.fresh := true } = isStart i e := rfl
+
+theorem isDefect_fresh (e : Effect) : isDefect { e with owe.fresh := true } = isDefect e := rfl
+
+/-- Marking a start fresh keeps every count of effects that does not read `owe.fresh`. -/
+theorem count_markFresh (p : Effect → Bool) (hp : ∀ e : Effect, p { e with owe.fresh := true } = p e)
+    (st : Stepping) (owed : Nat) (id : String) : count p (markFresh st owed id) = count p st := by
+  obtain ⟨ws, cw, h⟩ := markFresh_eq st owed id
+  rw [h]
+  exact countP_oweFreshFrom p hp _ _ _
+
+/-- What a return writes after its entry keeps the tasks and every count of effects that reads neither
+`owe.fresh` nor a quiet effect. -/
+theorem rerunTail_spec (p : Effect → Bool)
+    (hq : ∀ e, (e.kind = EffectPost ∨ e.kind = EffectNotice ∨ e.kind = EffectTell) → p e = false)
+    (hp : ∀ e : Effect, p { e with owe.fresh := true } = p e) (E : Stepping) (owed : Nat) (id : String) (t : Task)
+    (again : Bool) (tells : List Effect) (h : Quiet tells) :
+    (rerunTail E owed id t again tells).s.tasks = E.s.tasks ∧ count p (rerunTail E owed id t again tells) = count p E := by
+  have hQ : Quiet (tells ++ (rerunTells E.s t again).2) := fun e he => by
+    rcases List.mem_append.mp he with he | he
+    · exact h e he
+    · exact rerunTells_quiet E.s t again e he
+  refine ⟨rerunTail_tasks _ _ _ _ _ _, ?_⟩
+  unfold rerunTail tellsLoop
+  rw [(emitTells p hq _ hQ _).2]
+  split
+  · exact count_markFresh p hp E owed id
+  · rfl
 
 /-- What one input's tail leaves: only the input's index written, its key the one it was written with,
 no defect recorded, the input's start owed or held, and no task's start removed. -/
@@ -279,7 +305,7 @@ theorem returnInput_spec (st : Stepping) (id : String) (place : Int64) (why : Fa
   intro out X
   have heq := returnInput_eq st id place why counts carried reason
   rw [hkk] at heq
-  let X1 : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
+  let X1 : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1, reruns := 0 }
   let ct := if counts = true then countRound st.s X1 (ownPull X1) X.«at» else (X1, [])
   have hct : ct.1.id = X.id ∧ ct.1.«at» = place ∧ ct.1.pass = X.pass + 1 ∧
       ct.1.rounds = X.rounds + (if counts then 1 else 0) ∧ ct.1.line = X.line ∧ Quiet ct.2 ∧
