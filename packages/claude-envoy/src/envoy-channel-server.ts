@@ -187,6 +187,7 @@ import {
   INBOX_RECEIPTS_VARIABLE,
   INBOX_STOP_VARIABLE,
   INBOX_VARIABLE,
+  InboxDropError,
   InboxGiveUpError,
   InboxUnrecordedSendError,
 } from "./legion-inbox"
@@ -2465,7 +2466,12 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * a person's Send's frame (`PersonSendFailedError`), a turn or its card, never carries the Send's
    * words into the session, since the frame's summary is those words: where the transcript holds a
    * row of the Send, the session has it, so no notice is shown and the frame is recorded as shown;
-   * otherwise the notice names the Send's message and attempt in place of its words.
+   * otherwise the notice names the Send's message and attempt in place of its words. Where the
+   * bridge's last answer of the Send's line, its answer to the line or the refused line of its hold,
+   * named Claude Code's lasting drop of it (`InboxDropError`, `InboxGiveUpError.drop`), the router
+   * first posts the Send's error reply on Dispatch (`UserTurnRouter.answerGivenUp`): the hook or
+   * prompt check that dropped every line can drop the notice too, so only Dispatch tells the
+   * person, and a reply Dispatch holds reports the frame whether or not the notice is shown.
    */
   const reportFailed = async (
     sessionID: string,
@@ -2482,14 +2488,22 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       )
       return await ledger.recordDeliveredFor(sessionID, envelope)
     }
+    const { cause } = error
+    const drop =
+      cause instanceof InboxDropError || cause instanceof InboxGiveUpError ? cause.drop : undefined
+    const replied =
+      drop !== undefined &&
+      identity.id === sessionID &&
+      (await routing?.router.answerGivenUp?.(send, drop)) === true
     // In place of the words, which Dispatch keeps, the message and attempt `dispatch read` shows
     // them by.
     const summary = `a person's message, Dispatch message ${send.id} attempt ${send.attempt}; its words are not shown here`
-    return await ledger.liveFailed(
+    const told = await ledger.liveFailed(
       sessionID,
       { ...envelope, payload_summary: summary },
-      error.cause,
+      cause,
     )
+    return replied || told
   }
 
   /** `error`, a failure of `frame`, as the failure of the person's Send the frame is

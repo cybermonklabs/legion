@@ -70,6 +70,7 @@ import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { NativeSendText } from "./claude-transcript"
 import type { ChannelNotificationOutcome } from "./envoy-channel-server"
 import {
+  type InboxDrop,
   type InboxHold,
   InboxLegacyConflictError,
   type InboxNotifier,
@@ -265,6 +266,16 @@ export const NATIVE_WRITE_UNKNOWN_REPLY =
  *  without a reason settles the attempt failed and clears its hold. */
 export const NATIVE_WRITE_REFUSED_REPLY =
   "Claude Code did not run this message: the session never took it. Send it again to run it."
+
+/** The error reply of a Send whose frame was given up (`UserTurnRouter.answerGivenUp`) after the
+ *  Legion bridge's last answer of its line, an answer not taken or the refused line of its hold,
+ *  named Claude Code's lasting drop of it (`InboxDrop`), by that drop. A reply without a reason
+ *  settles the attempt failed and clears its hold, so no later Send waits behind it. */
+export const GIVEN_UP_REPLIES: Readonly<Record<InboxDrop, string>> = {
+  hook: "Claude Code did not run this message: a hook in the session blocked it each time it was offered. Send it again to run it.",
+  prompt_check:
+    "Claude Code did not run this message: it refused it each time before the turn began. Send it again to run it.",
+}
 
 /** The error reply of a Send the Legion bridge withdrew at a Stop, with the Stop's words
  *  `reason`: a withdrawal the bridge answered on the Send's own line, or sent later as its
@@ -619,6 +630,13 @@ export interface UserTurnRouter {
    *  unwritten attempt can qualify again after restart or deferral; a saved outcome or live
    *  host hold cannot. Dispatch still decides whether to accept. */
   withdrawalCandidate?(rendered: RenderInboundResult): DispatchDelivery | undefined
+  /** Posts the error reply of the person's Send `delivery` names (`GIVEN_UP_REPLIES`), whose frame
+   *  the relay or the Legion bridge gave up after the bridge's last answer of its line named Claude
+   *  Code's lasting drop `drop` of it, and records that Dispatch holds the attempt's outcome. It posts
+   *  nothing where this session holds no unsettled reservation of the attempt, or holds its write,
+   *  a write it cannot tell, a Stop's withdrawal or the Send itself. Answers whether Dispatch holds
+   *  the reply; a post that fails is a warning. A host whose Sends never reach a bridge has none. */
+  answerGivenUp?(delivery: DispatchDelivery, drop: InboxDrop): Promise<boolean>
   /** Takes one of the mod's events, to recognise the row each delivered message turned out to
    *  be, which tags that row on the live view's frames. */
   observe(event: ModEvent): void
@@ -2311,6 +2329,27 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       )
         return undefined
       return delivery
+    },
+    answerGivenUp(delivery, drop) {
+      const key = handledAttemptKey(delivery.id, delivery.attempt)
+      return actOnAttempt(key, async () => {
+        if (
+          !state.canRecover(key) ||
+          state.nativeWritten(key) ||
+          state.nativeUnknown(key) ||
+          state.withdrawal(key) !== undefined ||
+          holdsAttempt(key)
+        ) {
+          return false
+        }
+        try {
+          await errorReplyRecorded(delivery, GIVEN_UP_REPLIES[drop], recordReply)
+          return true
+        } catch (error) {
+          warn(replyWarning(delivery.id, error))
+          return error instanceof ReplyNotRecordedError
+        }
+      })
     },
     async prepare(rendered, checkRecipient, startHandoff, frameOptions) {
       const acceptingSessionId = options.sessionId()

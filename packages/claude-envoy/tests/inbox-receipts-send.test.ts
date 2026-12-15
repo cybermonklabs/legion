@@ -1,11 +1,14 @@
 import { afterEach, expect, test } from "bun:test"
 import { once } from "node:events"
 import { mkdir, open, rm, stat, writeFile } from "node:fs/promises"
-import { createServer, type Server, type Socket } from "node:net"
+import { connect, createServer, type Server, type Socket } from "node:net"
 import { basename, dirname, join } from "node:path"
+import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { actOnAttempt, resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
@@ -85,7 +88,9 @@ interface Line {
  *  and keeping each receipts connection. `answerWith` changes the answer of the lines after it, and
  *  when they are answered. A stop line is answered stopped, and names the Send only while the
  *  bridge answers its line `withdrawn`. A card of an attempt, a line that names its rows and no
- *  message, is taken, or refused with `cardCode` where that is given. */
+ *  message, is taken, or refused with `cardCode` where that is given. `dropEach` has Claude Code
+ *  drop every prompt for good, as a hook that blocks each one does: a refusal with no code names
+ *  that lasting drop (`drop`), and the failure notice is refused so too. */
 async function bridge(
   path: string,
   code: string | undefined,
@@ -94,6 +99,7 @@ async function bridge(
 ) {
   let answering = code
   let gate = answered
+  let dropping: string | undefined
   let takes = 0
   const lines: Line[] = []
   const receipts: Socket[] = []
@@ -132,14 +138,22 @@ async function bridge(
         if (line.kind !== undefined) continue
         const cardRefused =
           cardCode !== undefined && line.message === undefined && line.legacy_uuid !== undefined
-        const take = !cardRefused && (line.message === undefined || answering === "ok")
+        const notice = line.content?.includes("message not shown") === true
+        const take =
+          !cardRefused &&
+          (line.message === undefined ? !(notice && dropping !== undefined) : answering === "ok")
         if (take && line.message !== undefined) takes += 1
+        const notTaken = {
+          ok: false,
+          error: "Claude Code did not take this delivery",
+          ...(dropping === undefined ? {} : { drop: dropping }),
+        }
         const answer = take
           ? { ok: true }
           : cardRefused
             ? { ok: false, code: cardCode }
-            : answering === undefined
-              ? { ok: false, error: "Claude Code did not take this delivery" }
+            : answering === undefined || line.message === undefined
+              ? notTaken
               : { ok: false, code: answering }
         const text = `${JSON.stringify({ id: line.id, ...answer })}\n`
         if (line.message === undefined || gate === undefined) socket.write(text)
@@ -177,9 +191,13 @@ async function bridge(
       answering = next
       gate = after
     },
+    dropEach: (drop: string | undefined) => {
+      dropping = drop
+    },
     settle: (about?: Line) => receipt({ kind: "settled" }, about),
-    refuse: (count: number, error = "the bridge proved the Send not taken") =>
-      receipt({ kind: "refused", count, error }),
+    /** A refused line, naming `drop` as the lasting drop it shows where that is given. */
+    refuse: (count: number, error = "the bridge proved the Send not taken", drop?: string) =>
+      receipt({ kind: "refused", count, error, ...(drop === undefined ? {} : { drop }) }),
     /** A refused line that says a Stop withdrew the Send, with the Stop's words. */
     withdraw: (count: number, error: string) =>
       receipt({ kind: "refused", count, error, withdrawn: true }),
@@ -220,7 +238,8 @@ const failedAtDispatch = new Set<string>()
 /** A pane session behind the bridge's inbox at `directory`, with a Dispatch that records each
  *  write of the Send's attempt. `nativeRows` are the user row ids the restore's read of Claude
  *  Code's transcript finds, or the read itself; `rowSync`, where given, is the server's sync of a
- *  Send's transcript row (`nativeRowSync`). */
+ *  Send's transcript row (`nativeRowSync`). With `dispatchReplies`, the router posts each reply
+ *  through the session's own reply route, to the Dispatch `DISPATCH_URL` names, and records none. */
 async function pane(
   directory: string,
   nativeRows?: ReadonlySet<string> | (() => Promise<ReadonlySet<string>>),
@@ -230,6 +249,7 @@ async function pane(
     holdSaves,
     replyPosts,
     rowSync,
+    dispatchReplies = false,
   }: {
     readonly stops?: boolean
     /** Gates the saves of a bridge's take (`saveLateWrites`, `confirmTake`). */
@@ -238,6 +258,7 @@ async function pane(
     readonly holdSaves?: SaveGate
     readonly replyPosts?: ReplyPosts
     readonly rowSync?: () => NativeRowSync
+    readonly dispatchReplies?: boolean
   } = {},
 ) {
   const lifetime = new AbortController()
@@ -298,7 +319,7 @@ async function pane(
           }),
       ...(stops ? { claudeStop: { inboxSocket: path, stopSocket: path } } : {}),
       ...(rowSync === undefined ? {} : { nativeRowSync: rowSync }),
-      router: (state, _reply, taken) => {
+      router: (state, channelReply, taken) => {
         router = createUserTurnRouter({
           state:
             takeSaves === undefined && holdSaves === undefined
@@ -311,7 +332,8 @@ async function pane(
                   saveInboxHolds: (holds: readonly InboxHold[]) =>
                     (holdSaves ?? new SaveGate()).run(() => state.saveInboxHolds(holds)),
                 }),
-          reply: async (target, result) => {
+          reply: async (target, result, acceptingSessionId) => {
+            if (dispatchReplies) return channelReply(target, result, acceptingSessionId)
             if (replyPosts !== undefined && replyPosts.mode !== "pass" && "error" in result) {
               replyPosts.held += 1
               if (replyPosts.mode === "hang") return new Promise<undefined>(() => undefined)
@@ -1539,10 +1561,222 @@ test("a person's Send the bridge refuses with no code counts toward the give-up:
     expect(inbox.notices()).toHaveLength(1)
     expect(inbox.notices()[0]?.content).toContain(`evt-${MESSAGE}-1`)
     expect(inbox.takes()).toBe(0)
+    // A refusal that names no lasting drop, an older bridge's among them, gets no error reply.
+    expect(session.replies).toEqual([])
   } finally {
     await session.close()
   }
 })
+
+/** The error reply of a Send the bridge answered not taken at each offer, by the lasting drop its
+ *  last answer names: the words the person reads on the Send's card. */
+const GIVEN_UP_REPLIES = {
+  hook: "Claude Code did not run this message: a hook in the session blocked it each time it was offered. Send it again to run it.",
+  prompt_check:
+    "Claude Code did not run this message: it refused it each time before the turn began. Send it again to run it.",
+} as const
+
+const LATER = "44444444-4444-4444-8444-444444444444"
+
+// A UserPromptSubmit hook that blocks every prompt, or a prompt check Claude Code fails each time,
+// leaves a person's Send unrun at each offer: the bridge answers each line not taken, naming that
+// lasting drop, and the relay gives the frame up at its third failed delivery. The plugin posts the
+// error reply that names the drop on the Send's attempt itself, never into the session, since the
+// same hook drops the failure notice too. A reply with no reason fails the attempt at Dispatch and
+// clears its hold, and it settles the attempt here: the frame is answered done though nobody was
+// shown the notice, a copy of it hands the bridge nothing, and a later Send runs.
+for (const drop of ["hook", "prompt_check"] as const) {
+  test(`a person's Send the bridge answers not taken with a lasting ${drop} drop at each of three offers gets the error reply that names the drop at the give-up, and never runs`, async () => {
+    const directory = scratch()
+    const inbox = await bridge(join(directory, "inbox.sock"), undefined)
+    inbox.dropEach(drop)
+    const session = await pane(directory)
+    try {
+      expect(await session.deliver(1)).toBe("nak")
+      expect(await session.deliver(2)).toBe("nak")
+      expect(session.replies).toEqual([])
+      expect(await session.deliver(3)).toBe("done")
+      const reply = GIVEN_UP_REPLIES[drop]
+      expect(session.posts).toEqual([["reply", { error: reply, followUp: false }]])
+      expect(inbox.notices()).toHaveLength(1)
+      expect(inbox.lines.filter((line) => line.content?.includes(reply))).toEqual([])
+      expect(inbox.sends()).toHaveLength(3)
+      expect(inbox.takes()).toBe(0)
+      const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+      expect(saved.receipt_states).toContainEqual([KEY, "confirmed"])
+
+      expect(await session.deliver(4)).toBe("done")
+      expect(inbox.sends()).toHaveLength(3)
+      expect(session.posts).toHaveLength(1)
+
+      inbox.dropEach(undefined)
+      inbox.answerWith("ok")
+      session.nats.emitRelay(SESSION, { ...personSend(LATER, 1), seq: 2, reply: "_INBOX.later" })
+      expect(await session.nats.settled("_INBOX.later")).toBe("done")
+      expect(inbox.lines.filter((line) => line.message === LATER)).toHaveLength(1)
+      expect(inbox.takes()).toBe(1)
+    } finally {
+      await session.close()
+    }
+  })
+}
+
+// A hook that drops a person's Send from Claude Code's queue while another turn runs leaves the
+// Send undecided first: the bridge answers each line undecided, and once the transcript shows the
+// drop it refuses the line on the receipts connection, naming the hook's drop. Each refusal fails
+// the frame, and the bridge's third gives it up: the plugin posts the hook's error reply, which
+// settles the attempt, so the frame is answered done though the hook drops the notice too. A
+// refused line that names no drop, as an older bridge's record holds none, posts nothing.
+for (const drop of ["hook", undefined] as const) {
+  test(`a person's Send the bridge holds undecided and then refuses ${drop === undefined ? "naming no drop" : `naming a lasting ${drop} drop`} at each of three offers ${drop === undefined ? "gets no error reply" : "gets the error reply that names the drop at the give-up"}`, async () => {
+    const directory = scratch()
+    const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+    if (drop !== undefined) inbox.dropEach(drop)
+    const session = await pane(directory)
+    try {
+      for (const offer of [1, 2, 3]) {
+        const settled = session.deliver(offer)
+        await until(`offer ${offer}'s hold saved`, async () => {
+          const holds = await session.savedHolds()
+          return inbox.sends().length >= offer && holds !== undefined && holds.length > 0
+        })
+        await inbox.refuse(offer, "Claude Code did not take this delivery", drop)
+        expect(await settled).toBe(offer < 3 ? "nak" : "done")
+        await until(
+          `offer ${offer}'s hold's end saved`,
+          async () => (await session.savedHolds()) === undefined,
+        )
+      }
+      expect(inbox.takes()).toBe(0)
+      if (drop === undefined) {
+        expect(session.replies).toEqual([])
+        return
+      }
+      expect(session.posts).toEqual([["reply", { error: GIVEN_UP_REPLIES[drop], followUp: false }]])
+      expect(inbox.notices()).toHaveLength(1)
+      const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+      expect(saved.receipt_states).toContainEqual([KEY, "confirmed"])
+    } finally {
+      await session.close()
+    }
+  })
+}
+
+// Only the relay's give-up posts the error reply: a Send a hook blocks at two offers and lets
+// through at the third runs once, and nothing says it failed.
+test("a person's Send the bridge answers not taken with a hook's drop at two offers and takes at the third runs once, with no error reply", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), undefined)
+  inbox.dropEach("hook")
+  const session = await pane(directory)
+  try {
+    expect(await session.deliver(1)).toBe("nak")
+    expect(await session.deliver(2)).toBe("nak")
+    inbox.answerWith("ok")
+    expect(await session.deliver(3)).toBe("done")
+    expect(inbox.sends()).toHaveLength(3)
+    expect(inbox.takes()).toBe(1)
+    expect(session.replies).toEqual([])
+    expect(inbox.notices()).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+/** A front to the Dispatch stand-in on `port` that cuts its first connection once a request
+ *  arrives on it, so nothing of that request reaches the stand-in, and joins each later connection
+ *  to the stand-in. `cut` answers how many it cut. */
+async function cutFirstConnection(
+  port: number,
+): Promise<{ readonly url: string; readonly cut: () => number }> {
+  let first = true
+  let cut = 0
+  const front = createServer((socket) => {
+    sockets.add(socket)
+    if (first) {
+      first = false
+      socket.once("data", () => {
+        cut += 1
+        socket.destroy()
+      })
+      return
+    }
+    const upstream = connect(port, "127.0.0.1")
+    sockets.add(upstream)
+    socket.pipe(upstream).pipe(socket)
+  })
+  servers.push(front)
+  front.listen(0, "127.0.0.1")
+  await once(front, "listening")
+  const address = front.address()
+  if (address === null || typeof address === "string") throw new Error("the front has no port")
+  return { url: `http://127.0.0.1:${address.port}`, cut: () => cut }
+}
+
+// The give-up's error reply goes through the session's own reply route, a keyed write that asks
+// Dispatch again under its key while Dispatch gives no answer: a 503, or a connection cut before
+// the request reached Dispatch, is asked again until the reply lands, once.
+for (const failure of ["answers 503", "cuts the connection"] as const) {
+  test(`the give-up's error reply to which Dispatch first ${failure} is asked again under its key until it lands`, async () => {
+    const posted: { readonly path: string; readonly key: string | null; readonly body: unknown }[] =
+      []
+    const dispatch = Bun.serve({
+      port: 0,
+      fetch: keyedLayer(async (request: Request) => {
+        const body = (await request.json()) as Record<string, unknown>
+        posted.push({
+          path: new URL(request.url).pathname,
+          key: request.headers.get(IDEMPOTENCY_KEY_HEADER),
+          body,
+        })
+        if (failure === "answers 503" && posted.length === 1) {
+          return Response.json({ error: "Dispatch is restarting" }, { status: 503 })
+        }
+        return Response.json({
+          message_id: MESSAGE,
+          attempt: 1,
+          state: "failed",
+          error: body["error"],
+        })
+      }),
+    })
+    try {
+      const { port } = dispatch
+      if (port === undefined) throw new Error("the Dispatch stand-in has no port")
+      const front = failure === "cuts the connection" ? await cutFirstConnection(port) : undefined
+      process.env["DISPATCH_URL"] = front?.url ?? `http://127.0.0.1:${port}`
+      process.env["DISPATCH_TOKEN"] = fixtureSecret("dsp")
+      const directory = scratch()
+      const inbox = await bridge(join(directory, "inbox.sock"), undefined)
+      inbox.dropEach("hook")
+      const session = await pane(directory, undefined, { dispatchReplies: true })
+      try {
+        expect(await session.deliver(1)).toBe("nak")
+        expect(await session.deliver(2)).toBe("nak")
+        expect(await session.deliver(3)).toBe("done")
+        const reply = {
+          path: `/api/v1/messages/${MESSAGE}/reply`,
+          body: {
+            actor: { kind: "session", id: SESSION },
+            attempt: 1,
+            error: GIVEN_UP_REPLIES.hook,
+          },
+        }
+        expect(posted.map(({ path, body }) => ({ path, body }))).toEqual(
+          failure === "answers 503" ? [reply, reply] : [reply],
+        )
+        expect(new Set(posted.map(({ key }) => key)).size).toBe(1)
+        expect(front?.cut() ?? 0).toBe(failure === "cuts the connection" ? 1 : 0)
+        const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+        expect(saved.receipt_states).toContainEqual([KEY, "confirmed"])
+      } finally {
+        await session.close()
+      }
+    } finally {
+      dispatch.stop(true)
+    }
+  })
+}
 
 // A person's Send that a guarded bridge holds back legacy_unknown comes back unresolved, and the
 // relay gives its frame up at its third delivery. That frame's summary is the Send's own words, so

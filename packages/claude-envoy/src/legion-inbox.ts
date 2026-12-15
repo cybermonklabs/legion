@@ -215,11 +215,16 @@ export interface InboxReceipts {
   ): Promise<ChannelNotificationOutcome>
 }
 
-/** The bridge's third refusal of a held delivery: it drops the frame, and the session is told. */
+/** The bridge's third refusal of a held delivery: it drops the frame, and the session is told.
+ *  `drop` is the lasting drop that refusal names (`InboxDrop`), where it names one. */
 export class InboxGiveUpError extends Error {
   override readonly name = "InboxGiveUpError"
 
-  constructor(id: string, reason: string) {
+  constructor(
+    id: string,
+    reason: string,
+    readonly drop?: InboxDrop,
+  ) {
     super(`the Legion bridge gave up delivery ${id} at its third refusal: ${reason}`)
   }
 }
@@ -233,6 +238,31 @@ export class InboxUnrecordedSendError extends Error {
   override readonly name = "InboxUnrecordedSendError"
 
   constructor(id: string, reason: string) {
+    super(`the Legion inbox refused delivery ${id}: ${reason}`)
+  }
+}
+
+/** The lasting drop a bridge names on its answer that Claude Code did not take a line, or on the
+ *  `refused` line of a held one (`drop`): `hook`, where a `UserPromptSubmit` hook dropped the line
+ *  from Claude Code's queue or blocked it at its turn's start, and `prompt_check`, where Claude Code
+ *  refused it at its prompt check. Claude Code never runs such a line again. An older bridge names
+ *  none, and a kind this plugin does not know reads as none. */
+export type InboxDrop = "hook" | "prompt_check"
+
+function lastingDrop(value: unknown): InboxDrop | undefined {
+  return value === "hook" || value === "prompt_check" ? value : undefined
+}
+
+/** The bridge's refusal of a line Claude Code dropped for good (`InboxDrop`), which reads as any
+ *  refusal does, and counts toward the give-up. */
+export class InboxDropError extends Error {
+  override readonly name = "InboxDropError"
+
+  constructor(
+    id: string,
+    readonly drop: InboxDrop,
+    reason: string,
+  ) {
     super(`the Legion inbox refused delivery ${id}: ${reason}`)
   }
 }
@@ -266,6 +296,7 @@ const ReceiptLineSchema = z.discriminatedUnion("kind", [
     count: z.number().int().positive(),
     error: z.string().optional(),
     withdrawn: z.boolean().optional(),
+    drop: z.string().optional(),
   }),
   z.object({
     kind: z.literal("transcript_unread"),
@@ -316,6 +347,8 @@ function refusal(
   if (markedSend && answer["ok"] === false && code === "frame_unrecorded") {
     return new InboxUnrecordedSendError(id, reason)
   }
+  const drop = lastingDrop(answer["drop"])
+  if (answer["ok"] === false && drop !== undefined) return new InboxDropError(id, drop, reason)
   return new Error(`the Legion inbox refused delivery ${id}: ${reason}`)
 }
 
@@ -348,7 +381,8 @@ function reopenWithTimer(reopen: () => void, ms: number): () => void {
  * reason; neither the relay ledger nor the inbox list should record that Claude Code saw the
  * message. A bridge's answer that whether Claude Code has the Send cannot be told
  * (`legacy_unknown`, `superseded`, `transcript_unread`) rejects with `InboxLegacyConflictError`.
- * Missing and refused answers still reject so the relay can send them again. `attemptRows` is
+ * Missing and refused answers still reject so the relay can send them again; a refusal that names
+ * Claude Code's lasting drop of the line (`drop`) rejects with `InboxDropError`. `attemptRows` is
  * the value of `INBOX_ATTEMPT_ROWS_VARIABLE`: the bridge takes an attempt's own row ids (`rows`,
  * `InboxRows`) only where it names `socketPath` itself, since a value inherited from an older
  * bridge's parent advertises nothing. A person's Send's line gives the time of its frame's
@@ -595,15 +629,20 @@ export function createInboxNotifier(
 
   /** Saves what the bridge's `refused` line of `hold` changes. A hold no frame holds ends once its
    *  host saved the refusal (`InboxReceiptsHost.refused`); a frame's hold ends at once and rejects
-   *  its frame, but not a `frame_unrecorded` one below the third refusal, which the bridge keeps. */
+   *  its frame, but not a `frame_unrecorded` one below the third refusal, which the bridge keeps.
+   *  A line that names a lasting drop (`InboxDrop`) rejects the frame with it. */
   const refuse = async (hold: Hold, line: Extract<ReceiptLine, { kind: "refused" }>) => {
     const reason = line.error ?? "the bridge gave no reason"
-    const refusal = new Error(`the Legion inbox refused delivery ${hold.id}: ${reason}`)
+    const drop = lastingDrop(line.drop)
+    const refusal =
+      drop === undefined
+        ? new Error(`the Legion inbox refused delivery ${hold.id}: ${reason}`)
+        : new InboxDropError(hold.id, drop, reason)
     if (hold.code === undefined) {
       await host?.refused([hold.id, hold.uuid], reason, line.withdrawn === true)
       if (holds.get(holdKey(hold.id, hold.uuid)) === hold) await end(hold, refusal)
     } else if (line.count >= GIVE_UP_REFUSAL) {
-      await end(hold, new InboxGiveUpError(hold.id, reason))
+      await end(hold, new InboxGiveUpError(hold.id, reason, drop))
     } else if (hold.code !== "frame_unrecorded") {
       await end(hold, refusal)
     }
