@@ -86,8 +86,9 @@ def linux_tool(name, repository, target, arm64 = True, row = True):
     the target platform's CPU. A host other than Linux resolves it only for analysis: a test that
     runs it is not built there. Without an arm64 build (arm64 = False) it is compatible with
     x86_64 alone, so a test that holds it is skipped on an arm64 platform rather than run on a
-    binary the machine cannot execute. With row, `name`_row is that repository's
-    ci_tools_row.txt, the line naming the release it holds (bazel/ci_tools.bzl)."""
+    binary the machine cannot execute; such a test also carries the x86_64 tag, which is what sends
+    it to an x86_64 leg of CI (.github/scripts/ci-targets). With row, `name`_row is that
+    repository's ci_tools_row.txt, the line naming the release it holds (bazel/ci_tools.bzl)."""
     for suffix, wanted in [("", target)] + ([("_row", "ci_tools_row.txt")] if row else []):
         amd64 = "@%s_linux_amd64//:%s" % (repository, wanted)
         if not arm64:

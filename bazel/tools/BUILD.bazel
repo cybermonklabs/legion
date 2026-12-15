@@ -172,35 +172,37 @@ linux_tool(
 # Each tool's control: under with-tools.sh, the program its name answers to is the declared runfile
 # (a program of that name first on the PATH the test is given answers nothing), it runs, and it
 # prints the release its row pins; the go tool also reads its modules from the declared tree alone,
-# and each nats-server prints the release its variable names (tools.test.sh). A test per tool, so
-# each runs again only when its own tool changes, and the x86_64-only Oh My Pi's is skipped on
-# arm64.
+# each nats-server prints the release its variable names, and Quint simulates on its pinned
+# evaluator (tools.test.sh). A test per tool, so each runs again only when its own tool changes.
+# Oh My Pi has an x86_64 build alone: its control carries the x86_64 tag, which sends it to an
+# x86_64 leg (.github/scripts/ci-targets), as every test that runs that tool must.
 [
     tool_harness_test(
         name = "tool_%s_test" % tool,
         src = "tools.test.sh",
-        args = [tool] + (["$(rlocationpath :%s_row)" % tool] if row else []),
-        data = [":%s_row" % tool] if row else [],
+        args = [tool] + ["$(rlocationpath :%s_row)" % row for row in rows],
+        data = [":%s_row" % row for row in rows],
+        tags = tags,
         tools = [tool],
     )
-    for tool, row in [
-        ("actionlint", True),
-        ("bazel", True),
-        ("changie", True),
-        ("crane", True),
-        ("docker_compose_2_12_2", True),
-        ("claude", True),
-        ("codex", True),
-        ("go", False),
-        ("helm", True),
-        ("jj", True),
-        ("lean", True),
-        ("nats_servers", False),
-        ("omp", True),
-        ("pulumi", True),
-        ("quint", True),
-        ("shellcheck", True),
-        ("squawk", True),
+    for tool, rows, tags in [
+        ("actionlint", ["actionlint"], []),
+        ("bazel", ["bazel"], []),
+        ("changie", ["changie"], []),
+        ("claude", ["claude"], []),
+        ("codex", ["codex"], []),
+        ("crane", ["crane"], []),
+        ("docker_compose_2_12_2", ["docker_compose_2_12_2"], []),
+        ("go", [], []),
+        ("helm", ["helm"], []),
+        ("jj", ["jj"], []),
+        ("lean", ["lean"], []),
+        ("nats_servers", [], []),
+        ("omp", ["omp"], ["x86_64"]),
+        ("pulumi", ["pulumi"], []),
+        ("quint", ["quint", "quint_evaluator"], []),
+        ("shellcheck", ["shellcheck"], []),
+        ("squawk", ["squawk"], []),
     ]
 ]
 

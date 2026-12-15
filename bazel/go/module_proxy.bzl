@@ -15,10 +15,14 @@ The action copies the srcs (go.work, go.work.sum, each go.mod and go.sum) into a
 their workspace paths and runs, with the SDK rules_go selects for go.work, `go mod download` in
 workspace mode at the root and, with GOWORK=off, in each directory holding a go.mod: the modules a
 build of the workspace reads, and those a build of one module alone reads. go verifies every
-download against the go.sum entries of those files, so the tree holds no byte they do not name.
-It then keeps the .info, .mod and .zip files of the download cache, the form a GOPROXY serves.
-The action reads proxy.golang.org (requires-network); the bytes it keeps are those the go.sum
-files pin, so its key is a sound key for them.
+module zip and go.mod it downloads against the go.sum entries of those files, and the action fails
+where go added or changed any entry of them, so the tree holds no module the checked-in sums do
+not pin. It keeps the .mod and .zip files of the download cache, the form a GOPROXY serves, and
+writes each .info as {"Version":"<version>"} alone: the proxy's .info also carries a time and the
+module's VCS origin, which no checksum covers and no build reads.
+The action reads proxy.golang.org (requires-network), with the host's shell, coreutils and
+certificate roots, which its key does not hold; the bytes it keeps are those the sums pin, so its
+key is a sound key for them.
 
 go_module_proxy_repository: a repository whose one target, :proxy, is that tree. The target is a
 build action's all the same; it sits in a repository of its own so that its runfiles are outside
@@ -40,7 +44,8 @@ for pair in "$@"; do
 done
 export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOOLCHAIN=local \\
   GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB= GONOPROXY= GOPRIVATE= \\
-  GOINSECURE= HOME="$work/home" GOPATH="$work/path"
+  GOINSECURE= GOENV=off GOWORK= HOME="$work/home" GOPATH="$work/path"
+cp -R "$work/src" "$work/declared"
 cd "$work/src"
 if [ -f go.work ]; then
   "$go" mod download
@@ -48,11 +53,21 @@ fi
 while IFS= read -r mod; do
   (cd "${mod%/go.mod}" && GOWORK=off "$go" mod download)
 done < <(find . -name go.mod | LC_ALL=C sort)
+if ! diff -r "$work/declared" "$work/src" >&2; then
+  echo "go_module_proxy: go mod download added or changed the sums above; the tree holds only modules the checked-in go.sum and go.work.sum files pin, so run go mod tidy and commit them" >&2
+  exit 1
+fi
 download=$GOMODCACHE/cache/download
 mkdir -p "$out"
 cd "$download"
-find . -path ./sumdb -prune -o -type f \\( -name '*.info' -o -name '*.mod' -o -name '*.zip' \\) -print0 \\
+find . -path ./sumdb -prune -o -type f \\( -name '*.mod' -o -name '*.zip' \\) -print0 \\
   | xargs -0 cp --parents -t "$out"
+find . -path ./sumdb -prune -o -type f -name '*.info' -print | while IFS= read -r info; do
+  version=$(sed -n 's/^{"Version":"\\([^"]*\\)".*/\\1/p' "$info")
+  [ -n "$version" ] || { echo "go_module_proxy: $info names no Version" >&2; exit 1; }
+  mkdir -p "$out/${info%/*}"
+  printf '{"Version":"%s"}\\n' "$version" > "$out/$info"
+done
 """
 
 def _go_module_proxy_impl(ctx):

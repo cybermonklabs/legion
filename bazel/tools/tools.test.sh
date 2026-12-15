@@ -41,24 +41,30 @@ declared() {
   esac
 }
 
-# prints <wanted> <command...>: the command exits 0 and its output names <wanted>.
+# prints <wanted> <command...>: the command exits 0 and its output names <wanted> as a whole
+# version: not followed or preceded by another digit or dot, so 3.20.2 does not match 3.20.20.
 prints() {
-  local wanted=$1 out
+  local wanted=$1 out pattern
   shift
   out=$("$@" 2>&1) || fail "$* exited $?: $out"
-  case $out in
-    *"$wanted"*) echo "tools.test.sh $tool: $* printed: $out" ;;
-    *) fail "$* printed '$out', which does not name $wanted" ;;
-  esac
+  pattern="(^|[^0-9.])${wanted//./\\.}([^0-9.]|$)"
+  if [[ $out =~ $pattern ]]; then
+    echo "tools.test.sh $tool: $* printed: $out"
+  else
+    fail "$* printed '$out', which does not name $wanted"
+  fi
 }
 
-# names <variable> <program>: the variable holds the path PATH answers for the program.
+# names <variable> <program>: the variable is set, and holds the runfile PATH answers for the
+# program.
 names() {
-  local value=${!1:-}
-  [ "$value" = "$(declared "$2")" ] || fail "$1 is '$value', not $(declared "$2")"
+  local value=${!1:-} found
+  [ -n "$value" ] || fail "$1 is unset"
+  found=$(declared "$2") || exit 1
+  [ "$value" = "$found" ] || fail "$1 is '$value', not $found"
 }
 
-release=${version%%-*}
+release=$version
 case $tool in
   actionlint) declared actionlint >/dev/null && prints "$release" actionlint -version ;;
   bazel) declared bazel >/dev/null && prints "$release" bazel --version ;;
@@ -85,7 +91,8 @@ case $tool in
   jj) declared jj >/dev/null && prints "$release" jj --version ;;
   omp)
     names LEGION_TEST_OMP omp
-    prints "$release" omp --version
+    # The fork prints the upstream release it is built from: omp/18.18.6 for 18.18.6-sami.<date>.
+    prints "${version%%-*}" omp --version
     ;;
   pulumi)
     declared pulumi >/dev/null
@@ -95,11 +102,17 @@ case $tool in
   quint)
     declared quint >/dev/null
     prints "$release" quint --version
+    [ "$#" -ge 3 ] || fail "no evaluator row file"
+    read -r _ evaluator _ <"$runfiles/$3" || fail "cannot read the evaluator row file $3"
     [ -n "${QUINT_HOME:-}" ] || fail "QUINT_HOME is unset"
     case $QUINT_HOME in "$runfiles"/*) ;; *) fail "QUINT_HOME is $QUINT_HOME, which is no runfile directory" ;; esac
-    evaluators=("$QUINT_HOME"/rust-evaluator-v*/quint_evaluator)
-    [ "${#evaluators[@]}" = 1 ] && [ -x "${evaluators[0]}" ] || fail "QUINT_HOME holds no one executable rust-evaluator-v*/quint_evaluator: ${evaluators[*]}"
-    echo "tools.test.sh $tool: QUINT_HOME holds ${evaluators[0]#"$QUINT_HOME"/}"
+    [ -x "$QUINT_HOME/rust-evaluator-v$evaluator/quint_evaluator" ] || fail "QUINT_HOME holds no executable rust-evaluator-v$evaluator/quint_evaluator"
+    # A simulation on the Rust backend runs that evaluator; Quint would fetch one it cannot find.
+    model=$TEST_TMPDIR/control.qnt
+    printf 'module control {\n  var n: int\n  action init = n'"'"' = 0\n  action step = n'"'"' = n + 1\n}\n' > "$model"
+    out=$(cd "$TEST_TMPDIR" && quint run --backend=rust --max-samples=1 --max-steps=2 --verbosity=1 "$model" 2>&1) || fail "quint run on the Rust backend failed: $out"
+    case $out in *"Fetching Rust evaluator"*) fail "Quint tried to fetch an evaluator: $out" ;; esac
+    echo "tools.test.sh $tool: quint run on the Rust backend with rust-evaluator-v$evaluator passed: $out"
     ;;
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
