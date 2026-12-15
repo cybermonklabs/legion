@@ -201,7 +201,7 @@ func checkTransition(pre, post modelState) error {
 			return err
 		}
 		carried := o
-		carried.Guarded, carried.Legacy, carried.Other = false, true, noProjected
+		carried.Guarded, carried.Legacy, carried.Other, carried.Concluded = false, true, noProjected, modelConcluded{}
 		return pullStep(pre, post, call.P, carried, false)
 	case "legacyObserve":
 		o, ok := pre.Projections[call.P]
@@ -212,7 +212,7 @@ func checkTransition(pre, post modelState) error {
 		for _, p := range modelPullRequests {
 			projection, settlement, legacy := pre.Projections[p], pre.Settlements[p], pre.LegacySettlements[p]
 			if p == call.P {
-				projection.Guarded, projection.Legacy, projection.Other = false, true, noProjected
+				projection.Guarded, projection.Legacy, projection.Other, projection.Concluded = false, true, noProjected, modelConcluded{}
 				if s.Claim.Present {
 					settlement.Generation++
 					settlement.Claim = modelClaim{}

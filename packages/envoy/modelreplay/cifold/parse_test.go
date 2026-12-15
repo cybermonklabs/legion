@@ -43,6 +43,9 @@ var scheduleNames = []string{
 	"aProvenanceConfirmationCommitsOneVersionAndDuplicatesCommitNoneTest",
 	"optionXGenerationsMatchBothEvidenceBranchesTest",
 	"aLegacyPrimaryTimestampClearsOnRecreationTest",
+	"aLegacyRecordFirstBridgedAfterTheFirstCommitIsGuardedTest",
+	"anOldReadIsNoProofForALateRecordTest",
+	"aConcludedOlderRunRearmsAQueuedPrimaryTest",
 }
 
 // scheduleCall is how a chain step's callee is driven: the leaf whose carrier it writes, the fields

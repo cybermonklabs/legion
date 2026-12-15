@@ -59,6 +59,7 @@ type storedSource struct {
 	Series      string                         `json:"series"`
 	Seq         uint64                         `json:"seq"`
 	LowestSeq   uint64                         `json:"lowest_seq"`
+	FirstSeq    uint64                         `json:"first_seq"`
 	Complete    bool                           `json:"complete"`
 	Record      cievidence.Record              `json:"record"`
 	Read        *cievidence.ReadPoint          `json:"read"`
@@ -70,6 +71,16 @@ type storedSource struct {
 	LowerBounds map[int64]uint64               `json:"lower_bounds"`
 	LastFull    map[int64]cievidence.CheckRun  `json:"last_full"`
 	Kept        *storedRange                   `json:"kept"`
+	// BridgedPulls and CarriedConflicts are the series' bridged pull requests and the carried
+	// concluded values it took as second completions (evidenceValue).
+	BridgedPulls     []string          `json:"bridged_pulls"`
+	CarriedConflicts []storedConcluded `json:"carried_conflicts"`
+}
+
+// storedConcluded is one carried conflict a series keeps: a run id and its exact conclusion.
+type storedConcluded struct {
+	ID         int64  `json:"id"`
+	Conclusion string `json:"conclusion"`
 }
 
 // storedSent is a head's sending state (sentValue), at its key or carried in a source series.
@@ -81,14 +92,15 @@ type storedSent struct {
 
 // storedHead is one read of a head's state: its newest source key's value, the kept revision's
 // text and the current revision's first-send text as stored (each a revision's compressed text,
-// which cievidence.DecodeRevision reads), the head's newest sending state, and the stream sequence
-// of the head's newest message of any key.
+// which cievidence.DecodeRevision reads), the head's newest sending state, the pull requests the
+// live series' written key holds, and the stream sequence of the head's newest message of any key.
 type storedHead struct {
 	found    bool
 	source   storedSource
 	keptText []byte
 	sentText []byte
 	sent     storedSent
+	written  []string
 	frontier uint64
 }
 
@@ -205,6 +217,18 @@ func readStoredHead(ctx context.Context, conn *nats.Conn, head cievidence.Head) 
 	}
 	if carried != nil && source.Sequence > sent.Sequence {
 		h.sent = *carried
+	}
+	if !h.present() {
+		return h, nil
+	}
+	written, ok, err := lastMessage(ctx, conn, prefix+"written."+h.source.Series)
+	if err != nil {
+		return h, err
+	}
+	if ok && len(written.Data) > 0 {
+		if err := json.Unmarshal(written.Data, &h.written); err != nil {
+			return h, fmt.Errorf("decode the series' written key %s: %w", written.Subject, err)
+		}
 	}
 	return h, nil
 }

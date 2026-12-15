@@ -23,12 +23,16 @@ func goGeneration(g int64) uint64 { return uint64(g - 1) }
 
 // frozenSnapshot is the snapshot (State.Hash) of the record projection o is: the byte stream the
 // build before writes, one check entry of the name's run (testdata/main-build's records and
-// TestTheSnapshotOfARecordTheBuildBeforeCanHoldIsItsSnapshot), followed, on a record this build
-// derived, by one entry for the other App's newest run (State.snapshot's other entries). The model's
-// records hold no suite and no commit status, so neither adds an entry.
+// TestTheSnapshotOfARecordTheBuildBeforeCanHoldIsItsSnapshot), then the entry of the concluded run
+// the projection stores, where it stores one, followed, on a record this build derived, by one
+// entry for the other App's newest run (State.snapshot's other entries). The model's records hold
+// no suite and no commit status, so neither adds an entry.
 func frozenSnapshot(o modelProjection) string {
 	h := sha256.New()
 	h.Write([]byte("check\x00" + checkName + "\x00" + strconv.FormatInt(o.ID, 10) + "\x00" + statusWords[o.Status] + "\x00" + o.Conclusion + "\x01"))
+	if o.Concluded.ID > 0 {
+		h.Write([]byte("concluded\x00" + checkName + "\x00" + strconv.FormatInt(o.Concluded.ID, 10) + "\x00" + o.Concluded.Conclusion + "\x01"))
+	}
 	if !o.Legacy && o.Other.ID > 0 {
 		h.Write([]byte("other\x00" + checkName + "\x00" + strconv.FormatInt(o.Other.ID, 10) + "\x00" + statusWords[o.Other.Status] + "\x00" + o.Other.Conclusion + "\x01"))
 	}

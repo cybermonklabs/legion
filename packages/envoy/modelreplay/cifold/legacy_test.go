@@ -24,13 +24,14 @@ import (
 // evidence bucket or head Writer.MarkVerified:
 //
 //   - legacyWrite: frozen main's marked webhook fold and time-free seal, on the real KV record,
-//     ignoring Ext on both sides of its hash and writing schema 1 without Ext.
+//     ignoring Ext on both sides of its hash and writing schema 1 without Ext or a concluded run.
 //   - legacyCarryMasked: frozen main-shaped MarkVerified (verify.go at 843acbaa181a3a27152f30c7c6799c7d97766d39),
-//     which reads the record into main's State (without Ext), stamps VerifiedRev and VerifiedStream
-//     and schema 1, and writes it back at the revision read, as rewriteAsEarlierRelease does.
+//     which reads the record into main's State (without Ext or a check's concluded run), stamps
+//     VerifiedRev and VerifiedStream and schema 1, and writes it back at the revision read, as
+//     rewriteAsEarlierRelease does.
 //   - legacyObserve: frozen main's reclaim-only pass on a claimed record, or ClaimSettlement and
 //     MarkSettled on an unclaimed one (cistore.go at 843acbaa181a3a27152f30c7c6799c7d97766d39).
-//     Both write main's State (schema 1, no Ext); only reclaim advances generation.
+//     Both write main's State (schema 1, no Ext, no concluded run); only reclaim advances generation.
 
 // mainSchema is the build before's recordSchema (cistore.go at 843acbaa181a3a27152f30c7c6799c7d97766d39).
 const mainSchema = 1
@@ -85,7 +86,7 @@ func (r *rig) ciStreamIdentity() (int64, error) {
 }
 
 // assertMainWire reports where pull request p's record in the CI bucket does not have the build
-// before's shape: schema 1 and no `ext` key on the wire.
+// before's shape: schema 1, and no `ext` key or `concluded` key of a check on the wire.
 func (r *rig) assertMainWire(p int64) (cistore.State, uint64, error) {
 	st, wire, rev, err := r.rawState(p)
 	if err != nil {
@@ -97,7 +98,30 @@ func (r *rig) assertMainWire(p int64) (cistore.State, uint64, error) {
 	if _, hasExt := wire["ext"]; hasExt || st.Ext != nil {
 		return cistore.State{}, 0, fmt.Errorf("pull request %d's legacy record still carries ext: %s", p, wire["ext"])
 	}
+	var checks map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(wire["checks"], &checks); err != nil {
+		return cistore.State{}, 0, fmt.Errorf("decode pull request %d's wire checks: %w", p, err)
+	}
+	for name, check := range checks {
+		if concluded, kept := check["concluded"]; kept || st.Checks[name].Concluded != (cistore.ConcludedRun{}) {
+			return cistore.State{}, 0, fmt.Errorf("pull request %d's legacy record still keeps %s's concluded run: %s", p, name, concluded)
+		}
+	}
 	return st, rev, nil
+}
+
+// withoutConcluded is checks as the frozen writer writes back the record it read: its Check
+// declares no Concluded, so each check's concluded run goes with the read.
+func withoutConcluded(checks map[string]cistore.Check) map[string]cistore.Check {
+	if checks == nil {
+		return nil
+	}
+	dropped := make(map[string]cistore.Check, len(checks))
+	for name, check := range checks {
+		check.Concluded = cistore.ConcludedRun{}
+		dropped[name] = check
+	}
+	return dropped
 }
 
 // frozenMainCheck and frozenMainState are the record shape of
@@ -289,10 +313,11 @@ func (r *replay) legacyWrite(p int64, o modelObservation) error {
 }
 
 // legacyCarryMasked reproduces frozen main's MarkVerified (verify.go at 843acbaa181a3a27152f30c7c6799c7d97766d39)
-// directly on the CI bucket by conditional KV Update: it drops Ext, sets Schema 1 and bumps
-// VerifiedRev and VerifiedStream, leaving generation and checks untouched, and asserts moved KV
-// revision, unchanged generation and primary check entries, schema 1, ext absent and zero new
-// evidence input. It never calls head Writer.MarkVerified, update or sealRecord.
+// directly on the CI bucket by conditional KV Update: it drops Ext and each check's concluded run,
+// sets Schema 1 and bumps VerifiedRev and VerifiedStream, leaving generation and every field that
+// build knew untouched, and asserts moved KV revision, exactly that record read back, schema 1, ext
+// and concluded absent and zero new evidence input. It never calls head Writer.MarkVerified, update
+// or sealRecord.
 func (r *replay) legacyCarryMasked(p int64) error {
 	beforeHead, err := r.head()
 	if err != nil {
@@ -310,6 +335,7 @@ func (r *replay) legacyCarryMasked(p int64) error {
 		return fmt.Errorf("legacyCarryMasked(%d): read CI stream identity: %w", p, err)
 	}
 	next := before
+	next.Checks = withoutConcluded(before.Checks)
 	next.Ext = nil
 	next.Schema = mainSchema
 	next.VerifiedStream = stream
@@ -334,9 +360,9 @@ func (r *replay) legacyCarryMasked(p int64) error {
 	if afterRev != written {
 		return fmt.Errorf("legacyCarryMasked(%d): read revision %d after write %d", p, afterRev, written)
 	}
-	if after.Generation != before.Generation || !reflect.DeepEqual(after.Checks, before.Checks) {
-		return fmt.Errorf("legacyCarryMasked(%d): moved generation (%d -> %d) or checks (%+v -> %+v)",
-			p, before.Generation, after.Generation, before.Checks, after.Checks)
+	if after.Generation != before.Generation || !reflect.DeepEqual(after, next) {
+		return fmt.Errorf("legacyCarryMasked(%d): moved generation (%d -> %d) or a field the build before knew: wrote %+v, read %+v",
+			p, before.Generation, after.Generation, next, after)
 	}
 	afterHead, err := r.head()
 	if err != nil {
@@ -349,11 +375,12 @@ func (r *replay) legacyCarryMasked(p int64) error {
 }
 
 // legacyObserve reproduces frozen main's native summary pass directly on the raw KV. A claimed
-// record is reclaimed (+1 generation, clear claim, drop Ext); its cached generation then fails
-// ClaimSettlement's CAS, so that pass publishes nothing. An unclaimed ready record claims,
-// publishes to main's own channel and marks at its unchanged generation. Settled/overflowed
-// records are refused, as main's due and readiness checks require. No head-store transition,
-// update or sealRecord compatibility path substitutes for these frozen conditional KV writes.
+// record is reclaimed (+1 generation, clear claim, drop Ext and each concluded run); its cached
+// generation then fails ClaimSettlement's CAS, so that pass publishes nothing. An unclaimed ready
+// record claims at frozen main's hash, publishes to main's own channel and marks at its unchanged
+// generation, with neither Ext nor a concluded run. Settled/overflowed records are refused, as
+// main's due and readiness checks require. No head-store transition, update or sealRecord
+// compatibility path substitutes for these frozen conditional KV writes.
 func (r *replay) legacyObserve(p int64) error {
 	beforeHead, err := r.head()
 	if err != nil {
@@ -374,6 +401,7 @@ func (r *replay) legacyObserve(p int64) error {
 	r.virtual.advance(beforePass)
 	if st.Claim != nil {
 		next := st
+		next.Checks = withoutConcluded(st.Checks)
 		next.Claim = nil
 		next.Generation++
 		next.Ext = nil
@@ -405,6 +433,7 @@ func (r *replay) legacyObserve(p int64) error {
 		return nil
 	}
 	claimed := st
+	claimed.Checks = withoutConcluded(st.Checks)
 	claimed.Ext = nil
 	claimed.Schema = mainSchema
 	hash := claimed.Hash()
@@ -558,6 +587,73 @@ func TestFrozenMainClassOnlyWriteDropsExtWithoutRearming(t *testing.T) {
 				t.Logf("negative control rejected as intended: %v", generationErr)
 			} else if generationErr != nil {
 				t.Fatal(generationErr)
+			}
+		})
+	}
+}
+
+// The frozen writers that read a record through this build's State keep no concluded run. A skipped
+// primary above a failed run is the one record of this rig that holds a concluded run under a
+// completed primary, which legacyObserve needs; the model reaches no such record.
+func TestAFrozenWriteKeepsNoConcludedRun(t *testing.T) {
+	for _, write := range []string{"legacyCarryMasked", "legacyObserve", "legacyObserve of a claimed record"} {
+		t.Run(write, func(t *testing.T) {
+			r := &replay{rig: newRig(t), emittedCount: map[int64]uint64{}, legacyPublished: map[int64]*legacyPublication{}}
+			for _, run := range []struct {
+				id    int64
+				state modelRunState
+			}{
+				{1, modelRunState{Status: statusCompleted, Conclusion: conclusionFailure}},
+				{2, modelRunState{Status: statusCompleted, Conclusion: "skipped"}},
+			} {
+				ctx, cancel := call()
+				err := r.store.Record(ctx, observationOf(run.id, run.state, "1", false))
+				cancel()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The loop's first send writes the head's source key before it waits in the gate, so
+			// only once it waits does the frozen write alone own the evidence frontier it checks.
+			select {
+			case <-r.gate.calls:
+			case <-time.After(stepWait):
+				t.Fatal("no revision send for the fixture's observations")
+			}
+			claimed := write == "legacyObserve of a claimed record"
+			if claimed {
+				r.virtual.advance(beforePass)
+				if n, err := r.runPass(true); err != nil || n != 1 {
+					t.Fatalf("the crashing pass published %d settlements (%v), want 1", n, err)
+				}
+			}
+			before, _, _, err := r.rawState(1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := cistore.ConcludedRun{CheckRunID: 1, Conclusion: conclusionFailure, URL: runURL(1), ObservedAt: completedAt(1).Format(time.RFC3339)}
+			if before.Checks[checkName].Concluded != want || (before.Claim != nil) != claimed || before.SettledEmitted {
+				t.Fatalf("the fixture is not an unsettled derived record keeping run 1's failure below its skipped run (claimed %t): %+v", claimed, before)
+			}
+			switch write {
+			case "legacyCarryMasked":
+				err = r.legacyCarryMasked(1)
+			default:
+				err = r.legacyObserve(1)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, _, _, err := r.rawState(1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantGeneration := before.Generation
+			if claimed {
+				wantGeneration++
+			}
+			if after.Generation != wantGeneration || (r.legacyPublished[1] != nil) != (write == "legacyObserve") {
+				t.Fatalf("%s moved generation %d -> %d, want %d, and published %+v on main's channel", write, before.Generation, after.Generation, wantGeneration, r.legacyPublished[1])
 			}
 		})
 	}

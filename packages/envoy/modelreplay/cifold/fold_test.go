@@ -1,9 +1,9 @@
 // Package cifold replays the traces of the concrete model ci-fold (tests/models/ci-fold/ci_fold.qnt,
 // module ci_fold, NORMALIZE = false) against Envoy's CI evidence fold (internal/cistore) on a real
-// NATS server: 15 deterministic scripted schedules parsed from the model itself, and 12 sampled
+// NATS server: 18 deterministic scripted schedules parsed from the model itself, and 12 sampled
 // traces covering all 20 leaves. Each step dispatches on the model's mbtStep.leaf carrier and
-// checks Go's evidence record, revisions, per-PR projections, settlements, snapshots and dedupe
-// identities against independent predictions from the model.
+// checks Go's evidence record, revisions, per-PR projections with their stored concluded runs,
+// settlements, snapshots and dedupe identities against independent predictions from the model.
 package cifold
 
 import (
@@ -154,6 +154,8 @@ func replayTrace(t *testing.T, d decodedTrace) {
 		seqs:            map[int64]uint64{0: 0},
 		series:          map[int64]string{},
 		boundaries:      map[int64]uint64{},
+		modelBoundaries: map[int64]int64{},
+		answers:         map[int64]map[int64]modelRunState{},
 		emittedCount:    map[int64]uint64{},
 		dedupeSnapshot:  map[string]string{},
 		lastDedupeByPR:  map[int64]string{},
@@ -175,8 +177,11 @@ type replay struct {
 	seqs map[int64]uint64
 	// series maps each model series number to Go's series id, bijectively.
 	series map[int64]string
-	// boundaries maps each started read's time to the boundary Dispatch read from Go.
-	boundaries map[int64]uint64
+	// boundaries maps each started read's time to the boundary Dispatch read from Go,
+	// modelBoundaries to the model's boundary of that read, and answers to the model's answer of it.
+	boundaries      map[int64]uint64
+	modelBoundaries map[int64]int64
+	answers         map[int64]map[int64]modelRunState
 	// emittedCount predicts each pull request's EmittedCount from marked settlements and legacy
 	// observations, independent of Go output.
 	emittedCount map[int64]uint64
@@ -339,6 +344,8 @@ func (r *replay) startRead(next modelState) error {
 		return fmt.Errorf("Dispatch read boundary %d, want %d (model boundary %d, record present %t)", boundary, want, rd.Boundary, next.Record.Present)
 	}
 	r.boundaries[rd.Time] = boundary
+	r.modelBoundaries[rd.Time] = rd.Boundary
+	r.answers[rd.Time] = rd.Answer
 	return nil
 }
 
@@ -639,8 +646,9 @@ func (r *replay) compareSeq(next modelState, h storedHead) error {
 }
 
 // compareRecord compares Go's stored evidence series with next.Record: presence, series bijection,
-// every run's working source state, provenance, hold, last full row, guard and covered flags,
-// named run, completeness and read ask (with no interim exception).
+// S1, the pull requests the series bridged or wrote, its carried conflicts, every run's working
+// source state, read and boundary, provenance, hold, last full row, guard and covered flags, named
+// run, completeness and read ask (with no interim exception).
 func (r *replay) compareRecord(want modelRecord, h storedHead) error {
 	if want.Present != h.present() {
 		return fmt.Errorf("model record present=%t, Go present=%t (found %t, kind %q)", want.Present, h.present(), h.found, h.source.Kind)
@@ -659,6 +667,28 @@ func (r *replay) compareRecord(want modelRecord, h storedHead) error {
 		r.series[want.Series] = h.source.Series
 	case series != h.source.Series:
 		return fmt.Errorf("model series %d was Go series %s, now %s", want.Series, series, h.source.Series)
+	}
+	if wantFirst, mapped := r.seqs[want.First]; !mapped || h.source.FirstSeq != wantFirst {
+		return fmt.Errorf("the series' S1 is %d in model (Go %d, mapped %t), Go first_seq %d", want.First, wantFirst, mapped, h.source.FirstSeq)
+	}
+	pulls := map[int64]bool{}
+	for _, number := range slices.Concat(h.source.BridgedPulls, h.written) {
+		p, err := strconv.ParseInt(number, 10, 64)
+		if err != nil {
+			return fmt.Errorf("Go's series knows the pull request %q, which is no number of the rig", number)
+		}
+		pulls[p] = true
+	}
+	if got := slices.Sorted(maps.Keys(pulls)); !slices.Equal(got, sortedInts(want.Bridged)) {
+		return fmt.Errorf("the series bridged or wrote pull requests %v in model, Go bridged_pulls %v and written %v",
+			want.Bridged, h.source.BridgedPulls, h.written)
+	}
+	gotConflicts := make([]modelConcluded, 0, len(h.source.CarriedConflicts))
+	for _, c := range h.source.CarriedConflicts {
+		gotConflicts = append(gotConflicts, modelConcluded(c))
+	}
+	if wantConflicts := (modelState{Record: want}).normal().Record.CarriedConflicts; !same(gotConflicts, wantConflicts) {
+		return fmt.Errorf("the series kept carried conflicts %+v in model, Go carried_conflicts %+v", wantConflicts, h.source.CarriedConflicts)
 	}
 	for _, run := range h.source.Record.CheckRuns {
 		if !slices.Contains(modelIDs, run.ID) || run.Name != checkName {
@@ -702,6 +732,9 @@ func (r *replay) runAgrees(id int64, want modelRun, h storedHead) error {
 		if _, hasGuard := h.source.Guards[id]; hasGuard {
 			return fmt.Errorf("absent run has Go guard %+v", h.source.Guards[id])
 		}
+		if _, hasEqual := h.source.EqualReads[id]; hasEqual {
+			return fmt.Errorf("absent run has Go equal_reads %+v", h.source.EqualReads[id])
+		}
 		return nil
 	}
 	if string(got.Status) != statusWords[want.Status] || string(got.Conclusion) != want.Conclusion || got.Unresolved != want.Unresolved || got.Held != want.Held {
@@ -721,17 +754,26 @@ func (r *replay) runAgrees(id int64, want modelRun, h storedHead) error {
 		}
 	} else {
 		wantAt := readAt(want.Read)
+		wantBoundary, began := r.boundaries[want.Read]
+		if !began || want.Boundary != r.modelBoundaries[want.Read] {
+			return fmt.Errorf("model read=%d keeps the boundary %d; that read began %t, at the model's boundary %d", want.Read, want.Boundary, began, r.modelBoundaries[want.Read])
+		}
 		switch {
 		case got.Read != nil:
-			if !got.Read.ReadAt.Equal(wantAt) {
-				return fmt.Errorf("model read=%d (%s), Go read=%+v", want.Read, wantAt, got.Read)
+			if !got.Read.ReadAt.Equal(wantAt) || got.Read.Boundary != wantBoundary {
+				return fmt.Errorf("model read=%d (%s, boundary %d), Go read=%+v", want.Read, wantAt, wantBoundary, got.Read)
 			}
 		case h.source.EqualReads != nil:
-			if eq, ok := h.source.EqualReads[id]; !ok || !eq.ReadAt.Equal(wantAt) {
-				return fmt.Errorf("model read=%d (%s), Go read=nil and equal_reads[%d]=%+v (ok=%t)", want.Read, wantAt, id, eq, ok)
+			if eq, ok := h.source.EqualReads[id]; !ok || !eq.ReadAt.Equal(wantAt) || eq.Boundary != wantBoundary {
+				return fmt.Errorf("model read=%d (%s, boundary %d), Go read=nil and equal_reads[%d]=%+v (ok=%t)", want.Read, wantAt, wantBoundary, id, eq, ok)
 			}
 		default:
 			return fmt.Errorf("model read=%d (%s), Go read=nil and no equal_reads", want.Read, wantAt)
+		}
+	}
+	if eq, hasEqual := h.source.EqualReads[id]; hasEqual {
+		if err := r.equalReadAgrees(id, want, eq); err != nil {
+			return err
 		}
 	}
 	wantBound := uint64(0)
@@ -778,6 +820,93 @@ func (r *replay) runAgrees(id int64, want modelRun, h storedHead) error {
 		}
 	}
 	return nil
+}
+
+// equalReadAgrees checks Go's equal read eq of run id, which cistore's proven counts apart from the
+// run's own read, against the read it names: one the model began, at the boundary Dispatch read for
+// it, whose answer of the run is the state the model holds.
+func (r *replay) equalReadAgrees(id int64, want modelRun, eq cievidence.ReadPoint) error {
+	for t, boundary := range r.boundaries {
+		if !readAt(t).Equal(eq.ReadAt) {
+			continue
+		}
+		if answer := r.answers[t][id]; eq.Boundary != boundary || answer.Status != want.Status || answer.Conclusion != want.Conclusion {
+			return fmt.Errorf("Go equal_reads[%d]=%+v names read %d, begun at boundary %d, whose answer of the run is %+v; the model holds status=%s conclusion=%q",
+				id, eq, t, boundary, answer, statusWords[want.Status], want.Conclusion)
+		}
+		return nil
+	}
+	return fmt.Errorf("Go equal_reads[%d]=%+v names no read the model began", id, eq)
+}
+
+// TestAnEqualReadAgreesWithTheReadItNames holds Go's equal read of a run to the read it names, also
+// beside the run's own read: cistore's proven counts it before the run's read, so a wrong boundary
+// there alone changes which guard Go seeds.
+func TestAnEqualReadAgreesWithTheReadItNames(t *testing.T) {
+	success := modelRunState{Status: statusCompleted, Conclusion: conclusionSuccess}
+	r := &replay{
+		seqs:            map[int64]uint64{0: 0, 1: 101, 2: 102, 3: 103},
+		boundaries:      map[int64]uint64{1: 101, 2: 102, 3: 103},
+		modelBoundaries: map[int64]int64{1: 1, 2: 2, 3: 3},
+		answers: map[int64]map[int64]modelRunState{
+			1: {1: success},
+			2: {1: success},
+			3: {1: {Status: statusCompleted, Conclusion: conclusionFailure}},
+		},
+	}
+	resolved := modelRun{
+		Status: statusCompleted, Conclusion: conclusionSuccess, Read: 1, Boundary: 1, Seq: 1,
+		Full: modelRunText{Status: statusCompleted, Conclusion: conclusionSuccess},
+	}
+	byEqualRead := resolved
+	byEqualRead.Read, byEqualRead.Boundary = 2, 2
+	readOne := &cievidence.ReadPoint{ReadAt: readAt(1), Boundary: 101}
+	for _, tc := range []struct {
+		name  string
+		want  modelRun
+		read  *cievidence.ReadPoint
+		equal map[int64]cievidence.ReadPoint
+		fails string
+	}{
+		{name: "the run's read and a later equal read", want: resolved, read: readOne,
+			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(2), Boundary: 102}}},
+		{name: "an equal read alone carries the model's read", want: byEqualRead,
+			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(2), Boundary: 102}}},
+		{name: "the run's read at boundary 999", want: resolved, read: &cievidence.ReadPoint{ReadAt: readAt(1), Boundary: 999},
+			fails: "Go read=&"},
+		{name: "an equal read at boundary 999 beside the run's intact read", want: resolved, read: readOne,
+			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(2), Boundary: 999}}, fails: "names read 2"},
+		{name: "an equal read of a read the model never began", want: resolved, read: readOne,
+			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(4), Boundary: 104}}, fails: "names no read"},
+		{name: "an equal read of a read that answered another conclusion", want: resolved, read: readOne,
+			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(3), Boundary: 103}}, fails: "names read 3"},
+		{name: "an equal read of a run neither holds", want: resolved, read: readOne,
+			equal: map[int64]cievidence.ReadPoint{2: {ReadAt: readAt(2), Boundary: 102}}, fails: "absent run has Go equal_reads"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := cievidence.CheckRun{ID: 1, Name: checkName, Status: cievidence.RunCompleted, Conclusion: conclusionSuccess, Seq: 101, Read: tc.read}
+			h := storedHead{found: true, source: storedSource{
+				Kind:       sourceKind,
+				Record:     cievidence.Record{CheckRuns: []cievidence.CheckRun{run}},
+				EqualReads: tc.equal,
+			}}
+			var errs []error
+			for id, want := range map[int64]modelRun{1: tc.want, 2: {Status: statusAbsent}} {
+				if err := r.runAgrees(id, want, h); err != nil {
+					errs = append(errs, fmt.Errorf("run %d: %w", id, err))
+				}
+			}
+			err := errors.Join(errs...)
+			switch {
+			case tc.fails == "" && err != nil:
+				t.Fatalf("a state Go and the model agree on was refused: %v", err)
+			case tc.fails != "" && err == nil:
+				t.Fatal("the comparison accepted it")
+			case tc.fails != "" && !strings.Contains(err.Error(), tc.fails):
+				t.Fatalf("refused for another reason than %q: %v", tc.fails, err)
+			}
+		})
+	}
 }
 
 // compareRevisions compares owed, unmarked and last published revisions against the model's exact
@@ -916,6 +1045,9 @@ func (r *replay) compareProjectionsAndSettlements(next modelState) error {
 			return fmt.Errorf("pull request %d primary observed_at=%q, model id=%d timeClass=%d predicts %q",
 				p, check.ObservedAt, proj.ID, proj.TimeClass, wantObservedAt)
 		}
+		if err := concludedAgrees(check.Concluded, proj.Concluded); err != nil {
+			return fmt.Errorf("pull request %d: %w", p, err)
+		}
 		if proj.Legacy {
 			if st.Ext != nil || st.Schema != mainSchema {
 				return fmt.Errorf("pull request %d legacy projection has schema %d ext %+v, want schema 1 and nil ext", p, st.Schema, st.Ext)
@@ -1001,6 +1133,23 @@ func (r *replay) compareProjectionsAndSettlements(next modelState) error {
 				return fmt.Errorf("pull request %d legacy settlement=%+v, want gen %d id %d conclusion %q", p, gotLeg, wantLegGen, leg.Entry.ID, leg.Entry.Conclusion)
 			}
 		}
+	}
+	return nil
+}
+
+// concludedAgrees reports where got, the concluded run a pull request's primary check keeps in Go,
+// is not the one the model's projection stores: none, or that run's id and conclusion with the
+// link and completion time the rig gives the run.
+func concludedAgrees(got cistore.ConcludedRun, want modelConcluded) error {
+	if want.ID == 0 {
+		if got != (cistore.ConcludedRun{}) {
+			return fmt.Errorf("Go keeps the concluded run %+v, the model's projection stores none", got)
+		}
+		return nil
+	}
+	if int64(got.CheckRunID) != want.ID || got.Conclusion != want.Conclusion || got.URL != runURL(want.ID) ||
+		got.ObservedAt != completedAt(want.ID).Format(time.RFC3339) {
+		return fmt.Errorf("Go keeps the concluded run %+v, the model's projection stores %+v", got, want)
 	}
 	return nil
 }
@@ -1133,6 +1282,29 @@ func checkNegativeControls(t *testing.T, traces []decodedTrace) {
 	blindPre.Projections[classPost.MBTStep.P] = timed
 	mustReject("time/time-blind-legacy-admission", blindPre, classPost)
 
+	// A write of this build that moves only the stored concluded run re-arms its record once: the
+	// same write with the generation left as it was is rejected.
+	concludedOnly := func(pre, post modelState, p int64) bool {
+		b, a := pre.Projections[p], post.Projections[p]
+		return !a.Legacy && checkOf(b) == checkOf(a) && otherCheckOf(b) == otherCheckOf(a) && b.Concluded != a.Concluded
+	}
+	moved, ok := find(func(pre, post modelState) bool {
+		return slices.ContainsFunc(modelPullRequests, func(p int64) bool { return concludedOnly(pre, post, p) })
+	})
+	if !ok {
+		t.Fatal("negative controls: no captured write that moves only a stored concluded run")
+	}
+	mut = moved.post
+	mut.Settlements = maps.Clone(moved.post.Settlements)
+	for _, p := range modelPullRequests {
+		if concludedOnly(moved.pre, moved.post, p) {
+			unmoved := mut.Settlements[p]
+			unmoved.Generation = moved.pre.Settlements[p].Generation
+			mut.Settlements[p] = unmoved
+		}
+	}
+	mustReject("concluded/no-rearm", moved.pre, mut)
+
 	// 4. Revision send family: wrong leaf and stray argument on publishRevision.
 	rev, ok := find(func(_, post modelState) bool { return post.MBTStep.Leaf == "publishRevision" })
 	if !ok {
@@ -1237,7 +1409,7 @@ func checkNegativeControls(t *testing.T, traces []decodedTrace) {
 	legacyPost.SettlementEmissions = nil
 	legacyPost.Projections = maps.Clone(resendPre.Projections)
 	legacyProjection := legacyPost.Projections[e0.Pull]
-	legacyProjection.Guarded, legacyProjection.Legacy, legacyProjection.Other = false, true, noProjected
+	legacyProjection.Guarded, legacyProjection.Legacy, legacyProjection.Other, legacyProjection.Concluded = false, true, noProjected, modelConcluded{}
 	legacyPost.Projections[e0.Pull] = legacyProjection
 	legacyPost.Settlements = maps.Clone(resendPre.Settlements)
 	legacyReclaim := s0
@@ -1286,20 +1458,24 @@ func checkNegativeControls(t *testing.T, traces []decodedTrace) {
 		"other": modelreplay.Record{
 			"id": big.NewInt(0), "status": big.NewInt(statusAbsent), "conclusion": conclusionNone, "guarded": false,
 		},
+		"concluded": modelreplay.Record{"id": big.NewInt(0), "conclusion": conclusionNone},
 	}
 	var decodedProjection modelProjection
 	if err := strictDecode(goodProjection, &decodedProjection); err != nil {
 		t.Fatalf("projection decoder negative control baseline failed: %v", err)
 	}
-	for _, stray := range []bool{false, true} {
+	for _, mutation := range []string{"no timeClass", "no concluded", "stray time_class"} {
 		badProjection := maps.Clone(goodProjection)
-		if stray {
-			badProjection["time_class"] = big.NewInt(timeAbsent)
-		} else {
+		switch mutation {
+		case "no timeClass":
 			delete(badProjection, "timeClass")
+		case "no concluded":
+			delete(badProjection, "concluded")
+		default:
+			badProjection["time_class"] = big.NewInt(timeAbsent)
 		}
 		if err := strictDecode(badProjection, &decodedProjection); err == nil {
-			t.Errorf("projection decoder accepted missing timeClass or stray field: %+v", badProjection)
+			t.Errorf("projection decoder accepted a projection with %s: %+v", mutation, badProjection)
 		}
 	}
 	for _, unknown := range []int64{timeAbsent - 1, timeCompleted + 1} {
@@ -1310,6 +1486,70 @@ func checkNegativeControls(t *testing.T, traces []decodedTrace) {
 		badDomain.Projections[lw.post.MBTStep.P] = badProjection
 		if err := checkDomains(badDomain); err == nil {
 			t.Errorf("projection domain accepted unknown timeClass %d", unknown)
+		}
+	}
+	// A primary that concludes keeps no concluded run, the build before's record keeps none, and a
+	// concluded run is a lower run of the name that completed.
+	masked := modelProjection{ID: 2, Status: statusInProgress, TimeClass: timeAbsent, Guarded: true, Other: noProjected,
+		Concluded: modelConcluded{ID: 1, Conclusion: conclusionSuccess}}
+	withProjection := func(o modelProjection) modelState {
+		s := obs.post
+		s.Projections = maps.Clone(obs.post.Projections)
+		s.Projections[projectedPull] = o
+		return s
+	}
+	if err := checkDomains(withProjection(masked)); err != nil {
+		t.Fatalf("concluded domain control rejected a masked primary keeping a lower success: %v", err)
+	}
+	for _, mutation := range []string{"under a concluding primary", "in a legacy record", "not below the primary", "with no conclusion"} {
+		bad := masked
+		switch mutation {
+		case "under a concluding primary":
+			bad.Status, bad.Conclusion, bad.TimeClass, bad.Guarded = statusCompleted, conclusionSuccess, timeCompleted, false
+		case "in a legacy record":
+			bad.Guarded, bad.Legacy = false, true
+		case "not below the primary":
+			bad.Concluded.ID = 2
+		default:
+			bad.Concluded.Conclusion = conclusionNone
+		}
+		if err := checkDomains(withProjection(bad)); err == nil {
+			t.Errorf("projection domain accepted a concluded run %s: %+v", mutation, bad)
+		}
+	}
+	// S1, the bridged pull requests and the carried conflicts belong to a record, S1 is no later than
+	// the head's sequence, and a read boundary stands beside a read.
+	expired, ok := find(func(_, post modelState) bool { return !post.Record.Present && post.Seq > 0 })
+	if !ok {
+		t.Fatal("negative controls: no captured state with an expired record")
+	}
+	withRecord := func(s modelState, edit func(*modelRecord)) modelState {
+		s.Record.Runs = maps.Clone(s.Record.Runs)
+		s.Record.Bridged = slices.Clone(s.Record.Bridged)
+		s.Record.CarriedConflicts = slices.Clone(s.Record.CarriedConflicts)
+		edit(&s.Record)
+		return s
+	}
+	for _, base := range []modelState{expired.post, obs.post} {
+		if err := checkDomains(base); err != nil {
+			t.Fatalf("record domain control rejected a captured state: %v", err)
+		}
+	}
+	for name, bad := range map[string]modelState{
+		"S1 without a record":            withRecord(expired.post, func(r *modelRecord) { r.First = 1 }),
+		"S1 past the head's sequence":    withRecord(obs.post, func(r *modelRecord) { r.First = obs.post.Seq + 1 }),
+		"bridged without a record":       withRecord(expired.post, func(r *modelRecord) { r.Bridged = []int64{1} }),
+		"bridged outside PULL_REQUESTS":  withRecord(obs.post, func(r *modelRecord) { r.Bridged = append(r.Bridged, 3) }),
+		"a carried conflict of no run":   withRecord(obs.post, func(r *modelRecord) { r.CarriedConflicts = []modelConcluded{{ID: 3, Conclusion: conclusionSuccess}} }),
+		"a carried conflict unconcluded": withRecord(obs.post, func(r *modelRecord) { r.CarriedConflicts = []modelConcluded{{ID: 1}} }),
+		"a boundary with no read": withRecord(obs.post, func(r *modelRecord) {
+			run := r.Runs[1]
+			run.Read, run.Boundary = 0, 1
+			r.Runs[1] = run
+		}),
+	} {
+		if err := checkDomains(bad); err == nil {
+			t.Errorf("record domain accepted %s: %+v", name, bad.Record)
 		}
 	}
 	badCall := maps.Clone(goodCall)

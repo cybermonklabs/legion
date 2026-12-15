@@ -87,11 +87,13 @@ type modelRunText struct {
 	Unresolved bool   `json:"unresolved"`
 }
 
+// modelRun is one run of the record; Boundary is the boundary of the read whose time Read keeps.
 type modelRun struct {
 	Status     int64        `json:"status"`
 	Conclusion string       `json:"conclusion"`
 	Unresolved bool         `json:"unresolved"`
 	Read       int64        `json:"read"`
+	Boundary   int64        `json:"boundary"`
 	Seq        int64        `json:"seq"`
 	Provenance int64        `json:"provenance"`
 	Held       bool         `json:"held"`
@@ -100,13 +102,19 @@ type modelRun struct {
 	Covered    bool         `json:"covered"`
 }
 
+// modelRecord is the head's evidence record. First is S1, the version of the series' first commit;
+// Bridged the pull requests a committing change of the series bridged or wrote; CarriedConflicts the
+// carried concluded values the series took as second completions of their runs.
 type modelRecord struct {
-	Present   bool               `json:"present"`
-	Series    int64              `json:"series"`
-	Runs      map[int64]modelRun `json:"runs"`
-	Named     int64              `json:"named"`
-	Complete  bool               `json:"complete"`
-	ReadAsked bool               `json:"readAsked"`
+	Present          bool               `json:"present"`
+	Series           int64              `json:"series"`
+	Runs             map[int64]modelRun `json:"runs"`
+	Named            int64              `json:"named"`
+	Complete         bool               `json:"complete"`
+	ReadAsked        bool               `json:"readAsked"`
+	First            int64              `json:"first"`
+	Bridged          []int64            `json:"bridged"`
+	CarriedConflicts []modelConcluded   `json:"carriedConflicts"`
 }
 
 type modelReached struct {
@@ -152,6 +160,13 @@ type modelProjected struct {
 	Guarded    bool   `json:"guarded"`
 }
 
+// modelConcluded is a projection's stored concluded run: the run below the name's own whose
+// conclusion its write derived, ID 0 for none.
+type modelConcluded struct {
+	ID         int64  `json:"id"`
+	Conclusion string `json:"conclusion"`
+}
+
 type modelProjection struct {
 	ID         int64          `json:"id"`
 	Status     int64          `json:"status"`
@@ -160,6 +175,7 @@ type modelProjection struct {
 	Guarded    bool           `json:"guarded"`
 	Legacy     bool           `json:"legacy"`
 	Other      modelProjected `json:"other"`
+	Concluded  modelConcluded `json:"concluded"`
 }
 
 type modelEntry struct {
@@ -335,6 +351,12 @@ func rearms(before, after modelProjection, settledBefore bool) bool {
 	return checkOf(before) != checkOf(after) || otherCheckOf(before) != otherCheckOf(after)
 }
 
+// concludedRearms is the model's concludedRearms: this build's write moves the stored concluded run,
+// which its snapshot hashes and the build before neither keeps nor hashes.
+func concludedRearms(before, after modelProjection) bool {
+	return !after.Legacy && before.Concluded != after.Concluded
+}
+
 // timeClassOf derives the primary entry's time from its own unmasked source status.
 func timeClassOf(status int64) int64 {
 	switch status {
@@ -356,7 +378,7 @@ func classRearms(before, after modelProjection, s modelSettlement, l modelPublis
 
 // rearmed is the model's rearmProjections for one pull request's settlement.
 func rearmed(s modelSettlement, before, after modelProjection, l modelPublished) modelSettlement {
-	if !rearms(before, after, legacySettled(s, l)) && !classRearms(before, after, s, l) {
+	if !rearms(before, after, legacySettled(s, l)) && !concludedRearms(before, after) && !classRearms(before, after, s, l) {
 		return s
 	}
 	s.Generation++
@@ -397,6 +419,11 @@ func (s modelState) normal() modelState {
 	s.GitHub.Inflight = sortedObservations(s.GitHub.Inflight)
 	s.GitHub.PullRequests = sortedInts(s.GitHub.PullRequests)
 	s.Reached.Failed = sortedInts(s.Reached.Failed)
+	s.Record.Bridged = sortedInts(s.Record.Bridged)
+	s.Record.CarriedConflicts = slices.Clone(s.Record.CarriedConflicts)
+	slices.SortFunc(s.Record.CarriedConflicts, func(a, b modelConcluded) int {
+		return cmp.Or(cmp.Compare(a.ID, b.ID), strings.Compare(a.Conclusion, b.Conclusion))
+	})
 	s.Reads.Pending = slices.Clone(s.Reads.Pending)
 	slices.SortFunc(s.Reads.Pending, func(a, b modelRead) int {
 		return cmp.Or(cmp.Compare(a.Time, b.Time), cmp.Compare(a.Boundary, b.Boundary))
@@ -628,6 +655,9 @@ func checkDomains(s modelState) error {
 		if projection.TimeClass < timeAbsent || projection.TimeClass > timeCompleted {
 			return fmt.Errorf("pull request %d has invalid primary timeClass %d", p, projection.TimeClass)
 		}
+		if err := concludedDomain(projection); err != nil {
+			return fmt.Errorf("pull request %d: %w", p, err)
+		}
 	}
 	for p, settlement := range s.Settlements {
 		claim := settlement.Claim
@@ -646,6 +676,55 @@ func checkDomains(s modelState) error {
 		if err != nil {
 			return err
 		}
+	}
+	return recordDomain(s.Record, s.Seq)
+}
+
+// recordDomain reports a value of record r no series at head sequence seq holds: S1 without a
+// record or past seq, a bridged pull request outside PULL_REQUESTS or listed twice, a carried
+// conflict that is no run's conclusion or is listed twice, and a read boundary with no read or past
+// seq.
+func recordDomain(r modelRecord, seq int64) error {
+	if r.Present != (r.First > 0) || r.First > seq {
+		return fmt.Errorf("the record (present %t) has S1 %d at head sequence %d", r.Present, r.First, seq)
+	}
+	if !r.Present && (len(r.Bridged) != 0 || len(r.CarriedConflicts) != 0) {
+		return fmt.Errorf("no record, but bridged %v and carried conflicts %+v", r.Bridged, r.CarriedConflicts)
+	}
+	unique := slices.Compact(sortedInts(r.Bridged))
+	if len(unique) != len(r.Bridged) || slices.ContainsFunc(unique, func(p int64) bool { return !slices.Contains(modelPullRequests, p) }) {
+		return fmt.Errorf("the record's bridged pull requests %v are not a set of PULL_REQUESTS %v", r.Bridged, modelPullRequests)
+	}
+	for i, c := range r.CarriedConflicts {
+		if !slices.Contains(modelIDs, c.ID) || c.Conclusion != conclusionSuccess && c.Conclusion != conclusionFailure ||
+			slices.Contains(r.CarriedConflicts[i+1:], c) {
+			return fmt.Errorf("the record's carried conflicts %+v are not a set of completed runs of IDS", r.CarriedConflicts)
+		}
+	}
+	for _, id := range modelIDs {
+		if run := r.Runs[id]; run.Read == 0 && run.Boundary != 0 || run.Boundary > seq {
+			return fmt.Errorf("run %d keeps the read boundary %d with read %d at head sequence %d", id, run.Boundary, run.Read, seq)
+		}
+	}
+	return nil
+}
+
+// concludedDomain reports a concluded run projection o cannot store: one under a primary that
+// concludes, or in a record the build before wrote, which keep none, or one that is not a lower run
+// of the name with a conclusion.
+func concludedDomain(o modelProjection) error {
+	c := o.Concluded
+	switch {
+	case c.ID == 0 && c.Conclusion == conclusionNone:
+		return nil
+	case o.Legacy:
+		return fmt.Errorf("the build before's record %+v stores a concluded run", o)
+	case o.Status == statusCompleted:
+		return fmt.Errorf("the concluding primary of %+v stores a concluded run", o)
+	case !slices.Contains(modelIDs, c.ID) || c.ID >= o.ID:
+		return fmt.Errorf("the concluded run of %+v is not a lower run of the name", o)
+	case c.Conclusion != conclusionSuccess && c.Conclusion != conclusionFailure:
+		return fmt.Errorf("the concluded run of %+v has no conclusion", o)
 	}
 	return nil
 }
