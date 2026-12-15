@@ -2,7 +2,11 @@ package workflow
 
 import (
 	"context"
+	"fmt"
+	"maps"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,6 +78,41 @@ func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 			}
 			assertRoleMessages(t, pool, "LEGION-208", want)
 		})
+	}
+}
+
+// The CI message a live role is told carries the list a settlement wake's task carries
+// (checksListed): each check with its word and the App that posted its run, and the run id of a
+// check that failed, so a role reads the head's CI, a required check's App among it, from the
+// message rather than from GitHub. What is new is still the settlement's line (settledChecks), so
+// a settlement that changes no word tells nobody again.
+func TestTheCIMessageListsEachChecksAppAndFailedRun(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
+		Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim"})
+	engine := mergingEngine()
+	runs := []record.AttemptRun{{Name: "build", ID: 1, AppID: 15368}, {Name: "ci-ok", ID: 3, AppID: 15368}, {Name: "unit", ID: 2}}
+	applyRefusingNothing(t, pool, engine, settledRunsAt("head", 1, runs, "unit"))
+	messages := roleMessagesOf(t, pool, "LEGION-208")
+	if len(messages) != 3 {
+		t.Fatalf("role messages = %+v, want one to each of the architect, the tester and the implementer", messages)
+	}
+	want := []listedCheck{{name: "unit", word: "failed", run: 2}, {name: "build", word: "succeeded", app: 15368}, {name: "ci-ok", word: "succeeded", app: 15368}}
+	for _, message := range messages {
+		if checks, left, _, _ := readListed(t, message.Body); !slices.Equal(checks, want) || left != 0 {
+			t.Fatalf("the message to %s lists %+v, %d left out; want %+v", message.Role, checks, left, want)
+		}
+	}
+	// The same runs settled again, an App aside, change no word: nobody is told again.
+	runs[2].AppID = 15368
+	applyRefusingNothing(t, pool, engine, settledRunsAt("head", 2, runs, "unit"))
+	if again := roleMessagesOf(t, pool, "LEGION-208"); len(again) != len(messages) {
+		t.Fatalf("role messages after a settlement that changes no word = %+v, want none new", again[len(messages):])
 	}
 }
 
@@ -541,10 +580,80 @@ func pushedFromTo(from, to, pusher string) intake.Fact {
 	return intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: from, After: to, Pusher: pusher}
 }
 
-// toldBody is the whole message a role is sent for one settlement of pull request 42 (workflow's
-// tellChecks): what the settlement says, and that nothing moved on it.
+// toldBody stands for the whole message a role is sent for one settlement of pull request 42
+// (workflow's tellChecks), by settled, the line of that settlement (settledChecks). It is no text
+// of the message: assertRoleMessages holds a message to it by the data the message carries
+// (saysTheSettlement), so a test of who is told reads none of the message's words.
 func toldBody(settled string) string {
-	return "Pull request sjawhar/legion#42: " + settled + ". Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code."
+	return toldMarker + settled
+}
+
+// toldMarker begins what toldBody gives, which no message of the daemon begins with.
+const toldMarker = "\x00the CI message of: "
+
+// saysTheSettlement is why body, a CI message of pull request 42, does not carry what settled, a
+// settlement's line, says, and "" where it does: the head; each check with the word the line names
+// it by, and none left out; each commit status with its state, in order; the sentence that a
+// skipped check ran nothing where the line says it; and the message's last sentence. The line is
+// read as settledChecks writes it, and the message through its list's form (readListed).
+func saysTheSettlement(t *testing.T, body, settled string) string {
+	t.Helper()
+	pairs := func(list string) (names, words []string, after string) {
+		for {
+			quoted, err := strconv.QuotedPrefix(list)
+			if err != nil {
+				return names, words, list
+			}
+			name, _ := strconv.Unquote(quoted)
+			rest := strings.TrimPrefix(list[len(quoted):], " ")
+			end := strings.IndexAny(rest, ",;")
+			if end < 0 {
+				end = len(rest)
+			}
+			names, words = append(names, name), append(words, rest[:end])
+			list = strings.TrimPrefix(rest[end:], ", ")
+			if !strings.HasPrefix(rest[end:], ", ") {
+				return names, words, rest[end:]
+			}
+		}
+	}
+	rest := strings.TrimPrefix(settled, "CI settled at ")
+	head := rest[:strings.IndexAny(rest+":", ": ")]
+	rest = strings.TrimPrefix(strings.TrimPrefix(rest[len(head):], ": "), " reporting no check")
+	names, words, rest := pairs(rest)
+	wantChecks := make(map[string]string, len(names))
+	for i, name := range names {
+		wantChecks[name] = words[i]
+	}
+	var wantStatuses []listedStatus
+	if list, found := strings.CutPrefix(rest, "; commit statuses: "); found {
+		contexts, states, _ := pairs(list)
+		for i, context := range contexts {
+			wantStatuses = append(wantStatuses, listedStatus{context: context, state: states[i]})
+		}
+	}
+	switch {
+	case !strings.HasPrefix(body, "Pull request sjawhar/legion#42: "):
+		return "it is not of pull request 42"
+	case !strings.Contains(body, " "+head+listedChecksLead) && !strings.Contains(body, " "+head+listedNoChecks):
+		return "it does not name the head " + head + " before its list"
+	case strings.Contains(body, skippedRanNothing) != strings.Contains(settled, skippedRanNothing):
+		return "it does not say what a skipped check is as the line does"
+	case !strings.HasSuffix(body, ciMessageEnd):
+		return "it does not end with the message's last sentence"
+	}
+	checks, checksLeft, statuses, statusesLeft := readListed(t, body)
+	gotChecks := make(map[string]string, len(checks))
+	for _, check := range checks {
+		gotChecks[check.name] = check.word
+	}
+	if !maps.Equal(gotChecks, wantChecks) || checksLeft != 0 {
+		return fmt.Sprintf("it lists the checks %v, %d left out, where the line names %v", gotChecks, checksLeft, wantChecks)
+	}
+	if !slices.Equal(statuses, wantStatuses) || statusesLeft != 0 {
+		return fmt.Sprintf("it lists the statuses %v, %d left out, where the line names %v", statuses, statusesLeft, wantStatuses)
+	}
+	return ""
 }
 
 // roleToken is the Envoy role token of LEGION-208's role, the address a role message carries.
@@ -587,8 +696,17 @@ func assertRoleMessages(t *testing.T, pool *pgxpool.Pool, issue string, want []r
 		t.Fatalf("%d role messages %+v, want %d %+v", len(got), got, len(want), want)
 	}
 	for i, message := range got {
-		if message != want[i] {
+		settled, isCI := strings.CutPrefix(want[i].Body, toldMarker)
+		if !isCI && message != want[i] {
 			t.Fatalf("role message %d is %+v, want %+v", i+1, message, want[i])
+		}
+		if isCI && message.Role != want[i].Role {
+			t.Fatalf("role message %d goes to %s, want %s", i+1, message.Role, want[i].Role)
+		}
+		if isCI {
+			if why := saysTheSettlement(t, message.Body, settled); why != "" {
+				t.Fatalf("role message %d, %q, does not say %q: %s", i+1, message.Body, settled, why)
+			}
 		}
 	}
 }

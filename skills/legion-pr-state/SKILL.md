@@ -33,7 +33,7 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
 
    URL-encode each part of the base name between its slashes. When GitHub refuses either read, the required set is unknown: tell the architect.
 2. **Read what the head has.** A CI settlement wake's task lists each check's newest run with its word and App, the run id of each failed or cancelled check, and the commit statuses Dispatch recorded; any other status is unread.
-   The CI message to a role that was not woken lists the same, with no App or run id.
+   The CI message to a role that was not woken lists the same.
 
    Read `skill://legion-pr-state/references/head-checks-from-github.md` only when that list does not answer:
    - it names another head than `headRefOid`, or none reached you

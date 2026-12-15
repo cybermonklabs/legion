@@ -697,9 +697,17 @@ func namedStatuses(statuses []record.CommitStatus) string {
 	return "; commit statuses: " + strings.Join(named, ", ")
 }
 
+// ciMessageEnd is the sentence that ends the CI message tellChecks sends.
+const ciMessageEnd = ". Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code."
+
 // tellChecks tells the roles that work the pull request's task what the settlement now standing for
-// the pull request's head says (settledChecks), and moves nothing: the daemon passes the CI result
-// on, and the worker that holds the phase decides whether to re-run, wait or fix. The settlement
+// the pull request's head says, and moves nothing: the daemon passes the CI result on, and the
+// worker that holds the phase decides whether to re-run, wait or fix. The message names the head,
+// then the head's CI as a settlement wake's task lists it (ciListed: each check's word, its App
+// and a red check's run id, then the commit statuses), with the sentence that a skipped check ran
+// nothing where the line names one (skippedClause) between the two parts, and then ciMessageEnd.
+// What is new is the settlement's line (settledChecks), which names no App and no run id, so a
+// settlement that changes an App alone tells nobody again. The settlement
 // reaches the task whose branch the pull request is on, read on the copy of the issue for that
 // task (settlementReachOn), and no step of another task:
 // every step of an issue of one task, of a run with no plan rows, and of an issue whose plan holds
@@ -837,7 +845,8 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil {
 		return err
 	}
-	body := fmt.Sprintf("Pull request %s: %s. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code.", prName(pr.Repo, pr.Number), settled)
+	checks, statuses := ciListed(*pr)
+	body := "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skippedClause(now.shown) + statuses + ciMessageEnd
 	for _, to := range addressed {
 		if slices.Contains(woken, to.token) {
 			continue

@@ -879,18 +879,25 @@ const (
 )
 
 // checksListed is what the task of a role a settlement wakes says after what the settlement came
-// to (settlementDetail, acceptanceSettled), so the role reads the head's CI from its task rather
-// than from GitHub: each check of pr's settlement as settledChecks names it, quoted, with the
-// word it is named by, the id of the run whose log tells why the check failed or was cancelled
-// (its own run, or the older run that decides it beside a newer one GitHub skipped), and the App
-// that posted the run, or that no settlement named one; then each commit status pr keeps for the
-// checked head, with its state; and that any other status is unread, since the listener records
-// no pending status and no status GitHub's webhook delivers. The checks that failed or were
-// cancelled come first, then the rest, each in name order. The statuses take their share of
-// wakeChecksBytes first, then the checks in that order, and each list says how many entries the
-// bound left out of it, so a cut takes the passed checks first. pr is the record once the
-// settlement applied, whose checked head is the settlement's (wakeOnSettlement).
+// to (settlementDetail, acceptanceSettled): the two parts of ciListed, in order.
 func checksListed(pr record.PullRequest) string {
+	checks, statuses := ciListed(pr)
+	return checks + statuses
+}
+
+// ciListed is the head's CI as a role reads it from a settlement wake's task (checksListed) and
+// from the CI message a live role is told (tellChecks), rather than from GitHub, in two parts.
+// checks is each check of pr's settlement as settledChecks names it, quoted, with the word it is
+// named by, the id of the run whose log tells why the check failed or was cancelled (its own run,
+// or the older run that decides it beside a newer one GitHub skipped), and the App that posted the
+// run, or that no settlement named one. statuses is each commit status pr keeps for the checked
+// head, with its state, and that any other status is unread, since the listener records no
+// pending status and no status GitHub's webhook delivers. The checks that failed or were cancelled
+// come first, then the rest, each in name order. The statuses take their share of wakeChecksBytes
+// first, then the checks in that order, and each list says how many entries the bound left out of
+// it, so a cut takes the passed checks first. pr is the record once the settlement applied, whose
+// checked head is the settlement's (wakeOnSettlement, Engine.checks).
+func ciListed(pr record.PullRequest) (checks, statuses string) {
 	view := settledViewOf(pr)
 	runs := make(map[string]record.AttemptRun, len(pr.CheckRuns))
 	for _, run := range pr.CheckRuns {
@@ -918,14 +925,14 @@ func checksListed(pr record.PullRequest) string {
 		budget -= len(entry) + len(", ")
 		return true
 	}
-	var statuses []string
+	var listedStatuses []string
 	kept := keptStatuses(pr, pr.CheckedHead)
 	for _, status := range kept {
 		if entry := strconv.Quote(status.Context) + " " + string(status.State); fits(entry) {
-			statuses = append(statuses, entry)
+			listedStatuses = append(listedStatuses, entry)
 		}
 	}
-	var checks []string
+	var listedChecks []string
 	for _, name := range names {
 		run := runs[name]
 		var about []string
@@ -945,23 +952,23 @@ func checksListed(pr record.PullRequest) string {
 			about = append(about, listedNoApp)
 		}
 		if entry := strconv.Quote(name) + " " + view.shown[name] + " (" + strings.Join(about, ", ") + ")"; fits(entry) {
-			checks = append(checks, entry)
+			listedChecks = append(listedChecks, entry)
 		}
 	}
-	text := listedChecksLead + strings.Join(checks, ", ")
-	if len(checks) == 0 {
-		text = listedNoChecks
+	checks = listedChecksLead + strings.Join(listedChecks, ", ")
+	if len(listedChecks) == 0 {
+		checks = listedNoChecks
 	}
-	if left := len(names) - len(checks); left > 0 {
-		text += fmt.Sprintf(listedLeftOut, left)
+	if left := len(names) - len(listedChecks); left > 0 {
+		checks += fmt.Sprintf(listedLeftOut, left)
 	}
-	if len(statuses) > 0 {
-		text += listedStatusesLead + strings.Join(statuses, ", ")
+	if len(listedStatuses) > 0 {
+		statuses = listedStatusesLead + strings.Join(listedStatuses, ", ")
 	}
-	if left := len(kept) - len(statuses); left > 0 {
-		return text + fmt.Sprintf(listedLeftOut, left)
+	if left := len(kept) - len(listedStatuses); left > 0 {
+		return checks, statuses + fmt.Sprintf(listedLeftOut, left)
 	}
-	return text + listedStatusesEnd
+	return checks, statuses + listedStatusesEnd
 }
 
 // podBackstopDue wakes a released pod on its backstop, which is R5: backstop_minutes after the
