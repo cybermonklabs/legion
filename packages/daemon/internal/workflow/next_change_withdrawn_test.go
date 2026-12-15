@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -460,4 +461,75 @@ func TestAVerificationChangeReadsTheChecksOfAnOpenChange(t *testing.T) {
 			t.Fatalf("the close_read rows after the Verification document's %s = %+v, want one due now, at %s", kind, reads, rig.now)
 		}
 	}
+}
+
+// beforeMergeAtHead is a before_merge check of the root's Verification document as the results read
+// answers it: compared with the root's merged pull request at its final head, where the check stands
+// with answer and reason. A fail names its deciding result result-<id>.
+func beforeMergeAtHead(id, answer, reason string) dispatch.CheckBlock {
+	number := waitRootNumber
+	basis := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: headOne, PullRequest: &number, Merged: true}
+	subject := dispatch.PassStandsSubject{Basis: basis, Answer: answer, Reason: reason}
+	if reason == dispatch.PassStandsReasonFail {
+		subject.Results = []string{"result-" + id}
+	}
+	return dispatch.CheckBlock{BlockID: id, ArtifactID: waitDocument, When: dispatch.CheckBeforeMerge, ComparedWith: []dispatch.CheckBasis{basis},
+		PassStands: dispatch.PassStands{Answer: answer, Reason: reason, Subjects: []dispatch.PassStandsSubject{subject}}}
+}
+
+// A version of the Verification document that removes the checks whose fails an open next change
+// carries resolves those reasons at the read the version asks for, with no result recorded and no
+// other event: a check the document no longer holds has no state to wait for, at the change's judge
+// or at the close's. The read after the merge fails before_merge checks c-gone-1 and c-gone-2, has
+// no result for c-gone-3 and passes c-kept, so the change starts carrying the two fails, and the
+// owner's plan stands it in implementing. A version that removes the three checks asks for a read
+// due now. That read ends the change with no pull request and opens the production check of the
+// change's generation at the retained merge; the read the end queues lists no check, and the
+// check's pass closes the issue.
+func TestAVerificationVersionThatRemovesTheCarriedChecksEndsTheChange(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	mergedRoot(t, rig)
+	kept := beforeMergeAtHead("c-kept", dispatch.PassStandsYes, "")
+	rig.read(waitRoot, answerOf(waitRoot, nil, beforeMergeAtHead("c-gone-1", dispatch.PassStandsNo, dispatch.PassStandsReasonFail),
+		beforeMergeAtHead("c-gone-2", dispatch.PassStandsNo, dispatch.PassStandsReasonFail),
+		beforeMergeAtHead("c-gone-3", dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult), kept))
+	rig.started(waitRoot, changeGeneration, 1)
+	changeInImplementing(t, rig)
+	if rows := rig.defectRows(waitRoot); len(rows) != 2 || rows[0].check != "c-gone-1" || rows[1].check != "c-gone-2" ||
+		rows[0].carriedBy != changeGeneration || rows[1].carriedBy != changeGeneration {
+		t.Fatalf("the reasons of %s before the version = %+v, want the fails of c-gone-1 and c-gone-2 carried by change %d", waitRoot, rows, changeGeneration)
+	}
+	rig.ranOut(waitRoot, "close_read")
+
+	rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: intake.DispatchArtifactVersion, Version: 78,
+		Actor: askArchitect, Mark: record.EventMark{Seq: 20}})
+	if reads := issueOutboxOf(t, rig.pool, waitRoot, "close_read"); len(reads) != 1 || reads[0].nextAt.After(rig.now) {
+		t.Fatalf("the close_read rows after the version that removes the carried checks = %+v, want one due now, at %s", reads, rig.now)
+	}
+	rig.runQueuedRead(waitRoot, answerOf(waitRoot, nil, kept))
+
+	if got := rig.issue(waitRoot); got.Phase != phase.Verifying || got.Generation != changeGeneration || got.NextChange != 0 {
+		t.Fatalf("%s after the read the version asked for stands in %s at generation %d with change %d open, want verifying at generation %d with no change open",
+			waitRoot, got.Phase, got.Generation, got.NextChange, changeGeneration)
+	}
+	if ended := rig.stored(waitRoot).Ended; ended == nil || ended.Generation != changeGeneration || ended.PullRequest != 0 {
+		t.Fatalf("the stored wait's end = %+v, want change %d ended with no pull request", ended, changeGeneration)
+	}
+	if check := rig.check(waitRoot); !check.Open() || check.Generation != changeGeneration || check.MergeSHA != waitRootMerge {
+		t.Fatalf("the production check after the end = %+v, want one of generation %d open at %s", check, changeGeneration, waitRootMerge)
+	}
+	if reads := issueOutboxOf(t, rig.pool, waitRoot, "close_read"); len(reads) != 1 {
+		t.Fatalf("the close_read rows after the change ended = %+v, want the one its end queued", reads)
+	}
+	rig.ranOut(waitRoot, "close_read")
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, kept))
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	if stored := rig.stored(waitRoot); len(stored.Checks) != 0 || stored.Unread != nil || stored.NextChange != nil || stored.Production == nil {
+		t.Fatalf("the stored wait after the end's read = %+v, want the production check alone: no check, no unread read and no change", stored)
+	}
+
+	rig.report(waitRoot, 1, "pass", "production carries the merge", nil)
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, kept))
+	closedOnChecks(t, rig, waitRoot)
 }
