@@ -1,5 +1,5 @@
 # The up-migrations legion-v26.111.1 embeds, each with the sha256 of the tag's text of it once every line
-# that is only an SQL comment is left out (releaseStore, release_store_test.go). Written from the
+# that is only an SQL comment is left out (storeOfRelease, release_store_test.go). Written from the
 # repository root with:
 #   git ls-tree --name-only legion-v26.111.1 packages/daemon/internal/store/migrations/ | grep '\.up\.sql$' |
 #     while IFS= read -r path; do

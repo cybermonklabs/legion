@@ -25,7 +25,7 @@ import (
 // before it.
 const releaseBeforeTheStepRuns = "legion-v28.14.0"
 
-// releaseStore is a database of the calling test's own holding the schema the release tag leaves,
+// storeOfRelease is a database of the calling test's own holding the schema the release tag leaves,
 // and its URL, for a test of what this head does with the records that release wrote. The test
 // writes those records with plain SQL in that release's columns, then Store.Migrate applies every
 // migration this head embeds and the tag does not, as a deployment's upgrade from the tag does. A
@@ -40,18 +40,18 @@ const releaseBeforeTheStepRuns = "legion-v28.14.0"
 // migration whose statements this head has changed since. The tag of a release that lacks a
 // migration is the last legion-v* tag on main's first-parent line before the commit that added
 // it: git describe --tags --first-parent --match 'legion-v*' --abbrev=0 <commit>^.
-func releaseStore(t *testing.T, tag string) (*store.Store, string) {
+func storeOfRelease(t *testing.T, tag string) (*store.Store, string) {
 	t.Helper()
 	head, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	return releaseStoreOver(t, tag, head)
+	return storeOfReleaseOver(t, tag, head)
 }
 
-// releaseStoreOver is releaseStore with head as the migrations this head embeds, which the
+// storeOfReleaseOver is storeOfRelease with head as the migrations this head embeds, which the
 // helper's own test crafts.
-func releaseStoreOver(t *testing.T, tag string, head []migrations.Migration) (*store.Store, string) {
+func storeOfReleaseOver(t *testing.T, tag string, head []migrations.Migration) (*store.Store, string) {
 	t.Helper()
 	release := releaseMigrations(t, tag, head)
 	dsn := testdb.Database(t, "legion_release")

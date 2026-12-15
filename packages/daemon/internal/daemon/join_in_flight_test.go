@@ -20,17 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// joinMigrations ends the name of each migration left out of the store the release before leaves,
-// so seedOldDefaultSteps writes the shape that release wrote and st.Migrate upgrades it: the mark
-// of a step that runs together and what a task keeps of the reports of such steps, and the column
-// a retro's run keeps of whether its task reported its attestations. They are found by their names
-// rather than their numbers, and they are left out by name, not below a number. The release before
-// has no run_retros.task_attestations column (record/run_retro.go MarkRunStarted at 53aa800b writes
-// no such field); 20261206214137_task_attestations adds it, defaulting an existing old run to false,
-// so leaving it out lets st.Migrate add it after the seed as a real upgrade does, rather than the
-// seed landing on a column that defaults a new row to true. No kept migration reads these columns.
-var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql"}
-
 // oldDefaultStepsRig is the walk's rig on the store the release before leaves: the two issues
 // that release left on its default steps (inFlightRig's walks, the first in testing and the second
 // in implementing), and later, the issue the admission pass admits after the boot.
@@ -138,14 +127,14 @@ func (r *stepRecordsRig) testerBeforeReviewer() error {
 	return nil
 }
 
-// newOldDefaultStepsRig is the store the release before leaves (storeBefore, every embedded
-// migration but joinMigrations),
-// seeded with an issue in testing and an issue in implementing, each on that release's default
-// steps (seedInFlight, seedOldDefaultSteps), with this release's two migrations still pending.
+// newOldDefaultStepsRig is the store the release before leaves (storeOfRelease at
+// releaseBeforeTheStepRuns), seeded with an issue in testing and an issue in implementing, each on
+// that release's default steps (seedInFlight, seedOldDefaultSteps), with this release's
+// migrations still pending: the boot applies them.
 func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	st, dsn := storeBefore(t, joinMigrations...)
+	st, dsn := storeOfRelease(t, releaseBeforeTheStepRuns)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "OD" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
