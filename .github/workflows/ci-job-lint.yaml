@@ -20,9 +20,8 @@ name: CI job lint
 # CPU seconds in its log and the job summary
 # (.github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group).
 # In lint, three groups of steps stay synchronous. Before the first command is queued: the
-# checkout, Setup Bun and the install, on a merge group the
-# step that finds main's commit under the group and fetches it, the step that fetches each base
-# commit the daemon API contract check and ShellCheck compare with that the checkout lacks, and
+# checkout, the merge group's base step, the step that fetches each base commit the daemon API
+# contract check and ShellCheck compare with that the checkout lacks, and
 # setup-bazel, which puts bazel on the PATH the Bazel commands take. Those two fetches are the
 # job's only fetches with a depth, which write the checkout's shallow file under a lock, so no
 # second such fetch may run beside either; after them neither of those two checks fetches a
@@ -103,21 +102,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Bun
-        uses: ./.github/actions/setup-bun
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
-
       # A merge group's base is main's commit under the group, which edited-migrations-base.sh
       # finds and fetches, and not the event's base_sha, the head of the group ahead. It is found
       # once here, so the daemon API contract check and ShellCheck measure the group from one
       # commit even if main moves between them. Its fetch is bounded at 3 minutes, as ci.yaml's
       # base step's is. It stays a plain step before the fetch step below and before either pool:
       # its fetches have a depth, and two fetches with a depth into one .git at once fail on
-      # .git/shallow.lock. The condition tests `github.event_name`, as ShellCheck's does, and holds
-      # `!cancelled()` as ShellCheck's does, so an earlier failed step (the install) does
-      # not skip it and ShellCheck, which still runs then, has its base from here.
+      # .git/shallow.lock. The condition tests `github.event_name` and holds `!cancelled()` as
+      # ShellCheck's does, so an earlier failed step does not skip it and ShellCheck has its base.
       - name: Find main's commit under this merge group
         id: base
         if: ${{ !cancelled() && github.event_name == 'merge_group' }}

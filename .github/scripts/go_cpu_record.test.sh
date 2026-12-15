@@ -2554,7 +2554,8 @@ kept_expect "a FAIL line in the callout target's test.log fails by property" 1 "
 
 # The inventory harness is split between lint and lint-fast. Its old cases must all remain across
 # the two jobs; neither a missing case nor a failed copy may be hidden by the other job.
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - <<'PY'
+echo "case: split inventory harness reports"
+split_results=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - <<'PY'
 import contextlib
 import io
 from types import SimpleNamespace
@@ -2570,9 +2571,9 @@ def log(cases, status=0):
     lines.append("##[endgroup]")
     return reader.kept_log(lines, {harness}, [])
 
-base = log([("first", "PASS"), ("second", "PASS")])
+base = log([("first", "PASS"), ("ignored-directories-untracked", "PASS")])
 first = log([("first", "PASS")])
-second = log([("second", "PASS")])
+second = log([("ignored-directories-untracked", "PASS")])
 cache = SimpleNamespace(harnesses={harness}, metadata={1: {"event": "merge_group"}}, jobs={1: {}, 2: {}})
 
 def compare(head, baselines=None):
@@ -2582,14 +2583,16 @@ def compare(head, baselines=None):
         reader.compare_harness_cases([1], [2], cache, verdicts, None)
     return verdicts.failed
 
-assert compare([first, second]) == 0, "a case moved into a second job is reported missing"
-assert compare([first]) > 0, "a missing case must still fail"
-assert compare([first, log([("second", "FAIL")])]) > 0, "a failed case must still fail"
-assert compare([first, second, log([("second", "FAIL")])]) > 0, "a duplicate failure must not be masked"
-assert compare([first, log([("second", "FAIL")]), second]) > 0, "a later pass must not mask a duplicate failure"
-assert compare([first, log([("second", "PASS")], 1)]) > 0, "a failing harness must still fail"
+print(str(compare([first, second]) == 0).lower())
+print(str(compare([first]) > 0).lower())
+print(str(compare([first, log([("ignored-directories-untracked", "FAIL")])]) > 0).lower())
+print(str(compare([first, second, log([("ignored-directories-untracked", "FAIL")])]) > 0).lower())
+print(str(compare([first, log([("ignored-directories-untracked", "FAIL")]), second]) > 0).lower())
+print(str(compare([first, log([("ignored-directories-untracked", "PASS")], 1)]) > 0).lower())
 partial = log([("ignored-directories-untracked", "PASS")])
-assert compare([partial], [partial]) > 0, "a partial baseline must not count as the full inventory"
+print(str(compare([partial], [partial]) > 0).lower())
+print(str(compare([first], [first]) > 0).lower())
+print(str(compare([first, second], [first, second]) == 0).lower())
 other = ".github/scripts/other.test.sh"
 def other_log(cases):
     lines = [f"##[group]{other}: exit 0, 1 s"]
@@ -2603,9 +2606,20 @@ reader.kept_shell_reports = lambda run, *_: ({other: [other_base] if run == 1 el
 other_verdicts = reader.KeptVerdicts("module", {})
 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
     reader.compare_harness_cases([1], [2], other_cache, other_verdicts, None)
-assert other_verdicts.failed > 0, "other harnesses must still compare each report separately"
-print("PASS: split inventory reports retain cases and reject missing or failed cases")
+print(str(other_verdicts.failed > 0).lower())
 PY
+) || split_results=""
+mapfile -t split_checks <<< "$split_results"
+check "a case moved into a second job is retained" "$(is "${split_checks[0]:-}" true)"
+check "a missing case fails" "$(is "${split_checks[1]:-}" true)"
+check "a failed case fails" "$(is "${split_checks[2]:-}" true)"
+check "a later failed duplicate is not masked" "$(is "${split_checks[3]:-}" true)"
+check "a later passing duplicate does not mask a failure" "$(is "${split_checks[4]:-}" true)"
+check "a failed harness fails" "$(is "${split_checks[5]:-}" true)"
+check "a baseline without lint's cases is refused" "$(is "${split_checks[6]:-}" true)"
+check "a baseline without lint-fast's case is refused" "$(is "${split_checks[7]:-}" true)"
+check "a baseline split across both jobs is full" "$(is "${split_checks[8]:-}" true)"
+check "other harnesses still compare each report separately" "$(is "${split_checks[9]:-}" true)"
 
 echo "case Kept5: changed shell harness cases and their identities"
 kept_shell="$work/kept-shell"
