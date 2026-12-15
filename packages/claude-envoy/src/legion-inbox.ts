@@ -522,7 +522,11 @@ export function createInboxNotifier(
   /** Saves what the bridge's `settled` line of `hold` changes: the take, then the hold's end. A
    *  `transcript_unread` line of the hold read before is saved first. */
   const settle = async (hold: Hold): Promise<void> => {
-    await hold.unread
+    if (hold.unread !== undefined) {
+      await hold.unread
+      await end(hold)
+      return
+    }
     const id: InboxHold = [hold.id, hold.uuid]
     await host?.saveTake(id)
     if (holds.get(holdKey(hold.id, hold.uuid)) !== hold) return
