@@ -95,20 +95,66 @@ func messageDeliveriesOn(t *testing.T, p *dispatchProcess, key, id string) []ser
 	return nil
 }
 
+// mentionDeliveriesOn is the attempts of comment id's mention as process p serves its issue's
+// comments, each as state, error and session.
+func mentionDeliveriesOn(t *testing.T, p *dispatchProcess, key, id string) []unheldRoleAttempt {
+	t.Helper()
+	var comments []struct {
+		ID         string `json:"id"`
+		Deliveries []struct {
+			State     string  `json:"state"`
+			Error     *string `json:"error"`
+			SessionID *string `json:"session_id"`
+		} `json:"deliveries"`
+	}
+	getJSON(t, p, "/api/v1/issues/"+key+"/comments", &comments)
+	for _, comment := range comments {
+		if comment.ID != id {
+			continue
+		}
+		attempts := make([]unheldRoleAttempt, 0, len(comment.Deliveries))
+		for _, delivery := range comment.Deliveries {
+			attempt := unheldRoleAttempt{State: delivery.State}
+			if delivery.Error != nil {
+				attempt.Error = *delivery.Error
+			}
+			if delivery.SessionID != nil {
+				attempt.Session = *delivery.SessionID
+			}
+			attempts = append(attempts, attempt)
+		}
+		return attempts
+	}
+	t.Fatalf("GET /api/v1/issues/%s/comments holds no comment %s", key, id)
+	return nil
+}
+
+// stoppedAgentOutcome is what a build recorded for its targeted message and its mention to a
+// stopped Legion agent: attempt 1 of each, as its row holds it.
+type stoppedAgentOutcome struct{ message, mention unheldRoleAttempt }
+
 // A targeted message and a mention to a stopped Legion agent whose daemon answers (the listener's
-// session read says handoff) are sent there by this tree and recorded sent to that session; the
-// release before this one reads no handoff and records the message queued by Dispatch itself and
-// the mention failed, "no live session". Neither build's row strands the other:
+// session read says handoff) are recorded by each build in one of two ways, and by no other:
 //
-//   - the previous build serves this tree's rows as they are, sent to the agent's session, the state
-//     a tab of either build shows as delivered, never one that waits;
-//   - the previous build takes the reply the agent's daemon posts as that session on this tree's
-//     attempt, and both builds then serve the attempt answered;
-//   - this tree serves the previous build's rows as that build wrote them, the message queued for
-//     the session and the mention failed with no live session, which a page of this tree shows as
-//     it shows any such row.
+//   - handed off, as this tree records them: the listener hands each send to the agent's daemon,
+//     so both are sent to the agent's session with the hand-off's envelope;
+//   - not handed off, as a build that reads no handoff records them, the release before this one
+//     among them: the message queued by Dispatch itself for the session, under the envelope of its
+//     own copy on the session's subject, and the mention failed with no live session, with nothing
+//     sent to the listener for either.
 //
-// The handed-off send carries no keep and no expiry: the listener hands it to the daemon at once,
+// This tree's own rows must be handed off. The previous build's are read first and must be one of
+// the two, and the rest of the row expects what that build recorded, so it runs the same checks
+// beside the release before this one and beside this tree's own build. For each build's rows:
+//
+//   - both builds serve them as that build wrote them, so a tab of either build reads the same;
+//   - nothing is lost: the listener took exactly the sends of the rows recorded handed off, and a
+//     queued message carries the envelope of the copy Dispatch stored for the session;
+//   - no state is left that never ends: the reply the agent posts as its session, through the
+//     other build, answers the message's attempt, sent or queued, and both builds then serve it
+//     answered; a failed mention is already ended.
+//
+// A handed-off send carries no keep and no expiry: the listener hands it to the daemon at once,
 // so no expiry notice of it reaches either outbox.
 func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 	t.Parallel()
@@ -123,76 +169,95 @@ func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 	previous.createProject(t, project, "A stopped Legion agent")
 	const agent = "stopped-agent-1"
 	target := "session:" + agent
-
-	sendBoth := func(p *dispatchProcess) (key, message, comment string) {
+	handedOff := stoppedAgentOutcome{
+		message: unheldRoleAttempt{State: "sent", Session: agent, Envelope: true},
+		mention: unheldRoleAttempt{State: "sent", Session: agent, Envelope: true},
+	}
+	notHandedOff := stoppedAgentOutcome{
+		message: unheldRoleAttempt{State: "queued", Session: agent, Envelope: true},
+		mention: unheldRoleAttempt{State: "failed", Error: "no live session " + agent},
+	}
+	oneAttempt := func(what, query, id string) unheldRoleAttempt {
 		t.Helper()
-		key, _ = p.createIssueIn(t, project, "Sent to a stopped agent on the "+builds.buildName(p), "before")
-		created := p.call(t, http.MethodPost, "/api/v1/issues/"+key+"/messages",
+		attempts := settledAttempts(t, builds, what, query, id)
+		if len(attempts) != 1 {
+			t.Fatalf("%s has attempts %v, want one", what, attempts)
+		}
+		return attempts[0]
+	}
+
+	wantSends := 0
+	for _, row := range []struct{ writer, other *dispatchProcess }{{current, previous}, {previous, current}} {
+		writer, other := row.writer, row.other
+		name := builds.buildName(writer)
+		key, _ := writer.createIssueIn(t, project, "Sent to a stopped agent on the "+name, "before")
+		created := writer.call(t, http.MethodPost, "/api/v1/issues/"+key+"/messages",
 			jsonBody(t, map[string]any{"body": "Who planned this?", "target": target, "delivery": "aside"}), http.StatusCreated)
 		var posted struct {
 			ID string `json:"id"`
 		}
 		if err := json.Unmarshal(created, &posted); err != nil || posted.ID == "" {
-			t.Fatalf("the %s's message to %s: %v: %s", builds.buildName(p), target, err, created)
+			t.Fatalf("the %s's message to %s: %v: %s", name, target, err, created)
 		}
-		comment = p.mention(t, key, "Can the planner explain this?", target)
-		return key, posted.ID, comment
-	}
-	mentionRow := func(comment string) unheldRoleAttempt {
-		t.Helper()
-		attempts := settledAttempts(t, builds, "the mention of "+target, `
-			select state, coalesce(error, ''), coalesce(session_id, ''), envelope_id is not null
-			from comment_deliveries where comment_id = $1 order by attempt
-		`, comment)
-		if len(attempts) != 1 {
-			t.Fatalf("the mention of %s has attempts %v, want one", target, attempts)
-		}
-		return attempts[0]
-	}
+		message := posted.ID
+		comment := writer.mention(t, key, "Can the planner explain this?", target)
 
-	// This tree's rows: sent to the agent's session, which the previous build serves as they are.
-	currentKey, currentMessage, currentComment := sendBoth(current)
-	if got := mentionRow(currentComment); got != (unheldRoleAttempt{State: "sent", Session: agent, Envelope: true}) {
-		t.Errorf("the %s records the mention of %s as %v, want it sent to %s", builds.currentName(), target, got, agent)
-	}
-	for _, p := range []*dispatchProcess{current, previous} {
-		if got := messageDeliveriesOn(t, p, currentKey, currentMessage); len(got) != 1 || got[0].State != "sent" || got[0].SessionID != agent {
-			t.Errorf("the %s serves the %s's message to %s as %+v, want one attempt sent to %s",
-				builds.buildName(p), builds.currentName(), target, got, agent)
+		// The writer's own outcome, read first: the rest of the row expects from it.
+		got := stoppedAgentOutcome{
+			message: oneAttempt("the "+name+"'s message to "+target, `
+				select state, coalesce(error, ''), session_id, envelope_id is not null
+				from message_deliveries where message_id = $1 order by attempt
+			`, message),
+			mention: oneAttempt("the "+name+"'s mention of "+target, `
+				select state, coalesce(error, ''), coalesce(session_id, ''), envelope_id is not null
+				from comment_deliveries where comment_id = $1 order by attempt
+			`, comment),
 		}
-	}
-	if got := listener.sent(); len(got) != 2 || got[0] != agent || got[1] != agent {
-		t.Errorf("the listener took sends to %q, want the %s's message and mention, each to %s", got, builds.currentName(), agent)
-	}
+		switch {
+		case got == handedOff:
+			wantSends += 2
+		case got == notHandedOff && writer == previous:
+		case writer == current:
+			t.Fatalf("the %s records the message to %s as %v and the mention as %v; want both handed off, %v and %v",
+				name, target, got.message, got.mention, handedOff.message, handedOff.mention)
+		default:
+			t.Fatalf("the %s records the message to %s as %v and the mention as %v; want both handed off, %v and %v, or not handed off, %v and %v",
+				name, target, got.message, got.mention, handedOff.message, handedOff.mention, notHandedOff.message, notHandedOff.mention)
+		}
+		t.Logf("the %s records the message to %s as %v and the mention as %v", name, target, got.message, got.mention)
 
-	// The agent's daemon answers this tree's attempt as the agent, through the previous build.
-	reply := previous.send(t, http.MethodPost, "/api/v1/messages/"+currentMessage+"/reply", jsonBody(t, map[string]any{
-		"actor": map[string]string{"kind": "session", "id": agent}, "attempt": 1, "body": "I did.",
-	}), http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}})
-	if reply.status != http.StatusCreated {
-		t.Errorf("the %s answered the agent's reply to the %s's attempt %s, want 201", builds.previousName(), builds.currentName(), reply)
-	}
-	for _, p := range []*dispatchProcess{current, previous} {
-		if got := messageDeliveriesOn(t, p, currentKey, currentMessage); len(got) != 1 || got[0].ReplyID == nil {
-			t.Errorf("the %s serves the %s's message after the agent's reply as %+v, want its attempt answered",
-				builds.buildName(p), builds.currentName(), got)
+		// Nothing is lost: the listener took exactly the sends of the rows handed off so far.
+		if sends := listener.sent(); len(sends) != wantSends {
+			t.Errorf("after the %s's message and mention the listener took sends to %q, want %d: one for each send recorded handed off",
+				name, sends, wantSends)
 		}
-	}
-
-	// The previous build's rows: the message queued by Dispatch for the session, the mention failed,
-	// which this tree serves as they are.
-	previousKey, previousMessage, previousComment := sendBoth(previous)
-	if got := mentionRow(previousComment); got != (unheldRoleAttempt{State: "failed", Error: "no live session " + agent}) {
-		t.Errorf("the %s records the mention of %s as %v, want it failed with no live session", builds.previousName(), target, got)
-	}
-	for _, p := range []*dispatchProcess{previous, current} {
-		if got := messageDeliveriesOn(t, p, previousKey, previousMessage); len(got) != 1 || got[0].State != "queued" || got[0].SessionID != agent {
-			t.Errorf("the %s serves the %s's message to %s as %+v, want one attempt queued for %s",
-				builds.buildName(p), builds.previousName(), target, got, agent)
+		// Both builds serve the writer's rows as the writer wrote them.
+		for _, reader := range []*dispatchProcess{writer, other} {
+			served := messageDeliveriesOn(t, reader, key, message)
+			if len(served) != 1 || served[0].State != got.message.State || served[0].SessionID != got.message.Session {
+				t.Errorf("the %s serves the %s's message to %s as %+v, want one attempt %s to %q",
+					builds.buildName(reader), name, target, served, got.message.State, got.message.Session)
+			}
+			want := got.mention
+			want.Envelope = false
+			if served := mentionDeliveriesOn(t, reader, key, comment); len(served) != 1 || served[0] != want {
+				t.Errorf("the %s serves the %s's mention of %s as %v, want one attempt %v",
+					builds.buildName(reader), name, target, served, want)
+			}
 		}
-	}
-	if got := listener.sent(); len(got) != 2 {
-		t.Errorf("the listener took sends to %q, want only the %s's two: the %s sends nothing to a session its read names no record of",
-			got, builds.currentName(), builds.previousName())
+		// No state is left that never ends: the agent's reply through the other build answers the
+		// message's attempt, and both builds serve it answered.
+		reply := other.send(t, http.MethodPost, "/api/v1/messages/"+message+"/reply", jsonBody(t, map[string]any{
+			"actor": map[string]string{"kind": "session", "id": agent}, "attempt": 1, "body": "I did.",
+		}), http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}})
+		if reply.status != http.StatusCreated {
+			t.Errorf("the %s answered the agent's reply to the %s's attempt %s, want 201", builds.buildName(other), name, reply)
+		}
+		for _, reader := range []*dispatchProcess{writer, other} {
+			if served := messageDeliveriesOn(t, reader, key, message); len(served) != 1 || served[0].ReplyID == nil {
+				t.Errorf("the %s serves the %s's message after the agent's reply as %+v, want its attempt answered",
+					builds.buildName(reader), name, served)
+			}
+		}
 	}
 }
