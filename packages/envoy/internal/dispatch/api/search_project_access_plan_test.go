@@ -254,6 +254,13 @@ type planCorpusReads struct {
 // planner method turned off. A BM25 read runs unprepared with its arguments, under the read's own
 // plan settings (searchBM25ReadPlanSettings), which turn sequential scans, bitmap scans and sorts
 // off; mode changes nothing there.
+//
+// The statement runs once, in the same transaction and plan mode, before the run that is
+// measured, so the buffers answered are what its plan reads each time it runs. A first run can
+// read buffers the same plan does not read again: the first BM25 read in this check reads one
+// buffer more in each BM25 index scan than the same read run again, and the first generic read of
+// meaningEvery nine more in its CTE scans. The check reads four statements in turn, and such a cost
+// lands on whichever runs first, the statement with its access tests, as though its plan read it.
 func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string, statement planCorpusStatement, sql, mode string) planCorpusReads {
 	t.Helper()
 	ctx := context.Background()
@@ -276,6 +283,9 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 		if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 			t.Fatalf("set BM25 read plan: %v", err)
 		}
+		if _, err := tx.Exec(ctx, sql, statement.arguments...); err != nil {
+			t.Fatalf("run %s before its measured run: %v", name, err)
+		}
 		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+sql, statement.arguments...).Scan(&raw); err != nil {
 			t.Fatalf("explain %s: %v", name, err)
 		}
@@ -284,7 +294,11 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 			t.Fatalf("prepare %s: %v", name, err)
 		}
 		defer func() { _, _ = tx.Exec(ctx, "deallocate plan_corpus_read") }()
-		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) execute plan_corpus_read("+strings.Join(literals, ", ")+")").Scan(&raw); err != nil {
+		execute := "execute plan_corpus_read(" + strings.Join(literals, ", ") + ")"
+		if _, err := tx.Exec(ctx, execute); err != nil {
+			t.Fatalf("run %s before its measured run: %v", name, err)
+		}
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+execute).Scan(&raw); err != nil {
 			t.Fatalf("explain %s: %v", name, err)
 		}
 	}
