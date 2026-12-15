@@ -72,6 +72,7 @@
               "done": {"type": "boolean"},
               "uploaded_through_seq": {"type": "integer", "minimum": 0},
               "request_counts": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+              "actions_state_answers": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}},
               "x_ratelimit_limit": {"type": "integer", "minimum": 0},
               "x_ratelimit_remaining": {"type": "integer", "minimum": 0},
               "first_answer_at": {"$ref": "#/$defs/optional_time"},

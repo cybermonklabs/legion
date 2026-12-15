@@ -118,6 +118,12 @@ func summarizedReply(t *testing.T, world []synthRepo, reply func(string) Answer)
 		r.reply = reply
 	}
 	r.finish()
+	return r, summarizeRig(t, r)
+}
+
+// summarizeRig uploads a finished synthetic collection and summarizes it into its own directory.
+func summarizeRig(t *testing.T, r *engineRig) *Summary {
+	t.Helper()
 	if err := r.engine.Upload(t.Context(), UploadOptions{Dir: r.dir, Installation: synthInstallation, Flush: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +135,7 @@ func summarizedReply(t *testing.T, world []synthRepo, reply func(string) Answer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return r, s
+	return s
 }
 
 func findings(t *testing.T, o VerifyOptions) []Finding {

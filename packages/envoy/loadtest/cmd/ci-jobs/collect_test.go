@@ -63,3 +63,12 @@ func TestCollectRejectsTheRemovedUploadAndFlushFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectRefusesAnActionsStateOutsideTheFormatBeforeTheGitHubGrant(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	exit := collectionCommand([]string{"collect", "-dir", t.TempDir(), "-installation", "1", "-window-end", "2026-12-08T00:00:00Z", "-actions-state", t.TempDir()}, &stdout, &stderr)
+	if exit != 2 || !strings.Contains(stderr.String(), "-actions-state:") || !strings.Contains(stderr.String(), "owner") {
+		t.Fatalf("collect with a directory that names no owner: exit=%d stderr=%s", exit, &stderr)
+	}
+}

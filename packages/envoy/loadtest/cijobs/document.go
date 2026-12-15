@@ -109,6 +109,13 @@ func moment(t *time.Time) string {
 	}
 	return t.Format(time.RFC3339)
 }
+func purposeCounts(counts map[string]int) string {
+	parts := []string{}
+	for _, purpose := range slices.Sorted(maps.Keys(counts)) {
+		parts = append(parts, fmt.Sprintf("%s %d", purpose, counts[purpose]))
+	}
+	return strings.Join(parts, ", ")
+}
 
 // Document is ci-inventory.md: the private reading of the inventory, with real names.
 func (s *Summary) Document() string {
@@ -197,14 +204,15 @@ func (s *Summary) Document() string {
 		line("| %s | %d | %d | %t | %d | %s | %s | %d | %d | %s | %s |", name(i.ID), i.Repositories, i.Excluded, i.Done, i.UploadedThroughSeq, moment(i.FirstAnswerAt), moment(i.LastAnswerAt), i.Limit, i.Remaining, moment(i.RecoveryResumedAt), moment(i.RecoveryWaitUntil))
 	}
 	line("")
-	line("Requests in the uploaded evidence, by purpose (measured):")
+	line("GitHub requests in the uploaded evidence, by purpose (measured):")
 	line("")
 	for _, i := range pop.Installations {
-		parts := []string{}
-		for _, purpose := range slices.Sorted(maps.Keys(i.RequestCounts)) {
-			parts = append(parts, fmt.Sprintf("%s %d", purpose, i.RequestCounts[purpose]))
+		line("- %s: %s", name(i.ID), purposeCounts(i.RequestCounts))
+	}
+	for _, i := range pop.Installations {
+		if len(i.ActionsStateAnswers) > 0 {
+			line("- %s, answered from the Actions-history directory and not sent to GitHub: %s", name(i.ID), purposeCounts(i.ActionsStateAnswers))
 		}
-		line("- %s: %s", name(i.ID), strings.Join(parts, ", "))
 	}
 	line("")
 	line("Excluded repositories, listed and never read:")

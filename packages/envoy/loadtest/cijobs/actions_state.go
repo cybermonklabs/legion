@@ -1,0 +1,220 @@
+package cijobs
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ActionsStateSource is the source a saved answer names when an Actions-history directory, not
+// GitHub, answered it.
+const ActionsStateSource = "actions-state"
+
+var (
+	emptyRunList = json.RawMessage(`{"total_count":0,"workflow_runs":[]}`)
+	emptyJobList = json.RawMessage(`{"total_count":0,"jobs":[]}`)
+)
+
+// ActionsState is a directory in the Actions-history cache format: owner, listed.tsv, runs.tsv
+// and jobs/DAY.tsv. It answers only the Actions reads whose GitHub answer holds no record: a run
+// list of a range it holds no run in, and the jobs of attempts it holds as having none. The
+// counting rules read record fields it lacks (a run's run_started_at and repository object, a
+// job's created_at and steps, every record's whole bytes for its size), so a read that returns a
+// record is GitHub's.
+type ActionsState struct {
+	dir   string
+	owner string
+	// first is the day of the first job file; a repository's span starts there and ends at its
+	// listing's end.
+	first   time.Time
+	days    map[string]bool
+	listed  map[string]time.Time
+	created map[string][]int64
+	runs    map[int64]heldRun
+	// attempts holds, by job file day, each attempt the file has a line of: true when it ran a job.
+	attempts map[string]map[heldAttempt]bool
+}
+
+type heldRun struct {
+	repo    string
+	day     string
+	attempt int
+}
+
+type heldAttempt struct {
+	run     int64
+	attempt int
+}
+
+// OpenActionsState reads the directory's owner, spans and runs, refusing a line outside the
+// format: a run it skipped would make a range it holds look empty. Job files are read on first use.
+func OpenActionsState(dir string) (*ActionsState, error) {
+	h := &ActionsState{dir: dir, days: map[string]bool{}, listed: map[string]time.Time{}, created: map[string][]int64{}, runs: map[int64]heldRun{}, attempts: map[string]map[heldAttempt]bool{}}
+	owner, err := os.ReadFile(filepath.Join(dir, "owner"))
+	if err != nil {
+		return nil, err
+	}
+	if h.owner = strings.TrimSpace(string(owner)); h.owner == "" {
+		return nil, fmt.Errorf("%s names no owner", filepath.Join(dir, "owner"))
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "jobs"))
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		day, ok := strings.CutSuffix(e.Name(), ".tsv")
+		if !ok {
+			continue
+		}
+		at, err := time.Parse(time.DateOnly, day)
+		if err != nil {
+			return nil, fmt.Errorf("jobs/%s is not a DAY.tsv job file", e.Name())
+		}
+		h.days[day] = true
+		if h.first.IsZero() || at.Before(h.first) {
+			h.first = at
+		}
+	}
+	if err = readTSV(dir, "listed.tsv", func(line int, cols [][]byte) error {
+		if len(cols) < 3 {
+			return fmt.Errorf("listed.tsv line %d has %d columns, not repository, start and end", line, len(cols))
+		}
+		end, err := strconv.ParseInt(string(cols[2]), 10, 64)
+		if err != nil {
+			return fmt.Errorf("listed.tsv line %d: the listing end %q is not epoch seconds", line, cols[2])
+		}
+		h.listed[strings.ToLower(string(cols[0]))] = time.Unix(end, 0).UTC()
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if err = readTSV(dir, "runs.tsv", func(line int, cols [][]byte) error {
+		if len(cols) < 11 {
+			return fmt.Errorf("runs.tsv line %d has %d columns; a run row has at least 11", line, len(cols))
+		}
+		id, err1 := strconv.ParseInt(string(cols[1]), 10, 64)
+		created, err2 := time.Parse(time.RFC3339, string(cols[5]))
+		attempt, err3 := strconv.Atoi(string(cols[8]))
+		if err := errors.Join(err1, err2, err3); err != nil || attempt < 1 {
+			return fmt.Errorf("runs.tsv line %d: id %q, created_at %q or run_attempt %q is malformed", line, cols[1], cols[5], cols[8])
+		}
+		repo := strings.ToLower(string(cols[0]))
+		created = created.UTC()
+		h.runs[id] = heldRun{repo: repo, day: created.Format(time.DateOnly), attempt: attempt}
+		h.created[repo] = append(h.created[repo], created.Unix())
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	for _, times := range h.created {
+		slices.Sort(times)
+	}
+	return h, nil
+}
+
+// readTSV calls row with each line's tab-separated columns, which alias the read buffer.
+func readTSV(dir, name string, row func(line int, cols [][]byte) error) error {
+	f, err := os.Open(filepath.Join(dir, name))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64<<10), 64<<20)
+	var cols [][]byte
+	for line := 1; scanner.Scan(); line++ {
+		cols = cols[:0]
+		for field := range bytes.SplitSeq(scanner.Bytes(), []byte{'\t'}) {
+			cols = append(cols, field)
+		}
+		if err = row(line, cols); err != nil {
+			return err
+		}
+	}
+	return scanner.Err()
+}
+
+// answer is the directory's answer to the collector's read q of repo (owner/name), when it holds
+// that answer and the answer holds no record. attempts is the run's attempt count from the run
+// list, since a jobs read with filter=all answers every attempt up to it.
+func (h *ActionsState) answer(repo string, q Request, attempts int) (Answer, bool, error) {
+	owner, name, ok := strings.Cut(repo, "/")
+	if h == nil || !ok || !strings.EqualFold(owner, h.owner) || q.Page > 1 {
+		return Answer{}, false, nil
+	}
+	name = strings.ToLower(name)
+	held := Answer{Status: 200, Source: ActionsStateSource}
+	switch q.Purpose {
+	case "runs":
+		end, ok := h.listed[name]
+		if !ok || h.first.IsZero() || q.From.Before(h.first) || !q.To.Before(end) {
+			return Answer{}, false, nil
+		}
+		created := h.created[name]
+		i, _ := slices.BinarySearch(created, q.From.Unix())
+		if i < len(created) && created[i] <= q.To.Unix() {
+			return Answer{}, false, nil
+		}
+		held.Body = emptyRunList
+	case "jobs", "attempt-jobs":
+		run, ok := h.runs[q.RunID]
+		if !ok || run.repo != name {
+			return Answer{}, false, nil
+		}
+		first, last := q.Attempt, q.Attempt
+		if q.Purpose == "jobs" {
+			if run.attempt != attempts {
+				return Answer{}, false, nil
+			}
+			first, last = 1, attempts
+		}
+		day, err := h.day(run.day)
+		if err != nil || day == nil {
+			return Answer{}, false, err
+		}
+		for n := first; n <= last; n++ {
+			if ran, ok := day[heldAttempt{q.RunID, n}]; !ok || ran {
+				return Answer{}, false, nil
+			}
+		}
+		held.Body = emptyJobList
+	default:
+		return Answer{}, false, nil
+	}
+	return held, true, nil
+}
+
+// day is the attempts one job file holds, or nil when the directory has no file of that day.
+func (h *ActionsState) day(day string) (map[heldAttempt]bool, error) {
+	if held, ok := h.attempts[day]; ok || !h.days[day] {
+		return held, nil
+	}
+	held := map[heldAttempt]bool{}
+	name := filepath.Join("jobs", day+".tsv")
+	if err := readTSV(h.dir, name, func(line int, cols [][]byte) error {
+		marker := len(cols) > 2 && string(cols[2]) == "-"
+		if marker && (len(cols) != 4 || string(cols[3]) != "none") || !marker && len(cols) < 11 {
+			return fmt.Errorf("%s line %d is neither a job line of 11 columns nor an attempt's no-job marker", name, line)
+		}
+		run, err1 := strconv.ParseInt(string(cols[0]), 10, 64)
+		attempt, err2 := strconv.Atoi(string(cols[1]))
+		if err1 != nil || err2 != nil {
+			return fmt.Errorf("%s line %d: run %q or attempt %q is not a number", name, line, cols[0], cols[1])
+		}
+		key := heldAttempt{run, attempt}
+		held[key] = held[key] || !marker
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	h.attempts[day] = held
+	return held, nil
+}

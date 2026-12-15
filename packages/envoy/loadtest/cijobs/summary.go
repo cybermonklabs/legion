@@ -383,7 +383,7 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 			evidence.Parts = append(evidence.Parts, PartEvidence{Size: part.Size, SHA256: part.SHA256, First: part.First, Last: part.Last})
 		}
 		inv.Evidence.States = append(inv.Evidence.States, evidence)
-		entry := InventoryInstallation{ID: installationID, Repositories: len(state.Repositories), Done: ev.done, UploadedThroughSeq: ev.derived.Seq, RequestCounts: ev.derived.RequestCounts, Limit: ev.derived.Pace.Limit, Remaining: ev.derived.Pace.Remaining}
+		entry := InventoryInstallation{ID: installationID, Repositories: len(state.Repositories), Done: ev.done, UploadedThroughSeq: ev.derived.Seq, RequestCounts: ev.derived.RequestCounts, ActionsStateAnswers: ev.derived.ActionsStateCounts, Limit: ev.derived.Pace.Limit, Remaining: ev.derived.Pace.Remaining}
 		if entry.RequestCounts == nil {
 			entry.RequestCounts = map[string]int{}
 		}

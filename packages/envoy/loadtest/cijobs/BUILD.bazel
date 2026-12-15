@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "cijobs",
     srcs = [
+        "actions_state.go",
         "answer.go",
         "census.go",
         "charges.go",
@@ -76,6 +77,8 @@ go_library(
 go_test(
     name = "cijobs_test",
     srcs = [
+        "actions_state_measure_test.go",
+        "actions_state_test.go",
         "charges_test.go",
         "collection_scrub_test.go",
         "compact_test.go",
