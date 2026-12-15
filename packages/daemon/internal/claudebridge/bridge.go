@@ -230,6 +230,17 @@ type bridge struct {
 	// outlives the bridge; after a restart the transcript's rows of a message's other attempts
 	// supersede such a line instead (nativeFamilies).
 	offered, claimed map[string]struct{}
+	// unjournaled is whether this start found no journal of the session, local or in its store:
+	// the bridge before it kept none, so no record links a row it wrote to the line it came from.
+	// restored is then the rows of the restored transcript, user rows and mid-turn attachments,
+	// that a card may still be matched to by its message's words (restoredCard), which the first
+	// read that succeeds loads (restoredLoaded).
+	unjournaled, restoredLoaded bool
+	restored                    []restoredRow
+	// takeRows is the row each take rests on where that row is not its attempt's own
+	// (JournalRecord.Row): a sync of that row answers the take's line, and sends its settled line
+	// (rowOf). The journal's take records give it after a restart (indexJournal).
+	takeRows map[JournalAttempt]string
 	// withdrawnSends is the reason a stop gave for each person's Send it withdrew, by Dispatch
 	// message: from the withdrawal on, and after a restart from the journal's withdrawn records
 	// (indexJournal). A line or a claude-envoy 7.3.0 card of such a Send is answered withdrawn again
@@ -496,7 +507,9 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	// The capture records in the journal and Claude Code's environment names it, so the journal
 	// is opened, and the capture started, before Claude Code starts. What the open decides
 	// (journalOpenEnded) waits for Claude Code to start, as every later open's does.
+	absent := journalAbsent(cfg)
 	opened := b.openJournalNow(context.WithoutCancel(ctx))
+	b.unjournaled = absent && opened.err == nil && len(opened.journal.Records()) == 0
 	defer func() {
 		if b.journal != nil {
 			_ = b.journal.Close()
