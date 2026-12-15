@@ -258,9 +258,7 @@ func (value *evidenceValue) takeCarried(carried ConcludedRun, seq uint64) bool {
 	at, _ := slices.BinarySearchFunc(value.CarriedConflicts, entry, compareCarriedConflicts)
 	// Clipped, so a trial fold on a clone (accountsFor) never writes into the original's array.
 	value.CarriedConflicts = slices.Insert(slices.Clip(value.CarriedConflicts), at, entry)
-	if !run.Unresolved {
-		run.Unresolved, run.Seq = true, seq
-	}
+	value.unresolve(i, cievidence.CheckRun{Held: true}, seq)
 	return true
 }
 

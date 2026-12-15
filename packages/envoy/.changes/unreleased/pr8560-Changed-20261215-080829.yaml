@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A check run that two different completions leave unresolved is stored without either
+  completion's conclusion, start and completion times or output, and with each identity field
+  (App, URL, check suite, workflow event) that either completion gave. Two listeners that take the
+  same completions in opposite orders now hold the same evidence record and send the same
+  revisions; before, each kept the completion that reached it first. The pull request's record
+  shows such a check in progress with no conclusion and no observed time until a read settles it.
+time: 2026-12-15T08:08:29Z
+custom:
+    Issue: pr8560

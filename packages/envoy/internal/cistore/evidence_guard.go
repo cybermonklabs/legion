@@ -329,8 +329,8 @@ func (value evidenceValue) readableConcludedBelow(runs []cievidence.CheckRun, id
 }
 
 // observeRun folds an observation of a run (takeRun), and makes a run value guards unresolved at
-// seq where the observation is a completion that left it resolved: a later completion alone clears
-// no guard, and the run asks a read (askForHeldRuns).
+// seq (unresolve) where the observation is a completion that left it resolved: a later completion
+// alone clears no guard, and the run asks a read (askForHeldRuns).
 func (value *evidenceValue) observeRun(incoming cievidence.CheckRun, seq uint64) bool {
 	changed := value.takeRun(incoming, seq)
 	if incoming.Status != cievidence.RunCompleted || !value.guarded(incoming.ID) {
@@ -340,7 +340,8 @@ func (value *evidenceValue) observeRun(incoming cievidence.CheckRun, seq uint64)
 	if i < 0 || value.Record.CheckRuns[i].Unresolved {
 		return changed
 	}
-	value.Record.CheckRuns[i].Unresolved, value.Record.CheckRuns[i].Seq = true, seq
+	incoming.Held = runNeedsRead(incoming)
+	value.unresolve(i, incoming, seq)
 	return true
 }
 

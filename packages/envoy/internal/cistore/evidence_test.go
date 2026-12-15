@@ -267,34 +267,82 @@ func TestANewerPendingStatusReplacesAnOlderSuccess(t *testing.T) {
 	}
 }
 
+// Two builds of the re-keyed fold give the same record, and the same revision, for the same writes
+// in either order (R6). Each case's writes run in both orders on a fresh store; the evidence record
+// and the revision's bytes must match apart from the stores' own sequences. A run two completions
+// leave unresolved is stored in a form of the observations alone (unresolve): two differing
+// webhook completions, and a sparse completion bridged from the build before's record against a
+// webhook completion, whichever arrives first.
 func TestTwoWritesOfOneHeadGiveOneRecordInEitherOrder(t *testing.T) {
-	var projections []cievidence.Record
-	for _, reversed := range []bool{false, true} {
-		t.Run(fmt.Sprint(reversed), func(t *testing.T) {
-			s, w, _ := evidenceRig(t)
-			a := capturedEvidenceRun(t)
-			b := a
-			a.Status, a.Conclusion = "queued", ""
-			if reversed {
-				observeEvidence(t, s, b)
-				if _, err := w.RecordRuns(t.Context(), []contracts.CIObservation{a}); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				if _, err := w.RecordRuns(t.Context(), []contracts.CIObservation{a}); err != nil {
-					t.Fatal(err)
-				}
-				observeEvidence(t, s, b)
+	completed := capturedEvidenceRun(t)
+	queued := completed
+	queued.Status, queued.Conclusion = "queued", ""
+	failed := completed
+	failed.Conclusion = "failure"
+	type step func(t *testing.T, g *guardRig)
+	written := func(o contracts.CIObservation) step {
+		return func(t *testing.T, g *guardRig) {
+			t.Helper()
+			if _, err := g.writer.RecordRuns(t.Context(), []contracts.CIObservation{o}); err != nil {
+				t.Fatal(err)
 			}
-			v := evidenceOf(t, s, a)
-			for i := range v.Record.CheckRuns {
-				v.Record.CheckRuns[i].Seq = 0
-			}
-			projections = append(projections, v.Record)
-		})
+		}
 	}
-	if !reflect.DeepEqual(projections[0], projections[1]) {
-		t.Fatalf("projections differ: %+v %+v", projections[0], projections[1])
+	observed := func(o contracts.CIObservation) step {
+		return func(t *testing.T, g *guardRig) { t.Helper(); observeEvidence(t, g.store, o) }
+	}
+	legacy := func(o contracts.CIObservation) step {
+		return func(t *testing.T, g *guardRig) { t.Helper(); g.legacyWrite(t, o) }
+	}
+	for _, tc := range []struct {
+		name       string
+		first      []step
+		second     []step
+		then       []step
+		unresolved bool
+	}{
+		{name: "a queued state and a completion", first: []step{written(queued)}, second: []step{observed(completed)}},
+		{name: "two differing completions", first: []step{observed(completed)}, second: []step{observed(failed)}, unresolved: true},
+		// The last write of the webhook completion bridges the build before's record where it came
+		// second, so both orders hold the same writes.
+		{name: "a sparse bridged completion and a webhook completion", first: []step{legacy(completed)}, second: []step{observed(failed)},
+			then: []step{observed(failed)}, unresolved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var records []cievidence.Record
+			var revisions [][]byte
+			for _, reversed := range []bool{false, true} {
+				g := newGuardRig(t)
+				steps := slices.Concat(tc.first, tc.second, tc.then)
+				if reversed {
+					steps = slices.Concat(tc.second, tc.first, tc.then)
+				}
+				for _, s := range steps {
+					s(t, g)
+				}
+				value := evidenceOf(t, g.store, completed)
+				for i := range value.Record.CheckRuns {
+					value.Record.CheckRuns[i].Seq = 0
+				}
+				if run := value.Record.CheckRuns[0]; tc.unresolved && (!run.Unresolved || run.Conclusion != "" || !run.StartedAt.IsZero() ||
+					!run.CompletedAt.IsZero() || run.Output != (cievidence.Output{}) || run.Held) {
+					t.Fatalf("reversed %t: the unresolved run is stored as %+v, want it unresolved with no conclusion, times or output", reversed, run)
+				}
+				revision := value.revision()
+				revision.Seq, revision.LowestSeq = 1, 1
+				data, err := cievidence.EncodeRevision(revision)
+				if err != nil {
+					t.Fatal(err)
+				}
+				records, revisions = append(records, value.Record), append(revisions, data)
+			}
+			if !reflect.DeepEqual(records[0], records[1]) {
+				t.Fatalf("the evidence records differ by arrival order:\n%+v\n%+v", records[0], records[1])
+			}
+			if !bytes.Equal(revisions[0], revisions[1]) {
+				t.Fatalf("the revisions differ by arrival order:\n%s\n%s", revisions[0], revisions[1])
+			}
+		})
 	}
 }
 
@@ -308,13 +356,43 @@ func unresolvedEvidence(t *testing.T) (*Store, *Writer, contracts.CIObservation)
 	return s, w, o
 }
 
+// Two different completions of one id leave it unresolved, keeping neither completion's conclusion,
+// times or output: the stored run depends on the two observations, not on which came first
+// (TestTwoWritesOfOneHeadGiveOneRecordInEitherOrder), and it asks for a read.
 func TestTwoDifferentCompletionsOfOneIDAreUnresolved(t *testing.T) {
 	s, _, o := unresolvedEvidence(t)
 	run := evidenceOf(t, s, o).Record.CheckRuns[0]
-	if !run.Unresolved || run.Conclusion != cievidence.ConclusionSuccess {
-		t.Fatalf("run=%+v", run)
+	if !run.Unresolved || run.Conclusion != "" || !run.StartedAt.IsZero() || !run.CompletedAt.IsZero() || run.Output != (cievidence.Output{}) ||
+		run.AppSlug == "" || run.URL == "" || run.CheckSuiteID <= 0 || run.Held {
+		t.Fatalf("run=%+v, want it unresolved with its identity and no conclusion, times or output", run)
 	}
 	assertEvidenceAsk(t, s, o, true)
+}
+
+// A run a revision carried stays in the revisions when two sparse completions from the build
+// before's records leave it unresolved: still held, it keeps its last full row, the whole state
+// from before them, and the revision carries that row, never nothing.
+func TestAHeldUnresolvedRunKeepsTheRowARevisionCarried(t *testing.T) {
+	g := newGuardRig(t)
+	running := capturedEvidenceRun(t)
+	running.Status, running.Conclusion, running.CompletedAt = "in_progress", "", ""
+	observeEvidence(t, g.store, running)
+	passed := capturedEvidenceRun(t)
+	g.legacyWrite(t, passed)
+	observeEvidence(t, g.store, running)
+	failed := passed
+	failed.Conclusion, failed.Number = "failure", "8"
+	g.legacyWrite(t, failed)
+	other := running
+	other.Number = "8"
+	observeEvidence(t, g.store, other)
+	value := evidenceOf(t, g.store, running)
+	if run := runIn(t, value, running); !run.Unresolved || !run.Held {
+		t.Fatalf("the two sparse completions left the run %+v, want it unresolved and held", run)
+	}
+	if rows := value.revisionRecord().CheckRuns; len(rows) != 1 || rows[0].Status != cievidence.RunInProgress || rows[0].Unresolved {
+		t.Fatalf("the revision carries %+v, want the in-progress row from before the sparse completions", rows)
+	}
 }
 func TestAnUnresolvedCheckNeverPasses(t *testing.T) {
 	s, _, o := unresolvedEvidence(t)
@@ -323,11 +401,14 @@ func TestAnUnresolvedCheckNeverPasses(t *testing.T) {
 		t.Fatal("unresolved run passed")
 	}
 }
+
+// An unresolved check is projected running, with no conclusion and no observed time: no completion
+// of it stands, so none dates it.
 func TestAnUnresolvedCheckIsProjectedRunning(t *testing.T) {
 	s, _, o := unresolvedEvidence(t)
 	run := evidenceOf(t, s, o).Record.CheckRuns[0]
 	check := evidenceCheck(run)
-	if check.Status != "in_progress" || check.Conclusion != "" || check.ObservedAt != o.CompletedAt {
+	if check.Status != "in_progress" || check.Conclusion != "" || check.ObservedAt != "" || check.URL == "" {
 		t.Fatalf("projection=%+v", check)
 	}
 }

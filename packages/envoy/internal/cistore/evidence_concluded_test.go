@@ -159,7 +159,14 @@ func TestTheEvidenceConcludedRunFollowsTheFoldThroughReruns(t *testing.T) {
 			t.Fatal("the two completions left run 300 resolved")
 		}
 		main := mainConcludedRecords(t, "concluded-masked-primary")
-		assertChecksOfMain(t, "the masked primary", derived, main[len(main)-1], true)
+		// An unresolved run is stamped with no observed time (unresolve), where main kept its first
+		// completion's; the snapshot holds no time, so the hash still matches.
+		want := main[len(main)-1]
+		lint := want.Checks["lint"]
+		lint.ObservedAt = ""
+		want.Checks = maps.Clone(want.Checks)
+		want.Checks["lint"] = lint
+		assertChecksOfMain(t, "the masked primary", derived, want, true)
 	})
 
 	// Another App's unresolved newest run of the name masks a readable primary that concluded;

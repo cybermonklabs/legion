@@ -538,12 +538,7 @@ func (value *evidenceValue) bridgeRun(incoming cievidence.CheckRun, seq uint64) 
 		value.Record.CheckRuns[i] = incoming
 		return true
 	case cievidence.Unresolved:
-		if current.Unresolved {
-			return false
-		}
-		current.Unresolved, current.Seq = true, seq
-		value.Record.CheckRuns[i] = current
-		return true
+		return value.unresolve(i, incoming, seq)
 	default:
 		return false
 	}

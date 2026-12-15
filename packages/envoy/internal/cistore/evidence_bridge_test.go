@@ -1011,7 +1011,7 @@ func TestAnExpiredRecordTakesNoLateOldPass(t *testing.T) {
 
 	value := evidenceOf(t, r.store, o)
 	run := value.Record.CheckRuns[0]
-	if !run.Unresolved || run.Conclusion != cievidence.ConclusionFailure || value.Complete {
+	if !run.Unresolved || run.Conclusion != "" || value.Complete {
 		t.Fatalf("the late pass was taken over the seeded failure: %+v", value)
 	}
 	assertEvidenceAsk(t, r.store, o, true)

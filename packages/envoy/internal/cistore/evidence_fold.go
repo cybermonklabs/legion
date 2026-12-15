@@ -38,8 +38,8 @@ func foldRuns(observations []contracts.CIObservation) func(*evidenceValue, uint6
 	}
 }
 
-// takeRun follows CompareRun and the model's takeRun: an unresolved result keeps
-// the first completion, and only its first unresolved transition takes a sequence.
+// takeRun follows CompareRun and the model's takeRun: an unresolved result stores the run in a form
+// of its observations alone (unresolve), and only its first unresolved transition takes a sequence.
 // Equal observations cannot supply metadata. Equal read answers can supply it,
 // without changing the source state, its sequence or its resolving read point.
 // A run the series holds as a display's lower bound (LowerBounds) is confirmed or
@@ -84,12 +84,7 @@ func (value *evidenceValue) takeRun(incoming cievidence.CheckRun, seq uint64) bo
 		value.Record.CheckRuns[i] = incoming
 		return true
 	case cievidence.Unresolved:
-		if current.Unresolved {
-			return false
-		}
-		current.Unresolved, current.Seq = true, seq
-		value.Record.CheckRuns[i] = current
-		return true
+		return value.unresolve(i, incoming, seq)
 	case cievidence.Equal:
 		if incoming.Read == nil || value.Read != nil && incoming.Read.ReadAt.Before(value.Read.ReadAt) {
 			return false
@@ -116,6 +111,42 @@ func (value *evidenceValue) takeRun(incoming cievidence.CheckRun, seq uint64) bo
 	default:
 		return false
 	}
+}
+
+// unresolve makes value's run i unresolved at seq after incoming, a completed observation of it that
+// differs from the one value holds (a held empty one where a carried conclusion made the
+// difference), or takes incoming into a run it holds unresolved already, keeping that run's
+// sequence. The run is stored in a form that depends only on the set of observations, never on
+// their order, so two stores given them in opposite orders hold the same record and send the same
+// revisions (R6): its id and status completed; each identity field (App id and slug, name, URL,
+// check suite and workflow event) from whichever observation holds one; no conclusion, start,
+// completion, output or resolving read, on which two completions can disagree; and held while every
+// observation was a held one, a sparse fact of a record, so one whole observation, also a later
+// one, makes it whole. A run that stays held keeps its last full row, the whole state from before
+// its sparse facts, which no order of them changes, so a run a revision carried never leaves it; a
+// whole one has none and is carried itself. A read answer still settles it by its boundary
+// (CompareRun). It answers whether the stored run changed.
+func (value *evidenceValue) unresolve(i int, incoming cievidence.CheckRun, seq uint64) bool {
+	current := value.Record.CheckRuns[i]
+	if current.Unresolved {
+		seq = current.Seq
+	}
+	run := cievidence.CheckRun{
+		ID: current.ID, AppID: max(current.AppID, incoming.AppID), AppSlug: max(current.AppSlug, incoming.AppSlug),
+		Name: max(current.Name, incoming.Name), Status: cievidence.RunCompleted, URL: max(current.URL, incoming.URL),
+		CheckSuiteID: max(current.CheckSuiteID, incoming.CheckSuiteID), WorkflowEvent: max(current.WorkflowEvent, incoming.WorkflowEvent),
+		Unresolved: true, Seq: seq,
+	}
+	run.Held = current.Held && incoming.Held
+	_, full := value.LastFull[run.ID]
+	if run == current && (run.Held || !full) {
+		return false
+	}
+	if !run.Held {
+		delete(value.LastFull, run.ID)
+	}
+	value.Record.CheckRuns[i] = run
+	return true
 }
 
 // confirmsLowerBound reports whether incoming, a source observation or a read answer of a run held
@@ -315,8 +346,8 @@ func foldSuite(o contracts.CIObservation) func(*evidenceValue, uint64) bool {
 	}
 }
 
-// evidenceCheck is the settlement projection of one run. An unresolved check is
-// running at the completion it first held, never a pass selected by arrival.
+// evidenceCheck is the settlement projection of one run. An unresolved check is running with no
+// conclusion and no observed time: no one completion of it stands (unresolve), so none dates it.
 func evidenceCheck(run cievidence.CheckRun) Check {
 	status, conclusion := string(run.Status), string(run.Conclusion)
 	at := run.StartedAt
@@ -324,7 +355,7 @@ func evidenceCheck(run cievidence.CheckRun) Check {
 		at = run.CompletedAt
 	}
 	if run.Unresolved {
-		status, conclusion = "in_progress", ""
+		status, conclusion, at = "in_progress", "", time.Time{}
 	}
 	observed := ""
 	if !at.IsZero() {

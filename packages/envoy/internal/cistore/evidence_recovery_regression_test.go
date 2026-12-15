@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -58,7 +57,7 @@ func TestASettledFailureCannotPassAfterAnUnresolvedIntervalAndExpiry(t *testing.
 			projection := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
 			logJSON("unresolved evidence", unresolved)
 			logJSON("PR during unresolved interval", projection)
-			if !run.Unresolved || run.Conclusion != cievidence.ConclusionFailure {
+			if !run.Unresolved || run.Conclusion != "" {
 				t.Fatalf("the differing observation did not leave the failed run unresolved: %+v", run)
 			}
 			if check := projection.Checks[o.CheckName]; check.Status != "in_progress" || check.Conclusion != "" || settlementReady(projection) {
