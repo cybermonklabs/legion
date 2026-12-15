@@ -245,6 +245,13 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	r.before(stopped, afterStopped...)
 	r.before(operatorStopped, afterOperator...)
 	r.before(freshRestart, afterFresh...)
+	// Each queue lets out its higher rank first: the charged-death relaunch, of P0, returned to
+	// First at its kept place while older First launch 101, of P2, still waited there, so it goes
+	// out ahead of 101 although 101 joined First first.
+	if older[0].out.index < charged.out.index {
+		t.Fatalf("%s (P2) was let out at turn %d, before %s (P0) at turn %d, which waited in First beside it: a queue lets out its higher rank first",
+			older[0].name, older[0].out.index, charged.name, charged.out.index)
+	}
 	for i, later := range [][]*pacingWake{afterStopped, afterFresh, afterOperator} {
 		if !slices.ContainsFunc(later, func(w *pacingWake) bool { return w.key.kind == supervise.WakePluginRefresh && w.out != nil }) {
 			t.Fatalf("restored Second launch %d has no later let-out of kind %s", i, supervise.WakePluginRefresh)
@@ -258,7 +265,9 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	}
 	shares := map[string]int{}
 	for _, turn := range r.turns {
-		if turn.first > 0 {
+		// Turn 0 is the burst's let-out of the boot's first join, a First launch that waited alone
+		// (burstOut): no share between the queues decided it.
+		if turn.index > 0 && turn.first > 0 {
 			if turn.second == 0 {
 				t.Fatalf("Second backlog emptied while First still waited at turn %d", turn.index)
 			}

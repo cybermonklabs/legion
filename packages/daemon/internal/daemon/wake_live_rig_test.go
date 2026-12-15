@@ -49,7 +49,7 @@ type pacingKey struct {
 func (k pacingKey) String() string { return string(k.claim) + " " + string(k.kind) }
 
 // pacingWake records a wake's queue, original join, latest First entry for the bound,
-// restored position and eventual let-out.
+// restored position, the band its issue ranks in and eventual let-out.
 type pacingWake struct {
 	key      pacingKey
 	name     string
@@ -60,6 +60,7 @@ type pacingWake struct {
 	joinTurn int
 	kept     bool
 	entry    int
+	band     int
 	out      *pacingTurn
 }
 
@@ -89,6 +90,10 @@ type pacingLive struct {
 	turns     []*pacingTurn
 	run       int
 	estimates map[pacingKey]time.Time
+	// bands is the priority band each seeded issue ranks in (root): the level of the priority
+	// Dispatch resolves for it, noPriorityBand for none, as the daemon's issueRank reads it. Every
+	// seeded issue holds one board rank, so the band alone orders the places of one queue.
+	bands map[string]int
 
 	// lines is every `supervise: wake ran` line read so far, and parsed how many bytes of logs
 	// they were read from.
@@ -117,7 +122,7 @@ func newPacingLive(t *testing.T, start time.Time) *pacingLive {
 	proof.board.lists = true
 	clock := &waveClock{now: start.UTC().Truncate(time.Millisecond)}
 	r := &pacingLive{liveProof: proof, logs: &syncBuffer{}, clock: clock, rt: newWaveRuntime(clock), origin: clock.Now(),
-		wakes: map[pacingKey]*pacingWake{}}
+		wakes: map[pacingKey]*pacingWake{}, bands: map[string]int{}}
 	// The runtime provisions each claim's workspace itself, so a launch reaches the fake without
 	// the daemon cloning acme/widgets (fake.Runtime's InPod).
 	r.rt.fake().InPod = true
@@ -163,6 +168,10 @@ func (r *pacingLive) root(n int, priority liveDispatchPriority, claims ...superv
 		Priority: own, Resolved: record.Resolved{Known: true, Priority: resolved, From: priority.from}}, claims...)
 	r.board.place(key, "in_progress", priority.from, true)
 	r.board.prioritize(key, priority)
+	r.bands[key] = noPriorityBand
+	if priority.resolved != nil {
+		r.bands[key] = *priority.resolved
+	}
 	for _, c := range claims {
 		writePrompt(r.t, r.cfg, c.Token)
 	}
@@ -225,21 +234,26 @@ func (r *pacingLive) marked(token claim.Token) {
 	}
 }
 
-// expect adds a wake at the current clock moment and turn.
+// expect adds a wake at the current clock moment and turn, of the band its issue ranks in (root).
 func (r *pacingLive) expect(name string, key pacingKey, issue, queue string) *pacingWake {
 	r.t.Helper()
 	if _, twice := r.wakes[key]; twice {
 		r.t.Fatalf("the fixture raises %s twice", key)
 	}
+	band, seeded := r.bands[issue]
+	if !seeded {
+		r.t.Fatalf("the fixture raises %s for %s, which it never seeded", key, issue)
+	}
 	w := &pacingWake{key: key, name: name, issue: issue, queue: queue, waiting: true,
-		joinedAt: r.clock.Now(), joinTurn: r.turn, entry: r.turn}
+		joinedAt: r.clock.Now(), joinTurn: r.turn, entry: r.turn, band: band}
 	r.wakes[key] = w
 	return w
 }
 
 // pacedWake seeds issue n as a root at priority (root) whose implementer claimOf builds, marked
 // for a waiting message where first, and adds the boot's wake in First where marked
-// and Second otherwise. Priority changes no part of the rig's turn model.
+// and Second otherwise. Priority changes no part of the rig's turn model, which the share rule
+// alone decides; it orders the places of one queue, which before reads.
 func (r *pacingLive) pacedWake(n int, name string, priority liveDispatchPriority, first bool, kind supervise.WakeKind,
 	claimOf func(n int, issue string) supervise.Claim) *pacingWake {
 	r.t.Helper()
@@ -597,15 +611,20 @@ func (r *pacingLive) pacingBound(w *pacingWake) {
 		w.name, w.entry, w.out.index, waited, bound, k)
 }
 
-// before says whether w was let out before every one of later, each let out or still waiting.
+// before says whether w was let out before every one of later, each let out or still waiting, that
+// ranks with w or below it. Each queue lets out its higher rank first (wakepace.Pacer), and a
+// returned kept place goes ahead only of the later joins of its own rank, so a later wake let out
+// of w's queue at a higher rank (a lower band) may go ahead of w and is not held to it. A later
+// wake of the other queue is held to it whatever its rank: the share between the queues reads no
+// rank.
 func (r *pacingLive) before(w *pacingWake, later ...*pacingWake) {
 	r.t.Helper()
 	if w.out == nil {
 		r.t.Fatalf("%s was not let out", w.name)
 	}
 	for _, other := range later {
-		if other.out != nil && other.out.index < w.out.index {
-			r.t.Fatalf("%s, which joined its queue after %s's place, was let out at turn %d, before %s at turn %d",
+		if other.out != nil && other.out.index < w.out.index && (other.out.queue != w.out.queue || other.band >= w.band) {
+			r.t.Fatalf("%s, which joined its queue after %s's place at the same rank or below, was let out at turn %d, before %s at turn %d",
 				other.name, w.name, other.out.index, w.name, w.out.index)
 		}
 	}
