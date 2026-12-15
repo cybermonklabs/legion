@@ -77,7 +77,7 @@ type workflowRuntime struct {
 	dispatch  dispatch.Client
 	// runner is the workflow core's runner (workflowcore.Runner), which decides what a phase
 	// worker's completion advances and is told each delivery of a task it owed.
-	runner *corerun.Runner[coredaemon.WorkflowDeliveryState, coredaemon.WorkflowDeliveryEvent, coredaemon.WorkflowDeliveryEffect]
+	runner *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	// startFailures retries observations that could not be stored while leaving the launch free
 	// to continue; the store checks the original live episode again on every attempt.
 	startFailures *startFailureQueue
@@ -1001,7 +1001,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	w.engine = workflow.New(w.records, engineCfg, log)
 	adapter := workflowcore.New(w.records, w.engine)
 	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(w.engine)
-	w.engine.UseCoreEvents(workflowcore.NewEvents(w.pool, w.runner, adapter))
+	w.engine.UseCoreEvents(workflowcore.NewEvents(w.runner, adapter))
 	w.admission = workflowAdmission(w.records, w.engine, cfg, clock, log)
 	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
 	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
@@ -3288,7 +3288,7 @@ func (w *workflowRuntime) applyCore(ctx context.Context, issue, key string, e co
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return err
 		}
-		_, err := w.runner.Apply(ctx, issue, key, coredaemon.WorkflowDeliveryWorkflowEvent(coredaemon.WorkflowCoreEvent(issue, e)))
+		_, err := w.runner.Apply(ctx, issue, key, coredaemon.WorkflowCoreEvent(issue, e))
 		return err
 	})
 }

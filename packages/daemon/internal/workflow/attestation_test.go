@@ -661,7 +661,7 @@ func TestANonImplementingChainWaitsForItsResolvedImplementationInputs(t *testing
 	})
 	f.engine = returnEngine()
 	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
-		return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+		return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
 	})
 	e := tasksOf(t, f.pool, f.engine, f.issue.Key)["e"]
 	if e.StepWait != record.StepWaitAttestation || e.JoinAttempt != 0 ||
@@ -785,7 +785,7 @@ func TestStartedDependentsReceiveEachHeadOnceAcrossReplayAndRestart(t *testing.T
 	})
 	f.engine = returnEngine()
 	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
-		return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+		return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
 	})
 	if len(attestationMessages(t, f.pool, f.issue.Key)) != 0 {
 		t.Fatal("restart recreated notifications whose durable delivery rows already finished")

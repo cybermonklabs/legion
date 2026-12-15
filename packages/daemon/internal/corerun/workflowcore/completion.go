@@ -15,7 +15,7 @@ import (
 // CompletionRunner is the workflow core's runner (Runner), which decides what a phase worker's
 // completion advances.
 type CompletionRunner interface {
-	Apply(ctx context.Context, subject, key string, e composed.WorkflowDeliveryEvent) (corerun.Result[composed.WorkflowDeliveryEffect], error)
+	Apply(ctx context.Context, subject, key string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error)
 }
 
 // Completion is the handler a completion is applied through: the runner's apply of the core's
@@ -55,7 +55,7 @@ const AlreadyRecordedCode = "HANDOFF_ALREADY_RECORDED"
 // leaves the fact's key unmarked where the runner left its own unspent, so the same completion is
 // judged again. A taken completion names the role whose task on f's task it owes, the next worker
 // the completion started.
-func CompletionResult(result corerun.Result[composed.WorkflowDeliveryEffect], f intake.HandoffComplete) intake.Result {
+func CompletionResult(result corerun.Result[composed.WorkflowEffect], f intake.HandoffComplete) intake.Result {
 	answer := AnswerOf(result)
 	unspent := !result.Spent && !result.Repeat
 	if answer.Recorded {
@@ -70,7 +70,7 @@ func CompletionResult(result corerun.Result[composed.WorkflowDeliveryEffect], f 
 		if effect.Part != composed.PartWorkflow {
 			continue
 		}
-		work := effect.Workflow.Workflow
+		work := effect.Workflow
 		if work.Kind == workflow.EffectOweTask && work.Owe.Task == f.Task {
 			return intake.Result{Started: claim.Role(work.Owe.Role)}
 		}

@@ -27,8 +27,11 @@ Each claim the strengthened statements no longer accept is restated as its negat
 `mapped_not_kept` and `shift_not_mapped`. Each route is the registered planted fault of
 `Faults/RouteForget.lean`, `Faults/RouteShift.lean` or `Faults/RouteCarryAny.lean`. The claims that
 still hold keep their statements: `madeBy_of`, `mapped_created`, `mapped_owner_told`,
-`mapped_notice_kept`, `mapped_notice_carried`, `forget_mapped` and `shift_outage_holds` (a shifted
-deadline breaks no outage rule; `WorkflowCreated` rejects it).
+`forget_mapped` and `shift_outage_holds` (a shifted deadline breaks no outage rule;
+`WorkflowCreated` rejects it). The decision of 2026-12-15 replaced `WorkflowNoticeKept` and
+`WorkflowNoticeCarried` by `WorkflowNoNotice` (the route opens no notice obligation), so
+`mapped_notice_kept` and `mapped_notice_carried` became `mapped_no_notice`, and the conjunctions
+below read `WorkflowNoNotice` where the two stood.
 -/
 
 namespace AcceptDaemon.RouteState
@@ -67,11 +70,11 @@ theorem madeBy_points {l : Limits} {s : WorkflowState} {e : WorkflowEvent} {id :
   obtain ⟨-, -, -, kx, dx, cx, ox⟩ := hx
   obtain ⟨-, -, -, ky, dy, cy, oy⟩ := hy
   have hw : y.workPoint = x.workPoint := by
-    rcases kx with ⟨k1, w1⟩ | ⟨k1, w1⟩ | ⟨k1, w1⟩ <;>
-      rcases ky with ⟨k2, w2⟩ | ⟨k2, w2⟩ | ⟨k2, w2⟩ <;>
-      first
-        | (rw [k1] at k2; exact absurd k2 (by decide))
-        | rw [w1, w2]
+    rcases kx with h1 | h1 <;> rcases ky with h2 | h2
+    · rw [h1.2, h2.2]
+    · exact absurd (h1.1.symm.trans h2.1) (by decide)
+    · exact absurd (h1.1.symm.trans h2.1) (by decide)
+    · rw [h1.2, h2.2]
   have hd : y.deadline = x.deadline := by rw [dx, dy, hw]
   exact ⟨hw, by rw [cx, cy, hd], by rw [ox, oy, hd]⟩
 
@@ -90,8 +93,8 @@ structure Mapped (R : RouteFn) (l : Limits) (s : WorkflowState) (e : WorkflowEve
 theorem mapped_created (R : RouteFn) (h : ∀ l s e, Mapped R l s e) : WorkflowCreated R := by
   intro l s e
   obtain ⟨hsnd, hhi, g, hgid, -, hmade, hfind⟩ := h l s e
-  obtain ⟨c1, c2, c3, c4, c5⟩ := workflow_obligation_created l s e
-  refine ⟨by rw [hsnd]; exact c1, by rw [hhi]; exact c2, ?_, ?_, by rw [hsnd]; exact c5⟩
+  obtain ⟨c1, c2, c3, c4, c5, c6⟩ := workflow_obligation_created l s e
+  refine ⟨by rw [hsnd]; exact c1, by rw [hhi]; exact c2, ?_, ?_, by rw [hsnd]; exact c5, ?_⟩
   · intro hinv id x hx hn
     rw [hfind] at hx
     cases hy : find? id (stepWorkflow l s e).1.table.entries with
@@ -111,32 +114,44 @@ theorem mapped_created (R : RouteFn) (h : ∀ l s e, Mapped R l s e) : WorkflowC
         rw [← hw, ← hc, ← ho]; exact hp
       obtain ⟨f, hf, h1, h2, h3, h4, h5⟩ := hask p hp'
       exact ⟨f, hf, h1, h2, h3.trans (hgid y).symm, h4, h5⟩
-  · intro hinv f hf hk ha hone
-    rcases c4 hinv f hf hk ha hone with ⟨y, hy, hm⟩ | hend
+  · intro hinv f hf hk hn ha hone
+    rcases c4 hinv f hf hk hn ha hone with ⟨y, hy, hm⟩ | hend
     · refine Or.inl ⟨g y, by rw [hfind, hy]; rfl, ?_⟩
       exact hmade _ y (not_held_of_above s.table hinv _ ha) hy hm
     · exact Or.inr hend
+  · intro f hf hk hn
+    obtain ⟨hh, hnone⟩ := c6 f hf hk hn
+    refine ⟨by rw [hhi]; exact hh, fun hs => ?_⟩
+    rw [hfind, hnone hs]
+    rfl
 
 theorem mapped_owner_told (R : RouteFn) (h : ∀ l s e, Mapped R l s e) : WorkflowOwnerTold R := by
   intro l s e
   rw [(h l s e).snd]
   exact workflow_owner_told_at_check l s e
 
-theorem mapped_notice_kept (R : RouteFn) (h : ∀ l s e, Mapped R l s e) : WorkflowNoticeKept R := by
-  intro l s e id x hinv hn hx
-  obtain ⟨-, -, g, -, hfix, -, hfind⟩ := h l s e
-  rcases workflow_notice_kept l s e id x hinv hn hx with ⟨y, hy, hyf⟩ | hc | hm
-  · refine Or.inl ⟨g y, by rw [hfind, hy]; rfl, ?_⟩
-    rw [hfix id x hx y hy]
-    exact hyf
-  · exact Or.inr (Or.inl hc)
-  · exact Or.inr (Or.inr hm)
-
-theorem mapped_notice_carried (R : RouteFn) (h : ∀ l s e, Mapped R l s e) : WorkflowNoticeCarried R := by
-  intro l s at_ id x hn hx
-  obtain ⟨-, -, g, -, -, -, hfind⟩ := h l s (workflowTableEvent (noticeCarriedEvent at_ id))
-  rw [hfind, workflow_notice_carried l s at_ id x hn hx]
-  rfl
+theorem mapped_no_notice (R : RouteFn) (h : ∀ l s e, Mapped R l s e) : WorkflowNoNotice R := by
+  intro l s e
+  obtain ⟨-, -, g, hgid, -, -, hfind⟩ := h l s e
+  obtain ⟨n1, n2⟩ := workflow_opens_no_notice l s e
+  refine ⟨fun id x hx hn => ?_, fun hs x hx => ?_⟩
+  · rw [hfind] at hx
+    cases hy : find? id (stepWorkflow l s e).1.table.entries with
+    | none => rw [hy] at hx; cases hx
+    | some y =>
+      rw [hy] at hx
+      simp only [Option.map_some, Option.some.injEq] at hx
+      subst hx
+      rw [hgid]
+      exact n1 id y hy hn
+  · have hsome : find? x.id (R l s e).1.table.entries ≠ none := fun hn =>
+      (find?_none_iff.mp hn) (List.mem_map.mpr ⟨x, hx, rfl⟩)
+    rw [hfind] at hsome
+    cases hy : find? x.id (stepWorkflow l s e).1.table.entries with
+    | none => rw [hy] at hsome; exact absurd rfl hsome
+    | some y =>
+      rw [← find?_id hy]
+      exact n2 hs y (find?_mem hy)
 
 /-! ## `forgetRoute`: a restart forgets the outage item -/
 
@@ -172,8 +187,7 @@ theorem forget_outage_rejected : ¬ WorkflowOutageHolds forgetRoute := by
 
 theorem forgetRoute_rejected :
     ¬ (WorkflowCreated forgetRoute ∧ WorkflowKept forgetRoute ∧ WorkflowOwnerTold forgetRoute ∧
-      WorkflowOutageHolds forgetRoute ∧ WorkflowNoticeKept forgetRoute ∧
-      WorkflowNoticeCarried forgetRoute) :=
+      WorkflowOutageHolds forgetRoute ∧ WorkflowNoNotice forgetRoute) :=
   fun h => forget_outage_rejected h.2.2.2.1
 
 /-- The claim `mapped_kept`, negated: `forgetRoute` keeps each entry's fixed fields and is rejected
@@ -284,8 +298,7 @@ theorem shiftRoute_eq : shiftRoute = Daemon.Faults.RouteShift.shiftRoute := rfl
 
 theorem shiftRoute_rejected :
     ¬ (WorkflowCreated shiftRoute ∧ WorkflowKept shiftRoute ∧ WorkflowOwnerTold shiftRoute ∧
-      WorkflowOutageHolds shiftRoute ∧ WorkflowNoticeKept shiftRoute ∧
-      WorkflowNoticeCarried shiftRoute) := by
+      WorkflowOutageHolds shiftRoute ∧ WorkflowNoNotice shiftRoute) := by
   rintro ⟨h, -⟩
   rw [shiftRoute_eq] at h
   exact Daemon.Faults.RouteShift.shift_route_breaks_workflow_obligation_created h
@@ -343,7 +356,7 @@ theorem carryAny_eq : carryAny = Daemon.Faults.RouteCarryAny.carryAny := rfl
 
 theorem carryAny_rejected :
     ¬ (WorkflowCreated carryAny ∧ WorkflowKept carryAny ∧ WorkflowOwnerTold carryAny ∧
-      WorkflowOutageHolds carryAny ∧ WorkflowNoticeKept carryAny ∧ WorkflowNoticeCarried carryAny) := by
+      WorkflowOutageHolds carryAny ∧ WorkflowNoNotice carryAny) := by
   rintro ⟨-, h, -⟩
   rw [carryAny_eq] at h
   exact Daemon.Faults.RouteCarryAny.carry_any_breaks_workflow_obligation_kept h
@@ -407,13 +420,9 @@ info: 'AcceptDaemon.RouteState.mapped_owner_told' depends on axioms: [propext, C
 -/
 #guard_msgs in #print axioms mapped_owner_told
 /--
-info: 'AcceptDaemon.RouteState.mapped_notice_kept' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'AcceptDaemon.RouteState.mapped_no_notice' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms mapped_notice_kept
-/--
-info: 'AcceptDaemon.RouteState.mapped_notice_carried' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms mapped_notice_carried
+#guard_msgs in #print axioms mapped_no_notice
 /--
 info: 'AcceptDaemon.RouteState.forget_mapped' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

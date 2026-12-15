@@ -128,7 +128,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	r.enqueue(X, record.HookPrompt{Hook: "back-to-planning", Role: claim.RolePlanner, From: phase.Implementing, To: phase.Planning,
 		Count: 1, Counts: map[string]int{phase.Pair(phase.Implementing, phase.Planning): 1}, Prompt: "Read the thread first."})
 	r.applyFact("api", "handoff-a", intake.HandoffComplete{Issue: X, Role: claim.RolePlanner, Claim: A, Generation: 1,
-		Summary: "the plan", HandoffRecord: "plan-1", HandoffVersion: 1})
+		Summary: "the plan", HandoffRecord: "plan-1", HandoffVersion: 1, Report: `{"note":"the plan"}`})
 	r.board.show(Z, "todo")
 	r.applyFact("dispatch", "issue-z", intake.DispatchIssue{Key: Z, Seq: 1, Type: "task", Status: "todo", Title: Z, Rank: "U",
 		HandedOver: true, ResolvedRepo: liveRepo})

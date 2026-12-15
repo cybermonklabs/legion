@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -55,7 +56,8 @@ func owedStartMarks(owed record.ObligationRef, obligationGeneration uint64) star
 }
 
 // obligationStartKind is the obligation kind of an await for an agent (agent_wait.go opens it): its
-// start keeps the effect's id on the task's row so the legacy hand-on fences a core-owned wait.
+// start keeps the effect's id on the task's row, the mark by which the loader reads the wait as the
+// core's (workflowcore's agentWaiters, ownsWait).
 const obligationStartKind = "start"
 
 // agentWaitEffectOf is the id a start writes to plan_tasks.agent_wait_effect: the episode of a start
@@ -66,6 +68,69 @@ func agentWaitEffectOf(owed record.ObligationRef) int64 {
 		return owed.Episode
 	}
 	return 0
+}
+
+// StartWaitedStep starts role's step of task id of issue, which waited for its agent, as the start
+// the wait kept on the task's row, whole (record.PlanTask.WaitedStart: its report, reason, mark,
+// task, pull selection and re-admission), with the marks of owed, the owe_task the workflow core
+// made of that wait once the agent was free (its agent_available), and its opening generation. Only
+// a step waits for its agent, so the role is the role of a step place.
+func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role, owed record.ObligationRef,
+	obligationGeneration uint64,
+) error {
+	s, err := e.scopeOf(ctx, tx, issue, id)
+	if err != nil {
+		return err
+	}
+	row, ok := s.plan.TaskOf(id)
+	if !ok {
+		return fmt.Errorf("start the waited step of task %s of %s: its plan holds no such task", id, issue.Key)
+	}
+	agents, _ := stepAgentsAt(s.walk)
+	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", issue.Key, "tree", issue.Tree, "task", id,
+		"place", placeWords(s.walk.Place), "role", role, "agent", agents.name())
+	return e.startWaited(ctx, tx, s, role, row.WaitedStart, owedStartMarks(owed, obligationGeneration))
+}
+
+// TreeWaits says whether issue's tree runs nothing yet for a cause other than its linger, as its
+// root stands now: its root waits in the line for the promotion that opens its tree, or another
+// rule of the tree's run holds it (record.TreeRunning), or the record holds no root. A root that
+// lingers is the linger's (record.TreeLingers), no wait of this.
+func (e *Engine) TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	if err != nil || root == nil {
+		return root == nil, err
+	}
+	if root.Lingers() {
+		return false, nil
+	}
+	running, err := record.TreeRunning(ctx, e.store, tx, *root, e.cfg.Steps)
+	return !running, err
+}
+
+// MergeCannotLand says whether issue's own merge can no longer land in its tree's linger (the
+// engine's mergeCanLand false), read from the fact the settle follows (factRuns, its closed
+// lingers; none where ctx carries no fact). The core reads it only for a merge run while the tree
+// lingers, so a tree with no root or a root that does not linger answers true and reads nothing
+// more.
+func (e *Engine) MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	if err != nil || root == nil || !root.Lingers() {
+		return true, err
+	}
+	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
+	if !ok {
+		runs = &factRuns{}
+	}
+	canLand, err := e.mergeCanLand(ctx, tx, runs, issue, *root)
+	return !canLand, err
+}
+
+// HandedOff says whether ctx's fact holds a busy start of task of issue for the workflow core's
+// wait for its agent (handOff), which the fact's settle hands the core, so the start made nothing.
+func (e *Engine) HandedOff(ctx context.Context, issue, task string) bool {
+	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
+	return ok && slices.ContainsFunc(runs.handOffs, func(h handOff) bool { return h.issue == issue && h.task == task })
 }
 
 // CloseHeld says whether a merge of issue GitHub already made waits in merging rather than closing
@@ -112,20 +177,22 @@ func (e *Engine) StopStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id
 
 // LostSteps is the reason each step of task id's line is lost to the deployment (Walk.lostWork:
 // its role nobody defines for the issue, or a plan role on a model the deployment no longer lists),
-// by place, in the words the task's stop gives; a step a role may start has none.
-func (e *Engine) LostSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, id string) (map[record.TaskPlace]string, error) {
-	s, err := e.scopeOf(ctx, tx, issue, id)
-	if err != nil {
-		return nil, err
-	}
+// by place, in the words the task's stop gives; a step a role may start has none. It reads the task
+// on stored, the plan the caller read (scopeOrNoPlan), and nothing from the store; a task stored
+// does not hold has no lost step.
+func (e *Engine) LostSteps(issue record.Issue, stored *record.StoredPlan, id string) map[record.TaskPlace]string {
 	lost := map[record.TaskPlace]string{}
+	s, ok := scopeOrNoPlan(issue, stored, id)
+	if !ok {
+		return lost
+	}
 	for _, step := range s.walk.Steps {
 		place := record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}
 		if why, _, ok := s.walk.lostWork(place, e.cfg.Deployment); ok {
 			lost[place] = why
 		}
 	}
-	return lost, nil
+	return lost
 }
 
 // EnterStep moves task id of issue into place, the place the workflow core chose, whose phase is
@@ -180,7 +247,8 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 
 // coreTrigger is the trigger of the engine's table a completion of handoff's role would be, which a
 // move the core chose names in the engine's journal: the planner's, the implementer's, the tester's
-// and the reviewer's own, and a step's pass or fail for any other role.
+// and the reviewer's own, the architect's sign-off of the owner's acceptance it moved on (the core's
+// settle of attestations), and a step's pass or fail for any other role.
 func coreTrigger(handoff record.PhaseRow, movedBack bool) TriggerKind {
 	switch handoff.Role {
 	case claim.RolePlanner:
@@ -197,6 +265,10 @@ func coreTrigger(handoff record.PhaseRow, movedBack bool) TriggerKind {
 			return TriggerReviewRejected
 		}
 		return TriggerReviewApproved
+	case claim.RoleArchitect:
+		if !movedBack {
+			return TriggerSignOff
+		}
 	}
 	if movedBack {
 		return TriggerStepFailed

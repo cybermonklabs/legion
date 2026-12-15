@@ -76,11 +76,6 @@ type TimedSaver[S any] interface {
 	SaveAt(context.Context, pgx.Tx, string, core.Time, S, S) error
 }
 
-// SubjectFilter excludes internal project-only subjects from issue boot replay.
-type SubjectFilter interface {
-	IsIssueSubject(string) bool
-}
-
 // PointSource turns a locked, still-due project point into an event for the
 // composed step. A point that was removed or is no longer due returns false.
 type PointSource[E any] interface {

@@ -420,7 +420,7 @@ func workflowCompletions(h *harness, records record.Store, engine *workflow.Engi
 func coreRunner(pool store.TxPool, records record.Store, engine *workflow.Engine) workflowcore.CompletionRunner {
 	adapter := workflowcore.New(records, engine)
 	runner := workflowcore.Runner(pool, adapter)
-	engine.UseCoreEvents(workflowcore.NewEvents(pool, runner, adapter))
+	engine.UseCoreEvents(workflowcore.NewEvents(runner, adapter))
 	return runner
 }
 

@@ -107,11 +107,11 @@ func (r *rig) adapter() workflowcore.Core {
 }
 
 // runner is a new runner of a new adapter on the rig's clock.
-func (r *rig) runner() *corerun.Runner[composed.WorkflowDeliveryState, composed.WorkflowDeliveryEvent, composed.WorkflowDeliveryEffect] {
+func (r *rig) runner() *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
 	return workflowcore.Runner(r.pool, r.adapter()).WithClock(r.clock)
 }
 
-func (r *rig) apply(key string, e workflow.Event) corerun.Result[composed.WorkflowDeliveryEffect] {
+func (r *rig) apply(key string, e workflow.Event) corerun.Result[composed.WorkflowEffect] {
 	r.t.Helper()
 	result, err := r.runner().Apply(r.t.Context(), issueKey, key, workflowcore.Event(issueKey, e))
 	if err != nil {
@@ -121,26 +121,26 @@ func (r *rig) apply(key string, e workflow.Event) corerun.Result[composed.Workfl
 }
 
 // workflowEffects selects the real workflow effects from a composed result;
-// table and delivery effects remain available on the original result.
-func workflowEffects(effects []composed.WorkflowDeliveryEffect) []workflow.Effect {
+// table effects remain available on the original result.
+func workflowEffects(effects []composed.WorkflowEffect) []workflow.Effect {
 	var selected []workflow.Effect
 	for _, effect := range effects {
 		if effect.Part == composed.PartWorkflow {
-			selected = append(selected, effect.Workflow.Workflow)
+			selected = append(selected, effect.Workflow)
 		}
 	}
 	return selected
 }
 
 // projectState reads exactly what the runner committed for this project.
-func (r *rig) projectState() composed.WorkflowDeliveryState {
+func (r *rig) projectState() composed.WorkflowState {
 	r.t.Helper()
 	var body []byte
 	if err := r.pool.QueryRow(r.t.Context(), `select state from core_obligation_tables where core = $1 and project = $2`,
 		workflowcore.Name, "LEGION").Scan(&body); err != nil {
 		r.t.Fatal(err)
 	}
-	var state composed.WorkflowDeliveryState
+	var state composed.WorkflowState
 	if err := json.Unmarshal(body, &state); err != nil {
 		r.t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func (r *rig) projectState() composed.WorkflowDeliveryState {
 
 func (r *rig) requireTableEntry(id composed.ID, open bool) {
 	r.t.Helper()
-	table := r.projectState().Workflow.Table
+	table := r.projectState().Table
 	found := false
 	for _, entry := range table.Entries {
 		if entry.ID == id {
@@ -199,12 +199,12 @@ func keptOf(ctx context.Context, tx pgx.Tx) (corerun.Kept[workflow.Effect], erro
 		return kept, err
 	}
 	for _, body := range bodies {
-		var f composed.WorkflowDeliveryEffect
+		var f composed.WorkflowEffect
 		if err := json.Unmarshal(body, &f); err != nil {
 			return kept, err
 		}
 		if f.Part == composed.PartWorkflow {
-			kept.Effects = append(kept.Effects, f.Workflow.Workflow)
+			kept.Effects = append(kept.Effects, f.Workflow)
 		}
 	}
 	return kept, nil

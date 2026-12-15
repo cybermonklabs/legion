@@ -1,69 +1,51 @@
 package workflowcore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
-	"github.com/sjawhar/legion/daemon/internal/core/delivery"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const projectSubjectPrefix = "project:"
-
 // Event wraps an issue's workflow event for the composed step.
-func Event(issue string, event workflow.Event) composed.WorkflowDeliveryEvent {
-	return composed.WorkflowDeliveryWorkflowEvent(composed.WorkflowCoreEvent(issue, event))
+func Event(issue string, event workflow.Event) composed.WorkflowEvent {
+	return composed.WorkflowCoreEvent(issue, event)
 }
 
-// ApplyDelivery applies an actual delivery lifecycle observation to its project.
-// The caller authenticates the observation and gives it a stable replay key.
-func ApplyDelivery(ctx context.Context, runner CompletionRunner, project, key string, event delivery.Event) (corerun.Result[composed.WorkflowDeliveryEffect], error) {
-	if project == "" || key == "" || strings.Contains(project, ":") {
-		return corerun.Result[composed.WorkflowDeliveryEffect]{}, fmt.Errorf("a delivery event requires a project and a replay key")
-	}
-	return runner.Apply(ctx, projectSubjectPrefix+project, "delivery:"+key, composed.WorkflowDeliveryDeliveryEvent(event))
-}
-
-// composedCore adapts the owner's one composed workflow/delivery step. Its
-// project state is locked and stored once per project, not once per issue.
-// step is that composed step (stepWorkflowDelivery); its output's owed
-// identities are bound (bindOwedIdentities) whatever step produced it.
+// composedCore adapts the owner's composed workflow step. Its project state is locked and stored
+// once per project, not once per issue. step is that composed step (stepWorkflow); its output's
+// owed identities are bound (bindOwedIdentities) whatever step produced it.
 type composedCore struct {
 	Core
-	step func(composed.WorkflowDeliveryState, composed.WorkflowDeliveryEvent) (composed.WorkflowDeliveryState, []composed.WorkflowDeliveryEffect)
+	step func(composed.WorkflowState, composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect)
 }
 
-// stepWorkflowDelivery is the composed step of every production runner: the owner's workflow and
-// delivery route under the default limits.
-func stepWorkflowDelivery(s composed.WorkflowDeliveryState, e composed.WorkflowDeliveryEvent) (composed.WorkflowDeliveryState, []composed.WorkflowDeliveryEffect) {
-	return composed.StepWorkflowDelivery(composed.DefaultLimits(), delivery.Defaults(), s, e)
+// stepWorkflow is the composed step of every production runner: the owner's workflow core and
+// obligation table under the default limits.
+func stepWorkflow(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
+	return composed.StepWorkflow(composed.DefaultLimits(), s, e)
 }
 
-var _ corerun.Core[composed.WorkflowDeliveryState, composed.WorkflowDeliveryEvent, composed.WorkflowDeliveryEffect] = composedCore{}
-var _ corerun.ComposedStepper[composed.WorkflowDeliveryState, composed.WorkflowDeliveryEvent, composed.WorkflowDeliveryEffect] = composedCore{}
+var _ corerun.Core[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] = composedCore{}
+var _ corerun.ComposedStepper[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] = composedCore{}
 var _ corerun.ProjectLocker = composedCore{}
-var _ corerun.TimedSaver[composed.WorkflowDeliveryState] = composedCore{}
-var _ corerun.PointSource[composed.WorkflowDeliveryEvent] = composedCore{}
+var _ corerun.TimedSaver[composed.WorkflowState] = composedCore{}
+var _ corerun.PointSource[composed.WorkflowEvent] = composedCore{}
 
+// project is the project of subject, an issue the record holds.
 func (c composedCore) project(ctx context.Context, tx pgx.Tx, subject string) (string, error) {
-	if project, ok := strings.CutPrefix(subject, projectSubjectPrefix); ok {
-		if project == "" || strings.Contains(project, ":") {
-			return "", fmt.Errorf("invalid project subject %q", subject)
-		}
-		return project, nil
-	}
 	issue, err := c.Core.issue(ctx, tx, subject)
 	if err != nil {
 		return "", err
@@ -91,119 +73,104 @@ func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject st
 	return now, nil
 }
 
-func (composedCore) IsIssueSubject(subject string) bool {
-	return !strings.HasPrefix(subject, projectSubjectPrefix)
-}
-
-func (composedCore) At(event composed.WorkflowDeliveryEvent, at core.Time) composed.WorkflowDeliveryEvent {
+func (composedCore) At(event composed.WorkflowEvent, at core.Time) composed.WorkflowEvent {
 	switch event.Part {
 	case composed.PartWorkflow:
-		event.Workflow.Workflow.At = at
+		event.Workflow.At = at
 	case composed.PartTable:
-		event.Workflow.Table.At = at
-	case composed.PartDelivery:
-		event.Delivery.At = at
+		event.Table.At = at
 	}
 	return event
 }
 
-func (c composedCore) Load(ctx context.Context, tx pgx.Tx, subject string, event composed.WorkflowDeliveryEvent,
-	kept corerun.Kept[composed.WorkflowDeliveryEffect],
-) (composed.WorkflowDeliveryState, error) {
+func (c composedCore) Load(ctx context.Context, tx pgx.Tx, subject string, event composed.WorkflowEvent,
+	kept corerun.Kept[composed.WorkflowEffect],
+) (composed.WorkflowState, error) {
 	project, err := c.project(ctx, tx, subject)
 	if err != nil {
-		return composed.WorkflowDeliveryState{}, err
+		return composed.WorkflowState{}, err
 	}
 	state, err := c.readProject(ctx, tx, project)
 	if err != nil {
-		return composed.WorkflowDeliveryState{}, err
+		return composed.WorkflowState{}, err
 	}
-	if strings.HasPrefix(subject, projectSubjectPrefix) {
-		return state, nil
-	}
-	if event.Part == composed.PartWorkflow && event.Workflow.Issue != subject {
-		return composed.WorkflowDeliveryState{}, fmt.Errorf("event of %s cannot apply to %s", event.Workflow.Issue, subject)
+	if event.Part == composed.PartWorkflow && event.Issue != subject {
+		return composed.WorkflowState{}, fmt.Errorf("event of %s cannot apply to %s", event.Issue, subject)
 	}
 	workflowKept := corerun.Kept[workflow.Effect]{Now: kept.Now, Minted: kept.Minted}
 	for _, effect := range kept.Effects {
 		if effect.Part == composed.PartWorkflow {
-			workflowKept.Effects = append(workflowKept.Effects, effect.Workflow.Workflow)
+			workflowKept.Effects = append(workflowKept.Effects, effect.Workflow)
 		}
 	}
 	var workflowEvent workflow.Event
 	if event.Part == composed.PartWorkflow {
-		workflowEvent = event.Workflow.Workflow
+		workflowEvent = event.Workflow
 	}
 	issueState, err := c.Core.Load(ctx, tx, subject, workflowEvent, workflowKept)
 	if err != nil {
-		return composed.WorkflowDeliveryState{}, err
+		return composed.WorkflowState{}, err
 	}
-	state.Workflow.Issues = []workflow.State{issueState}
+	state.Issues = []workflow.State{issueState}
 	return state, nil
 }
 
-func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject string, state composed.WorkflowDeliveryState,
-	event composed.WorkflowDeliveryEvent,
-) (composed.WorkflowDeliveryState, []composed.WorkflowDeliveryEffect, error) {
+func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject string, state composed.WorkflowState,
+	event composed.WorkflowEvent,
+) (composed.WorkflowState, []composed.WorkflowEffect, error) {
 	switch event.Part {
-	case composed.PartWorkflow, composed.PartTable, composed.PartDelivery:
+	case composed.PartWorkflow, composed.PartTable:
 	default:
-		return composed.WorkflowDeliveryState{}, nil, fmt.Errorf("unknown composed event part %q", event.Part)
+		return composed.WorkflowState{}, nil, fmt.Errorf("unknown composed event part %q", event.Part)
 	}
 	next, effects := c.step(state, event)
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {
-		return composed.WorkflowDeliveryState{}, nil, err
+		return composed.WorkflowState{}, nil, err
 	}
 	return next, effects, nil
 }
 
-func (c composedCore) Save(ctx context.Context, tx pgx.Tx, subject string, was, next composed.WorkflowDeliveryState) error {
+func (c composedCore) Save(ctx context.Context, tx pgx.Tx, subject string, was, next composed.WorkflowState) error {
 	return fmt.Errorf("save composed state of %s without the apply time", subject)
 }
 
-// SaveAt persists the project table, delivery state, bindings, issue state and
-// cancellation of ended points in the same transaction as the effects.
-func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at core.Time, was, next composed.WorkflowDeliveryState) error {
+// SaveAt persists the project table, the issue state, the live projection of each obligation and
+// the cancellation of ended points in the same transaction as the effects.
+func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at core.Time, was, next composed.WorkflowState) error {
 	project, err := c.project(ctx, tx, subject)
 	if err != nil {
 		return err
 	}
-	if len(was.Workflow.Issues) != len(next.Workflow.Issues) || len(next.Workflow.Issues) > 1 {
+	if len(was.Issues) != 1 || len(next.Issues) != 1 {
 		return fmt.Errorf("the composed step changed the set of loaded issues")
 	}
-	if len(was.Workflow.Issues) == 1 {
-		before, after := was.Workflow.Issues[0], next.Workflow.Issues[0]
-		if before.Issue != subject || after.Issue != subject {
-			return fmt.Errorf("the composed step changed the loaded issue")
-		}
-		if err := c.Core.Save(ctx, tx, subject, before, after); err != nil {
-			return err
-		}
-		for _, owed := range before.Owed {
-			if slices.ContainsFunc(after.Owed, func(left workflow.Owed) bool { return left.Effect == owed.Effect }) {
-				continue
-			}
-			if _, err := tx.Exec(ctx, `delete from core_effects where core = $1 and subject = $2 and id = $3`, Name, subject, owed.Effect); err != nil {
-				return fmt.Errorf("remove the settled owed-task cache: %w", err)
-			}
-		}
+	before, after := was.Issues[0], next.Issues[0]
+	if before.Issue != subject || after.Issue != subject {
+		return fmt.Errorf("the composed step changed the loaded issue")
 	}
-	for _, entry := range next.Workflow.Table.Entries {
-		if slices.ContainsFunc(was.Workflow.Table.Entries, func(old composed.Entry) bool { return old.ID == entry.ID }) {
+	if err := c.Core.Save(ctx, tx, subject, before, after); err != nil {
+		return err
+	}
+	for _, owed := range before.Owed {
+		if slices.ContainsFunc(after.Owed, func(left workflow.Owed) bool { return left.Effect == owed.Effect }) {
 			continue
 		}
-		if len(next.Workflow.Issues) != 1 {
-			return fmt.Errorf("a new obligation %s/%s episode %d has no opening issue", entry.ID.Kind, entry.ID.Subject, entry.ID.Episode)
+		if _, err := tx.Exec(ctx, `delete from core_effects where core = $1 and subject = $2 and id = $3`, Name, subject, owed.Effect); err != nil {
+			return fmt.Errorf("remove the settled owed-task cache: %w", err)
 		}
-		issue := next.Workflow.Issues[0]
+	}
+	for _, entry := range next.Table.Entries {
+		if slices.ContainsFunc(was.Table.Entries, func(old composed.Entry) bool { return old.ID == entry.ID }) {
+			continue
+		}
 		if _, err := tx.Exec(ctx, `insert into core_live_obligations (core, project, issue, generation, kind, subject, episode)
-			values ($1,$2,$3,$4,$5,$6,$7)`, Name, project, issue.Issue, issue.Generation,
+			values ($1,$2,$3,$4,$5,$6,$7)`, Name, project, after.Issue, after.Generation,
 			entry.ID.Kind, entry.ID.Subject, entry.ID.Episode); err != nil {
 			return fmt.Errorf("record the open obligation's identity: %w", err)
 		}
 	}
-	for _, old := range was.Workflow.Table.Entries {
-		if slices.ContainsFunc(next.Workflow.Table.Entries, func(entry composed.Entry) bool { return entry.ID == old.ID }) {
+	for _, old := range was.Table.Entries {
+		if slices.ContainsFunc(next.Table.Entries, func(entry composed.Entry) bool { return entry.ID == old.ID }) {
 			continue
 		}
 		var endedIssue string
@@ -227,7 +194,7 @@ func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at 
 		}
 	}
 	stored := next
-	stored.Workflow.Issues = nil
+	stored.Issues = nil
 	body, err := json.Marshal(stored)
 	if err != nil {
 		return fmt.Errorf("encode the composed project state: %w", err)
@@ -238,131 +205,59 @@ func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at 
 	return nil
 }
 
-func (composedCore) Minted(state composed.WorkflowDeliveryState) core.EffectID {
-	if len(state.Workflow.Issues) == 1 {
-		return state.Workflow.Issues[0].LastEffect
+func (composedCore) Minted(state composed.WorkflowState) core.EffectID {
+	if len(state.Issues) == 1 {
+		return state.Issues[0].LastEffect
 	}
 	return 0
 }
 
-func (c composedCore) Spent(event composed.WorkflowDeliveryEvent, was, next composed.WorkflowDeliveryState) bool {
-	if event.Part == composed.PartWorkflow && len(was.Workflow.Issues) == 1 && len(next.Workflow.Issues) == 1 {
-		return c.Core.Spent(event.Workflow.Workflow, was.Workflow.Issues[0], next.Workflow.Issues[0])
+func (c composedCore) Spent(event composed.WorkflowEvent, was, next composed.WorkflowState) bool {
+	if event.Part == composed.PartWorkflow && len(was.Issues) == 1 && len(next.Issues) == 1 {
+		return c.Core.Spent(event.Workflow, was.Issues[0], next.Issues[0])
 	}
 	return true
 }
 
-func (c composedCore) Names(event composed.WorkflowDeliveryEvent) core.EffectID {
+func (c composedCore) Names(event composed.WorkflowEvent) core.EffectID {
 	if event.Part == composed.PartWorkflow {
-		return c.Core.Names(event.Workflow.Workflow)
+		return c.Core.Names(event.Workflow)
 	}
 	return 0
 }
 
-func (composedCore) Deliver(composed.WorkflowDeliveryEffect) composed.WorkflowDeliveryEvent {
-	return composed.WorkflowDeliveryEvent{}
+func (composedCore) Deliver(composed.WorkflowEffect) composed.WorkflowEvent {
+	return composed.WorkflowEvent{}
 }
 
-func (c composedCore) Effect(effect composed.WorkflowDeliveryEffect) corerun.Effect {
+func (c composedCore) Effect(effect composed.WorkflowEffect) corerun.Effect {
 	switch effect.Part {
 	case composed.PartWorkflow:
-		return c.Core.Effect(effect.Workflow.Workflow)
+		return c.Core.Effect(effect.Workflow)
 	case composed.PartTable:
-		return corerun.Effect{ID: effect.Workflow.Table.ID, Kind: string(effect.Workflow.Table.Kind), Auxiliary: true, Carry: true}
-	case composed.PartDelivery:
-		return corerun.Effect{ID: effect.Delivery.ID, Kind: string(effect.Delivery.Kind), Auxiliary: true, Carry: effect.Delivery.Kind != delivery.EffectNoticeCarried}
-	case composed.PartRoute:
-		return corerun.Effect{Kind: effect.Route.Kind, Auxiliary: true}
+		return corerun.Effect{ID: effect.Table.ID, Kind: string(effect.Table.Kind), Auxiliary: true, Carry: true}
 	}
 	return corerun.Effect{Kind: string(effect.Part), Auxiliary: true, Carry: true}
 }
-func (c composedCore) Carry(ctx context.Context, tx pgx.Tx, subject string, at core.Time, effect composed.WorkflowDeliveryEffect) error {
-	project, err := c.project(ctx, tx, subject)
-	if err != nil {
-		return err
-	}
+
+// Carry gives a workflow effect to the core's own carrier (Core.Carry), a stop's notice among them,
+// which the outbox publishes as it publishes every notice of the core's; and a table effect to its
+// carrier (carryTable).
+func (c composedCore) Carry(ctx context.Context, tx pgx.Tx, subject string, at core.Time, effect composed.WorkflowEffect) error {
 	switch effect.Part {
 	case composed.PartWorkflow:
-		if effect.Workflow.Issue != subject {
-			return fmt.Errorf("workflow effect of %s cannot be carried under %s", effect.Workflow.Issue, subject)
+		if effect.Issue != subject {
+			return fmt.Errorf("workflow effect of %s cannot be carried under %s", effect.Issue, subject)
 		}
-		if effect.Workflow.Workflow.Kind == workflow.EffectStop {
-			return c.materializeStop(ctx, tx, project, subject, effect.Workflow.Workflow)
-		}
-		return c.Core.Carry(ctx, tx, subject, at, effect.Workflow.Workflow)
+		return c.Core.Carry(ctx, tx, subject, at, effect.Workflow)
 	case composed.PartTable:
-		return c.carryTable(ctx, tx, project, subject, effect.Workflow.Table)
-	case composed.PartDelivery:
-		return c.carryDelivery(ctx, tx, project, effect.Delivery)
-	case composed.PartRoute:
-		return fmt.Errorf("the composed step refused route %s (event %s)", effect.Route.Kind, effect.Route.Event)
-	}
-	return fmt.Errorf("unknown composed effect part %q", effect.Part)
-}
-
-// materializeStop stores the original notice words under the notice ID chosen
-// by the composed step. It must not invoke the legacy notice send: delivery
-// owns publication, and only a real recipient turn can carry the notice.
-func (c composedCore) materializeStop(ctx context.Context, tx pgx.Tx, project, issue string, stop workflow.Effect) error {
-	state, err := c.readProject(ctx, tx, project)
-	if err != nil {
-		return err
-	}
-	ref := composed.ID{Kind: workflow.ObligationNotice, Subject: core.WorkflowNoticeSubject(issue, stop.Notice.Task), Episode: int64(stop.ID)}
-	var noticeID string
-	for _, binding := range state.Notices {
-		if binding.Ref == ref {
-			if noticeID != "" {
-				return fmt.Errorf("multiple delivery notices bind stop %+v", ref)
-			}
-			noticeID = binding.Notice
-		}
-	}
-	if noticeID == "" {
-		return fmt.Errorf("the composed stop has no delivery binding for %+v", ref)
-	}
-	notice, err := c.Core.noticeOf(ctx, tx, issue, stop.Notice)
-	if err != nil {
-		return err
-	}
-	body, err := json.Marshal(notice)
-	if err != nil {
-		return fmt.Errorf("encode the stop notice: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `insert into core_notice_payloads (core, project, notice, issue, payload)
-		values ($1,$2,$3,$4,$5)`, Name, project, noticeID, issue, body); err != nil {
-		return fmt.Errorf("materialize the stop notice: %w", err)
-	}
-	return nil
-}
-
-// carryDelivery retains session-core events unspent for the future sessions
-// consumer. Alarms are scheduled separately. Publication requires the real
-// notice executor; until it is available the transaction fails, rather than
-// reporting a publish or a recipient turn that did not happen.
-func (c composedCore) carryDelivery(ctx context.Context, tx pgx.Tx, project string, effect delivery.Effect) error {
-	switch effect.Kind {
-	case delivery.EffectNeed, delivery.EffectNoNeed, delivery.EffectWork:
-		body, err := json.Marshal(effect)
+		project, err := c.project(ctx, tx, subject)
 		if err != nil {
-			return fmt.Errorf("encode delivery effect %d: %w", effect.ID, err)
-		}
-		if _, err := tx.Exec(ctx, `insert into core_delivery_pending (core, project, effect, kind, payload)
-			values ($1,$2,$3,$4,$5)`, Name, project, effect.ID, effect.Kind, body); err != nil {
-			return fmt.Errorf("retain delivery effect %d: %w", effect.ID, err)
-		}
-		return nil
-	case delivery.EffectAlarm:
-		if effect.At == 0 {
-			_, err := tx.Exec(ctx, `delete from core_delivery_alarms where core = $1 and project = $2`, Name, project)
 			return err
 		}
-		_, err := tx.Exec(ctx, `insert into core_delivery_alarms (core, project, effect, due) values ($1,$2,$3,$4)
-			on conflict (core, project) do update set effect = excluded.effect, due = excluded.due`, Name, project, effect.ID, effect.At)
-		return err
-	default:
-		return fmt.Errorf("carry delivery effect %s: carrier is unavailable", effect.Kind)
+		return c.carryTable(ctx, tx, project, subject, effect.Table)
 	}
+	return fmt.Errorf("unknown composed effect part %q", effect.Part)
 }
 
 // startFailureReader is implemented by the store that records lease-fenced
@@ -375,9 +270,6 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 	ref := &record.ObligationRef{Kind: effect.Ref.Kind, Subject: effect.Ref.Subject, Episode: effect.Ref.Episode}
 	switch effect.Kind {
 	case composed.AskPoint:
-		if strings.HasPrefix(subject, projectSubjectPrefix) {
-			return fmt.Errorf("schedule %s point for %s without its issue", effect.Point, ref.Subject)
-		}
 		row, err := c.Core.issue(ctx, tx, subject)
 		if err != nil {
 			return fmt.Errorf("read point issue %s: %w", subject, err)
@@ -390,15 +282,9 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 			effect.Ref.Kind, effect.Ref.Subject, effect.Ref.Episode, string(effect.Point))
 		return err
 	case composed.OwnerNotice:
-		if strings.HasPrefix(subject, projectSubjectPrefix) {
-			return fmt.Errorf("carry owner notice for %s without its issue", ref.Subject)
-		}
 		return c.Core.flow.Enqueue(ctx, tx, subject, record.Notice{Kind: record.CoreObligationOwnerNotice, Claim: claim.Token(effect.To),
 			Reason: fmt.Sprintf("Obligation %s %s episode %d remains open after its work point.", ref.Kind, ref.Subject, ref.Episode), Obligation: ref})
 	case composed.ControllerNotice:
-		if strings.HasPrefix(subject, projectSubjectPrefix) {
-			return fmt.Errorf("carry controller notice for %s without its issue", ref.Subject)
-		}
 		return c.Core.flow.Enqueue(ctx, tx, subject, record.ControllerNotice{Kind: record.CoreObligationControllerNotice,
 			Reason: fmt.Sprintf("Obligation %s %s episode %d remains open at its controller point.", ref.Kind, ref.Subject, ref.Episode), Obligation: ref})
 	case composed.OutageJoin:
@@ -443,29 +329,43 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 	return fmt.Errorf("unknown table effect %q while applying %s", effect.Kind, subject)
 }
 
-func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string) (composed.WorkflowDeliveryState, error) {
+func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string) (composed.WorkflowState, error) {
 	var body []byte
 	if err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body); err != nil {
-		return composed.WorkflowDeliveryState{}, err
+		return composed.WorkflowState{}, err
 	}
-	var state composed.WorkflowDeliveryState
-	if err := json.Unmarshal(body, &state); err != nil {
-		return composed.WorkflowDeliveryState{}, fmt.Errorf("decode the composed project state: %w", err)
+	state, err := decodeProjectState(body)
+	if err != nil {
+		return composed.WorkflowState{}, fmt.Errorf("decode the composed project state: %w", err)
 	}
-	if len(state.Workflow.Issues) != 0 {
-		return composed.WorkflowDeliveryState{}, fmt.Errorf("project state contains issue state")
+	return state, nil
+}
+
+// decodeProjectState reads body, a project's saved composed state: its obligation table and no
+// issue state, as SaveAt writes it. A field that state does not hold is refused, not dropped, so a
+// state saved in another shape (the delivery route's Workflow, Delivery, Notices and Publishes)
+// never reads as an empty table.
+func decodeProjectState(body []byte) (composed.WorkflowState, error) {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	var state composed.WorkflowState
+	if err := decoder.Decode(&state); err != nil {
+		return composed.WorkflowState{}, err
+	}
+	if len(state.Issues) != 0 {
+		return composed.WorkflowState{}, fmt.Errorf("project state contains issue state")
 	}
 	return state, nil
 }
 
 // PointEvent rechecks a due point under its project and issue locks.
-func (c composedCore) PointEvent(ctx context.Context, tx pgx.Tx, project, issue string, id core.EffectID, now core.Time) (composed.WorkflowDeliveryEvent, bool, error) {
+func (c composedCore) PointEvent(ctx context.Context, tx pgx.Tx, project, issue string, id core.EffectID, now core.Time) (composed.WorkflowEvent, bool, error) {
 	row, err := c.Core.issue(ctx, tx, issue)
 	if err != nil {
-		return composed.WorkflowDeliveryEvent{}, false, err
+		return composed.WorkflowEvent{}, false, err
 	}
 	if row.Project != project {
-		return composed.WorkflowDeliveryEvent{}, false, fmt.Errorf("point project %s does not own issue %s", project, issue)
+		return composed.WorkflowEvent{}, false, fmt.Errorf("point project %s does not own issue %s", project, issue)
 	}
 	var kind, subject, point string
 	var episode int64
@@ -473,11 +373,11 @@ func (c composedCore) PointEvent(ctx context.Context, tx pgx.Tx, project, issue 
 		where core = $1 and project = $2 and issue = $3 and id = $4 and due <= $5`, Name, project, issue, id, now).
 		Scan(&kind, &subject, &episode, &point)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return composed.WorkflowDeliveryEvent{}, false, nil
+		return composed.WorkflowEvent{}, false, nil
 	}
 	if err != nil {
-		return composed.WorkflowDeliveryEvent{}, false, err
+		return composed.WorkflowEvent{}, false, err
 	}
 	ref := composed.ID{Kind: kind, Subject: subject, Episode: episode}
-	return composed.WorkflowDeliveryWorkflowEvent(composed.WorkflowTableEvent(composed.PointEvent(0, ref, composed.Point(point)))), true, nil
+	return composed.WorkflowTableEvent(composed.PointEvent(0, ref, composed.Point(point))), true, nil
 }

@@ -61,7 +61,7 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 // step that waits for that join, and changes nothing where the task no longer waits for it, a task
 // a stop and a later version changed while the row joined, whose start again queued a join of its
 // own, or a run a re-admission carried to the next generation, whose join the settle of that
-// re-admission queued again there (workflow's joinAgain). The row acts for the task's current
+// re-admission queued again there (the workflow core's joinCarried). The row acts for the task's current
 // attempt alone: it reads the task in one read-only transaction before it reads or writes anything
 // on GitHub, and finishes without acting (no ref, no merge, no fact, no retry) where the task is
 // not running, its step does not wait for a join, or its attempt is not the row's

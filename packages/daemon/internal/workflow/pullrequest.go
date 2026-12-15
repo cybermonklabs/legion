@@ -431,14 +431,11 @@ func (e *Engine) logOpenedBeside(ctx context.Context, tx pgx.Tx, pr record.PullR
 // architect of another head where tells. Another pull request on the branch, and a linked pull
 // request, move nothing (dispatch://INFRA-5910 decision 5).
 func (e *Engine) ownPullRequestReady(ctx context.Context, tx pgx.Tx, s TaskScope, key string, pr record.PullRequest, tells bool) error {
-	if e.coreEvents == nil {
-		return nil
-	}
 	own, err := e.ownOfTask(ctx, tx, s, pr)
 	if err != nil {
 		return err
 	}
-	return e.coreEvents.PullRequest(ctx, s.issue.Key, key, s.taskID.String(), pr, own, tells)
+	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, key, s.taskID.String(), pr, own, tells)
 }
 
 // ownOfTask says whether pr is the pull request of s's applicable run, or the task's

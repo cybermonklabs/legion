@@ -37,8 +37,9 @@ type Engine interface {
 	// CloseHeld says whether a merge GitHub already made waits in merging rather than closing at the
 	// move into merging: a link of the issue's set holds its close, or the boot has not taken the links.
 	CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
-	// LostSteps is the reason each step of task's line is lost to the deployment, by place.
-	LostSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (map[record.TaskPlace]string, error)
+	// LostSteps is the reason each step of task's line is lost to the deployment, by place, read on
+	// stored, the plan the loader read.
+	LostSteps(issue record.Issue, stored *record.StoredPlan, task string) map[record.TaskPlace]string
 	// TellCloseHolds tells the architect of each link of the issue's set that holds the close of a
 	// merge already made, once each.
 	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error
@@ -92,6 +93,28 @@ type Engine interface {
 	// on its open children, with the task that start would have given, telling no notice.
 	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
 		movedBack bool) error
+	// StartWaitedStep starts role's step of task, which waited for its agent, with the start its
+	// wait kept on the task's row whole (record.PlanTask.WaitedStart), naming owed: the start of an
+	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait).
+	StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
+		obligationGeneration uint64) error
+	// ReleaseHeldStep makes the rest of the release of task, held before its retro for its children,
+	// that the core decided and Save wrote running again: the phase's status, the issue, the slot it
+	// may owe, its movement and the start of its retro, or of its merge beside it, naming owed.
+	ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, owed record.ObligationRef, obligationGeneration uint64) error
+	// EndRun ends run, an open run of issue the core's settle found over, with the end the fact
+	// named for it, else stopped.
+	EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run) error
+	// TreeWaits says whether the issue's tree runs nothing yet for a cause other than its linger:
+	// its root waits in the line for the promotion that opens its tree, or the record holds no root.
+	TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
+	// MergeCannotLand says whether the issue's own merge can no longer land in its tree's linger
+	// (the engine's mergeCanLand false, from the fact the settle follows): the core reads it only
+	// for a merge run while the tree lingers (State.MergeCannotLand).
+	MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
+	// HandedOff says whether a start of task of issue in ctx's fact found its agent busy and is held
+	// for the core's wait for that agent (Events.AwaitAgent at the fact's settle) rather than made.
+	HandedOff(ctx context.Context, issue, task string) bool
 	// OpenFact and SettleFact hold an apply to the engine's rules over a whole fact, the end of each
 	// step's run it leaves over among them, without which the engine starts no step.
 	OpenFact(ctx context.Context) context.Context
@@ -134,10 +157,10 @@ func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	return c.flow.SettleFact(ctx, tx)
 }
 
-// Runner applies each event through the one workflow/delivery composed step.
-func Runner(pool store.TxPool, c Core) *corerun.Runner[composed.WorkflowDeliveryState, composed.WorkflowDeliveryEvent, composed.WorkflowDeliveryEffect] {
-	adapter := composedCore{Core: c, step: stepWorkflowDelivery}
-	return corerun.NewComposed[composed.WorkflowDeliveryState, composed.WorkflowDeliveryEvent, composed.WorkflowDeliveryEffect](pool, adapter, adapter)
+// Runner applies each event through the owner's composed workflow step.
+func Runner(pool store.TxPool, c Core) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
+	adapter := composedCore{Core: c, step: stepWorkflow}
+	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, adapter, adapter)
 }
 
 // DeliveredKey is the key the delivery of the task owe effect id owed is applied under.
@@ -153,9 +176,18 @@ func (Core) At(e workflow.Event, at core.Time) workflow.Event {
 func (Core) Minted(s workflow.State) core.EffectID { return s.LastEffect }
 
 // Spent: a report spends its key where the step applied it, refusals marked spent among them
-// (Applied gains the key); every other event always does.
+// (Applied gains the key). The events the engine's settle of a fact hands the core (Events.Settle
+// and Events.AwaitAgent: settle, agent_available and await_agent) spend none: each decides from the
+// record as it stands, which keeps what it decided (an ended run is open no more, a released retro
+// is held no more, a queued join is queued, a wait for an agent is the core's), so the same event
+// again decides nothing more, and a later one under the same key decides what the record holds
+// then. Every other event always spends its key.
 func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
-	if e.Kind != workflow.EventReport {
+	switch e.Kind {
+	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent:
+		return false
+	case workflow.EventReport:
+	default:
 		return true
 	}
 	for _, a := range next.Applied {
@@ -219,7 +251,7 @@ type Answer struct {
 // is a report the step took as one applied earlier under another key, a merger's repeat its receipt
 // recovers (workflow.Recorded), which it answers with no effect and leaves unspent; otherwise the
 // answer is the step's last effect where that is a refusal.
-func AnswerOf(result corerun.Result[composed.WorkflowDeliveryEffect]) Answer {
+func AnswerOf(result corerun.Result[composed.WorkflowEffect]) Answer {
 	if result.Repeat || !result.Spent && len(result.Effects) == 0 {
 		return Answer{Recorded: true}
 	}
@@ -228,8 +260,8 @@ func AnswerOf(result corerun.Result[composed.WorkflowDeliveryEffect]) Answer {
 		if effect.Part != composed.PartWorkflow {
 			continue
 		}
-		if effect.Workflow.Workflow.Kind == workflow.EffectRefuse {
-			refusal := effect.Workflow.Workflow.Refuse
+		if effect.Workflow.Kind == workflow.EffectRefuse {
+			refusal := effect.Workflow.Refuse
 			return Answer{Refusal: &refusal}
 		}
 		break

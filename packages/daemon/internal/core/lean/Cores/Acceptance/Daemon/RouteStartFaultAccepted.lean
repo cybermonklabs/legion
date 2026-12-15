@@ -18,10 +18,11 @@ Control: `SameButEffects` is not a condition every route meets. The registered f
 (`no_owner_check_not_same`, `drops_open_not_same`).
 
 `routed_effects_free` no longer holds (`RouteEffectsUnconstrained.routed_effects_not_free`).
-`dropOwe_satisfies_all` still holds, now through `table_effects_suffice`: the six statements read
-the step's state and its table-part effects, and dropping a forwarded effect changes neither. R8's
-forwarding is stated apart, by `WorkflowForwards`, which rejects `dropOwe` (`dropOwe_rejected`, the
-fault's registered witness `close_without_owe_refuted`).
+`dropOwe_satisfies_all` still holds, now through `table_effects_suffice`: the routed statements
+read the step's state and its table-part effects, and dropping a forwarded effect changes neither.
+Since the decision of 2026-12-15, `WorkflowNoNotice` stands where `WorkflowNoticeKept` and
+`WorkflowNoticeCarried` stood. R8's forwarding is stated apart, by `WorkflowForwards`, which
+rejects `dropOwe` (`dropOwe_rejected`, the fault's registered witness `close_without_owe_refuted`).
 -/
 
 namespace AcceptDaemon.StartFault
@@ -49,17 +50,17 @@ def SameTablePart (R : RouteFn) : Prop :=
   ∀ l s e, (R l s e).1 = (stepWorkflow l s e).1 ∧
     ∀ f, f.part = partTable → (f ∈ (R l s e).2 ↔ f ∈ (stepWorkflow l s e).2)
 
-/-- The six routed statements read only the step's state and its table-part effects. -/
+/-- The routed statements read only the step's state and its table-part effects. -/
 theorem table_effects_suffice (R : RouteFn) (h : SameTablePart R) :
     WorkflowCreated R ∧ WorkflowKept R ∧ WorkflowOwnerTold R ∧ WorkflowOutageHolds R ∧
-      WorkflowNoticeKept R ∧ WorkflowNoticeCarried R := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+      WorkflowNoNotice R := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · intro l s e
     obtain ⟨hs, hf⟩ := h l s e
-    obtain ⟨c1, c2, c3, c4, c5⟩ := workflow_obligation_created l s e
+    obtain ⟨c1, c2, c3, c4, c5, c6⟩ := workflow_obligation_created l s e
     rw [hs]
     refine ⟨fun f hf' hp => c1 f ((hf f hp).1 hf') hp, c2, fun hinv id x hx hn => ?_, c4,
-      fun f hf' hp hk => c5 f ((hf f hp).1 hf') hp hk⟩
+      fun f hf' hp hk => c5 f ((hf f hp).1 hf') hp hk, c6⟩
     obtain ⟨hm, hask⟩ := c3 hinv id x hx hn
     refine ⟨hm, fun p hp => ?_⟩
     obtain ⟨f, hf', hrest⟩ := hask p hp
@@ -87,12 +88,9 @@ theorem table_effects_suffice (R : RouteFn) (h : SameTablePart R) :
       exact ⟨f, (hf f hfp).2 hf', hfp, hrest⟩
     · obtain ⟨f, hf', hfp, hrest⟩ := o6 h0 hin hnone
       exact ⟨f, (hf f hfp).2 hf', hfp, hrest⟩
-  · intro l s e id x hinv hn hx
+  · intro l s e
     rw [(h l s e).1]
-    exact workflow_notice_kept l s e id x hinv hn hx
-  · intro l s at_ id x hn hx
-    rw [(h l s _).1]
-    exact workflow_notice_carried l s at_ id x hn hx
+    exact workflow_opens_no_notice l s e
 
 theorem dropOwe_same_table : SameTablePart dropOwe := by
   intro l s e
@@ -105,7 +103,7 @@ theorem dropOwe_same_table : SameTablePart dropOwe := by
 
 theorem dropOwe_satisfies_all :
     WorkflowCreated dropOwe ∧ WorkflowKept dropOwe ∧ WorkflowOwnerTold dropOwe ∧
-      WorkflowOutageHolds dropOwe ∧ WorkflowNoticeKept dropOwe ∧ WorkflowNoticeCarried dropOwe :=
+      WorkflowOutageHolds dropOwe ∧ WorkflowNoNotice dropOwe :=
   table_effects_suffice dropOwe dropOwe_same_table
 
 /-- R8's forwarding statement rejects `dropOwe`. -/
