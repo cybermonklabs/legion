@@ -294,8 +294,8 @@ func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind Ite
 // An item with more named blocks than Slice is read alone: in one statement by the item's key
 // while it holds at most ItemBlocks blocks, and otherwise in slices between reads of its version,
 // Attempts times at most. Its slices are read by the item's key, ItemBlocks blocks a statement,
-// where it holds at most KeyRange blocks for each named block, and otherwise Slice named blocks a
-// statement by their node ids.
+// where it holds at most KeyRange blocks for each named block and the attempt is not the last, and
+// otherwise Slice named blocks a statement by their node ids.
 type ReplyBlockBounds struct {
 	Slice, ItemBlocks, Attempts int
 	KeyRange                    float64
@@ -315,10 +315,10 @@ type ReplyBlockBounds struct {
 //     where it holds more by then;
 //   - an item that holds more is read in slices between two reads of its version
 //     (itemBlocksInSlices) - by its key, ItemBlocks blocks a statement, where it holds at most
-//     KeyRange blocks for each named one, and otherwise Slice of its named blocks a statement - and
-//     read again while the version moves, Attempts times in all: consistent unless the item is
-//     written during every read, when its replies show each block as its own statement read it, a
-//     warning names the item and stable is false.
+//     KeyRange blocks for each named one and the attempt is not the last, and otherwise Slice of
+//     its named blocks a statement - and read again while the version moves, Attempts times in
+//     all: consistent unless the item is written during every read, when its replies show each
+//     block as its own statement read it, a warning names the item and stable is false.
 //
 // The blocks of different items may be read as many statements apart as all their reads take,
 // each as its own statement found it; the next read shows each one's current state. A reply's own
@@ -519,7 +519,6 @@ func itemBlocksByKey(ctx context.Context, q store.Queryer, who model.Actor, kind
 	return true, nil
 }
 
-// scanNamedBlocks answers how many rows it scanned and the block id of the last.
 func scanNamedBlocks(kind ItemKind, rows pgx.Rows, found map[string]namedBlockRead, named map[string]bool) (scanned int, last string, err error) {
 	defer rows.Close()
 	for rows.Next() {
@@ -545,36 +544,61 @@ func scanNamedBlocks(kind ItemKind, rows pgx.Rows, found map[string]namedBlockRe
 	return scanned, last, nil
 }
 
-// itemBlocksInKeyRanges reads into found the blocks of item that named holds, as who may see them,
-// in statements that each read at most limit of the blocks it holds, by the item's key in block id
-// order after the last block id the statement before read, until one reads fewer than limit. Each
-// statement costs the blocks it reads, as itemBlocksByKey does. The range is a lateral read beside
-// the item's row: joined plainly, the statement took 5,185 pages for 640 blocks on a generic plan
-// (3.6 s at 0.687 ms a page), where this one takes 2,039 on either plan (1.4 s; Jobs
-// linux2878-cl10-m-head-plrks and linux2878-cl10-m-head2-nln5r).
-func itemBlocksInKeyRanges(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, item string, named map[string]bool, limit int, found map[string]namedBlockRead) error {
+// itemBlockRange reads into found the blocks of item that named holds, as who may see them, among
+// the at most limit blocks it holds after block id after, in block id order, and answers how many
+// blocks it read and the id of the last. Its cost is the blocks it reads, as itemBlocksByKey's is:
+// among 400,000 other comments and blocks, analyzed, with every buffer emptied before each
+// statement and excerpts of 480 four-byte characters, every range of 640 blocks of items of 8,192
+// and 32,768 took at most 2,099 pages on a custom plan and 2,073 on a generic one, 1.44 s at 0.687
+// ms a page (Job linux2878-cl11-m-ranges-nbxwz). The range is a lateral read beside the item's
+// row: joined plainly, the statement took 5,185 pages for 640 blocks on a generic plan (3.6 s; Job
+// linux2878-cl10-m-head-plrks).
+func itemBlockRange(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, item, after string, limit int, named map[string]bool, found map[string]namedBlockRead) (scanned int, last string, err error) {
 	tables, _ := kind.tables()
+	rows, err := q.Query(ctx, `
+		select b.node_id, b.block_id, b.excerpt, b.position is null, b.`+tables.item+`::text, `+kind.postMarkColumns("post")+`
+		from `+tables.items+` post
+		cross join lateral (
+			select b.node_id, b.block_id, b.excerpt, b.position, b.`+tables.item+`
+			from `+tables.blocks+` b
+			where b.`+tables.item+` = post.id and b.block_id > $3
+			order by b.block_id
+			limit $4
+		) b
+		where post.id = $2::uuid
+		  and `+VisibleKind(string(kind), "post.id::text", "$1")+`
+		order by b.block_id`, VisibilityArg(who), item, after, limit)
+	if err != nil {
+		return 0, "", fmt.Errorf("read the blocks of %s %s replies name: %w", kind, item, err)
+	}
+	return scanNamedBlocks(kind, rows, found, named)
+}
+
+// itemBlocksInKeyRanges reads into found the blocks of item that named holds, as who may see them,
+// in ranges of limit blocks (itemBlockRange), each after the last block id the range before read,
+// with a read of the item's version between two ranges. The walk is done once found holds every
+// named block or a range reads fewer than limit. Its budget is the ranges version, read before it,
+// says the item fills, and one more: where the version moves between two ranges, or the budget is
+// spent first, the walk is not done, and now is the version it read last, which a caller chooses
+// its next read from. The budget also ends a walk of an item with no state row, whose version
+// stays the same while it grows.
+func itemBlocksInKeyRanges(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, item string, named map[string]bool, version itemVersion, limit int, found map[string]namedBlockRead) (now itemVersion, done bool, err error) {
+	budget := int((version.blocks+int64(limit)-1)/int64(limit)) + 1
 	after := ""
-	for {
-		rows, err := q.Query(ctx, `
-			select b.node_id, b.block_id, b.excerpt, b.position is null, b.`+tables.item+`::text, `+kind.postMarkColumns("post")+`
-			from `+tables.items+` post
-			cross join lateral (
-				select b.node_id, b.block_id, b.excerpt, b.position, b.`+tables.item+`
-				from `+tables.blocks+` b
-				where b.`+tables.item+` = post.id and b.block_id > $3
-				order by b.block_id
-				limit $4
-			) b
-			where post.id = $2::uuid
-			  and `+VisibleKind(string(kind), "post.id::text", "$1")+`
-			order by b.block_id`, VisibilityArg(who), item, after, limit)
+	for ranges := 1; ; ranges++ {
+		scanned, last, err := itemBlockRange(ctx, q, who, kind, item, after, limit, named, found)
 		if err != nil {
-			return fmt.Errorf("read the blocks of %s %s replies name: %w", kind, item, err)
+			return version, false, err
 		}
-		scanned, last, err := scanNamedBlocks(kind, rows, found, named)
-		if err != nil || scanned < limit {
-			return err
+		if scanned < limit || len(found) == len(named) {
+			return version, true, nil
+		}
+		versions, err := itemVersions(ctx, q, kind, []string{item})
+		if err != nil {
+			return version, false, err
+		}
+		if now = versions[item]; now.xmin != version.xmin || ranges == budget {
+			return now, false, nil
 		}
 		after = last
 	}
@@ -618,30 +642,37 @@ func itemVersions(ctx context.Context, q store.Queryer, kind ItemKind, items []s
 }
 
 // itemBlocksInSlices reads into found the blocks of item that nodes name, an item that holds more
-// blocks than bounds.ItemBlocks, in slices, then the item's version again. The slices are by its key
-// in key ranges of bounds.ItemBlocks blocks (itemBlocksInKeyRanges) where it holds at most
-// bounds.KeyRange blocks for each named one, and otherwise bounds.Slice named blocks a statement by
-// their node ids (blocksByNode): the first reads every block the item holds, the second only the
-// named ones at a higher cost each. Where the version moved since version, read before, a write of
-// the item may have landed between two of those statements, so it reads them all again,
-// bounds.Attempts times in all. found takes the last read; where that one too saw the version move,
-// settled is false and a warning names the item, the blocks it holds and the attempts: its blocks
-// may show parts of different writes, which no stamp of a list covers, so no caller keeps such an
-// answer.
+// blocks than bounds.ItemBlocks, in slices, then the item's version again. An attempt reads by its
+// key in key ranges of bounds.ItemBlocks blocks (itemBlocksInKeyRanges) where the item holds at most
+// bounds.KeyRange blocks for each named one and the attempt is not the last, and otherwise
+// bounds.Slice named blocks a statement by their node ids (blocksByNode): the first reads every
+// block the item holds, the second only the named ones, at a higher cost each but bounded by them
+// whatever the item does. A walk of key ranges that is not done is dropped, and the next attempt
+// chooses its read again from the version the walk read last. Where the version moved since
+// version, read before, a write of the item may have landed between two of those statements, so it
+// reads them all again, bounds.Attempts times in all. found takes the last read; where that one too
+// saw the version move, settled is false and a warning names the item, the blocks it holds and the
+// attempts: its blocks may show parts of different writes, which no stamp of a list covers, so no
+// caller keeps such an answer.
 func itemBlocksInSlices(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, item string, nodes []string, version itemVersion, bounds ReplyBlockBounds, found map[string]namedBlockRead) (settled bool, err error) {
 	read := make(map[string]namedBlockRead, len(nodes))
 	var named map[string]bool
 	for attempt := 1; ; attempt++ {
 		clear(read)
-		if float64(version.blocks) <= bounds.KeyRange*float64(len(nodes)) {
+		if attempt < bounds.Attempts && float64(version.blocks) <= bounds.KeyRange*float64(len(nodes)) {
 			if named == nil {
 				named = make(map[string]bool, len(nodes))
 				for _, node := range nodes {
 					named[node] = true
 				}
 			}
-			if err := itemBlocksInKeyRanges(ctx, q, who, kind, item, named, bounds.ItemBlocks, read); err != nil {
+			now, done, err := itemBlocksInKeyRanges(ctx, q, who, kind, item, named, version, bounds.ItemBlocks, read)
+			if err != nil {
 				return false, err
+			}
+			if !done {
+				version = now
+				continue
 			}
 		} else {
 			for chunk := range slices.Chunk(nodes, bounds.Slice) {
