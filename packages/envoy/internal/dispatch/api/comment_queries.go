@@ -331,7 +331,7 @@ type commentRead struct {
 	Comment shapedComment   `json:"comment"`
 	Replies []shapedComment `json:"replies"`
 	// ReplacedSession names the first recipient only for the requested role attempt.
-	ReplacedSession string `json:"replaced_session,omitempty"`
+	ReplacedSession string `json:"replaced_session,omitempty" sight:"session"`
 }
 
 type commentReadQuery struct {

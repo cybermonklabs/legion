@@ -145,6 +145,12 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	seedHiddenOrgReads(t, tour, f)
 	seedHiddenOrgChain(t, f)
 	seedSeenTreeAndBoard(t, f)
+	for what, statement := range map[string]string{
+		"SEEN's Legion daemon":  `update legion_settings set created_by = ` + hiddenWriter + ` where project = $2`,
+		"the delivery settings": `update delivery_settings set updated_by = ` + hiddenWriter + ` where $2::text is not null`,
+	} {
+		seedExec(t, tour.database, "make HIDDEN's session the writer of "+what, statement, f.hiddenSession, sightSeen)
+	}
 	fillCoverageCounts(t, tour.database)
 	for path, body := range map[string]string{
 		"/api/v1/comments/" + f.hidden.comment: "A remark on HIDDEN, corrected.",

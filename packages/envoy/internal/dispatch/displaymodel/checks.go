@@ -89,7 +89,7 @@ type CheckResult struct {
 	Excluded        int         `json:"excluded"`
 	Verdict         string      `json:"verdict"`
 	Screenshots     []string    `json:"screenshots"`
-	Session         string      `json:"session"`
+	Session         string      `json:"session" sight:"session"`
 	Actor           model.Actor `json:"actor"`
 	CreatedAt       time.Time   `json:"created_at"`
 	EventSeq        *int64      `json:"event_seq,omitempty"`

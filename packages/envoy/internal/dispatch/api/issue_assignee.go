@@ -239,7 +239,7 @@ type whoamiAgent struct {
 	Project *string  `json:"project"`
 	Scopes  []string `json:"scopes"`
 	Service *string  `json:"service"`
-	Session *string  `json:"session"`
+	Session *string  `json:"session" sight:"session"`
 	// ProjectScope is the project scope of an access token the secrets broker issued, as the
 	// broker answered it and read as its base word (model.Credential.ProjectScope): `named` for a
 	// token an operator's or a job's entry mapped to its project, and for an account entry's token

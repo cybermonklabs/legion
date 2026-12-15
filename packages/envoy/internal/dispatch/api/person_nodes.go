@@ -360,8 +360,7 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 // rows of projects alone where it names any, as listPersonNodes describes it: each row's predicate
 // bound at credential, the credential the request itself proved, and, where ctx holds its reads to
 // a viewer (refs.WithViewer), the person and each row held to that viewer too
-// (personPageShownSeenQuery, personNodesSeenQuery), and a row's deleter that is a session that
-// viewer does not see answering blank (actorsSeenBy). shown is false for a page the caller may not
+// (personPageShownSeenQuery, personNodesSeenQuery). shown is false for a page the caller may not
 // open, which reads no row: GET /api/v1/people/{login}/nodes answers it 404 NOT_FOUND, and GET
 // /api/v2/nodes, whose person is a filter, the empty page a filter value that names nothing
 // answers.
@@ -428,21 +427,7 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 		}
 		response.Rows = append(response.Rows, row)
 	}
-	if err := rows.Err(); err != nil {
-		return personNodes{}, false, err
-	}
-	if sees := refs.HeldViewer(ctx); sees != nil {
-		var deleters []*model.Actor
-		for index := range response.Rows {
-			if deleter := response.Rows[index].DeletedBy; deleter != nil {
-				deleters = append(deleters, deleter)
-			}
-		}
-		if err := actorsSeenBy(ctx, s.deps.Store.Pool, *sees, deleters); err != nil {
-			return personNodes{}, false, err
-		}
-	}
-	return response, true, nil
+	return response, true, rows.Err()
 }
 
 // personNodesV2Query is GET /api/v2/nodes's query: the page, the person whose nodes it lists,

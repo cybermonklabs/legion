@@ -573,7 +573,7 @@ select count(*)
 // /api/v1/near-copy-checks?project={key} reads, in the envelope, paged by limit and offset in
 // place of /api/v1's after and next_after, since this read is no log. The sight gate holds the
 // project to the caller; a parent of another project it does not see is left out
-// (holdNearCopyChecks), as is an actor that is a session it does not see.
+// (holdNearCopyChecks).
 func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {

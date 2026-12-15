@@ -122,7 +122,7 @@ type definitionAgent struct {
 	// State is none, waiting, answered or unanswered.
 	State string `json:"state"`
 	// Session is the session the side question went to, "" for none.
-	Session string `json:"session,omitempty"`
+	Session string `json:"session,omitempty" sight:"session"`
 	// Question is the side question Dispatch sent, and Answer the session's answer in its own
 	// words, at AnsweredAt.
 	Question   string     `json:"question,omitempty"`

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -88,10 +87,6 @@ func (s *server) createDeliverySessionGroupFrom(w http.ResponseWriter, r *http.R
 		s.writeSessionGroupError(w, r, err)
 		return
 	}
-	if err := groupWritersSeen(r.Context(), tx, actor.Viewer, &group); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -160,10 +155,6 @@ func (s *server) updateDeliverySessionGroupFrom(w http.ResponseWriter, r *http.R
 		s.writeSessionGroupError(w, r, err)
 		return
 	}
-	if err := groupWritersSeen(r.Context(), tx, actor.Viewer, &group); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -227,16 +218,6 @@ func (s *server) sessionGroupWriter(w http.ResponseWriter, r *http.Request) (wri
 		return nil, true
 	}
 	return &viewer, true
-}
-
-// groupWritersSeen blanks the writers of group that are sessions writer does not see
-// (actorsSeenBy), as the timeline answers the group to that caller; with writer nil, a caller who
-// sees every row, it reads nothing.
-func groupWritersSeen(ctx context.Context, q queryer, writer *model.Viewer, group *delivery.SessionGroup) error {
-	if writer == nil {
-		return nil
-	}
-	return actorsSeenBy(ctx, q, *writer, []*model.Actor{&group.CreatedBy, &group.UpdatedBy})
 }
 
 // sessionGroupID is the {id} path value, refusing one that is not a uuid before it reaches the

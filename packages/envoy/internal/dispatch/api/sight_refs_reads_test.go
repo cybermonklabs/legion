@@ -474,9 +474,9 @@ func TestAWriterOfASeenNodeThatIsAHiddenSessionAnswersBlank(t *testing.T) {
 // person's page. Alice writes two comments on SEEN's issue and deletes both, and each mark is then
 // stored as a delete through HIDDEN's session stores it: the first by the session itself, the
 // second by alice acting through the session (an act naming it), a shape a route writes for an
-// agent's credential acting as its person. sightOutsider reads both rows on alice's page, in both
-// versions: the first's deleter blank, and the second's alice with no act. sightControl reads the
-// session in each.
+// agent's credential acting as its person. sightOutsider reads both deleted rows on alice's page,
+// in both versions: the first with no deleter, and the second's alice with no act. sightControl
+// reads the session in each.
 func TestThePersonPageAnswersADeleterThatIsAHiddenSessionBlank(t *testing.T) {
 	t.Parallel()
 	var bySession, byAct string
@@ -495,9 +495,10 @@ func TestThePersonPageAnswersADeleterThatIsAHiddenSessionBlank(t *testing.T) {
 		where id = $1::uuid`, byAct, brokerTestPerson, f.hiddenSession)
 	type row struct {
 		ID        string       `json:"id"`
+		DeletedAt *string      `json:"deleted_at"`
 		DeletedBy *model.Actor `json:"deleted_by"`
 	}
-	deleters := func(path, login string) map[string]*model.Actor {
+	deleted := func(path, login string) map[string]row {
 		t.Helper()
 		response := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, login)
 		if response.Code != http.StatusOK {
@@ -507,9 +508,9 @@ func TestThePersonPageAnswersADeleterThatIsAHiddenSessionBlank(t *testing.T) {
 			Rows  []row `json:"rows"`
 			Items []row `json:"items"`
 		}](t, response)
-		found := map[string]*model.Actor{}
+		found := map[string]row{}
 		for _, listed := range slices.Concat(read.Rows, read.Items) {
-			found[listed.ID] = listed.DeletedBy
+			found[listed.ID] = listed
 		}
 		return found
 	}
@@ -517,21 +518,21 @@ func TestThePersonPageAnswersADeleterThatIsAHiddenSessionBlank(t *testing.T) {
 	for _, login := range []string{sightControl, sightOutsider} {
 		sees := login == sightControl
 		for _, path := range paths {
-			found := deleters(path, login)
+			found := deleted(path, login)
 			session, act := found[bySession], found[byAct]
-			if session == nil || act == nil {
-				t.Errorf("%s: GET %s lists the deleted comments %s and %s with the deleters %v and %v, want both rows with a deleter",
+			if session.DeletedAt == nil || act.DeletedAt == nil || act.DeletedBy == nil {
+				t.Errorf("%s: GET %s lists the deleted comments %s and %s as %+v and %+v, want both rows deleted, alice's with its deleter",
 					login, path, bySession, byAct, session, act)
 				continue
 			}
-			if names := session.Kind == "session" && session.ID == f.hiddenSession; names != sees || !sees && (session.Kind != "" || session.ID != "") {
-				t.Errorf("%s: GET %s answers the session's delete deleted by %+v, want HIDDEN's session: %t, else blank", login, path, *session, sees)
+			if names := session.DeletedBy != nil && session.DeletedBy.Kind == "session" && session.DeletedBy.ID == f.hiddenSession; names != sees || !sees && session.DeletedBy != nil {
+				t.Errorf("%s: GET %s answers the session's delete deleted by %+v, want HIDDEN's session: %t, else none", login, path, session.DeletedBy, sees)
 			}
-			if act.Kind != "user" || act.ID != brokerTestPerson {
-				t.Errorf("%s: GET %s answers alice's delete deleted by %+v, want alice", login, path, *act)
+			if act.DeletedBy.Kind != "user" || act.DeletedBy.ID != brokerTestPerson {
+				t.Errorf("%s: GET %s answers alice's delete deleted by %+v, want alice", login, path, *act.DeletedBy)
 			}
-			if names := act.Act != nil && act.Act.Session == f.hiddenSession; names != sees || !sees && act.Act != nil {
-				t.Errorf("%s: GET %s answers alice's delete with the act %+v, want HIDDEN's session as its agent: %t, else none", login, path, act.Act, sees)
+			if names := act.DeletedBy.Act != nil && act.DeletedBy.Act.Session == f.hiddenSession; names != sees || !sees && act.DeletedBy.Act != nil {
+				t.Errorf("%s: GET %s answers alice's delete with the act %+v, want HIDDEN's session as its agent: %t, else none", login, path, act.DeletedBy.Act, sees)
 			}
 		}
 	}

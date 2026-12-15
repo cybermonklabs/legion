@@ -412,26 +412,13 @@ func readNearCopyCheck(ctx context.Context, q queryer, viewer model.Viewer, id s
 	return held[0], nil
 }
 
-// holdNearCopyChecks answers blank the actor of each of checks that is a session viewer does not
-// see (actorsSeenBy), and leaves out each parent in a project viewer does not see: a create may
-// name a parent of another project, and its row keeps the parent it named, which is no row of the
-// project the row is read under. A viewer that sees every row reads every actor and parent, with
-// no read.
+// holdNearCopyChecks leaves out of checks each parent in a project viewer does not see: a create
+// may name a parent of another project, and its row keeps the parent it named, which is no row of
+// the project the row is read under. A viewer that sees every row reads every parent, with no
+// read.
 func holdNearCopyChecks(ctx context.Context, q queryer, viewer model.Viewer, checks []model.NearCopyCheck) error {
 	if viewerSeesEveryRow(viewer) {
 		return nil
-	}
-	actors := make([]model.Actor, len(checks))
-	writers := make([]*model.Actor, len(checks))
-	for index, check := range checks {
-		actors[index] = model.Actor{Kind: check.ActorKind, ID: check.ActorID}
-		writers[index] = &actors[index]
-	}
-	if err := actorsSeenBy(ctx, q, viewer, writers); err != nil {
-		return err
-	}
-	for index := range checks {
-		checks[index].ActorKind, checks[index].ActorID = actors[index].Kind, actors[index].ID
 	}
 	var parents []string
 	for _, check := range checks {
