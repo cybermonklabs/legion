@@ -838,7 +838,16 @@ test("a Send whose own row the plugin recorded before the bridge answered its li
     answered.resolve()
     expect(await delivered).toBe("nak")
     await until("the receipts connection of the watch", () => inbox.receipts[0])
+    // The row's write queued an action on the attempt behind the frame's (`nativeWrite`), and a
+    // recovery pass does not wait for its step where another action holds the attempt: the step
+    // takes its turn after the pass returns. An action held across the pass makes that so every
+    // time, and the reply is read once the step has had its turn.
+    const held = Promise.withResolvers<void>()
+    const holding = actOnAttempt(KEY, () => held.promise)
     await session.router().recover()
+    held.resolve()
+    await holding
+    await actOnAttempt(KEY, () => undefined)
     expect(session.replies).toEqual([CANNOT_TELL])
     await inbox.settle()
     await until("the write receipt", () =>
