@@ -1,6 +1,15 @@
-# A head's checks from GitHub
+# A head's checks from Dispatch's copy, then GitHub
 
-Read a head's check runs from GitHub only where the CI settlement's list does not answer, as `skill://legion-pr-state` part 2 says, and its commit statuses always.
+Read it where the CI settlement's list does not answer, as `skill://legion-pr-state` part 2 says.
+
+1. **Read Dispatch's copy first** for the head's check runs: run `legion ci-head --repo <o>/<r> --sha <headRefOid>`.
+   - exit 0: its lines are the runs of Dispatch's settled, complete copy of that head. Read them in place of GitHub's check runs.
+   - exit 4: the copy proves no pass yet. Read nothing again: wait for the next CI wake.
+   - any other exit: read GitHub's check runs once, as below.
+
+   A run's log or `.output`, and each required commit status, come from GitHub whatever `legion ci-head` answers.
+
+2. **Read GitHub.**
 
 - Read every page of the head's check runs and commit statuses.
   The newest run of a name decides. A skipped check ran nothing.

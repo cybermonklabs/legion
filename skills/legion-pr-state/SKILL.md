@@ -37,7 +37,7 @@ When GitHub refuses a read of this part, what it reads is unknown: tell the arch
    Never read `repos/<o>/<r>/branches/<base>/protection` or a path under it, nor GraphQL `branchProtectionRule` or `branchProtectionRules`: GitHub serves them only to a token with `administration` read, which no Legion role token holds. Other tokens get 403 or `FORBIDDEN`, or `null` from `Ref.branchProtectionRule` where the base has no classic rule.
 2. **Read what the head has.** A CI settlement wake's task, and the CI message to a role not woken, list each check's newest run with its word and App, each failed or cancelled check's run id, and each commit status's last ended state the daemon recorded, never a pending one: read each required status from GitHub.
 
-   Read `skill://legion-pr-state/references/head-checks-from-github.md` only when that list does not answer:
+   Read `skill://legion-pr-state/references/head-checks-from-github.md`, which runs `legion ci-head` first, only when that list does not answer:
    - it names another head than `headRefOid`, or none reached you
    - a required check or commit status is in neither list, or names an App (`integration_id`) its listed entry does not
    - you need a run's log or `.output` (`merge-window`'s title)
