@@ -76,6 +76,12 @@ func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time,
 		return c.readInputs(ctx, tx, subject, f.Inputs)
 	case workflow.EffectJoin:
 		return c.join(ctx, tx, subject, f.Join)
+	case workflow.EffectTellCloseHolds:
+		issue, err := c.issue(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		return c.flow.TellCloseHolds(ctx, tx, issue)
 	}
 	return nil
 }

@@ -186,9 +186,14 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 // retro-held-told marks keep for each run of the retro.
 var retroHeldCodes = []string{"SIGNOFF_CHILD_IN_WORKFLOW", "SIGNOFF_RESTING_ROOT_IN_WORKFLOW", "SIGNOFF_CHILD_OPEN"}
 
-// retroRun is the key the marks of l's retro's latest run are kept under, "" where l holds no retro.
+// retroRun is the key the marks of the hold before l's retro are kept under, "" where l holds
+// neither a retro nor a merge: the latest run of the place after l's steps, its retro, else on the
+// line of the retro beside the merge its merge (the engine's tellRetroHeld, Walk.afterSteps).
 func (c Core) retroRun(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (string, error) {
 	retro := record.TaskPlace{Kind: record.PlaceRetro}
+	if l.place(retro) == 0 {
+		retro = record.TaskPlace{Kind: record.PlaceMerge}
+	}
 	if l.place(retro) == 0 {
 		return "", nil
 	}
