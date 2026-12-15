@@ -160,7 +160,9 @@ func personNodesHeld(seen string) string {
 // the statement it sent before a project could be private. A tie names a document by its ref_key,
 // as every tuple does.
 func personNodeSeen(kindExpr, idExpr, seen string) string {
-	return "" // scratch control C12: the person page's ties are not held
+	if seen != "" { // scratch control C12 (second form): the person page's ties bind the viewer and hold nothing
+		return ` and (` + seen + `::jsonb is not null)`
+	}
 	if seen == "" {
 		return ""
 	}
