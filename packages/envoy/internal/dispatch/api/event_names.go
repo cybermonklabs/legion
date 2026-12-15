@@ -191,8 +191,8 @@ var hiddenNodesStatement = `select 'ask', a.id::text from public.asks a
 // event's advances say the issue inherits through an issue the caller does not see
 // (holdEventAdvances), and every other payload stays as the database returned it. Which rows hide
 // is read as it stands now, at a cut too (hiddenIssueKeys), and a name of no row hides nothing. The
-// project the event's own actor's token names is left to the writer pass WriteJSON's answers go
-// through (holdWriters), which reads a model.Actor and no payload.
+// project the event's own actor's token names is left to the answer hold every held answer goes
+// through (holdAnswers), which reads each model.Actor an answer writes and no payload.
 func (s *server) leaveOutHiddenNames(ctx context.Context, viewer model.Viewer, events []model.Event) error {
 	_, err := s.leftOutHiddenNames(ctx, viewer, events, false)
 	return err
@@ -201,7 +201,7 @@ func (s *server) leaveOutHiddenNames(ctx context.Context, viewer model.Viewer, e
 // leftOutHiddenNames is leaveOutHiddenNames, answering every name it left out by its kind: what a
 // held caller's validator of an issue's feed covers beside the page (heldFeedETag). Where
 // asBytes is set it leaves out the project each event's own actor's token names too
-// (leaveOutActorProject), for an answer written as bytes, which the writer pass does not read.
+// (leaveOutActorProject), for an answer written as bytes before the answer hold reads it.
 func (s *server) leftOutHiddenNames(ctx context.Context, viewer model.Viewer, events []model.Event, asBytes bool) (rowNames, error) {
 	payloads := make([]map[string]any, len(events))
 	// The priorities the page's issue events say each issue inherits, by the issue's key.
@@ -349,7 +349,7 @@ func leaveOutInheritedAdvances(eventType string, payload map[string]any, hides f
 
 // leaveOutHiddenActors leaves out of each of actors the session and the person viewer may not see,
 // as leaveOutHiddenNames leaves them out of an event's own actor (leaveOutActor), and leaves the
-// project an actor's token names to the writer pass, as there.
+// project an actor's token names to the answer hold, as there.
 func (s *server) leaveOutHiddenActors(ctx context.Context, viewer model.Viewer, actors []*model.Actor) error {
 	named := newRowNames()
 	collect := named.collect(!viewer.Open)
@@ -544,8 +544,8 @@ func leaveOutActor(actor *model.Actor, hides func(kind namedRow, name string) bo
 }
 
 // leaveOutActorProject leaves out the project actor's token names (model.Actor.Project) where hides
-// answers true for it, as the writer pass leaves it out of each model.Actor WriteJSON writes
-// (holdWriters): for an answer written as bytes, which that pass does not read.
+// answers true for it, as the answer hold leaves it out of each model.Actor an answer writes
+// (holdAnswers): for an answer written as bytes before that hold reads it.
 func leaveOutActorProject(actor *model.Actor, hides func(kind namedRow, name string) bool) {
 	if actor.Project != nil && *actor.Project != "" && hides(namedProject, *actor.Project) {
 		actor.Project = nil
