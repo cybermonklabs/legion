@@ -237,6 +237,25 @@ export function untilBound(started: number): number {
   return Math.max(0, started + PRESS_LIMIT_MS - performance.now());
 }
 
+/** Runs each step, keeping every failure, and throws them together once all have run: a watch's
+ *  steps serve several opens, so one that throws must not cost the others theirs. */
+function failuresCollected(message: string) {
+  const failures: unknown[] = [];
+  return {
+    attempt(step: () => void): void {
+      try {
+        step();
+      } catch (error) {
+        failures.push(error);
+      }
+    },
+    rethrow(): void {
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) throw new AggregateError(failures, message);
+    },
+  };
+}
+
 export class BrowserDraws {
   #observer: PerformanceObserver | undefined;
   /** Each watcher's per-entry callback, and what it runs once a batch of entries has passed. */
@@ -266,16 +285,8 @@ export class BrowserDraws {
 
   #accept(entries: PerformanceEntry[]): void {
     if (entries.length === 0) return;
-    // Every watcher gets every entry and its pass: one that throws must not leave the others, or
-    // the later entries of the batch, unjudged. Every failure is thrown once the batch has run.
-    const failures: unknown[] = [];
-    const attempt = (step: () => void) => {
-      try {
-        step();
-      } catch (error) {
-        failures.push(error);
-      }
-    };
+    // Every watcher gets every entry and its pass, whichever of them throws.
+    const { attempt, rethrow } = failuresCollected("Element Timing watchers failed");
     for (const entry of entries as ElementPaint[]) {
       for (const hold of this.#inboxHolds) {
         // Once the result watch is armed it makes this same check, and saves its rejections in
@@ -294,8 +305,7 @@ export class BrowserDraws {
     for (const settled of this.#drawings.values()) {
       if (settled !== undefined) attempt(settled);
     }
-    if (failures.length === 1) throw failures[0];
-    if (failures.length > 1) throw new AggregateError(failures, "Element Timing watchers failed");
+    rethrow();
   }
 
   flush(): void {
@@ -323,12 +333,11 @@ export class BrowserDraws {
       frame = requestAnimationFrame(() => {
         frame = 0;
         // A watcher that fails while the queued entries are drained must not cost this frame's
-        // sample; its failure is thrown after it.
-        try {
-          this.flush();
-        } finally {
-          if (watching) sample();
-        }
+        // sample.
+        const { attempt, rethrow } = failuresCollected("A frame's draw watch failed");
+        attempt(() => this.flush());
+        if (watching) attempt(sample);
+        rethrow();
       });
     };
     const observer = new MutationObserver(
@@ -601,8 +610,13 @@ export class BrowserDraws {
       }
       return false;
     };
+    // When a pass last found the result drawn after one that found it drawing: the one-second wait
+    // for its native paint counts from then.
+    let drawnAt: number | undefined;
     const stopAt = (check: InboxOpenIncomplete): false => {
-      if (journal !== undefined) journal.last = { at: performance.now(), check };
+      const at = performance.now();
+      if (journal !== undefined) journal.last = { at, check };
+      const wasDrawing = drawing;
       // A pass that stops at a body before it reaches the stand-ins or the naming hold still finds
       // the result drawing while a stand-in is in view or names are unsettled.
       drawing =
@@ -613,10 +627,12 @@ export class BrowserDraws {
         ((check === INBOX_OPEN_INCOMPLETE.bodyWithoutTarget ||
           check === INBOX_OPEN_INCOMPLETE.noBody) &&
           (laterInView() || namesPending()));
+      if (wasDrawing && !drawing) drawnAt = at;
       return false;
     };
-    /** `recover` is false for the pass that decides the estimate: a renewal it asked for could
-     *  not paint before the watch ends, and its record names only the renewals the wait had. */
+    /** `recover` is false for the estimate timer's pass: where the watch ends there, a renewal it
+     *  asked for could not paint first, and its record names only the renewals the wait had;
+     *  where the wait goes on, the next frame's pass asks for them. */
     const completeContent = (recover = true): boolean => {
       if (inboxOpen === undefined || paints === undefined || visibleTargets === undefined) {
         return false;
@@ -864,26 +880,42 @@ export class BrowserDraws {
       const waitNative = (wait: number) => {
         clearTimeout(timeout);
         timeout = setTimeout(() => {
-          let failure: { readonly error: unknown } | undefined;
-          try {
-            // Entries the browser made and has not delivered yet can still complete the open:
-            // nothing else drains them before the estimate ends the watch.
-            this.flush();
-          } catch (error) {
-            // A watcher's failure must not leave this open without its answer.
-            failure = { error };
-          }
-          if (!isCurrent()) {
-            finish();
-          } else if (!completeContent(false)) {
+          // A watcher's failure must not leave this open without its answer.
+          const { attempt, rethrow } = failuresCollected("An Inbox open's native wait failed");
+          // Entries the browser made and has not delivered yet can still complete the open:
+          // nothing else drains them before the estimate ends the watch.
+          attempt(() => this.flush());
+          let decided = false;
+          attempt(() => {
+            decided = true;
+            if (!isCurrent()) {
+              finish();
+              return;
+            }
+            decided = false;
             // A change no watch counted can have completed the result, or set it drawing again,
-            // since the last pass, so this pass decides. A result still drawing (a body pending
-            // again, replies still to draw in view) gets the whole wait again, up to the bound.
+            // since the last pass, so this pass decides. A result still drawing, or drawn again
+            // less than the wait ago, waits until a whole wait has passed since it was drawn, up
+            // to the open's bound, and the next frame's pass asks for the renewals this one did
+            // not.
+            if (completeContent(false)) {
+              decided = true;
+              return;
+            }
             const left = untilBound(started);
-            if (drawing && left > 0) waitNative(Math.min(FIRST_SCREEN_ELEMENT_WAIT_MS, left));
-            else output(draw, missedPaint());
-          }
-          if (failure !== undefined) throw failure.error;
+            const since = drawing ? performance.now() : (drawnAt ?? Number.NEGATIVE_INFINITY);
+            const more = since + FIRST_SCREEN_ELEMENT_WAIT_MS - performance.now();
+            if (more > 0 && left > 0) {
+              waitNative(Math.min(more, left));
+              watch.queue();
+            } else {
+              output(draw, missedPaint());
+            }
+            decided = true;
+          });
+          // An open whose answer failed still ends at its estimate.
+          if (!decided && isCurrent()) attempt(() => output(draw));
+          rethrow();
         }, wait);
       };
       waitNative(FIRST_SCREEN_ELEMENT_WAIT_MS);

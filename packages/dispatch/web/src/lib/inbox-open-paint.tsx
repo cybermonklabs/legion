@@ -508,8 +508,8 @@ function renewBatch(): void {
   const remounts = new Set(queuedHolders);
   queuedHolders.clear();
   // A body's completion draws its own extras (highlights, diagrams, column widths); one body that
-  // throws there, or whose target cannot be read, must not leave the rest of the batch without its
-  // target or its remount. Every failure is thrown once the batch has run.
+  // throws there, or whose state or target cannot be read, must not leave the rest of the batch
+  // without its target, its completion or its remount.
   const failures: unknown[] = [];
   const attempt = (step: () => void) => {
     try {
@@ -521,22 +521,26 @@ function renewBatch(): void {
   const renewals = new Map<InboxOpenRenewal, InboxRenewalReason>();
   for (const { reason, renewal } of queued) {
     recoveryOf(renewal).queued = undefined;
-    const connected = renewal.root.isConnected;
-    if (!connected || !renewal.current()) {
-      const outcome = connected ? INBOX_RENEWAL_OUTCOME.notCurrent : INBOX_RENEWAL_OUTCOME.detached;
-      report(renewal, reason, outcome);
-      continue;
-    }
-    // The renewal stays registered, so the next open's watch renews this body when it rescans; the
-    // completion still hands back no target, which ends the body's deferred drawing.
-    if (claims === 0) {
-      if (reason === "complete") attempt(() => renewal.done(undefined));
-      continue;
-    }
-    const prior = renewals.get(renewal);
-    if (prior === undefined || REASON_RANK[reason] > REASON_RANK[prior]) {
-      renewals.set(renewal, reason);
-    }
+    attempt(() => {
+      const connected = renewal.root.isConnected;
+      if (!connected || !renewal.current()) {
+        const outcome = connected
+          ? INBOX_RENEWAL_OUTCOME.notCurrent
+          : INBOX_RENEWAL_OUTCOME.detached;
+        report(renewal, reason, outcome);
+        return;
+      }
+      // The renewal stays registered, so the next open's watch renews this body when it rescans;
+      // the completion still hands back no target, which ends the body's deferred drawing.
+      if (claims === 0) {
+        if (reason === "complete") renewal.done(undefined);
+        return;
+      }
+      const prior = renewals.get(renewal);
+      if (prior === undefined || REASON_RANK[reason] > REASON_RANK[prior]) {
+        renewals.set(renewal, reason);
+      }
+    });
   }
   const decisions = new Map<InboxOpenRenewal, { candidate: Candidate; target: PaintTarget }>();
   for (const [renewal, reason] of renewals) {
@@ -547,7 +551,11 @@ function renewBatch(): void {
   }
   for (const [renewal, reason] of renewals) {
     const decision = decisions.get(renewal);
-    if (decision === undefined) continue;
+    if (decision === undefined) {
+      // Its target could not be read; its completion still ends the body's deferred drawing.
+      if (reason === "complete") attempt(() => renewal.done(undefined));
+      continue;
+    }
     const { candidate, target } = decision;
     const recovery = recoveryOf(renewal);
     if (
@@ -555,12 +563,12 @@ function renewBatch(): void {
       recovery.wait === waits &&
       sameCandidate(recovery.candidate, candidate)
     ) {
-      report(renewal, reason, INBOX_RENEWAL_OUTCOME.unchanged);
+      attempt(() => report(renewal, reason, INBOX_RENEWAL_OUTCOME.unchanged));
       continue;
     }
     recovery.candidate = candidate;
     recovery.wait = waits;
-    report(renewal, reason, RENEWED[candidate.kind]);
+    attempt(() => report(renewal, reason, RENEWED[candidate.kind]));
     if (target === null) {
       if (reason === "complete") attempt(() => renewal.done(undefined));
       // What the body shows may be React's alone, as a picture-only body's picture is.
