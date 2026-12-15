@@ -7,7 +7,7 @@
 import type { JSHandle } from "@playwright/test";
 
 import { expectTimeout } from "./expect-timeout";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { type Browser, type BrowserContext, expect, type Locator, type Page } from "./test";
 import { pressKey, type Reading } from "./undo-reading";
 import { asUser } from "./users";

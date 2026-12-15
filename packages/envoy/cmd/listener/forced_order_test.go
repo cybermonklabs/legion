@@ -194,7 +194,7 @@ func (r *durableForcedRig) sameNameControl(t *testing.T) {
 func (r *durableForcedRig) heldDurable(t *testing.T) (string, forcedorder.Held, []uint64) {
 	t.Helper()
 	msgs := make(chan *natsgo.Msg, 4*durableMessages)
-	sub, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) { msgs <- msg })
+	sub, err := startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { msgs <- msg })
 	if err != nil {
 		t.Fatalf("bind %s: %v", r.durable, err)
 	}
@@ -339,7 +339,7 @@ func TestForcedOrderAStartAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMes
 		}
 		received := make(chan *natsgo.Msg, 4*durableMessages)
 		r.createAfterTheHeldWrite(t, held, func() error {
-			_, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) { received <- msg })
+			_, err := startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { received <- msg })
 			return err
 		})
 		r.requireCreatedAgainNew(t, physical, seqs, received, "the durable the start created")
