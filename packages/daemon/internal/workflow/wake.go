@@ -867,7 +867,7 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 	case 0:
 		return detail
 	case 1:
-		return detail + "; failed commit status " + name(failed[0])
+		return detail + "; failed commit status " + named(failed)
 	default:
 		return detail + "; failed commit statuses " + named(failed)
 	}

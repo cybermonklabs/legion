@@ -561,6 +561,26 @@ func TestASettlementWakesSummaryIsBounded(t *testing.T) {
 	}
 }
 
+// The summary's bound takes a sole failed commit status as it takes a list of them: a context
+// longer than the bound is left out and counted, not written whole.
+func TestASettlementWakesSummaryBoundsASoleFailedStatus(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	long := "deploy-" + strings.Repeat("d", wakeChecksBytes)
+	fact := settlement("head1", "build")
+	fact.Statuses = []record.CommitStatus{status(long, record.CommitStatusFailure, 1)}
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	summary, _, found := strings.Cut(task, listedChecksLead)
+	if !found {
+		t.Fatalf("the woken role's task = %.300q, want its list after the summary", task)
+	}
+	if strings.Contains(summary, long) || !strings.HasSuffix(summary, fmt.Sprintf(summaryLeftOut, 1)) {
+		t.Fatalf("the summary ends %q, want the status left out and counted", summary[max(0, len(summary)-200):])
+	}
+}
+
 // R2: one head settles again as each of its checks finishes, and each settlement of that head
 // wakes the pod at most once. The second settlement is of a later generation, so it applies and is
 // turned away by the role's open resume, not as the redelivery of the first.
