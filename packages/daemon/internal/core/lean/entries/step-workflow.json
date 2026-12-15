@@ -30,7 +30,8 @@
       "Cores.Acceptance.Workflow.StuckForgesApproval",
       "Cores.Acceptance.Workflow.StuckForgetsHeldStart",
       "Cores.Acceptance.Workflow.Transport",
-      "Cores.Acceptance.Workflow.AwaitStateUnheld"
+      "Cores.Acceptance.Workflow.AwaitStateUnheld",
+      "Cores.Acceptance.Workflow.AwaitPayloadForged"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -2136,6 +2137,16 @@
       "test": "TestLean_Acc_AwaitStateUnheld_refutes",
       "valid": "AccWf.AwaitStateUnheld.control",
       "valid_test": "TestLean_Acc_AwaitStateUnheld_control"
+    },
+    {
+      "id": "acc-await-payload-forged",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Workflow.AwaitPayloadForged",
+      "refutes": "Workflow.await_agent_holds_start",
+      "witness": "AccWf.AwaitPayloadForged.refutes",
+      "test": "TestLean_Acc_AwaitPayloadForged_refutes",
+      "valid": "AccWf.AwaitPayloadForged.control",
+      "valid_test": "TestLean_Acc_AwaitPayloadForged_control"
     },
     {
       "id": "acc-identity-and-controls-id-report",

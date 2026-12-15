@@ -149,14 +149,14 @@ def standing (t : Task) : Phase :=
   if t.state == TaskRunning || t.state == TaskPassed then
     let (step, ok) := stepAt t t.«at»
     if ok then step.phase else Admitted
-  else if t.state == TaskStopped || t.state == TaskHeldForChildren || t.state == TaskHeld then Held
+  else if t.state == TaskHeldForChildren || t.state == TaskHeld then Held
   else if t.state == TaskAwaitingChildren then AwaitingChildren
   else if t.state == TaskVerifying then Verifying
   else Done
 
 def stoodAt (t : Task) : Phase :=
   let (step, ok) := stepAt t t.«at»
-  if ok && (t.state == TaskStopped || t.state == TaskHeldForChildren) then step.phase else standing t
+  if ok && t.state == TaskHeldForChildren then step.phase else standing t
 
 def runsAt (tasks : List Task) (p : Phase) (role : String) : Bool := Id.run do
   for t in tasks do
@@ -165,15 +165,12 @@ def runsAt (tasks : List Task) (p : Phase) (role : String) : Bool := Id.run do
       return true
   return false
 
-def workingRoles (tasks : List Task) (t : Task) (p : Phase) : List String := Id.run do
+def workingRoles (tasks : List Task) (p : Phase) : List String := Id.run do
   let mut roles : List String := []
   for u in tasks do
     let (step, ok) := stepAt u u.«at»
     if ok && (u.state == TaskRunning || u.state == TaskHeldForChildren) && step.phase == p then
       roles := roles ++ [step.role]
-  let (step, ok) := stepAt t t.«at»
-  if ok && t.state == TaskStopped && step.phase == p then
-    roles := roles ++ [step.role]
   return roles
 
 def rolePlace (t : Task) (role : String) : Int64 := Id.run do
@@ -248,7 +245,7 @@ def leftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
     return ranUnreported row entry r.claim
   if «at» == Admitted then
     return false
-  let works := workingRoles s.tasks t «at»
+  let works := workingRoles s.tasks «at»
   if works.length == 0 || works.contains r.role then
     return false
   return ranUnreported row entry r.claim
@@ -301,7 +298,7 @@ def scopeTask (s : State) (r : Report) : String := Id.run do
     return run.task
   for t in s.tasks do
     let (step, ok) := stepAt t t.«at»
-    if ok && (t.state == TaskStopped || t.state == TaskHeld || t.state == TaskHeldForChildren) && step.role == r.role then
+    if ok && (t.state == TaskHeld || t.state == TaskHeldForChildren) && step.role == r.role then
       return t.id
   if r.ownClaim then
     for t in s.tasks do

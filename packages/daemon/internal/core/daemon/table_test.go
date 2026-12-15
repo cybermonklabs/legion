@@ -328,10 +328,10 @@ func untilCase() tableCase {
 
 func TestCloseRequiresKindSpecificOutcome(t *testing.T) {
 	kinds := map[string][]core.Outcome{
-		"start": {"started"}, "deliver": {"started"},
+		"start": {"started"}, "deliver": {},
 		"step": {"delivered", "advanced"},
-		"wait": {"woken", "task", "news", "new_wait"},
-		"save": {"saved"}, "notice": {}, "unknown": {},
+		"wait": {},
+		"save": {}, "notice": {}, "unknown": {},
 	}
 	outcomes := []core.Outcome{"started", "delivered", "advanced", "woken", "task", "news", "new_wait", "saved", "", "published"}
 	for kind, valid := range kinds {

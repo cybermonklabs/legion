@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -51,9 +52,14 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err != nil {
 		return workflow.State{}, err
 	}
-	owner, err := walk.Architect(*issue, false)
-	if err != nil {
-		return workflow.State{}, err
+	// The owner is the architect claim of the issue the owner walk ends at (record.OwningArchitect),
+	// and none where that issue's key makes no claim token: such an issue has no architect
+	// (record.TreeByKey), and the outbox routes no notice of its tree (the daemon's readNoticeRoute).
+	var owner claim.Token
+	if key := walk.Owner(*issue, false); claim.IsIssueKey(key) {
+		if owner, err = claim.NewToken(project, key, claim.RoleArchitect); err != nil {
+			return workflow.State{}, err
+		}
 	}
 	own, err := record.OwnerClaim(*issue)
 	if err != nil {
@@ -81,7 +87,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	lines := linesOf(stored)
 	for _, l := range lines {
-		task, err := c.task(ctx, tx, *issue, stored, l)
+		task, err := c.task(ctx, tx, *issue, l)
 		if err != nil {
 			return workflow.State{}, err
 		}
@@ -99,7 +105,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: step.Task, Agent: string(step.Agent),
 			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)})
 	}
-	if s.Rows, err = c.rows(ctx, tx, subject, lines); err != nil {
+	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err
 	}
 	if s.Runs, err = c.runs(ctx, tx, *issue, lines, e.Report.Claim); err != nil {
@@ -180,26 +186,21 @@ func reportTask(s workflow.State, r workflow.Report) string {
 	return ""
 }
 
-// task is l's task as the core reads it: its line, each step's reason it is lost to the deployment
-// (Engine.LostSteps), place and standing, its counts of returns, the owner's retro and the holds of
-// its retro already told, its needs, heads and joins, what its step waits for, whether a running
-// task's join wait has no task_branch row of the issue's generation and the task's attempt to make it
-// (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head of its own pull request.
-func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, l line) (workflow.Task, error) {
+// task is l's task as the core reads it: its line, place and standing, its counts of returns, the
+// owner's retro and the holds of its retro already told, its needs, heads and joins, what its step
+// waits for, whether a running task's join wait has no task_branch row of the issue's generation and
+// the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head
+// of its own pull request.
+func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
 		return workflow.Task{}, err
 	}
-	state, why := l.state(issue)
 	counts := l.task.Counts
-	t := workflow.Task{ID: l.task.Task, Line: steps, At: l.at(issue), State: state, StoppedReason: why,
+	t := workflow.Task{ID: l.task.Task, Line: steps, At: l.at(issue), State: l.state(issue),
 		Pass: int64(counts.Pass), Rounds: int64(counts.Rounds), ConflictRounds: int64(counts.ConflictRounds), CapTold: int64(counts.CapTold)}
 	if !l.planned {
 		return t, nil
-	}
-	lost := c.flow.LostSteps(issue, stored, l.task.Task)
-	for i := range t.Line {
-		t.Line[i].Lost = lost[l.taskPlace(int64(i+1))]
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.Needs = slices.Clone(l.task.Needs)
@@ -387,13 +388,18 @@ func receipts(ctx context.Context, tx pgx.Tx, issue record.Issue, r workflow.Rep
 // of a planned task that role works whose own row does not stand, as record.StepRowOf reads it. The
 // architect's row is no row of the core's, and neither is a row holding nothing the core reads,
 // such as the one the engine's start of a step's first run writes: the core reads a missing row as
-// that empty one.
-func (c Core) rows(ctx context.Context, tx pgx.Tx, issue string, lines []line) ([]workflow.Row, error) {
-	phases, err := c.store.Phases(ctx, tx, issue)
+// that empty one. The row of the owner's acceptance is its sign-off (signOffRows), read afresh at
+// each load from the record of the sign-off and never written to a phases row.
+func (c Core) rows(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line) ([]workflow.Row, error) {
+	phases, err := c.store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, err
 	}
-	var rows []workflow.Row
+	signOffs, err := record.SignOffsOf(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	rows := signOffRows(issue, lines, signOffs)
 	var noStep []record.PhaseRow
 	type key struct {
 		task  string
@@ -447,6 +453,25 @@ func rowAt(l line, place int64, row record.PhaseRow) (workflow.Row, bool) {
 		Version: int64(row.HandoffVersion), Report: row.HandoffReport, Session: row.HandoffSession, Completed: timeOf(row.CompletedAt),
 		Decision: decisionOf(row.Decision), ReviewedHead: row.ReviewedHead, Reviews: reviewsOf(row.Reviews)}
 	return read, !reflect.DeepEqual(read, workflow.Row{Task: read.Task, Place: read.Place, Role: read.Role})
+}
+
+// signOffRows is the row of each owner's acceptance that signOffs, the sign-offs the record holds
+// of issue, complete at issue's generation, as the core reads it. The acceptance's work is the
+// owner's sign-off, which writes no phases row the core reads, so its row stands completed at the
+// moment the sign-off was made (record.SignOff.SignedAt) and holds nothing else, as the empty row
+// the core reads for that place before the sign-off holds nothing. A sign-off of another
+// generation, or of a place that is no acceptance on its task's line, is no row.
+func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []workflow.Row {
+	var rows []workflow.Row
+	for _, signOff := range signOffs {
+		l, ok := lineOfRun(lines, signOff.Task)
+		place := l.place(signOff.Place)
+		if !ok || signOff.Generation != issue.Generation || place == 0 || l.phases[place-1] != phase.Accepting {
+			continue
+		}
+		rows = append(rows, workflow.Row{Task: l.task.Task, Place: place, Role: string(l.role(place)), Completed: timeOf(signOff.SignedAt)})
+	}
+	return rows
 }
 
 // runs is each run of issue's generation whose start raised the latest entry of its role at its

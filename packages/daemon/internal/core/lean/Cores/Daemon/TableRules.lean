@@ -5,9 +5,9 @@ import Cores.Daemon.Table
 
 Each definition here is written from INFRA-6532's R7 (its table of kinds and its paragraph
 "Discharge") and from the `doc.go` of the core that opens the kind, never from the copy. The
-theorems at the end prove that the copy's `validOutcome` and `withdrawing` agree with them on every
-kind a core opens, so a statement that reads these definitions states the rule, and the copy's
-agreement is a proof, not an assumption.
+theorems at the end prove that the copy's `validOutcome` and `withdrawing` agree with them, so a
+statement that reads these definitions states the rule, and the copy's agreement is a proof, not an
+assumption.
 -/
 
 namespace Daemon
@@ -22,15 +22,14 @@ open Core
   busy the task is held, not yet owed, so no R7 row is open; the workflow core keeps an obligation
   beyond R7's floor for that wait, owed by the issue's architect, and R7's `step` row opens when the
   task is owed.
-- `notice` (workflow `doc.go:303-305`, delivery `doc.go:58-60`, `NoticeBound`): R7's row "a notice
-  is owed".
-- `wait` (sessions `doc.go:99-100`): R7's row "a worker declares a wait".
-- `deliver` (delivery `doc.go:56-58`): R7's row "a task is owed to a worker whose session runs", the
-  delivery core's own obligation of it.
+- `notice` (workflow `doc.go:303-305`, `NoticeBound`): R7's row "a notice is owed". The workflow
+  core answers an Open of a stop's notice, which the routed step gives no table in this slice
+  (`workflow.go`, `coreEffect`); the kind and its bound stay in the leaf (`core.go`) and the table.
 
-No core opens a `save` obligation: the copy's `validOutcome` names one (`save_has_no_opener`). -/
+The sessions and delivery cores, which opened the `wait` and `deliver` kinds, are deleted (LEGION's
+2243e32a), and `core.ValidOutcome` takes no Close of either since 71c705ae. -/
 def OpenedKind (k : String) : Prop :=
-  k = "step" ∨ k = "start" ∨ k = "notice" ∨ k = "wait" ∨ k = "deliver"
+  k = "step" ∨ k = "start" ∨ k = "notice"
 
 instance (k : String) : Decidable (OpenedKind k) := by unfold OpenedKind; infer_instance
 
@@ -45,19 +44,11 @@ closes at one of its work outcomes"):
   (`doc.go:308-310`).
 - `notice`: none. R7: "only telling closes it"; no event of this slice carries a notice, so a notice
   ends only by a withdrawal (`table.go:27-30`).
-- `wait`: INFRA-2040 R3's ending events that end it in its work, as the sessions core says them:
-  `woken` (the wait's time came), `task` (the daemon sent new work), `news` (news reached the
-  session), `new_wait` (a new wait was declared) (`sessions/waits.go:37-38,84-87,149`). The claim's
-  run ending is a withdrawal (`RunEnd`), and a fresh session marks the wait due.
-- `deliver`: R7's "the task is delivered", which the delivery core says as `started`: a turn of the
-  task started for the prompt it was sent (`delivery/tasks.go:358-363`).
 
 Any other kind has no work outcome here. -/
 def R7Outcome (k : String) (o : Outcome) : Prop :=
   (k = "step" ∧ (o = "delivered" ∨ o = "advanced")) ∨
-  (k = "start" ∧ o = "started") ∨
-  (k = "wait" ∧ (o = "woken" ∨ o = "task" ∨ o = "news" ∨ o = "new_wait")) ∨
-  (k = "deliver" ∧ o = "started")
+  (k = "start" ∧ o = "started")
 
 instance (k : String) (o : Outcome) : Decidable (R7Outcome k o) := by
   unfold R7Outcome; infer_instance
@@ -86,12 +77,16 @@ instance (w : Withdrawal) : Decidable (WorkflowWithdrawal w) := by
 
 /-! ## The copy agrees -/
 
-/-- On every kind a core opens, the copy's `validOutcome` accepts exactly R7's outcomes. -/
-theorem validOutcome_iff_r7 (k : String) (o : Outcome) (hk : OpenedKind k) :
+/-- The copy's `validOutcome` accepts exactly R7's outcomes, for every kind: the kinds a core opens
+have theirs, and a Close of any other kind, `deliver`, `wait` and `save` among them, has none. -/
+theorem validOutcome_iff_r7 (k : String) (o : Outcome) :
     validOutcome k o = true ↔ R7Outcome k o := by
-  rcases hk with rfl | rfl | rfl | rfl | rfl <;>
-    simp only [validOutcome, R7Outcome, Bool.or_eq_true, beq_iff_eq] <;>
-    simp [Started, Delivered, Advanced, Woken, Core.Task, News, NewWait, or_assoc]
+  unfold validOutcome R7Outcome
+  by_cases hs : k = "start"
+  · subst hs; simp [Started]
+  · by_cases ht : k = "step"
+    · subst ht; simp [Delivered, Advanced]
+    · simp [hs, ht]
 
 /-- The copy's `withdrawing` accepts exactly the leaf's withdrawals. -/
 theorem withdrawing_iff_leaf (w : Withdrawal) : withdrawing w = true ↔ LeafWithdrawal w := by
@@ -105,16 +100,11 @@ theorem workflowWithdrawal_leaf (w : Withdrawal) (h : WorkflowWithdrawal w) : Le
   unfold LeafWithdrawal
   rcases h with h | h | h | h | h | h | h <;> simp [h]
 
-/-- The copy accepts a Close of a `save` obligation as `saved`, a kind no core opens at this head. -/
-theorem save_has_no_opener : validOutcome "save" "saved" = true ∧ ¬ OpenedKind "save" := by decide
-
 /-- info: 'Daemon.validOutcome_iff_r7' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms validOutcome_iff_r7
 /-- info: 'Daemon.withdrawing_iff_leaf' depends on axioms: [propext] -/
 #guard_msgs in #print axioms withdrawing_iff_leaf
 /-- info: 'Daemon.workflowWithdrawal_leaf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms workflowWithdrawal_leaf
-/-- info: 'Daemon.save_has_no_opener' does not depend on any axioms -/
-#guard_msgs in #print axioms save_has_no_opener
 
 end Daemon

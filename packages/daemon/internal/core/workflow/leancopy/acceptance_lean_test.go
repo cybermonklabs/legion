@@ -515,3 +515,14 @@ func TestLean_Acc_AwaitStateUnheld_refutes(t *testing.T) {
 func TestLean_Acc_AwaitStateUnheld_control(t *testing.T) {
 	accAwaitStateUnheld.Check(t, "AccWf.AwaitStateUnheld.control")
 }
+
+var accAwaitPayloadForged = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.AwaitPayloadForged",
+	"AccWf.AwaitPayloadForged.refutes", "AccWf.AwaitPayloadForged.control")
+
+func TestLean_Acc_AwaitPayloadForged_refutes(t *testing.T) {
+	accAwaitPayloadForged.Check(t, "AccWf.AwaitPayloadForged.refutes")
+}
+
+func TestLean_Acc_AwaitPayloadForged_control(t *testing.T) {
+	accAwaitPayloadForged.Check(t, "AccWf.AwaitPayloadForged.control")
+}

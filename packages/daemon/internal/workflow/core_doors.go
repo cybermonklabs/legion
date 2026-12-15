@@ -155,46 +155,6 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.tellHolds(ctx, tx, issue, holds)
 }
 
-// StopStep stops task id of issue where it stands, for why, through the engine's own stop
-// (stopTask), which every stopper shares: the end of the step it stood in named as a stop, the task
-// stopped and the issue written where its tasks put it, the hold dated where the issue enters it,
-// the movement marked and the stopped step's process stopped with its session kept. The workflow
-// core tells the stop's notice and names the step's end itself, after this.
-func (e *Engine) StopStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id, why string) error {
-	s, err := e.scopeOf(ctx, tx, issue, id)
-	if err != nil {
-		return err
-	}
-	refusal, err := e.stopTask(ctx, tx, s, why, why, StepEnd{Result: ResultStopped}, false)
-	if err != nil {
-		return err
-	}
-	if refusal != nil {
-		return fmt.Errorf("stop task %s of %s: %s", id, issue.Key, refusal.Message)
-	}
-	return nil
-}
-
-// LostSteps is the reason each step of task id's line is lost to the deployment (Walk.lostWork:
-// its role nobody defines for the issue, or a plan role on a model the deployment no longer lists),
-// by place, in the words the task's stop gives; a step a role may start has none. It reads the task
-// on stored, the plan the caller read (scopeOrNoPlan), and nothing from the store; a task stored
-// does not hold has no lost step.
-func (e *Engine) LostSteps(issue record.Issue, stored *record.StoredPlan, id string) map[record.TaskPlace]string {
-	lost := map[record.TaskPlace]string{}
-	s, ok := scopeOrNoPlan(issue, stored, id)
-	if !ok {
-		return lost
-	}
-	for _, step := range s.walk.Steps {
-		place := record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}
-		if why, _, ok := s.walk.lostWork(place, e.cfg.Deployment); ok {
-			lost[place] = why
-		}
-	}
-	return lost
-}
-
 // EnterStep moves task id of issue into place, the place the workflow core chose, whose phase is
 // to, through the engine's own move (arrive, then startMove), which every mover shares: the task's
 // move, the Dispatch status, the issue's write and its marks; the waits the move ends, the clear of
@@ -315,6 +275,22 @@ func (e *Engine) PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	_, err = e.putScope(ctx, tx, &s)
 	return err
+}
+
+// StartReady starts each task of issue's plan that waits and whose needs are done (startReady),
+// once the workflow core moved task past its last step, a step of role: the start the engine's own
+// move of a task past its last step makes after it (transition), on the trigger a completion of
+// role's would be (coreTrigger), naming task as what made the tasks ready. An issue the move put in
+// done starts nothing, since that move leaves the workflow instead.
+func (e *Engine) StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) error {
+	if issue.Phase == phase.Done {
+		return nil
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	return e.startReady(ctx, tx, issue, stored, coreTrigger(record.PhaseRow{Role: role}, false), fmt.Sprintf("task %s passed its last step", task))
 }
 
 // NameStepEnd names how the run of the step at place of issue ended, which the fact's settle, or

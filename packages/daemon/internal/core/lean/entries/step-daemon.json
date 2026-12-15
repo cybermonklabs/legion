@@ -269,11 +269,6 @@
       "test": "TestLean_workflowWithdrawal_leaf"
     },
     {
-      "name": "Daemon.save_has_no_opener",
-      "module": "Cores.Daemon.TableRules",
-      "test": "TestLean_save_has_no_opener"
-    },
-    {
       "name": "Daemon.deadline_met_int64",
       "module": "Cores.Daemon.TableProofs",
       "test": "TestLean_deadline_met_int64"

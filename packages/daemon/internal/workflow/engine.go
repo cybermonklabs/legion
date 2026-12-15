@@ -3624,9 +3624,11 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 		}
 	}
 	// The move into merging this sign-off owes takes the obligation (followsSignOff), wherever it
-	// comes: the next move, one past later steps, or a held parent's release.
+	// comes: the next move, one past later steps, or a held parent's release. The obligation keeps
+	// this fact's moment, which the workflow core reads as the moment the acceptance step's work
+	// completed (the adapter's rows).
 	place, _ := w.PlaceOf(phase.Accepting)
-	if err := e.store.MarkSignedOff(ctx, tx, s.taskID, place); err != nil {
+	if err := e.store.MarkSignedOff(ctx, tx, s.taskID, place, e.now()); err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, report, pr, "")

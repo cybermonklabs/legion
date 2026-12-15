@@ -77,18 +77,10 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
   let current := reported == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)
-  let mut late := false
-  if !current then
-    let left := leftItsPhase s t row entry r
-    late := !left && t.state == TaskStopped && stoodAt t == reported && stepOfRole t r.role == t.«at» &&
-      isStepPlace t t.«at» && ranUnreported row entry r.claim
-    if !left && !late then
-      return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
+  if !current && !leftItsPhase s t row entry r then
+    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
-  if late then
-    return refuseSpent st r "TASK_STOPPED"
-      (lateReportWords s.issue t.id t.stoppedReason t.«at» (stepAt t t.«at»).1.role)
   if r.returnTo > 0 then
     let mut site := stepOfRole t r.role
     if current then
@@ -249,11 +241,12 @@ def enterMovedBack (st : Stepping) (t : Task) (movedBack : Bool) (carried : Hand
 
 def moveOnMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) :
     Stepping := Id.run do
+  let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
   let (held, st) := passAttested st ti
   if held then
     if !waited then
-      return (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultPassed } }).2
+      return (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
     return st
   let mut st := st
   let mut t := st.s.tasks.getD ti default
@@ -263,12 +256,10 @@ def moveOnMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Noti
     st := { st with s.tasks := putTask st.s.tasks ti t }
     st := tellEnded st ended
   else
-    if (stepAt t (t.«at» + 1)).1.lost != "" then
-      return stopLost st ti (t.«at» + 1) { worked with result := ResultPassed }
     t := { t with «at» := t.«at» + 1 }
     st := { st with s.tasks := putTask st.s.tasks ti t }
     st := enterMovedBack st t false carried "" ended
-  st := (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultPassed } }).2
+  st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
 def returnAttestedMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) (round : Bool) : Bool × Stepping :=
@@ -315,6 +306,12 @@ def returnAttestedMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) (roun
 
 def returnWorkMovedBack (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (round : Bool) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
+  let (why, isDefect) := defectOf st.s (st.s.tasks.getD ti default) returnTo
+  if isDefect then
+    let t := st.s.tasks.getD ti default
+    let st := (emit st { (default : Effect) with
+      kind := EffectRecordDefect, defect := { task := t.id, place := t.«at», why } }).2
+    return moveOnMovedBack st ti carried ended { worked with result := ResultFailed }
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
   let (returned, st) := returnAttestedMovedBack st ti carried round
   if returned then
@@ -323,36 +320,15 @@ def returnWorkMovedBack (st : Stepping) (ti : Nat) (returnTo : Int64) (carried :
     return st
   let mut st := st
   let mut t := st.s.tasks.getD ti default
-  t := { t with wait := "" }
-  let mut target := returnTo
+  let (target, again) := returnPlace t returnTo
   if target == 0 then
-    target := returnTarget t
-  let worked := { worked with result := ResultFailed, returnedTo := target }
-  if target == 0 then
-    let why := unreturnedReason t.«at» (stepAt t t.«at»).1.role
-    t := { t with state := TaskStopped, stoppedReason := why }
-    st := forgetRunningAgent st t.id
-    st := { st with s.tasks := putTask st.s.tasks ti t }
-    st := mootAgentTask st t.id Core.TaskStopped
-    st := mootOwed st (fun o => o.task == t.id) Core.TaskStopped
-    let (stop, st') := emit st { (default : Effect) with
-      kind := EffectStop
-      notice := { (default : Notice) with
-        to := st.s.owner, kind := NoticeTaskStopped, task := t.id, place := t.«at»,
-        why := stoppedSentence st.s.issue t.id why } }
-    st := st'
-    st := (emit st { (default : Effect) with
-      kind := EffectOpen
-      «open» := { kind := ObligationNotice, subject := Core.workflowNoticeSubject st.s.issue t.id, episode := stop,
-                  owner := st.s.owner, workLimit := Core.NoticeBound, «until» := 0 } }).2
-    st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
     return st
-  if (stepAt t target).1.lost != "" then
-    return stopLost st ti target worked
+  t := { t with wait := "" }
+  let worked := { worked with result := ResultFailed, returnedTo := target }
   let «from» := t.«at»
   t := { t with «at» := target, pass := t.pass + 1 }
   let mut tells : List Effect := []
-  if round then
+  if round || again then
     let (counted, told) := countRound st.s t st.s.pullRequest «from»
     t := counted
     tells := told
@@ -529,18 +505,10 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
   let current := reported == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)
-  let mut late := false
-  if !current then
-    let left := leftItsPhase s t row entry r
-    late := !left && t.state == TaskStopped && stoodAt t == reported && stepOfRole t r.role == t.«at» &&
-      isStepPlace t t.«at» && ranUnreported row entry r.claim
-    if !left && !late then
-      return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
+  if !current && !leftItsPhase s t row entry r then
+    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
-  if late then
-    return refuseSpent st r "TASK_STOPPED"
-      (lateReportWords s.issue t.id t.stoppedReason t.«at» (stepAt t t.«at»).1.role)
   if r.returnTo > 0 then
     let mut site := stepOfRole t r.role
     if current then

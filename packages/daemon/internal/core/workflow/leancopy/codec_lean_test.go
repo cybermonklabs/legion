@@ -159,7 +159,7 @@ func (g *codecGen) restingRoot() workflow.RestingRoot {
 
 func (g *codecGen) task() workflow.Task {
 	return workflow.Task{ID: g.text(), Line: codecList(g, (*codecGen).lineStep), At: g.num(),
-		State: workflow.TaskState(g.text()), StoppedReason: g.text(), Pass: g.num(), OwnersRetro: g.flag(),
+		State: workflow.TaskState(g.text()), Pass: g.num(), OwnersRetro: g.flag(),
 		RetroHeldTold: codecList(g, (*codecGen).text), Needs: codecList(g, (*codecGen).text),
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
@@ -173,7 +173,7 @@ func (g *codecGen) input() workflow.Input {
 
 func (g *codecGen) lineStep() workflow.LineStep {
 	return workflow.LineStep{Phase: workflow.Phase(g.text()), Role: g.text(), Claim: g.text(), Implements: g.flag(),
-		Attests: g.flag(), Type: g.text(), Owner: g.flag(), Agent: g.text(), ClaimAgent: g.text(), Lost: g.text()}
+		Attests: g.flag(), Type: g.text(), Owner: g.flag(), Agent: g.text(), ClaimAgent: g.text()}
 }
 
 func (g *codecGen) run() workflow.Run {
@@ -254,7 +254,7 @@ func (g *codecGen) effect() workflow.Effect {
 		Close: core.Close{Kind: g.text(), Subject: g.text(), Episode: g.num(), Outcome: core.Outcome(g.text())},
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
-		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message()}
+		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(), Defect: g.defect()}
 }
 
 func (g *codecGen) stepRecord() workflow.StepRecord {
@@ -287,6 +287,10 @@ func (g *codecGen) join() workflow.Join {
 
 func (g *codecGen) message() workflow.Message {
 	return workflow.Message{To: g.text(), Role: g.text(), Body: g.text()}
+}
+
+func (g *codecGen) defect() workflow.Defect {
+	return workflow.Defect{Task: g.text(), Place: g.num(), Why: g.text()}
 }
 
 func (g *codecGen) owe() workflow.Owe {
@@ -421,6 +425,8 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.GetAgentWaiter, leancopy.MarkAgentWaiter)},
 		{"AgentWaitIdentity", codecRoundTrip(leancopy.KindAgentWaitIdentity, (*codecGen).agentWaitIdentity, leancopy.PutAgentWaitIdentity,
 			leancopy.GetAgentWaitIdentity, leancopy.MarkAgentWaitIdentity)},
+		{"Defect", codecRoundTrip(leancopy.KindDefect, (*codecGen).defect, leancopy.PutDefect,
+			leancopy.GetDefect, leancopy.MarkDefect)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

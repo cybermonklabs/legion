@@ -495,20 +495,25 @@ func (r *doneByChecksRig) walkReview(number int, head string) {
 	r.walk(fmt.Sprintf("an approving review of #%d at %s", number, head), func() { r.reviewOf(r.key, number, head, phase.Accepting) })
 }
 
-// walkReviewMerged is the reviewer's round when the issue's pull request merged before the run:
-// submit_review is refused REVIEW_NO_PULL_REQUEST on the merged pull request. A person's APPROVED
-// review relayed from GitHub sets the round's decision, and the reviewer's handoff then runs
-// settleRound (step.go Reviewing case), where reviewRound reads the merged pull request as
-// roundApproved (review.go:223) and moveOn advances the issue to accepting.
+// walkReviewMerged is the reviewer's round when the issue's pull request merged before the run
+// (reviewMerged), which moves the issue to accepting.
 func (r *doneByChecksRig) walkReviewMerged(head string) {
 	r.t.Helper()
-	r.walk("the reviewer's round on the merged pull request", func() {
-		c := r.worker(claim.RoleReviewer)
-		r.taskOf(c)
-		c.endTurn()
-		r.publishReview(r.number, "APPROVED")
-		r.finish(c, "review", api.HandoffCompleteRequest{Summary: "reviewed", Commit: head}, phase.Accepting)
-	})
+	r.walk("the reviewer's round on the merged pull request", func() { r.reviewMerged(head, phase.Accepting) })
+}
+
+// reviewMerged is the reviewer's round on the walk's pull request once GitHub merged it:
+// submit_review is refused REVIEW_NO_PULL_REQUEST on the merged pull request. A person's APPROVED
+// review relayed from GitHub sets the round's decision, and the reviewer's handoff at head then
+// runs settleRound (step.go Reviewing case), where reviewRound reads the merged pull request as
+// roundApproved (review.go:223) and moveOn advances the issue to next.
+func (r *doneByChecksRig) reviewMerged(head string, next phase.Phase) {
+	r.t.Helper()
+	c := r.worker(claim.RoleReviewer)
+	r.taskOf(c)
+	c.endTurn()
+	r.publishReview(r.number, "APPROVED")
+	r.finish(c, "review", api.HandoffCompleteRequest{Summary: "reviewed", Commit: head}, next)
 }
 
 // walkSignOff is the tree architect's sign-off of the walk's issue.

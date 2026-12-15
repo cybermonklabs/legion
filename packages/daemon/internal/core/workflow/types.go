@@ -36,12 +36,11 @@ type TaskState string
 const (
 	TaskRunning   TaskState = "running"
 	TaskPassed    TaskState = "passed"
-	TaskStopped   TaskState = "stopped"
 	TaskVerifying TaskState = "verifying"
 	TaskDone      TaskState = "done"
 
-	// TaskHeld is a task held for a cause other than its stop or its children (its worker's claim
-	// failed, for one): it stands held, where no role works, so a report of its step is of no phase.
+	// TaskHeld is a task held for a cause other than its children (its worker's claim failed, for
+	// one): it stands held, where no role works, so a report of its step is of no phase.
 	TaskHeld TaskState = "held"
 )
 
@@ -148,7 +147,6 @@ type Task struct {
 	Line             []LineStep
 	At               int64
 	State            TaskState
-	StoppedReason    string
 	Pass             int64
 	OwnersRetro      bool
 	RetroHeldTold    []string
@@ -181,10 +179,6 @@ type LineStep struct {
 	Owner      bool
 	Agent      string
 	ClaimAgent string
-	// Lost is why no role may start the step, in the engine's words (Walk.lostWork): its role
-	// is one the deployment and the plan no longer define, or the plan defines it on a model the
-	// deployment does not list; "" for a step a role may start.
-	Lost string
 }
 
 type Run struct {
@@ -434,7 +428,6 @@ type EffectKind string
 const (
 	EffectOweTask    EffectKind = "owe_task"
 	EffectOweEntry   EffectKind = "owe_entry"
-	EffectStop       EffectKind = "stop"
 	EffectNotice     EffectKind = "notice"
 	EffectRefuse     EffectKind = "refuse"
 	EffectOpen       EffectKind = "open"
@@ -456,6 +449,19 @@ const EffectReadMergeState EffectKind = "read_merge_state"
 // EffectTakeMerge has the runner take, at the move into merging, a merge GitHub already made of the
 // task's pull request as the issue's own: no merger starts, and the issue enters verifying.
 const EffectTakeMerge EffectKind = "take_merge"
+
+// EffectRecordDefect has the runner record Defect as a defect of the issue, as a role's
+// report_defect records one, which starts the issue's next change (R22): the failure of a step of a
+// task that implements nothing, where no return can take the work back.
+const EffectRecordDefect EffectKind = "record_defect"
+
+// Defect is a defect of the issue a failed step found: the Task and Place of that step, and Why, the
+// defect's text.
+type Defect struct {
+	Task  string
+	Place int64
+	Why   string
+}
 
 // PullRequestKey names a pull request by its repository and number, as workflow.PullRequestKey does
 // for the engine's Config.ReadMergeState.
@@ -483,6 +489,7 @@ type Effect struct {
 	AgentWait AgentWaitIdentity
 
 	Message Message
+	Defect  Defect
 }
 
 // The results a move ends a run with, and the end of a run no move named.
@@ -549,7 +556,6 @@ type Handoff struct {
 // Notice kinds.
 const (
 	NoticePhaseFinished      = "phase-finished"
-	NoticeTaskStopped        = "task-stopped"
 	NoticePullRequestMissing = "pull-request-missing"
 	NoticeReviewStuck        = "review-stuck"
 	NoticePullRequestBlocked = "pr-blocked"
@@ -576,8 +582,6 @@ type Refusal struct {
 	Words  string
 }
 
-// The obligation kinds this core opens. Outcomes and withdrawals come from the shared leaf.
-const (
-	ObligationStep   = "step"
-	ObligationNotice = "notice"
-)
+// The obligation kind this core opens beside the start obligation of a busy agent's held start
+// (agent_wait.go). Outcomes and withdrawals come from the shared leaf.
+const ObligationStep = "step"
