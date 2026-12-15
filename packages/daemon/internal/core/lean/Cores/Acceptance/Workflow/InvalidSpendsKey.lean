@@ -101,7 +101,7 @@ theorem f0_only {f : Effect} (hf : f ∈ (broken (at_ 1) e0).2) : f.kind = Effec
   rw [hf]; exact f0_facts.1
 
 theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro s e
     by_cases h : s = at_ 1 ∧ e = e0
     · obtain ⟨rfl, rfl⟩ := h
@@ -178,6 +178,20 @@ theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
   · intro s e hk hg
     rw [broken_kind (by rw [hk]; decide)]
     exact stale_agent_available_is_quiet s e hk hg
+  · intro s e w hw hep hmiss
+    by_cases h : s = at_ 1 ∧ e = e0
+    · obtain ⟨rfl, rfl⟩ := h
+      have h0 : (at_ 1).agentWaiters = [] := by decide +kernel
+      rw [h0] at hw
+      exact absurd hw List.not_mem_nil
+    · rw [broken_other h] at hmiss ⊢
+      exact held_starts_kept s e w hw hep hmiss
+  · intro s e hk hp
+    rw [broken_kind (by rw [hk]; decide)]
+    exact start_point_rule s e hk hp
+  · intro s e hk hg
+    rw [broken_kind (by rw [hk]; decide)]
+    exact agent_available_rule s e hk hg
 
 /-- After the copy's refusal the same report with its body is taken and the planner's task moves on; after `broken`'s,
 it is refused HANDOFF_RETRY_CHANGED. -/

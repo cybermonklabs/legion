@@ -133,7 +133,7 @@ theorem refutes : ¬ ValidReportAdvances broken := by
 
 theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
   refine AccWf.Transport.c5_of_report_state broken (fun s e hk => broken_other fun h => hk (by rw [h.2]; rfl))
-    (fun s e => ?_) (fun s e => ?_) (fun s e ha => broken_other fun h => ?_)
+    (fun s e => ?_) (fun s e => ?_) (fun s e ha => broken_other fun h => ?_) (fun s e => ?_)
   · by_cases h : s = s1 ∧ e = e1
     · simp only [broken, h, and_self, ↓reduceIte]
     · rw [broken_other h]
@@ -142,6 +142,9 @@ theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
     · rw [broken_other h]
   · obtain ⟨rfl, rfl⟩ := h
     exact case_facts.2.2.2.2.2.2.2 ha
+  · by_cases h : s = s1 ∧ e = e1
+    · simp only [broken, h, and_self, ↓reduceIte]
+    · rw [broken_other h]
 
 /-- After the copy, the merger's completion of `a` asks `judge_close`; after `broken` it is refused. -/
 theorem merger_completion_lost :
