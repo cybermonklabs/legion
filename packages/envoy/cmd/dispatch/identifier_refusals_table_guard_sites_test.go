@@ -84,15 +84,16 @@ func identifierDeclaredTables(req identifierBuiltRequest) []string {
 // request's observed answer (identifierObservedAnswer.RequestEffects) under its W-to-B and B-to-H
 // comparisons, with the effect bindings every request delta takes (compareIdentifierRequestEffects).
 // No table is left out, and no whole table is compared across stacks: only the rows the window
-// changed. The tables whose rows a stack writes for its own process alone, its renewals and its
-// event_horizon, which no row of another stack can match, are judged there on that side and leave
-// the delta once they pass (identifierJudgeR4Window), for which the window keeps the event_horizon
-// image and the count of credentials presented to its database as it opened.
+// changed. The tables whose rows a stack writes for its own process alone, its renewals, its
+// event_horizon and its worker cursors, which no row of another stack can match, are judged there
+// on that side and leave the delta once they pass (identifierJudgeR4Window), for which the window
+// keeps the images of event_horizon and the cursor tables and the count of credentials presented
+// to its database as it opened.
 type identifierR4Window struct {
 	pool        *pgxpool.Pool
 	label       string
 	before      identifierEffectSnapshot
-	horizon     *identifierTableImage
+	images      map[string]*identifierTableImage
 	presentedAt int
 }
 
@@ -106,11 +107,11 @@ func beginR4Window(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4
 	if r4AwaitCursors(t, pool, label, w.before) {
 		w.before = w.snapshot(t)
 	}
-	horizon, err := identifierWindowHorizonImage(pool.Config().ConnString(), w.before)
+	images, err := identifierWindowImages(pool.Config().ConnString(), w.before)
 	if err != nil {
-		t.Fatalf("%s R4 window event_horizon image: %v", label, err)
+		t.Fatalf("%s R4 window images: %v", label, err)
 	}
-	w.horizon, w.presentedAt = horizon, identifierPresentedCount(pool.Config().ConnString())
+	w.images, w.presentedAt = images, identifierPresentedCount(pool.Config().ConnString())
 	return w
 }
 
@@ -187,7 +188,7 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 		waits := r4UnsettledRows(delta, after, r4HeldOf(w.pool))
 		if len(waits) == 0 {
 			database := w.pool.Config().ConnString()
-			violations, drop := identifierJudgeR4Window(database, w.before, after, w.horizon, identifierPresentedSince(database, w.presentedAt), time.Now())
+			violations, drop := identifierJudgeR4Window(database, w.before, after, w.images, identifierPresentedSince(database, w.presentedAt), time.Now())
 			for _, violation := range violations {
 				t.Errorf("%s R4 window: %s", w.label, violation)
 			}

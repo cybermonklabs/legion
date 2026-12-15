@@ -324,16 +324,19 @@ func identifierUnlistedTableChanges(before, after identifierEffectSnapshot) []id
 // identifierJudgedTables are the tables outside a case's compared set whose writes a rule of their
 // own judges in place of the fingerprint, by the key expression of their rows: the stack's own
 // renewals (identifierOwnRowTables, identifierOwnRowChanges), the persisted event horizon
-// (identifierEventHorizonViolations) and what a request's own credential writes
+// (identifierEventHorizonViolations), the worker cursors (identifierCursorTables,
+// identifierCursorViolations) and what a request's own credential writes
 // (identifierOwnRequestTables, identifierOwnRequestRowChanges).
 var identifierJudgedTables = map[string]string{
-	"duty_holds":        "r.name",
-	"duty_passes":       "r.lease",
-	"server_processes":  "r.instance::text",
-	"event_horizon":     "r.id::text",
-	"dpop_proofs":       "r.jti || ' ' || r.htu",
-	"agent_tokens":      "r.id::text",
-	"agent_read_tokens": "r.id::text",
+	"duty_holds":                "r.name",
+	"duty_passes":               "r.lease",
+	"server_processes":          "r.instance::text",
+	"event_horizon":             "r.id::text",
+	"search_text_versions_fill": "r.id::text",
+	"issue_facts_cursor":        "r.name",
+	"dpop_proofs":               "r.jti || ' ' || r.htu",
+	"agent_tokens":              "r.id::text",
+	"agent_read_tokens":         "r.id::text",
 }
 
 // identifierOwnRowTables are the tables a Dispatch process's own background loops write on a
@@ -354,7 +357,8 @@ var identifierOwnRequestTables = map[string]bool{"dpop_proofs": true, "agent_tok
 // rule reads beside them. For event_horizon, the log's largest event id (LogMax) and the created_at
 // of the event each row's safe names (SafeCreatedAt), read in the same statement, the highest safe
 // any earlier snapshot of the same database read (Floor), and whether any earlier snapshot of it
-// held the row (Held). For a table of identifierOwnRequestTables, the database (a digest of its
+// held the row (Held), as for each cursor table (identifierCursorTables). For a table of
+// identifierOwnRequestTables, the database (a digest of its
 // URL) and how many credentials the harness had presented to it when the snapshot was read
 // (PresentedAt), so the presentations between two snapshots are the ledger's entries between their
 // two counts.
@@ -391,8 +395,10 @@ func identifierDecodeImage(raw string) (*identifierTableImage, error) {
 }
 
 // identifierCompleteImage is the image a snapshot of the database at databaseURL read of table
-// (raw), with what the harness itself knows beside it: event_horizon's Floor and Held, which it
-// then raises to what this image holds, and an own-request table's database and PresentedAt.
+// (raw), with what the harness itself knows beside it: event_horizon's Floor, which it then raises
+// to the safe this image holds; for event_horizon and each cursor table (identifierCursorTables),
+// Held, which it then raises where this image holds a row; and an own-request table's database
+// and PresentedAt.
 func identifierCompleteImage(databaseURL, table, raw string) (string, error) {
 	image, err := identifierDecodeImage(raw)
 	if err != nil {
@@ -400,14 +406,18 @@ func identifierCompleteImage(databaseURL, table, raw string) (string, error) {
 	}
 	database := identifierDatabaseKey(databaseURL)
 	identifierPresentedMu.Lock()
+	if table == "event_horizon" || identifierCursorTables[table] {
+		held := database + " " + table
+		image.Held = identifierTableHeld[held]
+		if len(image.Rows) > 0 {
+			identifierTableHeld[held] = true
+		}
+	}
 	switch {
 	case table == "event_horizon":
-		image.Floor, image.Held = identifierHorizonFloor[database], identifierHorizonHeld[database]
+		image.Floor = identifierHorizonFloor[database]
 		if safe, ok := identifierHorizonSafe(image); ok && safe > image.Floor {
 			identifierHorizonFloor[database] = safe
-		}
-		if len(image.Rows) > 0 {
-			identifierHorizonHeld[database] = true
 		}
 	case identifierOwnRequestTables[table]:
 		image.Database, image.PresentedAt = database, len(identifierPresentedTo[database])
@@ -455,6 +465,19 @@ func identifierJudgedViolations(table string, before, after identifierEffectSnap
 		return identifierOwnRowChanges(table, old.Rows, next.Rows, own, window), true
 	case table == "event_horizon":
 		return identifierEventHorizonViolations(old, next, window), true
+	case identifierCursorTables[table]:
+		horizonBefore, errBefore := identifierSnapshotImage(before, "event_horizon")
+		horizonAfter, errAfter := identifierSnapshotImage(after, "event_horizon")
+		holds := func(snap identifierEffectSnapshot) map[string]map[string]any {
+			if image, err := identifierSnapshotImage(snap, "duty_holds"); err == nil {
+				return image.Rows
+			}
+			return nil
+		}
+		if errBefore != nil || errAfter != nil {
+			return nil, false
+		}
+		return identifierCursorViolations(table, old, next, horizonBefore, horizonAfter, identifierFillHolder(before.At, holds(after), holds(before)), window), true
 	default:
 		return identifierOwnRequestRowChanges(table, old.Rows, next.Rows, identifierPresentedBetween(old, next), window), true
 	}
@@ -469,15 +492,15 @@ type identifierPresentation struct {
 	TokenSHA256 string `json:"token_sha256,omitempty"`
 }
 
-// The ledger of what the harness presented to each database's processes, and the highest
-// event_horizon safe each database's snapshots read and whether any of them held its row, by
-// identifierDatabaseKey.
+// The ledger of what the harness presented to each database's processes, the highest
+// event_horizon safe each database's snapshots read, by identifierDatabaseKey, and whether any of
+// them held a row of event_horizon or of a cursor table, by that key and the table.
 var (
 	identifierPresentedMu  sync.Mutex
 	identifierDatabaseOf   = map[string]string{}
 	identifierPresentedTo  = map[string][]identifierPresentation{}
 	identifierHorizonFloor = map[string]int64{}
-	identifierHorizonHeld  = map[string]bool{}
+	identifierTableHeld    = map[string]bool{}
 )
 
 // identifierDatabaseKey names the database at databaseURL in the ledger without its credentials.
@@ -894,7 +917,14 @@ func identifierEventHorizonRefusal(before, after identifierEffectSnapshot) []str
 // identifierImageKeyColumn is the column whose text keys the rows of each table a guard image holds
 // by row (identifierImageSQL over identifierJudgedTables), where a whole-schema snapshot keys the
 // same rows by its primary key's JSON (identifierSnapshotRowKey).
-var identifierImageKeyColumn = map[string]string{"duty_holds": "name", "duty_passes": "lease", "server_processes": "instance", "event_horizon": "id"}
+var identifierImageKeyColumn = map[string]string{
+	"duty_holds":                "name",
+	"duty_passes":               "lease",
+	"server_processes":          "instance",
+	"event_horizon":             "id",
+	"search_text_versions_fill": "id",
+	"issue_facts_cursor":        "name",
+}
 
 // identifierRowsByColumn is rows keyed as a guard image keys them: by the text of column.
 func identifierRowsByColumn(rows map[string]map[string]any, column string) map[string]map[string]any {
@@ -905,16 +935,14 @@ func identifierRowsByColumn(rows map[string]map[string]any, column string) map[s
 	return out
 }
 
-// identifierWindowHorizonImage is the event_horizon image of a whole-schema snapshot as the guard's
-// fingerprint statement reads it (identifierImageSQL): its rows by id, the largest id among the
-// snapshot's events, and the created_at of the event each row's safe names, null where none is;
-// completed for the database at databaseURL as every guard image is (identifierCompleteImage), so
-// its Floor and Held follow the same database's earlier snapshots.
-func identifierWindowHorizonImage(databaseURL string, snap identifierEffectSnapshot) (*identifierTableImage, error) {
-	image := identifierTableImage{
-		Rows:          identifierRowsByColumn(identifierSnapshotRowsOf(snap, "event_horizon"), identifierImageKeyColumn["event_horizon"]),
-		SafeCreatedAt: map[string]any{},
-	}
+// identifierWindowImages is the image of event_horizon and of each cursor table
+// (identifierCursorTables) of a whole-schema snapshot, as the guard's fingerprint statement reads
+// them (identifierImageSQL): rows by their key column, and for event_horizon the largest id among
+// the snapshot's events and the created_at of the event each row's safe names, null where none
+// is; each completed for the database at databaseURL as every guard image is
+// (identifierCompleteImage), so its Floor and Held follow the same database's earlier snapshots.
+func identifierWindowImages(databaseURL string, snap identifierEffectSnapshot) (map[string]*identifierTableImage, error) {
+	horizon := identifierTableImage{SafeCreatedAt: map[string]any{}}
 	created := map[string]any{}
 	var logMax int64
 	for _, event := range identifierSnapshotRowsOf(snap, "events") {
@@ -923,36 +951,51 @@ func identifierWindowHorizonImage(databaseURL string, snap identifierEffectSnaps
 			return nil, fmt.Errorf("event id %v is no number", event["id"])
 		}
 		created[strconv.FormatInt(id, 10)] = event["created_at"]
-		if image.LogMax == nil || id > logMax {
+		if horizon.LogMax == nil || id > logMax {
 			logMax = id
 			number := json.Number(strconv.FormatInt(id, 10))
-			image.LogMax = &number
+			horizon.LogMax = &number
 		}
 	}
-	for key, row := range image.Rows {
-		image.SafeCreatedAt[key] = created[fmt.Sprint(row["safe"])]
+	images := map[string]*identifierTableImage{}
+	for _, table := range append([]string{"event_horizon"}, slices.Sorted(maps.Keys(identifierCursorTables))...) {
+		image := identifierTableImage{}
+		if table == "event_horizon" {
+			image = horizon
+		}
+		image.Rows = identifierRowsByColumn(identifierSnapshotRowsOf(snap, table), identifierImageKeyColumn[table])
+		if table == "event_horizon" {
+			for key, row := range image.Rows {
+				image.SafeCreatedAt[key] = created[fmt.Sprint(row["safe"])]
+			}
+		}
+		raw, err := json.Marshal(image)
+		if err != nil {
+			return nil, err
+		}
+		completed, err := identifierCompleteImage(databaseURL, table, string(raw))
+		if err != nil {
+			return nil, err
+		}
+		if images[table], err = identifierDecodeImage(completed); err != nil {
+			return nil, err
+		}
 	}
-	raw, err := json.Marshal(image)
-	if err != nil {
-		return nil, err
-	}
-	completed, err := identifierCompleteImage(databaseURL, "event_horizon", string(raw))
-	if err != nil {
-		return nil, err
-	}
-	return identifierDecodeImage(completed)
+	return images, nil
 }
 
 // identifierJudgeR4Window judges, on one side alone, the tables of a whole-schema window
-// (identifierR4Window) whose rows the rulings hold to their own side and never compare across
-// sides: the stack's own renewals (identifierOwnRowTables, identifierOwnRowChanges), and
-// event_horizon (identifierEventHorizonViolations), whose image before the window (beforeHorizon,
-// identifierWindowHorizonImage) was read when the window opened. Each such table whose judgment
-// passes leaves the window's delta (drop); one whose judgment fails stays in it, beside the case's
+// (identifierR4Window) whose rows a stack writes for its own process alone, which no row of another
+// stack can match and so are never compared across sides: the stack's own renewals
+// (identifierOwnRowTables, identifierOwnRowChanges), event_horizon
+// (identifierEventHorizonViolations) and the worker cursors (identifierCursorTables,
+// identifierCursorViolations), whose images before the window (beforeImages,
+// identifierWindowImages) were read when the window opened. Each such table whose judgment passes
+// leaves the window's delta (drop); one whose judgment fails stays in it, beside the case's
 // failure. It also judges what the window's own credentials wrote (identifierOwnRequestTables,
 // identifierOwnRequestRowChanges, against presented), which stays in the delta for the comparison
 // across sides to bind. The window runs from before's snapshot to closed.
-func identifierJudgeR4Window(databaseURL string, before, after identifierEffectSnapshot, beforeHorizon *identifierTableImage, presented []identifierPresentation, closed time.Time) (violations, drop []string) {
+func identifierJudgeR4Window(databaseURL string, before, after identifierEffectSnapshot, beforeImages map[string]*identifierTableImage, presented []identifierPresentation, closed time.Time) (violations, drop []string) {
 	window := identifierTimeWindow{Start: before.At, End: closed}
 	keyed := func(snap identifierEffectSnapshot, table string) map[string]map[string]any {
 		return identifierRowsByColumn(identifierSnapshotRowsOf(snap, table), identifierImageKeyColumn[table])
@@ -964,22 +1007,209 @@ func identifierJudgeR4Window(databaseURL string, before, after identifierEffectS
 			drop = append(drop, table)
 		}
 	}
-	afterHorizon, err := identifierWindowHorizonImage(databaseURL, after)
-	switch {
-	case err != nil:
-		violations = append(violations, fmt.Sprintf("event_horizon image after the window: %v", err))
-	case beforeHorizon == nil:
-		violations = append(violations, "event_horizon image before the window was not read")
-	default:
-		found := identifierEventHorizonViolations(beforeHorizon, afterHorizon, window)
+	afterImages, err := identifierWindowImages(databaseURL, after)
+	if err != nil {
+		return append(violations, fmt.Sprintf("images after the window: %v", err)), drop
+	}
+	judged := func(table string, found []string) {
 		if violations = append(violations, found...); len(found) == 0 {
-			drop = append(drop, "event_horizon")
+			drop = append(drop, table)
+		}
+	}
+	if beforeImages["event_horizon"] == nil {
+		violations = append(violations, "event_horizon image before the window was not read")
+	} else {
+		judged("event_horizon", identifierEventHorizonViolations(beforeImages["event_horizon"], afterImages["event_horizon"], window))
+		fillHolder := identifierFillHolder(before.At, keyed(after, "duty_holds"), keyed(before, "duty_holds"))
+		for _, table := range slices.Sorted(maps.Keys(identifierCursorTables)) {
+			if beforeImages[table] == nil {
+				violations = append(violations, table+" image before the window was not read")
+				continue
+			}
+			judged(table, identifierCursorViolations(table, beforeImages[table], afterImages[table], beforeImages["event_horizon"], afterImages["event_horizon"], fillHolder, window))
 		}
 	}
 	for _, table := range slices.Sorted(maps.Keys(identifierOwnRequestTables)) {
 		violations = append(violations, identifierOwnRequestRowChanges(table, identifierSnapshotRowsOf(before, table), identifierSnapshotRowsOf(after, table), presented, window)...)
 	}
 	return violations, drop
+}
+
+// identifierCursorTables are the worker cursors judged on each side alone
+// (identifierCursorViolations): the keyword fill's one row, search_text_versions_fill
+// (textversions/fill.go), and the Legion facts loop's five, issue_facts_cursor (legionfacts). Their
+// loops pass again on retries no window can observe to completion, so a window that wrote nothing
+// can find them rewritten on one side only.
+var identifierCursorTables = map[string]bool{"search_text_versions_fill": true, "issue_facts_cursor": true}
+
+// identifierFactsCursorRows are the rows of issue_facts_cursor by name, cursorRows
+// (legionfacts/consumer.go:129-138 at W 6cece6d2, B d4ead431 and H). Every pass writes all five
+// in one upsert (advanceCursors, legionfacts/feeds.go:948 at W, :981 at B and H), which creates
+// them together on the first pass a database commits, and no statement deletes them.
+var identifierFactsCursorRows = []string{"events", "legion_observations", "legion_observations_ahead", "delivery_changes", "stamped_builds_roll"}
+
+// identifierCursorColumns are the columns each cursor's statements move. The fill's batch writes
+// event_id, event_at, reach, holder, rules and updated_at (advanceCursorQuery,
+// textversions/fill.go:362-366) and its re-read rules and updated_at (raiseRulesQuery, :370);
+// token takes its default once, as createCursorQuery (:335) makes the row, and no statement moves
+// it. The facts' upsert writes position, at and updated_at. The lines are the same at W 6cece6d2,
+// B d4ead431 and H.
+var identifierCursorColumns = map[string][]string{
+	"search_text_versions_fill": {"event_id", "event_at", "reach", "holder", "rules", "updated_at"},
+	"issue_facts_cursor":        {"position", "at", "updated_at"},
+}
+
+// identifierFillRulesVersion is the rules version every build writes into the fill's cursor row:
+// textversions.RulesVersion, store.TextVersionsRules (store/text_versions.go:33,
+// textversions/rules.go:34), 2 at W 6cece6d2, B d4ead431 and H. A batch keeps the lower of the
+// stored version and its own (advanceCursorQuery) and a re-read raises it to its own
+// (raiseRulesQuery), so a row's rules either stays or becomes this.
+const identifierFillRulesVersion = 2
+
+// identifierFactsStampedOnRead are the facts rows whose updated_at a pass need not move as it moves
+// position: the observations cursor's stamp moves only with a pass that ends holding no row, and
+// the change cursor's only with a read of the change log to its end (advanceCursors).
+var identifierFactsStampedOnRead = map[string]bool{"legion_observations": true, "delivery_changes": true}
+
+// identifierFillHolder is the holder of the keyword fill's hold (fillHoldName,
+// "search-text-versions-fill", textversions/fill.go:73) that is live at start, in the first of
+// holds (duty_holds rows by name) that holds it. Each batch writes the cursor row only while that
+// hold is live under its own holder (holdCheckQuery, :339-345) and records that holder in it
+// (advanceCursorQuery, :362, given at :544); the holder is the fill runner's own, made once per
+// process (textversions/run.go:215) and the one it takes the hold as (:310). The lines are the
+// same at W 6cece6d2, B d4ead431 and H.
+func identifierFillHolder(start time.Time, holds ...map[string]map[string]any) string {
+	for _, rows := range holds {
+		row, ok := rows["search-text-versions-fill"]
+		if !ok {
+			continue
+		}
+		if expires, err := time.Parse(time.RFC3339Nano, fmt.Sprint(row["expires_at"])); err == nil && expires.After(start) {
+			return fmt.Sprint(row["holder"])
+		}
+	}
+	return ""
+}
+
+// identifierCursorBound is the highest event a side's cursor may stand at in a snapshot: that
+// snapshot's largest event id (LogMax of its event_horizon image), 0 for a log with no event. Each
+// cursor reads events only up to its process's safe horizon, which never passes the log.
+func identifierCursorBound(horizon *identifierTableImage) int64 {
+	if horizon == nil || horizon.LogMax == nil {
+		return 0
+	}
+	bound, _ := horizon.LogMax.Int64()
+	return bound
+}
+
+// identifierCursorViolations is the rule of a worker cursor, one of identifierCursorTables, on one
+// side alone, over its images before and after a window, with that side's event_horizon images
+// beside them (the log's largest event id in each, identifierCursorBound) and the holder of its
+// live fill hold (identifierFillHolder). The table holds its rows exactly, the fill's row id 1 or
+// the five facts rows (identifierFactsCursorRows), or none while its database has never held them
+// (Held): created once, together, and never deleted. Only the cursor's own columns move
+// (identifierCursorColumns). The event cursor, the fill's event_id and the facts' events row,
+// stands at or past every event the window wrote and at most at the snapshot's bound, and no
+// cursor's position moves backwards. The fill's reach never decreases, its rules stays or becomes
+// the build's own (identifierFillRulesVersion), and a row the fill wrote names the live fill hold's
+// holder and moved updated_at, which each of its writes stamps with now(). An updated_at that moved
+// lies in the window by the clock rule; a facts row other than the observations and change cursors
+// (identifierFactsStampedOnRead) that moved also moved updated_at.
+func identifierCursorViolations(table string, before, after, horizonBefore, horizonAfter *identifierTableImage, fillHolder string, window identifierTimeWindow) []string {
+	var violations []string
+	refuse := func(format string, args ...any) {
+		violations = append(violations, table+" "+fmt.Sprintf(format, args...))
+	}
+	fill := table == "search_text_versions_fill"
+	names, position, eventsRow := identifierFactsCursorRows, "position", "events"
+	if fill {
+		names, position, eventsRow = []string{"1"}, "event_id", "1"
+	}
+	for _, side := range []struct {
+		name  string
+		image *identifierTableImage
+	}{{"before", before}, {"after", after}} {
+		held := 0
+		for _, key := range slices.Sorted(maps.Keys(side.image.Rows)) {
+			if slices.Contains(names, key) {
+				held++
+			} else {
+				refuse("%s holds row %s, which is no cursor's", side.name, key)
+			}
+		}
+		if held != len(names) && (held > 0 || side.image.Held) {
+			refuse("%s holds %d of its rows %v, after the database held them all", side.name, held, names)
+		}
+	}
+	if len(before.Rows) == 0 && len(after.Rows) > 0 && before.Held {
+		refuse("created a second time: an earlier snapshot of the database held its rows")
+	}
+	var wrote int64
+	if bound := identifierCursorBound(horizonAfter); bound > identifierCursorBound(horizonBefore) {
+		wrote = bound
+	}
+	bound := identifierCursorBound(horizonAfter)
+	for _, name := range names {
+		old, had := before.Rows[name]
+		next, has := after.Rows[name]
+		if !has {
+			continue
+		}
+		var moved []string
+		if had {
+			for _, column := range sortedMapKeys(old, next) {
+				if !jsonEqualExact(old[column], next[column]) {
+					moved = append(moved, column)
+				}
+			}
+		}
+		for _, column := range moved {
+			if !slices.Contains(identifierCursorColumns[table], column) {
+				refuse("row %s moved column %s", name, column)
+			}
+		}
+		at, err := strconv.ParseInt(fmt.Sprint(next[position]), 10, 64)
+		if err != nil {
+			refuse("row %s %s=%v is no position", name, position, next[position])
+			continue
+		}
+		if was, err := strconv.ParseInt(fmt.Sprint(old[position]), 10, 64); had && (err != nil || at < was) {
+			refuse("row %s moved backwards (%s before=%v after=%d)", name, position, old[position], at)
+		}
+		if name == eventsRow {
+			if at < wrote {
+				refuse("row %s stands at event %d, behind event %d its window wrote", name, at, wrote)
+			}
+			if at > bound {
+				refuse("row %s stands at event %d, past its side's largest event id %d", name, at, bound)
+			}
+		}
+		if had && len(moved) == 0 {
+			continue
+		}
+		stamped := !had || slices.Contains(moved, "updated_at")
+		if updated, err := time.Parse(time.RFC3339Nano, fmt.Sprint(next["updated_at"])); stamped && (fill || had) && (err != nil || !window.contains(updated)) {
+			refuse("row %s updated_at=%v lies outside the window %s..%s", name, next["updated_at"], window.Start.Format(time.RFC3339Nano), window.End.Format(time.RFC3339Nano))
+		}
+		if !stamped && (fill || !identifierFactsStampedOnRead[name]) {
+			refuse("row %s moved %s without moving updated_at, which each write of it stamps", name, strings.Join(moved, ", "))
+		}
+		if !fill {
+			continue
+		}
+		if fillHolder == "" || fmt.Sprint(next["holder"]) != fillHolder {
+			refuse("row %s holder=%v is not the holder %q of the stack's live fill hold", name, next["holder"], fillHolder)
+		}
+		if rules := fmt.Sprint(next["rules"]); rules != strconv.Itoa(identifierFillRulesVersion) && (!had || rules != fmt.Sprint(old["rules"])) {
+			refuse("row %s rules=%v is neither the build's own %d nor the stored %v", name, next["rules"], identifierFillRulesVersion, old["rules"])
+		}
+		if reach, err := time.Parse(time.RFC3339Nano, fmt.Sprint(next["reach"])); had && old["reach"] != nil {
+			if was, errWas := time.Parse(time.RFC3339Nano, fmt.Sprint(old["reach"])); errWas != nil || err != nil || reach.Before(was) {
+				refuse("row %s reach decreased (before=%v after=%v)", name, old["reach"], next["reach"])
+			}
+		}
+	}
+	return violations
 }
 
 // identifierSuggestionSettle is how old an event or a suggestion must be before the suggestion
@@ -1795,7 +2025,7 @@ func TestIdentifierOwnRowRuleRejectsOtherWrites(t *testing.T) {
 }
 
 // TestIdentifierEventHorizonRuleHoldsEachSideToItsOwnLog holds identifierEventHorizonViolations and
-// identifierEventHorizonRefusalViolations to each condition of the ruling: an unmoved row, a persist
+// identifierEventHorizonRefusalViolations to each condition of its rule: an unmoved row, a persist
 // in the window and no row before the database ever held it pass on each side alone, so a persist
 // on one side only is no failure; a safe outside the side's own log, a safe_at of another event,
 // another column's change, a second row, a row of id 2, a safe below an earlier snapshot's or above
@@ -2044,11 +2274,11 @@ func TestIdentifierR4WindowJudgesEachSideAlone(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			database := "postgres://control/" + url.PathEscape(c.name)
 			before := snapshot(start, c.before)
-			beforeHorizon, err := identifierWindowHorizonImage(database, before)
+			beforeImages, err := identifierWindowImages(database, before)
 			if err != nil {
 				t.Fatal(err)
 			}
-			violations, drop := identifierJudgeR4Window(database, before, snapshot(start.Add(2*time.Second), c.after), beforeHorizon, presented, start.Add(2*time.Second))
+			violations, drop := identifierJudgeR4Window(database, before, snapshot(start.Add(2*time.Second), c.after), beforeImages, presented, start.Add(2*time.Second))
 			if c.fails != (len(violations) > 0) {
 				t.Errorf("violations=%q, want fails=%t", violations, c.fails)
 			}
@@ -2064,4 +2294,103 @@ func TestIdentifierR4WindowJudgesEachSideAlone(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestIdentifierCursorRuleHoldsEachSideToItsOwnLog holds identifierCursorViolations to each
+// condition of the worker cursors' rule, on one side alone. A one-sided rewrite of the fill row or
+// the facts rows, a row the window did not touch, a cursor advancing over the window's own
+// events, a first creation and the facts observations cursor moving without its stamp pass. A
+// cursor behind an event its window wrote, one that moved backwards, one past its side's largest
+// event id, another column moving, a fill holder of another process, a rules version that is
+// neither the build's nor the stored one, a reach that decreased, a sixth facts row, a missing
+// one, a deleted fill row, a second creation, a fill row or a facts events row moving without its
+// updated_at and an updated_at outside the window fail.
+func TestIdentifierCursorRuleHoldsEachSideToItsOwnLog(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
+	window := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	at := func(d time.Duration) string { return start.Add(d).Format(time.RFC3339Nano) }
+	horizon := func(logMax int64) *identifierTableImage {
+		number := json.Number(strconv.FormatInt(logMax, 10))
+		return &identifierTableImage{Rows: map[string]map[string]any{}, LogMax: &number}
+	}
+	image := func(held bool, rows map[string]map[string]any) *identifierTableImage {
+		return &identifierTableImage{Rows: rows, Held: held}
+	}
+	fillRow := map[string]any{"id": json.Number("1"), "event_id": json.Number("5"), "event_at": at(-time.Minute), "reach": at(-2 * time.Minute),
+		"holder": "holder-own", "rules": json.Number("2"), "token": "token-1", "updated_at": at(-30 * time.Second)}
+	fill := func(change map[string]any) *identifierTableImage {
+		row := maps.Clone(fillRow)
+		maps.Copy(row, change)
+		return image(true, map[string]map[string]any{"1": row})
+	}
+	factsRows := func(change map[string]map[string]any) map[string]map[string]any {
+		rows := map[string]map[string]any{}
+		for _, name := range identifierFactsCursorRows {
+			rows[name] = map[string]any{"name": name, "position": json.Number("3"), "at": nil, "updated_at": at(-30 * time.Second)}
+			maps.Copy(rows[name], change[name])
+		}
+		return rows
+	}
+	facts := func(change map[string]map[string]any) *identifierTableImage { return image(true, factsRows(change)) }
+	rewritten := map[string]any{"reach": at(time.Second), "updated_at": at(time.Second)}
+	const fillTable, factsTable = "search_text_versions_fill", "issue_facts_cursor"
+	for _, c := range []struct {
+		name                   string
+		table                  string
+		before, after          *identifierTableImage
+		horizonBefore, horizon int64
+		fails                  bool
+	}{
+		{"a one-sided fill rewrite", fillTable, fill(nil), fill(rewritten), 5, 5, false},
+		{"a one-sided facts rewrite", factsTable, facts(nil), facts(map[string]map[string]any{
+			"events": {"updated_at": at(time.Second)}, "legion_observations_ahead": {"at": at(time.Second), "updated_at": at(time.Second)}, "stamped_builds_roll": {"updated_at": at(time.Second)},
+		}), 5, 5, false},
+		{"a row the window did not touch", fillTable, fill(nil), fill(nil), 5, 5, false},
+		{"the fill advancing over the window's events", fillTable, fill(nil), fill(map[string]any{"event_id": json.Number("7"), "event_at": at(time.Second), "updated_at": at(time.Second)}), 5, 7, false},
+		{"the facts advancing over the window's events", factsTable, facts(nil), facts(map[string]map[string]any{"events": {"position": json.Number("7"), "updated_at": at(time.Second)}}), 5, 7, false},
+		{"a first creation of the fill row", fillTable, image(false, map[string]map[string]any{}), image(false, fill(map[string]any{"event_id": json.Number("0"), "event_at": nil, "reach": nil, "updated_at": at(time.Second)}).Rows), 5, 5, false},
+		{"a first creation of the facts rows", factsTable, image(false, map[string]map[string]any{}), image(false, factsRows(nil)), 3, 3, false},
+		{"the observations cursor moving without its stamp", factsTable, facts(nil), facts(map[string]map[string]any{"legion_observations": {"position": json.Number("4")}}), 5, 5, false},
+		{"a cursor behind an event its window wrote", fillTable, fill(nil), fill(rewritten), 5, 7, true},
+		{"a facts events cursor behind an event its window wrote", factsTable, facts(nil), facts(map[string]map[string]any{"events": {"updated_at": at(time.Second)}}), 3, 7, true},
+		{"a cursor that moved backwards", fillTable, fill(nil), fill(map[string]any{"event_id": json.Number("4"), "updated_at": at(time.Second)}), 5, 5, true},
+		{"a facts cursor that moved backwards", factsTable, facts(nil), facts(map[string]map[string]any{"delivery_changes": {"position": json.Number("2")}}), 5, 5, true},
+		{"a cursor past its side's largest event id", fillTable, fill(nil), fill(map[string]any{"event_id": json.Number("6"), "updated_at": at(time.Second)}), 5, 5, true},
+		{"another column moved", fillTable, fill(nil), fill(map[string]any{"token": "token-2", "updated_at": at(time.Second)}), 5, 5, true},
+		{"a fill holder of another process", fillTable, fill(nil), fill(map[string]any{"holder": "holder-other", "updated_at": at(time.Second)}), 5, 5, true},
+		{"a rules version neither the build's nor the stored one", fillTable, fill(nil), fill(map[string]any{"rules": json.Number("3"), "updated_at": at(time.Second)}), 5, 5, true},
+		{"a reach that decreased", fillTable, fill(nil), fill(map[string]any{"reach": at(-3 * time.Minute), "updated_at": at(time.Second)}), 5, 5, true},
+		{"a sixth facts row", factsTable, facts(nil), func() *identifierTableImage {
+			after := facts(nil)
+			after.Rows["made-up"] = map[string]any{"name": "made-up", "position": json.Number("0"), "at": nil, "updated_at": at(time.Second)}
+			return after
+		}(), 5, 5, true},
+		{"a missing facts row", factsTable, facts(nil), func() *identifierTableImage {
+			after := facts(nil)
+			delete(after.Rows, "delivery_changes")
+			return after
+		}(), 5, 5, true},
+		{"a deleted fill row", fillTable, fill(nil), image(true, map[string]map[string]any{}), 5, 5, true},
+		{"a second creation in one process", fillTable, image(true, map[string]map[string]any{}), image(true, fill(map[string]any{"updated_at": at(time.Second)}).Rows), 5, 5, true},
+		{"a fill row moving without its updated_at", fillTable, fill(nil), fill(map[string]any{"reach": at(time.Second)}), 5, 5, true},
+		{"a facts events row moving without its updated_at", factsTable, facts(nil), facts(map[string]map[string]any{"events": {"position": json.Number("5")}}), 3, 5, true},
+		{"an updated_at outside the window where the row changed", fillTable, fill(nil), fill(map[string]any{"updated_at": at(10 * time.Second)}), 5, 5, true},
+		{"a facts updated_at outside the window", factsTable, facts(nil), facts(map[string]map[string]any{"stamped_builds_roll": {"updated_at": at(-10 * time.Second)}}), 5, 5, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := identifierCursorViolations(c.table, c.before, c.after, horizon(c.horizonBefore), horizon(c.horizon), "holder-own", window)
+			if c.fails != (len(got) > 0) {
+				t.Errorf("violations=%q, want fails=%t", got, c.fails)
+			}
+		})
+	}
+	t.Run("a cursor bound is the snapshot's largest event id", func(t *testing.T) {
+		if got := identifierCursorBound(horizon(9)); got != 9 {
+			t.Errorf("bound=%d, want 9", got)
+		}
+		if got := identifierCursorBound(&identifierTableImage{}); got != 0 {
+			t.Errorf("bound of an empty log=%d, want 0", got)
+		}
+	})
 }
