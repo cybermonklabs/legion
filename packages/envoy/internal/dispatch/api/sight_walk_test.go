@@ -106,8 +106,12 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 		short := f.path(route, of, true)
 		calls = append(calls, sightCall{target: short, sent: append(sent(short), sightPrefix(f.value(route, "id", of))), short: true})
 	}
+	// A /api/v1 row declares no query keys here, and ignores a key it does not read, so it is sent
+	// the keys its rows read a project, an issue, a session or a search by. A /api/v2 row refuses
+	// a key it does not declare (undeclaredKeyRefusal), so it is sent the keys it declares and no
+	// other, and a row that declares none is sent none.
 	keys := sightV1QueryKeys
-	if route.columns {
+	if route.Version == apiV2 {
 		keys = nil
 		if route.Query != nil {
 			keys = declaredQueryKeys(route.Query)

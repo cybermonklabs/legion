@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -176,19 +175,10 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
-	// What the caller sees holds the project it asks of too, whatever its credential names: a
-	// project it does not see is answered 404 PROJECT_NOT_FOUND, as one no row holds (sight.go).
-	if project != "" {
-		viewer, err := s.callerViewer(r)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, project) {
-			s.writeHandlerError(w, r, errProjectNotFound())
-			return
-		}
-	}
+	// The project the question names is held to no viewer here: a question of a project that no
+	// row holds is recorded and answered as one of a project the caller does not see, and the run
+	// itself reads only what the caller sees, since its search resolves that caller's viewer
+	// (goingSearch). A refusal here would answer a hidden project otherwise than a missing one.
 	// Detached from the request, as a broadcast's deliveries are (broadcasts.go): SIGTERM
 	// cancels the server's lifetime before the HTTP drain begins, so a run bound to either the
 	// request or the lifetime would be cut off with frames it had not stored, and a reader would
