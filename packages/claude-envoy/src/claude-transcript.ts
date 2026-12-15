@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { constants, type Stats } from "node:fs"
 import { type FileHandle, lstat, open, readdir, stat, unlink } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { AGENT_STREAM_LIMITS, AGENT_STREAM_REPLAY_TIMEOUT_MS } from "@legion/contracts"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
@@ -938,20 +938,7 @@ export async function readClaudeNativeUserRows(
       const index = await refreshIndex(
         join(project, `${sessionId}.jsonl`),
         undefined,
-        (data): readonly [string, readonly string[]] | undefined => {
-          const message = data["message"]
-          const uuid = data["uuid"]
-          if (
-            data["type"] !== "user" ||
-            !isObject(message) ||
-            message["role"] !== "user" ||
-            typeof uuid !== "string" ||
-            uuid === ""
-          ) {
-            return undefined
-          }
-          return [uuid, mergedSendUuids(data)]
-        },
+        nativeUserRow,
         true,
       )
       return index.rows
@@ -972,6 +959,197 @@ export async function readClaudeNativeUserRows(
   }
   if (!found) throw new Error("this session's native transcript could not be found")
   return written
+}
+
+/** A user row of Claude Code's transcript, keyed by its own uuid, with the input frames a fold
+ *  merged into it (`mergedSendUuids`): the row's ids a Send's write may be under. */
+function nativeUserRow(data: JsonObject): readonly [string, readonly string[]] | undefined {
+  const message = data["message"]
+  const uuid = data["uuid"]
+  if (
+    data["type"] !== "user" ||
+    !isObject(message) ||
+    message["role"] !== "user" ||
+    typeof uuid !== "string" ||
+    uuid === ""
+  ) {
+    return undefined
+  }
+  return [uuid, mergedSendUuids(data)]
+}
+
+/** A file a row sync reads and fsyncs, opened read-only: `node:fs/promises`' `FileHandle`, or a
+ *  test's. */
+export interface RowSyncFile {
+  stat(): Promise<{ readonly dev: number; readonly ino: number; readonly size: number }>
+  read(
+    buffer: Uint8Array,
+    offset: number,
+    length: number,
+    position: number,
+  ): Promise<{ readonly bytesRead: number }>
+  sync(): Promise<void>
+  close(): Promise<void>
+}
+
+/** The file system a row sync goes through (`claudeTranscriptRowSync`), which a test replaces. */
+export interface RowSyncFiles {
+  /** Opens the file or directory `path` read-only. */
+  open(path: string): Promise<RowSyncFile>
+}
+
+const NODE_ROW_SYNC_FILES: RowSyncFiles = { open: (path) => open(path, "r") }
+
+/** How long a row sync reads on for a Send's row that has not reached the transcript yet, and how
+ *  long it waits between reads. Claude Code writes the row about when it reports it, and the
+ *  receipt waits for the sync, so the wait is short; a row that never comes leaves the receipt to
+ *  a later recovery pass. */
+const ROW_SYNC_WAIT_MS = 10_000
+const ROW_SYNC_POLL_MS = 20
+const ROW_SYNC_CHUNK_BYTES = 256 * 1024
+
+/** The input ids a row of Claude Code's transcript holds written, as the Legion bridge counts them
+ *  (`readNativeWrites` in `packages/daemon/internal/claudebridge/native_writes.go`): a user row's
+ *  own and each one a fold merged into it (`nativeUserRow`), or the one a fold attachment names by
+ *  `source_uuid`, an input taken into the turn that was running. */
+function writtenInputs(data: JsonObject): readonly string[] {
+  const row = nativeUserRow(data)
+  if (row !== undefined) return [row[0], ...row[1]]
+  const attachment = data["attachment"]
+  if (
+    data["type"] !== "attachment" ||
+    !isObject(attachment) ||
+    attachment["type"] !== "queued_command"
+  ) {
+    return []
+  }
+  const source = attachment["source_uuid"]
+  return typeof source === "string" && source !== "" ? [source] : []
+}
+
+/**
+ * Makes the transcript row of a Send durable before its write is recorded and its receipt posted
+ * (`NativeRowSync`, `./user-turn-state`). fsync flushes only what a `write(2)` already put in the
+ * file, so the sync first reads the transcript `locate` finds on from where its last read of that
+ * inode ended until a row holding one of `rows` written turns up (`writtenInputs`), then fsyncs
+ * the read-only handle that read it, and the transcript's directory the first time it sees the
+ * file's inode, since a new file's entry is not durable with its data. Each sync opens the file
+ * and closes it again, so no handle outlives a sync: Linux since 4.16 reports a writeback error
+ * no handle has seen yet to a handle opened after it, and Claude Code, which wrote the file, never
+ * fsyncs it.
+ *
+ * A failed fsync, of the file or its directory, answers `"failed"`, and every later sync of that
+ * inode answers it with no fsync: a retried fsync can succeed though the pages it should have
+ * written were dropped. A step before any fsync that fails rejects (a failed open or read, the row
+ * not there within `ROW_SYNC_WAIT_MS`), and the next sync tries it again.
+ */
+export function claudeTranscriptRowSync(
+  locate: () => Promise<string | undefined>,
+  files: RowSyncFiles = NODE_ROW_SYNC_FILES,
+  clock: TranscriptClock = REAL_TIME,
+): (rows: ReadonlySet<string>) => Promise<"synced" | "failed"> {
+  /** What the reads of one inode of the transcript found. */
+  interface Read {
+    readonly path: string
+    readonly inode: string
+    /** Where the read of complete lines ended. */
+    offset: number
+    /** The input ids the rows read so far hold written (`writtenInputs`). */
+    readonly written: Set<string>
+  }
+  let read: Read | undefined
+  const directoriesSynced = new Set<string>()
+  const failed = new Set<string>()
+  const decoder = new TextDecoder()
+  let running: Promise<unknown> = Promise.resolve()
+
+  /** Runs `step` once every step before it has ended: one read, with its offset, serves every
+   *  sync, while a sync waiting for its row holds no step. */
+  const exclusive = <T>(step: () => Promise<T>): Promise<T> => {
+    const next = running.then(step)
+    running = next.catch(() => undefined)
+    return next
+  }
+
+  /** Reads `handle`, of `size` bytes, on from where `current` ended into it. */
+  const readOn = async (current: Read, handle: RowSyncFile, size: number): Promise<void> => {
+    let carried = new Uint8Array(0)
+    let position = current.offset
+    while (position < size) {
+      const chunk = new Uint8Array(Math.min(ROW_SYNC_CHUNK_BYTES, size - position))
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, position)
+      if (bytesRead === 0) return
+      position += bytesRead
+      const bytes = new Uint8Array(carried.length + bytesRead)
+      bytes.set(carried)
+      bytes.set(chunk.subarray(0, bytesRead), carried.length)
+      let start = 0
+      for (let end = bytes.indexOf(10); end >= 0; end = bytes.indexOf(10, start)) {
+        const data = parseRow(decoder.decode(bytes.subarray(start, end)))
+        for (const input of data === undefined ? [] : writtenInputs(data)) {
+          current.written.add(input)
+        }
+        start = end + 1
+      }
+      current.offset += start
+      carried = bytes.slice(start)
+    }
+  }
+
+  /** Reads on and, where the transcript now holds one of `wanted`, fsyncs it: undefined where
+   *  it does not hold one yet. */
+  const syncOnce = async (
+    wanted: ReadonlySet<string>,
+  ): Promise<"synced" | "failed" | undefined> => {
+    const path = await locate()
+    if (path === undefined) return undefined
+    const handle = await files.open(path)
+    let inode: string
+    try {
+      const { dev, ino, size } = await handle.stat()
+      inode = `${dev}:${ino}`
+      if (read?.path !== path || read.inode !== inode || size < read.offset) {
+        read = { path, inode, offset: 0, written: new Set() }
+      }
+      const current = read
+      const holds = (): boolean => [...wanted].some((row) => current.written.has(row))
+      if (!holds()) await readOn(current, handle, size)
+      if (!holds()) return undefined
+      if (failed.has(inode)) return "failed"
+      try {
+        await handle.sync()
+      } catch {
+        failed.add(inode)
+        return "failed"
+      }
+    } finally {
+      await handle.close().catch(() => undefined)
+    }
+    if (directoriesSynced.has(inode)) return "synced"
+    const directory = await files.open(dirname(path))
+    try {
+      await directory.sync()
+    } catch {
+      failed.add(inode)
+      return "failed"
+    } finally {
+      await directory.close().catch(() => undefined)
+    }
+    directoriesSynced.add(inode)
+    return "synced"
+  }
+
+  return async (wanted) => {
+    const deadline = clock.now() + ROW_SYNC_WAIT_MS
+    for (;;) {
+      const outcome = await exclusive(() => syncOnce(wanted))
+      if (outcome !== undefined) return outcome
+      if (clock.now() >= deadline) {
+        throw new Error("the Send's row has not reached Claude Code's transcript")
+      }
+      await clock.sleep(ROW_SYNC_POLL_MS)
+    }
+  }
 }
 
 /** One prompt submission's row: the prompt id Claude Code gave the submission's hooks

@@ -67,6 +67,9 @@
 //     router watches for the Send's own row and the bridge's later `settled` line (`LateWrite`),
 //     with whether each has come, so a restarted server posts the write receipt once both have,
 //     in either order and across the restart.
+//   - the reservations whose transcript row's fsync failed (`sync_failed`, `NativeRowSync`): their
+//     write stays unknown and their receipt unposted, also across a restart, since a later fsync
+//     can succeed though the row's pages were dropped.
 //
 // Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
 // An unresolved reservation stays until positive evidence settles it, even after later Sends:
@@ -175,6 +178,8 @@ export const UserTurnStateSchema = z.object({
   late_writes: z
     .array(z.object({ key: z.string(), uuid: z.string(), row: z.boolean(), take: z.boolean() }))
     .optional(),
+  /** Reserved attempts whose transcript row's fsync failed (`NativeRowSync`). */
+  sync_failed: z.array(z.string()).optional(),
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
@@ -187,6 +192,24 @@ export interface LateWrite {
   readonly uuid: string
   readonly row: boolean
   readonly take: boolean
+}
+
+/** Makes Claude Code's transcript row of a Send durable before the turn state saves its write and
+ *  posts its receipt (`claudeTranscriptRowSync`, `./claude-transcript`): it reads on to a row that
+ *  holds one of `rows` written and fsyncs the handle that read it, answering `"synced"`, or
+ *  `"failed"` where an fsync failed, which is never tried again. A step before any fsync that
+ *  fails rejects, and the next sync tries it again. A host with no such transcript, Codex's,
+ *  passes none. */
+export type NativeRowSync = (rows: ReadonlySet<string>) => Promise<"synced" | "failed">
+
+/** The receipt of attempt `key` is held: the fsync of its transcript row failed, so its write
+ *  stays unknown. */
+export class NativeRowUnsyncedError extends Error {
+  override readonly name = "NativeRowUnsyncedError"
+
+  constructor(key: string) {
+    super(`the fsync of the transcript row of attempt ${key} failed, so its write receipt is held`)
+  }
 }
 
 /** The `.json` suffix is what keeps a session id of `.` or `..` a file of the directory itself,
@@ -385,13 +408,16 @@ export interface UserTurnState {
    *  write then owes its answer apart from the receipt, as one recorded after it does
    *  (`stopAnswerDue`), and is saved so with the evidence. A write that fails rejects and leaves
    *  both in memory, and the next write saves them: `settleNativeWrite` writes again before it
-   *  posts the receipt. */
+   *  posts the receipt. Where the host syncs rows (`NativeRowSync`), the disk holds the write only
+   *  once the Send's transcript row is durable; a failed fsync of it rejects with
+   *  `NativeRowUnsyncedError` and holds the write unknown (`writeUnknown`) for good. */
   recordNativeWrite(key: string): Promise<void>
   /** Persists a native write before confirming it, sharing an in-flight or successful receipt,
    *  and marks a withdrawal of the attempt as `recordNativeWrite` does. An observer that already
    *  started `recordNativeWrite` supplies that same promise as `recorded`, so confirmation waits
    *  for the record without writing the evidence twice. While the receipt waits for the Legion
-   *  bridge's take (`takePending`), it records the write and posts nothing. */
+   *  bridge's take (`takePending`), it records the write and posts nothing. The receipt is posted
+   *  only after the write is saved, so after its row's sync, and never where that fsync failed. */
   settleNativeWrite(
     key: string,
     receipt: () => Promise<void>,
@@ -509,12 +535,14 @@ export interface UnreadNativeRows {
 /** `nativeRows` is what the restore read of Claude Code's transcript for the restored plain
  *  reservations (`restoredNativeCandidates`) and the watched Sends whose row has not come
  *  (`lateRowsUnread`): the user row ids it holds, or the read that failed (`UnreadNativeRows`), or
- *  undefined for a host whose transcript gives no such evidence. */
+ *  undefined for a host whose transcript gives no such evidence. `syncRow` makes a Send's
+ *  transcript row durable before its write is saved (`NativeRowSync`). */
 export function userTurnState(
   file: string,
   restored: UserTurnStateFile,
   now: () => number = () => Date.now(),
   nativeRows?: ReadonlySet<string> | UnreadNativeRows,
+  syncRow?: NativeRowSync,
 ): UserTurnState {
   const handled = new Set(restored.handled)
   const commands = new Map<string, CommandReceipt>(
@@ -741,13 +769,21 @@ export function userTurnState(
         : [[key, withdrawal.recordedAt]],
     )
     const unknownWrites = [...stopUnknown].filter((key) => receipts.get(key) === "reserved")
+    const syncFailedKeys = [...syncFailed].filter((key) => receipts.get(key) === "reserved")
     const awaitingTake = [...takePending].filter(awaitsTake)
     const afterWrite = [...withdrawals]
       .filter(([, withdrawal]) => withdrawal.afterWrite === true)
       .map(([key]) => key)
     const state: UserTurnStateFile = {
       handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
-      ...(receipts.size === 0 ? {} : { receipt_states: [...receipts] }),
+      ...(receipts.size === 0
+        ? {}
+        : {
+            receipt_states: [...receipts].map(([key, status]): [string, ReceiptLifecycle] => [
+              key,
+              status === "written" && unsynced.has(key) ? "reserved" : status,
+            ]),
+          }),
       ...(hostQueued.size === 0 ? {} : { host_queued: [...hostQueued] }),
       ...(unknownWrites.length === 0 ? {} : { unknown_writes: unknownWrites }),
       ...(withdrawals.size === 0
@@ -762,6 +798,7 @@ export function userTurnState(
         : { inbox_holds: inboxHolds.map(([id, uuid]): [string, string] => [id, uuid]) }),
       ...(awaitingTake.length === 0 ? {} : { take_pending: awaitingTake }),
       ...(lateWrites.length === 0 ? {} : { late_writes: [...lateWrites] }),
+      ...(syncFailedKeys.length === 0 ? {} : { sync_failed: syncFailedKeys }),
       // Deployed plugins parse only queued|started|answered. Preserve their enum; the optional
       // interrupted list distinguishes an unknown result without making the whole file unreadable.
       commands: [...commands].map(([key, receipt]) => [
@@ -839,6 +876,53 @@ export function userTurnState(
     }
   }
 
+  /** The row syncs started, by attempt key (`syncRow`): one under way or that succeeded answers
+   *  every later save of the write; one that rejected before any fsync is dropped, and the next
+   *  save tries it again. A failed fsync is held in `syncFailed` instead, which no save passes. */
+  const rowSyncs = new Map<string, Promise<void>>()
+  /** The writes recorded in memory whose row no sync has made durable yet: the file holds them
+   *  reserved, so no saved "written" outlives a row that never reached the disk. */
+  const unsynced = new Set<string>()
+  const syncFailed = new Set(restored.sync_failed ?? [])
+  /** The row ids the write of attempt `key` may be under: its own (`inboxAttemptUUID`), its
+   *  message's tag (`inboxUserUUID`), and each row this session recorded as its message's. */
+  const syncRows = (key: string): ReadonlySet<string> => {
+    const attempt = parseAttemptKey(key)
+    if (attempt === undefined) return new Set()
+    const candidates = new Set([inboxUserUUID(attempt.messageId)])
+    if (attempt.attempt <= ATTEMPT_MAX) candidates.add(inboxAttemptUUID(attempt))
+    for (const [row, messageId] of rows) {
+      if (messageId === attempt.messageId) candidates.add(row)
+    }
+    return candidates
+  }
+  /** Saves the native write of `key` recorded in memory, once its row is durable where the host
+   *  syncs rows. A failed fsync holds the write unknown and saves that, and rejects. */
+  const saveWritten = (key: string): Promise<void> => {
+    if (syncRow === undefined) return write()
+    let synced = rowSyncs.get(key)
+    if (synced === undefined) {
+      unsynced.add(key)
+      synced = syncRow(syncRows(key)).then(
+        async (outcome) => {
+          unsynced.delete(key)
+          if (outcome === "synced") return
+          syncFailed.add(key)
+          if (receipts.get(key) === "written") receipts.set(key, "reserved")
+          await write().catch(() => undefined)
+          throw new NativeRowUnsyncedError(key)
+        },
+        (error: unknown) => {
+          rowSyncs.delete(key)
+          throw error
+        },
+      )
+      void synced.catch(() => undefined)
+      rememberBoundedEntry(rowSyncs, key, synced, HANDLED_ATTEMPTS_MAX)
+    }
+    return synced.then(() => write())
+  }
+
   const confirmCommand = async (key: string): Promise<void> => {
     const status = commands.get(key)
     rememberCommand(key, "answered")
@@ -854,7 +938,8 @@ export function userTurnState(
     }
   }
   const writeUnknown = (key: string): boolean =>
-    (legacyUnknown.has(key) || legacyConflicts.has(key)) && receipts.get(key) === "reserved"
+    (legacyUnknown.has(key) || legacyConflicts.has(key) || syncFailed.has(key)) &&
+    receipts.get(key) === "reserved"
   const transcriptUnread = (key: string): boolean =>
     nativeUnknown.has(key) && receipts.get(key) === "reserved"
   /** Whether the attempt `key` names may be held neither written nor unwritten (`legacyAnswer`,
@@ -998,8 +1083,9 @@ export function userTurnState(
     confirmRefusal,
     receiptConfirmed: (key) => receipts.get(key) === "confirmed",
     nativeWritten: (key) =>
-      receipts.get(key) === "written" ||
-      (receipts.get(key) === "reserved" && recoverNative.has(key)),
+      !syncFailed.has(key) &&
+      (receipts.get(key) === "written" ||
+        (receipts.get(key) === "reserved" && recoverNative.has(key))),
     nativeUnknown: (key) => transcriptUnread(key) || writeUnknown(key),
     transcriptUnread,
     writeUnknown,
@@ -1079,21 +1165,23 @@ export function userTurnState(
     },
     recordNativeWrite(key) {
       if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
+      if (syncFailed.has(key)) return Promise.reject(new NativeRowUnsyncedError(key))
       recordWritten(key)
-      return write()
+      return saveWritten(key)
     },
     settleNativeWrite(key, receipt, recorded) {
       const pending = confirmingNative.get(key)
       if (pending !== undefined) return pending
       if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
+      if (syncFailed.has(key)) return Promise.reject(new NativeRowUnsyncedError(key))
       if (takePending.has(key)) {
         recordWritten(key)
-        return recorded ?? write()
+        return recorded ?? saveWritten(key)
       }
       const confirmation = (async () => {
         recordWritten(key)
         // Write again after a failed persistence attempt, even when the evidence is in memory.
-        await (recorded ?? write())
+        await (recorded ?? saveWritten(key))
         await receipt()
         await confirmReceipt(key)
       })().finally(() => confirmingNative.delete(key))

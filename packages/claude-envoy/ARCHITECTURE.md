@@ -37,6 +37,8 @@
 
 - A prompt moves the phase reminder's record and the update-answered marker only once the transcript row whose `promptId` is the hook's `prompt_id` confirms Claude Code saved it (`src/legion-phase-hook.ts`, `createClaudePromptFrames` in `src/claude-transcript.ts`): no rule tells prompts apart by their text.
 
+- A Claude Code Send's native write is saved, and its write receipt posted, only once its transcript row is durable (`claudeTranscriptRowSync` in `src/claude-transcript.ts`, `NativeRowSync` in `src/user-turn-state.ts`): the sync reads the transcript on to the row and fsyncs the file, and its directory the first time it sees the file; a failed fsync holds the write unknown for good (`sync_failed`).
+
 - A line to the Legion bridge carries `take_receipts` only where the bridge names its own inbox in `LEGION_CLAUDE_INBOX_RECEIPTS` (`createInboxNotifier` in `src/legion-inbox.ts`).
   A delivery the bridge answers `undecided`, `take_unrecorded` or, for an agent's message, `frame_unrecorded` stays held rather than refused, and only the bridge's settled and refused lines of it decide it: while any is held, the plugin keeps a receipts connection to the bridge open, and the session's turn state keeps the held deliveries (`inbox_holds` in `src/user-turn-state.ts`), so a restarted plugin opens it again.
   A person's Send the bridge answers `transcript_unread` is watched the same way, with no hold of the frame: its write receipt is posted once the bridge's later settled line and its own row are both in, and its refusal on a refused line.

@@ -1062,6 +1062,10 @@ A stored reply remains authoritative.
 
 For receipt-aware accepts, Claude records each native write before posting its receipt.
 If a process dies after the bridge's native write but before that record, the host's own transcript still proves that the session has the Send.
+Before that record, the server reads Claude Code's transcript on to the Send's row, a user row or a fold attachment that names it, and fsyncs the file, and its directory the first time it sees the file, so a written receipt never claims a row that a machine crash on a disk that comes back could lose: a tmux session's, a kept volume's, a person's machine.
+A row that has not come within 10 s leaves the write unsaved and the receipt to a later frame or recovery pass.
+A failed fsync is never tried again, since a retry can succeed though the row's pages were dropped: the Send's write stays one that cannot be told (`sync_failed` in the turn file), and recovery answers it with the error that says so.
+Codex's host has no such transcript and syncs nothing.
 Restore reads each unresolved reservation's user row before publishing routing or allowing a Stop to withdraw it.
 On a bridge that sets `LEGION_CLAUDE_INBOX_ATTEMPT_ROWS` to its own inbox socket, the server writes a person's Send, and a card of that same attempt, under a row id that names the message and the attempt (`inboxAttemptUUID`), with the message's tag beside it as `legacy_uuid`.
 The exact row id is the legacy message UUID with its low 31 bits XORed with the attempt (1 to 2,147,483,647), leaving every other bit, including version and variant, unchanged.

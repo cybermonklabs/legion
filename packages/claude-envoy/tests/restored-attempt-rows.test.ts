@@ -9,7 +9,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { once } from "node:events"
 import { appendFileSync, existsSync, readFileSync } from "node:fs"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, open, readFile, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { dirname, join } from "node:path"
 import type { DeliveryReplyAnswer, DeliveryReplyArgs } from "@legion/envoy-client/delivery"
@@ -17,7 +17,11 @@ import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/
 import { actOnAttempt, resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { readClaudeNativeUserRows } from "../src/claude-transcript"
+import {
+  claudeTranscriptRowSync,
+  type RowSyncFiles,
+  readClaudeNativeUserRows,
+} from "../src/claude-transcript"
 import {
   type ChannelNotification,
   type ChannelNotificationOutcome,
@@ -35,7 +39,13 @@ import {
   replyReasonUnacknowledged,
   type UserTurnRouter,
 } from "../src/user-turn-router"
-import { readUserTurnState, type UserTurnState, userTurnStateFile } from "../src/user-turn-state"
+import {
+  type NativeRowSync,
+  NativeRowUnsyncedError,
+  readUserTurnState,
+  type UserTurnState,
+  userTurnStateFile,
+} from "../src/user-turn-state"
 import {
   bridgeRow,
   liveRow,
@@ -73,8 +83,12 @@ const Y1 = `${Y}#1`
 
 /** The ids of the user rows `transcript` holds. */
 function rowIds(transcript: string): string[] {
-  if (!existsSync(transcript)) return []
-  return readFileSync(transcript, "utf8")
+  return existsSync(transcript) ? rowIdsIn(readFileSync(transcript, "utf8")) : []
+}
+
+/** The ids of the user rows the transcript text `text` holds. */
+function rowIdsIn(text: string): string[] {
+  return text
     .split("\n")
     .filter((line) => line !== "")
     .map((line) => (JSON.parse(line) as { readonly uuid: string }).uuid)
@@ -202,6 +216,57 @@ async function bridgeStandIn(transcript: string, guarded: boolean) {
 
 type Bridge = Awaited<ReturnType<typeof bridgeStandIn>>
 
+/** Real files on a disk that a machine crash takes back to what fsync made durable: a file's
+ *  bytes as its last fsync of them found them, and a new file not at all until its directory is
+ *  fsynced after that (fsync(2)). `afterCrash` is what a crash at that moment leaves of `path`,
+ *  undefined for no file. */
+function crashableDisk() {
+  const durable = new Map<string, Buffer>()
+  /** Bytes an fsync made durable of a file whose directory entry no fsync has yet. */
+  const entryless = new Map<string, Buffer>()
+  const files: RowSyncFiles = {
+    async open(path) {
+      const handle = await open(path, "r")
+      const directory = (await handle.stat()).isDirectory()
+      return {
+        stat: () => handle.stat(),
+        read: (buffer, offset, length, position) => handle.read(buffer, offset, length, position),
+        async sync() {
+          await handle.sync()
+          if (!directory) {
+            const bytes = await readFile(path)
+            if (durable.has(path)) durable.set(path, bytes)
+            else entryless.set(path, bytes)
+            return
+          }
+          for (const [file, bytes] of entryless) {
+            if (dirname(file) !== path) continue
+            durable.set(file, bytes)
+            entryless.delete(file)
+          }
+        },
+        close: () => handle.close(),
+      }
+    },
+  }
+  return { files, afterCrash: (path: string) => durable.get(path)?.toString() }
+}
+
+/** Real files whose every fsync fails as a disk's EIO does. */
+const failingFsync: RowSyncFiles = {
+  async open(path) {
+    const handle = await open(path, "r")
+    return {
+      stat: () => handle.stat(),
+      read: (buffer, offset, length, position) => handle.read(buffer, offset, length, position),
+      sync: async () => {
+        throw Object.assign(new Error("EIO: i/o error, fsync"), { code: "EIO" })
+      },
+      close: () => handle.close(),
+    }
+  },
+}
+
 /**
  * Dispatch as the panes' recoveries and accepts see it. It accepts the first attempt of a message
  * it is asked for, or the one `accepted` names, and refuses any other attempt as another accepted
@@ -211,7 +276,8 @@ type Bridge = Awaited<ReturnType<typeof bridgeStandIn>>
  * waits for it, and while `threadGate` stands, every thread read; `waits` counts those calls as
  * they come. `requests` hears each request as it is answered and `replies` each reply the router
  * posts; a reply settles its attempt, and answers `replyAnswer` of it: Dispatch's acknowledgement
- * of the reply's reason, which an older Dispatch never gives.
+ * of the reply's reason, which an older Dispatch never gives. `posting` runs as each write
+ * receipt comes, before Dispatch answers it.
  */
 function dispatchFake(
   input: {
@@ -231,6 +297,7 @@ function dispatchFake(
     threadGate: undefined as Promise<void> | undefined,
     replyAnswer: (result: DeliveryReplyArgs): DeliveryReplyAnswer =>
       result.reason === undefined ? {} : { reply_reason: result.reason },
+    posting: (): void => undefined,
     /** The write receipts among `requests`, from its index `from` on. */
     writes(from = 0): string[] {
       return fake.requests.slice(from).filter((request) => request.startsWith("written"))
@@ -272,6 +339,7 @@ function dispatchFake(
           return stored(id, attempt)
         },
         confirmMessageDeliveryWritten: async (id: string, attempt: number) => {
+          fake.posting()
           fake.requests.push(`written ${id}#${attempt}`)
           return { ...stored(id, attempt), write_receipt: "written" }
         },
@@ -301,15 +369,19 @@ type DispatchFake = ReturnType<typeof dispatchFake>
  * line, a person's Send or a card, to `bridge` through the server's own inbox notifier made for
  * `inboxRows` (`InboxRows`), or, where none is given, records each line in `lines` and answers
  * it taken. Its router reads the bridge's answers under the same `inboxRows`, and records each
- * take in `takes`. `logs` hears the channel's stderr, and `warnings` the router's.
+ * take in `takes`. `logs` hears the channel's stderr, and `warnings` the router's. `rowSync`,
+ * where given, is the sync of a Send's transcript row the server makes before its write receipt
+ * (`nativeRowSync`), for the transcript it is given.
  */
 async function paneProcess(input: {
   readonly directory: string
   readonly fake: DispatchFake
   readonly inboxRows: InboxRows
   readonly bridge?: Bridge
+  readonly rowSync?: (transcript: string) => NativeRowSync
 }) {
   const identity = new SessionIdentity(SESSION, input.directory)
+  const { rowSync } = input
   const config = join(input.directory, "claude-config")
   const lines: ChannelNotification[] = []
   const logs: string[] = []
@@ -325,6 +397,9 @@ async function paneProcess(input: {
   const session = await startChannelSession(
     sessionOptions(identity, input.directory, {
       nativeUserRows: () => readClaudeNativeUserRows(config, SESSION),
+      ...(rowSync === undefined
+        ? {}
+        : { nativeRowSync: () => rowSync(transcriptOf(input.directory)) }),
       router: (state) => {
         const router = createUserTurnRouter({
           taken: (take) => {
@@ -394,7 +469,7 @@ async function paneProcess(input: {
 /** A pane restarted over the turn file `restored` and a transcript holding the user rows `rows`,
  *  which a bridge wrote before the restart, then each of `folds`: a user row under `uuid` into
  *  which a fold took the input frames `merged` (`mergedSendUuids`). Its inbox and router are made
- *  for `inboxRows`. */
+ *  for `inboxRows`, and its server syncs a Send's row with `rowSync` where given. */
 async function restoredPane(input: {
   readonly restored: Record<string, unknown>
   readonly rows: readonly string[]
@@ -402,6 +477,7 @@ async function restoredPane(input: {
   readonly fake: DispatchFake
   readonly inboxRows: InboxRows
   readonly bridge?: (transcript: string) => Promise<Bridge>
+  readonly rowSync?: (transcript: string) => NativeRowSync
 }) {
   const directory = scratch()
   const file = userTurnStateFile(directory, SESSION)
@@ -420,6 +496,7 @@ async function restoredPane(input: {
     fake: input.fake,
     inboxRows: input.inboxRows,
     ...(bridge === undefined ? {} : { bridge }),
+    ...(input.rowSync === undefined ? {} : { rowSync: input.rowSync }),
   })
   return {
     ...pane,
@@ -1185,6 +1262,79 @@ test("on a bridge without the guard a Send's taken answer counts its write once 
     expect(fake.writes()).toEqual([`written ${Z1}`])
     expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: Z }])
     expect(fake.replies).toEqual([])
+  } finally {
+    await pane.close()
+  }
+})
+
+// A machine crash right after a Send's written receipt, on a disk that comes back (a tmux
+// session's, a kept volume's, a person's machine), leaves Claude Code's transcript holding the
+// Send's row: the server fsynced the row, and the new transcript's directory, before it posted
+// the receipt.
+test("a machine crash right after a Send's written receipt, on a disk that comes back, leaves the Send's row in Claude Code's transcript", async () => {
+  const disk = crashableDisk()
+  const fake = dispatchFake()
+  let transcript: string | undefined
+  const crashes: (string | undefined)[] = []
+  fake.posting = () => {
+    crashes.push(transcript === undefined ? undefined : disk.afterCrash(transcript))
+  }
+  const pane = await restoredPane({
+    restored: { handled: [], receipt_states: [] },
+    rows: [],
+    fake,
+    inboxRows: "attempt",
+    bridge: (path) => bridgeStandIn(path, true),
+    rowSync: (path) => {
+      transcript = path
+      return claudeTranscriptRowSync(async () => path, disk.files)
+    },
+  })
+  try {
+    const { state } = pane.routing()
+    expect(await pane.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
+    await waitFor(async () => state.receiptConfirmed(Z1), "Z/1's write receipt")
+    expect(fake.writes()).toEqual([`written ${Z1}`])
+    // The crash image at the receipt's post: undefined where the crash leaves no transcript.
+    expect(crashes.map((image) => (image === undefined ? undefined : rowIdsIn(image)))).toEqual([
+      [inboxAttemptUUID({ messageId: Z, attempt: 1 })],
+    ])
+  } finally {
+    await pane.close()
+  }
+})
+
+// An fsync of the Send's row that fails holds its written receipt for good, since a retried fsync
+// can succeed though the row's pages were dropped: the Send's write cannot be told, and recovery
+// answers it with the error that says so.
+test("a Send whose row's fsync fails gets no written receipt and no second handoff, and recovery answers it once with the error that its write cannot be told", async () => {
+  const fake = dispatchFake()
+  const pane = await restoredPane({
+    restored: { handled: [], receipt_states: [] },
+    rows: [],
+    fake,
+    inboxRows: "attempt",
+    bridge: (path) => bridgeStandIn(path, true),
+    rowSync: (path) => claudeTranscriptRowSync(async () => path, failingFsync),
+  })
+  try {
+    const { state, router } = pane.routing()
+    const bridge = pane.bridge
+    if (bridge === undefined) throw new Error("the pane has no bridge")
+    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toBeInstanceOf(
+      NativeRowUnsyncedError,
+    )
+    expect(state.nativeWritten(Z1)).toBe(false)
+    expect(state.writeUnknown(Z1)).toBe(true)
+    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
+    expect(bridge.lines).toHaveLength(1)
+    expect(await pane.channel.markWaitingPersonMessages().finish([])).toEqual([])
+    await router.recover()
+    const replied = [{ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false }]
+    expect(fake.replies).toEqual(replied)
+    await router.recover()
+    expect(fake.replies).toEqual(replied)
+    expect(fake.writes()).toEqual([])
   } finally {
     await pane.close()
   }

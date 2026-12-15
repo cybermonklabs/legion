@@ -148,6 +148,7 @@ import {
   claudeProjectDirectory,
   claudeSessionId,
   configuredValue,
+  findClaudeTranscript,
   pluginDataDirectory,
 } from "./claude-session"
 import {
@@ -158,7 +159,11 @@ import {
   type StopQueueMark,
   type StopWithdrawal,
 } from "./claude-stop"
-import { createClaudePromptFrames, readClaudeNativeUserRows } from "./claude-transcript"
+import {
+  claudeTranscriptRowSync,
+  createClaudePromptFrames,
+  readClaudeNativeUserRows,
+} from "./claude-transcript"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
@@ -245,6 +250,7 @@ import {
 import {
   HANDLED_ATTEMPTS_MAX,
   lateRowsUnread,
+  type NativeRowSync,
   pruneStaleSessionTurns,
   readUserTurnState,
   restoredNativeCandidates,
@@ -560,6 +566,10 @@ export interface ChannelSessionOptions {
    *  (`restoreTurns`). Claude Code's reader reads one native transcript for a session id, the
    *  one its first read named (`restoredNativeUserRows`). Other hosts keep their own rule. */
   readonly nativeUserRows?: (sessionId: string) => Promise<ReadonlySet<string>>
+  /** Makes the transcript row of a Send of the session id it is given durable before its write is
+   *  saved and its receipt posted (`NativeRowSync`): Claude Code's, for its native transcript
+   *  (`claudeTranscriptRowSync`). A host with no such transcript passes none. */
+  readonly nativeRowSync?: (sessionId: string) => NativeRowSync
   readonly client: Pick<
     EnvoyClient,
     "subscribe" | "unsubscribe" | "unregisterSession" | "setRole" | "getRole" | "getInterest"
@@ -2487,7 +2497,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       }
     }
     if (identity.id !== sessionId) return
-    const state = userTurnState(file, restored, undefined, nativeRows)
+    const state = userTurnState(
+      file,
+      restored,
+      undefined,
+      nativeRows,
+      options.nativeRowSync?.(sessionId),
+    )
     // A file an earlier release wrote holds no time of its withdrawals: this restore gives each
     // its own time, which is saved before the router can owe any of their answers, so a restart
     // after this one keeps that time. A save that fails leaves them owed nothing, and every
@@ -4792,6 +4808,13 @@ export async function runEnvoyChannelServer(): Promise<void> {
         ...(inbox === undefined
           ? {}
           : { nativeUserRows: restoredNativeUserRows(nativeTranscript) }),
+        nativeRowSync: (sessionId) =>
+          claudeTranscriptRowSync(async () => {
+            const found = nativeTranscript(sessionId)
+            return found === undefined
+              ? undefined
+              : await findClaudeTranscript(found.configDir, found.sessionId, true)
+          }),
         client,
         heartbeatMs: envoy.heartbeatMs,
         configFile,
