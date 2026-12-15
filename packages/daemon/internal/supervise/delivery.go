@@ -1275,7 +1275,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// once it is ready. A record that does not answer holds the task too, and the next decision
 	// asks again.
 	if holds, err := m.reviewHeadHolds(ctx, false); err != nil {
-		m.log.Warn("supervise: the record did not answer which head the reviewer's task is for; the task waits", "delivery", p.ID, "error", err)
+		m.logStoreFailure(ctx, err, slog.LevelWarn, reviewTaskHeadUnread, "delivery", p.ID)
 		return nil
 	} else if !holds {
 		return nil
@@ -1372,9 +1372,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		var refusal claim.Refusal
 		switch {
 		case !errors.As(err, &refusal):
-			m.logStoreFailure(ctx, err, slog.LevelWarn, "supervise: the store did not answer whether this claim holds its session; the task waits",
-				"supervise: the daemon's stop cut short the hold of this claim's session; the task waits, and the claim's next decision asks again",
-				"delivery", p.ID)
+			m.logStoreFailure(ctx, err, slog.LevelWarn, sendHoldUnanswered, "delivery", p.ID)
 		case m.unheldDelivery != p.ID:
 			m.unheldDelivery = p.ID
 			m.log.Error("supervise: this claim records a session it does not hold, so no task is sent to its process; the task waits until the claim holds it: an operator gives the claim a new session, or records it as the rightful holder of a name held for none",
@@ -1499,6 +1497,20 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	}
 	return m.startSend(ctx, conn)
 }
+
+// reviewTaskHeadUnread is the line of a reviewer's task whose read of the head its record holds
+// failed (reviewHeadHolds), and sendHoldUnanswered of a task whose hold of the claim's session the
+// store did not answer (holdRecorded): each sends nothing (sendPending).
+var (
+	reviewTaskHeadUnread = storeFailureLines{
+		failed:  "supervise: the record did not answer which head the reviewer's task is for; the task waits",
+		stopped: "supervise: the daemon's stop cut short the read of the head the reviewer's task is for; the task waits",
+	}
+	sendHoldUnanswered = storeFailureLines{
+		failed:  "supervise: the store did not answer whether this claim holds its session; the task waits",
+		stopped: "supervise: the daemon's stop cut short the hold of this claim's session; the task waits, and the claim's next decision asks again",
+	}
+)
 
 // taskDrop is which of sendPending's drops takes a pending task rather than send it, of those
 // that read nothing of the task's text, or keepsTask for none (pendingDrop).
@@ -2485,9 +2497,10 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // answer of an earlier prompt of the task can make the send moot in that time (sending.resulted):
 // a result reporting the turn that prompt ran — one whose wait ran out, or whose turn the daemon
 // matched to no prompt — confirms the task and, in an idle claim, retires it. So the send asks
-// once more before its prompt is written (answeredBeforePrompt; with worker events on, again after
-// the lane's write, below), and one an answer reached writes none; its outcome (errSendAnswered)
-// is moot at the fence (fenceOutcome), whether or not the machine still holds the send.
+// once more before its prompt is written (answeredBeforePrompt; where it records the prompt on the
+// worker lane, again after the lane's write, below), and one an answer reached writes none; its
+// outcome (errSendAnswered) is moot at the fence (fenceOutcome), whether or not the machine still
+// holds the send.
 //
 // The news of the approved design this prompt carries is the pending delivery's own (d.News, as
 // sendPending's render and currentWorkingCopy left it), and nothing keeps a second copy of it:
@@ -2497,10 +2510,13 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // news with the prompt (acked), and a turn taken for the task's while the send is in flight
 // credits the same (turnAnswers).
 //
-// With worker events on (Deps.WorkerEvent), the send records the prompt on the worker lane after
-// the adoption and the ask (answeredBeforePrompt) and before the prompt, and its result once the
-// send returns (recordPromptResult), each naming its delivery and its send and under the bound of
-// a decision's store call. A send an answer reached before that ask records nothing, since it
+// A send of a claim with an issue and a session, with worker events on (Deps.WorkerEvent), records
+// the prompt on the worker lane (recordsPrompt), and only such a send: the project's controller,
+// which has no issue, records none, and so does a claim with no session yet. Such a send is
+// remembered first (Machine.sends, promptEvent), and records the prompt after the adoption and the
+// ask (answeredBeforePrompt) and before the prompt, and its result once the send returns
+// (recordPromptResult), each naming its delivery and its send and under the bound of a decision's
+// store call. A send an answer reached before that ask records nothing on the lane, since it
 // writes no prompt. The lane's write is a store call, which can wait on the pool's queue and then
 // run to its bound, so the send asks again once the write ends, whether it landed or failed: a
 // send an answer reached during the write writes no prompt either, its outcome is that answer

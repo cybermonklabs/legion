@@ -2345,13 +2345,16 @@ type Machine struct {
 	// also marks that prompt's sending record answered, so fenceOutcome drops a later
 	// acknowledgement before acked and takeAck see it. It is memory only.
 	resulted string
-	// sends are what this machine knows of each send (recordedSend), newest last: every send it
-	// begins with worker events on, remembered before the lane is asked to record its prompt
-	// (promptEvent), so also one whose branch start, mark or adoption failed, one an answer made
-	// moot and one whose prompt the lane could not record; and every send of an earlier daemon that
-	// a confirmation or a refusal named. Conn.Prompt's answer is marked on it (sendAnswered), and a
-	// later confirmation or refusal of a send reads it (recordPromptConfirmed, recordPromptRefused).
-	// It is memory only, and bounded (maxRecordedSends).
+	// sends are what this machine knows of each send (recordedSend), newest last: each send it
+	// begins that records its prompt on the worker lane (a claim with an issue and a session, with
+	// worker events on: recordsPrompt), remembered before the lane is asked to record the prompt,
+	// and each send of an earlier daemon that a confirmation or a refusal named, remembered once
+	// that confirmation or refusal is recorded. The project's controller, which has no issue,
+	// remembers none. So the list also holds a send whose branch start, mark or adoption failed,
+	// one an answer made moot and one whose prompt the lane could not record (promptEvent).
+	// Conn.Prompt's answer is marked on it (sendAnswered), and a later confirmation or refusal of a
+	// send reads it (recordPromptConfirmed, recordPromptRefused). It is memory only, and bounded
+	// (maxRecordedSends).
 	sends []recordedSend
 	// ranTask is the pending delivery's id when promptResulted last took a result as a turn that
 	// ran with no provider error — the task that result completed, under whichever id the task held
@@ -3160,10 +3163,11 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
 	}
 	// A refusal, and a result naming the send whose turn the agent ran, are facts of the worker lane
-	// whatever this decision makes of them, so they are recorded under their send before any step
-	// can end the decision: a read owed, a refused repair, a failed settle, or the fence
-	// (recordPromptRefused, recordPromptConfirmed). A result confirms its send even where a turn
-	// already confirmed the task, since only the result names which send ran.
+	// whatever this decision makes of them, so they are given to the lane under their send before
+	// any step can end the decision: a read owed, a refused repair, a failed settle, or the fence
+	// (recordPromptRefused, recordPromptConfirmed, which say what each records). A result is given
+	// to the lane even where a turn already confirmed the task, since only the result names which
+	// send ran.
 	switch fact := ev.(type) {
 	case StreamLateRefusal:
 		m.recordPromptRefused(ctx, fact)
@@ -7617,28 +7621,39 @@ func (m *Machine) bounded(ctx context.Context) (context.Context, context.CancelF
 
 // cutByStop is whether err ended a store call because the daemon is stopping: the stop's
 // cancellation, once the context the machine was built with has ended. The stop cancels that
-// context (supervision.halt in internal/daemon), and with it every context a store call of the
-// machine runs on: a decision's, the context of each decision a route still runs when the API's
-// drain ends among them, and a send's (worker) or the supervisor feed's, on which a worker event is
-// written. Such a call ended because the daemon is going, not because the database refused it or
-// did not answer, so its caller logs it at Info, where it logs any other failure higher
-// (oweWrite, writeWorkerEvent, refused): that is the stop ending a decision by design, which the
-// daemon logs at Info too (supervisor.decisionFailed), and a higher level would send whoever reads
-// the line to a database that refused nothing. A call that ran out its own bound while the daemon
-// stopped carries a deadline, not the stop's cancellation: it waited on the database, and keeps
-// its caller's level. A cancellation while the daemon runs is no stop's.
+// context (supervision.halt in internal/daemon), and with it the context of a decision (the
+// context of each decision a route still runs when the API's drain ends among them), of a send
+// (worker) and of the supervisor's feed; a call made on context.WithoutCancel is not cut by it.
+// Such a call ended because the daemon is going, not because the database refused it or did not
+// answer: that is the stop ending a decision by design, which the daemon logs at Info too
+// (supervisor.decisionFailed), and a line at a higher level would send whoever reads it to a
+// database that refused nothing (storeFailureLine). A call that ran out its own bound while the
+// daemon stopped carries a deadline, not the stop's cancellation: it waited on the database. A
+// cancellation while the daemon runs is no stop's.
 func (m *Machine) cutByStop(err error) bool {
 	return errors.Is(err, context.Canceled) && m.ctx.Err() != nil
 }
 
-// logStoreFailure logs err, the failure of a store call, under msg at level, with args and the
-// error, but where the daemon's own stop cut the call short (cutByStop): then under stopped at
-// Info, since the store refused nothing and answered all it was asked. msg names the store's
-// failure and what the machine does next; stopped names the stop's cut and the same next step.
-func (m *Machine) logStoreFailure(ctx context.Context, err error, level slog.Level, msg, stopped string, args ...any) {
+// storeFailureLines are the two lines one store call's failure can be logged under
+// (storeFailureLine): failed, the store's failure and what the machine does next, and stopped, the
+// daemon's stop cutting the call short and the same next step. A line that keeps one message
+// either way, as an owed claim write's does (owedWriteLine), names it twice.
+type storeFailureLines struct{ failed, stopped string }
+
+// storeFailureLine is the level and the line of err, the failure of a store call whose line is
+// failed at level: stopped at Info where the daemon's own stop cut the call short (cutByStop),
+// since the call got no answer and the store refused nothing; failed at level otherwise.
+func (m *Machine) storeFailureLine(err error, level slog.Level, lines storeFailureLines) (slog.Level, string) {
 	if m.cutByStop(err) {
-		level, msg = slog.LevelInfo, stopped
+		return slog.LevelInfo, lines.stopped
 	}
+	return level, lines.failed
+}
+
+// logStoreFailure logs err, the failure of a store call, at the level and under the line
+// storeFailureLine chooses, with args and then the error.
+func (m *Machine) logStoreFailure(ctx context.Context, err error, level slog.Level, lines storeFailureLines, args ...any) {
+	level, msg := m.storeFailureLine(err, level, lines)
 	m.log.Log(ctx, level, msg, append(slices.Clip(args), "error", err)...)
 }
 

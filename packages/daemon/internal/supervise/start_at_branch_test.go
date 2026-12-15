@@ -36,19 +36,11 @@ func startRefusal(reason string) error {
 	return fmt.Errorf("worker-stream: %s refused start-at-branch: %s: %w", testToken, reason, runtime.ErrStartAtRefused)
 }
 
-// markUnavailableLine is the message a failed send is logged under where its error is classed
-// runtime.OutcomeBranchStartMarkUnavailable (sendOutcome, table.go's refused): the daemon's store
-// could not read or write the issue's mark of its start at the branch. A send failed by the
-// transport (runtime.OutcomeTransportLost) is charged nothing and sent again as this one is, so
-// the line is what tells the two apart.
-const markUnavailableLine = "supervise: the daemon's store could not read or write the issue's mark of its start at the branch; " +
-	"the prompt was never sent and the delivery waits"
-
 // wantMarkUnavailable fails the test unless the send h made failed once, logged at warning level
-// under markUnavailableLine with the store's own error (errBoom) in the line.
+// under markUnavailable's failed line with the store's own error (errBoom) in the line.
 func (h *harness) wantMarkUnavailable() {
 	h.t.Helper()
-	if lines := h.logs.lines("level=WARN", `msg="`+markUnavailableLine+`"`, errBoom.Error()); len(lines) != 1 {
+	if lines := h.logs.lines("level=WARN", `msg="`+markUnavailable.failed+`"`, errBoom.Error()); len(lines) != 1 {
 		h.t.Fatalf("logged %v, want one warning that the store could not read or write the mark, carrying %q; the warnings logged:\n%s",
 			lines, errBoom, strings.Join(h.logs.lines("level=WARN"), "\n"))
 	}
@@ -383,7 +375,7 @@ func TestTheBranchStartIsMarkedAfterTheStartAndBeforeThePrompt(t *testing.T) {
 // begins the task's turn before the mark stands. The start's answer is kept all the same, since the
 // working copy moved, so the task's next send moves nothing again, writes the mark again before
 // its own prompt, and still begins with what moved. Nothing is charged: the far side refused
-// nothing. The failed send is logged as the store's failure (markUnavailableLine), not as the
+// nothing. The failed send is logged as the store's failure (markUnavailable), not as the
 // transport's loss, which is charged nothing either.
 func TestAMarkTheStoreDidNotTakeSendsNoPrompt(t *testing.T) {
 	failing := true
@@ -439,7 +431,8 @@ func TestAMarkTheStoreDidNotTakeSendsNoPrompt(t *testing.T) {
 // since, so the send starts nothing, writes no mark, and its task goes without the sentences of a
 // start it did not make. A mark that cannot be read starts nothing and sends nothing either: a start
 // made blind could move that worker's work. That failed send is logged as the store's failure
-// (markUnavailableLine), not as the transport's loss.
+// (markUnavailable), not as the transport's loss, and as the daemon's stop where the stop cut the
+// read short (storeFailureLine).
 func TestAStartTheIssuesMarkHoldsIsNotMadeAgain(t *testing.T) {
 	t.Run("the mark stands at the task's generation", func(t *testing.T) {
 		var asked []Delivery
@@ -472,56 +465,37 @@ func TestAStartTheIssuesMarkHoldsIsNotMadeAgain(t *testing.T) {
 		}
 	})
 
-	t.Run("the mark cannot be read", func(t *testing.T) {
-		h := identityHarness(t, func(deps *Deps) {
-			deps.BranchStarted = func(context.Context, Claim, Delivery) (bool, error) { return false, errBoom }
+	for _, tc := range []struct {
+		name    string
+		stopped bool
+	}{
+		{name: "the mark cannot be read"},
+		{name: "the daemon's stop cuts the mark's read short", stopped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var h *harness
+			h = identityHarness(t, func(deps *Deps) {
+				deps.BranchStarted = func(ctx context.Context, _ Claim, _ Delivery) (bool, error) {
+					if !tc.stopped {
+						return false, errBoom
+					}
+					h.shutdown()
+					return false, fmt.Errorf("read the mark: %w", ctx.Err())
+				}
+			})
+			h.rt.ScriptStartAtBranch(movedTo)
+
+			h.must(nextChangeTask())
+			h.m.Wait()
+
+			h.wantCalls("StartAtBranch", 0)
+			h.wantCalls("AdoptWorkingCopy", 0)
+			h.wantPrompts(0)
+			h.wantBudgets(Budgets{})
+			wantStoreFailureLine(t, h, markUnavailable, slog.LevelWarn, tc.stopped)
+			if kept := h.pending().StartAt; kept.Started != nil {
+				t.Fatalf("the delivery keeps the start as %+v, want it still owed", kept)
+			}
 		})
-		h.rt.ScriptStartAtBranch(movedTo)
-
-		h.must(nextChangeTask())
-
-		h.wantCalls("StartAtBranch", 0)
-		h.wantCalls("AdoptWorkingCopy", 0)
-		h.wantPrompts(0)
-		h.wantBudgets(Budgets{})
-		h.wantMarkUnavailable()
-		if kept := h.pending().StartAt; kept.Started != nil {
-			t.Fatalf("the delivery keeps the start as %+v, want it still owed", kept)
-		}
-	})
-}
-
-// A read of the issue's mark of its start at the branch that the daemon's own stop cut short
-// (cutByStop) fails the send as any failed read of the mark does: nothing is started, adopted or
-// sent, and nothing is charged. Its line says the stop cut the read short, at Info, and names no
-// store: the store refused nothing.
-func TestAMarkReadTheStopCutShortBlamesNoStore(t *testing.T) {
-	var h *harness
-	h = identityHarness(t, func(deps *Deps) {
-		deps.BranchStarted = func(context.Context, Claim, Delivery) (bool, error) {
-			h.shutdown()
-			return false, fmt.Errorf("read the mark: %w", context.Canceled)
-		}
-	})
-	h.rt.ScriptStartAtBranch(movedTo)
-
-	h.must(nextChangeTask())
-	h.m.Wait()
-
-	h.wantCalls("StartAtBranch", 0)
-	h.wantCalls("AdoptWorkingCopy", 0)
-	h.wantPrompts(0)
-	h.wantBudgets(Budgets{})
-	if lines := h.records.of(markUnavailableLine); len(lines) != 0 {
-		t.Fatalf("the stop's cut of the mark's read was logged as the store's: %+v", lines)
-	}
-	cut := h.records.of(markCutByStopLine)
-	if len(cut) != 1 || cut[0].level != slog.LevelInfo {
-		t.Fatalf("lines of the stop's cut of the mark = %+v, want one at Info; log:\n%s", cut, h.logs.String())
 	}
 }
-
-// markCutByStopLine is the line of a send whose read or write of the issue's mark of its start at
-// the branch the daemon's own stop cut short (refused, cutByStop).
-const markCutByStopLine = "supervise: the daemon's stop cut short the read or write of the issue's mark of its start at the branch; " +
-	"the prompt was never sent, and the task's next send reads or writes the mark again"

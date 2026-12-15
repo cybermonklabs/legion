@@ -2277,9 +2277,10 @@ func wantLaneWriteLogged(t *testing.T, h *harness) {
 // The road of TestASendAnAnswerMadeMootIsNoTransportLossAfterARefusedWriteForgetsIt, where the
 // result lands while the resend records its prompt on the worker lane and that write then fails.
 // The send asks again once the write ends, so its outcome is the answer (errSendAnswered) and not
-// the store's failure, which the fence would pass for a send the rebuild forgot and read as a lost
-// prompt, sending the task again (refused). It writes no prompt, records no send failure, and
-// leaves the task as the rebuild left it. The write's failure is logged where it happened.
+// the store's failure. The fence would pass that failure for a send the rebuild forgot, and refused
+// would record a send failure and take back the confirmation the rebuild left, so the task would go
+// out a second time. It writes no prompt, records no send failure, and leaves the task as the
+// rebuild left it. The write's failure is logged where it happened.
 func TestAnAnswerDuringAFailedLaneWriteLeavesTheForgottenResendUnsent(t *testing.T) {
 	t.Parallel()
 	h, gated, handle := adoptionGatedReady(t)
@@ -2300,8 +2301,9 @@ func TestAnAnswerDuringAFailedLaneWriteLeavesTheForgottenResendUnsent(t *testing
 // The resend under a new id (resendUnderANewID), whose lane write of its prompt fails while an
 // answer of the task reaches it, of a send the machine still holds: during the write, which the
 // send's last ask then reads (errSendAnswered), or after that ask, which the fence reads
-// (sending.resulted, fenceOutcome). Either way the outcome is dropped as the answer's, and neither
-// names the store's error, so the failure is logged where the write failed (writeWorkerEvent).
+// (sending.resulted, fenceOutcome). Either way the outcome is dropped as the answer's: the first
+// names no store's error, and the second, which does (runtime.ErrWorkerEventUnavailable), is logged
+// by no line. So the failure is logged where the write failed (writeWorkerEvent).
 func TestAFailedLaneWriteOfAPromptIsLoggedWhateverAnswersItsSend(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

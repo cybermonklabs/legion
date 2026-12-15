@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -44,8 +45,15 @@ const ResentInDoubtLine = "supervise: no result came for a task whose confirmati
 
 // rereadFailedLine is the line of a read after a refused claim write that failed or answered no
 // row, at Warn, at each try (reread): the claim decides nothing until a read lands, and the read
-// is tried again at the probe interval.
+// is tried again at the probe interval. A read the daemon's stop cut short is logged under
+// rereadFailed's stopped line instead, at Info (storeFailureLine).
 const rereadFailedLine = "supervise: the claim could not be read again from the store after a refused write"
+
+// rereadFailed is the pair of lines of a failed read after a refused claim write (reread).
+var rereadFailed = storeFailureLines{
+	failed:  rereadFailedLine,
+	stopped: "supervise: the daemon's stop cut short the read of the claim after a refused write",
+}
 
 // claimRefusal is a claim write the rule refused (refusedWrite), as the decision that met it holds
 // it until its end (Machine.refusal): the store call, which the lines of the read after it name
@@ -217,7 +225,7 @@ func (m *Machine) reread(ctx context.Context, store string) {
 	if err != nil || !found {
 		m.rereadOwed = store
 		m.arm(TimerReread, probe, "")
-		m.log.Warn(rereadFailedLine, "store", store, "found", found, "error", err, "retry", probe)
+		m.logStoreFailure(ctx, err, slog.LevelWarn, rereadFailed, "store", store, "found", found, "retry", probe)
 		return
 	}
 	owed, dropped := m.rereadOwed != "", m.rereadDropped
@@ -351,9 +359,10 @@ func (m *Machine) giveBackHeld() {
 //     decided, which the row read again does not hold; that relaunch's decision clears it.
 //   - launchProfiles: a launch this machine started may still send its final totals, whose row
 //     names the profile it ran.
-//   - sends: what this machine knows of each send it began with worker events on and of each send
-//     of an earlier daemon that a confirmation or a refusal named, which the row does not hold; a
-//     confirmation or refusal after the rebuild still reads it (recordPromptConfirmed,
+//   - sends: what this machine knows of each send it began that records its prompt on the worker
+//     lane (recordsPrompt) and of each send of an earlier daemon that a confirmation or a refusal
+//     named, once that confirmation or refusal is recorded (Machine.sends), which the row does not
+//     hold; a confirmation or refusal after the rebuild still reads it (recordPromptConfirmed,
 //     recordPromptRefused).
 //
 // Set by the rebuild, the state of the rule itself: refusal, cleared as the rebuild begins

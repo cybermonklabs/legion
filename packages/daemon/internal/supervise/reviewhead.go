@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -137,8 +138,15 @@ func relaunchAtReviewHead(m *Machine, ctx context.Context, ev Event) error {
 // does not answer raises nothing, and the next send asks again.
 func (m *Machine) reviewTurnEnded(ctx context.Context) {
 	if _, err := m.reviewHeadHolds(ctx, true); err != nil {
-		m.log.Warn("supervise: the record did not answer which head the reviewer's turn ended at; the next send asks again", "error", err)
+		m.logStoreFailure(ctx, err, slog.LevelWarn, reviewTurnHeadUnread)
 	}
+}
+
+// reviewTurnHeadUnread is the line of a reviewer's turn end whose read of the head its record holds
+// failed (reviewTurnEnded).
+var reviewTurnHeadUnread = storeFailureLines{
+	failed:  "supervise: the record did not answer which head the reviewer's turn ended at; the next send asks again",
+	stopped: "supervise: the daemon's stop cut short the read of the head the reviewer's turn ended at; the next send asks again",
 }
 
 // ReviewHeadHolds is reviewHeadHolds for a message the daemon holds for a reviewer outside its

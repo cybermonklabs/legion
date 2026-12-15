@@ -1,0 +1,15 @@
+kind: Fixed
+body: >-
+  A store call that the daemon's own stop cuts short is logged at Info, under a line that names the
+  stop, where its line named the store's or the record's failure: the read or write of the issue's
+  mark of its start at the branch (when the send is refused), a send's hold of the claim's session,
+  the agent-secrets hold of the session before an enrollment, a hand-over of the enrollment and a
+  registration for the pod to trade, a reviewer's read of the head its record holds (for a task's
+  send and at a turn's end), the read of a claim after a refused write, and the write of what a
+  read that found the process running cleared. These lines were at Warn, the last at Error. The
+  stop cancels the call on purpose and the store refused nothing. Each line keeps its level and its
+  words for any other failure, including a call that runs out its own deadline while the daemon
+  stops.
+time: 2026-12-15T03:35:39Z
+custom:
+    Issue: worker-events

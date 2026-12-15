@@ -300,7 +300,8 @@ func TestLaunchMetadataSurvivesDaemonRestartBeforeRegistration(t *testing.T) {
 	}
 }
 
-// workerFacts collects every worker event a harness's machine queues.
+// workerFacts collects every worker event queued by a machine built from h.deps after the call; a
+// test whose machine is built already copies the hook to it (h.m.deps.WorkerEvent).
 func workerFacts(h *harness) func() []WorkerEvent {
 	var mu sync.Mutex
 	var events []WorkerEvent
@@ -444,9 +445,9 @@ func TestAPromptRefusedAfterItsAcknowledgementIsRecordedUnderItsSend(t *testing.
 }
 
 // A refusal of a send still in flight is recorded under that send however it falls against the
-// send's result and the process's end: read before the send returns, read after the process was
-// let go and its send forgotten, and read after both. Each time the lane holds one refusal of the
-// send and it reads as not delivered.
+// process's end, each read before the send returns: with the process running, before the process
+// is let go, and after the process was let go and its send forgotten. Each time the lane holds one
+// refusal of the send and it reads as not delivered.
 func TestARefusalReadDuringItsSendIsRecordedUnderItsSend(t *testing.T) {
 	type step int
 	const (
@@ -631,7 +632,7 @@ func TestAReplayedRefusalOfAnEarlierSendLeavesTheReSendDelivered(t *testing.T) {
 // The steps of TestAReplayedCopyOfAnAnsweredRefusalChargesNothing, read on the worker lane. A send
 // lost in transit is sent again, and Oh My Pi refuses the delivery outright; the shim answers the
 // re-send and replays the same answer for the lost send. Neither send was accepted, so the lane
-// records no refusal: the lost send's result is the transport's error, and the re-send's is
+// records no prompt_refused: the lost send's result is the transport's error, and the re-send's is
 // refused.
 func TestAReplayedCopyOfAnOutrightRefusalRecordsNoRefusal(t *testing.T) {
 	h := newBareHarness(t)
@@ -656,7 +657,7 @@ func TestAReplayedCopyOfAnOutrightRefusalRecordsNoRefusal(t *testing.T) {
 	h.m.Wait()
 	for _, event := range events() {
 		if event.Kind == WorkerEventPromptRefused {
-			t.Fatalf("the lane recorded %+v, want no refusal: neither send was accepted", event)
+			t.Fatalf("the lane recorded %+v, want no prompt_refused: neither send was accepted", event)
 		}
 	}
 }
@@ -711,9 +712,10 @@ func TestAReplayedRefusalLeavesTheReSendDeliveredInEitherOrder(t *testing.T) {
 	}
 }
 
-// The lane is published in the order its rows commit, so a send's result whose write stalled can
-// land after a later send's events: the process the first send went to was let go while that write
-// waited, its refusal moved the task to a delivery of its own, and that delivery went to the
+// The lane holds a row back only behind an earlier row it can read, and a write that has not
+// committed is not one, so a send's result whose write stalled can land after a later send's
+// events: the process the first send went to was let go while that write waited, its refusal moved
+// the task to a delivery of its own, and that delivery went to the
 // relaunched process. Paired by send, the lane still says which send was delivered: the later one,
 // though the earlier one's sent result is the last fact the lane holds.
 func TestAStalledResultCommittedAfterALaterPromptStillPairsBySend(t *testing.T) {
@@ -803,8 +805,9 @@ func TestAStalledResultCommittedAfterALaterPromptStillPairsBySend(t *testing.T) 
 }
 
 // Acceptance's case: a send whose wait ran out, whose frame the worker then ran. Its result reads
-// timeout, and the result of the turn the daemon never matched to a prompt confirms the task, so
-// the lane records prompt_confirmed under that send and it reads as delivered.
+// timeout. The worker's result of the turn the daemon never matched to a prompt names that send and
+// says its agent ran a turn (StreamPromptResult.AgentInvoked), so the lane records prompt_confirmed
+// under that send, which reads as delivered; the same result confirms the task.
 func TestASendWhoseWaitRanOutAndWasTakenReadsDelivered(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
@@ -965,32 +968,48 @@ func TestAConfirmationAfterARestartNamesTheEarlierDaemonsSend(t *testing.T) {
 }
 
 // A worker event whose write the daemon's own stop cut short (cutByStop) is logged at Info: the
-// stop cancelled the machine's context, and the database refused nothing. Which failures are the
-// stop's is TestOnlyTheStopsCancellationIsAStoreCallTheStopCutShort's; a failure that is not the
-// stop's stays at Error (wantLaneWriteLogged). The write here is the confirmation of an earlier
-// daemon's send, which a result that ran a turn records first.
+// stop cancelled the machine's context, and the database refused nothing. A write that ran out its
+// bound while the daemon stops waited on the database, and a cancellation the stop did not make is
+// no stop's, so both stay at Error, as every other failed write does (writeWorkerEvent). The write
+// here is the confirmation of an earlier daemon's send, which a result that ran a turn records
+// first; the stop, where there is one, comes while the write runs.
 func TestALaneWriteTheDaemonsStopCutShortIsLoggedAtInfo(t *testing.T) {
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.m.Wait()
-	h.m.deps.WorkerEvent = func(context.Context, WorkerEvent) error {
-		return fmt.Errorf("queue the worker event: %w", context.Canceled)
-	}
-	h.shutdown()
+	for _, tc := range []struct {
+		name     string
+		stopping bool
+		err      error
+		want     slog.Level
+	}{
+		{name: "cancelled by the stop", stopping: true, err: context.Canceled, want: slog.LevelInfo},
+		{name: "out of its bound while the daemon stops", stopping: true, err: context.DeadlineExceeded, want: slog.LevelError},
+		{name: "cancelled while the daemon runs", err: context.Canceled, want: slog.LevelError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateReady)
+			h.m.Wait()
+			h.m.deps.WorkerEvent = func(context.Context, WorkerEvent) error {
+				if tc.stopping {
+					h.shutdown()
+				}
+				return fmt.Errorf("queue the worker event: %w", tc.err)
+			}
 
-	_ = h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: "delivery-1",
-		SendID: "delivery-1.EARLIERDAEMON", AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
-	h.m.Wait()
+			_ = h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: "delivery-1",
+				SendID: "delivery-1.EARLIERDAEMON", AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
+			h.m.Wait()
 
-	lines := h.records.of(workerEventWriteLine)
-	if len(lines) != 1 {
-		t.Fatalf("the failed lane write is logged %d times, want once", len(lines))
-	}
-	if kind, _ := lines[0].attr("kind"); kind.String() != string(WorkerEventPromptConfirmed) {
-		t.Fatalf("the failed lane write is of kind %s, want %s", kind, WorkerEventPromptConfirmed)
-	}
-	if lines[0].level != slog.LevelInfo {
-		t.Fatalf("the failed lane write is logged at %s, want %s", lines[0].level, slog.LevelInfo)
+			lines := h.records.of(workerEventWriteLine)
+			if len(lines) != 1 {
+				t.Fatalf("the failed lane write is logged %d times, want once", len(lines))
+			}
+			if kind, _ := lines[0].attr("kind"); kind.String() != string(WorkerEventPromptConfirmed) {
+				t.Fatalf("the failed lane write is of kind %s, want %s", kind, WorkerEventPromptConfirmed)
+			}
+			if lines[0].level != tc.want {
+				t.Fatalf("the failed lane write is logged at %s, want %s", lines[0].level, tc.want)
+			}
+		})
 	}
 }
 
@@ -1112,7 +1131,7 @@ func TestARefusalWhoseWriteFailsIsRecordedByTheNextOne(t *testing.T) {
 	}
 }
 
-// recordedRefusal fails t unless the lane holds one refusal of send, whatever the decision that
+// recordedRefusal fails t unless the lane holds a refusal of send, whatever the decision that
 // read it made of it.
 func recordedRefusal(t *testing.T, events []WorkerEvent, send fake.Prompt) {
 	t.Helper()
@@ -1248,63 +1267,44 @@ func TestEveryWorkerEventWriteIsBounded(t *testing.T) {
 }
 
 // A prompt the lane cannot record is not sent, and its failure is the store's: logged under its
-// own name, uncharged, and never as the transport losing the prompt.
+// own name (laneUnavailable), uncharged, and never as the transport losing the prompt. Where the
+// daemon's own stop cut the lane's write short, its line says so, at Info, and names no store.
 func TestAPromptTheLaneCannotRecordIsNotSentAndIsTheStores(t *testing.T) {
-	h := newBareHarness(t)
-	h.deps.WorkerEvent = func(_ context.Context, event WorkerEvent) error {
-		if event.Kind == WorkerEventPrompt {
-			return errors.New("the store is down")
-		}
-		return nil
-	}
-	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	h.start(c)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"})
-	h.m.Wait()
-	if sent := h.prompts(); len(sent) != 0 {
-		t.Fatalf("prompts sent = %+v, want none: the lane did not hold the prompt", sent)
-	}
-	if lines := h.logs.lines("could not record the prompt on the worker lane"); len(lines) != 1 {
-		t.Fatalf("log lines naming the worker lane's store = %v, want one; log:\n%s", lines, h.logs.String())
-	}
-	if lines := h.logs.lines("lost to the transport"); len(lines) != 0 {
-		t.Fatalf("the failed record was logged as the transport's: %v", lines)
-	}
-	h.wantBudgets(Budgets{})
-}
-
-// A prompt whose lane write the daemon's own stop cut short (cutByStop) is not sent either, and
-// the line of its refusal says the stop cut the record short, at Info: the store refused nothing,
-// so no line names the store.
-func TestAPromptTheStopCutFromTheLaneIsNotSentAndBlamesNoStore(t *testing.T) {
-	h := newBareHarness(t)
-	h.deps.WorkerEvent = func(_ context.Context, event WorkerEvent) error {
-		if event.Kind == WorkerEventPrompt {
-			h.shutdown()
-			return fmt.Errorf("queue the worker event: %w", context.Canceled)
-		}
-		return nil
-	}
-	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	h.start(c)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"})
-	h.m.Wait()
-	if sent := h.prompts(); len(sent) != 0 {
-		t.Fatalf("prompts sent = %+v, want none: the lane did not hold the prompt", sent)
-	}
-	if lines := h.logs.lines("could not record the prompt on the worker lane"); len(lines) != 0 {
-		t.Fatalf("the stop's cut was logged as the store's: %v", lines)
-	}
-	cut := h.records.of("supervise: the daemon's stop cut short the record of the prompt on the worker lane; the prompt was never sent and the delivery waits")
-	if len(cut) != 1 || cut[0].level != slog.LevelInfo {
-		t.Fatalf("lines of the stop's cut of the prompt's record = %+v, want one at Info; log:\n%s", cut, h.logs.String())
+	for _, tc := range []struct {
+		name    string
+		stopped bool
+	}{
+		{name: "the store is down"},
+		{name: "the daemon's stop cuts the write short", stopped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			h.deps.WorkerEvent = func(ctx context.Context, event WorkerEvent) error {
+				if event.Kind != WorkerEventPrompt {
+					return nil
+				}
+				if !tc.stopped {
+					return errors.New("the store is down")
+				}
+				h.shutdown()
+				return fmt.Errorf("queue the worker event: %w", ctx.Err())
+			}
+			c := queuedClaim()
+			if err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			h.reach(StateReady)
+			h.must(RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"})
+			h.m.Wait()
+			if sent := h.prompts(); len(sent) != 0 {
+				t.Fatalf("prompts sent = %+v, want none: the lane did not hold the prompt", sent)
+			}
+			wantStoreFailureLine(t, h, laneUnavailable, slog.LevelWarn, tc.stopped)
+			if lines := h.logs.lines("lost to the transport"); len(lines) != 0 {
+				t.Fatalf("the failed record was logged as the transport's: %v", lines)
+			}
+			h.wantBudgets(Budgets{})
+		})
 	}
 }

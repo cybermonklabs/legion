@@ -224,9 +224,7 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 				m.log.Error("supervise: agent-secrets: not enrolling a session this claim may not take; waiting for the shim's next hello", "incarnation", incarnation, "error", err)
 				m.identity = nil
 			} else {
-				m.logStoreFailure(ctx, err, slog.LevelWarn, "supervise: agent-secrets: the store did not hold the session; retrying on the next observation",
-					"supervise: agent-secrets: the daemon's stop cut short the hold of the session; retrying on the next observation",
-					"incarnation", incarnation)
+				m.logStoreFailure(ctx, err, slog.LevelWarn, enrollHoldUnanswered, "incarnation", incarnation)
 			}
 			return nil
 		}
@@ -272,9 +270,7 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 	if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
 		var refusal claim.Refusal
 		if !errors.As(err, &refusal) {
-			m.logStoreFailure(ctx, err, slog.LevelWarn, "supervise: agent-secrets: the store did not hold the session; handing the enrollment over at the next observation",
-				"supervise: agent-secrets: the daemon's stop cut short the hold of the session; handing the enrollment over at the next observation",
-				"enrollment", m.claim.Enrollment.ID)
+			m.logStoreFailure(ctx, err, slog.LevelWarn, handOverHoldUnanswered, "enrollment", m.claim.Enrollment.ID)
 			return nil
 		}
 		return m.revokeUnheld(ctx, err)
@@ -296,6 +292,29 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 	m.enrollmentSent = true
 	return nil
 }
+
+// enrollHoldUnanswered, handOverHoldUnanswered and registerHoldUnanswered are the lines of a hold
+// of the claim's session (holdRecorded) that the store did not answer: before a first enrollment
+// and before the hand-over of the enrollment the claim holds (ensureEnrolled), and before a
+// registration of the session for its pod to trade (ensureRegistered). Each does nothing more
+// until the decision named. Once the daemon's stop cut the hold short, no observation reaches this
+// machine (supervisor.halt in internal/daemon), and the identity the enrollment needs is memory
+// only, so the enrollment waits for a decision that still enrolls during the drain, or the shim's
+// hello at the latest.
+var (
+	enrollHoldUnanswered = storeFailureLines{
+		failed:  "supervise: agent-secrets: the store did not hold the session; retrying on the next observation",
+		stopped: "supervise: agent-secrets: the daemon's stop cut short the hold of the session; the enrollment is tried again at the claim's next decision that enrolls, the shim's next hello at the latest",
+	}
+	handOverHoldUnanswered = storeFailureLines{
+		failed:  "supervise: agent-secrets: the store did not hold the session; handing the enrollment over at the next observation",
+		stopped: "supervise: agent-secrets: the daemon's stop cut short the hold of the session; the enrollment is handed over at the claim's next decision that enrolls, the shim's next hello at the latest",
+	}
+	registerHoldUnanswered = storeFailureLines{
+		failed:  "supervise: agent-secrets: the store did not hold the session; registering it at the next decision",
+		stopped: "supervise: agent-secrets: the daemon's stop cut short the hold of the session; registering it at the next decision",
+	}
+)
 
 // revokeUnheld revokes at the broker, while its process lives, the enrollment of a claim that does
 // not hold its session (ensureEnrolled; refused is the hold's refusal), and records the claim
@@ -398,9 +417,7 @@ func (m *Machine) ensureRegistered(ctx context.Context) error {
 		var refusal claim.Refusal
 		switch {
 		case !errors.As(err, &refusal):
-			m.logStoreFailure(ctx, err, slog.LevelWarn, "supervise: agent-secrets: the store did not hold the session; registering it at the next decision",
-				"supervise: agent-secrets: the daemon's stop cut short the hold of the session; registering it at the next decision",
-				"incarnation", loc.Incarnation, "session", session)
+			m.logStoreFailure(ctx, err, slog.LevelWarn, registerHoldUnanswered, "incarnation", loc.Incarnation, "session", session)
 		case m.registrationRefused != registrationKey{loc.Incarnation, session}:
 			// Keep the identity for the next observation, but log the same refusal only once.
 			m.registrationRefused = registrationKey{loc.Incarnation, session}

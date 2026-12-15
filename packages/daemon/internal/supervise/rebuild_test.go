@@ -411,7 +411,7 @@ var rebuildFields = map[string]string{
 	"outstanding":            built,
 	"answeredBusy":           built,
 	"resulted":               built,
-	"sends":                  "kept: what this machine knows of each send it began and of each earlier daemon's send a confirmation or a refusal named, which the row does not hold; a confirmation or refusal after the rebuild still reads it (recordPromptConfirmed, recordPromptRefused)",
+	"sends":                  "kept: what this machine knows of each send it began that records its prompt on the worker lane (recordsPrompt) and of each send of an earlier daemon that a confirmation or a refusal named, once that confirmation or refusal is recorded (Machine.sends), which the row does not hold; a confirmation or refusal after the rebuild still reads it (recordPromptConfirmed, recordPromptRefused)",
 	"ranTask":                built,
 	"completedTask":          built + ": a rebuild has no proven result of an outstanding prompt",
 	"workAdvance":            built + ": reread reapplies any later invalidation after rebuilding",
@@ -1505,4 +1505,38 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		}
 		wantStoredMark(t, h, true)
 	})
+}
+
+// A read of the claim after a refused write that failed builds nothing and is owed (reread). Its
+// line names the store's failure at Warn, or, where the daemon's own stop cut the read short
+// (cutByStop), the stop's cut at Info (rereadFailed, storeFailureLine). The stop, where there is
+// one, comes while the read runs.
+func TestAReadAfterARefusedWriteThatFailedSaysWhy(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		stopped bool
+	}{
+		{name: "the store broke the connection"},
+		{name: "the daemon's stop cut the read short", stopped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, s := refusingHarness(t, queuedClaim())
+			conn := h.connectOrdered()
+			h.reach(StateReady)
+			conn.take()
+			if tc.stopped {
+				h.stopIn("ReadClaim")
+			} else {
+				h.store.fail("ReadClaim", brokenConnection())
+			}
+			s.refuseCalls("PutClaim")
+			if err := h.handle(StreamTurnStart{Claim: h.token}); !errors.Is(err, s.err) {
+				t.Fatalf("the turn start returned %v, want the store's refusal", err)
+			}
+			if h.m.rereadOwed == "" {
+				t.Fatal("the read that failed left no read owed")
+			}
+			wantStoreFailureLine(t, h, rereadFailed, slog.LevelWarn, tc.stopped)
+		})
+	}
 }

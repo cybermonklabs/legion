@@ -113,7 +113,8 @@ type StreamAnswered struct {
 // is named in the notice at providerErrorRunTold.
 //
 // SendID is the request id the result names, the send whose frame the agent ran (stream.PromptResult):
-// the worker lane confirms exactly that send (recordPromptConfirmed).
+// a confirmation the worker lane records of a result whose agent ran a turn names exactly that send
+// (recordPromptConfirmed).
 //
 // Outcome is what the stream minted for a prompt that ran no turn (stream.PromptResult):
 // runtime.OutcomeAgentBusy where the result's code said the agent is in a turn of its own, else
@@ -150,8 +151,8 @@ type StreamClosed struct{ Claim claim.Token }
 type StreamLateRefusal struct {
 	Claim      claim.Token
 	DeliveryID string
-	// SendID is the send the refusal answers (runtime.Send): the worker lane records the refusal
-	// under it (recordPromptRefused).
+	// SendID is the send the refusal answers (runtime.Send): what the worker lane records of the
+	// refusal names it (recordPromptRefused).
 	SendID  string
 	Error   string
 	Outcome runtime.Outcome
@@ -2290,10 +2291,10 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // next send, and no turn is taken for its own on the strength of a prompt that does not exist.
 //
 // A send failed by the daemon's store — the issue's mark of its start at the branch not read or
-// written (runtime.OutcomeBranchStartMarkUnavailable), or the prompt not recorded on the worker lane
-// (runtime.OutcomeWorkerEventUnavailable) — is logged as the store's failure at Warn, but where the
-// daemon's own stop cut the store's call short (cutByStop): then its line says so, at Info, since
-// the store refused nothing.
+// written (runtime.OutcomeBranchStartMarkUnavailable, markUnavailable), or the prompt not recorded
+// on the worker lane (runtime.OutcomeWorkerEventUnavailable, laneUnavailable) — is logged as the
+// store's failure at Warn, or as the daemon's stop cutting the store's call short, at Info
+// (storeFailureLine).
 func refused(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(PromptRefused)
 	held := m.heldSend == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered)
@@ -2331,15 +2332,9 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	case runtime.OutcomeIdentityUnavailable:
 		msg = "supervise: the role's GitHub App identity could not be minted; the prompt was never sent and the delivery waits"
 	case runtime.OutcomeBranchStartMarkUnavailable:
-		msg = "supervise: the daemon's store could not read or write the issue's mark of its start at the branch; the prompt was never sent and the delivery waits"
-		if m.cutByStop(r.Err) {
-			level, msg = slog.LevelInfo, "supervise: the daemon's stop cut short the read or write of the issue's mark of its start at the branch; the prompt was never sent, and the task's next send reads or writes the mark again"
-		}
+		level, msg = m.storeFailureLine(r.Err, level, markUnavailable)
 	case runtime.OutcomeWorkerEventUnavailable:
-		msg = "supervise: the daemon's store could not record the prompt on the worker lane; the prompt was never sent and the delivery waits"
-		if m.cutByStop(r.Err) {
-			level, msg = slog.LevelInfo, "supervise: the daemon's stop cut short the record of the prompt on the worker lane; the prompt was never sent and the delivery waits"
-		}
+		level, msg = m.storeFailureLine(r.Err, level, laneUnavailable)
 	case runtime.OutcomeStartAtRefused:
 		msg = "supervise: the shim refused to start the working copy at the branch; the prompt was never sent and the delivery waits"
 		m.tellStartRefused(ctx, p, r.Err)
@@ -2378,6 +2373,22 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	}
 	return nil
 }
+
+// markUnavailable and laneUnavailable are the lines of a send that the daemon's store failed
+// (refused): one whose read or write of the issue's mark of its start at the branch failed, and one
+// whose prompt the worker lane could not record. Neither sends its prompt. A send failed by the
+// transport (runtime.OutcomeTransportLost) is charged nothing and sent again as these are, so the
+// line is what tells them apart.
+var (
+	markUnavailable = storeFailureLines{
+		failed:  "supervise: the daemon's store could not read or write the issue's mark of its start at the branch; the prompt was never sent and the delivery waits",
+		stopped: "supervise: the daemon's stop cut short the read or write of the issue's mark of its start at the branch; the prompt was never sent, and the task's next send reads or writes the mark again",
+	}
+	laneUnavailable = storeFailureLines{
+		failed:  "supervise: the daemon's store could not record the prompt on the worker lane; the prompt was never sent and the delivery waits",
+		stopped: "supervise: the daemon's stop cut short the record of the prompt on the worker lane; the prompt was never sent and the delivery waits",
+	}
+)
 
 // refusedElsewhere is the part of a late refusal every state shares, and it reports whether that
 // was all of it. Three kinds say only that a prompt this task was sent under never ran:
@@ -3710,8 +3721,9 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	if reader, ok := m.deps.Runtime.(runtime.WorkerImageReader); ok && m.deps.WorkerEvent != nil && m.claim.Issue != "" {
 		image, found := reader.WorkerImageReference(m.claim.Issue)
 		if !found {
-			// The agent's plugin takes a refused registration as an outage and never sends it
-			// again, so a missed read costs the launch event its image rather than the launch.
+			// The agent's plugin sends its registration once: a refusal stops the agent, and an
+			// outage leaves it to the registration deadline (pi-shared's bootLegionClaim). So a
+			// missed read costs the launch event its image rather than the launch.
 			m.log.Warn("supervise: the worker image of the registering process was not read; its launch names none",
 				"issue", m.claim.Issue, "session", r.Session)
 		}

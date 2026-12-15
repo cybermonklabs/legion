@@ -119,10 +119,7 @@ func TestAClaimWriteTheBoundCutShortOnceIsMadeAgainInTheSameDecision(t *testing.
 // A store call the daemon's own stop cut short is the stop's (cutByStop) only where it ended in the
 // stop's cancellation once the machine's context has ended: a call that ran out its own bound while
 // the daemon stops waited on the database, and a cancellation while the daemon runs is no stop's.
-// Its callers' tests hold the level each logs the stop's cut at: an owed claim write
-// (TestAClaimWriteTheDaemonsStopCutShortIsOwedAtInfo), a worker event
-// (TestALaneWriteTheDaemonsStopCutShortIsLoggedAtInfo) and a prompt that worker event was for
-// (TestAPromptTheStopCutFromTheLaneIsNotSentAndBlamesNoStore).
+// The level and the line each caller logs the stop's cut under are its own test's.
 func TestOnlyTheStopsCancellationIsAStoreCallTheStopCutShort(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

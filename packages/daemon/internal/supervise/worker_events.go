@@ -25,7 +25,7 @@ const (
 // The outcomes of a prompt_result whose send was written and left unanswered: timeout from
 // runtime.ErrPromptUnanswered, closed from runtime.ErrPromptWritten. Both read unknown until a
 // prompt_confirmed or a refusal names the send: a prompt_refused, or the prompt_result refused that
-// a later daemon records for a send it holds no record of.
+// a daemon records for a send it holds no record of (recordPromptRefused).
 const (
 	WorkerEventTimeout = "timeout"
 	WorkerEventClosed  = "closed"
@@ -69,8 +69,8 @@ type recordedSend struct {
 // last few the claim made; a refusal of an older one names the claim's session.
 const maxRecordedSends = 32
 
-// promptReason is why the daemon sends this task to role. A start the outbox queued names its
-// wake (the daemon's wakeReason), and the operator's task names itself; every other task names
+// promptReason is why the daemon sends this task to role. A start a wake queued names its wake
+// (the daemon's wakeReason), and the operator's task names itself; every other task names
 // what the delivery holds, and a start that holds none of it is the role's start, the tree's start
 // of its architect among them.
 func (d Delivery) promptReason(role claim.Role) string {
@@ -104,9 +104,10 @@ func (d Delivery) promptReason(role claim.Role) string {
 	return reason
 }
 
-// promptEvent is the worker lane's prompt of send. It remembers the send with the session it goes
-// to (Machine.sends) before the lane is asked to record the prompt, for a later confirmation or
-// refusal of it (recordPromptConfirmed, recordPromptRefused).
+// promptEvent is the worker lane's prompt of send, for a send that records its prompt on the lane
+// (startSend's recordsPrompt). It remembers the send with the session it goes to (Machine.sends)
+// before the lane is asked to record the prompt, for a later confirmation or refusal of it
+// (recordPromptConfirmed, recordPromptRefused).
 func (m *Machine) promptEvent(d Delivery, send runtime.Send) WorkerEvent {
 	m.rememberSend(recordedSend{id: send.ID, session: m.claim.Session})
 	return WorkerEvent{Kind: WorkerEventPrompt, Issue: m.claim.Issue, Role: string(m.claim.Role),
@@ -199,14 +200,15 @@ func (m *Machine) recordPromptConfirmed(ctx context.Context, deliveryID, sendID 
 // still outstanding after a re-queue, of a send the machine forgot, or of a send an earlier
 // connection made, which the shim replays from its backlog.
 //
-// A send this machine made and the worker acknowledged is refused after acceptance. A refusal of a
-// written but unanswered send, including a replay, also names that send.
+// A send this machine remembers (Machine.sends) and the worker acknowledged is refused after
+// acceptance. A refusal of a written but unanswered send, including a replay, also names that send.
 // A replayed refusal of a send answered otherwise records nothing: it may be the answer fanned out
 // to a send the shim held.
-// A refusal of a send this machine never made, an earlier daemon's, is recorded as that
-// send's result, `refused`: this machine never saw it accepted, so it cannot say the worker took it
-// first. A second refusal of one send records nothing, and the send is marked refused only once
-// its write lands, so a write the store refused is made again by the next refusal of it.
+// A refusal of a send this machine holds no record of (an earlier daemon's, or one older than
+// maxRecordedSends) is recorded as that send's result, `refused`: this machine has no record of it
+// being accepted, so it cannot say the worker took it first. A second refusal of one send records
+// nothing, and the send is marked refused only once its write lands, so a write the store refused
+// is made again by the next refusal of it.
 func (m *Machine) recordPromptRefused(ctx context.Context, r StreamLateRefusal) {
 	if m.deps.WorkerEvent == nil || m.claim.Issue == "" || r.SendID == "" {
 		return
@@ -243,20 +245,15 @@ const workerEventWriteLine = "supervise: recording a worker event"
 // the lane could not record can end as an answer of its task, or be dropped at the fence, and
 // neither logs the store's error.
 //
-// The line is at Error, but for a write the daemon's own stop cut short (cutByStop), which is at
-// Info.
+// The line is at Error, but at Info for a write the daemon's own stop cut short (cutByStop,
+// logStoreFailure).
 func (m *Machine) writeWorkerEvent(ctx context.Context, event WorkerEvent) error {
 	bounded, cancel := m.bounded(ctx)
 	defer cancel()
 	err := m.deps.WorkerEvent(bounded, event)
-	if err == nil {
-		return nil
+	if err != nil {
+		m.logStoreFailure(ctx, err, slog.LevelError, storeFailureLines{workerEventWriteLine, workerEventWriteLine},
+			"kind", event.Kind, "session", event.Session, "delivery", event.Delivery, "send", event.Send)
 	}
-	level := slog.LevelError
-	if m.cutByStop(err) {
-		level = slog.LevelInfo
-	}
-	m.log.Log(ctx, level, workerEventWriteLine, "kind", event.Kind, "session", event.Session,
-		"delivery", event.Delivery, "send", event.Send, "error", err)
 	return err
 }

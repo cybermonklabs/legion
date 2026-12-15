@@ -122,19 +122,15 @@ const claimWriteAgainLine = "supervise: a claim write the bound cut short; makin
 // It is split out of claimWriteFailed for callers that put the failure to the rule and keep an
 // owed failure in their own way (repair, retirePending, suspendOverADeadProcess).
 //
-// A write the daemon's own stop cut short (cutByStop) is logged at Info instead. The write is owed
-// all the same: a route's decision on the claim during the drain makes it at its head (repair),
-// and otherwise the mark goes with the process and the next boot takes the claim up from its row,
-// as it takes up every decision the stop ends.
+// A write the daemon's own stop cut short (cutByStop) is logged at Info instead, under the same
+// line (logStoreFailure). The write is owed all the same: a route's decision on the claim during
+// the drain makes it at its head (repair), and otherwise the mark goes with the process and the
+// next boot takes the claim up from its row, as it takes up every decision the stop ends.
 func (m *Machine) oweWrite(method string, err error) {
 	if m.owedWrite == nil {
 		m.owedWrite = &owedClaimWrite{}
 	}
-	level := slog.LevelWarn
-	if m.cutByStop(err) {
-		level = slog.LevelInfo
-	}
-	m.log.Log(m.ctx, level, owedWriteLine, "store", method, "error", err, "owed", true)
+	m.logStoreFailure(m.ctx, err, slog.LevelWarn, storeFailureLines{owedWriteLine, owedWriteLine}, "store", method, "owed", true)
 }
 
 // claimWriteFailed puts err, the failure of the claim write method, to the rule
