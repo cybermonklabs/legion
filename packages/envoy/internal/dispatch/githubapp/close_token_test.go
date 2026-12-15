@@ -189,7 +189,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	// ListInstallationRepositoriesByID mint indirectly, and a new method might do the same.
 	nonMinters := map[string]bool{
 		"AppIdentity": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
-		"CommitOnBranch": true,
+		"CommitOnBranch": true, "CommitStatuses": true,
 		"CreateCheckRun": true, "CreateIssueComment": true, "DefaultBranch": true, "Deliveries": true, "DeliveryPermissions": true,
 		"Dir": true, "DirFiles": true, "File": true, "GraphQL": true, "HasCommit": true,
 		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
@@ -209,6 +209,10 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		}},
 		{"RepositoryToken", "", "", func(ctx context.Context, c *Client) error {
 			_, err := c.RepositoryToken(ctx, "acme", "web")
+			return err
+		}},
+		{"RepositoryTokenWithStatuses", "", "", func(ctx context.Context, c *Client) error {
+			_, _, err := c.RepositoryTokenWithStatuses(ctx, "acme", "web")
 			return err
 		}},
 		{"RepositoryPullRequestsToken", "pull_requests", "write", func(ctx context.Context, c *Client) error {
