@@ -64,6 +64,16 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.StreamUnavailable, "the agent conversation relay could not request history")
 		return
 	case agentstream.ValidHistoryPage(frame, sessionID):
+		// The page holds what the session read while the request waited, and a write that
+		// placed the session in a project the caller does not see may have committed meanwhile,
+		// so the rule is asked again before the page goes out.
+		if hidden, err = s.sessionContentHidden(r, sessionID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if hidden {
+			break
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "private, no-store")
 		_, _ = w.Write(frame)
