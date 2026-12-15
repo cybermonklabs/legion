@@ -613,7 +613,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 		a := JournalAttempt{ID: r.ID, UUID: r.UUID}
 		switch r.Kind {
 		case JournalDecided:
-			if r.Outcome == JournalOutcomeTaken && r.RowFound || r.Outcome == JournalOutcomeNotTaken {
+			if r.Outcome == JournalOutcomeTaken || r.Outcome == JournalOutcomeNotTaken {
 				decided[a] = true
 			}
 		case JournalHandover, JournalHeld:
