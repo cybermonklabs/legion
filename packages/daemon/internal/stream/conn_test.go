@@ -1307,6 +1307,14 @@ func TestWhatTheWorkersOhMyPiWroteIsCarriedCutToTheBound(t *testing.T) {
 // event or an error carries names the bytes cut itself, since the supervisor, the store and the
 // workflow read it on lines and rows of their own; a value only the stream's own line logs is cut
 // on that line, whose cut_bytes names them (paneuser.CutAttrs).
+//
+// The rows run one at a time. Each pushes 1 MiB or more through JSON on both sides, and through
+// the chunks' base64 on the shim's side (the daemon decodes with a copy of the table of its own,
+// base64.StdEncoding.Strict), within a reply window of a few seconds; under the race detector
+// every byte read of those shared tables goes through the detector's shadow of the table, and
+// goroutines that read one table at once contend on it, so ten rows at once each take about as
+// long as all ten in a row and run out their windows. One at a time, the rows no longer contend
+// with each other; the package's other parallel tests that push 1 MiB can still run beside them.
 func TestEveryTextAPanesShimSendsReachesItsReaderCutToTheBound(t *testing.T) {
 	t.Parallel()
 	const mark = "pane-chose:"
@@ -1401,7 +1409,6 @@ func TestEveryTextAPanesShimSendsReachesItsReaderCutToTheBound(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			texts, lines := row.send(t, startListener(t, harnessOptions{}))
 			for _, said := range texts {
 				paneusertest.CutToTheBound(t, said, mark, "Q", len(wrote))
