@@ -183,8 +183,10 @@ type window struct {
 	requestWaitBegins atomic.Pointer[func(replies <-chan *nats.Msg)]
 }
 
+// PublishAsync uses the same message id as a publish of this envelope through the client, so
+// repeated sends under a non-empty id on the same topic store one copy (envelopeMsgID).
 func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
-	return outcomeOf(w.send(item.Topic, item, publishMsgID(item)))
+	return outcomeOf(w.send(item.Topic, item, envelopeMsgID(item)))
 }
 
 func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {

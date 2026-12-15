@@ -67,9 +67,11 @@ and that check fails a pull request's ci-ok. The rule holds in a pull request th
 as main has it: a pull request runs its own copy of the rule, and a name built another way (a
 `format()` call, a matrix value) is not read, so the review of a pull request's workflow files
 holds back a hostile one.
-ci.yaml's job of that name runs on a merge group's first attempt, and on the daily run as
-`private-names (schedule)`, and on every other run GitHub skips it and its check run carries its
-name expression's text. So once main's ruleset requires
+ci.yaml's job of that name runs on a merge group's first attempt, on the daily run as
+`private-names (schedule)`, and on a merge-bot staging dispatch as `private-names (dispatch)`.
+The staging dispatch's `ci-ok (dispatch)` requires that public scan to pass.
+On every other run GitHub skips it and its check run carries its name expression's text.
+So once main's ruleset requires
 `private-names`, a term this job finds holds the pull request out of the merge queue, and so does
 a run that never starts, since the required check is then missing rather than passed by another
 workflow's row. Under the name `pr-title`, which ci.yaml's and pr-title.yaml's public-only jobs

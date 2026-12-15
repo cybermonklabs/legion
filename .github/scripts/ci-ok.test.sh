@@ -147,14 +147,19 @@ unmatched_selects=$(with_units "$selects" typecheck worker-image)
 # harness, and step_summary is what ci-ok.sh wrote to it.
 run_ci_ok() {
   local merge_group=()
+  local observed=$1
+  if [ "${bot_staging:-false}" = true ] && [ "${private_names_result:-success}" != absent ]; then
+    observed=$(jq --arg result "${private_names_result:-success}" '. + {"private-names": {result: $result, outputs: {}}}' <<<"$observed")
+  fi
   [ -z "${merge_group_only+set}" ] || merge_group=("MERGE_GROUP_ONLY=$merge_group_only")
   local pr_schedule=()
   [ -z "${pull_request_on_schedule+set}" ] || pr_schedule=("PULL_REQUEST_ON_SCHEDULE=$pull_request_on_schedule")
   : > "$work/step-summary"
   set +e
   out=$(env PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
-    GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS="$1" EVENT="${2:-pull_request}" SELECTED_BY="$selected_by" \
+    GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS="$observed" EVENT="${2:-pull_request}" SELECTED_BY="$selected_by" \
     PULL_REQUEST_ONLY="$pull_request_only" "${pr_schedule[@]}" "${merge_group[@]}" ALWAYS_RUN="${3:-$always_run}" \
+    BOT_STAGING="${bot_staging:-false}" \
     GITHUB_STEP_SUMMARY="$work/step-summary" "$script_dir/ci-ok.sh" 2>&1)
   status=$?
   set -e
@@ -227,6 +232,56 @@ selected_by=$saved_selected_by
 pull_request_only=$saved_pull_request_only
 merge_group_only=$saved_merge_group_only
 
+echo "case: browser jobs held on PRs are required in groups"
+saved_selected_by=$selected_by
+saved_pull_request_only=$pull_request_only
+saved_merge_group_only=$merge_group_only
+selected_by='{"dispatch-browser": "dispatch_browser", "dispatch-browser-pr": "dispatch_browser_pr"}'
+pull_request_only='["dispatch-browser-pr"]'
+merge_group_only='[]'
+browser_placement() {
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$1" "${2:-both}" <<'PY'
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from ci_ok_classes import pull_request_held_back
+root = Path(sys.argv[1]).parent.parent
+units = {"embedder": [1], "shard": [1]} if sys.argv[3] == "both" else {sys.argv[3]: [1]}
+outputs = {"dispatch_browser": "true", "dispatch_browser_pr": "false", "planner_failed": "false",
+           "bazel_units": json.dumps({"dispatch-browser": units})}
+result = pull_request_held_back(root, {"event_name": sys.argv[2]}, outputs)
+result["outputs"]["held_back"] = json.dumps(result["held_back"])
+print(json.dumps(result["outputs"]))
+PY
+}
+browser_pr=$(browser_placement pull_request)
+run_ci_ok "$(needs success "$browser_pr" success dispatch-browser=skipped dispatch-browser-pr=skipped)" pull_request
+check "PR passes with only held browser jobs" "$(is "$status" 0)"
+check "PR reports the held embedder" "$(contains "$out" 'not run at this head: dispatch-browser / embedder')"
+check "PR reports the held shard" "$(contains "$out" 'not run at this head: dispatch-browser / shard')"
+for event in merge_group workflow_dispatch; do
+  browser_group=$(browser_placement "$event")
+  run_ci_ok "$(needs success "$browser_group" success dispatch-browser=success dispatch-browser-pr=skipped)" "$event"
+  check "$event passes when the browser caller succeeds" "$(is "$status" 0)"
+  run_ci_ok "$(needs success "$browser_group" success dispatch-browser=failure dispatch-browser-pr=skipped)" "$event"
+  check "$event fails when the browser caller fails" "$(is "$status" 1)"
+done
+for unit in alone visual multiprocess; do
+  for event in pull_request merge_group workflow_dispatch; do
+    projection=$(browser_placement "$event" "$unit")
+    check "$event: selected $unit keeps the caller" "$(is "$(jq -r .dispatch_browser <<<"$projection")" true)"
+  done
+done
+for unit in shard embedder; do
+  projection=$(browser_placement pull_request "$unit")
+  check "PR: only $unit is held" "$(is "$(jq -r .dispatch_browser <<<"$projection")" false)"
+  check "PR: the projection names $unit" \
+    "$(is "$(jq -r --arg unit "$unit" '.held_back | fromjson | .["dispatch-browser"] | has($unit)' <<<"$projection")" true)"
+done
+selected_by=$saved_selected_by
+pull_request_only=$saved_pull_request_only
+merge_group_only=$saved_merge_group_only
+
 echo "case: a job changes did not select, skipped, beside a selected one that succeeded"
 run_ci_ok "$(needs success '{"typecheck": "true", "envoy_client": "false", "worker_image": "false", "docs": "false"}' success \
   typecheck=success envoy-client=skipped worker-image=skipped docs=skipped)"
@@ -271,9 +326,56 @@ for event in pull_request workflow_dispatch; do
   run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=skipped docs=skipped)" "$event"
   check "$event: passes" "$(is "$status" 0)"
   check "$event: prints why it is not selected" \
-    "$(contains "$out" "^worker-image: skipped (not selected: it runs only on merge_group or schedule, and this run is $event)\$")"
+    "$(contains "$out" "^worker-image: skipped (not selected: it runs on merge_group, schedule or a staging dispatch, and this run is $event)\$")"
   check "$event: reports no error" "$(is "$(contains "$out" '::error::')" false)"
 done
+echo "case: a staging dispatch requires merge-group-only work"
+bot_staging=true
+for result in skipped failure; do
+  run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped "worker-image=$result" docs=skipped)" workflow_dispatch
+  check "$result fails" "$(is "$status" 1)"
+  check "$result names worker-image" "$(contains "$out" "^::error::worker-image ended $result, but changes selected it")"
+done
+run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)" workflow_dispatch
+check "a successful image passes" "$(is "$status" 0)"
+unset bot_staging
+echo "case: staging requires the public private-name scan"
+bot_staging=true
+for result in skipped failure absent; do
+  private_names_result=$result
+  run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)" workflow_dispatch
+  check "$result fails" "$(is "$status" 1)"
+done
+unset bot_staging private_names_result
+echo "case: a staging flag other than exactly true, false or empty fails the verdict"
+# GitHub's expressions compare the input without case and the shell exactly, so True would run
+# private-names as a staging dispatch while this verdict judged it as an ordinary one.
+private_names_result=failure
+for value in True TRUE yes 1 " true"; do
+  bot_staging=$value
+  run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)" workflow_dispatch
+  check "'$value' fails" "$(is "$status" 1)"
+  check "'$value' is named" "$(contains "$out" "^::error::merge-bot-staging must be exactly true, false or empty; got '$value'")"
+done
+unset bot_staging private_names_result
+echo "case: a selected staging two-builds caller fails the verdict"
+saved_selected_by=$selected_by
+selected_by=$(jq -c '. + {"dispatch-two-builds":"dispatch_two_builds"}' <<<"$selected_by")
+two_selects=$(jq -c '. + {"dispatch_two_builds":"true"}' <<<"$selects")
+bot_staging=true
+for result in success failure; do
+  run_ci_ok "$(needs success "$two_selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped "dispatch-two-builds=$result")" workflow_dispatch
+  if [ "$result" = success ]; then expected=0; else expected=1; fi
+  check "$result gives verdict $expected" "$(is "$status" "$expected")"
+done
+unset bot_staging
+selected_by=$saved_selected_by
+echo "case: the public scan remains outside an ordinary dispatch verdict"
+ordinary=$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=skipped docs=skipped private-names=skipped)
+run_ci_ok "$ordinary" workflow_dispatch
+check "ordinary dispatch passes" "$(is "$status" 0)"
+
+
 
 echo "case: worker-image's output is true on a merge group, so changes selected it"
 run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)" merge_group
@@ -853,6 +955,7 @@ from workflow_conditions import condition_text
 from workflow_expressions import Evaluator
 document = yaml.safe_load((Path(sys.argv[1]).parent / "workflows/ci.yaml").read_text())
 context = {"github": {"event_name": sys.argv[2], "run_attempt": sys.argv[3]},
+           "inputs": {"merge-bot-staging": "false"},
            "needs": {"changes": {"result": "success", "outputs": {"worker_image": sys.argv[4]}}}}
 print(str(Evaluator(context).evaluate(condition_text(document["jobs"]["worker-image"]["if"]))).lower())
 PY

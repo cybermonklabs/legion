@@ -1,0 +1,22 @@
+{
+  "repo": "acme/widgets",
+  "ruleset": {
+    "id": 12331919,
+    "bypass_actors": [],
+    "rules": [
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "required_status_checks": [
+            {
+              "context": "pr-title"
+            },
+            {
+              "context": "merge-bot"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

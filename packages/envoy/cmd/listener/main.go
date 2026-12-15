@@ -523,7 +523,7 @@ func rebuildListenerDependencies(
 	if !errors.Is(probeErr, nats.ErrConsumerNotFound) && !errors.Is(probeErr, errDurableUnbound) {
 		return err
 	}
-	if _, durableErr := startListenerSubscription(client, consumer, handler); durableErr != nil {
+	if durableErr := startListenerSubscriptionWithin(ctx, client, consumer, handler); durableErr != nil {
 		return errors.Join(err, fmt.Errorf("recreate durable consumer: %w", durableErr))
 	}
 	if boundErr := awaitDurableBound(ctx, clock.Real(), client, consumer, durableRebindInterval, durableRebindDeadline); boundErr != nil {
@@ -962,6 +962,10 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 		if c.readsAnyOf(held) {
 			continue
 		}
+		// A ping the loss of the client's connection cut off is terminal, as one a closed
+		// connection refused is and one a drop left unanswered past ctx is: the ping takes the
+		// connection's watch (bus.KeyValue), so a drop, or the close of a running client's
+		// connection, answers bus.ErrRequestLostWithConnection, which Ping returns, answered.
 		if answered, err := healthzPing(ctx, d.client.Connection(), c.cache); err != nil {
 			if answered && errors.Is(err, nats.ErrStreamNotFound) && len(c.buckets) > 0 {
 				if gone := readBuckets(ctx, d.client.JS(), c.buckets).missing; len(gone) > 0 {
@@ -969,17 +973,22 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 					continue
 				}
 			}
-			return dependencyHealth(c.name+" KV", err, !answered || c.cache.WatchErr() != nil || errors.Is(err, nats.ErrConnectionClosed))
+			return dependencyHealth(c.name+" KV", err, !answered || c.cache.WatchErr() != nil ||
+				errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, bus.ErrRequestLostWithConnection))
 		}
 	}
 	consumerInfo, err := durableInfo(ctx, d.client, d.consumer)
 	if err != nil {
-		// A read ctx ended did not answer, the info read's own form of healthzPing's unanswered.
-		// A read the connection dropped under since the flush is named as the reconnect it is by
-		// the client's JetStream context (bus.Client.JS). Whether the durable the server holds is
-		// named as this process names it is unknown then, so consumer_names says so, and why,
-		// beside the configured mode.
-		return dependencyHealthWith("durable consumer", err, ctx.Err() != nil || errors.Is(err, nats.ErrConsumerNotFound), listenerwire.Health{
+		// A read ctx ended did not answer, the info read's own form of healthzPing's unanswered,
+		// and a read the loss of the client's connection cut off is terminal as the KV ping's is:
+		// the client's JetStream context (bus.Client.JS) takes the connection's watch, so a drop,
+		// or the close of a running client's connection, under the read answers
+		// bus.ErrRequestLostWithConnection. A read made while the connection reconnects is named as
+		// the reconnect it is by that context (bus.ErrReconnecting). Whether the durable the server
+		// holds is named as this process names it is unknown once the read fails, so consumer_names
+		// says so, and why, beside the configured mode.
+		return dependencyHealthWith("durable consumer", err, ctx.Err() != nil || errors.Is(err, nats.ErrConsumerNotFound) ||
+			errors.Is(err, bus.ErrRequestLostWithConnection), listenerwire.Health{
 			ConsumerNames: "UNKNOWN",
 			ConsumerNamesUnknown: fmt.Sprintf("the durable consumer's read failed, so the %s naming mode this process runs is unconfirmed on the server: %v",
 				d.client.ConsumerNames(), err),
@@ -1784,7 +1793,7 @@ func main() {
 	// for healthy and stop the one it replaces. Nothing serves yet, so the start ends at once. A
 	// read the grant refuses ends it the same way (durableRefused); a lookup that fails otherwise
 	// is left to the bind, which retries it.
-	if _, err := listenerDurable(client, consumer); durableRefused(err) {
+	if _, err := listenerDurable(starting, client, consumer); durableRefused(err) {
 		logger.Error(durableRefusedLine, slog.String("error", err.Error()))
 		client.Conn.Close()
 		os.Exit(1)
@@ -2816,8 +2825,11 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	parts.delivery.drain(shutdownCtx)
 
 	// 3. NATS — wait (within the HTTP deadline) for a self-health rebuild the monitor may still be
-	// running, so nothing re-subscribes or re-watches during the drain, and for a pass of a loop
-	// that lists a KV bucket, whose watcher's consumer delete would otherwise race the drain.
+	// running and for each loop pass that lists a KV bucket, whose watcher's consumer delete would
+	// otherwise race the drain. The monitor can end with its bind still in flight. A successful bind
+	// that finishes before the drain starts installs a live subscription that the drain then takes;
+	// one that succeeds during collection is installed for the next pass, and one after collection
+	// drains itself (bus.Client.endBind). The connection's close ends a lookup still unanswered.
 	// Retire every cache's KV watchers, so their end reads as the shutdown it is rather than a
 	// watcher failure, and a reconnect hook still running cannot arm a new one; then drain
 	// in-flight deliveries without reconnecting, end the retired watchers and delete their

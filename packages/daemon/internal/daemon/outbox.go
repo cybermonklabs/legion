@@ -197,6 +197,11 @@ type outbox struct {
 	// leaves them nil, and the row then fails with an error that names the missing read.
 	openPullRequestsOn func(ctx context.Context, repo, branch string) ([]githubrest.PullRequest, error)
 	heardSpelling      func(repo string) string
+	// streamAt is the notification stream's position read just before the branch read lists
+	// GitHub (workflowRuntime.streamAt), the point at which the read records each pull request it
+	// finds open (intake.PullRequestBranchReadDone.StreamAt); set by attach, nil in an outbox a
+	// test builds by hand, where the row fails naming the missing read.
+	streamAt func(ctx context.Context) (intake.StreamPoint, error)
 	// deployment is the roles a step can name under the settings this daemon booted with
 	// (config.Config.Deployment), the deployment its workflow engine reads, set by attach after
 	// newOutbox. A merge forward's message reads it (mergeForwardMessage, workflow.MergeForwardAt):
@@ -5388,6 +5393,11 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 		return true, err
 	}
 	r.endTreePods(ctx, row.Issue, payload.Tree)
+	// The confirmation commits outside any fact, so no fact owes the admission pass a root waiting
+	// for this cleanup needs (record.PassedTreeCleanup): the handlers are told, and admission owes it.
+	// The tell comes after the old tree's pods have ended, so the pass cannot admit the root while
+	// their end (podEnded's rename and keep) still runs.
+	intake.TellCleanupConfirmed(r.handlers...)
 	return true, nil
 }
 

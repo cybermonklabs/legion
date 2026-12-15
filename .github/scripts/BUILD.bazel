@@ -1081,6 +1081,7 @@ harness_test(
     data = [
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
+        "workflow_expression_unit_cases.py",
         "workflow_expressions.py",
         "//:.github/workflows/ci.yaml",
         "//:.github/workflows/ci-job-daemon-go.yaml",
@@ -1247,8 +1248,7 @@ filegroup(
 
 filegroup(
     name = "reads_dispatch_harness",
-    # dispatch's e2e/reference-lane.ts reads each lane's arm: e2e/__tests__/shard-split.test.ts
-    # holds it, and the web lane's surface-lists.test.ts reads the references lane's files with it.
+    # dispatch's pull-request-lane test reads each shard lane's project selection.
     srcs = ["dispatch-browser-shard-suite.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -1323,7 +1323,6 @@ exports_files(
         "gh-read.sh",
         # The test job's step runs its real Runner.Worker case on the step's shell.
         "gh-read.test.sh",
-        "go-cpu-exec.py",
         "go-cpu-runner.py",
         "go-release-notices.sh",
         "go-vet-tool.sh",
@@ -1364,7 +1363,15 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
+        "//packages/envoy/internal/dispatch/mergebot:__pkg__",
     ],
+)
+
+# The CPU record's wrapper, which a job's steps run (--run_under) and which the `<name>_run` target
+# of each go_test with services runs the Go test binary through (bazel/go/defs.bzl), in any package.
+exports_files(
+    ["go-cpu-exec.py"],
+    visibility = ["//visibility:public"],
 )
 
 # The library each harness sources, for the harnesses of other directories.

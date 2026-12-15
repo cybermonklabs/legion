@@ -3601,6 +3601,9 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssue
 	if err := clearNeverMergedConfirmations(ctx, tx, where, key, describe); err != nil {
 		return nil, err
 	}
+	if err := clearReviewAssignments(ctx, tx, where, key, describe); err != nil {
+		return nil, err
+	}
 	if err := s.clearSlotBindings(ctx, tx, by, key); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -3646,6 +3649,9 @@ func (s *Postgres) ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue s
 		return err
 	}
 	if err := clearNeverMergedConfirmations(ctx, tx, where, issue, describe); err != nil {
+		return err
+	}
+	if err := clearReviewAssignments(ctx, tx, where, issue, describe); err != nil {
 		return err
 	}
 	phases := where + " and not (role = '" + string(claim.RoleArchitect) +
@@ -3752,6 +3758,21 @@ func clearNeverMergedConfirmations(ctx context.Context, tx pgx.Tx, where, key, d
 		and key in (select issue from (select key as issue from issues) covered where `+where+`)`, key)
 	if err != nil {
 		return fmt.Errorf("%s: reset the never-merged confirmation: %w", describe, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// clearReviewAssignments deletes the review assignments of the issues where selects, with key as
+// $1: an architect's assignment of a pull request to an issue's reviewer is of the run it was
+// written in (ReviewAssignment), so it goes with the run, and the next run's reviewer reviews its
+// own pull request or what its architect assigns it again. It is a statement of its own, not one
+// of runStatements, so the texts each clear's loop sends stay within what the claims-read
+// inventory walks (textcheck/claimwalk's maxCombinations).
+func clearReviewAssignments(ctx context.Context, tx pgx.Tx, where, key, describe string) error {
+	tag, err := tx.Exec(ctx, "delete from review_assignments where "+where, key)
+	if err != nil {
+		return fmt.Errorf("%s: delete the review assignments: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
 	return nil
@@ -5774,10 +5795,16 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 // enqueue is the one insert of an outbox row that Enqueue and EnqueueID make: it refuses a payload
 // that is not JSON, writes row with createdAt as its created_at, the column's own now() where
 // createdAt is nil, answers the row's id, and hands the row to noticelog.Queued, which logs a
-// notice once tx's transaction commits.
+// notice once tx's transaction commits. A task_branch row first takes the kept heads off the rows
+// of its task it is newer than (supersedeTaskBranchHeads).
 func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow, createdAt *time.Time) (int64, error) {
 	if !json.Valid(row.Payload) {
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
+	}
+	if row.Kind == OutboxKindTaskBranch {
+		if err := supersedeTaskBranchHeads(ctx, tx, row); err != nil {
+			return 0, err
+		}
 	}
 	var id int64
 	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
@@ -5787,6 +5814,23 @@ func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow, create
 	}
 	noticelog.Queued(ctx, id, string(row.Kind), row.Issue, row.Payload)
 	return id, nil
+}
+
+// supersedeTaskBranchHeads takes the kept heads (TaskBranch.Heads) off every task_branch row
+// already queued for the issue, task and generation of row, a task_branch row about to be
+// inserted. The new row joins the needs as they stand when it runs and writes what that join
+// found (SetJoinConflicts), so an older row that runs after it must join them as they stand too:
+// heads it read before the new row was queued would write a stale join's conflicts over the new
+// one's. Each such row is updated whether it keeps heads or not, so tx holds every one's row lock
+// until it commits: a checkpoint of one of them (store.CheckpointTaskBranch) that runs meanwhile
+// waits for the lock, then reads row and keeps nothing.
+func supersedeTaskBranchHeads(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	if _, err := tx.Exec(ctx, `update outbox set payload = payload - 'heads'
+		where kind = $1 and issue = $2 and payload->'task' = $3::jsonb->'task' and payload->'generation' = $3::jsonb->'generation'`,
+		string(OutboxKindTaskBranch), row.Issue, string(row.Payload)); err != nil {
+		return fmt.Errorf("enqueue %s for %s: take the kept heads off its task's older rows: %w", row.Kind, row.Issue, err)
+	}
+	return nil
 }
 
 // pendingPhaseStart is an issue's queued start of a phase worker: the supervise start row that
@@ -6182,9 +6226,8 @@ var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` a
 var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
 // lifecycleIndexKinds is the lifecycle lane's kinds, the list outbox_project_kind_due's predicate
-// names (20261211232919). It is laneKinds[LaneLifecycle] written out again because the claims
-// matcher (textcheck/claimwalk) reads no slice a map holds, and lifecycleKindInList is built from
-// it; TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds the two lists equal.
+// names (20261211232919). TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds it equal to
+// laneKinds[LaneLifecycle].
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
 	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
 	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound}
@@ -6192,8 +6235,7 @@ var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspe
 // lifecycleKindInList is the lifecycle lane's kinds as an SQL IN-list of literals, identical to the
 // partial index predicate of outbox_project_kind_due, so the generic plan can prove the predicate
 // and use that index. HeldRows embeds it in place of `kind = any($5::text[])`, prefixed with the
-// table alias. It is a builtSQL, a defined string type, set once at package initialization: the
-// claims matcher reads a package-level variable only of such a type.
+// table alias.
 var lifecycleKindInList = builtSQL(func() string {
 	names := make([]string, len(lifecycleIndexKinds))
 	for i, kind := range lifecycleIndexKinds {

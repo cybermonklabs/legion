@@ -42,8 +42,8 @@ import {
   rewrittenParseCallSites,
 } from "./parse-counting";
 import { sql } from "./psql";
+import { resetDatabase } from "./reset";
 import { searchable } from "./search";
-import { resetDatabase } from "./seed";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { asUser } from "./users";
 

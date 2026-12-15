@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The listener's start on NATS (Phase 5: connectListenerBus, which dials and reconciles the stream)
@@ -1390,10 +1389,12 @@ func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 		// program gives a start a clock of its own (bus.WithStartClock, which only tests pass), so
 		// every start waits on the process's clock. The walk must have found each option's own
 		// declaration in internal/bus, or it read too little to say that no other file calls it.
-		// The walk reads the checkout's tree (testcheckout): under Bazel the working directory is
-		// the runfiles tree, which holds only this target's files.
-		root := testcheckout.In(t, filepath.Join("..", ".."))
-		here := testcheckout.Dir(t)
+		// The target declares the module tree, so under Bazel this walks its runfiles.
+		root, err := filepath.Abs(filepath.Join("..", ".."))
+		if err != nil {
+			t.Fatal(err)
+		}
+		here := filepath.Join(root, "cmd", "listener")
 		busDir := filepath.Join(root, "internal", "bus")
 		calls, declared := optionCalls(t, root, "WithCredentialWait")
 		if len(declared) != 1 || filepath.Dir(declared[0]) != busDir {

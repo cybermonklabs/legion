@@ -25,13 +25,8 @@ The `text-checks` job as a whole took 11.2 min at the median and 12.6 min at the
 So `text-checks-daemon-textcheck` runs that one target on every pull request that reaches it, in the merge group, on the daily run and on a manual run, and `text-checks` runs the other targets and is held on a pull request (`.github/ci/pull-request-held-back.json`).
 A merge group still runs each target once.
 
-The target runs the host go: its claims walk tests plant small modules and load each with go/packages.
-The planted modules import only the standard library and modules replaced by a local directory, so go downloads nothing.
-Go comes from setup-go, which reads `packages/envoy/go.mod`, whose Go version is the daemon module's too, and the test finds it on the PATH `.bazelrc` passes to every test (`test --test_env=PATH`).
-The job exports no Go environment to its tests (setup-bazel's `export-go-env` stays off), so go builds into a cache under the test's own HOME, which `.bazelrc` sets to `$TEST_TMPDIR`, and the job restores no go-daemon.
-That holds under both of Bazel's sandboxes: CI's runners run tests in `processwrapper-sandbox` (the strategy the job's BEP records), and `linux-sandbox` mounts a cache outside the test read-only, where go fails to open it.
-The walks, not the build, take the test's time: on 4 cores it took 86 s with an empty Go build cache and 121 s with a warm one.
-The unit's configuration passes no `--test_timeout`, so Bazel's 300 s limit for a test of medium size applies, which this one is; the test took 17.7 s and 24.2 s in the job's first runs and 161 s from nothing on 4 cores.
+The job installs host Go because `bazel-test` converts executed Go test logs with `go tool test2json`.
+The target's source checks do not invoke host Go.
 
 ## The infra import checks read sources, not compiled providers
 

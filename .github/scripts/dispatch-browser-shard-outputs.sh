@@ -4,28 +4,26 @@
 # Prefer the shared action's retained first invocation when a daily run overwrites live testlogs.
 # Never borrow a previous lane's RUNNER_TEMP files or a fresh comparison's live output.
 #
-#   dispatch-browser-shard-outputs.sh <shard> <full|pull-request|references> <bep.json>
+#   dispatch-browser-shard-outputs.sh <shard> <full|pull-request> <bep.json>
 #
-# The workflow passes --nozip_undeclared_test_outputs. Every shard target is external, so Bazel
-# runs it on the runner and its outputs are local; a result served from the cache would bring its
-# outputs through setup-bazel's --remote_download_regex=.*testlogs/.* (remote-cache.sh).
+# The workflow passes --nozip_undeclared_test_outputs. A cached result brings its outputs through
+# setup-bazel's --remote_download_regex=.*testlogs/.* (remote-cache.sh).
 # This consumer copies only this target's reports, record and traces. Missing required output
 # fails by target and leg, while any available diagnostics remain available for upload.
 set -euo pipefail
 
 if [ "$#" -ne 3 ]; then
-  echo "::error::dispatch-browser-shard-outputs.sh takes <shard> <full|pull-request|references> <bep.json>" >&2
+  echo "::error::dispatch-browser-shard-outputs.sh takes <shard> <full|pull-request> <bep.json>" >&2
   exit 1
 fi
 shard=$1
 lane=$2
 bep=$3
 case "$shard" in [1-6]) ;; *) echo "::error::invalid browser shard: $shard" >&2; exit 1 ;; esac
-case "$lane" in full | pull-request | references) ;; *) echo "::error::invalid browser lane: $lane" >&2; exit 1 ;; esac
+case "$lane" in full | pull-request) ;; *) echo "::error::invalid browser lane: $lane" >&2; exit 1 ;; esac
 label="//packages/dispatch:e2e_${lane//-/_}_shard_$shard"
 
-# The references step can follow a pull-request step in the same job. Clear only these
-# restored artifact directories, even if this invocation failed before producing a BEP.
+# Clear restored artifact directories even if this invocation failed before producing a BEP.
 rm -rf "$RUNNER_TEMP/leg-report" "$RUNNER_TEMP/dispatch-e2e-record" "$RUNNER_TEMP/test-results"
 if [ ! -s "$bep" ]; then
   echo "::error::$label (shard-$shard): no Bazel result file at $bep" >&2

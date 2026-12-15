@@ -9,13 +9,10 @@
 #
 # <shard> is this leg's number out of the job's legs, the shard job's `${{ matrix.shard }}`: it
 # is the `--shard` numerator below, and it names the blob report this leg writes, the row count
-# file beside it and the title of the sampler's readings. <lane> is the run's lane: the
-# workflow's own `lane` input where it is `pull-request` or `full`, and `references` for the
-# reference rows, which the pull-request lane's legs run after their own rows in a run of their
-# own (the targets `e2e_references_shard_<n>`). It decides which projects run, whether the run is
-# held to the `@pr` rows and whether it is held to the references lane's spec files.
+# file beside it and the title of the sampler's readings. <lane> is `pull-request` or `full`;
+# it decides which projects run and whether the run is held to the `@pr` rows.
 # An unknown lane ends the script. Each execution starts its own file store and uses a fresh
-# temporary directory, including when a references target follows a pull-request target.
+# temporary directory.
 # <legs> is how many legs the shard job runs, its `${{ strategy.job-total }}`: the `--shard`
 # denominator below. The job's matrix is the one place the count is written, and this argument
 # is how it reaches Playwright
@@ -46,7 +43,7 @@ usage() {
   echo "::error::dispatch-browser-shard-suite.sh takes this leg's shard number, the run's" \
     "lane and the job's leg count:" \
     ".github/scripts/dispatch-browser-shard-suite.sh" \
-    "<shard> <pull-request|full|references> <legs>. It was given: $*"
+    "<shard> <pull-request|full> <legs>. It was given: $*"
   exit 1
 }
 
@@ -224,7 +221,6 @@ case "$lane" in
     # would also take a row titled `@prototype`, and the two readings of this lane
     # must select the same rows or the budget test measures another lane.
     lane_grep="--grep=(^|\\s)@pr(\\s|$)"
-    lane_files=""
     ;;
   full)
     projects="--project=chromium --project=iphone --project=webkit --project=webkit-iphone
@@ -232,38 +228,9 @@ case "$lane" in
     --project=chromium-plain-http-sign-out --project=stub --project=stub-phone
     --project=stub-layout"
     lane_grep=""
-    lane_files=""
-    ;;
-  references)
-    # The eleven spec files the reference framework's Verification document names, the
-    # nine of the reading list's walk (e2e/reading-rows.ts), and main's parse-count walk,
-    # which holds every page those rows draw to no parse of a stored text on the page's
-    # own thread, and the one place they are written: dispatch-browser.yaml's shard job runs
-    # them after the pull-request rows, on the legs of a pull request whose run does not run the
-    # full lane, whose `chromium` project holds every one of them, so that document's
-    # checks read CI at the head rather than a run of an hour and a half by hand. Every
-    # Chromium row of them, `@pr` or not, so no grep. Each is a Playwright file
-    # filter, a regular expression matched against a spec's absolute path, and each
-    # matches the one file of that name under e2e/ and no other. The rows' targets name the same
-    # data as every lane's (packages/dispatch's :e2e_data), so a file added to this list needs no
-    # entry anywhere else to be read by them. A name here that matches no file would be a filter
-    # that matches nothing, which Playwright does not refuse, so surface-lists.test.ts holds each
-    # name to an existing file. A reading spec this list does not name runs on no pull request, so
-    # the walk's gate reads this arm the same way and fails naming it
-    # (packages/dispatch/e2e/__tests__/reading-walk.test.ts).
-    projects="--project=chromium"
-    lane_grep=""
-    lane_files="e2e/bare-references.e2e.ts e2e/btw.e2e.ts e2e/mention-composer.e2e.ts
-    e2e/mention-reference.e2e.ts e2e/reference-kinds.e2e.ts e2e/reference-naming.e2e.ts
-    e2e/reference-picker.e2e.ts e2e/reference-titles.e2e.ts e2e/refetch-budget.e2e.ts
-    e2e/writing-surfaces.e2e.ts e2e/search.e2e.ts
-    e2e/reading-agents.e2e.ts e2e/reading-answers.e2e.ts e2e/reading-broadcasts.e2e.ts
-    e2e/reading-conversation.e2e.ts e2e/reading-documents.e2e.ts e2e/reading-inbox-asks.e2e.ts
-    e2e/reading-inbox-threads.e2e.ts e2e/reading-pages.e2e.ts e2e/reading-references.e2e.ts
-    e2e/parse-count.e2e.ts"
     ;;
   *)
-    echo "::error::lane must be pull-request, full or references, not '$lane'"
+    echo "::error::lane must be pull-request or full, not '$lane'"
     exit 1
     ;;
 esac
@@ -272,7 +239,6 @@ esac
 # Keep the image's volume flags and the single-node Raft flags used by the browser job.
 export DISPATCH_E2E_FILE_STORE_ENDPOINT=http://127.0.0.1:18333
 export DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files
-[ "$lane" != references ] || export DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files-references
 mkdir -p "$RUNNER_TEMP/weed"
 weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 -s3.port=18333 \
   -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
@@ -314,14 +280,14 @@ fi
 # (`projects.filter((project) => includeNonDefault || project.default)` at
 # Playwright 1.64.1's runner, lib/runner/index.js in its package, under its
 # `if (!projectNames)`), and every lane above names its own: five in
-# the pull-request lane, eleven in the full one and one in the references one. The
+# the pull-request lane and eleven in the full one. The
 # `default: false` each `-alone` project carries (the three entries of
 # `packages/dispatch/e2e/playwright.config.ts#aloneProjects`) is what keeps them out of a run
 # that names no project, which this is not. The alone job names them, one machine each.
 #
 # `list` beside `blob`: the blob reporter prints nothing, and this leg's row count is
 # read from the list reporter's `Running N tests using M workers` line, which the merge
-# job reports against the merged report's own count. $projects and $lane_files are left
+# job reports against the merged report's own count. $projects and $lane_grep are left
 # unquoted on purpose, to split into words.
 #
 # `./e2e/failure-reporter.ts` beside them, and it has to be named HERE: a `--reporter`
@@ -349,7 +315,7 @@ mkfifo "$RUNNER_TEMP/playwright.pipe"
 tee "$RUNNER_TEMP/playwright-log.txt" < "$RUNNER_TEMP/playwright.pipe" &
 reporter=$!
 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
-  env --default-signal=INT,QUIT setsid bun x playwright test --config e2e/playwright.config.ts $projects $lane_grep $lane_files --shard=$shard/$legs --workers 4 \
+  env --default-signal=INT,QUIT setsid bun x playwright test --config e2e/playwright.config.ts $projects $lane_grep --shard=$shard/$legs --workers 4 \
   --output "$RUNNER_TEMP/test-results" \
   --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts > "$RUNNER_TEMP/playwright.pipe" 2>&1 &
 browser=$!
@@ -372,7 +338,6 @@ sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$RUNNER_TEMP/playwrig
 # machine each is from. After the suite and before the exit below, so this step still
 # ends on the suite's own status.
 title="shard $shard"
-[ "$lane" != references ] || title="shard $shard references"
 "$scripts/dispatch-browser-samples.sh" report "$RUNNER_TEMP/dispatch-e2e-record" "$title" ||
   { report_status=$?; [ "$status" -ne 0 ] || status=$report_status; }
 exit "$status"

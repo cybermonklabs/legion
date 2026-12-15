@@ -421,10 +421,15 @@ func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 }
 
 // runTakenRoleDrain is runKeptRoleDrain for a role the claim route has just granted: under the
-// role's guard and the handover's window, it runs the passes of the role's takeover records
-// (passRecords, runTakeoverPasses) and always hands its kept lanes over (handOverKeptRole). An edge
-// listener does neither (cfg.edge): a pass writes the kept role lane and the takeover lane, which
-// its grant publishes neither of (natsgrant.Edge).
+// role's guard and the handover's window, within ctx, which the listener's stop ends
+// (roleKeepGuards.run), it runs the passes of the role's takeover records (passRecords,
+// runTakeoverPasses) and always hands its kept lanes over (handOverKeptRole), each run of them one
+// handOverTakenRole. As drainKeptRole does, it holds the guard across no wait for the main client's
+// connection: a call of the run that meets the loss of that connection, or finds it down, lets the
+// guard go while the wait is made, and takes it again once the connection is back, within the same
+// window, with a cursor write the run left unsettled settled first (keptRoleGuard.awaitReconnect).
+// An edge listener does neither (cfg.edge): a pass writes the kept role lane and the takeover lane,
+// which its grant publishes neither of (natsgrant.Edge).
 func runTakenRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
 	if cfg.edge != nil {
 		return
@@ -434,20 +439,42 @@ func runTakenRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	}
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
-	release, taken := cfg.roleKeepDrains.hold(ctx, role)
-	if !taken {
+	guard := &keptRoleGuard{take: func(ctx context.Context) (func(), bool) { return cfg.roleKeepDrains.hold(ctx, role) }}
+	if !guard.retake(ctx) {
 		return
 	}
-	defer release()
-	records, err := passRecords(ctx, cfg, role)
-	if err != nil {
-		cfg.logger.Warn("listener takeover copy could not read the role's takeover records",
-			slog.String("role", role),
-			slog.String("error", err.Error()))
+	defer guard.letGo()
+	reportKeptRoleDrain(cfg, role, handOverTakenRole(ctx, cfg, role, guard))
+}
+
+// handOverTakenRole is runTakenRoleDrain's handover under guard, role's guard its caller holds: it
+// reads role's takeover records, runs their passes, and hands the role's kept lanes over
+// (handOverKeptRole). The reads and the passes are made under a context marked as made under the
+// guard (bus.WithLockHeld), as the handover's own calls are, so a call made while the main
+// client's connection is down sends nothing and answers the loss at once. A read or a pass that
+// answers the loss lets the guard go while the connection is waited for, and is made again, the
+// records read again, once it is back (keptRoleGuard.awaitReconnect); one whose wait did not find
+// the connection back ends the handover with the loss. A read of the records that fails otherwise
+// is logged at WARN, and the lanes are handed over with no pass run.
+func handOverTakenRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, guard *keptRoleGuard) error {
+	locked := bus.WithLockHeld(ctx)
+	for {
+		records, err := passRecords(locked, cfg, role)
+		if lostConnection(err) == nil {
+			if err != nil {
+				cfg.logger.Warn("listener takeover copy could not read the role's takeover records",
+					slog.String("role", role),
+					slog.String("error", err.Error()))
+			}
+			if _, err = runTakeoverPasses(locked, cfg, records); err == nil {
+				break
+			}
+		}
+		if !guard.awaitReconnect(ctx, cfg, err) {
+			return err
+		}
 	}
-	runTakeoverPasses(ctx, cfg, records)
-	err = handOverKeptRole(ctx, cfg, role, cfg.now)
-	reportKeptRoleDrain(cfg, role, err)
+	return handOverKeptRole(ctx, cfg, role, cfg.now, guard)
 }
 
 // passRecords is the takeover records this listener runs passes of, for role or for every role
@@ -474,13 +501,19 @@ func passRecords(ctx context.Context, cfg listenerDeliveryHandlerConfig, role st
 // record another pass wrote, or the stream removed, since this pass read it
 // (bus.ErrTakeoverRecordMoved) is logged at debug too: its next pass reads it again.
 // It reports whether any pass attempted to publish a copy to its record's role, even if the
-// publish or the later record write failed.
-func runTakeoverPasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, records []bus.StoredTakeoverRecord) bool {
+// publish or the later record write failed. A pass that answered the loss of the main client's
+// connection (bus.ErrRequestLostWithConnection) ends every pass and is returned, unlogged: its
+// caller holds the role's guard, lets it go and waits for the connection, and runs the passes
+// again once it is back (handOverTakenRole, sweptRoleHandover).
+func runTakeoverPasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, records []bus.StoredTakeoverRecord) (bool, error) {
 	var mayHaveCopied bool
 	for _, stored := range records {
 		for !stored.Record.Finished && ctx.Err() == nil {
 			result, err := runTakeoverPass(ctx, cfg, stored)
 			mayHaveCopied = mayHaveCopied || result.mayHaveCopied
+			if lostConnection(err) != nil {
+				return mayHaveCopied, err
+			}
 			if err != nil {
 				refused := errors.Is(err, bus.ErrConsumerNotGranted)
 				level := slog.LevelWarn
@@ -493,7 +526,7 @@ func runTakeoverPasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 					slog.String("record", stored.Subject),
 					slog.String("error", err.Error()))
 				if refused {
-					return mayHaveCopied
+					return mayHaveCopied, nil
 				}
 				break
 			}
@@ -503,7 +536,7 @@ func runTakeoverPasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 			}
 		}
 	}
-	return mayHaveCopied
+	return mayHaveCopied, nil
 }
 
 // takeoverRecordRefresh is how old a takeover record's last write may be before a pass that

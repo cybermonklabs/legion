@@ -792,7 +792,9 @@ func pullRequestNumbers(first, count int) []int {
 // after the same holder/token's expiry advances by a full 15-second hold TTL. These checks cover
 // the observed attempts and published work, not every future poll of a running process.
 func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	seedPullRequestSettings(t, builds)
 	// One App key for both builds; each build calls its own server of the one fake, so each
 	// handling is recorded with the build that did it.
