@@ -16,7 +16,7 @@ import { exactTimeLabel } from "../refs/Timestamp";
 export type DeletedDocumentOwner = { readonly issue: string } | { readonly project: string };
 
 /** What the deleted page says in place of a restore: this build restores no document. */
-export const RESTORE_HELD = "This Dispatch does not restore documents yet.";
+const RESTORE_HELD = "This Dispatch does not restore documents yet.";
 
 /**
  * The page of a deleted document: its name, who deleted it and when - "Deleted by <who> at
