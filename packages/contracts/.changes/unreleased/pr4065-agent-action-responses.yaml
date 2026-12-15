@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-  The response schema of the actions on an agent the controller holds — the stop, retry, compact
-  and fresh session of one agent, named by its issue and role: the claim's state, who suspended the
+  The response schema of two of the actions on an agent the controller holds (stop, retry, compact
+  and fresh session of one agent, named by its issue and role), `stop` and `retry`: the claim's state, who suspended the
   agent (`suspendedBy`: daemon, exit or unknown) while its claim is suspended, and whether a
   suspension is held for its turn and who holds it (`suspensionHeld`, `suspensionHeldBy`). Every
   field of it is optional, since no plugin code reads one: the `legion` tool hands the answer on

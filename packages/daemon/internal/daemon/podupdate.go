@@ -1374,8 +1374,8 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 	// that claim (supervise's suspendNow), which stops the claim's process first and writes the
 	// claim after (supervise.Deps.PauseStopped), so the claim read above can still show the
 	// process this replacement would read the workspace through. The bound does not step over it:
-	// the pause keeps the pod so that a round past its bound does not take a pod that holds the
-	// stopped role's work (projectPause.stopped). The flag is the one every machine reads
+	// the pause keeps the pod so that a round past its bound does not take a pod that holds the work
+	// of a role the pause stopped. The flag is the one every machine reads
 	// (supervise.Deps.Paused), nil for a daemon that never pauses. The cost is one sweep, as a
 	// deciding claim's wait before the bound costs (replaceForRound).
 	if paused := s.supervisor.deps.Paused; paused != nil && len(deciding) > 0 {
@@ -1971,10 +1971,8 @@ var errReplacementNotDue = errors.New("the pod replacement is no longer due")
 // replacementDue is the daemon's last word on a replacement, which the runtime asks under the
 // pod's launch turn and one statement before the write that ends every process in that pod. It
 // reads the issue's claims as they are at that instant, at the clock as it stands then, and
-// refuses the replacement when one of six readings holds it. Whatever the clock says: a hold of a
-// project's pause that
-// keeps the pod (roundClock.held, read under the turn, below), a hold over an unused pod whose read
-// did not cover every head of its disk or did not find it clean (unusedDiskRefusal), and a claim of
+// refuses the replacement when one of five readings holds it. Whatever the clock says: a hold of a
+// project's pause that keeps the pod (roundClock.held, read under the turn, below), and a claim of
 // the issue that started a turn after the read of the workspace began (turnsSince, read.at; R7 of
 // #5285). Only before the round's bound: a claim that has not answered (waitingClaims), a claim of
 // the issue that runs a turn, or a claim with a process in the round's pod whose report names
@@ -2119,8 +2117,7 @@ func (s *supervision) releaseRoundMembers(ctx context.Context, issue, operation 
 // launch turn records that it let the replacement through, where it must still hold
 // (useRoundConfirmation). Any other read, and a store
 // that cannot answer, confirms nothing, and the round keeps the pod. A confirmation does not move
-// the pause's fences: a hold that keeps the pod still refuses the replacement (roundClock.held),
-// and an unused post-pause disk still needs the read of every head of it (unusedDiskRefusal).
+// the pause's fences: a hold that keeps the pod still refuses the replacement (roundClock.held).
 func (s *supervision) roundConfirmed(ctx context.Context, issue, pod string, read *workspaceRead) bool {
 	if noReader := noReaderOf(read.err); noReader == nil || noReader.PodUID != pod {
 		return false
