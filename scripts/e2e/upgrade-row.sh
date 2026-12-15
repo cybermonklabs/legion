@@ -98,6 +98,10 @@ cleanup() {
   for name in "${tmux_servers[@]}"; do
     TMUX_TMPDIR=${name%%|*} "$tmux_bin" -L "${name#*|}" kill-server >/dev/null 2>&1
   done
+  if [ "$status" != 0 ] && [ -n "${dispatch_url:-}" ] && [ -s "$evidence/provider.jsonl" ]; then
+    printf '== the per-Send table so far\n'
+    helper read --evidence "$evidence" --repo "$root" --dispatch "$dispatch_url" --user "$person" 2>&1 | tail -n 40
+  fi
   for name in monitor provider dispatch listener dispatch_identity_issuer natsd; do
     pid=${name}_pid
     stop_pid "${!pid:-}"
@@ -698,8 +702,10 @@ run_case_W() {
 for name in "${wanted[@]}"; do
   begin "case-$name"
   "run_case_$name"
+  helper read --evidence "$evidence" --repo "$root" --dispatch "$dispatch_url" --user "$person" >"$evidence/table.txt" 2>&1 ||
+    note "the table could not be read after case $name: $(tail -c 400 "$evidence/table.txt")"
 done
 
 begin table
-helper read --evidence "$evidence" --repo "$root" --dispatch "$dispatch_url" --user "$person" | tee "$evidence/table.txt"
+cat "$evidence/table.txt"
 printf 'upgrade row: %s\n' "$(jq -r '[.rows[] | "\(.case)/\(.label) \(.verdict)"] | join(", ")' "$evidence/table.json")"
