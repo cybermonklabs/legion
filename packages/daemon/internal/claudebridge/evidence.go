@@ -585,8 +585,7 @@ func (b *bridge) answerTaken(d delivery, evidence string) {
 			b.rows.unpin(d.uuid)
 		}
 	}
-	op := &journalOp{records: []JournalRecord{{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: evidence, RowFound: evidence == JournalEvidenceRow,
-		Row: b.takeRows[JournalAttempt{ID: d.id, UUID: d.uuid}]}}}
+	op := &journalOp{records: []JournalRecord{{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: evidence, RowFound: evidence == JournalEvidenceRow}}}
 	op.durable = func() {
 		b.unhold(d)
 		if deferred {

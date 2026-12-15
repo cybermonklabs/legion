@@ -128,9 +128,6 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).held = &r
 		case JournalTake:
 			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).taken = true
-			if r.Row != "" {
-				b.restsOn(JournalAttempt{ID: r.ID, UUID: r.UUID}, r.Row)
-			}
 		case JournalDecided:
 			if r.Outcome == JournalOutcomeTaken {
 				s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID})

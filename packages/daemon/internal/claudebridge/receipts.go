@@ -165,7 +165,7 @@ func (b *bridge) publishReceipts() {
 	var owed []JournalReceipt
 	for _, r := range b.journal.Receipts() {
 		if r.Of == JournalAckSettled {
-			if synced, found, lost := b.rows.rowSync(b.rowOf(r.Attempt)); !synced {
+			if synced, found, lost := b.rows.rowSync(r.Attempt.UUID); !synced {
 				if lost {
 					b.recordUnsynced(r.Attempt, unsyncedLost)
 				} else {
@@ -299,10 +299,10 @@ func (b *bridge) recordUnsynced(a JournalAttempt, why string) {
 // line the journal owes (publishReceipts), waits for a read to find its row or a sync to cover it.
 func (b *bridge) syncedTakeWaits() bool {
 	return slices.ContainsFunc(b.syncWaits, func(w *syncWait) bool {
-		synced, _, lost := b.rows.rowSync(b.rowOf(w.attempt()))
+		synced, _, lost := b.rows.rowSync(w.d.uuid)
 		return !synced && !lost
 	}) || b.journal != nil && slices.ContainsFunc(b.journal.Receipts(), func(r JournalReceipt) bool {
-		synced, _, lost := b.rows.rowSync(b.rowOf(r.Attempt))
+		synced, _, lost := b.rows.rowSync(r.Attempt.UUID)
 		return r.Of == JournalAckSettled && !synced && !lost
 	})
 }
@@ -316,23 +316,21 @@ type syncWait struct {
 	bound <-chan time.Time
 }
 
-func (w *syncWait) attempt() JournalAttempt { return JournalAttempt{ID: w.d.id, UUID: w.d.uuid} }
-
 // answerSynced answers d, whose take is durable, taken. A person's Send whose client takes
-// receipts is answered so only where a sync covers the row its take rests on (rowOf,
-// transcriptRows): Claude Code never syncs its transcript, and that client keeps the take as its
-// final record, so a take answered before the sync could outlive the row a machine crash drops.
-// It is answered transcript_unread where no sync can cover that row (refuseUnsynced), as is an
-// attempt an earlier bridge handed over whose row the restart's read did not find: the Claude Code
-// that took it is gone, so no later row of it comes. Otherwise it is held until a sync covers the
-// row (holdUnsynced). Every other delivery is answered taken at once.
+// receipts is answered so only where a sync covers its row (transcriptRows): Claude Code never
+// syncs its transcript, and that client keeps the take as its final record, so a take answered
+// before the sync could outlive the row a machine crash drops. It is answered transcript_unread
+// where no sync can cover its row (refuseUnsynced), as is an attempt an earlier bridge handed over
+// whose row the restart's read did not find: the Claude Code that took it is gone, so no later row
+// of it comes. Otherwise it is held until a sync covers the row (holdUnsynced). Every other
+// delivery is answered taken at once.
 func (b *bridge) answerSynced(d delivery) {
 	if !syncAnswered(d) {
 		d.respond(nil)
 		return
 	}
 	s := b.attempts[JournalAttempt{ID: d.id, UUID: d.uuid}]
-	switch synced, found, lost := b.rows.rowSync(b.rowOf(JournalAttempt{ID: d.id, UUID: d.uuid})); {
+	switch synced, found, lost := b.rows.rowSync(d.uuid); {
 	case synced:
 		d.respond(nil)
 	case lost:
@@ -401,7 +399,7 @@ func (b *bridge) heldUnsynced(w *syncWait) {
 // covered, no sync can cover any more, or whose bound has passed.
 func (b *bridge) endSyncWaits() {
 	b.syncWaits = slices.DeleteFunc(b.syncWaits, func(w *syncWait) bool {
-		synced, _, lost := b.rows.rowSync(b.rowOf(w.attempt()))
+		synced, _, lost := b.rows.rowSync(w.d.uuid)
 		return w.held && (synced || lost || w.bound == nil)
 	})
 }
@@ -422,7 +420,7 @@ func (b *bridge) syncBound() <-chan time.Time {
 func (b *bridge) expireSyncWait() {
 	w := b.syncWaits[slices.IndexFunc(b.syncWaits, func(w *syncWait) bool { return w.bound != nil })]
 	w.bound = nil
-	if synced, _, lost := b.rows.rowSync(b.rowOf(w.attempt())); !synced && !lost {
+	if synced, _, lost := b.rows.rowSync(w.d.uuid); !synced && !lost {
 		b.recordUnsynced(JournalAttempt{ID: w.d.id, UUID: w.d.uuid}, fmt.Sprintf("no sync of the transcript covered its row within %v of its take", unreadBound))
 	}
 	b.endSyncWaits()

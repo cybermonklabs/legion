@@ -125,25 +125,11 @@
 // equal to it, is refused. LEGION_CLAUDE_INBOX_ATTEMPT_ROWS advertises that the bridge reads it
 // only when it names the same socket as LEGION_CLAUDE_INBOX. The bridge writes an exact line with
 // its uuid alone, and answers it by that uuid, as it answers any line. Where neither the
-// transcript nor a line the bridge holds has that uuid, and the transcript or an echo records the
-// legacy UUID, Claude Code took a line of the message: the exact line, a person's Send or a card,
-// is not written, its take is recorded as resting on that row, and it is answered as any take is:
-// ok:true, or for a person's Send marked take_receipts, ok:true once a sync of the transcript
-// covers the legacy UUID's row, until then code:"take_unrecorded" and a settled line of the exact
-// line once the sync covers it, and code:"transcript_unread" where no sync can cover it. At the one
-// start that finds no journal of the session, a card that nothing else links to a row is taken so
-// by a restored user row, or the queued_command attachment of an input that came mid-turn, whose
-// words are the card's message body as the line rule reads both (comparableLines in
-// packages/contracts: pictures' markdown out, each line trimmed, blank lines dropped), written no
-// earlier than 2 s before the card's envelope time, a row no journal record names, one row a card;
-// such a row of the same words that is not the Send, text typed into the pane from 2 s before the
-// message was published on among them, takes the card though the Send never ran. A later line of a
-// recorded take is answered from the
-// journal. Where a line of the legacy UUID was written to Claude Code in this bridge's life with no
-// row or echo of it recorded, or waits to be written, the exact line is not written and is
-// answered ok:false with code:"legacy_unknown" and the reason: which attempt was written is
-// unknown, and the answer proves no write. Otherwise the
-// exact line claims its legacy UUID for the bridge's life. A line of a claimed UUID that names no
+// transcript nor a line the bridge holds has that uuid, and a line of the legacy UUID is in the
+// transcript, was written to Claude Code in this bridge's life, or waits to be written, the
+// exact line is not written and is answered ok:false with code:"legacy_unknown" and the reason:
+// which attempt was written is unknown, and the answer proves no write. Otherwise the exact line
+// claims its legacy UUID for the bridge's life. A line of a claimed UUID that names no
 // legacy_uuid, an older client's, is then answered ok:false with code:"superseded" and never
 // written, unless the transcript records its own row, which answers it taken as before, or a line
 // of its own uuid already waits, which it joins or is refused beside as before. So is such a line

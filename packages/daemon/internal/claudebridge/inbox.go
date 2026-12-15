@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -81,11 +80,8 @@ type InboxAnswer struct {
 
 const (
 	// codeLegacyUnknown answers an exact line the bridge did not write because a line of its
-	// legacy UUID was written to Claude Code and neither a read of the transcript nor an echo
-	// records it, or waits to be written: which attempt was written is unknown. It is no proof
-	// that this line or its attempt was written. Where the transcript or an echo records the
-	// legacy UUID, Claude Code took a line of the message, and the exact line is taken on that row
-	// instead (takeByLegacyRow).
+	// legacy UUID is in the transcript, was written to Claude Code, or waits to be: which attempt
+	// was written is unknown. It is no proof that this line or its attempt was written.
 	codeLegacyUnknown = "legacy_unknown"
 	// codeSuperseded answers a line with no legacy UUID of its own that another attempt of its
 	// message came before: an exact line claimed its UUID as its legacy UUID (claimLegacy), as one
@@ -483,48 +479,6 @@ func legacyCardMessage(id, content string) (string, bool) {
 		return message, true
 	}
 	return "", false
-}
-
-// cardWords is what a card of a person's Send, of wire id id and content content, says of its
-// message where it says it all: the message (legacyCardMessage), the message's body, and the time
-// the envelope's at gives the message's event. The body is the payload's field right after its
-// id, on one line, as TOON lays a string out: as written, or quoted with its line breaks, quotes
-// and backslashes escaped (toonString). A payload with another field there gives no body.
-func cardWords(id, content string) (message, body string, at time.Time, ok bool) {
-	if message, ok = legacyCardMessage(id, content); !ok {
-		return "", "", time.Time{}, false
-	}
-	header := cardLines{rest: strings.TrimPrefix(content, "envoy:\n")}
-	stamp, ok := header.fields("  ", legacyEnvelope, "at")
-	if !ok {
-		return "", "", time.Time{}, false
-	}
-	if stamp, ok = toonString(stamp); !ok {
-		return "", "", time.Time{}, false
-	}
-	at, err := time.Parse(time.RFC3339, stamp)
-	if err != nil {
-		return "", "", time.Time{}, false
-	}
-	_, rest, ok := strings.Cut(content, "\n    payload:\n      id: "+message+"\n      body: ")
-	if !ok {
-		return "", "", time.Time{}, false
-	}
-	line, _, _ := strings.Cut(rest, "\n")
-	if body, ok = toonString(line); !ok {
-		return "", "", time.Time{}, false
-	}
-	return message, body, at, true
-}
-
-// toonString is the string a TOON value on one line is: the value as written, or, where it is
-// quoted, what its escapes stand for.
-func toonString(value string) (string, bool) {
-	if !strings.HasPrefix(value, `"`) {
-		return value, value != ""
-	}
-	s, err := strconv.Unquote(value)
-	return s, err == nil
 }
 
 // noticeHeader opens the notice an Envoy relay writes once it gives a frame up, after the frame's
