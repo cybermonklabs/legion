@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -132,4 +133,28 @@ func TestOnlyTheLabelEndsThePauseItsRemovalMade(t *testing.T) {
 		t.Fatalf("%s after its label came back = %#v, want its pause ended and the label on", labelRoot, got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: labelRoot, Index: 0, AdmittedAt: fixedNow}})
+}
+
+// A root whose run started and then gave its slot back while it waits on another issue
+// (record.Issue.ReleasedForWaitAt), its architect still at work, is paused when its label comes
+// off, as one that holds its slot is: its run started though it holds no row and stood in no
+// phase of its run (reviewer finding 1 of INFRA-3570's label lane).
+func TestTheLabelTakenOffARootReleasedForAWaitPausesIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	released := fixedNow.Add(-time.Minute)
+	putIssue(t, pool, record.Issue{
+		Key: labelRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "run", Tree: labelRoot,
+		Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 5, ReleasedForWaitAt: &released,
+	})
+	inTx(t, pool, func(tx pgx.Tx) { seedLifecycleTx(t, tx, labelRoot) })
+
+	apply(t, pool, admission, "label-off", labelEvent(6, "in_progress", false), admission.engine)
+	if got := issue(t, pool, labelRoot); got.Backlog == nil || got.HandedOver {
+		t.Fatalf("%s after its label came off = %#v, want it paused with the label off", labelRoot, got)
+	}
+	if n := saves(t, pool); n != 1 {
+		t.Fatalf("the label's removal queued %d saves of %s, want one", n, labelRoot)
+	}
 }
