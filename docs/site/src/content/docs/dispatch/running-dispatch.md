@@ -722,7 +722,8 @@ before. It holds:
   by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
   and `ci_reconcile` (three of the loops above; the import a push of a source's branch starts
   counts as `architecture_import` too), `ci_verify` (the CI verify loop), `merge_window` (the
-  merge window's reconcile and its evaluator), `webhook_intake` (the delivery intakes), `results`
+  merge window's reconcile and its evaluator), `merge_group_cancel` (the cancel worker),
+  `merge_bot` (the merge bot's reads), `webhook_intake` (the delivery intakes), `results`
   (the results read, whichever route reads it), `proxy` (the GitHub proxy), `api` (every other
   route of the API), `rate_reading` (the reading itself) and `other` (a call no part of Dispatch
   names, which none makes). `webhook_redelivery` appears only if the sweep calls GitHub with an
