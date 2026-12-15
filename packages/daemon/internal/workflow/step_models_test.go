@@ -764,6 +764,7 @@ func TestAnUncountableLateFinalIsNotDroppedSilently(t *testing.T) {
 		t.Fatalf("count the final: %v", err)
 	}
 	if !strings.Contains(logged.String(), "its kept totals cannot be counted") ||
+		!strings.Contains(logged.String(), `"reason":"outside-form calls changed"`) ||
 		!strings.Contains(logged.String(), count.Issue) || !strings.Contains(logged.String(), count.Record.ID) {
 		t.Fatalf("the uncountable final logged %s, want a warning naming the reason, issue and step", logged.String())
 	}
@@ -867,10 +868,43 @@ func TestAStaleCountWithUncountableStoredFinalIsReported(t *testing.T) {
 		t.Fatalf("reconsider the stale count: %v", err)
 	}
 	if !strings.Contains(logged.String(), "its kept totals cannot be counted") ||
+		!strings.Contains(logged.String(), `"reason":"outside-form calls changed"`) ||
 		!strings.Contains(logged.String(), count.Issue) || !strings.Contains(logged.String(), count.Record.ID) {
 		t.Fatalf("the uncountable stale final logged %s, want a warning naming the reason, issue and step", logged.String())
 	}
 	if writes := stepWrites(t, pool, count.Issue); len(writes) != 0 {
 		t.Fatalf("the uncountable stale final wrote %+v, want no known answers", writes)
+	}
+}
+
+// A failed count reports the condition that made its answers unknown.
+func TestCountFailureReasonNamesTheUncountableTotals(t *testing.T) {
+	t.Parallel()
+	start := totalsOf(modelA, calls(modelA, 2))
+	smaller := totalsOf(modelA, calls(modelA, 1))
+	overflow := *totalsOf(modelA, calls(modelA, 3))
+	overflow.Overflowed = true
+	outside := *totalsOf(modelA, calls(modelA, 3))
+	outside.OutsideForm = 1
+	for _, tc := range []struct {
+		name, want string
+		span       launchSpan
+	}{
+		{name: "missing start", span: launchSpan{end: smaller}, want: "start totals missing"},
+		{name: "missing end", span: launchSpan{start: start}, want: "end totals missing"},
+		{name: "overflow", span: launchSpan{start: start, end: &overflow}, want: "final totals overflowed"},
+		{name: "outside form", span: launchSpan{start: start, end: &outside}, want: "outside-form calls changed"},
+		{name: "decreased", span: launchSpan{start: start, end: smaller}, want: "model call counts decreased"},
+		{name: "model disappeared", span: launchSpan{start: start, end: totalsOf(modelB)}, want: "model call counts decreased"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spans := []launchSpan{tc.span}
+			if _, answers := countStep(spans); answers != nil {
+				t.Fatalf("countStep returned %v, want unknown answers", answers)
+			}
+			if got := countFailureReason(spans); got != tc.want {
+				t.Fatalf("countFailureReason = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

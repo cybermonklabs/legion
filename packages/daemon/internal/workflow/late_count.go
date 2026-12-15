@@ -44,24 +44,24 @@ func (e *Engine) dropStaleLateCounts(ctx context.Context, tx pgx.Tx) error {
 				return err
 			}
 			if !written {
-				e.logDroppedCount(ctx, count, LateCountUncountableLine, count.Awaits)
+				e.logDroppedCount(ctx, count, LateCountUncountableLine, count.Awaits, countFailureReason(spans))
 			}
 			continue
 		}
-		e.logDroppedCount(ctx, count, LateCountDroppedLine, missing)
+		e.logDroppedCount(ctx, count, LateCountDroppedLine, missing, "final totals missing")
 	}
 	return nil
 }
 
-// logDroppedCount names the record, agent, awaited generations and bound after the drop commits.
-func (e *Engine) logDroppedCount(ctx context.Context, count record.LateCount, message string, ends []record.AwaitedEnd) {
+// logDroppedCount names the record, agent, awaited generations, bound and reason after the drop.
+func (e *Engine) logDroppedCount(ctx context.Context, count record.LateCount, message string, ends []record.AwaitedEnd, reason string) {
 	awaited := make([]uint64, 0, len(ends))
 	for _, end := range ends {
 		awaited = append(awaited, end.Generation)
 	}
 	store.OnCommit(ctx, func() {
 		e.log.Warn(message, "issue", count.Issue, "step", count.Record.ID, "agent", count.Record.Agent,
-			"awaited", awaited, "bound", record.LateCountKept)
+			"awaited", awaited, "bound", record.LateCountKept, "reason", reason)
 	})
 }
 
@@ -243,7 +243,39 @@ func (e *Engine) settleCount(ctx context.Context, tx pgx.Tx, count record.LateCo
 		return err
 	}
 	if !written {
-		e.logDroppedCount(ctx, count, LateCountUncountableLine, count.Awaits)
+		e.logDroppedCount(ctx, count, LateCountUncountableLine, count.Awaits, countFailureReason(spans))
 	}
 	return nil
+}
+
+// countFailureReason explains why countStep could not count a run whose final totals are present.
+func countFailureReason(spans []launchSpan) string {
+	for _, span := range spans {
+		switch {
+		case span.start == nil:
+			return "start totals missing"
+		case span.end == nil:
+			return "end totals missing"
+		case span.end.Overflowed:
+			return "final totals overflowed"
+		case span.end.OutsideForm != span.start.OutsideForm:
+			return "outside-form calls changed"
+		}
+		before := make(map[string]uint64, len(span.start.Counts))
+		for _, count := range span.start.Counts {
+			before[count.Model] = count.Calls
+		}
+		for _, count := range span.end.Counts {
+			if count.Calls < before[count.Model] {
+				return "model call counts decreased"
+			}
+			delete(before, count.Model)
+		}
+		for _, calls := range before {
+			if calls > 0 {
+				return "model call counts decreased"
+			}
+		}
+	}
+	return "answer list is invalid"
 }
