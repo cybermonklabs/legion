@@ -92,6 +92,7 @@ go_library(
         "repositories.go",
         "repository_limits.go",
         "repository_role.go",
+        "repository_visibility.go",
         "review_body.go",
         "review_permission.go",
         "review_reads.go",
@@ -882,6 +883,8 @@ go_test(
         "repository_rename_test.go",
         "repository_role_test.go",
         "repository_scoped_checks_test.go",
+        "repository_visibility_integration_test.go",
+        "repository_visibility_test.go",
         "restart_spelling_test.go",
         "restore_normalize_test.go",
         "result_totals_test.go",
@@ -1078,10 +1081,13 @@ go_test(
         "workspace_release_confirmation_test.go",
     ],
     # The race legs' last group, and every test no group names (test_groups.bzl); the plugin-pack
-    # job's tests are daemon_plugin_pack_test's.
+    # job's tests are daemon_plugin_pack_test's. Its tests mostly wait on processes and clocks, so
+    # eight run at once on the four-CPU runner; the group parts keep the default, since their
+    # database-heavy tests ran slower at eight.
     args = [
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK),
+        "-test.parallel=8",
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
     embed = [":daemon"],
@@ -1354,6 +1360,20 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# The skill-scenario rig runs this executable with its own -test.run selection.
+# The rig runs it directly, not under `bazel test`, so no inherited test env reaches it: env = {}.
+go_test_part(
+    name = "rig_binary",
+    of = "daemon_test",
+    args = [],
+    data = [],
+    env = {},
+    gotags = ["e2e"],
+    services = [],
+    tags = ["manual"],
+    visibility = ["//packages/daemon:__pkg__"],
 )
 
 # Group 1's TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord reads daemon

@@ -1,0 +1,9 @@
+{"type":"RULE","rule":{"name":"//tools/ci:ci_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/tools:with-tools.sh"]},{"name":"data","stringListValue":["//tools/ci:ci_test_inner","//bazel/tools:go_sdk"]}]}}
+{"type":"RULE","rule":{"name":"//tools/ci:ci_test_inner","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//tools/ci:ci_test.go"]},{"name":"tags","stringListValue":["manual"]}]}}
+{"type":"RULE","rule":{"name":"//tools/other:other_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//tools/other:other.test.sh"]},{"name":"data","stringListValue":["//tools/other:data_test"]}]}}
+{"type":"RULE","rule":{"name":"//tools/other:data_test","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//tools/other:data_test.go"]},{"name":"tags","stringListValue":["manual"]}]}}
+{"type":"RULE","rule":{"name":"//tools/idle:idle_test","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//tools/idle:idle_test.go"]},{"name":"tags","stringListValue":["manual"]}]}}
+{"type":"RULE","rule":{"name":"//packages/pi:rig_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//packages/pi:rig.test.sh"]}]}}
+{"type":"RULE","rule":{"name":"//packages/daemon/api:rig_binary","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//packages/daemon/api:api_test.go"]},{"name":"tags","stringListValue":["manual"]}]}}
+{"type":"RULE","rule":{"name":"//packages/web:rig_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//packages/web:rig.test.sh"]},{"name":"tags","stringListValue":["manual"]}]}}
+{"type":"RULE","rule":{"name":"//packages/daemon/web:rig_binary","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//packages/daemon/web:web_test.go"]},{"name":"tags","stringListValue":["manual"]}]}}
