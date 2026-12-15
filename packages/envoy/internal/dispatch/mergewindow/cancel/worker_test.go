@@ -19,9 +19,9 @@ type traceCase struct {
 }
 
 // traceRows are every row of TestMergeGroupCancelCases: startedRows are the rows of a
-// checks_requested event, removalRows of a destroyed one, and lifeRows of the worker's claims,
-// calls and reads.
-var traceRows = [][]traceCase{startedRows, removalRows, lifeRows}
+// checks_requested event, removalRows of a destroyed one, runEventRows of the workflow_run
+// deliveries the worker uses, and lifeRows of the worker's claims, calls and reads.
+var traceRows = [][]traceCase{startedRows, removalRows, runEventRows, lifeRows}
 
 func readSharedCases(t *testing.T) []mergegroupcanceltest.Case {
 	t.Helper()
