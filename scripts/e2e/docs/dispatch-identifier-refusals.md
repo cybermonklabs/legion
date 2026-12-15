@@ -574,17 +574,20 @@ The test seeds one isolated database (`storetest.Empty`), which it drops at its 
   Preferred responses are negotiated from that stored value.
   The wire-answer migration repairs older canonical rows; that independent migration is not an identifier or R4 exception.
 
-- Once `H` has stopped, after its background passes settled while it ran, the test reads every row, in primary key order, and the schema (each column's type, not null, default, identity and generation, and each constraint, index and trigger) of each table the exercise reads (`recoveryStartupTables`), `search_items` and `merge_window_post_attempts` among them, and the versions `schema_migrations` records.
+- Before `H` stops, the test waits until no document edit notice is due (`document_edit_notices`), since the image would send one `H` left owed, and lets `H`'s background passes settle.
+  Once `H` has stopped, the test reads every table of schema `public` in one read-only repeatable-read transaction: every row, in primary key order, with a value over 4096 bytes kept as its digest, and the schema (each column's type, not null, default, identity and generation, and each constraint, index and trigger), with the database's `now()`.
 
 - The recovery container runs `versions` once against that database; it reads `schema_migrations` and migrates nothing.
   A nonzero exit, or a `/healthz` commit other than `--recovery-commit`, fails the run.
   The image's server then applies its migrations at boot.
 
-- Once the image serves and its first background passes have settled, before the first recovery request, the test reads the same again (`recoveryJudgeStartup`).
-  Every row must be the same, and every schema too but for the additions the reviewed expectation of `--recovery-commit` names (`recoveryStartupExpectations`): for `9c05e99992787fef07b1fbe4fa7ebc3bdd2ec948`, the triggers `search_items_bm25_counts_insert` and `search_items_bm25_counts_update` and the referential triggers of the foreign key from `search_items_bm25_counts` on `search_items`, and the nullable column `success_held_until` (`timestamp with time zone`) on `merge_window_post_attempts`, null in every row.
+- Once the image serves, its BM25 counts fill has recorded its pass done (`search_items_bm25_fill.done`) and its first background passes have settled, before the first recovery request, the test reads every table again (`recoveryJudgeStartup`).
+  Every table must keep its schema but for the additions the reviewed expectation of `--recovery-commit` names (`recoveryStartupExpectations`): for `9c05e99992787fef07b1fbe4fa7ebc3bdd2ec948`, the triggers `search_items_bm25_counts_insert` and `search_items_bm25_counts_update` and the referential triggers of the foreign key from `search_items_bm25_counts` on `search_items`, and the nullable column `success_held_until` (`timestamp with time zone`) on `merge_window_post_attempts`, null in every row.
+  Every table must keep its rows but for what the image's boot code writes whatever the database holds (`recoveryStartupAllowances`): its `schema_migrations` rows, its own registry rows and the prune of registry rows whose heartbeat is over ten minutes old, the keyword fill's hold and the hold columns of its cursor row, passes of leases the test does not hold, its display tree build, dashboard build and build announcement, the Legion facts cursors' `updated_at`, and the suggestion outcome cursor and swept marks.
+  Each other table, each table the exercise compares among them, must keep every row.
   `schema_migrations` must gain exactly the expectation's migrations, and a commit that no expectation names fails.
-  A difference fails the run, naming the table and the first differing row by its key's values, hashed where they are text.
-  Tables only the image's schema holds, such as `search_items_bm25_counts`, `search_items_bm25_fill` and each `merge_bot_*` table, are recorded and not compared.
+  A difference fails the run, naming the table and the first refused row by its key's values, hashed where they are text, and the columns that changed.
+  Tables only the image's schema holds, such as `search_items_bm25_counts`, `search_items_bm25_fill` and each `merge_bot_*` table, and a meaning vector partition that the image makes for a project that lacks one, are recorded and not compared.
 
 The `W` and `H` processes whose answers the image replays run without `DISPATCH_TEST_HOOKS`.
 Only the second process that each abandoned status change starts, and kills after its first step, runs with it, because only then does `writeIssue` name the transaction that the seed waits to see queued behind its row lock.
