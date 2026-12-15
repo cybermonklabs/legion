@@ -340,7 +340,7 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
       ((step (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)).2.getD 0 default)
       (by decide) (by decide)
   · exact absurd hb (by decide)
-  · rcases hcause with ⟨g, hg, hk⟩ | ⟨g, hg, hk, _, _, _⟩ | hbase
+  · rcases hcause with ⟨g, hg, hk⟩ | ⟨⟨g, hg, hk, _, _, _⟩, -⟩ | ⟨hbase, -⟩
     · exact hno g hg (hk.imp (fun h => h.1) (fun h => h.1))
     · exact hnoTake g hg hk
     · have : ¬ MergeBaseCause (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail) o := by

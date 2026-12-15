@@ -141,9 +141,9 @@
       "test": "TestLean_Ok_mootAgentWait"
     },
     {
-      "name": "Workflow.invalidAgentWait_stale",
+      "name": "Workflow.staleWait_iff",
       "module": "Cores.Workflow.C5",
-      "test": "TestLean_invalidAgentWait_stale"
+      "test": "TestLean_staleWait_iff"
     },
     {
       "name": "Workflow.Faults.StartMootUnwithdrawn.refutes",
@@ -164,6 +164,21 @@
       "name": "Workflow.Faults.StartMootUnwithdrawn.unchanged",
       "module": "Cores.Workflow.Faults.StartMootUnwithdrawn",
       "test": "TestLean_Faults_StartMootUnwithdrawn_unchanged"
+    },
+    {
+      "name": "Workflow.Faults.MootUnentered.refutes",
+      "module": "Cores.Workflow.Faults.MootUnentered",
+      "test": "TestLean_Faults_MootUnentered_refutes"
+    },
+    {
+      "name": "Workflow.Faults.MootUnentered.refutes_take",
+      "module": "Cores.Workflow.Faults.MootUnentered",
+      "test": "TestLean_Faults_MootUnentered_refutes_take"
+    },
+    {
+      "name": "Workflow.C5Reach.report_takenAt",
+      "module": "Cores.Workflow.C5Reach",
+      "test": "TestLean_C5Reach_report_takenAt"
     },
     {
       "name": "Workflow.Witnesses.ReturnSettle.return_ends_wait",
@@ -657,6 +672,76 @@
       "test": "TestLean_agent_available"
     },
     {
+      "name": "Workflow.start_point_coverage",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_start_point_coverage"
+    },
+    {
+      "name": "Workflow.stale_reads_the_first_task",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_stale_reads_the_first_task"
+    },
+    {
+      "name": "Workflow.inputReturn_step",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_inputReturn_step"
+    },
+    {
+      "name": "Workflow.inputReturns_trace",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_inputReturns_trace"
+    },
+    {
+      "name": "Workflow.attesting_pass_waits",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_attesting_pass_waits"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_12",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_12"
+    },
+    {
+      "name": "Workflow.mootAgentTask_spec",
+      "module": "Cores.Workflow.ProofsAttest",
+      "test": "TestLean_mootAgentTask_spec"
+    },
+    {
+      "name": "Workflow.staleWait_eq",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_staleWait_eq"
+    },
+    {
+      "name": "Workflow.agentBusy_iff",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_agentBusy_iff"
+    },
+    {
+      "name": "Workflow.waitReady_iff",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_waitReady_iff"
+    },
+    {
+      "name": "Workflow.runsUnder_iff",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_runsUnder_iff"
+    },
+    {
+      "name": "Workflow.taskWithId_eq",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_taskWithId_eq"
+    },
+    {
+      "name": "Workflow.taskWithId_any",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_taskWithId_any"
+    },
+    {
+      "name": "Workflow.sameAgent_iff",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_sameAgent_iff"
+    },
+    {
       "name": "Workflow.Witnesses.live_hold_keeps_record_and_obligations",
       "module": "Cores.Workflow.Witnesses.Restated",
       "test": "TestLean_Witnesses_live_hold_keeps_record_and_obligations"
@@ -710,6 +795,16 @@
       "name": "Workflow.enter_attests",
       "module": "Cores.Workflow.ProofsReturn",
       "test": "TestLean_enter_attests"
+    },
+    {
+      "name": "Workflow.enter_append",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_enter_append"
+    },
+    {
+      "name": "Workflow.enter_shape",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_enter_shape"
     },
     {
       "name": "Workflow.Faults.ReturnOweFailure.refutes_first",
@@ -913,6 +1008,22 @@
       "module": "Cores.Workflow.Faults.WorkPointCloses",
       "refutes": "Workflow.work_point_closes_nothing",
       "witness": "Workflow.Faults.WorkPointCloses.refutes"
+    },
+    {
+      "id": "c5-moot-unentered",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MootUnentered",
+      "refutes": "Workflow.moot_only_at_withdrawal",
+      "witness": "Workflow.Faults.MootUnentered.refutes",
+      "test": "TestLean_Faults_MootUnentered_refutes"
+    },
+    {
+      "id": "c5-moot-unentered-take",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MootUnentered",
+      "refutes": "Workflow.moot_only_at_withdrawal",
+      "witness": "Workflow.Faults.MootUnentered.refutes_take",
+      "test": "TestLean_Faults_MootUnentered_refutes_take"
     },
     {
       "id": "c5-start-moot-unwithdrawn",

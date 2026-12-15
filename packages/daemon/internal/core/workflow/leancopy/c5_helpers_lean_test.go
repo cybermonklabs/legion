@@ -17,7 +17,7 @@ var c5Helpers = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5",
 	"Workflow.good_agentWaitsWithdrawn", "Workflow.start_open_coverage", "Workflow.start_close_coverage",
 	"Workflow.start_moot_coverage", "Workflow.start_point_refutes_old_work_point_contract",
 	"Workflow.holdsStart_task", "Workflow.invalidAgentWait_found", "Workflow.Pending.okIn", "Workflow.taskMoot_ok",
-	"Workflow.Ok.mootAgentWait", "Workflow.invalidAgentWait_stale")
+	"Workflow.Ok.mootAgentWait", "Workflow.staleWait_iff")
 
 var startMootUnwithdrawn = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StartMootUnwithdrawn",
 	"Workflow.Faults.StartMootUnwithdrawn.refutes", "Workflow.Faults.StartMootUnwithdrawn.refutes_episode",
@@ -26,9 +26,7 @@ var startMootUnwithdrawn = leanlink.NewTheorems("../../lean", "Cores.Workflow.Fa
 func TestLean_Pending_okIn(t *testing.T)     { c5Helpers.Check(t, "Workflow.Pending.okIn") }
 func TestLean_taskMoot_ok(t *testing.T)      { c5Helpers.Check(t, "Workflow.taskMoot_ok") }
 func TestLean_Ok_mootAgentWait(t *testing.T) { c5Helpers.Check(t, "Workflow.Ok.mootAgentWait") }
-func TestLean_invalidAgentWait_stale(t *testing.T) {
-	c5Helpers.Check(t, "Workflow.invalidAgentWait_stale")
-}
+func TestLean_staleWait_iff(t *testing.T)    { c5Helpers.Check(t, "Workflow.staleWait_iff") }
 func TestLean_Faults_StartMootUnwithdrawn_refutes(t *testing.T) {
 	startMootUnwithdrawn.Check(t, "Workflow.Faults.StartMootUnwithdrawn.refutes")
 }
@@ -40,6 +38,22 @@ func TestLean_Faults_StartMootUnwithdrawn_refutes_close(t *testing.T) {
 }
 func TestLean_Faults_StartMootUnwithdrawn_unchanged(t *testing.T) {
 	startMootUnwithdrawn.Check(t, "Workflow.Faults.StartMootUnwithdrawn.unchanged")
+}
+
+var mootUnentered = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MootUnentered",
+	"Workflow.Faults.MootUnentered.refutes", "Workflow.Faults.MootUnentered.refutes_take")
+
+func TestLean_Faults_MootUnentered_refutes(t *testing.T) {
+	mootUnentered.Check(t, "Workflow.Faults.MootUnentered.refutes")
+}
+func TestLean_Faults_MootUnentered_refutes_take(t *testing.T) {
+	mootUnentered.Check(t, "Workflow.Faults.MootUnentered.refutes_take")
+}
+
+var c5Reach = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Reach", "Workflow.C5Reach.report_takenAt")
+
+func TestLean_C5Reach_report_takenAt(t *testing.T) {
+	c5Reach.Check(t, "Workflow.C5Reach.report_takenAt")
 }
 
 var returnSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReturnSettle",

@@ -460,11 +460,18 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             root = Path(tmp)
             env = os.environ | {"RUNNER_TEMP": tmp, "GITHUB_STEP_SUMMARY": str(root / "summary"),
                                 "ID": "fixture", "DEPTH": "ci", "LIMIT": "5m"}
+            # The proofs' row lands when their background build ends, after rows that ended earlier.
             cases = (
-                ("missing", [("build", 0, 20), ("archive", 20, 40), ("test", 40, 80)], False),
-                ("over", [("build", 0, 20), ("archive", 20, 40), ("test", 40, 80), ("fuzz", 80, 301)], False),
-                ("boundary", [("build", 0, 20), ("archive", 20, 40), ("test", 40, 80), ("fuzz", 80, 300)], True),
-                ("within", [("build", 0, 20), ("archive", 20, 40), ("test", 40, 80), ("fuzz", 80, 299)], True),
+                ("missing", [("archive", 0, 40), ("compare", 40, 80), ("fuzz", 80, 150), ("theorems", 160, 170)], False),
+                ("over", [("archive", 0, 40), ("compare", 40, 80), ("fuzz", 80, 150), ("proofs", 20, 290),
+                          ("theorems", 290, 301)], False),
+                ("boundary", [("archive", 0, 40), ("compare", 40, 80), ("fuzz", 80, 150), ("proofs", 20, 290),
+                              ("theorems", 290, 300)], True),
+                ("within", [("archive", 0, 40), ("compare", 40, 80), ("fuzz", 80, 150), ("proofs", 20, 290),
+                            ("theorems", 290, 299)], True),
+                # The last row ends before an earlier one: the limit reads the latest end, not the last row's.
+                ("out of order", [("archive", 0, 40), ("compare", 40, 80), ("fuzz", 80, 150), ("theorems", 290, 305),
+                                  ("proofs", 20, 290)], False),
             )
             for label, rows, succeeds in cases:
                 with self.subTest(label=label):

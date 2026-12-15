@@ -16,7 +16,7 @@ type nestedFact struct{ applied bool }
 
 type reentrantTally struct {
 	tally
-	runner *corerun.Runner[tallyState, tallyEvent, tallyEffect]
+	runner      *corerun.Runner[tallyState, tallyEvent, tallyEffect]
 	afterNested error
 }
 
