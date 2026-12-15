@@ -1400,13 +1400,26 @@ function withBasesAsSets(value: JsonValue): JsonValue {
  *  with `<owner>/<repo>#<n>`, at its indent. */
 const basisLine = /^(\s*)- (?:[\w.-]+\/[\w.-]+)?#\d+(?: \(merged\))? at [0-9a-f]{7,40}/;
 
+/** One pull request basis of the one-line list an older client prints after `Compared with `:
+ *  `the head of pull request #<n> at <commit> (<learned>)`, or with `<owner>/<repo>#<n>`. */
+const inlineBasis = /^the head of (?:pull request |[\w.-]+\/[\w.-]+)?#\d+ at [0-9a-f]{7,40}/;
+
 /** Printed text as a head read's and the baseline's are compared: each run of pull request basis
- *  lines at one indent in sorted order, and the learned time each names (`Dispatch read it <time>`
- *  or `GitHub updated it <time>`) named alike. */
+ *  lines at one indent in sorted order, the pull request bases of each one-line `Compared with`
+ *  list sorted in the places they hold, and the learned time each names (`Dispatch read it
+ *  <time>` or `GitHub updated it <time>`) named alike. */
 function textWithBasesAsSets(text: string): string {
-  const lines = text
-    .split("\n")
-    .map((line) => line.replace(/\((?:Dispatch read it|GitHub updated it)[^)]*\)/g, "(<learned>)"));
+  const lines = text.split("\n").map((line) =>
+    line
+      .replace(/\((?:Dispatch read it|GitHub updated it)[^)]*\)/g, "(<learned>)")
+      .replace(/(Compared with )(.*?)(\.(?: |$))/, (_, lead: string, list: string, end: string) => {
+        const items = list.split(", ");
+        const places = items.flatMap((item, index) => (inlineBasis.test(item) ? [index] : []));
+        const sorted = places.map((place) => items[place] ?? "").sort();
+        for (const [index, place] of places.entries()) items[place] = sorted[index] ?? "";
+        return `${lead}${items.join(", ")}${end}`;
+      })
+  );
   const out: string[] = [];
   for (let index = 0; index < lines.length; ) {
     const indent = basisLine.exec(lines[index] ?? "")?.[1];
@@ -1491,13 +1504,19 @@ function answerDiff(got: JsonValue, want: JsonValue, limit = 20): string[] {
   );
 }
 
-/** The first lines where two printed texts differ once both are normalized (normalizeText), with
- *  their pull request basis lines as sets (textWithBasesAsSets). */
+/** The first lines where two printed texts differ, with their pull request basis lines as sets
+ *  (textWithBasesAsSets) and then normalized (normalizeText), whose ids are numbered in the order
+ *  the sorted text meets them. A text that is JSON on both sides, a `--json` read's, compares as
+ *  an answer does (answerDiff). */
 function printedDiff(got: string, want: string): string[] {
-  return textDiff(
-    textWithBasesAsSets(normalizeText(got).value),
-    textWithBasesAsSets(normalizeText(want).value)
-  );
+  try {
+    return answerDiff(parsedJson(got), parsedJson(want));
+  } catch {
+    return textDiff(
+      normalizeText(textWithBasesAsSets(got)).value,
+      normalizeText(textWithBasesAsSets(want)).value
+    );
+  }
 }
 
 /** The problems of a read held to `want`: its answer, normalized, equal to want's as JSON, and for
