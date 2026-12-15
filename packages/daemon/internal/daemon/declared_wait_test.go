@@ -94,7 +94,7 @@ func (r *leftRig) registersThroughTheAPI(token claim.Token, session string) stri
 // A declared wait of a claim that was never released or suspended reaches its worker at its time.
 // The implementer stands idle in its live session after the turn that declared the wait a minute
 // ago; the wait's timer row comes due, the daemon applies its time (workflow's waitDue), and the
-// start that time queues reaches the running session as one prompt naming the wait, with no launch
+// start that time queues reaches the running session as a prompt naming the wait, with no launch
 // of any kind. Idle pod release and its backstop are gone (plan p-agents), so this is what wakes a
 // live worker whose wait heard no news.
 func TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession(t *testing.T) {

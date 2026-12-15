@@ -137,11 +137,11 @@ func TestDeclaredWaitTimeStartsTheClaimButAReplacedTimeSendsNothing(t *testing.T
 }
 
 // A declared wait of a claim that was never released or suspended, its session live in the turn
-// that declared the wait or idle after it, gets its time task as the suspended claim of
-// TestDeclaredWaitTimeStartsTheClaimButAReplacedTimeSendsNothing does: one start of the claim's
-// role, fenced on the wait and naming it, and the wait ended because its time came. With idle pod
-// release and its backstop gone (plan p-agents), this task is what reaches a live worker whose wait
-// heard no news; the daemon's delivery of the start to the running session is
+// that declared the wait or idle after it, gets its time task (Engine.waitDue) as the suspended
+// claim of TestDeclaredWaitTimeStartsTheClaimButAReplacedTimeSendsNothing does: one start of the
+// claim's role, fenced on the wait and naming it, and the wait ended because its time came. With
+// idle pod release and its backstop gone (plan p-agents), this task is what reaches a live worker
+// whose wait heard no news; the daemon's delivery of the start to the running session is
 // TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession (internal/daemon).
 func TestDeclaredWaitTimeQueuesTheTaskOfAClaimNeverReleased(t *testing.T) {
 	t.Parallel()
@@ -150,9 +150,10 @@ func TestDeclaredWaitTimeQueuesTheTaskOfAClaimNeverReleased(t *testing.T) {
 			t.Parallel()
 			rig := newWakeRig(t)
 			token := wakeToken(t, claim.RoleImplementer)
-			if _, err := rig.pool.Exec(t.Context(), `update claims set state = $2, suspended_by = '' where token = $1`,
-				string(token), string(state)); err != nil {
-				t.Fatalf("make the implementer's claim live: %v", err)
+			made, err := rig.pool.Exec(t.Context(), `update claims set state = $2, suspended_by = '' where token = $1`,
+				string(token), string(state))
+			if err != nil || made.RowsAffected() != 1 {
+				t.Fatalf("make the implementer's claim live: %d rows, %v", made.RowsAffected(), err)
 			}
 			run := claimRunOf(t, rig.pool, "LEGION-208", wakeIssueGeneration, token)
 			wait := declareWaitOn(t, rig.pool, rig.engine, run, "session-implementer", "live-time", wakeAt)
