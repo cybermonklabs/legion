@@ -72,15 +72,16 @@ func claudeConfigDir(env []string) (string, error) {
 }
 
 // transcriptRows is what the journal's rewrites ask of the transcript (JournalHolds): the user
-// rows and fold attachments the reads that succeeded found, by UUID, and nothing before the first
-// read succeeds. The loop adds to it, and so does the journal's goroutine, which reads the
-// transcript before each rewrite of its own (read) on from where its last read ended (from); the
-// journal's goroutine asks it.
+// rows and fold attachments the reads that succeeded found in a file they then synced (syncs), by
+// UUID, and nothing before the first read succeeds. The loop adds to it, and so does the
+// journal's goroutine, which reads the transcript before each rewrite of its own (read) on from
+// where its last read ended (from); the journal's goroutine asks it.
 type transcriptRows struct {
 	mu     sync.Mutex
 	loaded bool
 	rows   map[string]struct{}
 	from   map[string]nativeFile
+	syncs  transcriptSyncs
 }
 
 func (t *transcriptRows) add(written map[string]struct{}) {
@@ -115,14 +116,14 @@ func (t *transcriptRows) read(cfg Config) {
 	t.mu.Lock()
 	from := maps.Clone(t.from)
 	t.mu.Unlock()
-	rows, ended, _, _, err := cfg.nativeWrites(from)
+	rows, ended, _, _, err := cfg.nativeWrites(from, &t.syncs)
 	if err != nil {
 		return
 	}
 	t.mu.Lock()
 	t.from = ended
 	t.mu.Unlock()
-	t.add(rows.written)
+	t.add(rows.durable)
 }
 
 // JournalPath is where this bridge's journal lies: claudelaunch.JournalPath under the Claude

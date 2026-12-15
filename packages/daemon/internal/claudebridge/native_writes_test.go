@@ -2,12 +2,15 @@ package claudebridge
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -2062,5 +2065,122 @@ func TestAStopPastItsBoundHandsOnItsStepsDeliveriesWithTheirStepsBound(t *testin
 	r.quiet()
 	if n := r.writes(dispatchUUID); n != 1 {
 		t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+	}
+}
+
+// powerLoss models a machine crash on a disk that survives, for the native transcript: of each
+// file it keeps what the file held when the bridge last fsynced it, of each directory whether the
+// bridge fsynced it, and nothing else. fail, where set, fails every fsync instead.
+type powerLoss struct {
+	mu       sync.Mutex
+	fail     error
+	synced   map[string][]byte
+	dirs     map[string]bool
+	attempts map[string]int
+}
+
+func (p *powerLoss) sync(file *os.File) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.attempts == nil {
+		p.synced, p.dirs, p.attempts = make(map[string][]byte), make(map[string]bool), make(map[string]int)
+	}
+	p.attempts[file.Name()]++
+	if p.fail != nil {
+		return p.fail
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		p.dirs[file.Name()] = true
+		return file.Sync()
+	}
+	data, err := os.ReadFile(file.Name())
+	if err != nil {
+		return err
+	}
+	p.synced[file.Name()] = data
+	return file.Sync()
+}
+
+// after is what path holds once the power is back: what its last fsync kept, where the fsync of
+// its directory kept its entry, and no file otherwise.
+func (p *powerLoss) after(path string) ([]byte, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	data, ok := p.synced[path]
+	return data, ok && p.dirs[filepath.Dir(path)]
+}
+
+func (p *powerLoss) attemptsAt(path string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.attempts[path]
+}
+
+// A rewrite of the journal settles a take for good by its row only once the bridge has synced the
+// transcript it read that row from, through the descriptor that read it, and the transcript's
+// directory: a power loss on a disk that survives then keeps the row, though the rewrite dropped
+// the take, and the restart answers the Send's redelivery taken from the row and never hands the
+// Send over again. A failed sync keeps the take, which the restart answers the redelivery from,
+// and that file is never synced again. The journal keeps what its own syncs made durable.
+func TestATakeARewriteSettledSurvivesAPowerLoss(t *testing.T) {
+	const script = "script queued,started,init,row,echo,assistant,completed,result:self:1"
+	for _, row := range []struct {
+		name string
+		fail error
+	}{
+		{name: "the sync succeeds"},
+		{name: "the sync fails", fail: errors.New("input/output error")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			files, loss := &journalFiles{}, &powerLoss{fail: row.fail}
+			r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+				cfg.journalFile, cfg.rewriteEvery, cfg.syncTranscript = files.open, 1, loss.sync
+			}, "-p", "--resume", sessionID)
+			transcript := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
+			for _, send := range []map[string]any{marked("send", dispatchUUID, script), marked("later", otherUUID, script)} {
+				inbox := r.dialInbox()
+				inbox.writeLine(send)
+				if got := inbox.answer(); got != (InboxAnswer{ID: send["id"].(string), OK: true}) {
+					t.Fatalf("%s got %+v, want taken", send["id"], got)
+				}
+			}
+			take := func(uuid string) bool { return r.journalHolds(JournalTake, uuid) != nil }
+			if row.fail == nil {
+				r.waitFor("a rewrite to settle the Send's take by its synced row", func() bool { return !take(dispatchUUID) })
+			} else {
+				r.logged("the native transcript could not be synced at " + transcript)
+				// The journal writes the later turn's seal only once the rewrite after that turn's
+				// take, whose read found the later row, has ended.
+				r.waitFor("the later turn's seal", func() bool {
+					return slices.ContainsFunc(r.journalOf(JournalSealed), func(record JournalRecord) bool {
+						return slices.Contains(record.Handovers, JournalAttempt{ID: "later", UUID: otherUUID})
+					})
+				})
+				if !take(dispatchUUID) {
+					t.Fatal("a rewrite settled the Send's take by a row whose sync failed")
+				}
+				if n := loss.attemptsAt(transcript); n != 1 {
+					t.Fatalf("the bridge fsynced the transcript %d times, want once: a failed sync is not tried again", n)
+				}
+			}
+			again := r.crashed(files, nil, func(cfg *Config) {
+				if data, kept := loss.after(transcript); kept {
+					writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"), string(data))
+				}
+			})
+			offered := again.dialInbox()
+			offered.writeLine(marked("send", dispatchUUID, script))
+			if got := offered.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+				t.Fatalf("the Send's redelivery got %+v, want taken", got)
+			}
+			if n := again.writes(dispatchUUID); n != 0 {
+				t.Fatalf("after the power loss the restart handed the Send over %d times: its take and its row were both lost", n)
+			}
+			again.quiet()
+		})
 	}
 }

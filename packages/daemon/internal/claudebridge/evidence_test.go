@@ -452,7 +452,7 @@ func TestAFoldAttachmentTakesTheAttemptItsSourceUUIDNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	const attempt, internal = "8721e9eb-e8fe-4319-86f4-64847a395353", "ed9fb8ee-848d-4e7b-a1ca-c8d459f32e75"
-	rows, _, _, _, err := nativeFixture(t, string(recorded)).nativeWrites(nil)
+	rows, _, _, _, err := nativeFixture(t, string(recorded)).nativeWrites(nil, nil)
 	written := rows.written
 	if err != nil {
 		t.Fatal(err)
@@ -473,7 +473,7 @@ func TestNoQueueOperationLastPromptOrDropLineIsATake(t *testing.T) {
 		`{"type":"last-prompt","lastPrompt":"the Send's words","leafUuid":"` + dispatchUUID + `"}`,
 		`{"type":"system","subtype":"informational","uuid":"` + dispatchUUID + `","content":"Original prompt: the Send's words","prompt_submit_outcome":{"kind":"blocked_by_hook","prompt_kept":false}}`,
 	} {
-		rows, _, _, _, err := nativeFixture(t, row+"\n").nativeWrites(nil)
+		rows, _, _, _, err := nativeFixture(t, row+"\n").nativeWrites(nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
