@@ -55,7 +55,8 @@
       "Cores.Daemon.WorkflowDeliveryReach",
       "Cores.Daemon.WorkflowDeliveryStopRoute",
       "Cores.Daemon.WorkflowDeliveryStop",
-      "Cores.Daemon.Faults.WorkflowDeliveryBinding"
+      "Cores.Daemon.Faults.WorkflowDeliveryBinding",
+      "Cores.Daemon.Faults.WorkflowStart"
     ],
     "archive": "Cores.Daemon.WorkflowDeliveryLink"
   },
@@ -490,6 +491,31 @@
       "name": "Daemon.Faults.WorkflowDeliveryNotice.dropped_carry_refutes_sufficient",
       "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
       "test": "TestLean_dropped_carry_refutes_sufficient"
+    },
+    {
+      "name": "Daemon.workPoint_start_order",
+      "module": "Cores.Daemon.Workflow",
+      "test": "TestLean_workPoint_start_order"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowStart.start_cases",
+      "module": "Cores.Daemon.Faults.WorkflowStart",
+      "test": "TestLean_start_cases"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowStart.free_core_closes_started_then_owes_and_opens",
+      "module": "Cores.Daemon.Faults.WorkflowStart",
+      "test": "TestLean_free_core_closes_started_then_owes_and_opens"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowStart.owner_first_refuted",
+      "module": "Cores.Daemon.Faults.WorkflowStart",
+      "test": "TestLean_owner_first_refuted"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowStart.close_without_owe_refuted",
+      "module": "Cores.Daemon.Faults.WorkflowStart",
+      "test": "TestLean_close_without_owe_refuted"
     }
   ],
   "faults": [
@@ -522,6 +548,46 @@
       "kind": "go",
       "test": "TestWorkflowDeliveryComparisonRejectsDroppedRefusal",
       "refutes": "TestWorkflowDeliveryStepAgreesWithLean"
+    },
+    {
+      "id": "go-start-owner-before-core",
+      "kind": "go",
+      "test": "TestWorkflowStartWorkPointFaultControls/owner_before_core",
+      "refutes": "TestWorkflowStartWorkPoint"
+    },
+    {
+      "id": "go-start-close-without-owe",
+      "kind": "go",
+      "test": "TestWorkflowStartWorkPointFaultControls/close_without_owe",
+      "refutes": "TestWorkflowStartWorkPoint"
+    },
+    {
+      "id": "go-composed-start-owner-before-core",
+      "kind": "go",
+      "test": "TestWorkflowStepAgreesWithLean_PlantedFault/start_work_point_faults/owner_before_core",
+      "refutes": "TestWorkflowStepAgreesWithLean"
+    },
+    {
+      "id": "go-composed-start-close-without-owe",
+      "kind": "go",
+      "test": "TestWorkflowStepAgreesWithLean_PlantedFault/start_work_point_faults/close_without_owe",
+      "refutes": "TestWorkflowStepAgreesWithLean"
+    },
+    {
+      "id": "workflow-start-owner-first",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowStart",
+      "refutes": "Daemon.Faults.WorkflowStart.start_cases",
+      "witness": "Daemon.Faults.WorkflowStart.owner_first_refuted",
+      "test": "TestLean_owner_first_refuted"
+    },
+    {
+      "id": "workflow-start-close-without-owe",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowStart",
+      "refutes": "Daemon.Faults.WorkflowStart.start_cases",
+      "witness": "Daemon.Faults.WorkflowStart.close_without_owe_refuted",
+      "test": "TestLean_close_without_owe_refuted"
     },
     {
       "id": "workflow-delivery-publish",

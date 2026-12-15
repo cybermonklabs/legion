@@ -326,6 +326,13 @@ def emit (st : Stepping) (e : Effect) : Core.EffectID × Stepping :=
   let e := { e with id := st.s.lastEffect }
   (e.id, { st with effects := st.effects ++ [e] })
 
+def forgetRunningAgent (st : Stepping) (task : String) : Stepping :=
+  if !st.s.runningAgentsKnown then st
+  else
+    let (i, found) := taskIndex (st.s.runningAgents.map fun a => { (default : Task) with id := a.task }) task
+    if found then { st with s.runningAgents := st.s.runningAgents.take i ++ st.s.runningAgents.drop (i + 1) }
+    else st
+
 def refuse (st : Stepping) (status : Int64) (code words : String) : State × List Effect :=
   let (_, st) := emit st { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words } }
   (st.s, st.effects)

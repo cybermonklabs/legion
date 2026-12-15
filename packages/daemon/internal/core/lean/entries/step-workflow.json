@@ -568,6 +568,12 @@
   ],
   "faults": [
     {
+      "id": "go-unrelated-task-moot",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_UnrelatedMootFault",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
       "id": "open-on-resend-open-once",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.OpenOnResend",
@@ -818,6 +824,24 @@
       "id": "go-merge-key",
       "kind": "go",
       "test": "TestStepAgreesWithLean_PlantedFault/go_merge_key",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-agent-wait-since",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_agent_wait_since",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-from-agent-wait",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_from_agent_wait",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-started-waiter-kept",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_started_waiter_kept",
       "refutes": "TestStepAgreesWithLean"
     },
     {
