@@ -300,7 +300,7 @@ func attachAskBacklinkCounts(ctx context.Context, q queryer, who model.Actor, as
 	if len(asks) == 0 {
 		return nil
 	}
-	counts, err := refs.BacklinkCounts(ctx, q, who, "ask", distinctAskIDs(asks), refs.AskBacklinkExclusions)
+	counts, err := refs.BacklinkCounts(readsHeldToCarried(ctx), q, who, "ask", distinctAskIDs(asks), refs.AskBacklinkExclusions)
 	if err != nil {
 		return err
 	}
@@ -358,7 +358,7 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, askIDs []string) (func(), error) {
 	counts := map[string]int{}
 	partIDs := make([]refs.AskIDs, len(asks))
-	err := refs.QueueBacklinkCounts(ctx, b, who, "ask", askIDs, refs.AskBacklinkExclusions, counts)
+	err := refs.QueueBacklinkCounts(readsHeldToCarried(ctx), b, who, "ask", askIDs, refs.AskBacklinkExclusions, counts)
 	refs.QueueAskPartIDs(b, asks, partIDs)
 	return func() {
 		applyAskBacklinkCounts(asks, counts)

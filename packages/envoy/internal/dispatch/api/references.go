@@ -284,6 +284,19 @@ func readsHeldTo(ctx context.Context, viewer model.Viewer) context.Context {
 	return refs.WithViewer(ctx, viewer)
 }
 
+// readsHeldToCarried is ctx holding every read of the graph made under it to the viewer the sight
+// gate carried on it (viewerFrom, through readsHeldTo): the backlink counts a read of issues or asks
+// carries, so an edge from a node of a project the caller does not see raises no count. A ctx that
+// carries no viewer is left as it stands: a read no gate resolved a viewer for, as the live socket's
+// replay of events, which reads as no person (replayThrough), counts as every count did before a
+// project could be private, which a viewer that sees nothing would change for every caller.
+func readsHeldToCarried(ctx context.Context) context.Context {
+	if viewer, held := viewerFrom(ctx); held {
+		return readsHeldTo(ctx, viewer)
+	}
+	return ctx
+}
+
 // graphNodeText is the key readGraphFootnotes reads the queried node's own text under, in the one
 // call that reads it with each edge's excerpt under the edge's index, which is never negative.
 const graphNodeText = -1

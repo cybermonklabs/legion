@@ -14,7 +14,7 @@ func issueCommentBlockArm(target backlinkTarget, exclude string) string {
 		)
 		select r.to_id from links r join current_blocks b
 			on b.comment_id = r.comment_id and b.block_id = r.block_id
-		where ` + issueCommentBlockVisibility() + `
+		where ` + issueCommentBlockVisibility() + target.seenFrom(ItemComment.BlockKind(), `r.from_node`) + `
 	) r`
 }
 
@@ -50,5 +50,5 @@ func heldIssueMentionsArm(target backlinkTarget, exclude string) string {
 	)
 	offset 0`
 	return `select r.to_id from (` + rows + `) r where ` +
-		VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen)
+		VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen) + target.seenOf(`r.from_kind`, `r.from_id`, false)
 }

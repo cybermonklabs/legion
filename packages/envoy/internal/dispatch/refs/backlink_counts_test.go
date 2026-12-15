@@ -731,7 +731,7 @@ func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 				// statement of its own (backlinkCountStatement). An arm that lost its index
 				// in one of them would be unkeyed for half the counts Dispatch runs.
 				for shapeIndex, shape := range backlinkAddressShapes(ids) {
-					statement, ok := backlinkCountSQL(toKind, exclusions, shape.one)
+					statement, ok := backlinkCountSQL(toKind, exclusions, shape.one, "")
 					if !ok {
 						t.Fatalf("no arms declared for %s, the kind nodeRegistry resolves", toKind)
 					}
