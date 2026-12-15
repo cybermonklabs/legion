@@ -34,7 +34,7 @@ theorem read_facts :
 theorem not_unasked (m : List Effect) (hm : m = [])
     (h : AttestRule readCase 0 (readCase.s.tasks.getD 0 default) m) : False := by
   unfold AttestRule at h
-  obtain ⟨-, -, -, -, -, h6⟩ := h
+  obtain ⟨-, -, -, -, -, h6, -⟩ := h
   obtain ⟨f, hf, -⟩ := h6 (by decide) (by decide +kernel)
   subst hm
   simp [readCase, completeCase] at hf
