@@ -11,4 +11,5 @@ go_test(
     name = "testparallel_test",
     srcs = ["testparallel_test.go"],
     embed = [":testparallel"],
+    tags = ["native-envoy-go"],
 )

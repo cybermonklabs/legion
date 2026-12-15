@@ -71,7 +71,12 @@ WEB_BUILDS = [
     ("bundle", "packages/dispatch", "web/vite.config.ts", ["--target", "bun", "--packages", "external"]),
 ]
 
+# gen-api's bundle follows imports; buildApi runs the generator into scratch and reports the
+# committed OpenAPI entries it opens while assembling both versions.
 STAGES = [
+    ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "bun packages/contracts/scripts/gen-api.ts",
+     [("bundle", "packages/contracts", "scripts/gen-api.ts", ["--target", "bun"]),
+      ("reported", "packages/contracts", "scripts/gen-api.ts", ["buildApi"])]),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "dist/envoy.js", PI_ENVOY_BUILDS),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "dist/legion.js", PI_LEGION_BUILDS),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "scripts/build.ts --out", CLAUDE_ENVOY_BUILDS),

@@ -110,7 +110,7 @@ func (f *fakeReads) FailedTargets(ctx context.Context, _ string, run mergebot.Gr
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return mergebot.RunFailures{Files: f.files[run.ID]}, nil
+	return mergebot.RunFailures{Jobs: failureEntries(f.files[run.ID]...)}, nil
 }
 
 func (f *fakeReads) Changes(ctx context.Context, _ string, number int, head string) (mergebot.MemberChange, error) {
@@ -360,6 +360,20 @@ func storedHead(t *testing.T, pool *store.Pool, repo string, number int, head, s
 	}
 }
 
+// storedLegacySpelling stores pull request number of repo merged at head at mergedAt with plain
+// SQL, under that exact spelling of the repository. delivery.UpsertPullRequestHead lands a write on
+// the spelling already stored, so only plain SQL keeps a second spelling of one pull request: the
+// duplicate StoredMerge answers as ambiguous.
+func storedLegacySpelling(t *testing.T, pool *store.Pool, repo string, number int, head string, mergedAt time.Time) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at, merge_commit_sha, merged_at)
+		values ($1, $2, $3, $4, $5, 'merged', $6, $6, $7, $6)`,
+		repo, number, head, fmt.Sprintf("legion/work-%d", number), botBranch, mergedAt, fmt.Sprintf("merge%035d", number)); err != nil {
+		t.Fatalf("store %s#%d at %.7s under a second spelling: %v", repo, number, head, err)
+	}
+}
+
 // storedMergeFailure is the bot's store whose read of a stored merge fails.
 type storedMergeFailure struct{ mergebot.BotStore }
 
@@ -393,8 +407,9 @@ func TestAStoredMergeAtTheEndedHeadLandsWithoutAPullRequestRead(t *testing.T) {
 		head, state string
 		at          time.Time
 		mergedAt    *time.Time
+		legacy      bool
 	}
-	merged := row{botRepo, number, head, "merged", mergedAt, &mergedAt}
+	merged := row{repo: botRepo, number: number, head: head, state: "merged", at: mergedAt, mergedAt: &mergedAt}
 	for _, tc := range []struct {
 		name       string
 		stored     []row
@@ -408,21 +423,21 @@ func TestAStoredMergeAtTheEndedHeadLandsWithoutAPullRequestRead(t *testing.T) {
 		{name: "merged at the head", stored: []row{merged}, github: landed, evidence: "stored", want: landedInG},
 		{name: "merged at the head after an incomplete queue read", stored: []row{merged}, incomplete: true,
 			github: landed, evidence: "stored", want: mergebot.Outcome{Number: number, Kind: mergebot.OutcomeLanded, At: mergedAt}},
-		{name: "merged at the head under GitHub's spelling of the repository", stored: []row{{spelled, number, head, "merged", mergedAt, &mergedAt}},
+		{name: "merged at the head under GitHub's spelling of the repository", stored: []row{{repo: spelled, number: number, head: head, state: "merged", at: mergedAt, mergedAt: &mergedAt}},
 			github: landed, evidence: "stored", want: landedInG},
 		{name: "no stored row", github: landed, read: true, evidence: "recovered", want: landedInG},
-		{name: "open at the head", stored: []row{{botRepo, number, head, "open", opened, nil}}, github: landed, read: true, evidence: "recovered", want: landedInG},
-		{name: "merged without its merge time", stored: []row{{botRepo, number, head, "merged", mergedAt, nil}}, github: landed, read: true,
+		{name: "open at the head", stored: []row{{repo: botRepo, number: number, head: head, state: "open", at: opened}}, github: landed, read: true, evidence: "recovered", want: landedInG},
+		{name: "merged without its merge time", stored: []row{{repo: botRepo, number: number, head: head, state: "merged", at: mergedAt}}, github: landed, read: true,
 			evidence: "recovered", want: landedInG},
-		{name: "closed without a merge", stored: []row{{botRepo, number, head, "closed", gone, nil}}, github: unmerged, read: true,
+		{name: "closed without a merge", stored: []row{{repo: botRepo, number: number, head: head, state: "closed", at: gone}}, github: unmerged, read: true,
 			evidence: "fallback reason=no_merge_at_head", want: leftG},
-		{name: "merged at a later head", stored: []row{{botRepo, number, later, "merged", laterMerge, &laterMerge}},
+		{name: "merged at a later head", stored: []row{{repo: botRepo, number: number, head: later, state: "merged", at: laterMerge, mergedAt: &laterMerge}},
 			github: mergebot.PullRequestState{Head: later, Merged: true, MergedAt: laterMerge}, read: true, evidence: "fallback reason=no_merge_at_head", want: leftG},
-		{name: "merged in another repository", stored: []row{{"cybermonklabs/other", number, head, "merged", mergedAt, &mergedAt}}, github: unmerged, read: true,
+		{name: "merged in another repository", stored: []row{{repo: "cybermonklabs/other", number: number, head: head, state: "merged", at: mergedAt, mergedAt: &mergedAt}}, github: unmerged, read: true,
 			evidence: "fallback reason=no_merge_at_head", want: leftG},
-		{name: "another pull request merged at the head", stored: []row{{botRepo, number + 1, head, "merged", mergedAt, &mergedAt}}, github: unmerged, read: true,
+		{name: "another pull request merged at the head", stored: []row{{repo: botRepo, number: number + 1, head: head, state: "merged", at: mergedAt, mergedAt: &mergedAt}}, github: unmerged, read: true,
 			evidence: "fallback reason=no_merge_at_head", want: leftG},
-		{name: "two spellings of the repository hold the head", stored: []row{merged, {spelled, number, head, "merged", otherMerge, &otherMerge}},
+		{name: "two spellings of the repository hold the head", stored: []row{merged, {repo: spelled, number: number, head: head, at: otherMerge, legacy: true}},
 			github: landed, read: true, evidence: "fallback reason=ambiguous", want: landedInG},
 		{name: "the stored merge cannot be read", stored: []row{merged}, storeFails: true, github: landed, read: true,
 			evidence: "fallback reason=store_error", want: landedInG},
@@ -434,6 +449,10 @@ func TestAStoredMergeAtTheEndedHeadLandsWithoutAPullRequestRead(t *testing.T) {
 			gh := newFakeReads(t)
 			gh.pulls[number] = tc.github
 			for _, r := range tc.stored {
+				if r.legacy {
+					storedLegacySpelling(t, pool, r.repo, r.number, r.head, r.at)
+					continue
+				}
 				storedHead(t, pool, r.repo, r.number, r.head, r.state, r.at, r.mergedAt)
 			}
 			queueRead(t, pool, botRepo, botPassAt.Add(-30*time.Minute), group("g", 1, number))

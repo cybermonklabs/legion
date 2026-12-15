@@ -5,9 +5,10 @@
 # script makes no GitHub call, and reads every fact from its environment, so a test drives it from
 # fixtures with no network. It has two modes, one per act.
 #
-# The started mode, RUN_ID and HEAD_BRANCH set, for ci.yaml's cancel-started job. What there is
-# to cancel: the queue builds a newer group for a pull request when it rebuilds after a change
-# below it, and the older group then tests a tree that will not land while its ci.yaml
+# The started mode, RUN_ID and HEAD_BRANCH set, for targets' non-gating step "Cancel the
+# merge-group runs the queue replaced" in ci.yaml. What there is to cancel: the queue builds a
+# newer group for a pull request when it rebuilds after a change below it, and the older group
+# then tests a tree that will not land while its ci.yaml
 # merge-group run, which nothing cancels, runs to the end. That runner time is what the act takes
 # back. A group that can no longer merge because the group below it failed is the queue's own to
 # rebuild.
@@ -117,9 +118,9 @@
 # the commit READ_SECOND names for that base branch, or nothing. The removal act needs both before
 # its decision, and takes them from here, so the act and the decision read a branch name and a ref
 # line one way.
-# Its tests are in merge-group-cancels.test.sh, which ci.yaml's test job runs: every case of
-# .github/merge-group-cancels.cases.json, the table of cases this decision is held to, and the
-# cases of its environment.
+# Its harness is //.github/scripts:merge_group_cancels_test; find the label in ordinary/bep.json
+# across bazel-bep-* artifacts, then its retained test.log and test.xml. It runs every case of
+# .github/merge-group-cancels.cases.json and the cases of its environment.
 set -euo pipefail
 shopt -s inherit_errexit
 

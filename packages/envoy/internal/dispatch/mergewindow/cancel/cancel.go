@@ -3,7 +3,7 @@
 // intake records before it acknowledges each message (RecordEvent), and the force-cancels the
 // cancel worker asks GitHub for (RecordAttempt, RecordAnswer). Its two tables are migration
 // 20261206044103's, merge_group_cancel_events and merge_group_cancel_calls, with the asking run's
-// columns migration 20261215035848 adds to the events, and no other package sends a statement to
+// columns migration 20261215220539 adds to the events, and no other package sends a statement to
 // either.
 //
 // Every function but RecordEvent is one statement on the pool it is given, so a worker holds no

@@ -1,0 +1,21 @@
+-- 20261215220541_architecture_sources_cover_checked_at.up.sql — the moment the import pass last
+-- found an architecture source covered by a push's import.
+--
+-- The import pass that runs every five minutes (architecture.Run) leaves out, for up to an hour, a
+-- source a push's import covers (push_synced_at, migration 20261215220537), so that source's
+-- last_sync_at, the moment Dispatch last read its branch from GitHub, stops moving while pushes keep
+-- its model current. Each pass that leaves such a source out sets this column to the moment it
+-- judged the cover (architecture.Importer.ListEnabled), and the architecture tree answers, as the
+-- source's trusted_at, the newer of this column and last_sync_at while the cover stands
+-- (architecture.TreeSourceColumns). So the Architecture page trusts a covered source while the pass
+-- runs, and calls it stale once two passes' time has gone by with no pass. A push clears the column
+-- with the cover (architecture.Importer.Pushed). It is null until a pass finds the source covered.
+--
+-- Adding a nullable column with no default writes the catalog alone, so it holds the table's ACCESS
+-- EXCLUSIVE lock for milliseconds and rewrites no row. The release before this one neither reads
+-- nor writes the column, so it serves beside it unchanged, and each of its writes of last_sync_at
+-- ends the cover the column vouches for.
+--
+-- Its identifier is the UTC moment it was written, as `migrationid` requires of every migration
+-- past the numbered series, which closed at 0161.
+alter table architecture_sources add column cover_checked_at timestamptz;
