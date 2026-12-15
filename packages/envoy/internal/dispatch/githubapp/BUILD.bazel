@@ -115,3 +115,11 @@ exports_files(
         "//packages/envoy/internal/dispatch/delivery:__pkg__",
     ],
 )
+
+# .github/scripts/ci-route.test.sh routes the request DispatchStagingWorkflow sends through ci.yaml
+# and ci-route.sh.
+# keep
+exports_files(
+    ["testdata/staging-dispatch-request.json"],
+    visibility = ["//.github/scripts:__pkg__"],
+)

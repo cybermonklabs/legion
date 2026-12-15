@@ -1318,5 +1318,60 @@ class StagingRunsWhatAMergeGroupRuns(unittest.TestCase):
                                 for key in self.unexcused(keys)), (name, self.unexcused(keys)))
 
 
+class BotDispatchRequest(unittest.TestCase):
+    """The merge bot starts all its CI with githubapp.DispatchStagingWorkflow, whose request
+    TestDispatchStagingWorkflowReturnsStartedRun holds equal to REQUEST: on a staging ref for a
+    staging, and on a merge group's ref for a final tree no staging tested. Its exact inputs, typed
+    as ci.yaml declares them (GitHub reads the string "true" of a boolean input as true), take the
+    group route on both refs, start the group route's jobs, and title the run `merge-bot check
+    <intent>`, which merge-bot-check's stagingTitle matches; the same inputs without
+    merge-bot-staging, the tree check's old dispatch, are refused."""
+
+    REQUEST = REPO / "packages/envoy/internal/dispatch/githubapp/testdata/staging-dispatch-request.json"
+    CHECKER = REPO / "packages/envoy/cmd/merge-bot-check/staging.go"
+    MERGE_GROUP_REF = f"refs/heads/gh-readonly-queue/main/pr-42-{'4' * 40}"
+
+    def request(self, document):
+        request = json.loads(self.REQUEST.read_text())
+        triggers = document.get("on", document.get(True)) or {}
+        declared = (triggers.get("workflow_dispatch") or {}).get("inputs") or {}
+        inputs = {}
+        for name, value in request["inputs"].items():
+            kind = (declared.get(name) or {}).get("type")
+            self.assertIsNotNone(kind, f"ci.yaml declares no input {name}")
+            if kind == "boolean":
+                self.assertIn(value, ("true", "false"), name)
+                value = value == "true"
+            inputs[name] = value
+        ref = request["ref"]
+        return inputs, ref if ref.startswith("refs/") else f"refs/heads/{ref}"
+
+    def test_the_bots_request_takes_the_group_route_with_its_title(self):
+        document = load(CI_TEXT)
+        inputs, staging_ref = self.request(document)
+        self.assertTrue(staging_ref.startswith("refs/heads/automation/merge-bot/"), staging_ref)
+        found = re.search(r"var stagingTitle = regexp\.MustCompile\(`([^`]+)`\)", self.CHECKER.read_text())
+        self.assertIsNotNone(found, f"{self.CHECKER} declares no stagingTitle")
+        title = re.compile(found.group(1))
+        for ref in (staging_ref, self.MERGE_GROUP_REF):
+            with self.subTest(ref=ref):
+                case = Case("the bot's request", "workflow_dispatch", ref, actor="merge-bot[bot]", inputs=inputs, route="group")
+                self.assertTrue(case.bot)
+                self.assertEqual(mismatches(document, case), [])
+                named = interpolate(document["run-name"], Evaluator(case.context(document)))
+                self.assertEqual(named, f"merge-bot check {inputs['merge-bot-intent']}")
+                self.assertIsNotNone(title.fullmatch(named), named)
+
+    def test_the_request_without_merge_bot_staging_is_refused(self):
+        # The tree check's old dispatch sent the intent and the base without merge-bot-staging.
+        document = load(CI_TEXT)
+        inputs, _ = self.request(document)
+        del inputs["merge-bot-staging"]
+        case = Case("the old tree dispatch", "workflow_dispatch", self.MERGE_GROUP_REF, actor="merge-bot[bot]",
+                    inputs=inputs, refusal="merge-bot-intent needs merge-bot-staging true")
+        self.assertEqual(mismatches(document, case), [])
+        self.assertNotEqual(case.run_route(document).returncode, 0)
+
+
 unittest.main(argv=[sys.argv[0]], verbosity=2)
 PY

@@ -1776,8 +1776,9 @@ exports_files(
 # and through each job condition of ci.yaml (and of the two native leg workflows it calls) with the
 # shared evaluator, the broken copies that must disagree, ci-ok's verdict over fixtures of its
 # needs, the jobs each route starts with each test job at its most legs (targets.py's JOBS), the
-# steps an empty leg runs, and every step and composite-action step a merge group runs that the
-# merge bot's dispatch runs too.
+# steps an empty leg runs, every step and composite-action step a merge group runs that the
+# merge bot's dispatch runs too, and the bot's exact dispatch request (githubapp's golden) routed
+# and titled as merge-bot-check's stagingTitle reads it.
 harness_test(
     name = "ci_route_test",
     src = "ci-route.test.sh",
@@ -1787,6 +1788,8 @@ harness_test(
         "workflow_expressions.py",
         "//.github/actions:tree",
         "//:github_workflows",
+        "//packages/envoy/cmd/merge-bot-check:staging.go",
+        "//packages/envoy/internal/dispatch/githubapp:testdata/staging-dispatch-request.json",
     ],
 )
 

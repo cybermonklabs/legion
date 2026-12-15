@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -218,7 +219,25 @@ func TestCheckRunsAtReadsEachRunsExternalID(t *testing.T) {
 	}
 }
 
+// The request DispatchStagingWorkflow sends is exactly testdata/staging-dispatch-request.json,
+// which .github/scripts/ci-route.test.sh (BotDispatchRequest) routes through ci.yaml's targets job
+// and ci-route.sh on a staging ref and on a merge group's.
 func TestDispatchStagingWorkflowReturnsStartedRun(t *testing.T) {
+	data, err := os.ReadFile("testdata/staging-dispatch-request.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var golden struct {
+		Ref    string            `json:"ref"`
+		Inputs map[string]string `json:"inputs"`
+	}
+	var want map[string]any
+	if err := json.Unmarshal(data, &golden); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &want); err != nil {
+		t.Fatal(err)
+	}
 	var body map[string]any
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -227,13 +246,12 @@ func TestDispatchStagingWorkflowReturnsStartedRun(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = fmt.Fprint(w, `{"workflow_run_id":123,"run_url":"https://example.test/run/123"}`)
 	})
-	run, err := client.DispatchStagingWorkflow(t.Context(), "actions-token", "acme", "web", "automation/merge-bot/unique/1", "base", "019404f0-0000-7000-8000-000000000001")
+	run, err := client.DispatchStagingWorkflow(t.Context(), "actions-token", "acme", "web", golden.Ref, golden.Inputs["migration-base"], golden.Inputs["merge-bot-intent"])
 	if err != nil || run != 123 {
 		t.Fatalf("started run = %d, %v", run, err)
 	}
-	want := map[string]any{"ref": "automation/merge-bot/unique/1", "inputs": map[string]any{"migration-base": "base", "merge-bot-staging": "true", "merge-bot-intent": "019404f0-0000-7000-8000-000000000001"}, "return_run_details": true}
 	if !reflect.DeepEqual(body, want) {
-		t.Fatalf("dispatch body=%v, want %v", body, want)
+		t.Fatalf("dispatch body=%v, want testdata/staging-dispatch-request.json's %v", body, want)
 	}
 }
 func TestDispatchStagingWorkflowRefusesUnidentifiedRun(t *testing.T) {
