@@ -116,10 +116,12 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.Ke
 // watcher's Rewatch opens the bucket again with the same waits (startWatch). The caller's context
 // and loss of the connection the write went out on also bound a write (RecordWithin,
 // bus.BoundedOn). The open's shorter wait is for the attempt a start waits on, not the work that
-// follows. An error names the request that failed: the first lookup ("look up the known-session
-// bucket") or the open of the serving handle ("open the known-session bucket's serving handle"),
-// which the store's "bucket is not open" WARN carries; the errors they wrap stay matchable
-// (errors.Is), a missing bucket's and a refused grant's among them.
+// follows. Two of the open's errors name the request that failed: a lookup that failed for any
+// reason but a missing bucket ("look up the known-session bucket"), and the open of the serving
+// handle ("open the known-session bucket's serving handle"), which the store's "bucket is not
+// open" WARN carries; the errors they wrap stay matchable (errors.Is), a refused grant's among
+// them. A bucket the server says it does not hold, which bus.EnsureKeyValue reports, and a
+// JetStream context this function cannot build carry no prefix of their own.
 func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWait, serveWait time.Duration) (bus.KeyValue, error) {
 	opening, err := knownJetStream(conn, openWait)
 	if err != nil {
