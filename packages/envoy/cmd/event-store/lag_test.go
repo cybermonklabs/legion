@@ -132,8 +132,8 @@ func busInsertsSince(c *fakeCluster, n int) []fakeInsert {
 	return c.inserts(fakeBus)[n:]
 }
 
-// requireRows fails the test unless every insert carried rows rows and there is at least one:
-// the case relies on one read being one batch.
+// requireRows fails the test unless there is an insert and each carried exactly the given number
+// of rows: the case relies on one read being one batch.
 func requireRows(t *testing.T, what string, inserts []fakeInsert, rows int) {
 	t.Helper()
 	if len(inserts) == 0 {
@@ -160,7 +160,7 @@ func blockNextBusPart(c *fakeCluster, r *fakeReplica) {
 }
 
 // lagDriver runs p's loop one step at a time, as roundLoop does: setup when no step ran or the
-// last one failed, then one step. Its tail runs only when the test calls tailRounds.
+// last one failed, then one step. The tail runs only when the test calls the writer's tailRound.
 type lagDriver struct {
 	t     *testing.T
 	ctx   context.Context

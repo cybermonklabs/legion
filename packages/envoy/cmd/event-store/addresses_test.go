@@ -69,3 +69,45 @@ func TestTwoAddressesOfOneReplicaStopTheWriter(t *testing.T) {
 		})
 	}
 }
+
+// Two addresses of one replica, the second down at start: the writer starts and stores on the
+// first under rule 7. Once the twin answers, the next round's replica check reads its macro,
+// finds it taken and stops the writer, naming both addresses, before the round inserts anything.
+func TestTwinAddressThatAnswersLateStopsTheWriter(t *testing.T) {
+	ctx := context.Background()
+	url := testnats.URL(t)
+	nc := testnats.Connect(t, url)
+	defer nc.Close()
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notificationStream(t, js, "late-twin")
+	cluster := newFakeCluster(t)
+	first, twin := cluster.replica("first"), cluster.replica("first")
+	twin.down()
+	w := stepWriter(t, js, url, defaultTiming(), first, twin)
+	if err := w.setup(ctx); err != nil {
+		t.Fatalf("setup with the twin address down: %v; want it to start on the first", err)
+	}
+	publishAll(t, js, "notifications.legion.p.state", "a-1")
+	if _, err := w.round(ctx); err != nil {
+		t.Fatalf("a round with the twin address down: %v", err)
+	}
+	if id, raws := w.ch.identity(1), first.raws(); id != (replicaIdentity{}) || raws["a-1"] != 1 {
+		t.Fatalf("the twin address, down, has identity %+v and the first holds %v; want none and a-1: the case judges nothing", id, raws)
+	}
+	twin.up()
+	publishAll(t, js, "notifications.legion.p.state", "a-2")
+	before := len(cluster.inserts(""))
+	_, err = w.round(ctx)
+	if !errors.As(err, new(stopError)) || !addressNamesEach(err.Error(), first.URL(), twin.URL()) {
+		t.Fatalf("the round once the twin answers returned %v; want rule 1's stop naming %s and %s", err, first.URL(), twin.URL())
+	}
+	if after := len(cluster.inserts("")); after != before {
+		t.Fatalf("the writer sent %d inserts in the round that found the twin; want none", after-before)
+	}
+	if err := w.ch.recheck(ctx); !errors.As(err, new(stopError)) || w.view().stopped == nil {
+		t.Fatalf("the recheck over the same addresses returned %v and the stop reads %v; want the writer still stopped", err, w.view().stopped)
+	}
+}
