@@ -464,6 +464,10 @@ const stubProjects = [
 ] satisfies Project[];
 
 export default defineConfig({
+  // Playwright fills CI metadata separately from Git capture; a reused shard report must not
+  // claim the commit or run that populated the cache.
+  captureGitInfo: { commit: false, diff: false },
+  metadata: process.env.DISPATCH_E2E_LEG_ROWS_DIR ? { ci: {} } : undefined,
   testDir: ".",
   testMatch: /.*\.e2e\.ts/,
   // Default ignore list for projects without their own `testIgnore` so stubbed specs run only in
