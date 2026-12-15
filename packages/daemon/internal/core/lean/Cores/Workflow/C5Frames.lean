@@ -145,13 +145,24 @@ def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ t ∈ s.tasks, t.id = task ∧ ((stepAt t place).1.phase = Retro ∨
     (stepAt t place).1.phase = Merging ∧ (t.line.any fun step => step.phase == Retro) = false)
 
-/-- A `head_failed` at the head of task `hf.task` (design row 1 of INFRA-3570, the copy's `headFailed`) enters that
-task where a failed step that names no step returns it (`returnPlace`), or a task it reads at its last
-implementation, where that input goes back. -/
+/-- The `head_failed` `hf` names its task's current head (the copy's `headFailed` guard): the task is the state's,
+the tree does not linger, the head is the task's own pull request's head, and the task runs or waits for attestation
+at a step of its line. -/
+def HeadFailedCurrent (s : State) (hf : HeadFailed) : Prop :=
+  let T := s.tasks.getD (taskIndex s.tasks hf.task).1 default
+  (taskIndex s.tasks hf.task).2 = true ∧ s.lingers = false ∧ hf.head ≠ "" ∧ hf.head = T.pullHead ∧
+    (T.state = TaskRunning ∨ T.state = TaskPassed) ∧ (stepAt T T.«at»).2 = true
+
+/-- A `head_failed` at the current head of task `T` (design row 1 of INFRA-3570, the copy's `headFailed`) enters `T`,
+where `T` implements, at the place a failed step that names no step returns it (`returnPlace`); or, where `T`
+implements nothing, a task `T` reads that may go back (`returnable`), at its last implementation. -/
 def HeadFailedEntry (s : State) (hf : HeadFailed) (task : String) (place : Int64) : Prop :=
   let T := s.tasks.getD (taskIndex s.tasks hf.task).1 default
-  task = T.id ∧ place = (returnPlace T 0).1 ∨
-    task ∈ implementationInputs s.tasks T ∧ ∃ input ∈ s.tasks, input.id = task ∧ place = lastImplementation input
+  HeadFailedCurrent s hf ∧
+    (implements T = true ∧ task = T.id ∧ place = (returnPlace T 0).1 ∨
+      implements T = false ∧ task ∈ implementationInputs s.tasks T ∧
+        ∃ input ∈ s.tasks, input.id = task ∧ returnable input = true ∧ lastImplementation input ≠ 0 ∧
+          place = lastImplementation input)
 
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request

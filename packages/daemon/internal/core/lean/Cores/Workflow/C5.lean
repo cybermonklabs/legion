@@ -2,7 +2,7 @@ import Cores.Workflow.C5Frames
 import Cores.Workflow.C5Reach
 import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.PullRequestMergeWitness
-import Cores.Workflow.Rows.Inputs
+import Cores.Workflow.Rows.InputsOf
 
 /-!
 # Contract C5 over the workflow core: an obligation opened once, closed at its outcome, mooted at its withdrawal
@@ -29,12 +29,13 @@ and every event:
   agent-available fact of the state's generation or at that start's work point.
 - (c) `moot_only_at_withdrawal`: a `Moot` comes only at a withdrawing event (a report, a pull request
   event, an agent-available fact, a withdrawal of held starts, a held start's work point, an `AwaitAgent`,
-  a `Settle` or a `SettleStart`). A `Moot` of kind `step` names a task owed before the step or by an owe
-  effect in it, by `Core.EntrySuperseded` where the
+  a `Settle`, a `SettleStart` or a `head_failed`). A `Moot` of kind `step` names a task owed before the step or
+  by an owe effect in it, by `Core.EntrySuperseded` where the
   step owes the task's place and role again or holds its start (`await_agent`, where the event entered
   that task at that place), asks it to rejoin, takes its merge, or enters a merge place after the pull
   request merged into the issue base, a merge cause too only where the event entered that task at that
-  place (`MergeEntered`); or by `Core.RunEnd` where a `Settle` or `SettleStart` ends its run, a
+  place (`MergeEntered`), or where the event is a `head_failed` at that task's current head (`HeadFailedAt`);
+  or by `Core.RunEnd` where a `Settle` or `SettleStart` ends its run, a
   `stopped` `end_step` of its task, role and entry above 0 (`RunEnded`; by the input rule
   `C5Frames.RunEntryNamesRun` they name that run alone). A `Moot` of kind `start` names an open start
   (`NamesStart`) that the event withdraws (`StartWithdrawn`): a withdrawal of the start's generation by
@@ -164,15 +165,11 @@ def RunEnded (e : Event) (effs : List Effect) (o : Owed) : Prop :=
       g.step.role = o.role ∧ g.step.entry = o.entry
 
 /-- The event is a `head_failed` at the current head of task `task` (design row 1 of INFRA-3570, the copy's
-`headFailed`): a CI check or the merge failed at the head of that task's own pull request, the task is the state's,
-the tree does not linger, and the task runs or waits for attestation at a step of its line. Its work at that head
-no longer stands: the step returns the task, cancels it, or returns the tasks it reads, and ends the run it read, so
-every task owed of it is withdrawn as entry superseded. -/
+`headFailed`; `C5Frames.HeadFailedCurrent`). Its work at that head no longer stands: the step returns the task,
+cancels it, or returns the tasks it reads, and ends the run it read, so every task owed of it is withdrawn as entry
+superseded. -/
 def HeadFailedAt (s : State) (e : Event) (task : String) : Prop :=
-  let T := s.tasks.getD (taskIndex s.tasks task).1 default
-  e.kind = EventHeadFailed ∧ e.headFailed.task = task ∧ (taskIndex s.tasks task).2 = true ∧ s.lingers = false ∧
-    e.headFailed.head ≠ "" ∧ e.headFailed.head = T.pullHead ∧ (T.state = TaskRunning ∨ T.state = TaskPassed) ∧
-    (stepAt T T.«at»).2 = true
+  e.kind = EventHeadFailed ∧ e.headFailed.task = task ∧ C5Frames.HeadFailedCurrent s e.headFailed
 
 /-- A step moot names a task owed before the step or by an owe effect in it, by the cause of its word: an owe, a held
 start (where the event entered that task at that place), a join, a taken merge or a merge into the issue base of it
@@ -1587,7 +1584,8 @@ theorem Ok.passAttested {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A 
 
 /-! ## Withdrawals and the effect that answers for them -/
 
-/-- The effect of `tail` that answers for the moot of `o` by `by_`. -/
+/-- What answers for the moot of `o` by `by_`: an effect of `tail`, or the event itself (a `head_failed` at `o`'s
+task's current head). -/
 def Answered (s : State) (e : Event) (by_ : Core.Withdrawal) (tail : List Effect) (o : Owed) : Prop :=
   by_ = Core.EntrySuperseded ∧
       ((∃ g ∈ tail, (g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = o.task ∧
@@ -3724,45 +3722,129 @@ theorem ids_returnInput (p : Stepping) (id : String) (place : Int64) (why : Fail
   · rw [(countRound_keeps _ _ _ _).1]
   · rfl
 
+/-- What `inputTail` leaves of the tasks is what its entry leaves: the rewrite of the owe, the search and the tells
+write no task. -/
+theorem tasks_inputTail (p : Stepping) (id : String) (u : Task) (tells : List Effect) (why : FailedInput)
+    (carried : Handoff) (reason : String) :
+    (Rows.inputTail p id u tells why carried reason).s.tasks =
+      (Workflow.enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 u } u true carried reason
+        default).s.tasks := by
+  unfold Rows.inputTail
+  simp only [Id.run_bind, Id.run_pure]
+  generalize Workflow.enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 u } u true carried
+    reason default = P
+  refine C5Reach.forIn_keep (fun q : Stepping => q.s.tasks = P.s.tasks) ?_
+    (fun _ _ q hq => by
+      show (emit q _).2.s.tasks = _
+      simp only [C5Reach.emit_tasks]; exact hq)
+  refine C5Reach.forIn_keep (fun q : Stepping => q.s.tasks = P.s.tasks) rfl (fun _ _ q hq => ?_)
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals first
+    | exact hq
+    | (simp only [ForInStep.value]; rw [(Rows.setAgentWaitFailure_tasks q _ why).1]; exact hq)
+
+/-- `returnInput` of a task of the list writes no task but the one at that task's index. -/
+theorem others_returnInput (p : Stepping) (id : String) (place : Int64) (why : FailedInput) (counts : Bool)
+    (carried : Handoff) (reason : String) (hfound : id ∈ C5Reach.ids p.s.tasks) :
+    ∀ j, j ≠ (taskIndex p.s.tasks id).1 →
+      (returnInput p id place why counts carried reason).s.tasks.getD j default = p.s.tasks.getD j default := by
+  obtain ⟨-, hlt, -⟩ := taskIndex_found hfound
+  have key : ∀ u : Task, u.id = (p.s.tasks.getD (taskIndex p.s.tasks id).1 default).id → ∀ tells : List Effect,
+      ∀ j, j ≠ (taskIndex p.s.tasks id).1 →
+        (Rows.inputTail p id u tells why carried reason).s.tasks.getD j default = p.s.tasks.getD j default := by
+    intro u hu tells j hj
+    rw [tasks_inputTail]
+    have hids : C5Reach.ids (putTask p.s.tasks (taskIndex p.s.tasks id).1 u) = C5Reach.ids p.s.tasks :=
+      C5Reach.ids_put hu rfl
+    have hidx : (taskIndex (putTask p.s.tasks (taskIndex p.s.tasks id).1 u) u.id).1 = (taskIndex p.s.tasks id).1 := by
+      rw [taskIndex_of_ids u.id hids, hu, taskIndex_self hlt]
+    have hget : (putTask p.s.tasks (taskIndex p.s.tasks id).1 u).getD (taskIndex p.s.tasks id).1 default = u := by
+      simp [putTask, List.getD_eq_getElem?_getD, hlt]
+    have hF := Rows.enter_frame { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 u } u true carried
+      reason default (by show Rows.key u = Rows.key ((putTask _ _ u).getD _ default); rw [hidx, hget])
+    rw [hF.2.1 j (by show j ≠ (taskIndex (putTask _ _ u) u.id).1; rw [hidx]; exact hj)]
+    show (putTask p.s.tasks (taskIndex p.s.tasks id).1 u).getD j default = _
+    simp [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj)]
+  rw [Rows.returnInput_eq]
+  dsimp only
+  refine key _ ?_ _
+  split
+  · rw [(countRound_keeps _ _ _ _).1]
+  · rfl
+
 /-- The returns of `headFailed`: each task the failed task `T` reads that may go back returns to its last
-implementation, which the event enters (`C5Frames.HeadFailedEntry`). The task ids stay the input's. -/
+implementation, which the event enters (`C5Frames.HeadFailedEntry`: that task, read in the input, may go back). Until
+its own return, each task `T` reads stands in the stepping as in the input (`hst`, kept pass by pass), and the task
+ids stay the input's. -/
 theorem Ok.returnInputs_headFailed {st : Stepping} {T : Task} {base : FailedInput} {round : Bool} {carried : Handoff}
-    {reason : String} (he : e.kind = EventHeadFailed)
-    (hT : s.tasks.getD (taskIndex s.tasks e.headFailed.task).1 default = T) (h : Ok s e A st)
-    (hids : C5Frames.DistinctTasks s → C5Reach.ids st.s.tasks = C5Reach.ids s.tasks) :
+    {reason : String} (he : e.kind = EventHeadFailed) (hcur : C5Frames.HeadFailedCurrent s e.headFailed)
+    (hT : s.tasks.getD (taskIndex s.tasks e.headFailed.task).1 default = T) (himp : implements T = false)
+    (h : Ok s e A st)
+    (hst : C5Frames.DistinctTasks s → C5Reach.ids st.s.tasks = C5Reach.ids s.tasks ∧
+      ∀ x ∈ implementationInputs s.tasks T,
+        st.s.tasks.getD (taskIndex st.s.tasks x).1 default = s.tasks.getD (taskIndex s.tasks x).1 default) :
     Ok s e A (returnInputs st (implementationInputs s.tasks T) base round carried reason) := by
   unfold returnInputs
-  refine (forIn_inv (fun q : Stepping => Ok s e A q ∧
-      (C5Frames.DistinctTasks s → C5Reach.ids q.s.tasks = C5Reach.ids s.tasks)) ⟨h, hids⟩
-    fun id hid q ⟨hq, hqi⟩ => ?_).1
+  refine (SettleFrame.forIn_pos (implementationInputs s.tasks T) st _ (fun (n : Nat) (q : Stepping) =>
+      Ok s e A q ∧ (C5Frames.DistinctTasks s → C5Reach.ids q.s.tasks = C5Reach.ids s.tasks ∧
+        ∀ x ∈ (implementationInputs s.tasks T).drop n,
+          q.s.tasks.getD (taskIndex q.s.tasks x).1 default = s.tasks.getD (taskIndex s.tasks x).1 default))
+    ⟨h, fun hd => ⟨(hst hd).1, by simpa using (hst hd).2⟩⟩ ?_).1
+  intro n hn q ⟨hq, hqi⟩
+  have hdrop := List.drop_eq_getElem_cons hn
+  have hgetD : (implementationInputs s.tasks T).getD n default = (implementationInputs s.tasks T)[n] := by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hn, Option.getD_some]
+  have hidmem : (implementationInputs s.tasks T).getD n default ∈ implementationInputs s.tasks T := by
+    rw [hgetD]; exact List.getElem_mem hn
+  have hhead : (implementationInputs s.tasks T).getD n default ∈ (implementationInputs s.tasks T).drop n := by
+    rw [hdrop, hgetD]; exact List.mem_cons_self
+  have hrest : ∀ x ∈ (implementationInputs s.tasks T).drop (n + 1), x ∈ (implementationInputs s.tasks T).drop n :=
+    fun x hx => by rw [hdrop]; exact List.mem_cons_of_mem _ hx
   dsimp only [Id.run, pure, bind]
   split
-  · exact ⟨hq, hqi⟩
+  · exact ⟨q, rfl, hq, fun hd => ⟨(hqi hd).1, fun x hx => (hqi hd).2 x (hrest x hx)⟩⟩
   rename_i hg
   have hg' := Bool.of_not_eq_true hg
-  have h0 : lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) ≠ 0 := by
-    intro h0
-    rw [h0] at hg'
-    simp at hg'
-  have hmemS : id ∈ C5Reach.ids s.tasks := implementationInputs_mem _ _ id hid
-  refine ⟨Ok.returnInput hq h0 ?_, fun hd => ?_⟩
+  simp only [Bool.or_eq_false_iff, Bool.not_eq_false', beq_eq_false_iff_ne, ne_eq] at hg'
+  obtain ⟨hret, h0⟩ := hg'
+  refine ⟨_, rfl, Ok.returnInput hq h0 ?_, fun hd => ?_⟩
   · intro hd
-    have hmemQ : id ∈ C5Reach.ids q.s.tasks := by rw [hqi hd]; exact hmemS
+    obtain ⟨hidq, hsame⟩ := hqi hd
+    have hmemS : (implementationInputs s.tasks T).getD n default ∈ C5Reach.ids s.tasks :=
+      implementationInputs_mem _ _ _ hidmem
+    have hmemQ : (implementationInputs s.tasks T).getD n default ∈ C5Reach.ids q.s.tasks := by rw [hidq]; exact hmemS
     obtain ⟨-, -, hqid⟩ := taskIndex_found hmemQ
-    rcases C5Frames.linked_getD hq.lines (taskIndex q.s.tasks id).1 with hl | ⟨original, ho, hoid, hline⟩
-    · exfalso
-      apply h0
-      generalize q.s.tasks.getD (taskIndex q.s.tasks id).1 default = X at hl
-      unfold lastImplementation
-      simp [hl]
-    · refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inr ⟨?_, original, ho, ?_, ?_⟩⟩))))
-      · rw [hqid, hT]; exact hid
-      · rw [hoid]
-      · rw [lastImplementation_line hline]
-  · have hmemQ : id ∈ C5Reach.ids q.s.tasks := by rw [hqi hd]; exact hmemS
-    show C5Reach.ids (Workflow.returnInput q id _ _ _ _ _).s.tasks = _
-    rw [ids_returnInput q id _ _ _ _ _ hmemQ (by rw [hqi hd]; exact hd)]
-    exact hqi hd
+    obtain ⟨hfS, -, hsid⟩ := taskIndex_found hmemS
+    have hX := hsame _ hhead
+    refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, hcur, Or.inr ⟨by rw [hT]; exact himp, ?_,
+      s.tasks.getD (taskIndex s.tasks ((implementationInputs s.tasks T).getD n default)).1 default,
+      (C5Frames.taskIndex_found hfS).2.1, ?_, ?_, ?_, ?_⟩⟩))))
+    · rw [hqid, hT]; exact hidmem
+    · rw [hsid, hqid]
+    · rw [← hX]; exact hret
+    · rw [← hX]; exact h0
+    · rw [hX]
+  · obtain ⟨hidq, hsame⟩ := hqi hd
+    have hmemQ : (implementationInputs s.tasks T).getD n default ∈ C5Reach.ids q.s.tasks := by
+      rw [hidq]; exact implementationInputs_mem _ _ _ hidmem
+    have hNq : (C5Reach.ids q.s.tasks).Nodup := by rw [hidq]; exact hd
+    obtain ⟨-, -, hqid⟩ := taskIndex_found hmemQ
+    have hnd := (Rows.implementationInputs_spec s.tasks T hd).1
+    have hnotin : (implementationInputs s.tasks T)[n] ∉ (implementationInputs s.tasks T).drop (n + 1) := by
+      have := (hnd.sublist (List.drop_sublist n _))
+      rw [hdrop] at this
+      exact (List.nodup_cons.mp this).1
+    refine ⟨(ids_returnInput q _ _ _ _ _ _ hmemQ hNq).trans hidq, fun x hx => ?_⟩
+    have hxne : x ≠ (implementationInputs s.tasks T).getD n default := by
+      rw [hgetD]; intro hx'; rw [hx'] at hx; exact hnotin hx
+    have hxmem : x ∈ implementationInputs s.tasks T := List.mem_of_mem_drop hx
+    have hmemx : x ∈ C5Reach.ids q.s.tasks := by rw [hidq]; exact implementationInputs_mem _ _ _ hxmem
+    obtain ⟨-, -, hxid⟩ := taskIndex_found hmemx
+    have hne : (taskIndex q.s.tasks x).1 ≠ (taskIndex q.s.tasks ((implementationInputs s.tasks T).getD n default)).1 :=
+      fun heq => hxne (by rw [← hxid, heq, hqid])
+    rw [taskIndex_of_ids x (ids_returnInput q _ _ _ _ _ _ hmemQ hNq), others_returnInput q _ _ _ _ _ _ hmemQ _ hne]
+    exact hsame x (hrest x hx)
 
 theorem Ok.yield {y : Stepping} (h : Ok s e A y) : OkStep s e A (ForInStep.yield y) := h
 
@@ -3789,11 +3871,13 @@ theorem good_headFailed {t : Core.Time} (he : e.kind = EventHeadFailed) :
   subst hfound'
   obtain ⟨hlt, hmem, hid⟩ := C5Frames.taskIndex_found (show (taskIndex s.tasks e.headFailed.task).2 = true by rw [hti])
   rw [hti] at hlt hmem hid
+  have hcur : C5Frames.HeadFailedCurrent s e.headFailed := by
+    unfold C5Frames.HeadFailedCurrent
+    rw [hti]
+    exact ⟨rfl, by simpa using hlin, hhead, hpull, hstate, hstep⟩
   have hhf : HeadFailedAt s e (s.tasks.getD ti default).id := by
     rw [hid]
-    unfold HeadFailedAt
-    rw [hti]
-    exact ⟨he, rfl, rfl, by simpa using hlin, hhead, hpull, hstate, hstep⟩
+    exact ⟨he, rfl, hcur⟩
   have hq := Ok.forgetRunningAgent (task := (s.tasks.getD ti default).id) (ok_moot_headFailed (ok_initAt t hpr) hhf)
   have hqt : (forgetRunningAgent (mootOwed { s, effects := [], «at» := t }
       (fun o => o.task == (s.tasks.getD ti default).id) Core.EntrySuperseded) (s.tasks.getD ti default).id).s.tasks =
@@ -3817,7 +3901,8 @@ theorem good_headFailed {t : Core.Time} (he : e.kind = EventHeadFailed) :
       | (unfold MergeEntered
          intro _
          rw [(countRound_keeps _ _ _ _).1, (countRound_keeps _ _ _ _).2.1]
-         exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl ⟨by rw [hti], by rw [hti]⟩⟩)))))
+         exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, hcur, Or.inl ⟨by rw [hti]; exact himp,
+           by rw [hti], by rw [hti]⟩⟩)))))
       | (unfold StandsIn
          intro _
          exact ⟨ti, stands_put' hself (by rw [hqt, (countRound_keeps _ _ _ _).1])⟩)
@@ -3833,12 +3918,28 @@ theorem good_headFailed {t : Core.Time} (he : e.kind = EventHeadFailed) :
       | (rw [hqt]
          exact C5Frames.lines_putTask (C5Frames.lines_refl s) (C5Frames.linked_of_fields hlink rfl rfl))
   · -- It waits, passed, and the tasks it reads that may go back return.
+    rename_i himp _
     refine Ok.good (A := s.applied)
-      (Ok.endFailedRun (Ok.returnInputs_headFailed he (by rw [hti]) (ok_update hq ?_) ?_))
+      (Ok.endFailedRun (Ok.returnInputs_headFailed he hcur (by rw [hti]) (by simpa using himp) (ok_update hq ?_) ?_))
     · rw [hqt]
       exact C5Frames.lines_putTask (C5Frames.lines_refl s) (C5Frames.linked_of_fields hlink rfl rfl)
-    · intro _
-      exact C5Reach.ids_put (by rw [hqt]) (by rw [hqt])
+    · intro hd
+      refine ⟨C5Reach.ids_put (by rw [hqt]) (by rw [hqt]), fun x hx => ?_⟩
+      have himpF : implements (s.tasks.getD ti default) = false := by simpa using himp
+      have hxS : x ∈ C5Reach.ids s.tasks := implementationInputs_mem _ _ _ hx
+      obtain ⟨hfx, -, hxid⟩ := taskIndex_found hxS
+      have hne : (taskIndex s.tasks x).1 ≠ ti := by
+        intro heq
+        obtain ⟨u, hu, hux, huimp⟩ := (Rows.implementationInputs_spec s.tasks (s.tasks.getD ti default) hd).2 x hx
+        have hxT : x = (s.tasks.getD ti default).id := by rw [← hxid, heq]
+        have huT : u = s.tasks.getD ti default := eq_of_ids_nodup hd hu hmem (hux.trans hxT)
+        rw [huT, himpF] at huimp
+        exact absurd huimp (by decide)
+      have hids' : C5Reach.ids (putTask q.s.tasks ti { (s.tasks.getD ti default) with
+          state := TaskPassed, wait := "", joinedHead := "", joinedInputs := [] }) = C5Reach.ids s.tasks :=
+        C5Reach.ids_put (by rw [hqt]) (by rw [hqt])
+      rw [taskIndex_of_ids x hids', hqt]
+      simp [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hne)]
 
 /-- The effects of every step of the copy: each `Open` right after its trigger, each `Close` at its
 outcome, each `Moot` at its withdrawal. -/
@@ -3990,9 +4091,8 @@ the step. -/
 def CloseOnlyAtOutcome (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), ∀ f ∈ (stepFn s e).2, f.kind = EffectClose → CloseOK s e (stepFn s e).2 f
 
-/-- The events that can withdraw an obligation: a report, a pull request event, an agent-available
-fact, a withdrawal of held starts, a held start's work point, an `AwaitAgent`, a `Settle`, a `SettleStart` and a
-`head_failed`. -/
+/-- The events at which a rule of the copy withdraws an obligation (doc.go, "Rules of Step", and design row 1 of
+INFRA-3570 for `head_failed`); a delivery, a restart and any other work point withdraw nothing. -/
 def Withdrawing (e : Event) : Prop :=
   e.kind = EventReport ∨ e.kind = EventPullRequest ∨ e.kind = EventAgentAvailable ∨
     e.kind = EventAgentWaitsWithdrawn ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start" ∨
@@ -4649,7 +4749,7 @@ theorem head_failed_moot_coverage :
     ((step cancelling failedHead).2.getD 0 default).moot.episode = 9 ∧
     HeadFailedAt cancelling failedHead "b" ∧ step cancelling staleHead = (cancelling, []) := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, ?_, by decide +kernel⟩
-  unfold HeadFailedAt
+  unfold HeadFailedAt C5Frames.HeadFailedCurrent
   decide +kernel
 
 def OldMootOnlyAtWithdrawal (stepFn : State → Event → State × List Effect) : Prop :=
