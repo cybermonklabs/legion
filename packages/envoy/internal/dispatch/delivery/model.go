@@ -430,8 +430,8 @@ type DeliveryTimelineResponse struct {
 	IssueTitles     map[string]string                `json:"issue_titles"`
 	Freshness       DeliveryFreshnessView            `json:"freshness"`
 	SessionGroups   []SessionGroup                   `json:"session_groups"`
-	SessionTitles   map[string]string                `json:"session_titles"`
-	SessionPRCounts map[string]int                   `json:"session_pr_counts"`
+	SessionTitles   map[string]string                `json:"session_titles" sight:"session"`
+	SessionPRCounts map[string]int                   `json:"session_pr_counts" sight:"session"`
 }
 
 // DeliveryRunJobDetailView is one job of `GET /api/v1/delivery/runs/{id}` and

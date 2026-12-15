@@ -221,9 +221,9 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 
 // seenRosterSessions is the sessions of the roster the caller of r sees (access.SessionClause), in
 // the roster's order: a session that acted in a private project the caller does not see is not
-// listed, as no other read names it to that caller either. A viewer that sees every row is
-// answered the roster itself, with no read. The roster is every read's, so the sessions kept are a
-// copy.
+// listed, and the writer pass answers it as no answer's writer (writer_sight.go). A viewer that
+// sees every row is answered the roster itself, with no read. The roster is every read's, so the
+// sessions kept are a copy.
 func (s *server) seenRosterSessions(w http.ResponseWriter, r *http.Request, sessions []envoy.Session) ([]envoy.Session, bool) {
 	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
