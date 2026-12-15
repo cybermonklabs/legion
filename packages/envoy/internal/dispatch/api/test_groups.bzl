@@ -55,6 +55,7 @@ NO_DATABASE = [
     "TestAKeptAnswerHoldsTheObjectsItsOwnIDsName",
     "TestAKeptListAnswerIsChargedTheKeyAndTheBufferItHolds",
     "TestAKeyThatLeftIsNull",
+    "TestAKeyedLoneCRRuleOfV1ReachesNoOtherVersion",
     "TestAKeyedPostBegunPastItsBoundEndsAtOnce",
     "TestALateReportWithNoWaitOnItsLaneNamesTheSendsOwnWait",
     "TestALegionIssueViewNamesItsIssueAndNothingElse",
