@@ -44,11 +44,16 @@ gazelle(name = "gazelle")
 # The Bazel version no rule reads as a label: every test target holds it through its macro, and a
 # test that runs in the checkout finds the checkout where its runfile links to
 # (bazel/sh/checkout.sh). .bazelrc is not a pin: .github/actions/bazel-test hashes its option lines
-# into every test's key, and only a test that reads the whole tree (//:tree) holds the file.
+# into every test's key. The planner's base-worktree test also reads it directly.
 filegroup(
     name = "bazel_pins",
     srcs = [".bazelversion"],
     visibility = ["//visibility:public"],
+)
+
+exports_files(
+    [".bazelrc"],
+    visibility = ["//tools/bazelci/cmd/bazel-shards:__pkg__"],
 )
 
 # What decides the install a Bun target runs on (bazel/bun/repositories.bzl reads each of
@@ -720,6 +725,9 @@ filegroup(
         "//bazel/bun:all_files",
         "//bazel/deb:all_files",
         "//bazel/go:all_files",
+        "//bazel/patches:all_files",
+        "//bazel/postgres:all_files",
+        "//bazel/seaweedfs:all_files",
         "//bazel/sh:all_files",
         "//bazel/tools:all_files",
         "//docs/site:all_files",
@@ -881,6 +889,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-readme-guard:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
+        "//packages/envoy/cmd/envoy-topology:all_files",
         "//packages/envoy/cmd/github-native-cost:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/cmd/mcp:all_files",
@@ -1213,6 +1222,7 @@ filegroup(
         "//packages/envoy/internal/testwait:all_files",
         "//packages/envoy/internal/textcheck:all_files",
         "//packages/envoy/internal/topology:all_files",
+        "//packages/envoy/internal/topology/command:all_files",
         "//packages/envoy/internal/topology/realhub:all_files",
         "//packages/envoy/internal/verify:all_files",
         "//packages/envoy/internal/webhook:all_files",
@@ -1224,6 +1234,7 @@ filegroup(
         "//packages/envoy/loadtest:all_files",
         "//packages/envoy/loadtest/browsertype:all_files",
         "//packages/envoy/loadtest/cmd/webhook-corpus:all_files",
+        "//packages/envoy/loadtest/cmd/webhook-replay:all_files",
         "//packages/envoy/loadtest/listenerclient:all_files",
         "//packages/envoy/lockwaittest:all_files",
         "//packages/envoy/mergegroupcancel:all_files",
@@ -1254,6 +1265,7 @@ filegroup(
         "//packages/envoy/testnatsstream:all_files",
         "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
+        "//packages/envoy/testservicetiming:all_files",
         "//packages/envoy/testwait:all_files",
         "//packages/envoy/tlsalert:all_files",
         "//packages/envoy/tlsalert/tlsalerttest:all_files",
@@ -1326,6 +1338,8 @@ filegroup(
         "//tools/quality/internal/testgit:all_files",
         "//tools/quality/internal/textout:all_files",
         "//tools/quality/internal/tools:all_files",
+        "//tools/testservices/sandboxcanary:all_files",
+        "//tools/testservices/seaweedready:all_files",
     ],
     visibility = ["//visibility:public"],
 )
