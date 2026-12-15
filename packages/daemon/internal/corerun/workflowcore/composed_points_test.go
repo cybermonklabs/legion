@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
@@ -115,7 +116,11 @@ var (
 	errStartDropped    = errors.New("the queued start that carries the owed task is gone or changed")
 	errNotOnce         = errors.New("the event did not apply exactly once")
 	errPointMissed     = errors.New("a point that passed while the runner was down was not delivered at the restart")
+	errNotOwned        = errors.New("the restarted runner does not hold the obligation's issue")
 )
+
+// rigProject is the project of the rig's issue (rig_test.go: the issue and the engine's Project).
+const rigProject = "LEGION"
 
 type workflowRunner = corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect]
 
@@ -126,6 +131,15 @@ type runnerFault struct {
 	lose func(*rig)
 	// resume is the clock the runner started again reads, nil for the rig's.
 	resume func(*rig) corerun.Clock
+	// project is the project whose issues the runner started again owns, "" for the rig's.
+	project string
+}
+
+// owning is runner owning the issues of project, as the daemon's runner owns its own project's
+// (internal/daemon/workflow.go, coreRunner and ownsCoreSubject): every project's daemon shares the
+// runner's tables, and each restarts and sweeps only its own issues.
+func owning(runner *workflowRunner, project string) *workflowRunner {
+	return runner.Owning(func(subject string) bool { return claim.KeyOfProject(project, subject) })
 }
 
 type runnerControl struct {
@@ -140,11 +154,12 @@ type runnerControl struct {
 // its send. A refused commit, a restart between an effect and its result, and downtime across a
 // point each keep the obligation the planner's report opens, the implementer's owed task, and the
 // late point event comes at the restart. Each case is a check that answers an error; each control
-// is a runner changed to lose what the real one keeps, which the same check must catch. The test
-// calls Runner.Sweep at each boot and after each point, as corerun/doc.go:48-52 says the daemon
-// does; it does not show that the daemon calls it. Nor does it show a receiver ignoring a repeated
-// effect (the repeat is the outbox row claimed again, not sent), an event's source time kept, or a
-// start at the end of its stage: these cases start no session.
+// is a runner changed to lose what the real one keeps, which the same check must catch. Each runner
+// owns the rig project's issues, as the daemon's runner owns its own project's (Owning), and the
+// test calls Runner.Sweep at each boot and after each point, as the daemon's sweep does
+// (internal/daemon/workflow.go, sweepCore); it runs no daemon. Nor does it show a receiver ignoring
+// a repeated effect (the repeat is the outbox row claimed again, not sent), an event's source time
+// kept, or a start at the end of its stage: these cases start no session.
 func TestRunnerKeepsObligations(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -165,6 +180,7 @@ func TestRunnerKeepsObligations(t *testing.T) {
 		{"downtime across a point keeps the obligation", downtimeKeeps, []runnerControl{
 			{"the restart loses the points", runnerFault{lose: losing(`delete from core_obligation_points where core = 'workflow'`)}, errPointMissed},
 			{"the restart does not count the downtime", runnerFault{resume: resumeAtLastApply}, errPointMissed},
+			{"the restarted runner owns another project's issues", runnerFault{project: "OTHER"}, errNotOwned},
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -197,7 +213,7 @@ func TestRunnerKeepsObligations(t *testing.T) {
 // the owner told. f.lose runs once the store refused the commit.
 func refusedCommitKeeps(r *rig, report workflow.Report, f *runnerFault) error {
 	id, _ := opened(r, report)
-	runner := r.runner()
+	runner := owning(r.runner(), rigProject)
 	before := r.holding(id)
 	work := before.point(r.t, composed.PointWork)
 	at := work.Due + limits.Runner
@@ -330,7 +346,7 @@ func downtimeKeeps(r *rig, report workflow.Report, f *runnerFault) error {
 		points[2].Due != was.entry.OutagePoint {
 		r.t.Fatalf("the obligation %+v has the points %+v; want its work, controller and outage points", was.entry, points)
 	}
-	runner := r.runner()
+	runner := owning(r.runner(), rigProject)
 	var want acts
 	for i, p := range points {
 		r.clock.Set(wall(p.Due - limits.Runner))
@@ -401,18 +417,22 @@ func opened(r *rig, report workflow.Report) (composed.ID, core.Time) {
 }
 
 // started is the daemon started again at the rig clock's now: a new store, engine and adapter
-// (rig.adapter) and a new runner of them. f, if set, is a runner that loses at its restart what the
-// real one keeps.
+// (rig.adapter) and a new runner of them, owning the rig project's issues. f, if set, is a runner
+// that loses at its restart what the real one keeps.
 func (r *rig) started(f *runnerFault) *workflowRunner {
 	r.t.Helper()
 	var clock corerun.Clock = r.clock
+	project := rigProject
 	if f != nil && f.lose != nil {
 		f.lose(r)
 	}
 	if f != nil && f.resume != nil {
 		clock = f.resume(r)
 	}
-	return workflowcore.Runner(r.pool, r.adapter()).WithClock(clock)
+	if f != nil && f.project != "" {
+		project = f.project
+	}
+	return owning(workflowcore.Runner(r.pool, r.adapter()).WithClock(clock), project)
 }
 
 // boot is the boot of a daemon started again: the core's restart applied to each subject the runner
@@ -424,7 +444,7 @@ func (r *rig) boot(runner *workflowRunner, n int) (int, error) {
 		return 0, err
 	}
 	if !slices.Contains(subjects, issueKey) {
-		return 0, fmt.Errorf("the runner holds the subjects %v, not %s", subjects, issueKey)
+		return 0, fmt.Errorf("%w: it holds the subjects %v, not %s", errNotOwned, subjects, issueKey)
 	}
 	key := fmt.Sprintf("boot:LEGION:%d", n)
 	for _, subject := range subjects {
