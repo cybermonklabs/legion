@@ -634,8 +634,11 @@ for (const sequence of SEQUENCES) {
           const mark = await markOf(page, start.marks, rowA);
           const outcome = outcomeOf(mark);
           if (outcome === "estimate" || outcome === "overBound") {
+            // Long enough for an entry the browser still delivers after the mark to be recorded.
             await page.waitForTimeout(AFTER_ESTIMATE_MS);
           }
+          // Read once after the mark and its wait: every list here only grows, so a later read
+          // could add entries but would not change which inputs, marks or sequence this row saw.
           const seen = await page.evaluate((from) => {
             const state = window.__inboxForced;
             return {

@@ -649,9 +649,9 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
               url.pathname === "/api/v1/me/replies" && url.searchParams.get("state") === "inbox"
             );
           });
+          events.release();
           // Released at once, the event lands within the page's batch window and the reads it
           // refreshes are read again within one refresh interval, all before the reader goes back.
-          events.release();
           await pause(BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS);
           await navigateInApp(page, "/?assignee=everyone");
           await (await listed).finished();
@@ -663,6 +663,7 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
         // draws what the cache held would have completed: the order in which a stale read shows.
         const ownRead = `**/api/v1/comments/${own.thread_id}*`;
         const holdOwnRead = async (route: Route) => {
+          // Held past the moment an open drawing the cached view would complete, so that order shows.
           await pause(STALE_OPEN_MS);
           await route.continue();
         };
