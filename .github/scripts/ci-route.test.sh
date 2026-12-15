@@ -1318,6 +1318,130 @@ class StagingRunsWhatAMergeGroupRuns(unittest.TestCase):
                                 for key in self.unexcused(keys)), (name, self.unexcused(keys)))
 
 
+RECOVERY = REPO / "packages/envoy/internal/dispatch/mergebot/staging_recovery.go"
+
+
+def setup_steps(text):
+    """staging_recovery.go's stagingSetupSteps: the steps whose failure alone runs a staging again."""
+    block = re.search(r"^var stagingSetupSteps = \[\.\.\.\]string\{\n(.*?)^\}", text, re.S | re.M)
+    if block is None:
+        raise AssertionError("staging_recovery.go holds no stagingSetupSteps list")
+    return re.findall(r'^\t"([^"\\]*)",$', block.group(1), re.M)
+
+
+def listed_name(step, context):
+    """A step's name in GitHub's jobs listing: its own name, else `Run ` and its action without the
+    pinned ref (StagingSetupStep drops the ref too), else `Run ` and its script's first line."""
+    if "name" in step:
+        return str(interpolate(step["name"], Evaluator(context)))
+    if "uses" in step:
+        return "Run " + str(step["uses"]).split("@")[0]
+    return "Run " + str(step.get("run", "")).strip().splitlines()[0]
+
+
+def dispatched_steps(document, case):
+    """The step names GitHub lists in the jobs the case's attempt 1 starts, in ci.yaml and in each
+    workflow it calls: each step that runs on some matrix row, or whose `if:` reads what the
+    fixture does not hold, such as an earlier step's output. GitHub adds Set up job to every job,
+    and Initialize containers to a job with services or a container."""
+    results, inner = started(document, case, False)
+    base = {**case.context(document), "needs": legs_needs(MOST)}
+    names = set()
+
+    def walk(where, job, context):
+        names.add("Set up job")
+        if job.get("services") or job.get("container"):
+            names.add("Initialize containers")
+        try:
+            rows = job_rows(job, context, where)
+        except AssertionError:
+            rows = [{}]
+        for row in rows:
+            row_context = {**context, "matrix": row}
+            for step in job.get("steps") or []:
+                try:
+                    ran = runs(step, Evaluator(row_context), where)
+                except Refused:
+                    ran = True
+                if ran:
+                    names.add(listed_name(step, row_context))
+
+    for name, job in document["jobs"].items():
+        if results[name] == "skipped":
+            continue
+        called = str(job.get("uses", ""))
+        if called.startswith("./.github/workflows/"):
+            body = load((REPO / called[2:]).read_text())
+            call = {**base, "inputs": workflow_inputs(body, job.get("with") or {}, base)}
+            for inner_name, inner_job in body["jobs"].items():
+                if inner[name].get(inner_name):
+                    walk(f"{called[2:]} {inner_name}", inner_job, call)
+        else:
+            walk(f"ci.yaml {name}", job, base)
+    return names
+
+
+class StagingSetupSteps(unittest.TestCase):
+    """recoveryOf runs a staging again when its jobs failed only in setup steps (staging_recovery.go's
+    stagingSetupSteps), and a job that failed in any other step is the group's own failure. Every
+    step the merge bot's dispatch runs is placed in exactly one of the two: in stagingSetupSteps
+    when it prepares the runner, its tools, caches, images or service, or reads what the run
+    already selected, so its failure comes from outside the members' change; else in WORK. A step
+    added to ci.yaml or to a workflow it calls fails here until it is placed, and a list entry
+    that names no step the dispatch runs fails too."""
+
+    WORK = {
+        # targets: the route, the base, the priority check and the selection.
+        "Refuse a run no route admits", "Find the commit this run's change is measured against",
+        "Check this change against every approved or queued priority pull request",
+        "Select each leg's tests from the graph", "Keep the selection for the legs and ci-ok",
+        "Check test placement tags",
+        "Check the graph, its inputs, the image triggers and the Go test name lists",
+        # private-names.
+        "Check no file names the private deployment repository, company, internal host or tailnet host",
+        # The graph route's test legs, from the leg's own selection check to its verdict.
+        "Validate this leg's selection", "Prepare this leg's tests", "Write and freeze this leg's runtime.bazelrc",
+        "Run this leg's ordinary bazel test", "Keep the ordinary run's evidence", "Keep this leg's evidence",
+        "Judge this leg",
+        # envoy-go's legs and the document service's race legs.
+        "Unit test envoy Go package", "Report the round trips", "Report the service's peak connections",
+        "Report the CPU time of each test binary", "Check the job kept go test events", "Upload the go test events",
+        "Race-test the document service",
+        # ci-ok. Its refusal of a merge group's re-run attempt never runs on attempt 1.
+        "Account for every browser target's rows", "Judge every job of this run",
+    }
+    BOT = ("merge bot staging on its staging ref", "merge bot staging on a merge group's ref")
+    maxDiff = None
+
+    def placement(self, document, setup):
+        ran = set()
+        for name in self.BOT:
+            ran |= dispatched_steps(document, next(case for case in CASES if case.name == name))
+        setup = set(setup)
+        return {"unplaced": sorted(ran - setup - self.WORK), "in both": sorted(setup & self.WORK),
+                "setup the dispatch never runs": sorted(setup - ran), "work the dispatch never runs": sorted(self.WORK - ran)}
+
+    def test_every_dispatched_step_is_setup_or_work(self):
+        setup = setup_steps(RECOVERY.read_text())
+        # An instrument that read nothing proves nothing: the list parsed, and the walk reached
+        # the test legs, a called workflow's steps and GitHub's service start.
+        self.assertGreater(len(setup), 20, setup)
+        self.assertEqual(len(setup), len(set(setup)), "stagingSetupSteps repeats an entry")
+        ran = dispatched_steps(load(CI_TEXT), next(case for case in CASES if case.name == self.BOT[0]))
+        self.assertTrue({"Validate this leg's selection", "Unit test envoy Go package", "Initialize containers"} <= ran, ran)
+        self.assertEqual(self.placement(load(CI_TEXT), setup),
+                         {"unplaced": [], "in both": [], "setup the dispatch never runs": [], "work the dispatch never runs": []})
+
+    def test_a_new_step_a_dead_entry_and_a_doubly_placed_step_are_named(self):
+        setup = setup_steps(RECOVERY.read_text())
+        planted = mutate(("      - &validate\n",
+                          "      - name: Install the planted tool\n        run: \"true\"\n      - &validate\n"))
+        self.assertEqual(self.placement(planted, setup)["unplaced"], ["Install the planted tool"])
+        faults = self.placement(load(CI_TEXT), [*setup, "Install Playwright Chromium", "Judge this leg"])
+        self.assertEqual(faults["setup the dispatch never runs"], ["Install Playwright Chromium"])
+        self.assertEqual(faults["in both"], ["Judge this leg"])
+
+
 class BotDispatchRequest(unittest.TestCase):
     """The merge bot starts all its CI with githubapp.DispatchStagingWorkflow, whose request
     TestDispatchStagingWorkflowReturnsStartedRun holds equal to REQUEST: on a staging ref for a

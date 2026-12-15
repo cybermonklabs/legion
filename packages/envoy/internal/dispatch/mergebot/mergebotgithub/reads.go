@@ -230,11 +230,17 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	return failures, nil
 }
 
+// failedInSetup is whether job failed in setup: GitHub completed it with the conclusion failure,
+// every step it lists completed with a pass, no result or the conclusion failure, and the first
+// failed step, in the listing's step order, is a setup step (mergebot.StagingSetupStep). Later
+// steps ran only because their `if:` runs after a failure, as a leg's verdict and its events
+// check do on a leg that ran no test, so their failures are not read: running again after a
+// setup that passes runs them again. A cancelled, timed-out or unfinished step refuses.
 func failedInSetup(job delivery.FetchedJob) bool {
 	if job.Status != "completed" || !failedExactly(job.Conclusion) {
 		return false
 	}
-	failed := false
+	first := ""
 	for _, step := range job.Steps {
 		if step.Status != "completed" || step.Conclusion == nil {
 			return false
@@ -242,15 +248,17 @@ func failedInSetup(job delivery.FetchedJob) bool {
 		switch cievidence.Conclusion(*step.Conclusion).Class() {
 		case cievidence.ClassPass, cievidence.ClassNoResult:
 		case cievidence.ClassFail:
-			if !failedExactly(step.Conclusion) || !mergebot.StagingSetupStep(step.Name) {
+			if !failedExactly(step.Conclusion) {
 				return false
 			}
-			failed = true
+			if first == "" {
+				first = step.Name
+			}
 		default:
 			return false
 		}
 	}
-	return failed
+	return first != "" && mergebot.StagingSetupStep(first)
 }
 
 // explains is whether job's failed-target file explains its failure: GitHub completed the job

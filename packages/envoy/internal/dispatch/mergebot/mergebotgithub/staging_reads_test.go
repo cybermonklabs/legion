@@ -72,6 +72,44 @@ func TestRunJobsCountsFailedSteps(t *testing.T) {
 		t.Fatalf("jobs = %+v %v", jobs, err)
 	}
 }
+
+// A job failed in setup when its first failed step, in step order, is a setup step of the steps
+// ci.yaml's dispatch runs. On a real leg, the always-run verdict and events check fail after the
+// setup failure too, since the leg ran no test; they do not make the setup failure the leg's own.
+func TestRunJobsReadsASetupFailureByItsFirstFailedStep(t *testing.T) {
+	t.Parallel()
+	step := func(name, conclusion string) map[string]any {
+		return map[string]any{"name": name, "status": "completed", "conclusion": conclusion}
+	}
+	checkout := step("Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "success")
+	for _, tc := range []struct {
+		name  string
+		steps []any
+		setup bool
+	}{
+		{"a service that did not start", []any{step("Set up job", "success"), step("Initialize containers", "failure")}, true},
+		{"a test leg whose image pull failed", []any{step("Set up job", "success"), step("Initialize containers", "success"), checkout,
+			step("Pull the test container images", "failure"), step("Set up Bazel", "skipped"), step("Validate this leg's selection", "skipped"),
+			step("Run this leg's ordinary bazel test", "skipped"), step("Keep this leg's evidence", "success"), step(mergebot.FailedTargetsStep, "failure")}, true},
+		{"an envoy-go leg whose service check failed", []any{step("Set up job", "success"), checkout,
+			step("Check the service allows this lane's Dispatch processes", "failure"), step("Unit test envoy Go package", "skipped"),
+			step("Report the round trips", "success"), step("Check the job kept go test events", "failure"), step("Upload the go test events", "success")}, true},
+		{"a test that failed before a later setup step", []any{step("Set up job", "success"), checkout,
+			step("Run this leg's ordinary bazel test", "failure"), step(mergebot.FailedTargetsStep, "failure"), step("Set up Bazel for the graph checks", "failure")}, false},
+		{"a setup failure beside a cancelled step", []any{step("Set up job", "success"), step("Pull the test container images", "failure"), step(mergebot.FailedTargetsStep, "cancelled")}, false},
+		{"a step ci.yaml's dispatch does not run", []any{step("Set up job", "success"), step("Install Playwright Chromium", "failure")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []any{map[string]any{"name": "test-arm64 (1)", "head_sha": head, "status": "completed", "conclusion": "failure", "steps": tc.steps}}})
+			})
+			jobs, err := reads.RunJobs(t.Context(), repo, 100)
+			if err != nil || len(jobs) != 1 || jobs[0].FailedInSetupStep != tc.setup || jobs[0].FailedInGroupsStep {
+				t.Fatalf("jobs = %+v %v; want failed in setup %v", jobs, err, tc.setup)
+			}
+		})
+	}
+}
 func TestExecutedTargetsReadsEachJobsFile(t *testing.T) {
 	t.Parallel()
 	data := []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:x_test","status":"PASSED","spawns":[{"key":"` + strings.Repeat("a", 64) + `","cache_hit":false}]}]}`)

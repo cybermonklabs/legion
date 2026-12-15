@@ -236,16 +236,20 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		recover bool
 	}{
 		{"Set up job", true},
+		// A service container that did not start: GitHub's own step, which no workflow names.
+		{"Initialize containers", true},
 		{"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", true},
 		{"Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e", true},
 		{"Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9", true},
-		{"Run actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c", true},
-		{"Run docker/login-action@dbcb813823bdd20940b903addbd779551569679f", true},
-		{"Restore the previous build", true},
-		{"Restore the first-rollout build", true},
-		{"Set up Bazel for the selector harnesses", true},
+		{"Read what this leg's part needs", true},
+		{"Read the service's settings back", true},
+		{"Check the service allows the tests' Dispatch processes", true},
+		{"Install the prepush strace recorder", true},
 		{"Install pinned Quint for model replay", true},
 		{"Run ./.github/actions/install-elan", true},
+		// Steps of retired workflows, which ci.yaml's dispatch no longer runs.
+		{"Restore the previous build", false},
+		{"Run docker/login-action@dbcb813823bdd20940b903addbd779551569679f", false},
 		{"Check the cache setup contract", false},
 		{"Set up job diagnostics", false},
 		{mergebot.FailedTargetsStep, false},
