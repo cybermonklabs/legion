@@ -658,29 +658,27 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 			if blockers := named(login); !slices.Equal(blockers, []string{foreign}) {
 				t.Errorf("GET %s as %s names %v, want only %s, the key of no project", path, login, blockers, foreign)
 			}
-			if read := dispatchRequest(t, handler, http.MethodGet, path, nil, login); strings.Contains(read.Body.String(), `"waiting_line":{`) {
-				t.Errorf("GET %s as %s names a place in the daemon's waiting line, which counts the issues of every project it runs", path, login)
-			}
 		}
 	}
-	// The place in the line is the daemon's own count, which a daemon of this fixture's shape
-	// reports for no issue, so the hold itself is driven here: it keeps the line for a viewer that
-	// sees every row and drops it for one that does not.
+	// The daemon's line holds HIDDEN's issue before SEEN's, so SEEN's issue is second in the whole
+	// line and first in the line a viewer that does not see HIDDEN may read. Each viewer is given
+	// its own place and its own length, and no caller loses the field.
 	for _, held := range []struct {
-		what   string
-		viewer *model.Viewer
-		kept   bool
+		what          string
+		viewer        *model.Viewer
+		place, length int
 	}{
-		{"a viewer that sees every row", &model.Viewer{Open: true}, true},
-		{"a viewer that sees SEEN alone", &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen}}, false},
+		{"a viewer that sees every row", &model.Viewer{Open: true}, 2, 2},
+		{"a viewer that sees HIDDEN", &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen, sightHidden}}, 2, 2},
+		{"a viewer that sees SEEN alone", &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen}}, 1, 1},
 	} {
-		state := &legionIssueState{WaitingLine: &legionIssueWaitingLine{Place: 2, Length: 5}}
+		state := &legionIssueState{WaitingLine: &legionIssueWaitingLine{Place: 2, Length: 2}}
 		ctx := context.WithValue(context.Background(), viewerKey{}, *held.viewer)
-		if err := holdLegionIssueToSight(ctx, f.rig.database.Pool, state); err != nil {
+		if err := holdLegionIssueToSight(ctx, f.rig.database.Pool, f.seen.issue, []string{f.hidden.issue, f.seen.issue}, state); err != nil {
 			t.Fatalf("hold the Legion state for %s: %v", held.what, err)
 		}
-		if (state.WaitingLine != nil) != held.kept {
-			t.Errorf("the Legion state of %s holds a waiting line %t, want %t", held.what, state.WaitingLine != nil, held.kept)
+		if state.WaitingLine == nil || state.WaitingLine.Place != held.place || state.WaitingLine.Length != held.length {
+			t.Errorf("the Legion state of %s holds the waiting line %+v, want place %d of %d", held.what, state.WaitingLine, held.place, held.length)
 		}
 	}
 }
