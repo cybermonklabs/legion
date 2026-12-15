@@ -252,6 +252,10 @@ if [ "\${GO_TEST_WRAP:-}" != 0 ] && [ -n "\${XML_OUTPUT_FILE:-}" ]; then
   printf '\\026--- PASS: wrapped (0.00s)\\n'
   exit 1
 fi
+if env | grep -qE '^(TEST_TIMEOUT|TESTBRIDGE_TEST_ONLY|TEST_SRCDIR|TEST_WORKSPACE|TEST_TARGET)='; then
+  echo "the outer test's environment reached the binary" >&2
+  exit 1
+fi
 while [ "$#" -gt 0 ]; do
   if [ "$1" = -test.run ]; then name=$2; fi
   shift
@@ -279,6 +283,7 @@ echo "--- PASS: $name (0.00s)"
     GO_TEST_WRAP: undefined,
     GO_TEST_WRAP_TESTV: "1",
     XML_OUTPUT_FILE: xml,
+    ...OUTER_TEST_ENV,
   };
   const built = run(current.label, env, "bash", current.script, "build");
   expect({ status: built.status, stderr: built.status === 0 ? "" : built.stderr }).toEqual({
@@ -637,6 +642,16 @@ printf '%s\\n' "$RIG_TEXTS_REQUEST" >"$RIG_TEXTS_RECORD"
 echo "--- PASS: TestRigDaemonLive (0.01s)"
 `;
 
+/** What a Bazel test action sets for its own test, which the Bun test that runs label-texts.sh
+ *  passes on and a rules_go test main would read: label-texts.sh must keep each from the binaries. */
+const OUTER_TEST_ENV = {
+  TEST_TIMEOUT: "300",
+  TESTBRIDGE_TEST_ONLY: "NoSuchOuterTest",
+  TEST_SRCDIR: "/outer/test.runfiles",
+  TEST_WORKSPACE: "_main",
+  TEST_TARGET: "//outer:test",
+};
+
 function checkDaemonReport() {
   requireHostTools("bash", "git");
   const xml = path.join(directory("daemon-xml"), "test.xml");
@@ -647,8 +662,12 @@ if [ "\${GO_TEST_WRAP:-}" != 0 ] && [ -n "\${XML_OUTPUT_FILE:-}" ]; then
   echo wrapped >"$XML_OUTPUT_FILE"
   exit 1
 fi
+if env | grep -qE '^(TEST_TIMEOUT|TESTBRIDGE_TEST_ONLY|TEST_SRCDIR|TEST_WORKSPACE|TEST_TARGET)='; then
+  echo "the outer test's environment reached the binary" >&2
+  exit 1
+fi
 ${WHOLE_RUN.split("\n").slice(1).join("\n")}`,
-    { GO_TEST_WRAP: undefined, GO_TEST_WRAP_TESTV: "1", XML_OUTPUT_FILE: xml }
+    { GO_TEST_WRAP: undefined, GO_TEST_WRAP_TESTV: "1", XML_OUTPUT_FILE: xml, ...OUTER_TEST_ENV }
   );
   const result = daemon.verb();
   expect(result.status).toBe(0);

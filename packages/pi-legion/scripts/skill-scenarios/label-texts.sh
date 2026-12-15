@@ -180,21 +180,42 @@ require_pass() {
   fi
 }
 
+# test_binary_env [NAME...] sets test_env to an `env` command that runs a built test binary as go
+# test runs one: without the rules_go wrapper (GO_TEST_WRAP=0), which otherwise writes its report
+# over the outer test's (XML_OUTPUT_FILE) and interposes a process on the daemon's signal path, and
+# without what a Bazel test action sets for its own test, which a rules_go test main reads:
+# TEST_TIMEOUT (its -test.timeout, with a SIGTERM handler that does nothing), TESTBRIDGE_*
+# (TESTBRIDGE_TEST_ONLY replaces -test.run), and TEST_SRCDIR, TEST_WORKSPACE and TEST_TARGET,
+# from which envoy's testcheckout.Find would take the outer action's tree for the checkout. Each
+# NAME is unset too.
+test_binary_env() {
+  local name
+  test_env=(env)
+  for name in $(compgen -e); do
+    case $name in
+      TEST_TIMEOUT | TEST_SRCDIR | TEST_WORKSPACE | TEST_TARGET | TESTBRIDGE_*) test_env+=(-u "$name") ;;
+    esac
+  done
+  for name; do test_env+=(-u "$name"); done
+  test_env+=(GO_TEST_WRAP=0)
+}
+
 # run_test <package> <test> [<request> <answer>] runs one built binary in its package's directory,
-# as go test runs a test binary, and exits 1 unless the test ran and passed.
-# rules_go test executables otherwise wrap themselves when Bazel supplies XML_OUTPUT_FILE, writing
-# their report over the outer test's and interposing a process on the daemon's signal path.
+# as go test runs a test binary (test_binary_env), and exits 1 unless the test ran and passed.
 run_test() {
   local pkg=$1 name=$2 request=${3:-} answer=${4:-}
   local binary output status=0
+  local -a test_env
   binary=$(require_binary "$pkg")
   if [ -n "$request" ]; then
     rm -f -- "$answer"
+    test_binary_env
     output=$(cd "$daemon/internal/$pkg" &&
-      GO_TEST_WRAP=0 RIG_TEXTS_REQUEST=$request RIG_TEXTS_ANSWER=$answer "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
+      "${test_env[@]}" RIG_TEXTS_REQUEST=$request RIG_TEXTS_ANSWER=$answer "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
   else
+    test_binary_env RIG_TEXTS_REQUEST RIG_TEXTS_ANSWER
     output=$(cd "$daemon/internal/$pkg" &&
-      env -u RIG_TEXTS_REQUEST -u RIG_TEXTS_ANSWER GO_TEST_WRAP=0 "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
+      "${test_env[@]}" "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
   fi
   printf '%s\n' "$output" >&2
   if [ "$status" -ne 0 ]; then
@@ -239,11 +260,14 @@ run_daemon() {
   tee_pid=$!
   # The binary gets the pipe as its stdout and stderr, and no other descriptor this script holds,
   # so tee ends once the binary, and each process it gave its stdout or stderr, has ended.
+  local -a test_env
+  test_binary_env
   (exec {stream}>&-
     cd "$daemon/internal/daemon" &&
-    GO_TEST_WRAP=0 RIG_TEXTS_REQUEST=$request RIG_TEXTS_READY=$ready RIG_TEXTS_STATUS=$status_file RIG_TEXTS_RECORD=$record \
-      LEGION_TEST_PG_DSN=$RIG_TEXTS_POSTGRES_URL exec "$binary" -test.run '^TestRigDaemonLive$' -test.v) >&"$stream" 2>&1 &
-  # $! is the binary's pid, not tee's, so the status the waits below read is the binary's own.
+    exec "${test_env[@]}" RIG_TEXTS_REQUEST=$request RIG_TEXTS_READY=$ready RIG_TEXTS_STATUS=$status_file \
+      RIG_TEXTS_RECORD=$record LEGION_TEST_PG_DSN=$RIG_TEXTS_POSTGRES_URL "$binary" -test.run '^TestRigDaemonLive$' -test.v) >&"$stream" 2>&1 &
+  # $! is the binary's pid, not tee's: the subshell execs env, which execs the binary in the same
+  # process, so the status the waits below read is the binary's own.
   pid=$!
   exec {stream}>&-
   # A wait that a trapped signal cuts short returns at once, and the next wait still returns the
