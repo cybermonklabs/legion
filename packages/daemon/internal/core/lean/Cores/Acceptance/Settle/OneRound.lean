@@ -1,15 +1,16 @@
 import Cores.Acceptance.Settle.Common
 
 /-!
-# A settle that makes done only the tasks complete before it starts meets `settle_moves` and `settle_passes`
+# A settle that makes done only the tasks complete before it starts is no settle
 
 The copy's `finishAttested` (Go `attest.go:873-907`, Lean `Attest.lean:623-631`) makes done "until a round makes
 none": a task whose attestation becomes complete once a task it needs is made done is made done in the same settle.
-`AttestRule`'s first clause (SettleAttest.lean:1093) reads `AttestationComplete` in the settle's input only, so a task
-complete only after another is made done is free (the frame lets it stay passed).
+At `e6eeae09` `AttestRule` read `AttestationComplete` in the settle's input only, so `oneRoundOut` (one round of
+`finishPass`) met `settle_moves` and `settle_passes`. `AttestRule`'s last clause now reads the rounds of doc.go lines
+651-652 repeated until a round makes none (`finishedTasks`), which make `x` done.
 
 `chainCase`: `y` passed and complete; `x` passed, needs `y`, and is complete once `y` is done. The copy makes both
-done; `oneRoundOut` (one round of `finishPass`) makes only `y` done.
+done (`chain_facts`, the control); `oneRoundOut_is_not_a_settle` states that `oneRoundOut` fails the rule.
 -/
 
 namespace Workflow.Acceptance.Settle.OneRound
@@ -42,18 +43,31 @@ theorem chain_facts :
     (oneRoundOut.s.tasks.getD 1 default).state = TaskPassed := by
   decide +kernel
 
-theorem oneRoundOut_settled : AttestationsSettled chainCase oneRoundOut :=
-  settled_of chainCase oneRoundOut [] (SettleKeeps.Kept.refl _) rfl rfl rfl rfl rfl rfl
-    (by decide +kernel) (by decide +kernel)
+theorem not_one_round (out : Stepping) (m : List Effect) (h : AttestRule chainCase 1 (out.s.tasks.getD 1 default) m)
+    (ho : (out.s.tasks.getD 1 default).state = TaskPassed) : False := by
+  unfold AttestRule at h
+  obtain ⟨-, -, -, -, h5⟩ := h
+  have hd : ((finishedTasks chainCase.s).getD 1 default).state = TaskDone := by decide +kernel
+  have h6 := congrArg Task.state (h5 hd)
+  rw [hd, ho] at h6
+  exact absurd h6 (by decide)
 
-theorem oneRoundOut_moves : SettleMovesFor (patched chainCase oneRoundOut) := patched_moves oneRoundOut_settled
+/-- `oneRoundOut` fails the rule of `x`, so the first pass of a `Settle` and `settle_moves`' statement with it. -/
+theorem oneRoundOut_is_not_a_settle :
+    ¬ AttestationsSettled chainCase oneRoundOut ∧ ¬ SettleMovesFor (patched chainCase oneRoundOut) := by
+  refine ⟨?_, fun h => ?_⟩
+  · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
+    exact not_one_round oneRoundOut m (hr rfl rfl 1 (by decide)) (by decide +kernel)
+  · have hb := h chainCase (by decide)
+    rw [patched_bad] at hb
+    obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
+    exact not_one_round oneRoundOut m (hr rfl rfl 1 (by decide)) (by decide +kernel)
 
-theorem oneRoundOut_passes : SettlePassesFor (settleWith (patched chainCase oneRoundOut)) :=
-  patched_passes oneRoundOut_settled
-
-#print axioms chain_facts
-#print axioms oneRoundOut_settled
-#print axioms oneRoundOut_moves
-#print axioms oneRoundOut_passes
+/--
+info: 'Workflow.Acceptance.Settle.OneRound.oneRoundOut_is_not_a_settle' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms oneRoundOut_is_not_a_settle
 
 end Workflow.Acceptance.Settle.OneRound
