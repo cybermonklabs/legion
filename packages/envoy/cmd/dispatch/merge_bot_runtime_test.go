@@ -584,8 +584,10 @@ func runtimeInactive(t *testing.T) {
 				return readWith(out, h.process.Output), strings.Contains(out, "merge window pass") && strings.Contains(out, "heads=3")
 			})
 			if mode == "print" {
+				var recorded string
 				testwait.Until(t, "the print bot to process its ready group", func() (withOutput[string], bool) {
 					group, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), runtimeRepo)
+					recorded = group.ID.String()
 					return readWith(fmt.Sprintf("%+v %v", group, err), h.process.Output), err == nil && found && len(group.Members) == 3
 				})
 				if *mergeBotRuntimeControl == "inactive-held-step" {
@@ -595,12 +597,12 @@ func runtimeInactive(t *testing.T) {
 					})
 					t.Log("runtime held after group record")
 				}
-				// A later step-completion signal proves the group-recording step has returned,
-				// including its outcome and staging work, before writes are counted.
-				completed := strings.Count(h.process.Output.String(), "runtime inactive bot step completed")
-				testwait.Until(t, "a bot step to complete after the group record", func() (withOutput[int], bool) {
-					n := strings.Count(h.process.Output.String(), "runtime inactive bot step completed")
-					return readWith(n, h.process.Output), n > completed
+				// The step that recorded the group, with its outcome and staging work, must have
+				// returned before writes are counted. A completion line counts only after that group's
+				// own record line, so an earlier step's completion the test reads late does not.
+				testwait.Until(t, "the step that recorded the group to complete", func() (withOutput[bool], bool) {
+					done := inactiveStepDone(h.process.Output.String(), recorded)
+					return readWith(done, h.process.Output), done
 				})
 			}
 			if *mergeBotRuntimeControl == "inactive-journalled-enqueue" {
@@ -634,6 +636,48 @@ func runtimeInactive(t *testing.T) {
 			}
 			h.assert("inactive-sends-zero-writes", "c-staging-runtime", runtimeCaseControls("inactive", ""), len(writes) == 0, writes)
 		})
+	}
+}
+
+// inactiveStepDone reports whether the bot step that recorded group has returned. Inside that step
+// the bot logs the group's record line ("recorded the group it would build ... group=<id>") before
+// the overlay's step-completion line, and the process writes its output in order, so a completion
+// line after the record line is the recording step's or a later one's; an earlier step's comes
+// before it.
+func inactiveStepDone(output, group string) bool {
+	lines := strings.Split(output, "\n")
+	for i, line := range lines {
+		if !strings.Contains(line, "recorded the group it would build") || !strings.Contains(line, "group="+group) {
+			continue
+		}
+		for _, later := range lines[i+1:] {
+			if strings.Contains(later, "runtime inactive bot step completed") {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+// The order a reviewer's probe found: an earlier step's completion that the test reads only after
+// the group is recorded, with the recording step still held, must not pass the barrier.
+func TestMergeBotRuntimeInactiveStepDoneWaitsForTheRecordingStep(t *testing.T) {
+	const group = "019404f0-0000-7000-8000-000000000002"
+	const completed = "INFO runtime inactive bot step completed"
+	record := "INFO dispatch: merge bot: recorded the group it would build repo=acme/widgets group=" + group + " mode=print"
+	other := strings.Replace(record, group, "01a2782f-0000-7000-8000-000000000000", 1)
+	for _, tc := range []struct {
+		name, output string
+		want         bool
+	}{
+		{"an earlier step's completion read late while the recording step is held", completed + "\n" + record + "\n", false},
+		{"another group's record and completion", other + "\n" + completed + "\n", false},
+		{"the recording step's own completion", completed + "\n" + record + "\n" + completed + "\n", true},
+	} {
+		if got := inactiveStepDone(tc.output, group); got != tc.want {
+			t.Errorf("%s: inactiveStepDone = %t, want %t", tc.name, got, tc.want)
+		}
 	}
 }
 
