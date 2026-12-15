@@ -9,4 +9,4 @@ body: |-
   shorter `XDG_RUNTIME_DIR` as the way out. A path that fits is unchanged.
 time: 2026-12-15T12:27:30Z
 custom:
-    Issue: LINUX-2471
+    Issue: pr9665
