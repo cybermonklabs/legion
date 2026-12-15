@@ -1109,6 +1109,41 @@ for (const { grow, name } of GROWTHS) {
   });
 }
 
+// A fall-back's card whose foot stands within the band the column keeps clear for the phone's
+// strip is out of the reader's sight, so it counts as wholly outside the column: it opens at its
+// first unread reply (rule 8 of the order table below), which comes to the band's foot.
+test("in a column that keeps a band clear at its top, a fall-back whose card ends within the band opens at its first unread reply under the band", async () => {
+  const held = Promise.withResolvers<Artifact>();
+  getArtifact.mockImplementation(() => held.promise);
+  getComment.mockResolvedValue(THREAD_READ);
+  const { view } = renderPane(issueThread());
+  const layout = layOutThread(COLUMN_HEIGHT);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    scroller.style.scrollPaddingTop = `${STRIP_BAND}px`;
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"] - STRIP_BAND));
+    // The reader takes the column down until the card the thread falls back to ends 30 px down
+    // the column, behind the strip.
+    const readerAt = CARD_HEIGHT - 30;
+    act(() => {
+      scroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 100 }));
+      scroller.scrollTop = readerAt;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    await act(async () => {
+      held.reject(new Error("the document is gone"));
+      await held.promise.catch(() => {});
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-inbox-thread-quote]")).not.toBeNull()
+    );
+    await waitFor(() => expect(boxOf(view.container, "reply").top).toBe(STRIP_BAND));
+  } finally {
+    view.unmount();
+    layout.restore();
+  }
+});
+
 // No move shows the whole mark with the reply in a column this short, so the reply's own place is
 // all the placement writes.
 test("what grew above the opened reply by the time the document places the thread leaves the reply where the early stage opened it", async () => {

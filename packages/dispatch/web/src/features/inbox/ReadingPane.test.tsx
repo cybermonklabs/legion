@@ -3999,6 +3999,63 @@ test("a decision far below its section's heading is placed with its heading at t
   }
 });
 
+// On a phone the column keeps the strip's band clear at its top as scroll padding: a card taller
+// than the column's visible box comes in by its top, which stands at the band's foot rather than
+// behind the strip. Laid out as above, with the card 400 px tall and a band of 44 px.
+test("in a column that keeps a band clear at its top, a decision card taller than the visible box is brought in with its top at the band's foot", async () => {
+  const band = 44;
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const scroller = globalThis.document.querySelector<HTMLElement>(
+      '[data-testid="inbox-pane-scroller"]'
+    );
+    const scrolled = scroller?.scrollTop ?? 0;
+    if (this === scroller) return new DOMRect(0, 0, 400, 300);
+    if (this.matches('[data-block-id="rollout"]')) return new DOMRect(0, 1000 - scrolled, 400, 24);
+    if (this.matches(`[data-dispatch-ask-block] [data-ask-card="${ask.id}"]`)) {
+      return new DOMRect(0, 2000 - scrolled, 400, 400);
+    }
+    return real.call(this);
+  });
+  const drawUnderHeading: (inner: CreateEditor) => CreateEditor =
+    (inner) => async (root, options) => {
+      const handle = await drawLiveAskBlock(SHIP_IT_BLOCK)(inner)(root, options);
+      const heading = globalThis.document.createElement("h2");
+      heading.dataset.blockId = "rollout";
+      heading.textContent = "Rollout";
+      root.prepend(heading);
+      return handle;
+    };
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawUnderHeading,
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    screen.getByTestId("inbox-pane-scroller").style.scrollPaddingTop = `${band}px`;
+    await earlyDecision(view.container);
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() =>
+      expect(view.container.querySelector(`[data-inbox-placed="${ask.id}"]`)).not.toBeNull()
+    );
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(2000 - band));
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
 /** A retired document's admission: its room refused, with the disposition apart from
  *  retirement, which an answer can leave out. */
 function retired(otherwise?: "writable" | "read_only"): BlockReadiness["admission"] {

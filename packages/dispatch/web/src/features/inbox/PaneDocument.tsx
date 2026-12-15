@@ -356,8 +356,9 @@ interface DocumentAtBlock {
 }
 
 /** The turn of an early thread the column holds in place, and where it stands under the column's
- *  top: the one the early stage opened at, from that scroll, while the column may be written, and
- *  the one the reader left in view once they have taken the column over. */
+ *  visible top (`visibleTop`): the one the early stage opened at, from that scroll, while the
+ *  column may be written, and the one the reader left in view once they have taken the column
+ *  over. */
 interface TheirTurn {
   readonly element: HTMLElement;
   readonly top: number;
@@ -383,13 +384,13 @@ function turnAt(element: HTMLElement, column: HTMLElement): TheirTurn {
   return { element, top: element.getBoundingClientRect().top - visibleTop(column) };
 }
 
-/** Puts the reader's turn back where it stood under the column's top. Given the comment's mark,
- *  the same write also brings the whole mark into view by the least scroll that keeps the turn's
- *  start inside the column, so the reader sees the words the comment is about beside the turn the
- *  early stage showed them. Where no scroll shows the whole mark with the turn's start inside the
- *  column, the turn keeps its place and nothing else moves: a scroll part of the way would show
- *  no more of the mark and hide most of the turn. One write for both, so no frame shows the turn
- *  kept and the mark not yet brought. */
+/** Puts the reader's turn back where it stood under the column's visible top. Given the
+ *  comment's mark, the same write also brings the whole mark into view by the least scroll that
+ *  keeps the turn's start inside the column, so the reader sees the words the comment is about
+ *  beside the turn the early stage showed them. Where no scroll shows the whole mark with the
+ *  turn's start inside the column, the turn keeps its place and nothing else moves: a scroll part
+ *  of the way would show no more of the mark and hide most of the turn. One write for both, so no
+ *  frame shows the turn kept and the mark not yet brought. */
 function keepTheirTurn(
   turn: TheirTurn,
   column: HTMLElement,
@@ -404,8 +405,9 @@ function keepTheirTurn(
     return;
   }
   // Once kept, a further move of `m` whole pixels leaves the turn's start `turn.top - m` under the
-  // column's top, and the mark from `at.top - kept - m` to `at.bottom - kept - m` on the screen:
-  // the moves from `least` to `most` show the whole mark with the turn's start inside the column.
+  // column's visible top, and the mark from `at.top - kept - m` to `at.bottom - kept - m` on the
+  // screen: the moves from `least` to `most` show the whole mark with the turn's start inside the
+  // column.
   const least = Math.max(
     Math.ceil(at.bottom - kept - box.bottom),
     Math.floor(turn.top - box.height) + 1
@@ -1876,10 +1878,11 @@ function turnInView(host: HTMLElement, column: HTMLElement): TheirTurn | undefin
   return element === null ? undefined : turnAt(element, column);
 }
 
-/** Whether `element`, drawn in `column`'s content, would stand wholly outside the column with the
- *  column scrolled to `top`. */
+/** Whether `element`, drawn in `column`'s content, would stand wholly outside the column's visible
+ *  box (`visibleBox`) with the column scrolled to `top`: a card whose foot stands within the band
+ *  the column keeps clear for the phone's strip is not in the reader's sight. */
 function outsideAt(element: Element, column: HTMLElement, top: number): boolean {
-  const box = column.getBoundingClientRect();
+  const box = visibleBox(column);
   const rect = element.getBoundingClientRect();
   const start = rect.top - box.top + column.scrollTop;
   return start + rect.height <= top || start >= top + box.height;

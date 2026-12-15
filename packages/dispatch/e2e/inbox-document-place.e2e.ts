@@ -34,6 +34,7 @@ import {
 } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { setModelRules } from "./fake-model-helpers";
+import { nextFrames } from "./frames";
 import { inboxPane, paneScroller, readingView } from "./inbox-pane";
 import { waitOutPlacement } from "./inbox-pane-scroll";
 import {
@@ -1046,10 +1047,37 @@ function belowTheStrip(page: Page, selector: string) {
   }, selector);
 }
 
+/** Slides the strip away with a scroll of the reader's and brings it back with another, and reads
+ *  that the column stands where each scroll left it two frames after the strip moved: the band
+ *  the column keeps clear for the strip comes and goes with it as scroll padding, which moves no
+ *  scroll. */
+async function expectStripMovesNoScroll(page: Page): Promise<void> {
+  const scroller = paneScroller(page);
+  const strip = readingView(page).locator("[data-inbox-reading-bar]");
+  for (const [by, hidden] of [
+    [200, true],
+    [-100, false],
+  ] as const) {
+    const at = await scroller.evaluate((column, down) => {
+      column.scrollBy(0, down);
+      return column.scrollTop;
+    }, by);
+    if (hidden) await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
+    else await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
+    await nextFrames(page);
+    expect(
+      await scroller.evaluate((column) => column.scrollTop),
+      `the column as the strip ${hidden ? "went" : "came back"}`
+    ).toBe(at);
+  }
+}
+
 // Below 1280 px the row is read in place of the list. On a phone the strip lies over the column's
-// top and stays in place through the placement's own scroll, so what the placement brings to the
-// column's top - a comment's mark, a decision's question - stands at or below the strip's foot,
-// never under it; at 1024 px nothing lies over the column.
+// top and stays in place through the placement's own scroll, and the column keeps its band clear:
+// the comment's mark, which the placement brings to the column's visible top, and the far
+// decision's question, whose card the placement brings up to the column's foot, stand at or below
+// the strip's foot, never under it; at 1024 px nothing lies over the column. On a phone the strip
+// then goes and comes back with the reader's scrolls, and its band with it, moving no scroll.
 // SLOW(>=2s): a spec thread and two decisions seeded, each opened and left until the placement's
 // own limit has passed.
 test("below 1280 px the placed comment's mark and the placed decision's question stand under the strip's foot, with the strip in place @phone", async ({
@@ -1087,6 +1115,7 @@ test("below 1280 px the placed comment's mark and the placed decision's question
         place.band - 1
       );
       expect(place.top, `${target} against the column's foot`).toBeLessThan(place.foot);
+      if (isPhone(page) && target === `[data-id="${markId}"]`) await expectStripMovesNoScroll(page);
     }
   } finally {
     await alice.close();

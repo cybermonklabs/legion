@@ -842,6 +842,47 @@ test("at 390 px a row the reader slid the strip away on opens again with its str
   }
 });
 
+// The column keeps the strip's band clear as scroll padding only while the strip lies over it:
+// once the reader has slid the strip away, the top of the column is in sight and counts as in
+// view. The padding comes and goes with the strip and writes no scroll of its own. happy-dom reads
+// no Tailwind rule, so the row reads the class that gives the scroller its padding.
+test("at 390 px the column keeps the strip's band clear only while the strip shows, and the change moves no scroll", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = phoneViewport();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(SNOOZED_ROWS);
+  const getAsk = mockAskReads(SNOOZED_ROWS);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox();
+  const padded = (scroller: HTMLElement) =>
+    scroller.closest('[class*="[&_[data-testid=inbox-pane-scroller]]:scroll-pt-11"]') !== null;
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await user.click(shortRow("ask-b"));
+    await screen.findByTestId("inbox-reading-view");
+    const scroller = viewMark();
+    expect(padded(scroller)).toBe(true);
+
+    scroller.scrollTop = 600;
+    reportScroll(scroller);
+    expect(readingStrip()).toHaveAttribute("data-inbox-strip-hidden", "");
+    expect(padded(scroller)).toBe(false);
+    expect(scroller.scrollTop).toBe(600);
+
+    scroller.scrollTop = 500;
+    reportScroll(scroller);
+    expect(readingStrip()).not.toHaveAttribute("data-inbox-strip-hidden");
+    expect(padded(scroller)).toBe(true);
+    expect(scroller.scrollTop).toBe(500);
+  } finally {
+    unmount();
+    disarm();
+    restoreViewport();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
 // At 390 px the selection bar stands in the list's own bar's place while a row is marked. A click
 // on a row's mark that moves no focus - a script's, as a browser row sends it - while Inbox options
 // holds the focus is the reader's press all the same: it arms the phone's hand-off between its
