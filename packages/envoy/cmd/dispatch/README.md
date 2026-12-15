@@ -1242,7 +1242,9 @@ To turn the cancel on:
 
 To turn it off, or roll it back, unset `DISPATCH_MERGE_GROUP_CANCELS`; the three App settings may stay.
 An open event of an entry no longer listed is handed off with no request, and one past its deadline sends none when the cancel runs again.
-CI's own acts stay the fallback whether the cancel is on or off: `ci.yaml`'s `cancel-started` job and `.github/workflows/merge-group-removed.yaml` act as before (`.github/ci-notes/merge-group-removed.md`), and the worker records a 409 for a run either has ended as accepted.
+CI's own acts stay the fallback whether the cancel is on or off: the `targets` step "Cancel the merge-group runs the queue replaced" in `ci.yaml`, and `.github/workflows/merge-group-removed.yaml` (`.github/ci-notes/merge-group-removed.md`).
+The `targets` step is non-gating (`continue-on-error: true`); read its log for cancellation decisions.
+The worker records a 409 for a run either act has ended as accepted.
 
 ## CI reconcile
 
