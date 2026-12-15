@@ -1004,7 +1004,7 @@ func TestALateStatusEventSettlesEachPullRequestOfItsHeadAgain(t *testing.T) {
 		return contracts.StatusObservation{
 			Owner: o.Owner, Repo: o.Repo, SHA: o.SHA, ID: id, Context: "ci/preview", State: state, CreatedAt: createdAt,
 			URL: "https://ci.example.com/preview/" + id, Description: "The preview build is " + state,
-			CreatorLogin: "preview-bot[bot]", CreatorID: "41",
+			CreatorLogin: "preview-bot[bot]", CreatorID: "41", Webhook: true,
 		}
 	}
 	deliver := func(t *testing.T, what string, observation contracts.StatusObservation) bool {
@@ -1152,7 +1152,7 @@ func TestAReadCorrectsTheCreatorAStatusWebhookNamed(t *testing.T) {
 		return contracts.StatusObservation{
 			Owner: o.Owner, Repo: o.Repo, Number: number, SHA: o.SHA, ID: id, Context: context, State: "success",
 			CreatedAt: "2026-12-01T09:58:00Z", URL: "https://ci.example.com/" + id, Description: context + " passed",
-			CreatorLogin: login, CreatorID: creatorID,
+			CreatorLogin: login, CreatorID: creatorID, Webhook: number == "",
 		}
 	}
 	for _, step := range []struct {

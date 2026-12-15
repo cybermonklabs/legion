@@ -464,6 +464,9 @@ type StatusObservation struct {
 	Description  string
 	CreatorLogin string
 	CreatorID    string
+	// Webhook says a `status` webhook delivery gave it (GithubStatusEventObservation), whose
+	// creator is the delivery's sender; otherwise GitHub's read of the head gave it.
+	Webhook bool
 }
 
 // TerminalStatusState reports whether state belongs in a settled checks envelope's statuses:
@@ -519,18 +522,19 @@ const githubGhostLogin = "ghost"
 
 // GithubStatusEventObservation maps the commit status a `status` webhook delivery carries, which
 // holds the status's own fields at the top of its body and its head's sha in sha, through
-// GithubStatusObservation. The delivery names no pull request, so Number is empty. It names no
-// creator either, so CreatorLogin and CreatorID are its sender's: the user GitHub says triggered
-// the event, which GitHub documents as no promise of who caused it. A sender that is GitHub's ghost
-// placeholder, or none, leaves them empty, as a statuses listing leaves a null creator, so the CI
-// store holds the status for a read rather than name a placeholder as its creator. ok is false
-// where GithubStatusObservation's is.
+// GithubStatusObservation, marked Webhook. The delivery names no pull request, so Number is empty.
+// It names no creator either, so CreatorLogin and CreatorID are its sender's: the user GitHub says
+// triggered the event, which GitHub documents as no promise of who caused it. A sender that is
+// GitHub's ghost placeholder, or none, leaves them empty, as a statuses listing leaves a null
+// creator, so the CI store holds the status for a read rather than name a placeholder as its
+// creator. ok is false where GithubStatusObservation's is.
 func GithubStatusEventObservation(body map[string]any) (StatusObservation, bool) {
 	owner, repo := githubRepo(body)
 	observation, ok := GithubStatusObservation(body, owner, repo, "", stringValue(body["sha"]))
 	if !ok {
 		return StatusObservation{}, false
 	}
+	observation.Webhook = true
 	if login := nestedString(body, "sender", "login"); !strings.EqualFold(login, githubGhostLogin) {
 		observation.CreatorLogin = truncateWithEllipsis(login, maxEnvelopeTextRunes)
 		observation.CreatorID = nestedNumberString(body, "sender", "id")

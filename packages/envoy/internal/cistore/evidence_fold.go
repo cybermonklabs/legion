@@ -312,15 +312,14 @@ func statusNeedsRead(status cievidence.Status) bool {
 	return status.ID <= 0 || status.CreatedAt.IsZero() || status.CreatorLogin == "" || status.CreatorID <= 0
 }
 
-// foldStatus is the fold of one commit status observation into its head's evidence record: one
-// that names a pull request is Dispatch's read of GitHub (Writer.RecordStatus), and one that names
-// none a `status` webhook's (Store.RecordStatus), whose creator a read corrects (takeStatus). A
-// status that lacks a field a revision's status carries is held (takeStatus), and the record asks
-// a read for it.
+// foldStatus is the fold of one commit status observation into its head's evidence record: a
+// `status` webhook's (Webhook, Store.RecordStatus), whose creator a read corrects (takeStatus), or
+// else Dispatch's read of GitHub (Writer.RecordStatus). A status that lacks a field a revision's
+// status carries is held (takeStatus), and the record asks a read for it.
 func foldStatus(o contracts.StatusObservation) func(*evidenceValue, uint64) bool {
 	return func(value *evidenceValue, _ uint64) bool {
 		status := evidenceStatus(o)
-		changed := value.takeStatus(status, o.Number != "")
+		changed := value.takeStatus(status, !o.Webhook)
 		if changed && slices.Contains(value.HeldStatuses, status.Context) {
 			value.askForHeldRuns()
 		}

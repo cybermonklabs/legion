@@ -369,7 +369,7 @@ func TestTheHeadFenceHoldsOnThreeCopies(t *testing.T) {
 		streams.mu.Lock()
 		streams.before = func() error {
 			_, _, err := store.changeEvidence(testwait.Context(t), head, foldStatus(contracts.StatusObservation{Owner: head.Owner, Repo: head.Repo, SHA: head.SHA,
-				ID: "77", Context: "ci/raced", State: "pending", CreatedAt: "2026-12-07T12:00:00Z", CreatorLogin: "ci-bot", CreatorID: "5"}))
+				ID: "77", Context: "ci/raced", State: "pending", CreatedAt: "2026-12-07T12:00:00Z", CreatorLogin: "ci-bot", CreatorID: "5", Webhook: true}))
 			return err
 		}
 		streams.mu.Unlock()

@@ -205,7 +205,7 @@ func TestGithubStatusObservationMapsEveryState(t *testing.T) {
 // event, or the placeholder account ghost where it can resolve no user
 // (docs.github.com/en/webhooks/webhook-events-and-payloads, "The sender property"). A resolved
 // sender is taken as the status's creator; the ghost and a missing sender leave the creator empty,
-// as a statuses listing leaves a null creator.
+// as a statuses listing leaves a null creator. Each observation says a webhook gave it.
 func TestGithubStatusEventObservationTakesNoPlaceholderSenderAsItsCreator(t *testing.T) {
 	t.Parallel()
 	const sha = "6113728f27ae82c7b1a177c8d03f9e96e0adf246"
@@ -220,7 +220,7 @@ func TestGithubStatusEventObservationTakesNoPlaceholderSenderAsItsCreator(t *tes
 		}
 		return body
 	}
-	unattributed := StatusObservation{Owner: "acme", Repo: "widgets", SHA: sha, ID: "6805126730", Context: "default", State: "success", CreatedAt: "2019-05-15T15:20:55+00:00"}
+	unattributed := StatusObservation{Owner: "acme", Repo: "widgets", SHA: sha, ID: "6805126730", Context: "default", State: "success", CreatedAt: "2019-05-15T15:20:55+00:00", Webhook: true}
 	attributed := unattributed
 	attributed.CreatorLogin, attributed.CreatorID = "preview-bot[bot]", "41"
 	for _, row := range []struct {

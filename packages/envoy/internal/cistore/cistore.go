@@ -1889,10 +1889,10 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 // With an evidence bucket a status in any state goes into the head's evidence record, and the
 // record of the pull request it names is derived from it (writeHead): its statuses keep each context's
 // newest terminal status (contracts.TerminalStatusState, the rule of statuses alone) and its Ext
-// each context's newest status in any state. A status that names no pull request, a webhook's,
-// writes the record of each pull request of the head the bucket holds, by the listing that record
-// keeps (writeHead); a pull request whose record a later write makes takes it then. Nor does it
-// ask a read of a head whose record such a status made (statusesAlone) until a write names a pull
+// each context's newest status in any state. A `status` webhook's (Webhook), which names no pull
+// request, writes the record of each pull request of the head the bucket holds, by the listing that
+// record keeps (writeHead); a pull request whose record a later write makes takes it then. Nor does
+// it ask a read of a head whose record such a status made (statusesAlone) until a write names a pull
 // request of the head. Without an evidence bucket, the record keeps a status in success, failure
 // or error of a pull request alone: another state, and a status that names no pull request, change
 // nothing and are no error.
@@ -1904,7 +1904,7 @@ func (s *Store) recordStatus(ctx context.Context, observation contracts.StatusOb
 	if s.evidence.Opened() {
 		head := cievidence.Head{Owner: observation.Owner, Repo: observation.Repo, SHA: observation.SHA}
 		kind := listedWrite
-		if observation.Number == "" {
+		if observation.Webhook {
 			kind = statusEventOnly
 		}
 		_, changed, err := s.writeHead(ctx, head, s.naming(observation.Number, byRead), foldStatus(observation), kind)
