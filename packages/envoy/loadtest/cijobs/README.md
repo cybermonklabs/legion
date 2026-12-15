@@ -180,10 +180,10 @@ The final line includes installation, start/end, calls, `actions_state_answers`,
 ## Answers from an Actions-history directory
 
 `collect -actions-state <dir>` names a directory in the Actions-history cache format: runs.tsv and jobs/DAY.tsv.
-`-actions-records <dir>`, which needs `-actions-state`, names beside it the records directory of the same owner: the whole run, job and attempt records the cache's lines come from.
+`-actions-records <dir>`, which needs `-actions-state`, names beside it the records directory of the same owner: the whole job and attempt records the cache's lines come from.
 For the repositories of the directory's owner, the collector takes these reads from the two directories and sends them to GitHub no more:
 
-- a run list (`actions/runs?created=<from>..<to>`) whose range lies inside the repository's span and holds no run of it, or, with the records, fewer than 1,000 runs, no two of them created in one second, each held by a record that is completed, not held for approval and not older than its runs.tsv line;
+- a run list (`actions/runs?created=<from>..<to>`) whose range lies inside the repository's span and holds no run of it;
 
 - a jobs read (`actions/runs/<run>/jobs?filter=all`) of a run whose `run_attempt` in runs.tsv equals the one the run list gave and whose conclusion in runs.tsv is not `action_required`, when every one of those attempts is held: as having no job, or, with the records, by its job records, each of which names that attempt;
 
@@ -191,28 +191,23 @@ For the repositories of the directory's owner, the collector takes these reads f
 
 - with the records, an earlier attempt's read (`actions/runs/<run>/attempts/<n>`) whose record they hold.
 
-Every other read goes to GitHub as before: another owner's repository, a range that reaches past the span, a run, attempt or record the directories do not hold, the current attempt of a run still going, the jobs read of a run held for approval, and every other purpose.
+Every other read goes to GitHub as before: another owner's repository, a range that reaches past the span, a run list that holds a run, an attempt or record the directories do not hold, the current attempt of a run still going, the jobs read of a run held for approval, and every other purpose.
+A completed run can be re-run as its next attempt, and the loader reads a completed run again only while it lies inside its listing's overlap, so runs.tsv can hold a run at an attempt GitHub has since passed.
+So a run list that holds a run goes to GitHub, and the attempt count it gives decides which attempts a jobs read needs.
+A jobs read whose run GitHub lists at another attempt than runs.tsv goes to GitHub too, even when the records hold each of its attempts: runs.tsv's conclusion is that of runs.tsv's attempt, so only for a run listed at that attempt does it say whether the run is held for approval.
+The loader writes an attempt's records before its lines, so a loader run whose cache was not saved can leave records of an attempt runs.tsv does not reach.
 GitHub holds a fork's run for a maintainer's approval as a completed attempt with the conclusion `action_required` and no job, and approval gives the same run its next attempt.
 So the held attempt's marker still answers that attempt's jobs read, but the run's jobs read goes to GitHub.
-Without the records, a read whose answer holds a run or job record goes to GitHub even when the directory holds that run or job.
-The counting rules read fields the cache lacks: a run's `run_started_at` and `repository` object, a job's `created_at` and `steps`, and the whole compact bytes of each record, from which the inventory takes its sizes and the projection its encoder input.
-The records hold them, and the collector builds each answer as GitHub sends it: `total_count`, then the page's records, `per_page` of them on each page, runs newest first and a run's jobs attempt after attempt.
+Without the records, a read whose answer holds a job or attempt record goes to GitHub even when the directory holds that job or attempt.
+The counting rules read fields the cache lacks: a job's `created_at` and `steps`, an attempt's `run_started_at`, and the whole compact bytes of each record, from which the inventory takes its sizes and the projection its encoder input.
+The records hold them, and the collector builds each answer as GitHub sends it: `total_count`, then the page's records, `per_page` of them on each page, a run's jobs attempt after attempt.
 The rest goes to GitHub because the records cannot say what GitHub would send:
-
-- GitHub orders the runs created in one second by a finer creation time than a record holds;
-
-- it lists at most 1,000 runs of a query, and whether its `total_count` of more is a count is not known;
-
-- a run still going or held for approval changes after the listing that wrote its record;
-
-- a run's newest record older than its runs.tsv line means the record of the change the cache saw is missing;
 
 - how `filter=all` lists an attempt whose job names another attempt is not known;
 
 - an attempt whose job records are fewer or more than its lines in the job file is held by neither.
 
-So the inventory, its verification and the projection of a collection read through the directories are those of the same collection read from GitHub alone, with each run as the cache's listing last found it.
-A run re-run after the listing passed it keeps its earlier attempt count in runs.tsv and in its records, and a collection through them counts it so.
+So the inventory, its verification and the projection of a collection read through the directories are those of the same collection read from GitHub alone.
 
 The directory holds these files, each line tab-separated:
 
@@ -240,7 +235,7 @@ A line outside the format, or an empty job file, stops it: exit 2 at the start, 
 
 The records directory holds three kinds of file under each repository's bare name, as runs.tsv writes it, and the UTC day of the run's `created_at`:
 
-- `<repository>/<day>/runs/<run>/<updated_at>.json`: the run's record, as a run list or the run's own read gives it, one file for each `updated_at` (`YYYY-MM-DDTHH:MM:SSZ`) it was read at; the collector takes the newest.
+- `<repository>/<day>/runs/<run>/<updated_at>.json`: the run's record, one file for each `updated_at` it was read at; the collector does not read it.
 
 - `<repository>/<day>/jobs/<run>/<n>.jsonl`: the job records of the run's finished attempt `n`, one a line, in the order of that attempt's job pages; an attempt with no job has an empty file.
 
@@ -248,7 +243,8 @@ The records directory holds three kinds of file under each repository's bare nam
 
 Each record is the bytes GitHub sent, or those bytes with space added outside strings.
 A record the directory does not hold sends its read to GitHub.
-A record that is not JSON, a run or attempt record whose run, attempt, `created_at`, `updated_at` or `repository.full_name` differs from what its path, runs.tsv and the directory's owner give, a job record whose `run_url` names another repository or run, and a run record's `.json` file not named by an `updated_at` stop the collection with exit 1.
+A record that is not JSON, an attempt record whose run, attempt, `created_at` or `repository.full_name` differs from what its path, runs.tsv and the directory's owner give, and a job record whose `run_url` names another repository or run stop the collection with exit 1.
+A job record that names another attempt is no refusal: a jobs read of its run goes to GitHub, and the attempt's own jobs read answers it as GitHub sent it.
 A list read of many pages builds its list once, at its first page, and takes each later page from it.
 
 An answer from the directories is saved with the other answers, with `"source": "actions-state"`, status 200, no headers and the body GitHub sends.

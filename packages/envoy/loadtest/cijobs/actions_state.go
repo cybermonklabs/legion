@@ -3,7 +3,6 @@ package cijobs
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,28 +20,23 @@ import (
 // GitHub, answered it.
 const ActionsStateSource = "actions-state"
 
-// recordTime is the form of the updated_at that names a run record; names in it sort as times do.
+// recordTime is the form of a record's created_at.
 const recordTime = "2006-01-02T15:04:05Z"
-
-// listedRunCap is the most runs GitHub lists for one query. Its page past them answers a
-// total_count of 0, and whether its total_count of a longer list is a count or a cap is not
-// known, so a range that holds as many runs is GitHub's to answer.
-const listedRunCap = 1000
 
 // ActionsState is a directory in the Actions-history cache format (owner, listed.tsv, runs.tsv
 // and jobs/DAY.tsv) and, once UseRecords names it, the records directory of the same owner. The
 // cache alone answers only the Actions reads whose answer holds no record: a run list of a range
 // it holds no run in, and the jobs of attempts it holds as having none. The counting rules read
-// record fields it lacks (a run's run_started_at and repository object, a job's created_at and
-// steps, every record's whole bytes for its size), which the records hold: with them it also
-// answers each run list, jobs, attempt jobs and attempt read whose whole answer the two hold.
+// record fields it lacks (a job's created_at and steps, an attempt's run_started_at, every
+// record's whole bytes for its size), which the records hold: with them it also answers each jobs,
+// attempt jobs and attempt read whose whole answer the two hold.
 type ActionsState struct {
 	dir, records, owner string
 	floor               time.Time
 	days                map[string]bool
 	listed              map[string]listing
-	// created holds each repository's runs in order of creation.
-	created map[string][]listedRun
+	// created holds the creation time of each repository's runs, in order.
+	created map[string][]int64
 	runs    map[int64]heldRun
 	// attempts holds, by job file day, each attempt the file has a line of and its count of jobs.
 	attempts map[string]map[heldAttempt]int
@@ -58,7 +52,7 @@ type ActionsState struct {
 
 type listKey struct {
 	purpose, repo     string
-	from, to, run     int64
+	run               int64
 	attempt, attempts int
 }
 
@@ -69,15 +63,13 @@ type listing struct {
 type heldRun struct {
 	// repo is the repository's bare name in lower case, as reads are matched; name is the name
 	// runs.tsv writes, which names the run's directory of records.
-	repo, name, day  string
-	attempt          int
-	created, updated int64
+	repo, name, day string
+	attempt         int
+	created         int64
 	// awaitingApproval is a latest attempt GitHub holds for a maintainer's approval (conclusion
 	// action_required, no job); approval gives the run its next attempt.
 	awaitingApproval bool
 }
-
-type listedRun struct{ created, id int64 }
 
 type heldAttempt struct {
 	run     int64
@@ -87,7 +79,7 @@ type heldAttempt struct {
 // OpenActionsState reads the directory's owner, spans and runs, refusing a line outside the
 // format: a run it skipped would make a range it holds look empty. Job files are read on first use.
 func OpenActionsState(dir string) (*ActionsState, error) {
-	h := &ActionsState{dir: dir, days: map[string]bool{}, listed: map[string]listing{}, created: map[string][]listedRun{}, runs: map[int64]heldRun{}, attempts: map[string]map[heldAttempt]int{}}
+	h := &ActionsState{dir: dir, days: map[string]bool{}, listed: map[string]listing{}, created: map[string][]int64{}, runs: map[int64]heldRun{}, attempts: map[string]map[heldAttempt]int{}}
 	owner, err := os.ReadFile(filepath.Join(dir, "owner"))
 	if err != nil {
 		return nil, err
@@ -130,10 +122,9 @@ func OpenActionsState(dir string) (*ActionsState, error) {
 		}
 		id, err1 := strconv.ParseInt(string(cols[1]), 10, 64)
 		created, err2 := time.Parse(time.RFC3339, string(cols[5]))
-		updated, err3 := time.Parse(time.RFC3339, string(cols[6]))
-		attempt, err4 := strconv.Atoi(string(cols[8]))
-		if err := errors.Join(err1, err2, err3, err4); err != nil || attempt < 1 {
-			return fmt.Errorf("runs.tsv line %d: id %q, created_at %q, updated_at %q or run_attempt %q is malformed", line, cols[1], cols[5], cols[6], cols[8])
+		attempt, err3 := strconv.Atoi(string(cols[8]))
+		if err1 != nil || err2 != nil || err3 != nil || attempt < 1 {
+			return fmt.Errorf("runs.tsv line %d: id %q, created_at %q or run_attempt %q is malformed", line, cols[1], cols[5], cols[8])
 		}
 		name, ok := names[string(cols[0])]
 		if !ok {
@@ -141,14 +132,14 @@ func OpenActionsState(dir string) (*ActionsState, error) {
 			names[name[1]] = name
 		}
 		created = created.UTC()
-		h.runs[id] = heldRun{repo: name[0], name: name[1], day: created.Format(time.DateOnly), attempt: attempt, created: created.Unix(), updated: updated.Unix(), awaitingApproval: string(cols[7]) == "action_required"}
-		h.created[name[0]] = append(h.created[name[0]], listedRun{created.Unix(), id})
+		h.runs[id] = heldRun{repo: name[0], name: name[1], day: created.Format(time.DateOnly), attempt: attempt, created: created.Unix(), awaitingApproval: string(cols[7]) == "action_required"}
+		h.created[name[0]] = append(h.created[name[0]], created.Unix())
 		return nil
 	}); err != nil {
 		return nil, err
 	}
-	for _, runs := range h.created {
-		slices.SortFunc(runs, func(a, b listedRun) int { return cmp.Or(cmp.Compare(a.created, b.created), cmp.Compare(a.id, b.id)) })
+	for _, created := range h.created {
+		slices.Sort(created)
 	}
 	return h, nil
 }
@@ -209,8 +200,10 @@ func (h *ActionsState) answer(repo string, q Request, attempts int) (Answer, boo
 	return Answer{Status: 200, Source: ActionsStateSource, Body: body}, true, nil
 }
 
-// runList is GitHub's list of the runs created in q's range, newest first, when the range lies
-// inside the repository's span and either holds no run or the records hold each of its runs.
+// runList is GitHub's list of the runs created in q's range when the range lies inside the
+// repository's span and holds no run. A completed run can be re-run as its next attempt, and the
+// loader reads a completed run again only while it lies inside its listing's overlap, so a run
+// runs.tsv holds may since have an attempt it does not know: a list that holds a run is GitHub's.
 func (h *ActionsState) runList(name string, q Request) (json.RawMessage, error) {
 	span, ok := h.listed[name]
 	if !ok || q.From.Before(span.start) || !q.To.Before(span.end) {
@@ -220,33 +213,11 @@ func (h *ActionsState) runList(name string, q Request) (json.RawMessage, error) 
 	if err != nil || floor.IsZero() || q.From.Before(floor) {
 		return nil, err
 	}
-	list, err := h.cachedList(listKey{purpose: q.Purpose, repo: name, from: q.From.Unix(), to: q.To.Unix()}, func() (*recordList, error) {
-		created := func(r listedRun, at int64) int { return cmp.Compare(r.created, at) }
-		listed := h.created[name]
-		from, _ := slices.BinarySearchFunc(listed, q.From.Unix(), created)
-		to, _ := slices.BinarySearchFunc(listed, q.To.Unix()+1, created)
-		runs := listed[from:to]
-		if len(runs) > 0 && (h.records == "" || len(runs) >= listedRunCap) {
-			return nil, nil
-		}
-		for i := 1; i < len(runs); i++ {
-			// GitHub orders the runs of one second by a finer creation time than a record holds.
-			if runs[i].created == runs[i-1].created {
-				return nil, nil
-			}
-		}
-		list := &recordList{}
-		for i := len(runs) - 1; i >= 0; i-- {
-			if ok, err := h.runRecord(list, runs[i].id); !ok || err != nil {
-				return nil, err
-			}
-		}
-		return list, nil
-	})
-	if list == nil || err != nil {
-		return nil, err
+	created := h.created[name]
+	if i, _ := slices.BinarySearch(created, q.From.Unix()); i < len(created) && created[i] <= q.To.Unix() {
+		return nil, nil
 	}
-	return list.page("workflow_runs", q), nil
+	return (&recordList{}).page("workflow_runs", q), nil
 }
 
 // cachedList is the list key names, which build builds once for all the pages of its read.
@@ -262,58 +233,6 @@ func (h *ActionsState) cachedList(key listKey, build func() (*recordList, error)
 	return list, nil
 }
 
-// runRecord adds the run's newest record to list when it is no older than the cache's row of the
-// run and the run will not change: completed and not held for approval. An older one means the
-// record of a change the cache saw is missing, and a run still going or held for approval changes
-// after the listing that wrote its record.
-func (h *ActionsState) runRecord(list *recordList, id int64) (bool, error) {
-	run := h.runs[id]
-	dir := filepath.Join(h.records, run.name, run.day, "runs", strconv.FormatInt(id, 10))
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	newest := ""
-	for _, e := range entries {
-		at, ok := strings.CutSuffix(e.Name(), ".json")
-		if !ok {
-			continue
-		}
-		if _, err := time.Parse(recordTime, at); err != nil || len(at) != len(recordTime) {
-			return false, fmt.Errorf("%s is not named by a run's updated_at", filepath.Join(dir, e.Name()))
-		}
-		newest = max(newest, at)
-	}
-	updated, err := time.Parse(recordTime, newest)
-	if err != nil || updated.Unix() < run.updated {
-		return false, nil
-	}
-	path := filepath.Join(dir, newest+".json")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return false, err
-	}
-	var record struct {
-		ID         int64      `json:"id"`
-		Created    string     `json:"created_at"`
-		Updated    string     `json:"updated_at"`
-		Status     string     `json:"status"`
-		Conclusion string     `json:"conclusion"`
-		Repository repository `json:"repository"`
-	}
-	if err := list.add(raw, &record); err != nil {
-		return false, fmt.Errorf("%s: %w", path, err)
-	}
-	created := time.Unix(run.created, 0).UTC().Format(recordTime)
-	if record.ID != id || record.Updated != newest || record.Created != created || !strings.EqualFold(record.Repository.FullName, h.owner+"/"+run.name) {
-		return false, fmt.Errorf("%s is not the record of %s/%s run %d created at %s and updated at %s", path, h.owner, run.name, id, created, newest)
-	}
-	return record.Status == "completed" && record.Conclusion != "action_required", nil
-}
-
 // jobList is GitHub's jobs list of q: one attempt's jobs as its records hold them, or with
 // filter=all each attempt's in turn. An attempt the job file holds as having no job needs no
 // records.
@@ -325,6 +244,8 @@ func (h *ActionsState) jobList(name string, q Request, attempts int) (json.RawMe
 		}
 		first, last := q.Attempt, q.Attempt
 		if q.Purpose == "jobs" {
+			// awaitingApproval is runs.tsv's conclusion, of runs.tsv's attempt: it says whether the
+			// listed run is held for approval only when GitHub lists the run at that attempt.
 			if run.attempt != attempts || run.awaitingApproval {
 				return nil, nil
 			}
@@ -379,7 +300,8 @@ func (h *ActionsState) jobList(name string, q Request, attempts int) (json.RawMe
 	return list.page("jobs", q), nil
 }
 
-// attemptRecord is GitHub's answer to the read of one earlier attempt of a run.
+// attemptRecord is GitHub's answer to the read of one earlier attempt of a run, which carries the
+// run's created_at.
 func (h *ActionsState) attemptRecord(name string, q Request) (json.RawMessage, error) {
 	run, ok := h.runs[q.RunID]
 	if !ok || run.repo != name {
@@ -394,13 +316,15 @@ func (h *ActionsState) attemptRecord(name string, q Request) (json.RawMessage, e
 	var record struct {
 		ID         int64      `json:"id"`
 		Attempt    int        `json:"run_attempt"`
+		Created    string     `json:"created_at"`
 		Repository repository `json:"repository"`
 	}
 	if err := list.add(raw, &record); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	if record.ID != q.RunID || record.Attempt != q.Attempt || !strings.EqualFold(record.Repository.FullName, h.owner+"/"+run.name) {
-		return nil, fmt.Errorf("%s is not the record of %s/%s run %d attempt %d", path, h.owner, run.name, q.RunID, q.Attempt)
+	created := time.Unix(run.created, 0).UTC().Format(recordTime)
+	if record.ID != q.RunID || record.Attempt != q.Attempt || record.Created != created || !strings.EqualFold(record.Repository.FullName, h.owner+"/"+run.name) {
+		return nil, fmt.Errorf("%s is not the record of %s/%s run %d attempt %d created at %s", path, h.owner, run.name, q.RunID, q.Attempt, created)
 	}
 	return list.buf.Bytes(), nil
 }
@@ -409,7 +333,7 @@ func (h *ActionsState) recordPath(run heldRun, kind string, id int64, file strin
 	return filepath.Join(h.records, run.name, run.day, kind, strconv.FormatInt(id, 10), file)
 }
 
-// repository is the repository object of a run record, which names the run's owner and name.
+// repository is the repository object of an attempt record, which names the run's owner and name.
 type repository struct {
 	FullName string `json:"full_name"`
 }

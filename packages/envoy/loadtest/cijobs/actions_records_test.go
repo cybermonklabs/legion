@@ -293,22 +293,59 @@ func anyOf(reads ...func(string) bool) func(string) bool {
 	}
 }
 
+// runListWithRuns matches a run list of world whose range holds a run, which GitHub answers.
+func runListWithRuns(world []synthRepo) func(string) bool {
+	return func(call string) bool {
+		u, err := url.Parse("/" + call)
+		if err != nil || !strings.HasSuffix(u.Path, "/actions/runs") {
+			return false
+		}
+		bounds := strings.Split(u.Query().Get("created"), "..")
+		if len(bounds) != 2 {
+			return false
+		}
+		from, err1 := time.Parse(time.RFC3339, bounds[0])
+		to, err2 := time.Parse(time.RFC3339, bounds[1])
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		if err1 != nil || err2 != nil || len(parts) < 3 {
+			return false
+		}
+		for _, repo := range world {
+			if repo.name != parts[1]+"/"+parts[2] {
+				continue
+			}
+			for _, run := range repo.runs {
+				if created, err := time.Parse(time.RFC3339, run.created); err == nil && !created.Before(from) && !created.After(to) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+}
+
 // assertReachGitHub collects world without the Actions history and through it, and holds the
-// second to send GitHub exactly the Actions reads of the first that reach matches, to answer every
-// other from the history, and to the same results.
+// second to send GitHub exactly the Actions reads of the first that reach matches or that list a
+// range holding a run, to answer every other from the history, and to the same results.
 func assertReachGitHub(t *testing.T, world []synthRepo, state, records string, reach func(string) bool) (github, stored *actionsStateRig) {
 	t.Helper()
 	github = actionsStateCollection(t, world, "owner-a", nil)
 	stored = actionsStateCollection(t, world, "owner-a", openActionsHistory(t, state, records))
+	listsRuns := runListWithRuns(world)
 	var fromHistory, reached []string
+	named := 0
 	for _, call := range actionsReads(github) {
-		if reach != nil && reach(call) {
+		switch {
+		case reach != nil && reach(call):
 			reached = append(reached, call)
-		} else {
+			named++
+		case listsRuns(call):
+			reached = append(reached, call)
+		default:
 			fromHistory = append(fromHistory, call)
 		}
 	}
-	if reach != nil && len(reached) == 0 {
+	if reach != nil && named == 0 {
 		t.Fatal("the collection made none of the reads the case leaves to GitHub")
 	}
 	if got := actionsReads(stored); !slices.Equal(got, reached) {
@@ -319,7 +356,7 @@ func assertReachGitHub(t *testing.T, world []synthRepo, state, records string, r
 	return github, stored
 }
 
-func TestActionsRecordsAnswerEveryActionsReadOfACoveredWindow(t *testing.T) {
+func TestActionsRecordsAnswerEveryJobsAndAttemptReadOfACoveredWindow(t *testing.T) {
 	t.Parallel()
 	world := coveredWorld()
 	state, records := writeActionsHistory(t, world, "owner-a")
@@ -332,12 +369,12 @@ func TestActionsRecordsAnswerEveryActionsReadOfACoveredWindow(t *testing.T) {
 	github, _ := assertReachGitHub(t, world, state, records, nil)
 	reads := actionsReads(github)
 	for name, read := range map[string]func(string) bool{
-		"a run list's second page":     func(c string) bool { return runListOf("owner-a/repo-0001")(c) && strings.Contains(c, "&page=2&") },
-		"a jobs list's second page":    func(c string) bool { return jobsOf(302)(c) && strings.Contains(c, "&page=2&") },
-		"an attempt's empty jobs list": func(c string) bool { return strings.Contains(c, "/actions/runs/301/attempts/2/jobs?") },
-		"a held attempt's jobs list":   func(c string) bool { return strings.Contains(c, "/actions/runs/4001/attempts/1/jobs?") },
-		"an attempt's record":          attemptOf(301, 2),
-		"an empty run list":            runListOf("owner-a/repo-0003"),
+		"a jobs list's second page":     func(c string) bool { return jobsOf(302)(c) && strings.Contains(c, "&page=2&") },
+		"an attempt's empty jobs list":  func(c string) bool { return strings.Contains(c, "/actions/runs/301/attempts/2/jobs?") },
+		"a held attempt's jobs list":    func(c string) bool { return strings.Contains(c, "/actions/runs/4001/attempts/1/jobs?") },
+		"an attempt's record":           attemptOf(301, 2),
+		"an empty run list":             runListOf("owner-a/repo-0003"),
+		"a run list that holds its run": func(c string) bool { return runListWithRuns(world)(c) },
 	} {
 		if !slices.ContainsFunc(reads, read) {
 			t.Errorf("the collection made no read of %s, so the case does not cover it", name)
@@ -384,22 +421,6 @@ func TestActionsRecordsLeaveEachMissingPieceToGitHub(t *testing.T) {
 		cut   func(t *testing.T, state, records string)
 		reach func(string) bool
 	}{
-		{name: "a run without a record in a listed range", cut: remove("repo-0001", "2026-12-03", "runs", "202"), reach: runListOf(repo)},
-		// The cache saw the run's change at 10:20, and the record of it did not land.
-		{name: "a run whose newest record is older than its cache line", world: func(w []synthRepo) []synthRepo {
-			w[0].runs[1].updated = "2026-12-03T10:20:00Z"
-			return w
-		}, cut: func(t *testing.T, _, records string) {
-			dir := filepath.Join(records, "repo-0001", "2026-12-03", "runs", "202")
-			raw, err := os.ReadFile(filepath.Join(dir, "2026-12-03T10:20:00Z.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			writeTestFile(t, filepath.Join(dir, "2026-12-03T10:10:00Z.json"), bytes.Replace(raw, []byte(`"updated_at":"2026-12-03T10:20:00Z"`), []byte(`"updated_at":"2026-12-03T10:10:00Z"`), 1))
-			if err := os.Remove(filepath.Join(dir, "2026-12-03T10:20:00Z.json")); err != nil {
-				t.Fatal(err)
-			}
-		}, reach: runListOf(repo)},
 		{name: "an attempt without its jobs object", cut: remove("repo-0001", "2026-12-02", "jobs", "201", "2.jsonl"), reach: jobsOf(201)},
 		{name: "a jobs object shorter than its job lines", cut: func(t *testing.T, _, records string) {
 			writeTestFile(t, filepath.Join(records, "repo-0001", "2026-12-02", "jobs", "201", "1.jsonl"), nil)
@@ -420,11 +441,11 @@ func TestActionsRecordsLeaveEachMissingPieceToGitHub(t *testing.T) {
 		{name: "a run-attempt without its record", cut: remove("repo-0001", "2026-12-02", "attempts", "201", "1.json"), reach: attemptOf(201, 1)},
 		{name: "a range past the span", cut: func(t *testing.T, state, _ string) {
 			editTSV(t, state, "listed.tsv", func(cols []string) {
-				if cols[0] == "repo-0002" {
+				if cols[0] == "repo-0003" {
 					cols[2] = strconv.FormatInt(time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC).Unix(), 10)
 				}
 			})
-		}, reach: runListOf("owner-a/repo-0002")},
+		}, reach: runListOf("owner-a/repo-0003")},
 		// A day with no job file breaks the run of days the loader keeps, so the span starts after
 		// it and every run list of the discovery range goes to GitHub; the jobs and attempt reads,
 		// which the records hold whole, do not.
@@ -433,17 +454,12 @@ func TestActionsRecordsLeaveEachMissingPieceToGitHub(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, reach: anyOf(runListOf(repo), runListOf("owner-a/repo-0002"), runListOf("owner-a/repo-0003"))},
-		// GitHub orders the runs of one second by a finer creation time than a record holds.
-		{name: "two runs created in one second", world: func(w []synthRepo) []synthRepo {
-			w[0].runs[1].created = w[0].runs[0].created
-			return w
-		}, reach: runListOf(repo)},
-		// Approval gives a run held for it its next attempt, and so changes its record; the run's
-		// jobs read goes to GitHub as without the records.
+		// Approval gives a run held for it its next attempt; the run's jobs read goes to GitHub as
+		// without the records.
 		{name: "a run held for approval", world: func(w []synthRepo) []synthRepo {
 			w[0].runs = append(w[0].runs, synthRun{id: 205, attempt: 1, created: "2026-12-06T12:00:00Z", started: "2026-12-06T12:00:00Z", updated: "2026-12-06T12:00:05Z", status: "completed", conclusion: "action_required", sha: "sha-205"})
 			return w
-		}, reach: anyOf(runListOf(repo), jobsOf(205))},
+		}, reach: jobsOf(205)},
 		// A run still going changes after the history's listing, and its current attempt has no
 		// jobs object.
 		{name: "a run still going", world: func(w []synthRepo) []synthRepo {
@@ -454,7 +470,7 @@ func TestActionsRecordsLeaveEachMissingPieceToGitHub(t *testing.T) {
 				},
 				attempts: map[int]synthAttempt{1: {"2026-12-06T10:00:01Z", "2026-12-06T10:30:00Z", "completed"}}})
 			return w
-		}, reach: anyOf(runListOf(repo), jobsOf(204))},
+		}, reach: jobsOf(204)},
 		{name: "a record directory of another owner", cut: func(t *testing.T, _, records string) {
 			other := missingWorld()
 			for i := range other {
@@ -488,67 +504,63 @@ func TestActionsRecordsLeaveEachMissingPieceToGitHub(t *testing.T) {
 	}
 }
 
-func TestActionsRecordsTakeTheNewestRecordOfARun(t *testing.T) {
-	t.Parallel()
-	world := missingWorld()
-	state, records := writeActionsHistory(t, world, "owner-a")
-	// The cache holds run 202 as a listing found it before its last change; the records hold that
-	// record and the later one, which GitHub sends now.
-	dir := filepath.Join(records, "repo-0001", "2026-12-03", "runs", "202")
-	newer, err := os.ReadFile(filepath.Join(dir, "2026-12-03T10:10:00Z.json"))
-	if err != nil {
-		t.Fatal(err)
+// rerunWorlds are one repository of 1,001 runs created a minute apart from 2026-12-01T00:00Z,
+// before and after its first run, 7000, which ran one job, is re-run inside the window, at
+// 2026-12-06T10:00Z, with one job more. A thousand runs and more make discovery split its range,
+// and a minute apart no two of them share a second.
+func rerunWorlds() (before, after []synthRepo) {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	var runs []synthRun
+	for i := range 1001 {
+		created := start.Add(time.Duration(i) * time.Minute)
+		runs = append(runs, synthRun{id: int64(7000 + i), attempt: 1, created: stamp(created), started: stamp(created.Add(10 * time.Second)), updated: stamp(created.Add(5 * time.Minute)), status: "completed", sha: "sha-7000"})
 	}
-	older := bytes.Replace(newer, []byte(`"updated_at":"2026-12-03T10:10:00Z"`), []byte(`"updated_at":"2026-12-03T10:05:00Z"`), 1)
-	older = bytes.Replace(older, []byte(`"run_started_at":"2026-12-03T10:00:01Z"`), []byte(`"run_started_at":"2026-12-03T10:04:00Z"`), 1)
-	if bytes.Count(older, []byte("10:05:00Z")) != 1 || bytes.Count(older, []byte("10:04:00Z")) != 1 {
-		t.Fatalf("the earlier record is not the later one with an earlier update and start: %s", older)
-	}
-	writeTestFile(t, filepath.Join(dir, "2026-12-03T10:05:00Z.json"), older)
-	editTSV(t, state, "runs.tsv", func(cols []string) {
-		if cols[1] == "202" {
-			cols[6] = "2026-12-03T10:05:00Z"
-		}
-	})
-	assertReachGitHub(t, world, state, records, nil)
+	runs[0].jobs = []synthJob{{70000, 1, "2026-12-01T00:00:05Z", "2026-12-01T00:00:10Z", "2026-12-01T00:04:00Z", "success"}}
+	rerun := slices.Clone(runs)
+	rerun[0].attempt, rerun[0].started, rerun[0].updated = 2, "2026-12-06T10:00:00Z", "2026-12-06T10:30:00Z"
+	rerun[0].jobs = append(slices.Clone(runs[0].jobs), synthJob{70001, 2, "2026-12-06T10:00:05Z", "2026-12-06T10:00:10Z", "2026-12-06T10:20:00Z", "success"})
+	rerun[0].attempts = map[int]synthAttempt{1: {"2026-12-01T00:00:10Z", "2026-12-01T00:05:00Z", "completed"}}
+	return []synthRepo{{name: "owner-a/repo-0001", runs: runs}}, []synthRepo{{name: "owner-a/repo-0001", runs: rerun}}
 }
 
-func TestActionsRecordsLeaveARunListOfAThousandRunsToGitHub(t *testing.T) {
+// The loader reads a completed run again only while it lies inside its listing's overlap, so the
+// history can hold run 7000 as it was before its re-run under a listing that ends at the window's
+// end. A collection through that history counts the re-run as GitHub does; one through a history
+// written after the re-run does too.
+func TestActionsRecordsCountARunReRunAfterTheLoaderLastReadIt(t *testing.T) {
 	t.Parallel()
-	start := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
-	var runs []synthRun
-	for i := range 1000 {
-		created := start.Add(time.Duration(i) * time.Second)
-		runs = append(runs, synthRun{id: int64(5000 + i), attempt: 1, created: stamp(created), started: stamp(created), updated: stamp(created.Add(time.Minute)), status: "completed", sha: "sha-5000"})
+	before, after := rerunWorlds()
+	for name, written := range map[string][]synthRepo{"a history from before the re-run": before, "a history from after it": after} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			state, records := writeActionsHistory(t, written, "owner-a")
+			github := actionsStateCollection(t, after, "owner-a", nil)
+			stored := actionsStateCollection(t, after, "owner-a", openActionsHistory(t, state, records))
+			assertSameResults(t, github, stored)
+		})
 	}
-	state, records := writeActionsHistory(t, []synthRepo{{name: "owner-a/repo-0001", runs: runs}}, "owner-a")
-	h := openActionsHistory(t, state, records)
-	q := Request{Purpose: "runs", Page: 1, From: start, To: start.Add(999 * time.Second)}
-	// GitHub lists at most 1,000 runs of a query, and its page past them answers a total of 0.
-	if _, held, err := h.answer("owner-a/repo-0001", q, 0); held || err != nil {
-		t.Fatalf("the history answered a run list of 1,000 runs: held %t, %v", held, err)
+}
+
+// A loader run that wrote a later attempt's records and did not save its cache leaves records of
+// an attempt runs.tsv's line does not reach. When GitHub lists run 202 at that attempt, held for a
+// maintainer's approval, runs.tsv's conclusion, which keeps such a run's jobs read on GitHub, is
+// the earlier attempt's, so the jobs read goes to GitHub though the records hold each attempt.
+func TestActionsRecordsLeaveAJobsReadOfAnAttemptRunsTSVDoesNotReachToGitHub(t *testing.T) {
+	t.Parallel()
+	state, records := writeActionsHistory(t, missingWorld(), "owner-a")
+	world := missingWorld()
+	run := &world[0].runs[1]
+	run.attempt, run.started, run.updated, run.conclusion = 2, "2026-12-04T09:00:00Z", "2026-12-04T09:00:05Z", "action_required"
+	run.attempts = map[int]synthAttempt{1: {"2026-12-03T10:00:01Z", "2026-12-03T10:10:00Z", "completed"}}
+	writeRecords(t, records, pagedReply(world), []historyRun{{"owner-a/repo-0001", 202, run.created, 2, true}})
+	if _, err := os.Stat(filepath.Join(records, "repo-0001", "2026-12-03", "jobs", "202", "2.jsonl")); err != nil {
+		t.Fatalf("the records hold no jobs object of the attempt runs.tsv does not reach: %v", err)
 	}
-	q.To, q.Page = q.To.Add(-time.Second), 2
-	a, held, err := h.answer("owner-a/repo-0001", q, 0)
-	if !held || err != nil {
-		t.Fatalf("the history did not answer a run list of 999 runs: %v", err)
-	}
-	var body struct {
-		Total int `json:"total_count"`
-		Runs  []struct {
-			ID int64 `json:"id"`
-		} `json:"workflow_runs"`
-	}
-	if err := json.Unmarshal(a.Body, &body); err != nil || body.Total != 999 || len(body.Runs) != 100 || body.Runs[0].ID != 5898 || body.Runs[99].ID != 5799 {
-		t.Fatalf("page 2 of 999 runs: %v %d runs of %d, first %+v", err, len(body.Runs), body.Total, body.Runs[:min(1, len(body.Runs))])
-	}
+	assertReachGitHub(t, world, state, records, jobsOf(202))
 }
 
 func TestActionsRecordsBuildAListOnceForAllItsPages(t *testing.T) {
 	t.Parallel()
-	discovery := Request{Purpose: "runs", From: time.Date(2026, 9, 27, 0, 0, 0, 0, time.UTC), To: time.Date(2026, 12, 7, 23, 59, 59, 0, time.UTC)}
-	shorter := discovery
-	shorter.To = shorter.To.Add(-time.Second)
 	for _, row := range []struct {
 		name        string
 		read, other Request
@@ -556,7 +568,6 @@ func TestActionsRecordsBuildAListOnceForAllItsPages(t *testing.T) {
 		key         string
 		total, rest int
 	}{
-		{"a run list", discovery, shorter, 0, "workflow_runs", 122, 22},
 		{"a jobs list", Request{Purpose: "jobs", RunID: 302}, Request{Purpose: "jobs", RunID: 4000}, 1, "jobs", 150, 50},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -590,7 +601,6 @@ func TestActionsRecordsBuildAListOnceForAllItsPages(t *testing.T) {
 
 func TestActionsRecordsRefuseARecordOutsideTheFormat(t *testing.T) {
 	t.Parallel()
-	discovery := Request{Purpose: "runs", Page: 1, From: time.Date(2026, 9, 27, 0, 0, 0, 0, time.UTC), To: time.Date(2026, 12, 7, 23, 59, 59, 0, time.UTC)}
 	jobs := Request{Purpose: "jobs", RunID: 202, Page: 1}
 	attempt := Request{Purpose: "run-attempt", RunID: 201, Attempt: 1, Page: 1}
 	replace := func(content []byte) func(*testing.T, string, []byte) []byte {
@@ -610,19 +620,11 @@ func TestActionsRecordsRefuseARecordOutsideTheFormat(t *testing.T) {
 		q          Request
 		attempts   int
 	}{
-		{"a run record cut short", "repo-0001/2026-12-03/runs/202/2026-12-03T10:10:00Z.json", replace([]byte(`{"id":202,`)), discovery, 0},
-		{"another run's record", "repo-0001/2026-12-03/runs/202/2026-12-03T10:10:00Z.json", func(t *testing.T, records string, _ []byte) []byte {
-			raw, err := os.ReadFile(filepath.Join(records, "repo-0001", "2026-12-02", "runs", "201", "2026-12-02T11:30:00Z.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			return raw
-		}, discovery, 0},
-		{"a run record of another owner", "repo-0001/2026-12-03/runs/202/2026-12-03T10:10:00Z.json", swap(`"full_name":"owner-a/repo-0001"`, `"full_name":"owner-b/repo-0001"`), discovery, 0},
 		{"a job record cut short", "repo-0001/2026-12-03/jobs/202/1.jsonl", replace([]byte("{\"id\":2021,\n")), jobs, 1},
 		{"a job record of another repository's run", "repo-0001/2026-12-03/jobs/202/1.jsonl", swap("/repos/owner-a/repo-0001/actions/runs/202", "/repos/owner-a/repo-0002/actions/runs/202"), jobs, 1},
 		{"an attempt record cut short", "repo-0001/2026-12-02/attempts/201/1.json", replace([]byte(`{"id":201,"run_attempt":`)), attempt, 0},
 		{"an attempt record of another owner", "repo-0001/2026-12-02/attempts/201/1.json", swap(`"full_name":"owner-a/repo-0001"`, `"full_name":"owner-b/repo-0001"`), attempt, 0},
+		{"an attempt record of another creation time", "repo-0001/2026-12-02/attempts/201/1.json", swap(`"created_at":"2026-12-02T10:00:00Z"`, `"created_at":"2026-12-02T10:00:01Z"`), attempt, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
