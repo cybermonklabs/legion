@@ -71,12 +71,13 @@ func seedHiddenSessionReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	seedWordAsked(t, tour.database, sightControl, sightHidden, "HIDDEN-jargon")
 }
 
-// seedWordAsked records that person asked about word with a Define in project.
+// seedWordAsked records that person asked about word with a Define in project, or on a document
+// of no project where project is "".
 func seedWordAsked(t *testing.T, database *store.Store, person, project, word string) {
 	t.Helper()
 	seedExec(t, database, person+" asked about "+word, `
 		insert into word_questions (source, text_key, person, project, written_at, day, verdict, words, state)
-		values ('define', 'sight:' || $1 || ':' || $3, $1, $2, now(), current_date, 'asks_word_meaning', array[$3::text], 'done')`,
+		values ('define', 'sight:' || $1 || ':' || $3, $1, nullif($2::text, ''), now(), current_date, 'asks_word_meaning', array[$3::text], 'done')`,
 		person, project, word)
 }
 
@@ -442,4 +443,29 @@ func TestARestrictedReadersWordsHoldOnlyTheWordsOfItsProjects(t *testing.T) {
 			t.Errorf("words of %s as itself hold seenword and, %t, hiddenword: %s", viewer.login, viewer.seesHidden, body)
 		}
 	}
+}
+
+// TestAReadersWordOfNoProjectIsTheReadersAloneWhileAProjectIsPrivate: a word sightControl asked
+// about on a document of no project is read by sightControl and not by the deployment's agent token
+// while HIDDEN is private, and by both once no project is private.
+func TestAReadersWordOfNoProjectIsTheReadersAloneWhileAProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	seedWordAsked(t, f.rig.database, sightControl, sightSeen, "seenword")
+	seedWordAsked(t, f.rig.database, sightControl, "", "lonelyword")
+	target := "/api/v2/words?reader=" + url.QueryEscape(sightControl)
+	read := func(t *testing.T, who string, response *httptest.ResponseRecorder, lonely bool) {
+		t.Helper()
+		if response.Code != http.StatusOK {
+			t.Fatalf("words of %s as %s: %d %s", sightControl, who, response.Code, response.Body.String())
+		}
+		body := response.Body.String()
+		if !strings.Contains(body, "seenword") || strings.Contains(body, "lonelyword") != lonely {
+			t.Errorf("words of %s as %s hold seenword and, %t, lonelyword: %s", sightControl, who, lonely, body)
+		}
+	}
+	read(t, sightControl, dispatchRequest(t, f.rig.handler, http.MethodGet, target, nil, sightControl), true)
+	read(t, "the agent token", agentRequest(t, f.rig.handler, http.MethodGet, target, nil, "agent-token"), false)
+	f.hiddenNoLonger(t)
+	read(t, "the agent token", agentRequest(t, f.rig.handler, http.MethodGet, target, nil, "agent-token"), true)
 }

@@ -327,6 +327,8 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/ci-reconcile/passes":                    "a CI reconcile pass names a server process and its counts, no project's row",
 	"GET /api/v2/ci-reconcile-passes":                    "a CI reconcile pass names a server process and its counts, no project's row",
 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": "a repository's GitHub merge queue, no project's row",
+	"GET /api/v1/delivery/pipeline":                      "the deployment's pipeline measures, no issue's or session's row; its computed_at differs on every call, so a comparison could not fail",
+	"GET /api/v2/delivery/pipeline":                      "the deployment's pipeline measures, no issue's or session's row; its computed_at differs on every call, so a comparison could not fail",
 	"GET /api/v1/people":                                 "a person is no project's row, and every member who is not restricted reads every person, so no answer to the control viewer holds what one to the outsider does not; TestARestrictedViewerSeesOnlyPeopleOfItsProjects holds it",
 	"GET /api/v1/users":                                  "a person is no project's row, and every member who is not restricted reads every person, so no answer to the control viewer holds what one to the outsider does not; TestARestrictedViewerSeesOnlyPeopleOfItsProjects holds it",
 	"GET /api/v2/users":                                  "a person is no project's row, and every member who is not restricted reads every person, so no answer to the control viewer holds what one to the outsider does not; TestARestrictedViewerSeesOnlyPeopleOfItsProjects holds it",

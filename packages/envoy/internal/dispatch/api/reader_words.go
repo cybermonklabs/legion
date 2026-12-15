@@ -41,7 +41,10 @@ func readsWordsOf(caller model.Actor, human bool, login string) bool {
 // asked first, and how many words they asked about. It serves the caller readsWordsOf lets read the
 // reader's words, and refuses every other person, 403 READER_WORDS_FORBIDDEN. A word is read from
 // the records of the projects the caller sees alone (store.ProjectSight), since a Define's words are
-// words of the ask or the document it was used on; a caller that sees every row reads every record.
+// words of the ask or the document it was used on. A record of no project, a Define on a document
+// no project holds such as a session's conversation file, is the reader's alone while any project
+// is private, as access.PartyClause passes a row of no project to its own party only then. A caller
+// that sees every row reads every record.
 func (s *server) getReaderWords(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
@@ -65,7 +68,7 @@ func (s *server) getReaderWords(w http.ResponseWriter, r *http.Request) {
 	}
 	var seen *store.ProjectSight
 	if !viewerSeesEveryRow(viewer) {
-		seen = &store.ProjectSight{Projects: viewer.Sees, Open: viewer.Open}
+		seen = &store.ProjectSight{Projects: viewer.Sees, Open: viewer.Open && (!viewer.AnyPrivate || login == viewer.Person)}
 	}
 	words, total, err := s.deps.Store.ReaderWordsPage(r.Context(), login, time.Time{}, seen, query.Limit, query.Offset)
 	if err != nil {
