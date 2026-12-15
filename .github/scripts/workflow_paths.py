@@ -32,24 +32,20 @@ SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor", ".codegraph"}
 # The checks main's ruleset requires, by check run name: the one list every checker reads them
 # from. private-names joins the ruleset once its pull_request_target workflow reports it.
 REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
-# The required checks ci.yaml posts on a merge group, each mapped to the workflow whose job of the
-# check's own id posts it on a pull request's head. Each one's ci.yaml job runs where
-# MERGE_GROUP_CHECK_JOB_IF holds, on a group's first attempt (MERGE_GROUP_CHECK_IF) and on a
-# scheduled run (SCHEDULE_IF), and carries the name merge_group_check_name gives it, which is the
-# check where MERGE_GROUP_CHECK_IF holds and `<check> (schedule)` on a scheduled run: GitHub
-# evaluates no name for a job it skips, so every other run posts the expression's text and never
-# the check's name, a skip hands no event a passing required check, and a run no merge group
-# started carries no check of the required name. Those two jobs are the only ones that may carry
-# the check's name (check-workflow-files.sh, rule 9).
+# The ci.yaml job reports the required name only for a merge group's first attempt; a staging
+# dispatch and a scheduled run use distinct names. A skipped job's unevaluated name expression
+# is not the required check name.
 MERGE_GROUP_CHECKS = {"private-names": ".github/workflows/private-names.yaml"}
 MERGE_GROUP_CHECK_IF = "github.event_name == 'merge_group' && github.run_attempt == '1'"
 SCHEDULE_IF = "github.event_name == 'schedule'"
+STAGING_CHECK_IF = "github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true'"
 MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF}"
 
 
-def merge_group_check_name(check: str) -> str:
+def merge_group_check_name(check: str, staging: bool = False) -> str:
+    dispatch = f"{STAGING_CHECK_IF} && '{check} (dispatch)' || " if staging else ""
     return (f"${{{{ {MERGE_GROUP_CHECK_IF} && '{check}' || {SCHEDULE_IF} && '{check} (schedule)' || "
-            f"'{check} (not run)' }}}}")
+            f"{dispatch}'{check} (not run)' }}}}")
 
 
 def walk(root: Path = Path(".")) -> list[str]:

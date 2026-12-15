@@ -234,19 +234,27 @@ type DispatchArgs struct {
 	// names, joined by commas. Empty by default, it renders no variable, and no repository has a cap.
 	// Refused with clusterOnly.
 	MergeWindowQueueCaps map[string]int `pulumi:"mergeWindowQueueCaps,optional"`
-	// MergeBotModes is each repository's merge bot mode, by its owner/name: off, or print, where
-	// the bot records the group it would build at each pass of the merge window and how each head
-	// that leaves the merge queue ended, and writes nothing to GitHub. Each repository is one of
-	// mergeWindowRepos, compared without case, named once, and each mode is off or print. The
+	// MergeBotModes is each repository's merge bot mode: off, print, stage or land.
+	// Print records groups and queue outcomes without GitHub writes. Stage also builds,
+	// pushes and reads staging groups; land also posts tested-tree checks and starts CI.
+	// Production stays off or print until the owner's cutover approval. Each repository is
+	// one of mergeWindowRepos, compared without case and named once. The
 	// component renders the modes as DISPATCH_MERGE_BOT_MODES, `owner/name=<mode>` in the order of
 	// the names, joined by commas. Empty by default, it renders no variable, and every
 	// repository's bot is off. Refused with clusterOnly.
 	MergeBotModes map[string]string `pulumi:"mergeBotModes,optional"`
 	// MergeBotGroupSizes sets each repository's maximum group size N, rendered as
 	// DISPATCH_MERGE_BOT_GROUP_SIZES in name order. Names must be unique ignoring case,
-	// belong to mergeWindowRepos, and have 1 <= N <= 2147483647. Each print-mode repository needs N.
+	// belong to mergeWindowRepos, and have 1 <= N <= 2147483647. Stage and land require
+	// N <= 64, matching the staging worker. Each enabled repository needs N.
 	// Empty by default; refused with clusterOnly.
 	MergeBotGroupSizes map[string]int `pulumi:"mergeBotGroupSizes,optional"`
+	// MergeBotCI selects how the merge bot starts CI, rendered as DISPATCH_MERGE_BOT_CI: `staging`
+	// reads the run a staging ref's push starts, and `dispatch` starts ci.yaml by workflow_dispatch
+	// with merge-bot-staging, on each staging ref and on a final merge group whose tree no staging
+	// tested. Unset by default: the component omits the variable and Dispatch uses staging. Any
+	// other value is refused, and so is the input with clusterOnly.
+	MergeBotCI string `pulumi:"mergeBotCI,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
 	// image carries. An input of its own, so a release of the app's image never rolls the front door.
@@ -1525,6 +1533,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
+		{"mergeBotCI", args.MergeBotCI != ""},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
@@ -2469,6 +2478,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	if err := refuseDispatchMergeBotGroupSizes(args.MergeBotGroupSizes, args.MergeBotModes, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
+	}
+	// Dispatch refuses to start on any other value; the refusal leaves the value out.
+	if args.MergeBotCI != "" && args.MergeBotCI != "staging" && args.MergeBotCI != "dispatch" {
+		return dispatchSettings{}, core.InputErrorf("mergeBotCI", "mergeBotCI must be staging or dispatch")
 	}
 	if err := refuseDispatchRegion(args.Region); err != nil {
 		return dispatchSettings{}, err
