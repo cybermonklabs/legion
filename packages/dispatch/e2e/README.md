@@ -1900,10 +1900,10 @@ fires no `focusout` for the one and does not blur the other by itself, as WebKit
 (the paragraph of `webkit`), where Chromium does both. The code a page runs for such a loss is
 therefore the same in the two engines, and its rows run in WebKit alone. Planted on 8a83649a
 (INFRA-6469) so that the focus counts as dropped onto the page only after a `focusout` said so
-(`focusOnDocument`, `web/src/features/shell/roving.ts`), 27 of the 46 rows of that clause in
-`table-controls` and `table-controls-interactions` failed in WebKit; each of the 21 of them that
-then also ran here failed here too, all 46 passed in Chromium, and no row failed in this engine
-alone. Two of those rows also run here, for a Firefox behaviour
+(`focusOnDocument`, `web/src/features/shell/roving.ts`), the 47 rows of that clause in
+`table-controls` and `table-controls-interactions` all passed in Chromium and 26 failed in
+WebKit; this engine ran 41 of them and failed 21, each of which failed in WebKit too, so no row
+failed in this engine alone. Two of those rows also run here, for a Firefox behaviour
 of their own: `table-controls`'s scrolling-table row, whose wheel steps each engine lands over
 its own frames, and `table-controls-interactions`' row of a date given to the search bar's
 Updated since, for which this engine fires `input` alone as the digit that completes the date
