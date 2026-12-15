@@ -424,7 +424,7 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) {
 	defer githubreads.Finish(caller, attempt, s.GitHubReads, s.Logger)
 	report, err := s.Sweep(ctx, Options{})
 	if err != nil {
-		s.Logger.Warn("webhook redelivery sweep failed", append([]any{"error", err}, report.costAttrs()...)...)
+		s.Logger.Warn("webhook redelivery sweep failed", append(append([]any{"error", err}, s.hookAttrs()...), report.costAttrs()...)...)
 		return
 	}
 	attrs := append([]any{
@@ -445,7 +445,7 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) {
 		// request, the sweep's own backoff among them, is noted here alone.
 		githubreads.NoteFailure(ctx, fmt.Errorf("a GitHub rate limit stopped the webhook redelivery sweep; no sweep asks GitHub anything before %s", report.RateLimitedUntil.Format(time.RFC3339)))
 	}
-	s.Logger.Info("webhook redelivery sweep", attrs...)
+	s.Logger.Info("webhook redelivery sweep", append(s.hookAttrs(), attrs...)...)
 }
 
 // Sweep lists the hook's newest attempts page by page and decides each page's deliveries before it
@@ -492,7 +492,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		// there and then (openRedelivered), however far off its index entry is.
 		head = run.resume(held, floor)
 		if revision != 0 && !held.held() && floor.Before(now.Add(-Lookback)) {
-			s.Logger.Warn("webhook redelivery sweep resuming after a gap", "cursor", cursor.At.Format(time.RFC3339), "since", floor.Format(time.RFC3339))
+			s.Logger.Warn("webhook redelivery sweep resuming after a gap", append(s.hookAttrs(), "cursor", cursor.At.Format(time.RFC3339), "since", floor.Format(time.RFC3339))...)
 		}
 	}
 	run.report.Since = head.bound
@@ -598,7 +598,7 @@ func (s *Sweeper) rateLimited(ctx context.Context, report *Report, limited *gith
 		}
 	}
 	report.Complete, report.RateLimitedUntil = false, next.Until
-	s.Logger.Warn("webhook redelivery rate-limited by GitHub", "status", limited.Status, "until", next.Until.Format(time.RFC3339), "strikes", next.Strikes, "error", limited.Error())
+	s.Logger.Warn("webhook redelivery rate-limited by GitHub", append(s.hookAttrs(), "status", limited.Status, "until", next.Until.Format(time.RFC3339), "strikes", next.Strikes, "error", limited.Error())...)
 }
 
 // decide settles one delivery from its failed attempts (newest first), whether GitHub recorded an
@@ -936,10 +936,19 @@ func (s *Sweeper) keyRefusal(guid string, now time.Time) error {
 	return bucketErr(s.state.RefusesWrite(pendingKey(s.pendingPrefix(), now, guid)))
 }
 
-// attrs are the attributes every line about one delivery carries. The GUID, the event and the
-// action are GitHub's text, so each is shown as githubapp.ShownBody shows it.
+// hookAttrs is the hook a named hook's lines carry, and nothing for the App hook, whose lines read
+// as they always have.
+func (s *Sweeper) hookAttrs() []any {
+	if s.Hook == "" {
+		return nil
+	}
+	return []any{"hook", s.Hook}
+}
+
+// attrs are the attributes every line about one delivery carries, after the hook's. The GUID, the
+// event and the action are GitHub's text, so each is shown as githubapp.ShownBody shows it.
 func (s *Sweeper) attrs(decision Decision) []any {
-	return []any{
+	return append(s.hookAttrs(),
 		"guid", githubapp.ShownBody(decision.GUID),
 		"delivery_id", decision.DeliveryID,
 		"event", githubapp.ShownBody(decision.Event),
@@ -947,7 +956,7 @@ func (s *Sweeper) attrs(decision Decision) []any {
 		"repository_id", decision.RepositoryID,
 		"status_code", decision.StatusCode,
 		"delivered_at", decision.DeliveredAt.Format(time.RFC3339),
-	}
+	)
 }
 
 // requestBackoff is the schedule of pauses between redelivery requests for one delivery, read by

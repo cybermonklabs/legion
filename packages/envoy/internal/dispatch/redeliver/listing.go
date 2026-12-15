@@ -151,7 +151,7 @@ func (r *sweepRun) halted() bool {
 	if !r.report.BudgetStop {
 		r.report.BudgetStop = true
 		r.s.Logger.Warn("webhook redelivery sweep stopped short of the App's budget floor, leaving the rest to the App's other calls; the next sweep takes up where it stopped",
-			"rate_resource", rate.Resource, "rate_limit", rate.Limit, "rate_remaining", rate.Remaining, "floor", rate.Limit/appBudgetReserve)
+			append(r.s.hookAttrs(), "rate_resource", rate.Resource, "rate_limit", rate.Limit, "rate_remaining", rate.Remaining, "floor", rate.Limit/appBudgetReserve)...)
 	}
 	return true
 }
@@ -223,7 +223,7 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 		}
 		if err != nil && seg.stored && link == seg.from && linkRefused(err) {
 			r.s.Logger.Warn("webhook redelivery cannot take up the listing an earlier sweep left unfinished; it reads on from the newest attempts instead",
-				"bound", seg.bound.Format(time.RFC3339), "error", err)
+				append(r.s.hookAttrs(), "bound", seg.bound.Format(time.RFC3339), "error", err)...)
 			seg = segment{from: r.headLast, bound: seg.bound}
 			r.backlog = &seg
 			r.keepBacklog()

@@ -186,6 +186,30 @@ func TestAHookIsOneKeyToken(t *testing.T) {
 	}
 }
 
+// A named hook's sweep names its hook on the lines it logs, the pass line and the line of a
+// delivery it gives up among them, so two Apps' sweeps writing one log are told apart; the App
+// hook's lines carry no hook, as they never have.
+func TestANamedHooksSweepNamesItsHookOnItsLines(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	other := h.otherHook("other-app")
+	gone := other.webhook.Record(githubapptest.Attempt{GUID: "guid-gone", Event: "check_run", Payload: []byte(`{}`)},
+		"completed", 7, http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
+	other.webhook.Refuse(gone.ID, http.StatusNotFound)
+	sweeper := h.sweeper()
+	sweeper.GitHub, sweeper.Hook, sweeper.AppScope = other.client, other.name, githubapp.AppIDScope(otherAppID)
+	runningSweep(sweeper)
+	for _, msg := range []string{"webhook redelivery sweep", "webhook delivery expired undelivered"} {
+		if got := h.logs.count(msg, " hook=other-app"); got != 1 {
+			t.Fatalf("%d lines %q name the hook other-app, want one:\n%s", got, msg, h.logs)
+		}
+	}
+	runningSweep(h.sweeper())
+	if got := h.logs.count("webhook redelivery sweep", " hook="); got != 1 {
+		t.Fatalf("%d pass lines name a hook, want the other hook's alone:\n%s", got, h.logs)
+	}
+}
+
 // Each App's sweep keeps its own backoff and obeys its own App's limit, so a rate limit one App
 // meets holds that App's sweep alone: the other sweep keeps listing and asking, and neither its
 // backoff nor its App's limit records the first App's.
