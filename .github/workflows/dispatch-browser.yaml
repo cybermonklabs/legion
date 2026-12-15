@@ -1,37 +1,15 @@
 name: Dispatch browser suite
 
-# why: .github/ci-notes/dispatch-browser.md#the-suite-its-two-lanes-and-the-budget-rule-every-job-follows
+# The full browser lane, which .github/workflows/dispatch-browser-nightly.yaml runs on main's tip
+# every night. ci.yaml runs the same Bazel targets in its test legs.
+# why: .github/ci-notes/dispatch-browser.md#the-suite-its-lane-and-the-budget-rule-every-job-follows
 on:
   workflow_call:
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache
-    secrets:
-      LEGION_CACHE_BUCKET:
-        required: false
-      LEGION_CACHE_REGION:
-        required: false
-      LEGION_CACHE_WRITER_ROLE:
-        required: false
-      LEGION_CACHE_R2_ENDPOINT:
-        required: false
-      LEGION_CACHE_R2_BUCKET:
-        required: false
-      LEGION_CACHE_R2_ACCESS_KEY_ID:
-        required: false
-      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
-        required: false
     inputs:
-      lane:
-        description: "Browser lane: pull-request runs @pr rows. Full runs every project. Empty ci-ok-changes runs lane targets directly."
-        type: string
-        required: true
       job:
-        description: Caller job ID for unit selection, artifact names and ci-ok reporting.
+        description: The calling job's id, which starts every artifact name of this workflow and names the jobs the merge job reads.
         type: string
         required: true
-      ci-ok-changes:
-        description: ci.yaml's toJSON(needs.changes), including Bazel units. Empty for direct calls that run every job of their lane.
-        type: string
-        default: ""
 
 env:
   # why: .github/ci-notes/dispatch-browser.md#why-goproxy-falls-through-to-direct
@@ -40,8 +18,6 @@ env:
 jobs:
   shard:
     name: shard-share (${{ matrix.shard }})
-    # why: .github/ci-notes/dispatch-browser.md#bazel-units
-    if: (inputs.job != 'dispatch-browser' || github.event_name != 'pull_request') && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null)
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#shard-container
     container:
@@ -50,9 +26,6 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
     timeout-minutes: 56
-    env:
-      CONFIGURED_GROUP: dispatch-browser/shard
-      CONFIGURED_GROUP_2: dispatch-browser-pr/shard
     strategy:
       fail-fast: false
       # why: .github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen
@@ -104,51 +77,26 @@ jobs:
         run: |
           bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
           runtime_inputs="$(bazel info --config=ci execution_root)/$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)"
-          "$runtime_inputs" browser "${{ inputs.lane }}" >> "$GITHUB_ENV"
-      - name: &browser_step Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
-        if: inputs.ci-ok-changes != '' && inputs.lane != 'pull-request'
-        # why: .github/ci-notes/dispatch-browser.md#shard-browser-budget
+          "$runtime_inputs" browser full >> "$GITHUB_ENV"
+      - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         timeout-minutes: 34
-        uses: &bazel_test ./.github/actions/bazel-test
-        with:
-          workflow: &workflow ${{ job.workflow_file_path }}
-          job: &job ${{ inputs.job }}
-          changes: &changes ${{ inputs.ci-ok-changes }}
-          unit: shard
-          leg: &leg ${{ matrix.shard }}
-      - name: *browser_step
-        if: inputs.ci-ok-changes != '' && inputs.lane == 'pull-request'
-        # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-        timeout-minutes: 14
-        uses: *bazel_test
-        with:
-          workflow: *workflow
-          job: *job
-          changes: *changes
-          unit: shard
-          leg: *leg
-      - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }}), the leg's target by name
-        if: inputs.ci-ok-changes == ''
-        timeout-minutes: 34
-        shell: bash
-        run: .github/scripts/dispatch-browser-shard-by-name.sh "${{ inputs.job }}" "${{ matrix.shard }}" "${{ inputs.lane }}"
+        run: .github/scripts/dispatch-browser-shard-by-name.sh "${{ inputs.job }}" "${{ matrix.shard }}" full
       - name: Restore the shard's test outputs
-        if: &shard_ran always()
-        run: .github/scripts/dispatch-browser-shard-outputs.sh "${{ matrix.shard }}" "${{ inputs.lane }}" "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-shard-${{ matrix.shard }}/bep.json"
-      # why: .github/ci-notes/dispatch-browser.md#shard-blobs
+        if: always()
+        run: .github/scripts/dispatch-browser-shard-outputs.sh "${{ matrix.shard }}" full "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-shard-${{ matrix.shard }}/bep.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: *shard_ran
+        if: always()
         with:
           name: ${{ inputs.job }}-blob-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/leg-report
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: *shard_ran
+        if: always()
         with:
           name: ${{ inputs.job }}-record-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/dispatch-e2e-record
       # why: .github/ci-notes/dispatch-browser.md#shard-traces
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: *shard_ran
+        if: always()
         with:
           name: ${{ inputs.job }}-test-results-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/test-results
@@ -156,17 +104,13 @@ jobs:
 
   alone:
     name: alone-share (${{ matrix.project }})
-    if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['alone'] != null)
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#alone-jobs
     container:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#alone-budget
-    timeout-minutes: 22 # 480 + 433 + 32 + 32 + 296 = 1,273 s; ceiling 1,320 s.
-    # why: .github/ci-notes/dispatch-browser.md#bazel-units
-    env:
-      CONFIGURED_GROUP: dispatch-browser/alone
+    timeout-minutes: 22
     strategy:
       fail-fast: false
       matrix:
@@ -196,19 +140,6 @@ jobs:
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 1
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
-        if: inputs.ci-ok-changes != ''
-        # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
-        # chromium-alone: 367 x 1.15 = 422 s -> 8 min; the other legs: 141 x 1.15 = 162 s -> 3 min.
-        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 8 || 3 }}
-        uses: ./.github/actions/bazel-test
-        with:
-          workflow: ${{ job.workflow_file_path }}
-          job: ${{ inputs.job }}
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: alone
-          leg: ${{ fromJSON('{"chromium-alone":1,"chromium-bus":2,"firefox-alone":3,"webkit-alone":4}')[matrix.project] }}
-      - name: Browser-test dispatch dashboard (${{ matrix.project }}), the leg's target by name
-        if: inputs.ci-ok-changes == ''
         # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
         timeout-minutes: ${{ matrix.project == 'chromium-alone' && 8 || 3 }}
         shell: bash
@@ -243,12 +174,8 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
   multiprocess:
-    if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['multiprocess'] != null)
     runs-on: ubuntu-24.04
-    # why: .github/ci-notes/dispatch-browser.md#multiprocess-budget
-    timeout-minutes: 33 # 2 + 3 + 4 + 10 min plus 279 + 120 + 32 + 32 + 296 s = 31 min 39 s.
-    env:
-      CONFIGURED_GROUP: dispatch-browser/multiprocess
+    timeout-minutes: 33
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -280,11 +207,13 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - *publish_install
       # why: .github/ci-notes/dispatch-browser.md#previous-release
+      # The resolve of ci-caches.yaml's dispatch-builds fill, step id and output included, so this
+      # restore's key is the text of the key that fill saves.
       - name: Resolve the previous build's commit
-        id: previous
+        id: builds
         run: |
-          commit=$(packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve)
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          previous=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve previous)
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/dispatch-browser.md#previous-build
       # Before any step that writes a path it names: a restore after one replaces what it wrote.
       - name: Restore the previous build
@@ -292,10 +221,10 @@ jobs:
         with:
           path: |
             ${{ runner.temp }}/dispatch-previous
-          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.previous.outputs.commit }}
+          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.previous }}
       - name: Build the previous build
         env:
-          PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
+          PREVIOUS_COMMIT: ${{ steps.builds.outputs.previous }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
         run: packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --out "$DISPATCH_PREVIOUS_BUILD"
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-contracts
@@ -335,20 +264,6 @@ jobs:
         run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
       - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes
-        if: inputs.ci-ok-changes != ''
-        timeout-minutes: 10
-        uses: ./.github/actions/bazel-test
-        env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
-          DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
-          DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
-        with:
-          workflow: ${{ job.workflow_file_path }}
-          job: ${{ inputs.job }}
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: multiprocess
-      - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes, the target by name
-        if: inputs.ci-ok-changes == ''
         timeout-minutes: 10
         env:
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
@@ -369,12 +284,9 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#two-process-witness-job
   multiprocess-witness:
-    if: (inputs.job != 'dispatch-browser' || github.event_name != 'pull_request') && inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['multiprocess-witness'] != null)
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
     timeout-minutes: 37 # 4 + 21 min plus 135 + 120 + 32 + 32 + 296 s = 35 min 15 s.
-    env:
-      CONFIGURED_GROUP: dispatch-browser/multiprocess-witness
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -401,19 +313,7 @@ jobs:
         run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#two-process-witness-job
       - name: Browser-test the two-process witness rows against two server processes
-        if: inputs.ci-ok-changes != ''
         timeout-minutes: 21 # 1,079 s x 1.15, up to the next whole minute.
-        uses: ./.github/actions/bazel-test
-        env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
-        with:
-          workflow: ${{ job.workflow_file_path }}
-          job: ${{ inputs.job }}
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: multiprocess-witness
-      - name: Browser-test the two-process witness rows against two server processes, the target by name
-        if: inputs.ci-ok-changes == ''
-        timeout-minutes: 21
         env:
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
         run: >-
@@ -429,13 +329,8 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#embedder
   embedder:
-    if: (inputs.job != 'dispatch-browser' || github.event_name != 'pull_request') && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null)
     runs-on: ubuntu-24.04
-    timeout-minutes: 19 # 4 + 3 min plus 135 + 120 + 32 + 32 + 296 s = 17 min 15 s.
-    # why: .github/ci-notes/dispatch-browser.md#bazel-units
-    env:
-      CONFIGURED_GROUP: dispatch-browser/embedder
-      CONFIGURED_GROUP_2: dispatch-browser-pr/embedder
+    timeout-minutes: 19
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -462,18 +357,6 @@ jobs:
         run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test the bar's two tiers against a counting embedder
-        if: inputs.ci-ok-changes != ''
-        timeout-minutes: 3
-        uses: ./.github/actions/bazel-test
-        env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
-        with:
-          workflow: ${{ job.workflow_file_path }}
-          job: ${{ inputs.job }}
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: embedder
-      - name: Browser-test the bar's two tiers against a counting embedder, the target by name
-        if: inputs.ci-ok-changes == ''
         timeout-minutes: 3
         env:
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
@@ -488,87 +371,10 @@ jobs:
           name: ${{ inputs.job }}-embedder-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
 
-  # why: .github/ci-notes/dispatch-browser.md#ask-card
-  ask-card:
-    if: inputs.lane == 'pull-request' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['ask-card'] != null)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20 # 4 + 5 + 2 min plus 217 + 120 s = 16 min 37 s.
-    env:
-      CONFIGURED_GROUP: dispatch-browser-pr/ask-card
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
-      - id: go-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-{0}-{1}-', runner.os, runner.arch) || '' }}
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile --ignore-scripts
-      - name: Build contracts for dispatch e2e
-        # why: .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
-        run: bun run build:dispatch
-        working-directory: packages/contracts
-      # why: .github/ci-notes/dispatch-browser.md#ask-card
-      - name: Build dispatch dashboard
-        run: bun run build:web
-        working-directory: packages/dispatch
-      - name: Build the Dispatch server for the ask-card lane
-        # why: .github/ci-notes/dispatch-browser.md#ask-card-server
-        run: go build -o ./dispatch-e2e ./cmd/dispatch
-        working-directory: packages/envoy
-      - name: Install Playwright Chromium
-        # why: .github/ci-notes/dispatch-browser.md#chromium-install
-        timeout-minutes: 4
-        run: bunx playwright install chromium
-        working-directory: packages/dispatch
-      - name: Pull the ask-card stack's Postgres image
-        # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
-      - name: Read the connections the ask-card stack's Postgres must allow
-        # why: .github/ci-notes/dispatch-browser.md#postgres-connections
-        id: connections
-        timeout-minutes: 2
-        run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
-          echo "connections=$connections" >> "$GITHUB_OUTPUT"
-        working-directory: packages/envoy
-      - name: Browser-test the ask card against the stand-in model
-        # why: .github/ci-notes/dispatch-browser.md#ask-card-rows
-        timeout-minutes: 5 # 258 s × 1.15 = 297 s -> 5 min.
-        run: |
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
-          export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}
-          bun run e2e:ask-card:run
-        working-directory: packages/dispatch
-      # why: .github/ci-notes/dispatch-browser.md#ask-card
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: failure()
-        with:
-          name: ${{ inputs.job }}-ask-card-test-results-${{ github.run_attempt }}
-          path: packages/dispatch/e2e/test-results
-
   # why: .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets
-  # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
   visual:
-    if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['visual'] != null)
     runs-on: ubuntu-24.04
-    timeout-minutes: 17 # 240 + 270 + 120 + 2 + 32 + 32 + 296 = 992 s; ceiling 1,020 s.
-    env:
-      CONFIGURED_GROUP: dispatch-browser/visual
+    timeout-minutes: 17
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -598,16 +404,6 @@ jobs:
         run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test dispatch dashboard against its baselines
-        if: inputs.ci-ok-changes != ''
-        timeout-minutes: 4 # 183 s × 1.15 = 211 s -> 4 min.
-        uses: ./.github/actions/bazel-test
-        with:
-          workflow: ${{ job.workflow_file_path }}
-          job: ${{ inputs.job }}
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: visual
-      - name: Browser-test dispatch dashboard against its baselines, the target by name
-        if: inputs.ci-ok-changes == ''
         timeout-minutes: 4
         run: >-
           bazel test --config=ci --test_env=HOME
@@ -628,8 +424,8 @@ jobs:
   # why: .github/ci-notes/dispatch-browser.md#report-merge
   merge:
     # why: .github/ci-notes/dispatch-browser.md#merge-dependencies
-    needs: [shard, alone, multiprocess, multiprocess-witness, embedder, ask-card, visual]
-    if: ${{ !cancelled() && (needs.shard.result != 'skipped' || (inputs.lane == 'full' && needs.alone.result != 'skipped' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['alone'] != null))) }}
+    needs: [shard, alone, multiprocess, multiprocess-witness, embedder, visual]
+    if: ${{ !cancelled() && (needs.shard.result != 'skipped' || needs.alone.result != 'skipped') }}
     # why: .github/ci-notes/dispatch-browser.md#merge-runner
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget
@@ -701,12 +497,3 @@ jobs:
           .github/scripts/dispatch-browser-verdict.sh "${{ needs.shard.result }}"
           "${{ needs.alone.result }}" "${{ needs.multiprocess.result }}"
           "${{ needs.visual.result }}"
-      # why: .github/ci-notes/dispatch-browser.md#ci-ok-report
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always() && inputs.ci-ok-changes != ''
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: ${{ inputs.job }}
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
-

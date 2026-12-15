@@ -53,4 +53,5 @@ go_test(
     srcs = ["webhook_test.go"],
     data = glob(["testdata/**"]),
     embed = [":githubtest"],
+    tags = ["native-envoy-go"],
 )

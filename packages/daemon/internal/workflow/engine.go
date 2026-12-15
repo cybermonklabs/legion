@@ -166,6 +166,13 @@ type Config struct {
 	// workflow. Nil asks for none, which is the API-only daemon and a test that drives the reads
 	// itself.
 	ReadMergeState func(pr PullRequestKey)
+	// ResolveReview makes the reads of GitHub a review kept while its pull request was not recorded
+	// takes before the transaction that records the pull request applies it (intake's
+	// ReviewResolver, ResolveKeptReview): its body restored where the normalizer capped it, and its
+	// author's write access read, as the consumer reads a recorded pull request's review. Nil reads
+	// nothing, and a kept review applies as it was kept, as every review applies in a daemon with no
+	// review readers.
+	ResolveReview func(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error)
 	// ReadBaseMergeStates is asked, on the commit of a push to base of repo (basePush), to read
 	// GitHub's merge state for the open pull requests of active issues on that base, each named by
 	// its repository and number (BaseRead). The reads are never empty and follow the order of the
