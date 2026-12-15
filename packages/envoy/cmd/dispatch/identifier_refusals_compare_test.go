@@ -195,6 +195,10 @@ type identifierEffectSnapshot struct {
 	// the text of the xmin of the head doc_updates row the row's doc_update_row names, read beside
 	// the row (docs.RenderStampValues), so doc_update_row is held to its own side's head row.
 	RenderStamps map[string]string `json:"-"`
+	// XactStart and XactEnd are the database's pg_current_snapshot() as the snapshot began and as it
+	// ended to be read: a transaction id or snapshot a request's window wrote lies after its before
+	// snapshot's XactEnd and no later than its after snapshot's XactStart (identifierXactWindow).
+	XactStart, XactEnd string `json:"-"`
 }
 
 type identifierSnapshotTable struct {
@@ -311,11 +315,15 @@ func identifierSnapshotTableDiffs(before, after identifierEffectSnapshot, allowe
 
 func identifierSnapshotRowKey(primaryKey []string, row map[string]json.RawMessage) (string, error) {
 	if len(primaryKey) == 0 {
-		encoded, err := json.Marshal(row)
-		if err != nil {
-			return "", err
+		decoded := make(map[string]any, len(row))
+		for column, raw := range row {
+			value, err := decodeStrictJSON(raw)
+			if err != nil {
+				return "", fmt.Errorf("decode column %s of a keyless row: %w", column, err)
+			}
+			decoded[column] = value
 		}
-		return sha256HexString(string(encoded)), nil
+		return identifierKeylessRowKey(decoded)
 	}
 	key := make(map[string]json.RawMessage, len(primaryKey))
 	for _, column := range primaryKey {
@@ -327,6 +335,23 @@ func identifierSnapshotRowKey(primaryKey []string, row map[string]json.RawMessag
 	}
 	encoded, err := json.Marshal(key)
 	return string(encoded), err
+}
+
+// identifierKeylessRowKey is the key of a row of a table with no primary key: the SHA-256 of the
+// row's decoded columns, the image a request-effect delta keeps, so a comparison recomputes it from
+// that side's own row (identifierEffectContext.keylessKeys).
+func identifierKeylessRowKey(row map[string]any) (string, error) {
+	encoded, err := json.Marshal(row)
+	if err != nil {
+		return "", err
+	}
+	return sha256HexString(string(encoded)), nil
+}
+
+// identifierKeylessKey reports whether key is the key of a row of a table with no primary key:
+// sixty-four hex digits, where a keyed row's key names its columns.
+func identifierKeylessKey(key string) bool {
+	return len(key) == 64 && strings.Trim(key, "0123456789abcdef") == ""
 }
 
 func identifierSnapshotValue(raw json.RawMessage) string {
@@ -10315,6 +10340,9 @@ type identifierRequestEffectDelta struct {
 	// the head doc_updates row the image's doc_update_row names, as the snapshot that read the
 	// image read it (identifierEffectSnapshot.RenderStamps).
 	RenderStamps map[string]map[string]string
+	// Transactions is the database's transaction snapshots at the window's two ends, which each
+	// transaction id or snapshot a row holds is held to (identifierXactWindow).
+	Transactions identifierXactWindow
 	// EffectConfig is how the stack this delta was read on signs the calls it sends, and the calls
 	// its request makes at once, for a comparison whose own configuration names neither: an R4
 	// window's (r4WindowFronts), whose case configures no answer's effects. A comparison takes it
@@ -10338,6 +10366,7 @@ func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*ide
 	d := &identifierRequestEffectDelta{
 		Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{},
 		Window: identifierTimeWindow{Start: before.At, End: after.At}, StreamHead: before.Probes["nats_stream_head"],
+		Transactions: identifierXactWindow{Before: before.XactEnd, After: after.XactStart},
 	}
 	for _, table := range sortedMapKeys(before.Rows, after.Rows) {
 		l, r := before.Rows[table], after.Rows[table]
@@ -10490,11 +10519,27 @@ type identifierEffectContext struct {
 	// lCalls and rCalls are each side's call logs as compared: a call a list v1 rule took out of a
 	// log (identifierInterestReads) is in none.
 	lCalls, rCalls map[string][]map[string]any
+	// priors is, for each side (left first) and by table and row key, the image before the window of
+	// a row whose comparison does not hold it (identifierCounterChange).
+	priors [2]map[string]map[string]any
 }
 
 func (c *identifierEffectContext) windows() (identifierTimeWindow, identifierTimeWindow, bool) {
 	l, r := c.left.Window, c.right.Window
 	return l, r, !l.Start.IsZero() && !l.End.IsZero() && !r.Start.IsZero() && !r.End.IsZero()
+}
+
+// before is the image before the window of the row key of table on one side: the row's own, or
+// where its comparison does not hold it, the image priors keeps.
+func (c *identifierEffectContext) before(left bool, table, key string, image map[string]any) map[string]any {
+	if image != nil {
+		return image
+	}
+	side := 1
+	if left {
+		side = 0
+	}
+	return c.priors[side][table+"\x00"+key]
 }
 
 // bind declares how the differing value at path binds: in ids where a pair the binder holds or a
@@ -10649,14 +10694,26 @@ func identifierRenderStampOwn(image map[string]any, stamp string) bool {
 }
 
 // identifierEffectDurations names the columns that hold a time the server measured between two
-// samples of its own clock inside the request: api duplicateGate's read_ms, the milliseconds from
-// the near-copy gate's start to its read's end, truncated (internal/dispatch/api/duplicates.go:
-// 420-426, suggestions.go milliseconds), stored by writeNearCopyCheck (near_copy_checks.go:186).
-var identifierEffectDurations = map[string]bool{"near_copy_checks.read_ms": true}
+// samples of its own clock inside the request, the same at W, B and H: api duplicateGate's read_ms,
+// the milliseconds from the near-copy gate's start to its read's end, truncated
+// (internal/dispatch/api/duplicates.go:420-426, suggestions.go milliseconds), stored by
+// writeNearCopyCheck (near_copy_checks.go:186); and a related check's keyword_ms, meaning_ms and
+// total_ms (store/migrations/0139_related_checks.up.sql:50-52), its stages' and its own time on
+// s.clock() (api/suggestions.go:394, :614-632 and :651-657 at B and H, :604-622 and :641-647 at W),
+// which relatedCheckOf takes before the handler writes its answer (api/issue_create.go). A null
+// stage time, a stage the check did not run, compares exactly.
+var identifierEffectDurations = map[string]bool{
+	"near_copy_checks.read_ms":  true,
+	"related_checks.keyword_ms": true,
+	"related_checks.meaning_ms": true,
+	"related_checks.total_ms":   true,
+}
 
 // identifierDurationInside reports whether v is a whole number of milliseconds from 0 to the length
-// of win, the observed window of the operation whose two clock samples measured it: both samples
-// fall inside win, so their distance is no longer than win.
+// of win, the answer's operation window: the harness's two readings of the clock the Dispatch
+// process reads, just before it writes the request and just after it reads the whole answer
+// (sendBuiltWitnessed), widened by identifierWindowMargin. The server's two samples fall between
+// them, so their distance is no longer than win.
 func identifierDurationInside(v any, win identifierTimeWindow) bool {
 	n, ok := v.(json.Number)
 	if !ok || win.Start.IsZero() || win.End.IsZero() {
@@ -10664,6 +10721,194 @@ func identifierDurationInside(v any, win identifierTimeWindow) bool {
 	}
 	ms, err := strconv.ParseInt(n.String(), 10, 64)
 	return err == nil && ms >= 0 && ms <= win.End.Sub(win.Start).Milliseconds()
+}
+
+// identifierCounterColumns names, by table, the columns a writer increments from the value it finds
+// rather than sets: a request's write moves them by an amount, and their value before it is each
+// side's own history (B stores forms H refuses). The writers are the same lines at W 6cece6d2, B
+// d4ead431 and H 8a0281fb unless noted:
+//   - search_coverage_counts.items: foldDeltas adds the folded deltas (embedqueue/counts.go:121);
+//   - search_term_totals.items: the queue pass adds the items it counts (api/related_terms.go:251);
+//   - search_term_stats.ndoc: the queue pass writes the stored ndoc plus the change
+//     (api/related_terms.go:235);
+//   - projects.next_number: an issue create adds one (api/issue_create.go:535 at W, :516 at B,
+//     :519 at H);
+//   - comment_watermarks.seq: comment_watermark_bump adds one
+//     (store/migrations/20261106020619_comment_watermarks.up.sql:48, :52);
+//   - user_threads.version: a reply adds one
+//     (store/migrations/20261105093501_user_threads_record_dismissed.up.sql:70);
+//   - embeddings.attempt_count and confirmed_failures: a retry adds one to the row's attempts and
+//     to its confirmed failures (embedqueue/queue.go:887, :853-855) and writes both (:869).
+var identifierCounterColumns = map[string][]string{
+	"search_coverage_counts": {"items"},
+	"search_term_totals":     {"items"},
+	"search_term_stats":      {"ndoc"},
+	"projects":               {"next_number"},
+	"comment_watermarks":     {"seq"},
+	"user_threads":           {"version"},
+	"embeddings":             {"attempt_count", "confirmed_failures"},
+}
+
+// identifierCounterChange is row, a row of a table with counter columns (cols) that a window
+// wrote, as the comparison reads it: a row the window added or changed is written, and holds its
+// image after the window with each counter as its change in the window, an added row counting from
+// zero; a deleted row holds its image before the window with each counter as its change to zero.
+// Every other column keeps its value. The image before the window is each side's own history, so
+// it is not compared; prior is that image, which the bindings still read to tell a value the
+// request found from one it wrote (identifierEffectContext.priors). A counter that is not a whole
+// number stays as it is, compared by value.
+func identifierCounterChange(row r4TableRow, cols []string) (changed r4TableRow, prior map[string]any) {
+	before, _ := row.Columns["before"].(map[string]any)
+	after, _ := row.Columns["after"].(map[string]any)
+	operation, image, from := "written", maps.Clone(after), before
+	if after == nil {
+		operation, image, from = "deleted", maps.Clone(before), nil
+	}
+	for _, col := range cols {
+		now, err := strconv.ParseInt(fmt.Sprint(image[col]), 10, 64)
+		if err != nil {
+			continue
+		}
+		was := int64(0)
+		if from != nil {
+			if was, err = strconv.ParseInt(fmt.Sprint(from[col]), 10, 64); err != nil {
+				continue
+			}
+		}
+		if after == nil {
+			now, was = 0, now
+		}
+		image[col] = json.Number(strconv.FormatInt(now-was, 10))
+	}
+	columns := map[string]any{"operation": operation}
+	if after == nil {
+		columns["before"] = image
+	} else {
+		columns["after"] = image
+	}
+	return r4TableRow{Key: row.Key, Columns: columns}, before
+}
+
+// identifierXidColumns names, by table and column, the columns that hold a value of the database's
+// own transaction counter, the same at W, B and H: question_document_revisions.xid,
+// question_owner_revisions.xid, question_project_revisions.xid and question_version_revisions.xid
+// (store/migrations/20261203165018_question_map_revisions.up.sql:126, :134, :143, :151,
+// pg_current_xact_id()), search_term_queue.xid (20261101182508_search_term_queue.up.sql:26), and
+// search_term_totals.snapshot, the pg_current_snapshot() the queue pass took
+// (api/related_terms.go:205, :254, :270, :284).
+var identifierXidColumns = map[string]identifierXactKind{
+	"question_document_revisions.xid": identifierXactID,
+	"question_owner_revisions.xid":    identifierXactID,
+	"question_project_revisions.xid":  identifierXactID,
+	"question_version_revisions.xid":  identifierXactID,
+	"search_term_queue.xid":           identifierXactID,
+	"search_term_totals.snapshot":     identifierXactSnapshotKind,
+}
+
+// identifierXactKind is the kind of transaction value a column holds: one transaction id (xid8, or
+// an xid of the current epoch), or a pg_snapshot.
+type identifierXactKind int
+
+const (
+	identifierXactID identifierXactKind = iota
+	identifierXactSnapshotKind
+)
+
+// identifierXactSnapshot is a pg_snapshot: xmin:xmax:xip, the oldest transaction still running,
+// the first not yet started, and those between them still running.
+type identifierXactSnapshot struct {
+	xmin, xmax uint64
+	xip        []uint64
+}
+
+func identifierParseXactSnapshot(s string) (identifierXactSnapshot, bool) {
+	parts := strings.Split(s, ":")
+	if len(parts) != 3 {
+		return identifierXactSnapshot{}, false
+	}
+	xmin, err1 := strconv.ParseUint(parts[0], 10, 64)
+	xmax, err2 := strconv.ParseUint(parts[1], 10, 64)
+	if err1 != nil || err2 != nil || xmin > xmax {
+		return identifierXactSnapshot{}, false
+	}
+	snap := identifierXactSnapshot{xmin: xmin, xmax: xmax}
+	for _, part := range strings.Split(parts[2], ",") {
+		if part == "" {
+			continue
+		}
+		xip, err := strconv.ParseUint(part, 10, 64)
+		if err != nil || xip < xmin || xip >= xmax {
+			return identifierXactSnapshot{}, false
+		}
+		snap.xip = append(snap.xip, xip)
+	}
+	return snap, true
+}
+
+// identifierXactWindow is one side's transaction snapshots around a request: Before as its before
+// snapshot ended, After as its after snapshot began. A transaction the window ran started after
+// Before (at or past its xmax) and committed before After (below its xmax, and not running in it);
+// a transaction the request found committed before Before.
+type identifierXactWindow struct {
+	Before, After string
+}
+
+func (w identifierXactWindow) bounds() (before, after identifierXactSnapshot, ok bool) {
+	before, bok := identifierParseXactSnapshot(w.Before)
+	after, aok := identifierParseXactSnapshot(w.After)
+	return before, after, bok && aok && before.xmax <= after.xmax
+}
+
+// xidOwn reports whether x is a transaction id of this side's database at its place: one its
+// window ran, or with found one committed before the window.
+func (w identifierXactWindow) xidOwn(x uint64, found bool) bool {
+	before, after, ok := w.bounds()
+	if !ok {
+		return false
+	}
+	if found {
+		return x < before.xmax && !slices.Contains(before.xip, x)
+	}
+	return x >= before.xmax && x < after.xmax && !slices.Contains(after.xip, x)
+}
+
+// xid32Own is xidOwn for an xid, the low 32 bits of a transaction id, read in the epoch both ends
+// of the window share; a window that crosses an epoch holds none.
+func (w identifierXactWindow) xid32Own(x uint64, found bool) bool {
+	before, after, ok := w.bounds()
+	if !ok || x > 0xffffffff || before.xmax>>32 != after.xmax>>32 {
+		return false
+	}
+	return w.xidOwn(before.xmax>>32<<32|x, found)
+}
+
+// snapshotOwn reports whether s is a snapshot this side's database took at its place: within the
+// window, at or after Before and no later than After in both its xmin and its xmax, which never
+// move back; with found, no later than Before.
+func (w identifierXactWindow) snapshotOwn(s identifierXactSnapshot, found bool) bool {
+	before, after, ok := w.bounds()
+	if !ok {
+		return false
+	}
+	if found {
+		return s.xmin <= before.xmin && s.xmax <= before.xmax
+	}
+	return before.xmin <= s.xmin && s.xmin <= after.xmin && before.xmax <= s.xmax && s.xmax <= after.xmax
+}
+
+// identifierXactOwn reports whether v, a value of kind, is its side's own transaction value (w) at
+// its place: found where the request found it, else written in the window.
+func identifierXactOwn(w identifierXactWindow, kind identifierXactKind, v any, found bool) bool {
+	s, ok := jsonScalarString(v)
+	if !ok {
+		return false
+	}
+	if kind == identifierXactSnapshotKind {
+		snap, ok := identifierParseXactSnapshot(s)
+		return ok && w.snapshotOwn(snap, found)
+	}
+	x, err := strconv.ParseUint(s, 10, 64)
+	return err == nil && w.xidOwn(x, found)
 }
 
 // identifierEffectBuildColumns names the columns that hold the build of the process that wrote the
@@ -11093,8 +11338,10 @@ func (u identifierYjsUpdate) canonical() (clients []uint64, tokens []identifierY
 
 // identifierYjsUpdatesBind reports whether two Yjs updates are one edit up to their client ids,
 // which each Dispatch process draws at random: each client id of l pairs with one of r, one to one
-// and as binder already pairs it, every string is equal, a pair binder holds or a pair bindString
-// binds (nil binds none), and every other value is equal. It adds each client pair to binder.
+// and as binder already pairs it, every string is equal, a pair binder holds, a pair of block ids
+// (identifierYjsBlockIDAt) or a pair bindString binds (nil binds none), and every other value is
+// equal. It adds each client pair and each block id pair to binder, one to one with every pair it
+// already holds.
 func identifierYjsUpdatesBind(l, r []byte, binder *identifierIDBinder, bindString func(i int, l, r string) bool) error {
 	lu, err := identifierParseYjsUpdate(l)
 	if err != nil {
@@ -11109,6 +11356,7 @@ func identifierYjsUpdatesBind(l, r []byte, binder *identifierIDBinder, bindStrin
 	if len(lClients) != len(rClients) || len(lTokens) != len(rTokens) {
 		return fmt.Errorf("updates of %d and %d clients hold %d and %d values", len(lClients), len(rClients), len(lTokens), len(rTokens))
 	}
+	var blockIDs [][2]string
 	for i := range lTokens {
 		a, b := lTokens[i], rTokens[i]
 		switch {
@@ -11124,6 +11372,10 @@ func identifierYjsUpdatesBind(l, r []byte, binder *identifierIDBinder, bindStrin
 			if _, ok := identifierEmbeddedBoundIDs(a.value, b.value, binder); ok {
 				continue
 			}
+			if identifierYjsBlockIDAt(lTokens, i) && identifierBlockIDPattern.MatchString(a.value) && identifierBlockIDPattern.MatchString(b.value) {
+				blockIDs = append(blockIDs, [2]string{a.value, b.value})
+				continue
+			}
 			if bindString == nil || !bindString(i, a.value, b.value) {
 				return fmt.Errorf("string %d differs outside the pairs the binder holds", i)
 			}
@@ -11137,10 +11389,33 @@ func identifierYjsUpdatesBind(l, r []byte, binder *identifierIDBinder, bindStrin
 			return fmt.Errorf("client ids: %w", err)
 		}
 	}
+	for _, pair := range blockIDs {
+		if err := probe.BindPair(pair[0], pair[1], "pmdoc blockId"); err != nil {
+			return fmt.Errorf("block ids: %w", err)
+		}
+	}
 	for i := range lClients {
 		_ = binder.BindPair(identifierYjsClient(lClients[i]), identifierYjsClient(rClients[i]), "yjs client id")
 	}
+	for _, pair := range blockIDs {
+		_ = binder.BindPair(pair[0], pair[1], "pmdoc blockId")
+	}
 	return nil
+}
+
+// identifierBlockIDPattern is a block id as pmdoc mints it, a version 4 UUID in its canonical text
+// (pmdoc/block_ids.go:83, the same at W, B and H).
+var identifierBlockIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// identifierYjsBlockIDAt reports whether the string token i of a canonical Yjs update is the value
+// of an element's blockId attribute: an attribute item names its key as its parentSub, then holds
+// one lib0 Any string (tag 119). pmdoc writes each element's attributes sorted by name
+// (pmdoc/attrs.go:993, :1030; pmdoc/update.go:324, the same at W, B and H), so a heading's or a
+// paragraph's blockId is its first: in a spec's first update, the root element's blockId is token
+// 15.
+func identifierYjsBlockIDAt(tokens []identifierYjsToken, i int) bool {
+	return i >= 3 && tokens[i-3].kind == 's' && tokens[i-3].value == "blockId" &&
+		tokens[i-2].kind == 'n' && tokens[i-2].value == "1" && tokens[i-1].kind == 'n' && tokens[i-1].value == "119"
 }
 
 // identifierYjsClient is how the binder holds a Yjs client id, apart from every number of another
@@ -11166,14 +11441,15 @@ func (c *identifierEffectContext) bindRow(root, table, lKey, rKey string, l, r m
 	}
 	lAfter, _ := l["after"].(map[string]any)
 	rAfter, _ := r["after"].(map[string]any)
+	lPrior, rPrior := c.before(true, table, lKey, lBefore), c.before(false, table, rKey, rBefore)
 	for col, lv := range lAfter {
 		rv, has := rAfter[col]
 		if !has {
 			continue
 		}
 		var lPrev, rPrev any
-		if lBefore != nil && rBefore != nil {
-			lPrev, rPrev = lBefore[col], rBefore[col]
+		if lPrior != nil && rPrior != nil {
+			lPrev, rPrev = lPrior[col], rPrior[col]
 		}
 		c.bind(root+".after."+col, col, table+"."+col, lv, rv, lPrev, rPrev, identifierEffectAfter, ids, times)
 	}
@@ -11181,6 +11457,7 @@ func (c *identifierEffectContext) bindRow(root, table, lKey, rKey string, l, r m
 		c.bindRowDerived(root+".after", table, "after", lKey, rKey, lAfter, rAfter, times)
 		c.bindTokenUse(root, table, lBefore, rBefore, lAfter, rAfter, times)
 	}
+	c.bindTransactionValues(root, table, lPrior, rPrior, lAfter, rAfter, times)
 }
 
 // identifierTokenTables keep the personal tokens a request can present, each row one owner's token
@@ -11280,6 +11557,177 @@ func (c *identifierEffectContext) bindFixtureTokens() {
 				}
 			}
 		}
+	}
+}
+
+// countersByChange writes each counter column of the rows the window wrote as its change in the
+// window (identifierCounterChange, identifierCounterColumns), on copies of both deltas, so the two
+// sides compare by what their requests added and not by what each side held before them, and keeps
+// each row's image before the window in priors.
+func (c *identifierEffectContext) countersByChange(res *identifierComparisonResult) {
+	left, right := *c.left, *c.right
+	left.Tables, right.Tables = maps.Clone(c.left.Tables), maps.Clone(c.right.Tables)
+	for i, side := range []*identifierRequestEffectDelta{&left, &right} {
+		c.priors[i] = map[string]map[string]any{}
+		for _, table := range slices.Sorted(maps.Keys(identifierCounterColumns)) {
+			rows, ok := side.Tables[table]
+			if !ok {
+				continue
+			}
+			changed := make([]r4TableRow, len(rows))
+			for j, row := range rows {
+				var prior map[string]any
+				changed[j], prior = identifierCounterChange(row, identifierCounterColumns[table])
+				c.priors[i][table+"\x00"+row.Key] = prior
+				if i == 0 {
+					for _, col := range identifierCounterColumns[table] {
+						res.Bindings = append(res.Bindings, identifierBindingRecord{Path: fmt.Sprintf("table:%s[%s].%s", table, row.Key, col), Kind: "counter-change", Source: table + "." + col + " compared by its change in the window"})
+					}
+				}
+			}
+			side.Tables[table] = changed
+		}
+	}
+	c.left, c.right = &left, &right
+}
+
+// keylessKeys fails each row of a table with no primary key whose key is not the digest of its own
+// image (identifierKeylessRowKey), recomputed here from that side's row: such a row is paired only
+// by its columns (identifierBindKeylessRows), so its key must be its own.
+func (c *identifierEffectContext) keylessKeys(res *identifierComparisonResult) {
+	for _, side := range []struct {
+		name string
+		d    *identifierRequestEffectDelta
+	}{{"left", c.left}, {"right", c.right}} {
+		for _, table := range slices.Sorted(maps.Keys(side.d.Tables)) {
+			for _, row := range side.d.Tables[table] {
+				if !identifierKeylessKey(row.Key) {
+					continue
+				}
+				if key, err := identifierKeylessRowKey(identifierRowImage(row)); err == nil && key == row.Key {
+					continue
+				}
+				at := fmt.Sprintf("table:%s[%s]", table, row.Key)
+				res.differ(at+" "+side.name+" key is not the digest of its own row", identifierDifferenceFact{
+					Kind: "row-key", Location: at, Detail: side.name + " key is not the digest of its own row",
+				})
+			}
+		}
+	}
+}
+
+// bindTransactionValues binds each column of a paired row that holds a value of its side's own
+// transaction counter (identifierXidColumns), in each image both sides hold: a value the request
+// found, in the image before it or unchanged after it, committed before the side's window, and
+// any other one a transaction the side's window ran (identifierXactWindow). It binds
+// search_coverage_issues.inputs by its parts (coverageInputs).
+func (c *identifierEffectContext) bindTransactionValues(root, table string, lBefore, rBefore, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
+	for _, image := range []struct {
+		name               string
+		l, r, lPrev, rPrev map[string]any
+	}{{"before", lBefore, rBefore, nil, nil}, {"after", lAfter, rAfter, lBefore, rBefore}} {
+		if image.l == nil || image.r == nil {
+			continue
+		}
+		found := func(prev map[string]any, col string, v any) bool {
+			return image.name == "before" || prev != nil && jsonEqualExact(prev[col], v)
+		}
+		for col := range image.l {
+			kind, ok := identifierXidColumns[table+"."+col]
+			if !ok || image.l[col] == nil && image.r[col] == nil {
+				continue
+			}
+			times[root+"."+image.name+"."+col] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+				if identifierXactOwn(c.left.Transactions, kind, left, found(image.lPrev, col, left)) && identifierXactOwn(c.right.Transactions, kind, right, found(image.rPrev, col, right)) {
+					res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "transaction-id", Source: "each side's own transaction counter at its place in its window"})
+					return
+				}
+				res.differ(path+" is not a transaction value of its own side's window", identifierGeneratedFact("transaction-id", path, "transaction value outside its own side's window", left, right))
+			}}
+		}
+		if table == "search_coverage_issues" && (image.l["inputs"] != nil || image.r["inputs"] != nil) {
+			times[root+"."+image.name+".inputs"] = identifierTimestampBinding{Derived: c.coverageInputs(image.name == "before", image.lPrev, image.rPrev)}
+		}
+	}
+}
+
+// identifierCoverageInputs is search_coverage_issues.inputs in its parts, the same at W, B and H:
+// search_coverage_issue_inputs (store/migrations/20261124011834_search_coverage_counts.up.sql:
+// 195-199) writes the issue's created_at as seconds since the epoch, extract(epoch from
+// created_at), a time on the database's clock, then its embeddings row's id and xmin, then
+// issueSource (embedqueue/coverage.go:191, the migration's :257): the spec version's id and xmin,
+// the embedding's content hash and the title, which may hold a colon. Each id and xmin is '-' where
+// there is no row.
+type identifierCoverageInputs struct {
+	createdAt, embeddingID, embeddingXmin, specID, specXmin, contentHash, title string
+}
+
+func identifierParseCoverageInputs(v any) (identifierCoverageInputs, bool) {
+	s, ok := v.(string)
+	if !ok {
+		return identifierCoverageInputs{}, false
+	}
+	parts := strings.SplitN(s, ":", 7)
+	if len(parts) != 7 {
+		return identifierCoverageInputs{}, false
+	}
+	return identifierCoverageInputs{parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts[6]}, true
+}
+
+// identifierEpochSeconds reads extract(epoch from a timestamptz)::text: whole seconds and up to
+// six decimals.
+func identifierEpochSeconds(s string) (time.Time, bool) {
+	whole, frac, _ := strings.Cut(s, ".")
+	sec, err := strconv.ParseInt(whole, 10, 64)
+	if err != nil || len(frac) > 9 || strings.Trim(frac, "0123456789") != "" {
+		return time.Time{}, false
+	}
+	nanos, _ := strconv.ParseInt(frac+strings.Repeat("0", 9-len(frac)), 10, 64)
+	return time.Unix(sec, nanos), true
+}
+
+// coverageInputs binds two search_coverage_issues.inputs values part by part: created_at by the
+// clock rule, inside its side's capture window where the window changed it and no later than the
+// window's start where the request found it; each xmin by its side's transaction window
+// (identifierXactWindow) the same way; the ids equal or a pair the binder holds; the hash and the
+// title equal. before marks a before image, whose every part the request found; lPrev and rPrev
+// are each side's before image, whose parts an after image may still hold.
+func (c *identifierEffectContext) coverageInputs(before bool, lPrev, rPrev map[string]any) func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+	return func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+		lWin, rWin, windowed := c.windows()
+		l, lok := identifierParseCoverageInputs(left)
+		r, rok := identifierParseCoverageInputs(right)
+		own := func(in identifierCoverageInputs, prev map[string]any, win identifierTimeWindow, xacts identifierXactWindow) bool {
+			was, hadPrev := identifierParseCoverageInputs(prev["inputs"])
+			at, ok := identifierEpochSeconds(in.createdAt)
+			if !ok || !windowed {
+				return false
+			}
+			if before || hadPrev && was.createdAt == in.createdAt {
+				ok = !at.After(win.Start)
+			} else {
+				ok = win.contains(at)
+			}
+			for _, part := range [][2]string{{in.embeddingXmin, was.embeddingXmin}, {in.specXmin, was.specXmin}} {
+				if part[0] == "-" {
+					continue
+				}
+				x, err := strconv.ParseUint(part[0], 10, 32)
+				ok = ok && err == nil && xacts.xid32Own(x, before || hadPrev && part[1] == part[0])
+			}
+			return ok
+		}
+		sameID := func(a, b string) bool {
+			_, bound := c.binder.match(a, b)
+			return a == b || bound
+		}
+		if lok && rok && own(l, lPrev, lWin, c.left.Transactions) && own(r, rPrev, rWin, c.right.Transactions) &&
+			(l.embeddingXmin == "-") == (r.embeddingXmin == "-") && (l.specXmin == "-") == (r.specXmin == "-") &&
+			sameID(l.embeddingID, r.embeddingID) && sameID(l.specID, r.specID) && l.contentHash == r.contentHash && l.title == r.title {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "coverage-inputs", Source: "created_at by the clock rule, xmins by each side's transaction window, ids bound"})
+			return
+		}
+		res.differ(path+" coverage inputs differ outside their own sides' windows and bound ids", identifierGeneratedFact("coverage-inputs", path, "coverage inputs differ outside their own sides' windows and bound ids", left, right))
 	}
 }
 
@@ -12070,7 +12518,10 @@ func identifierSortRowsBy(rows []r4TableRow, keys []int64) {
 
 func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifierIDBinder) ([]identifierBindingRecord, bool) {
 	cols := identifierRowKeyColumns(l.Key)
-	if len(cols) == 0 || !slices.Equal(cols, identifierRowKeyColumns(r.Key)) {
+	if len(cols) == 0 {
+		return identifierBindKeylessRows(table, l, r, binder)
+	}
+	if !slices.Equal(cols, identifierRowKeyColumns(r.Key)) {
 		return nil, false
 	}
 	lImage, rImage := identifierRowImage(l), identifierRowImage(r)
@@ -12100,6 +12551,23 @@ func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifier
 		records = append(records, identifierBindingRecord{Path: fmt.Sprintf("table:%s[%s]", table, l.Key), Kind: "row-identity", Source: p.source})
 	}
 	return records, len(pairs) > 0
+}
+
+// identifierBindKeylessRows binds two rows of a table with no primary key that row pairing proposes
+// one to one by their columns once each generated value is set aside (pairRows): each row's key is
+// the digest of its own image (identifierKeylessRowKey), and the binder then holds the two keys as
+// one row, so the pair resolves (resolveR4RightRowKey) and its columns are compared.
+func identifierBindKeylessRows(table string, l, r r4TableRow, binder *identifierIDBinder) ([]identifierBindingRecord, bool) {
+	for _, row := range []r4TableRow{l, r} {
+		key, err := identifierKeylessRowKey(identifierRowImage(row))
+		if err != nil || !identifierKeylessKey(row.Key) || key != row.Key {
+			return nil, false
+		}
+	}
+	if err := binder.BindPair(l.Key, r.Key, table+" row"); err != nil {
+		return nil, false
+	}
+	return []identifierBindingRecord{{Path: fmt.Sprintf("table:%s[%s]", table, l.Key), Kind: "row-identity", Source: table + " row, by its columns"}}, true
 }
 
 // rowSignature is a row's columns with each value the binder pairs written as the right side's,
@@ -12188,14 +12656,17 @@ func (c *identifierEffectContext) rowSignature(table string, row r4TableRow, lef
 // ownRowValues is row's columns with each value its own row, its side's database or its side's
 // request determines (bindRowDerived) written as the rule that determines it, where the value
 // follows that rule on its own side: a day that is its own time's UTC date (identifierRowDays), a
-// render stamp that is its side's head doc_updates row, and a measured duration inside its side's
-// operation window (identifierEffectDurations). A value that breaks its rule stays as it is, so
-// its row pairs only with a row holding that same value.
+// render stamp that is its side's head doc_updates row, a measured duration inside its side's
+// operation window (identifierEffectDurations), and a transaction value of its side's own window
+// (identifierXidColumns). A value that breaks its rule stays as it is, so its row pairs only with a
+// row holding that same value.
 func (c *identifierEffectContext) ownRowValues(table string, row r4TableRow, left bool) map[string]any {
 	side, answer := c.right, c.rAnswer
 	if left {
 		side, answer = c.left, c.lAnswer
 	}
+	before, _ := row.Columns["before"].(map[string]any)
+	before = c.before(left, table, row.Key, before)
 	out := maps.Clone(row.Columns)
 	for _, name := range []string{"before", "after"} {
 		image, ok := row.Columns[name].(map[string]any)
@@ -12212,6 +12683,10 @@ func (c *identifierEffectContext) ownRowValues(table string, row r4TableRow, lef
 		for col, v := range image {
 			if identifierEffectDurations[table+"."+col] && identifierDurationInside(v, answer.Window) {
 				image[col] = "\x00duration inside the side's own operation window"
+			}
+			found := name == "before" || before != nil && jsonEqualExact(before[col], v)
+			if kind, ok := identifierXidColumns[table+"."+col]; ok && v != nil && identifierXactOwn(side.Transactions, kind, v, found) {
+				image[col] = "\x00transaction value of the side's own window"
 			}
 		}
 		out[name] = image
@@ -12409,6 +12884,8 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 	if lCapture, rCapture, ok := ctx.windows(); ok {
 		lWin, rWin = lCapture, rCapture
 	}
+	ctx.keylessKeys(res)
+	ctx.countersByChange(res)
 	ctx.bindFixtureTokens()
 	ctx.dropOneSidedTokenUses(res)
 	left, right = ctx.left, ctx.right
@@ -14096,6 +14573,69 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if timed(lWin.Start.Add(time.Second), lWin.Start.Add(1500*time.Millisecond), identifierComparisonConfig{}) {
 			t.Fatal("a right time inside the other side's window must fail")
 		}
+
+		// blocks writes a V1 update of one client's paragraphs at the start of the root
+		// "prosemirror", each after the one before it, and each followed by one attribute, key,
+		// holding its id, as pmdoc writes an element and then its attributes.
+		blocks := func(client uint64, key string, ids ...string) []byte {
+			b := varUint(varUint(varUint(varUint(nil, 1), uint64(2*len(ids))), client), 0)
+			for i, id := range ids {
+				if i == 0 {
+					b = str(append(b, 0x07, 1), "prosemirror")
+				} else {
+					b = varUint(varUint(append(b, 0x87), client), uint64(2*i-2))
+				}
+				b = str(append(b, 3), "paragraph")
+				b = str(varUint(varUint(append(b, 0x28, 0), client), uint64(2*i)), key)
+				b = str(append(varUint(b, 1), 119), id)
+			}
+			return varUint(b, 0)
+		}
+		const (
+			block1 = "6f1c2e3a-1b2c-4d3e-8f4a-5b6c7d8e9f01"
+			block2 = "7a2d3f4b-2c3d-4e4f-9a5b-6c7d8e9f0a12"
+			block3 = "8b3e4a5c-3d4e-4f5a-ab6c-7d8e9f0a1b23"
+			block4 = "9c4f5b6d-4e5f-4a6b-bc7d-8e9f0a1b2c34"
+			block5 = "ad5a6c7e-5f6a-4b7c-8d8e-9f0a1b2c3d45"
+		)
+		binder, err = bind(blocks(111, "blockId", block1, block2), blocks(222, "blockId", block3, block4))
+		if err != nil {
+			t.Fatalf("block ids each side minted must bind one to one: %v", err)
+		}
+		for _, p := range [][2]string{{block1, block3}, {block2, block4}} {
+			if source, ok := binder.match(p[0], p[1]); !ok || source != "pmdoc blockId" {
+				t.Errorf("block id %s must pair with %s", p[0], p[1])
+			}
+		}
+		if _, err := bind(blocks(111, "blockId", block1, block2), blocks(222, "blockId", block3, block3)); err == nil {
+			t.Fatal("two block ids paired with one id of the other side must fail")
+		}
+		if _, err := bind(blocks(111, "blockId", block1), blocks(222, "blockId", "0195d1a0-3242-7000-8000-0000000000b9")); err == nil {
+			t.Fatal("a block id that is not a version 4 UUID, as pmdoc mints them, must fail")
+		}
+		if _, err := bind(blocks(111, "anchor", block1), blocks(222, "anchor", block3)); err == nil {
+			t.Fatal("UUIDs under an attribute other than blockId must fail")
+		}
+		held := newIdentifierIDBinder()
+		if err := held.BindPair(block1, block5, "document_blocks.block_id"); err != nil {
+			t.Fatal(err)
+		}
+		if err := identifierYjsUpdatesBind(blocks(111, "blockId", block1), blocks(222, "blockId", block3), held, nil); err == nil {
+			t.Fatal("a block id the binder pairs with another id must fail")
+		}
+		blockRows := func(r []byte) bool {
+			binder := newIdentifierIDBinder()
+			if err := binder.BindPair(lArtifact, rArtifact, "artifacts.id"); err != nil {
+				t.Fatal(err)
+			}
+			return equal(row(lWin, lArtifact, blocks(111, "blockId", block1)), row(rWin, rArtifact, r), identifierComparisonConfig{IDBinder: binder})
+		}
+		if !blockRows(blocks(222, "blockId", block3)) {
+			t.Fatal("stored updates whose block ids each side minted must bind")
+		}
+		if blockRows(blocks(222, "blockId", "not a block id")) {
+			t.Fatal("a stored update whose block id does not pair must fail")
+		}
 	})
 
 	compare := func(l, r identifierObservedAnswer, cfg identifierComparisonConfig) identifierComparisonResult {
@@ -14336,6 +14876,258 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if check("nudged", "5", rBuild, false) {
 			t.Fatal("a row of another outcome must not pair")
+		}
+	})
+
+	t.Run("related-check-durations-lie-inside-each-operation-window", func(t *testing.T) {
+		const lID, rID = "0195d1a0-3242-7000-8000-0000000000e3", "0195d1a0-3242-7000-8000-0000000000e4"
+		side := func(op identifierTimeWindow, id string, ms [3]any) identifierObservedAnswer {
+			capture := identifierTimeWindow{Start: op.Start.Add(-time.Minute), End: op.End.Add(time.Minute)}
+			a := answerOf(delta(capture, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"related_checks": {{
+				Key: "id=" + id, Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"id": id, "outcome": "none", "keyword_ms": ms[0], "meaning_ms": ms[1], "total_ms": ms[2],
+				}},
+			}}}))
+			a.Window = op
+			return a
+		}
+		// durations is a check's keyword, meaning and total times, an empty one null: a stage the
+		// check did not run.
+		durations := func(keyword, meaning, total string) [3]any {
+			var out [3]any
+			for i, v := range []string{keyword, meaning, total} {
+				if v != "" {
+					out[i] = json.Number(v)
+				}
+			}
+			return out
+		}
+		check := func(l, r [3]any) bool {
+			return compare(side(lWin, lID, l), side(rWin, rID, r), identifierComparisonConfig{}).Equal
+		}
+		if !check(durations("3", "4", "9"), durations("1", "2000", "2000")) {
+			t.Fatal("stage and check times inside each side's own operation window must pair and bind")
+		}
+		if !check(durations("3", "", "9"), durations("1", "", "5")) {
+			t.Fatal("a stage neither side's check ran, null on both, must compare exactly and pass")
+		}
+		for name, r := range map[string][3]any{
+			"total-longer-than-its-operation-window":   durations("1", "2", "2001"),
+			"keyword-longer-than-its-operation-window": durations("5000", "2", "5"),
+			"negative":               durations("-1", "2", "5"),
+			"not-whole-milliseconds": durations("1", "2.5", "5"),
+		} {
+			if check(durations("3", "4", "9"), r) {
+				t.Errorf("%s: a related check's time outside 0 to its own operation window must fail, though the capture window is longer", name)
+			}
+		}
+		if check(durations("3", "4", "2001"), durations("1", "2", "5")) {
+			t.Fatal("a left time longer than its own operation window must fail")
+		}
+		if check(durations("3", "", "9"), durations("1", "2", "5")) {
+			t.Fatal("a stage time on one side against a null on the other must fail")
+		}
+	})
+
+	t.Run("counters-compare-by-their-change-in-the-window", func(t *testing.T) {
+		const key, added = "kind=issue,model=,matched=false,dead=false", -1
+		counts := func(win identifierTimeWindow, before, after int) *identifierRequestEffectDelta {
+			image := func(items int) map[string]any {
+				return map[string]any{"kind": "issue", "model": "", "matched": false, "dead": false, "items": json.Number(strconv.Itoa(items))}
+			}
+			columns := map[string]any{"operation": "added", "after": image(after)}
+			if before != added {
+				columns["operation"], columns["before"] = "changed", image(before)
+			}
+			return delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"search_coverage_counts": {{Key: key, Columns: columns}}})
+		}
+		if !equal(counts(lWin, 3, 4), counts(rWin, added, 1), identifierComparisonConfig{}) {
+			t.Fatal("a count one side moved from 3 to 4 and the other added at 1 must compare alike")
+		}
+		if !equal(counts(lWin, 3, 4), counts(rWin, 0, 1), identifierComparisonConfig{}) {
+			t.Fatal("counts each moved by one from their own earlier values must compare alike")
+		}
+		if equal(counts(lWin, 3, 4), counts(rWin, added, 2), identifierComparisonConfig{}) {
+			t.Fatal("a count added at 2 against a change of 1 must fail")
+		}
+		if equal(counts(lWin, 3, 4), counts(rWin, 2, 4), identifierComparisonConfig{}) {
+			t.Fatal("an equal count reached by a change of 2 against a change of 1 must fail")
+		}
+		project := func(win identifierTimeWindow, before, after int, name string) *identifierRequestEffectDelta {
+			image := func(next int) map[string]any {
+				return map[string]any{"key": "P", "name": name, "next_number": json.Number(strconv.Itoa(next))}
+			}
+			return delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"projects": {{Key: "key=P", Columns: map[string]any{
+				"operation": "changed", "before": image(before), "after": image(after),
+			}}}})
+		}
+		if !equal(project(lWin, 4, 5, "Plan"), project(rWin, 1, 2, "Plan"), identifierComparisonConfig{}) {
+			t.Fatal("next numbers each moved by one must compare alike")
+		}
+		if equal(project(lWin, 4, 5, "Plan"), project(rWin, 1, 3, "Plan"), identifierComparisonConfig{}) {
+			t.Fatal("a next number moved by 2 against one moved by 1 must fail")
+		}
+		if equal(project(lWin, 4, 5, "Plan"), project(rWin, 1, 2, "Other"), identifierComparisonConfig{}) {
+			t.Fatal("another column of a counter's row must still compare by value")
+		}
+	})
+
+	const lRevised, rRevised = "0195d1a0-3242-7000-8000-0000000000f1", "0195d1a0-3242-7000-8000-0000000000f2"
+	const lSpec, rSpec = "0195d1a0-3242-7000-8000-0000000000f3", "0195d1a0-3242-7000-8000-0000000000f4"
+	// Each side's transaction snapshots around its request: the left's window ran the transactions
+	// from 105 up to 112 but 111, still running at its after snapshot, and the right's from 203 up
+	// to 210 but 207.
+	lXacts := identifierXactWindow{Before: "100:105:", After: "110:112:111"}
+	rXacts := identifierXactWindow{Before: "200:203:", After: "206:210:207"}
+	xactEqual := func(t *testing.T, l, r map[string][]r4TableRow, rXacts identifierXactWindow) bool {
+		t.Helper()
+		binder := newIdentifierIDBinder()
+		for _, p := range [][3]string{{lRevised, rRevised, "artifacts.id"}, {lSpec, rSpec, "artifact_versions.id"}} {
+			if err := binder.BindPair(p[0], p[1], p[2]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lDelta, rDelta := delta(lWin, 0, nil, map[string][]map[string]any{}, l), delta(rWin, 0, nil, map[string][]map[string]any{}, r)
+		lDelta.Transactions, rDelta.Transactions = lXacts, rXacts
+		return equal(lDelta, rDelta, identifierComparisonConfig{IDBinder: binder})
+	}
+	// keyless is rows of a table with no primary key that a window added, each keyed as the
+	// snapshot keys it (identifierKeylessRowKey).
+	keyless := func(t *testing.T, table string, images ...map[string]any) map[string][]r4TableRow {
+		t.Helper()
+		rows := make([]r4TableRow, 0, len(images))
+		for _, image := range images {
+			key, err := identifierKeylessRowKey(image)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows = append(rows, r4TableRow{Key: key, Columns: map[string]any{"operation": "added", "after": image}})
+		}
+		return map[string][]r4TableRow{table: rows}
+	}
+	revision := func(artifact string, weight int, xid string) map[string]any {
+		return map[string]any{"artifact_id": artifact, "weight": json.Number(strconv.Itoa(weight)), "xid": xid}
+	}
+
+	t.Run("transaction-values-bind-to-each-side's-own-window", func(t *testing.T) {
+		revised := func(artifact, xid string) map[string][]r4TableRow {
+			return keyless(t, "question_document_revisions", revision(artifact, 1, xid))
+		}
+		if !xactEqual(t, revised(lRevised, "107"), revised(rRevised, "205"), rXacts) {
+			t.Fatal("revisions each written by a transaction of its own side's window must pair and bind")
+		}
+		for name, xid := range map[string]string{
+			"committed-before-its-before-snapshot": "202",
+			"running-at-its-after-snapshot":        "207",
+			"later-than-its-after-snapshot":        "210",
+			"the-other-side's-own":                 "107",
+		} {
+			if xactEqual(t, revised(lRevised, "107"), revised(rRevised, xid), rXacts) {
+				t.Errorf("%s: a transaction id outside its own side's window must fail", name)
+			}
+		}
+		if xactEqual(t, revised(lRevised, "107"), revised(rRevised, "205"), identifierXactWindow{}) {
+			t.Fatal("a side whose transaction snapshots were not read must fail")
+		}
+
+		queued := func(found, xid string) map[string][]r4TableRow {
+			columns := map[string]any{"operation": "added", "after": map[string]any{"id": json.Number("5"), "kind": "issue", "xid": xid}}
+			if found != "" {
+				columns["operation"], columns["before"] = "changed", map[string]any{"id": json.Number("5"), "kind": "document", "xid": found}
+			}
+			return map[string][]r4TableRow{"search_term_queue": {{Key: "id=5", Columns: columns}}}
+		}
+		if !xactEqual(t, queued("", "107"), queued("", "205"), rXacts) {
+			t.Fatal("queue rows each written in its own side's window must bind")
+		}
+		if xactEqual(t, queued("", "107"), queued("", "202"), rXacts) {
+			t.Fatal("an xid that predates its own side's before snapshot must fail where the rows pair by key")
+		}
+		if xactEqual(t, queued("", "107"), queued("", "210"), rXacts) {
+			t.Fatal("an xid later than its own side's after snapshot must fail where the rows pair by key")
+		}
+		if !xactEqual(t, queued("90", "90"), queued("190", "190"), rXacts) {
+			t.Fatal("an xid each request found, committed before its own side's window, must bind")
+		}
+		if xactEqual(t, queued("90", "90"), queued("205", "205"), rXacts) {
+			t.Fatal("an xid a request found must predate its own side's window")
+		}
+
+		totals := func(before, after int, found, snapshot string) map[string][]r4TableRow {
+			image := func(items int, snapshot string) map[string]any {
+				return map[string]any{"project_key": "P", "items": json.Number(strconv.Itoa(items)), "snapshot": snapshot}
+			}
+			return map[string][]r4TableRow{"search_term_totals": {{Key: "project_key=P", Columns: map[string]any{
+				"operation": "changed", "before": image(before, found), "after": image(after, snapshot),
+			}}}}
+		}
+		left := totals(3, 4, "90:95:", "106:108:106")
+		if !xactEqual(t, left, totals(0, 1, "190:195:", "204:206:"), rXacts) {
+			t.Fatal("snapshots each taken in its own side's window must bind")
+		}
+		if xactEqual(t, left, totals(0, 1, "190:195:", "201:202:"), rXacts) {
+			t.Fatal("a snapshot older than its own side's before snapshot must fail")
+		}
+		if xactEqual(t, left, totals(0, 1, "190:195:", "207:211:"), rXacts) {
+			t.Fatal("a snapshot later than its own side's after snapshot must fail")
+		}
+
+		hash := strings.Repeat("ab", 32)
+		inputs := func(at time.Time, xmin, spec, title string) map[string][]r4TableRow {
+			in := fmt.Sprintf("%d.%06d:K-1:%s:%s:%s:%s:%s", at.Unix(), at.Nanosecond()/1000, xmin, spec, xmin, hash, title)
+			return map[string][]r4TableRow{"search_coverage_issues": {{Key: "key=K-1", Columns: map[string]any{
+				"operation": "added", "after": map[string]any{"key": "K-1", "has_text": true, "inputs": in},
+			}}}}
+		}
+		lAt, rAt := lWin.Start.Add(500*time.Millisecond), rWin.Start.Add(500*time.Millisecond)
+		lInputs := inputs(lAt, "107", lSpec, "Plan: labels")
+		if !xactEqual(t, lInputs, inputs(rAt, "205", rSpec, "Plan: labels"), rXacts) {
+			t.Fatal("coverage inputs whose times, xmins and spec ids are each side's own must bind")
+		}
+		for name, r := range map[string]map[string][]r4TableRow{
+			"created-after-its-own-window":        inputs(rWin.End.Add(time.Hour), "205", rSpec, "Plan: labels"),
+			"created-in-the-other-side's-window":  inputs(lAt, "205", rSpec, "Plan: labels"),
+			"xmin-before-its-own-before-snapshot": inputs(rAt, "202", rSpec, "Plan: labels"),
+			"xmin-later-than-its-after-snapshot":  inputs(rAt, "210", rSpec, "Plan: labels"),
+			"spec-id-the-binder-does-not-pair":    inputs(rAt, "205", "0195d1a0-3242-7000-8000-0000000000f5", "Plan: labels"),
+			"another-title":                       inputs(rAt, "205", rSpec, "Plan: other"),
+		} {
+			if xactEqual(t, lInputs, r, rXacts) {
+				t.Errorf("%s: coverage inputs outside their own side's windows and bound ids must fail", name)
+			}
+		}
+	})
+
+	t.Run("keyless-rows-pair-one-to-one-by-their-own-columns", func(t *testing.T) {
+		const table = "question_document_revisions"
+		left := keyless(t, table, revision(lRevised, 1, "106"), revision(lRevised, 2, "107"))
+		if !xactEqual(t, left, keyless(t, table, revision(rRevised, 1, "204"), revision(rRevised, 2, "205")), rXacts) {
+			t.Fatal("keyless rows alike but for their transaction ids must pair one to one and bind")
+		}
+		if xactEqual(t, left, keyless(t, table, revision(rRevised, 1, "204"), revision(rRevised, 3, "205")), rXacts) {
+			t.Fatal("a keyless row whose other columns match no row of the other side must fail")
+		}
+		tied := keyless(t, table, revision(lRevised, 1, "106"), revision(lRevised, 1, "107"))
+		if xactEqual(t, tied, keyless(t, table, revision(rRevised, 1, "204"), revision(rRevised, 1, "205")), rXacts) {
+			t.Fatal("keyless rows that differ only by their transaction ids tie and must fail")
+		}
+		wrong := keyless(t, table, revision(rRevised, 1, "204"), revision(rRevised, 2, "205"))
+		other, err := identifierKeylessRowKey(revision(rRevised, 2, "208"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrong[table][1].Key = other
+		if xactEqual(t, left, wrong, rXacts) {
+			t.Fatal("a keyless row keyed by a digest its own columns do not produce must fail")
+		}
+		stored, err := identifierSnapshotRowKey(nil, map[string]json.RawMessage{
+			"artifact_id": json.RawMessage(`"` + rRevised + `"`), "weight": json.RawMessage(`2`), "xid": json.RawMessage(`"205"`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want, err := identifierKeylessRowKey(revision(rRevised, 2, "205")); err != nil || stored != want {
+			t.Fatalf("the snapshot keys a keyless row %q, want the digest the comparison recomputes from its image, %q (%v)", stored, want, err)
 		}
 	})
 
