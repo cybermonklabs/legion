@@ -8,13 +8,17 @@
  * An issue key is a `dispatch://` link, or a key of a project that names a `legion/<KEY>-<n>`
  * branch on origin: a key's shape alone also matches UTF-8, SHA-256 and the fixture keys of tests.
  *
- * It reads the files of the quality classes that GROUPS names, as HEAD's .gitattributes classes
- * them, so the test-data and history classes, whose files hold such strings as data, are never
- * read.
+ * It reads Go and TypeScript or JavaScript files, as HEAD's .gitattributes classes them, through
+ * their own languages' scanners, so the test-data and history classes, whose files hold such
+ * strings as data, are never read. Shell is not read: no program here tells its comments from its
+ * here-documents, quoting and line continuations reliably.
  *
  * Exit status: 0 when no added comment line cites one, 1 when one does, 2 when the check could not
  * read the change or found no Dispatch project.
  */
+
+import { resolve } from "node:path";
+import ts from "typescript";
 
 const THIS_REPOSITORY: Record<string, true> = {
   "cybermonklabs/legion": true,
@@ -26,7 +30,6 @@ const PLACEHOLDER = "ACME";
 const PULL_REQUEST =
   /(?<![A-Za-z0-9_&#/.-])(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#[0-9]{3,}(?![A-Za-z0-9_])/g;
 const HUNK = /^@@ -[0-9]+(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@/;
-const HEREDOC = /<<(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([A-Za-z_][A-Za-z_0-9]*))/y;
 const C_ESCAPES: Record<string, number> = {
   a: 7,
   b: 8,
@@ -38,6 +41,7 @@ const C_ESCAPES: Record<string, number> = {
   '"': 34,
   "\\": 92,
 };
+const GO_COMMENTS = resolve(import.meta.dir, "check-comment-citations.go");
 const ANNOTATIONS = 10;
 
 class Unreadable extends Error {}
@@ -58,8 +62,7 @@ function git(args: string[], input?: Uint8Array): Buffer {
   return result.stdout;
 }
 
-/** A path as `git diff` prints it: in double quotes, with C escapes, when it holds a byte that
- *  needs one. */
+// git diff quotes a path that holds a special byte, with C escapes.
 function unquote(name: Buffer): Buffer {
   if (name[0] !== 34) {
     return name;
@@ -84,7 +87,6 @@ function unquote(name: Buffer): Buffer {
   return Buffer.from(out);
 }
 
-/** Each path of the classes that HEAD adds lines to, with the numbers of those lines. */
 function addedLines(base: string, head: string, classes: readonly string[]) {
   const patch = git([
     `--attr-source=${head}`,
@@ -139,118 +141,74 @@ function addedLines(base: string, head: string, classes: readonly string[]) {
   return lines;
 }
 
-/** The comment text on each line: `//` and `/* *\/` outside strings. */
-function cLikeComments(text: string, templates: boolean): Comments {
-  const comments: Comments = new Map();
-  const interpolations: number[] = [];
-  let quote: string | undefined;
-  let depth = 0;
-  let line = 1;
-  let i = 0;
-  while (i < text.length) {
-    const ch = text[i];
-    if (ch === "\n") {
-      line += 1;
-      if (quote === "'" || quote === '"') quote = undefined;
-      i += 1;
-    } else if (quote !== undefined) {
-      if (ch === "\\" && (quote !== "`" || templates)) {
-        if (text[i + 1] === "\n") line += 1;
-        i += 2;
-        continue;
-      }
-      if (ch === quote) {
-        quote = undefined;
-      } else if (quote === "`" && templates && text.startsWith("${", i)) {
-        interpolations.push(depth);
-        quote = undefined;
-        i += 1;
-      }
-      i += 1;
-    } else if (text.startsWith("//", i)) {
-      const newline = text.indexOf("\n", i);
-      const end = newline < 0 ? text.length : newline;
-      comments.set(line, (comments.get(line) ?? "") + text.slice(i, end));
-      i = end;
-    } else if (text.startsWith("/*", i)) {
-      const close = text.indexOf("*/", i + 2);
-      const end = close < 0 ? text.length : close + 2;
-      for (const [offset, part] of text.slice(i, end).split("\n").entries()) {
-        comments.set(line + offset, (comments.get(line + offset) ?? "") + part);
-      }
-      for (let at = i; at < end; at += 1) if (text[at] === "\n") line += 1;
-      i = end;
-    } else {
-      if (ch === "'" || ch === '"' || ch === "`") {
-        quote = ch;
-      } else if (ch === "{") {
-        depth += 1;
-      } else if (ch === "}") {
-        if (interpolations.length > 0 && interpolations[interpolations.length - 1] === depth) {
-          interpolations.pop();
-          quote = "`";
-        } else {
-          depth -= 1;
-        }
-      }
-      i += 1;
-    }
+function goComments(texts: Map<string, string>): Map<string, Comments> {
+  const result = Bun.spawnSync(["go", "run", GO_COMMENTS], {
+    stdin: Buffer.from(JSON.stringify([...texts].map(([path, text]) => ({ path, text })))),
+    stdout: "pipe",
+    stderr: "pipe",
+    // The helper is one file of the standard library's imports, outside every module.
+    env: { ...process.env, GOWORK: "off", GOFLAGS: "" },
+  });
+  if (result.exitCode !== 0) {
+    throw new Unreadable(
+      `go run ${GO_COMMENTS} exited ${result.exitCode}: ${result.stderr.toString().trim()}`
+    );
   }
-  return comments;
+  const read = JSON.parse(result.stdout.toString()) as Record<string, Record<string, string>>;
+  return new Map(
+    Object.entries(read).map(([path, lines]) => [
+      path,
+      new Map(Object.entries(lines).map(([line, text]) => [Number(line), text])),
+    ])
+  );
 }
 
-/** The comment text on each line: a shell word that starts with `#`, outside quotes and
- *  here-documents. */
-function hashComments(text: string): Comments {
-  const comments: Comments = new Map();
-  let quote: "'" | '"' | "$'" | undefined;
-  let bodies: [string, boolean][] = [];
-  for (const [index, content] of text.split("\n").entries()) {
-    const body = bodies[0];
-    if (body !== undefined) {
-      if ((body[1] ? content.replace(/^\t+/, "") : content) === body[0]) bodies.shift();
-      continue;
-    }
-    const opened: [string, boolean][] = [];
-    let i = 0;
-    while (i < content.length) {
-      const ch = content[i];
-      if (quote === "'") {
-        if (ch === "'") quote = undefined;
-      } else if (quote !== undefined) {
-        if (ch === "\\") i += 1;
-        else if (ch === quote[quote.length - 1]) quote = undefined;
-      } else if (ch === "\\") {
-        i += 1;
-      } else if (ch === "#" && (i === 0 || " \t;&|()<>".includes(content[i - 1] as string))) {
-        comments.set(index + 1, content.slice(i));
-        break;
-      } else if (ch === "'") {
-        quote = i > 0 && content[i - 1] === "$" ? "$'" : "'";
-      } else if (ch === '"') {
-        quote = '"';
-      } else if (content.startsWith("<<", i) && !content.startsWith("<<<", i)) {
-        HEREDOC.lastIndex = i;
-        const match = HEREDOC.exec(content);
-        if (match) {
-          opened.push([match[2] ?? match[3] ?? match[4] ?? "", match[1] === "-"]);
-          i = HEREDOC.lastIndex;
-          continue;
+// The trivia before each token holds the comments before it: the comments on the previous token's
+// line, which TypeScript calls trailing, then the rest. The parser, not the scanner alone, tells a
+// regular expression from a division and JSX text from code. JSX text is no trivia, and a JSDoc
+// node's children lie inside the comment that the next token's trivia already holds.
+function scriptComments(texts: Map<string, string>): Map<string, Comments> {
+  const all = new Map<string, Comments>();
+  for (const [path, text] of texts) {
+    const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+    const comments: Comments = new Map();
+    const seen = new Set<number>();
+    const visit = (node: ts.Node): void => {
+      if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) {
+        return;
+      }
+      const children = node.getChildren(source);
+      for (const child of children) visit(child);
+      if (
+        children.length > 0 ||
+        node.kind === ts.SyntaxKind.JsxText ||
+        node.kind === ts.SyntaxKind.JsxTextAllWhiteSpaces
+      ) {
+        return;
+      }
+      const at = node.getFullStart();
+      const ranges = [
+        ...(ts.getTrailingCommentRanges(text, at) ?? []),
+        ...(ts.getLeadingCommentRanges(text, at) ?? []),
+      ];
+      for (const range of ranges) {
+        if (seen.has(range.pos)) continue;
+        seen.add(range.pos);
+        const first = source.getLineAndCharacterOfPosition(range.pos).line + 1;
+        for (const [offset, part] of text.slice(range.pos, range.end).split("\n").entries()) {
+          comments.set(first + offset, (comments.get(first + offset) ?? "") + part);
         }
       }
-      i += 1;
-    }
-    bodies = opened;
+    };
+    visit(source);
+    all.set(path, comments);
   }
-  return comments;
+  return all;
 }
 
-// Each group: the quality classes it reads, and how it finds their comments. TypeScript's and
-// JavaScript's template literals interpolate `${...}`, and a Go raw string does not.
-const GROUPS: [readonly string[], (text: string) => Comments][] = [
-  [["go", "go-script"], (text) => cLikeComments(text, false)],
-  [["typescript", "javascript"], (text) => cLikeComments(text, true)],
-  [["shell"], hashComments],
+const GROUPS: [readonly string[], (texts: Map<string, string>) => Map<string, Comments>][] = [
+  [["go", "go-script"], goComments],
+  [["typescript", "javascript"], scriptComments],
 ];
 
 function issueKeys(): RegExp {
@@ -335,13 +293,13 @@ function main(argv: string[]): number {
   for (const [group, commentsOf] of GROUPS) {
     const added = addedLines(base, head, group);
     const paths = [...added.keys()].sort();
-    const texts = contents(head, paths);
+    if (paths.length === 0) continue;
+    const comments = commentsOf(contents(head, paths));
     for (const path of paths) {
-      const comments = commentsOf(texts.get(path) ?? "");
       const numbers = added.get(path) ?? new Set<number>();
       read += numbers.size;
       for (const number of [...numbers].sort((a, b) => a - b)) {
-        const comment = comments.get(number);
+        const comment = comments.get(path)?.get(number);
         if (comment === undefined) continue;
         commented += 1;
         const cited = citations(comment, keys);

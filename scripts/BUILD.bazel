@@ -129,14 +129,13 @@ bun_test(
     script = None,
 )
 
-# Job test (unit test/test): the comment citation check's test (`bun test
-# scripts/check-comment-citations.test.ts` from the root), which spawns the check over scratch
-# repositories that hold the root .gitattributes.
+# Job test (unit test/test). The check's Go helper runs with the host go.
 bun_test(
     name = "bun_test_check_comment_citations",
     srcs = ["check-comment-citations.test.ts"],
     bun_args = ["scripts/check-comment-citations.test.ts"],
     data = [
+        "check-comment-citations.go",
         "check-comment-citations.ts",
         "//:.gitattributes",
     ],

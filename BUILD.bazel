@@ -35,6 +35,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:exclude packages/pi-legion/scripts/skill-scenarios
 # gazelle:exclude scripts/nats-census
 # gazelle:exclude scripts/red-at-base
+# gazelle:exclude scripts/check-comment-citations.go
 #
 # .github/scripts holds no Go source; its BUILD.bazel is written by hand, and Gazelle would rewrite
 # the order of that file's lists.

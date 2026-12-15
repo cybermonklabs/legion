@@ -515,12 +515,6 @@ jobs:
           if [ -z "$BASE" ]; then echo "::error::the changes job named no base commit, so the comment citation check has nothing to compare with"; exit 1; fi
           git cat-file -e "$BASE^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 --filter=blob:none origin "$BASE"
 
-      - name: Check no comment line the change adds cites a Dispatch issue or a pull request
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-        env:
-          BASE: ${{ fromJSON(inputs.ci-ok-changes).outputs.base }}
-        run: .github/scripts/harness-pool.sh start check-comment-citations bun scripts/check-comment-citations.ts "$BASE" HEAD
-
       # Check the whole tree, including fixtures and configuration files. The script also fails
       # if Biome skips a file for its size.
       - name: Check the whole tree with Biome
@@ -653,7 +647,7 @@ jobs:
           .github/scripts/harness-pool.sh start quality-class-census bash -e -c pooled_quality_class_census
 
       # No setup-go cache: gofmt needs none. A plain step, after the commands that run no go are
-      # queued: gofmt, queued after it, takes the PATH it leaves.
+      # queued: the comment citation check and gofmt, queued after it, take the PATH it leaves.
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/daemon/go.mod
@@ -661,16 +655,23 @@ jobs:
           token: ''
           cache: false
 
+      - name: Check no comment line the change adds cites a Dispatch issue or a pull request
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          BASE: ${{ fromJSON(inputs.ci-ok-changes).outputs.base }}
+        run: .github/scripts/harness-pool.sh start check-comment-citations bun scripts/check-comment-citations.ts "$BASE" HEAD
+
       # The skill-scenario rig's standalone Go files belong to no module: daemon-pane.go and its
       # testdata test run through an overlay in packages/daemon, dispatch-blocks*.go through one
       # in packages/envoy, and label-features.go with `go run`; nor does scripts/e2e/lib's
-      # live-rig-grants.go, which live-rig.sh copies into a pinned tree's module and runs there.
+      # live-rig-grants.go, which live-rig.sh copies into a pinned tree's module and runs there,
+      # nor scripts/check-comment-citations.go, which the comment citation check runs with `go run`.
       # Format them here with the daemon.
       # The tools module (tools/), which no other job formats, is formatted here too.
       - name: Check the Go daemon's formatting
         run: |
           pooled_gofmt() {
-            unformatted=$(gofmt -l packages/daemon packages/pi-legion/scripts/skill-scenarios/*.go packages/pi-legion/scripts/skill-scenarios/testdata/daemon-pane_test.go scripts/e2e/lib/*.go tools)
+            unformatted=$(gofmt -l packages/daemon packages/pi-legion/scripts/skill-scenarios/*.go packages/pi-legion/scripts/skill-scenarios/testdata/daemon-pane_test.go scripts/e2e/lib/*.go scripts/check-comment-citations.go tools)
             if [ -n "$unformatted" ]; then
               echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
               echo "$unformatted"
