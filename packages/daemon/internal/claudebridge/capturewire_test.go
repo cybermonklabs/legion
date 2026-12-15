@@ -250,11 +250,12 @@ func TestAToolsModelCallGoesThroughTheCaptureAndFailsOnceTheBridgeEnds(t *testin
 // its stdout, so while a hand-over waits on the gate the bridge reads Claude Code's stdout on: a
 // bridge that stopped reading would hold Claude Code, the answer and the hand-over all for good.
 //
-// The first Send's take waits for a sync of its row, so the bridge reads the transcript again on
-// its own (rereadOwed) while the later Send waits in the queue. Claude Code holds its turn after
-// the first Send's echo until that read has found the first Send's row, so the read always comes
-// before the later Send's hand-over. The later Send is another Dispatch message, whose UUID is of
-// no family of the first's (uuidFamily): the row of the first does not supersede it.
+// The first Send's take waits for a sync of its row, which no read has found yet, so the bridge
+// reads the transcript at once (holdUnsynced) and again on its clock (rereadOwed), while the later
+// Send waits in the queue. Claude Code holds its turn after the first Send's echo until a read has
+// found the first Send's row, so that read always meets the queued later Send. The later Send is
+// another Dispatch message, whose UUID is of no family of the first's (uuidFamily): the row of the
+// first does not supersede it.
 func TestAHandoverWaitingOnTheCaptureKeepsReadingClaudeCodesOutput(t *testing.T) {
 	// The capture records an answer that is not an event stream in batches of its hold, 8 MiB,
 	// writes each before it records the next, and holds no more than that hold that Claude Code
