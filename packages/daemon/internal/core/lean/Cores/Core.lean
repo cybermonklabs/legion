@@ -54,17 +54,12 @@ abbrev Outcome := String
 def Started : Outcome := "started"
 def Delivered : Outcome := "delivered"
 def Advanced : Outcome := "advanced"
-def Woken : Outcome := "woken"
-def Task : Outcome := "task"
-def News : Outcome := "news"
-def NewWait : Outcome := "new_wait"
 
-/-- `core.ValidOutcome`: notice and unknown kinds have no Close outcome. -/
+/-- `core.ValidOutcome`: the kinds the workflow core opens, `start` and `step`; notice, `deliver`,
+`wait` and unknown kinds have no Close outcome. -/
 def validOutcome (kind : String) (outcome : Outcome) : Bool :=
-  if kind == "start" || kind == "deliver" then outcome == Started
+  if kind == "start" then outcome == Started
   else if kind == "step" then outcome == Delivered || outcome == Advanced
-  else if kind == "wait" then
-    outcome == Woken || outcome == Task || outcome == News || outcome == NewWait
   else false
 
 /-- `core.Close`: ends the obligation (kind, subject, episode) at its work outcome. -/

@@ -20,9 +20,9 @@ open Core
 def architect : String := "LEG-1/architect"
 def task : ID := ⟨"step", "LEG-7", 3⟩
 def other : ID := ⟨"step", "LEG-7", 4⟩
-def wait : ID := ⟨"wait", "w1", 1⟩
+def held : ID := ⟨"start", "a1", 1⟩
 
-/-- The Open of `id`, a deliver obligation of the architect. -/
+/-- The Open of `id` under the deliver bound, owed by the architect. -/
 def deliver (id : ID) : Core.Open := ⟨id.kind, id.subject, id.episode, architect, DeliverBound, 0⟩
 
 /-- An event of the word of the runner's restart, which the table does not take
@@ -58,15 +58,15 @@ theorem everyPoint_reached :
 /-- An entry whose Open names its own end, 50000 (`core.Open`'s `Until`), closed at its work point:
 the owner check after that tells no one. -/
 def wakeAtWorkPoint : List TableEvent :=
-  [openEvent 1000 ⟨wait.kind, wait.subject, wait.episode, architect, "", 50000⟩,
-   pointEvent 50000 wait pointWork, closeEvent 50000 ⟨"wait", "w1", 1, Core.Woken⟩,
-   ownerCheckEvent 50000 wait]
+  [openEvent 1000 ⟨held.kind, held.subject, held.episode, architect, "", 50000⟩,
+   pointEvent 50000 held pointWork, closeEvent 50000 ⟨"start", "a1", 1, Core.Started⟩,
+   ownerCheckEvent 50000 held]
 
 theorem wakeAtWorkPoint_tells_no_one :
     (List.range wakeAtWorkPoint.length).map
         (fun i => (effectsAt stepTable defaultLimits wakeAtWorkPoint i).map (·.kind)) =
       [["ask_point", "ask_point", "ask_point"], ["work_point"], [], []] ∧
-    (find? wait (stateAt stepTable defaultLimits wakeAtWorkPoint 1).entries).map (·.workPoint) =
+    (find? held (stateAt stepTable defaultLimits wakeAtWorkPoint 1).entries).map (·.workPoint) =
       some 50000 := by
   decide
 
