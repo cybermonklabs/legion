@@ -67,7 +67,7 @@ export const DOCUMENT_CONTEXT_AT_MARK: readonly DocumentContextItem[] = [
     kind: "decision",
     action: "Skip to the answer",
     sources: {
-      base: "packages/dispatch/web/src/features/inbox/ReadingPane.tsx at 8a83649a4a96cfc62b37c0ec9ba92ed31b9b771a: onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}",
+      base: "packages/dispatch/web/src/features/inbox/ReadingPane.tsx at 07a870929321bc35c4bd72f5d8958bdc9a2f39c4: onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}",
       candidate:
         "packages/dispatch/web/src/features/inbox/ReadingPane.tsx at ce0c57e0723078811d0b3fb1d9a6105733d411c8: onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}",
     },
