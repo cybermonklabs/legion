@@ -604,9 +604,6 @@ func consumerGenerationMetadata() map[string]string {
 // made, and nothing else calls deliver.
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
-	// notStored is set by the three route errors NATS must redeliver, a head row, a merge group
-	// record and a push that were not stored, which the deferred answer below reads: every other
-	// path acknowledges.
 	notStored := false
 	defer func() {
 		if handling.Err() != nil {
