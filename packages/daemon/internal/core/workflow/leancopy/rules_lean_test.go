@@ -555,3 +555,27 @@ func TestLean_ReportRuleSettle_validReportAdvancesRuleSettle_of(t *testing.T) {
 func TestLean_ReportRuleSettle_valid_report_advances_rule_settle(t *testing.T) {
 	r3bWorkflowReportRuleSettle.Check(t, "Workflow.valid_report_advances_rule_settle")
 }
+
+var r3gWorkflowFaultsGateReadAfterOthers = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.GateReadAfterOthers",
+	"Workflow.Faults.GateReadAfterOthers.case_facts",
+	"Workflow.Faults.GateReadAfterOthers.control",
+	"Workflow.Faults.GateReadAfterOthers.refutes")
+
+func TestLean_Faults_GateReadAfterOthers_case_facts(t *testing.T) {
+	r3gWorkflowFaultsGateReadAfterOthers.Check(t, "Workflow.Faults.GateReadAfterOthers.case_facts")
+}
+
+func TestLean_Faults_GateReadAfterOthers_control(t *testing.T) {
+	r3gWorkflowFaultsGateReadAfterOthers.Check(t, "Workflow.Faults.GateReadAfterOthers.control")
+}
+
+func TestLean_Faults_GateReadAfterOthers_refutes(t *testing.T) {
+	r3gWorkflowFaultsGateReadAfterOthers.Check(t, "Workflow.Faults.GateReadAfterOthers.refutes")
+}
+
+var r3gWorkflowGateRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.GateRules",
+	"Workflow.SettleAttest.mergeAttested_reads")
+
+func TestLean_GateRules_mergeAttested_reads(t *testing.T) {
+	r3gWorkflowGateRules.Check(t, "Workflow.SettleAttest.mergeAttested_reads")
+}

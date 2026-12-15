@@ -398,21 +398,8 @@ theorem RowsOf.put {id : String} {a b : Stepping} {row : Row} (h : b.s.rows = pu
   fun p r => by rw [h, rowOf_putRow_ne hne]
 
 theorem mergeAttested_rows (st : Stepping) (ti : Nat) : (mergeAttested st ti).2.s.rows = st.s.rows := by
-  unfold mergeAttested
-  simp only [Id.run_bind]
-  split
-  · rename_i r heq
-    revert heq
-    refine forIn_inv' (fun x : Option (Bool × Stepping) × Unit => x.1 = some r → r.2.s.rows = st.s.rows) _ ?_ _ _ ?_
-    · intro _ x _
-      split
-      · refine ⟨_, Or.inr rfl, fun h => ?_⟩
-        cases h
-        exact (finishAttested_rows_view st).1
-      · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
-    · intro h
-      cases h
-  · exact (rows_queue _ _ _).trans (finishAttested_rows_view st).1
+  rw [mergeAttested_reads]
+  exact (rows_queue _ _ _).trans (finishAttested_rows_view st).1
 
 theorem waitAttestation_rows (st : Stepping) (j : Nat) : (waitAttestation st j).s.rows = st.s.rows := by
   unfold waitAttestation
@@ -1039,29 +1026,15 @@ theorem roundsWrite_mergeAttested (x : Stepping) (j : Nat) :
     RoundsWrite x (mergeAttested x j).2 ∧ (mergeAttested x j).2.s.tasks = finishedTasks x.s := by
   have hF : RoundsWrite x (finishAttested x) ∧ (finishAttested x).s.tasks = finishedTasks x.s :=
     ⟨roundsWrite_finishAttested x, finishAttested_tasks x⟩
-  unfold mergeAttested
-  simp only [Id.run_bind]
-  split
-  · rename_i r heq
-    revert heq
-    refine forIn_inv' (fun y : Option (Bool × Stepping) × Unit => y.1 = some r →
-      RoundsWrite x r.2 ∧ r.2.s.tasks = finishedTasks x.s) _ ?_ _ _ ?_
-    · intro _ y _
-      split
-      · refine ⟨_, Or.inr rfl, fun h => ?_⟩
-        cases h
-        exact hF
-      · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
-    · intro h
-      cases h
-  · refine ⟨hF.1.trans (roundsWrite_queue _ _ _), ?_⟩
-    show (queueAttestationRead (finishAttested x) (finishAttested x).s
-      ((finishAttested x).s.tasks.getD j default)).s.tasks = _
-    rcases queue_state (finishAttested x) (finishAttested x).s ((finishAttested x).s.tasks.getD j default) with h | h
-    · rw [h]
-      exact hF.2
-    · rw [h]
-      exact hF.2
+  rw [mergeAttested_reads]
+  refine ⟨hF.1.trans (roundsWrite_queue _ _ _), ?_⟩
+  show (queueAttestationRead (finishAttested x) (finishAttested x).s
+    ((finishAttested x).s.tasks.getD j default)).s.tasks = _
+  rcases queue_state (finishAttested x) (finishAttested x).s ((finishAttested x).s.tasks.getD j default) with h | h
+  · rw [h]
+    exact hF.2
+  · rw [h]
+    exact hF.2
 
 theorem roundsWrite_waitAttestation (M : Stepping) (j : Nat) :
     RoundsWrite M (waitAttestation M j) ∧
@@ -1185,25 +1158,11 @@ theorem finishAttested_attests (st : Stepping) : (finishAttested st).s.attests =
       · exact ⟨_, rfl, (hq _ _ _).trans hy⟩
 
 theorem mergeAttested_attests (st : Stepping) (ti : Nat) : (mergeAttested st ti).2.s.attests = st.s.attests := by
-  unfold mergeAttested
-  simp only [Id.run_bind]
-  split
-  · rename_i r heq
-    revert heq
-    refine forIn_inv' (fun x : Option (Bool × Stepping) × Unit => x.1 = some r → r.2.s.attests = st.s.attests)
-      _ ?_ _ _ ?_
-    · intro _ x _
-      split
-      · refine ⟨_, Or.inr rfl, fun h => ?_⟩
-        cases h
-        exact finishAttested_attests st
-      · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
-    · intro h
-      cases h
-  · show (queueAttestationRead (finishAttested st) (finishAttested st).s
-      ((finishAttested st).s.tasks.getD ti default)).s.attests = st.s.attests
-    rcases queue_state (finishAttested st) (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)
-      with h | h <;> rw [h] <;> exact finishAttested_attests st
+  rw [mergeAttested_reads]
+  show (queueAttestationRead (finishAttested st) (finishAttested st).s
+    ((finishAttested st).s.tasks.getD ti default)).s.attests = st.s.attests
+  rcases queue_state (finishAttested st) (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)
+    with h | h <;> rw [h] <;> exact finishAttested_attests st
 
 theorem passAttested_attests (st : Stepping) (j : Nat) : (passAttested st j).2.s.attests = st.s.attests := by
   rw [passAttested_eq, recordThen_eq, passGate_eq]
@@ -1551,25 +1510,11 @@ theorem getD_set_other {l : List Task} {i j : Nat} {x : Task} (h : j ≠ i) :
 
 theorem mergeAttested_tasks (st : Stepping) (ti : Nat) :
     (mergeAttested st ti).2.s.tasks = (finishAttested st).s.tasks := by
-  unfold mergeAttested
-  simp only [Id.run_bind]
-  split
-  · rename_i r heq
-    revert heq
-    refine forIn_inv' (fun x : Option (Bool × Stepping) × Unit => x.1 = some r →
-      r.2.s.tasks = (finishAttested st).s.tasks) _ ?_ _ _ ?_
-    · intro _ x _
-      split
-      · refine ⟨_, Or.inr rfl, fun h => ?_⟩
-        cases h
-        rfl
-      · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
-    · intro h
-      cases h
-  · show (queueAttestationRead (finishAttested st) (finishAttested st).s
-      ((finishAttested st).s.tasks.getD ti default)).s.tasks = _
-    rcases queue_state (finishAttested st) (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)
-      with h | h <;> rw [h]
+  rw [mergeAttested_reads]
+  show (queueAttestationRead (finishAttested st) (finishAttested st).s
+    ((finishAttested st).s.tasks.getD ti default)).s.tasks = _
+  rcases queue_state (finishAttested st) (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)
+    with h | h <;> rw [h]
 
 theorem waitAttestation_other (st : Stepping) {j k : Nat} (hk : k ≠ j) :
     (waitAttestation st j).s.tasks.getD k default = st.s.tasks.getD k default := by
