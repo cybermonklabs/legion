@@ -2,18 +2,17 @@ import Cores.Workflow.Proofs
 import Cores.Acceptance.Workflow.Transport
 
 /-!
-# Acceptance defect (B3, the taken half): a valid report that moves nothing may clear `MergerOwed`
+# Acceptance (B3, the taken half): a valid report that moves nothing and clears `MergerOwed` is refused
 
-The earlier acceptance's B3 said refusals and taken outcomes leave the merger's wait and receipts free. Refusals are
-pinned now (`Refused`, `RefusedSpent`). A taken outcome is not: `Stays` (`Proofs.lean:963-965`), clause 16's outcome
-for a valid report that moves nothing, pins tasks, runs, rows, owed tasks and effects, and leaves `mergerOwed` and
-`receipts` free. doc.go rule 17 changes MergerOwed only at the merger's completion in verifying.
+doc.go rule 17 changes MergerOwed only at the merger's completion in verifying. `Stays` (clause 16's outcome for a
+valid report that moves nothing) states the whole output state as rule 17's taken state (`TakenState`), so
+`mergerOwed` and `receipts` keep their values.
 
 `twoTasks`: task `a` verifies, its merger owed (`Witness.verifying`); task `b` is at its tester's step. `broken` is
 `Workflow.step` except on one input: `b`'s tester's valid report with no verdict, which it takes as the copy does and
-then clears `mergerOwed`. `broken` satisfies `ValidReportAdvances` and every other step-function statement of the
-entry. The merger's completion of `a` then asks no `judge_close` and writes no receipt (`merger_completion_lost`):
-the issue's close is never judged.
+then clears `mergerOwed`. `refutes` shows `ValidReportAdvances` rejects it; it still satisfies every C5 statement of the
+entry (`satisfies_c5`). The merger's completion of `a` then asks no `judge_close` and writes no receipt
+(`merger_completion_lost`): the issue's close is never judged.
 -/
 
 namespace AccWf.StillDropsMergerOwed
@@ -42,39 +41,19 @@ theorem case_facts : Valid twoTasks stillB ∧ Still twoTasks 200 stillB ∧ two
 theorem broken_other {s : State} {e : Event} (h : ¬ (s = twoTasks ∧ e = e0)) : broken s e = step s e := by
   simp only [broken, h, ↓reduceIte]
 
-theorem satisfies_report : ValidReportAdvances broken := by
-  intro s t r
-  by_cases h : s = twoTasks ∧ NewReport t r = e0
-  · obtain ⟨hs, he⟩ := h
-    have ht : t = 200 := congrArg Event.at he
-    have hr : r = stillB := congrArg Event.report he
-    subst hs ht hr
-    have hc := valid_report_advances twoTasks 200 stillB
-    have hb : broken twoTasks (NewReport 200 stillB) =
-        ({ (step twoTasks e0).1 with mergerOwed := false }, (step twoTasks e0).2) := by
-      simp only [broken, e0, and_self, ↓reduceIte]
-    unfold ValidReportAdvancesAt at hc ⊢
-    rw [hb]
-    obtain ⟨c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22,
-      c23, c24, c25, c26, c27, c28, c29, c30, c31, c32, c33, c34, c35, c36⟩ := hc
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
-      ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    all_goals first
-      | exact fun h => absurd h (by decide +kernel)
-      | exact fun _ h => absurd h (by decide +kernel)
-      | exact fun _ _ h => absurd h (by decide +kernel)
-      | exact fun _ _ _ h => absurd h (by decide +kernel)
-      | skip
-    -- clause 16, a valid report that moves nothing, and clause 23, the allocator: neither reads `mergerOwed`
-    · intro hv hst
-      refine ⟨fun ha => ?_, fun ha => absurd ha (by decide)⟩
-      exact (c16 hv hst).1 ha
-    · exact c23
-  · have heq : broken s (NewReport t r) = step s (NewReport t r) := broken_other h
-    have hc := valid_report_advances s t r
-    unfold ValidReportAdvancesAt at hc ⊢
-    rw [heq]
-    exact hc
+theorem refutes : ¬ ValidReportAdvances broken := by
+  intro h
+  have hc := h twoTasks 200 stillB
+  have hb : broken twoTasks (NewReport 200 stillB) =
+      ({ (step twoTasks e0).1 with mergerOwed := false }, (step twoTasks e0).2) := by
+    simp only [broken, e0, and_self, ↓reduceIte]
+  unfold ValidReportAdvancesAt at hc
+  rw [hb] at hc
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c16, -⟩ := hc
+  obtain ⟨-, -, -, -, -, -, L, hs⟩ := (c16 case_facts.1 case_facts.2.1).1 case_facts.2.2.1
+  have hm : false = twoTasks.mergerOwed := congrArg State.mergerOwed hs
+  rw [case_facts.2.2.2.1] at hm
+  exact Bool.false_ne_true hm
 
 theorem satisfies_c5 : Transport.AllC5 broken := by
   refine Transport.c5_of_report_state broken (fun s e hk => broken_other fun h => hk (by rw [h.2]; rfl))
@@ -98,7 +77,7 @@ theorem merger_completion_lost :
   decide +kernel
 
 #print axioms case_facts
-#print axioms satisfies_report
+#print axioms refutes
 #print axioms satisfies_c5
 #print axioms merger_completion_lost
 

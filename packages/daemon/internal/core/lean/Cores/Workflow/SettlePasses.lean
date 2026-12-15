@@ -255,7 +255,7 @@ theorem same_prefix {effs pre suffix : List Effect} (h : Same effs (pre ++ suffi
 
 theorem output_prefix {next : State} {pre suffix : List Effect} {s' : State} {effs : List Effect}
     (h : EntryOutput next pre suffix s' effs) : ∃ l, effs.map unId = pre.map unId ++ l := by
-  obtain ⟨-, post, hp, -⟩ := h
+  obtain ⟨-, ⟨post, hp, -⟩, -⟩ := h
   exact ⟨post.map unId, by rw [hp, List.map_append]⟩
 
 theorem prefix_trans {a b c : List Effect} (h1 : ∃ l, b.map unId = a.map unId ++ l)
