@@ -72,6 +72,8 @@ func TestMergeBotGroupCheckAStalledClaimantConvergesAfterTakeover(t *testing.T) 
 	<-barrier.started
 	expireTreePost(h)
 	h.step()
+	h.settle()
+	h.step()
 	if h.row().State != mergebot.TreeDone || len(h.w.posts) != 1 {
 		t.Fatalf("takeover row=%+v posts=%d", h.row(), len(h.w.posts))
 	}
@@ -131,6 +133,7 @@ func TestMergeBotGroupCheckAnAcceptedPostHiddenPastTheGraceConverges(t *testing.
 	}
 	close(delayed.release)
 	<-done
+	h.settle()
 	h.step()
 	assertTreeRunsCompleted(t, h, 501, 502)
 	assertTreeRecordedIDs(t, h, 501, 502)
@@ -146,6 +149,7 @@ func TestMergeBotGroupCheckDuplicateCIRunsNeverChangeTheCanonicalResult(t *testi
 	h.step()
 	h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 800}}, {GroupRun: mergebot.GroupRun{ID: 700, Completed: true}}}
 	h.gh.jobsByRun[800] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "failure"}}
+	h.settle()
 	h.step()
 	if c := h.row(); c.CIRun != 700 || c.Conclusion != "success" {
 		t.Fatalf("canonical row=%+v", c)
@@ -171,6 +175,7 @@ func TestMergeBotGroupCheckDuplicatesStayPendingThenLateRunsGetTheStoredConclusi
 		t.Fatal(err)
 	}
 	h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700}}}
+	h.settle()
 	h.step()
 	for _, id := range []int64{501, 502} {
 		if r := h.gh.checkRuns[id]; r.Status != "in_progress" || r.Conclusion != "" {
@@ -368,6 +373,7 @@ func TestMergeBotGroupCheckStalePodCannotCancelStoredCanonicalRun(t *testing.T) 
 		h.step()
 		h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 200}}}
 		h.gh.jobsByRun[200] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "cancelled"}}
+		h.settle()
 		barrier := &staleIntentReads{TreeCheckReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
 		stale := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w}
 		done := make(chan struct{})

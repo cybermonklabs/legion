@@ -330,6 +330,7 @@ func TestMergeBotGroupCheckDispatchAStopBetweenClaimAndStartStartsOneRun(t *test
 		}
 		d.lost = false
 		restartTreeBot(h)
+		h.settle()
 		h.step()
 		if c := h.row(); len(d.starts) != 1 || c.CIRun != 700 || c.State != mergebot.TreeDone || c.Conclusion != "success" {
 			t.Fatalf("restart: check=%+v starts=%v", c, d.starts)

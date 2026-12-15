@@ -155,10 +155,10 @@ func (b *Bot) treeStep(ctx context.Context, repo string) {
 	if err := resume(); err != nil {
 		b.log().Warn("dispatch: merge bot: read tree checks", "repo", repo, "error", err)
 	}
-	if err := pass.eachOldest(ctx, repo, nil, b.TreeChecks.TreeChecksToReconcile, "reconcile check runs", func(c TreeCheck, _ time.Time) error {
+	if err := pass.eachOldest(ctx, repo, nil, b.TreeChecks.TreeChecksToReconcile, "reconcile check runs", func(c TreeCheck, now time.Time) error {
 		ctx, cancel := context.WithTimeout(ctx, OutcomeReadTimeout)
 		defer cancel()
-		return pass.reconcileTreeCheck(ctx, c)
+		return pass.reconcileTreeCheck(ctx, c, now)
 	}); err != nil {
 		b.log().Warn("dispatch: merge bot: read check reconciliation batch", "repo", repo, "error", err)
 	}
@@ -306,7 +306,7 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 			// Persist the send before making the request. A stopped sender resumes by lookup.
 			to.State = TreeCISending
 		case TreeCISending, TreeCIDispatched:
-			run, found, err := b.treeCIRun(ctx, c)
+			run, found, err := b.treeCIRun(ctx, c, now)
 			if err != nil {
 				return err
 			}
@@ -320,7 +320,7 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 				to.State, to.Conclusion = TreeCompleteIntended, "failure"
 			}
 		case TreeCIRunning:
-			run, found, err := b.treeCIRun(ctx, c)
+			run, found, err := b.treeCIRun(ctx, c, now)
 			if err != nil {
 				return err
 			}
@@ -453,14 +453,20 @@ func (b *treePass) treeCIRuns(ctx context.Context, c TreeCheck) ([]StagingRun, e
 	return runs, nil
 }
 
-// The first follow fixes the canonical run. A later-visible earlier id is still an extra.
-func (b *treePass) treeCIRun(ctx context.Context, c TreeCheck) (StagingRun, bool, error) {
+// The first follow fixes the canonical run: the lowest run id carrying the intent, chosen only once
+// IntentRunSettle has passed since the send, so a copy listed before the bot's own run cannot win.
+// A later-visible earlier id after that is still an extra.
+func (b *treePass) treeCIRun(ctx context.Context, c TreeCheck, now time.Time) (StagingRun, bool, error) {
+	unbound := c.CIRun == 0 && c.State != TreeDone
+	if unbound && now.Sub(c.SendingAt) < IntentRunSettle {
+		return StagingRun{}, false, nil
+	}
 	runs, err := b.treeCIRuns(ctx, c)
 	if err != nil {
 		return StagingRun{}, false, err
 	}
 	chosen := c.CIRun
-	if chosen == 0 && c.State != TreeDone {
+	if unbound {
 		for _, run := range runs {
 			if chosen == 0 || run.ID < chosen {
 				chosen = run.ID
@@ -502,7 +508,7 @@ func (b *treePass) retireTreeCheck(ctx context.Context, c TreeCheck) error {
 	return b.TreeChecks.RecordTreeReconciled(ctx, c.Repo, c.ID, c.CheckRuns, false)
 }
 
-func (b *treePass) reconcileTreeCheck(ctx context.Context, c TreeCheck) error {
+func (b *treePass) reconcileTreeCheck(ctx context.Context, c TreeCheck, now time.Time) error {
 	active, err := b.treeSubjectActive(ctx, c)
 	if err != nil {
 		return err
@@ -542,7 +548,7 @@ func (b *treePass) reconcileTreeCheck(ctx context.Context, c TreeCheck) error {
 		}
 	}
 	if c.Verdict == TreeRunsCI {
-		if _, _, err := b.treeCIRun(ctx, c); err != nil {
+		if _, _, err := b.treeCIRun(ctx, c, now); err != nil {
 			return err
 		}
 	}

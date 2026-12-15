@@ -343,10 +343,12 @@ canonical run's completed attempt-1 `ci-ok (dispatch)` success at the group's co
 
 `treeCIRun` binds one canonical run: its workflow dispatch must have the exact commit, durable
 identity in its run name, and, in dispatch CI mode, the merge-group branch. A run with no matching
-identity is never bound or cancelled. If the response was lost, the bot finds the run by identity;
-if none is visible after **5 minutes**, it may send again with the same identity. Where several
-matching runs exist, the first binding stays canonical, and only matching unfinished extras can be
-cancelled. A send is attempted at most **3 times**. Check posts also have persisted claims and
+identity is never bound or cancelled. If the response was lost, the bot finds the run by identity:
+it waits **2 minutes** after the send, then binds the lowest run id carrying the identity, so a
+later copy listed before the bot's own run cannot win. If none is visible after **5 minutes**, it
+may send again with the same identity. Where several matching runs exist, the first binding stays
+canonical, and only matching unfinished extras can be cancelled. A send is attempted at most
+**3 times**. Check posts also have persisted claims and
 read-before-post recovery rather than relying on process memory. The check run's `external_id` is a
 stable hash of the intent, not the intent, and the tree-check report omits the intent; only the
 title of the run the bot dispatched carries it.

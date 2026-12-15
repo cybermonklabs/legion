@@ -165,6 +165,13 @@ func (h *treeHarness) exec(q string, args ...any) {
 	}
 }
 func (h *treeHarness) step() { h.t.Helper(); h.bot.TreeStepForTest(h.t.Context(), treeRepo) }
+
+// settle ages every in-flight CI send past mergebot.IntentRunSettle, as the bot's clock reads it
+// once that delay has passed, so the next pass may bind the run it finds.
+func (h *treeHarness) settle() {
+	h.t.Helper()
+	h.exec(`update merge_bot_tree_checks set sending_at=sending_at-make_interval(secs => $1) where state in ('ci_sending','ci_dispatched')`, mergebot.IntentRunSettle.Seconds())
+}
 func (h *treeHarness) staging(ms []mergebot.Member, tree string, verdict string) uuid.UUID {
 	h.t.Helper()
 	id := uuid.Must(uuid.NewV7())
@@ -322,6 +329,8 @@ func TestMergeBotGroupCheckAnUnnamedEntryBindsNothing(t *testing.T) {
 func TestMergeBotGroupCheckPostsInProgressThenCompletes(t *testing.T) {
 	h := newTreeHarness(t)
 	h.group(treeQueue())
+	h.step()
+	h.settle()
 	h.step()
 	h.assertVerdict("runs_ci", 1)
 	if len(h.w.posts) != 1 || h.w.posts[0].Status != "in_progress" || h.w.posts[0].Conclusion != "" || len(h.w.completions) != 1 || h.w.completions[0] != "success" {
@@ -599,6 +608,8 @@ func TestMergeBotGroupCheckMissingOrUnfinishedSummaryFails(t *testing.T) {
 			h.gh.jobs = tc.jobs
 			h.group(treeQueue())
 			h.step()
+			h.settle()
+			h.step()
 			if h.row().Conclusion != "failure" || len(h.w.completions) != 1 || h.w.completions[0] != "failure" {
 				t.Fatalf("jobs=%+v row=%+v completions=%v", tc.jobs, h.row(), h.w.completions)
 			}
@@ -609,6 +620,8 @@ func TestMergeBotGroupCheckMissingOrUnfinishedSummaryFails(t *testing.T) {
 func TestMergeBotGroupCheckRecoveryLeavesTheMergeGroupRunAlone(t *testing.T) {
 	h := newTreeHarness(t)
 	h.group(treeQueue())
+	h.step()
+	h.settle()
 	h.step()
 	h.assertVerdict("runs_ci", 1)
 	if c := h.row(); c.CIRun != 700 || c.State != mergebot.TreeDone {

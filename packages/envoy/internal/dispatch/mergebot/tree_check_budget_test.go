@@ -112,6 +112,10 @@ func TestMergeBotGroupCheckRefusedWriteBudgetStaysPending(t *testing.T) {
 			writes := &refusedCheckWrites{LandWrites: h.w, post: operation == "post", complete: operation == "completion"}
 			h.bot.Writes = writes
 			h.step()
+			if operation == "completion" {
+				h.settle()
+				h.step()
+			}
 			expected := mergebot.TreePostIntended
 			if operation == "completion" {
 				expected = mergebot.TreeCompleteIntended
@@ -124,6 +128,10 @@ func TestMergeBotGroupCheckRefusedWriteBudgetStaysPending(t *testing.T) {
 			}
 			writes.post, writes.complete = false, false
 			h.step()
+			if operation == "post" {
+				h.settle()
+				h.step()
+			}
 			if h.row().State != mergebot.TreeDone {
 				t.Fatalf("next pass did not retry the unsent write: %+v", h.row())
 			}
