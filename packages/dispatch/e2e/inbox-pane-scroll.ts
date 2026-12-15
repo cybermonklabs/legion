@@ -649,10 +649,21 @@ async function holdRead(page: Page, read: string): Promise<HeldRead> {
   };
 }
 
-/** Holds the read that serves a document's comment threads, so the thread under the opened
- *  block is drawn only once the row lets it be. */
-export function holdThreadReplies(page: Page, artifactId: string): Promise<HeldRead> {
-  return holdRead(page, `**/api/v1/artifacts/${artifactId}/comments`);
+/** Holds the reads that serve a document's comment threads, so the thread under the opened block
+ *  is drawn only once the row lets it be: the document's list of them, and, given `threadId`,
+ *  the thread's own read, which serves its replies in a build that reads it alone. */
+export async function holdThreadReplies(
+  page: Page,
+  artifactId: string,
+  threadId?: string
+): Promise<HeldRead> {
+  const held = [await holdRead(page, `**/api/v1/artifacts/${artifactId}/comments`)];
+  if (threadId !== undefined) held.push(await holdRead(page, `**/api/v1/comments/${threadId}`));
+  return {
+    release: async () => {
+      for (const read of held) await read.release();
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
