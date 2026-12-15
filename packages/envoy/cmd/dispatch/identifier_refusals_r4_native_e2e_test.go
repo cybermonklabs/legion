@@ -204,6 +204,32 @@ func (f r4NativeIdentifierForm) shown() string {
 	return f.value
 }
 
+// protect records a lone-CR form's side tokens, so each enforcement build's stop scans its whole
+// stderr for the identifier the form seeds (identifierSharedRig.protectTokens).
+func (f r4NativeIdentifierForm) protect(h *identifierRefusalsHarness, fieldID string) {
+	if r4NativeHoldsLoneCR(f.value) {
+		h.Rig.protectTokens(identifierSideTokenPair{FieldID: fieldID, Left: f.left, Right: f.right})
+	}
+}
+
+// TestIdentifierSlotDHoldersReachTheStopScan holds the tokens the slot-d cases protect to the stop
+// scan with no stack: H's stop fails on a late line holding a lone-CR holder's token and passes the
+// ordinary, LF, CRLF and literal-backslash holders' tokens.
+func TestIdentifierSlotDHoldersReachTheStopScan(t *testing.T) {
+	h := &identifierRefusalsHarness{Rig: &identifierSharedRig{}}
+	forms := r4NativeIdentifierForms("SLDRD")
+	for _, form := range forms {
+		form.protect(h, "holder")
+	}
+	for _, form := range forms {
+		late := `time=2026-12-15T10:00:01.000Z level=WARN msg="dispatch: role read" holder="` + form.left + `"`
+		want := r4NativeHoldsLoneCR(form.value)
+		if failed := identifierStopFailures(t, "H", h.Rig, identifierExitedProcess(late)) > 0; failed != want {
+			t.Errorf("%s holder %s: H's stop failed=%t, want %t", form.name, form.left, failed, want)
+		}
+	}
+}
+
 func r4NativeFormTriple(t *testing.T, form r4NativeIdentifierForm, caseID string, w *r4Observation, b, head r4Observation, wb, bh r4ComparisonConfig) {
 	t.Helper()
 	if !r4NativeHoldsLoneCR(form.value) {
@@ -1975,6 +2001,7 @@ func r4NativeCaseSlotDRead(t *testing.T, h *identifierRefusalsHarness) {
 }
 
 func r4NativeSlotDReadForm(t *testing.T, h *identifierRefusalsHarness, form r4NativeIdentifierForm, issues map[string]string) {
+	form.protect(h, "holder")
 	head := h.ensureHeadStack(t)
 	var base, warn *identifierRoleStack
 	if h.Inputs.Mode == idRefModeComplete {
@@ -2112,6 +2139,7 @@ func r4NativeCaseSlotDPublish(t *testing.T, h *identifierRefusalsHarness) {
 }
 
 func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r4NativeIdentifierForm) {
+	form.protect(h, "holder")
 	head := h.ensureHeadStack(t)
 	var base, warn *identifierRoleStack
 	if h.Inputs.Mode == idRefModeComplete {
@@ -2369,6 +2397,7 @@ func r4NativeCaseSlotDSend(t *testing.T, h *identifierRefusalsHarness) {
 }
 
 func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4NativeIdentifierForm) {
+	form.protect(h, "holder")
 	head := h.ensureHeadStack(t)
 	var base, warn *identifierRoleStack
 	if h.Inputs.Mode == idRefModeComplete {

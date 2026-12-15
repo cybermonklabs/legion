@@ -743,6 +743,9 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 			name: v.name, title: v.title, sessionID: "r4p17-hist-" + v.name, idemKey: "r4p17-msg-" + v.name,
 			storedEvents: map[int64]string{}, storedCommentEvents: map[int64]string{},
 		}
+		// B's stored diagnostics hold the lone-CR title raw, so each enforcement build's stop scans
+		// its whole stderr for it, as historical/publication scans its outbox lines.
+		h.Rig.protectTokens(r4NativeLoneCRTokens("title", v.title)...)
 		r4PreparedRegister(t, base, variant.sessionID, map[string]any{"title": v.title, "capabilities": []string{"aside"}})
 		variant.sent.Start = time.Now()
 		sent := base.call(t, credPersonalPerson, http.MethodPost, "/api/v1/agents/"+url.PathEscape(variant.sessionID)+"/messages",
@@ -939,6 +942,9 @@ var r4PreparedHistoryIDForms = []struct{ name, id string }{
 func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarness) {
 	roles := r4PreparedRolesOf(h)
 	baseSeed, warningSeed := r4PreparedHistoricalSeedRoles(h)
+	for _, form := range r4PreparedHistoryIDForms {
+		h.Rig.protectTokens(r4NativeLoneCRTokens("session_ids[]", form.id)...)
+	}
 	for _, producer := range []r4PreparedRole{warningSeed, baseSeed} {
 		t.Run(producer.Name, func(t *testing.T) {
 			bObs, hObs := r4PreparedNewObservation(baseSeed.Name), r4PreparedNewObservation(roles.Head.Name)

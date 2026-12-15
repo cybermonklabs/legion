@@ -1929,6 +1929,9 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 			badID = sidL + "\r" + sidR
 			title = "D28TITAA\rD28TITBB"
 		)
+		// The session id is the protected identifier; H shows the title beside it with its lone CR
+		// turned to LF, so the title's tokens are no leak.
+		h.Rig.protectTokens(identifierSideTokenPair{FieldID: "session_id", Left: sidL, Right: sidR})
 		type driven struct {
 			err      string
 			attempts r4NativeAttemptSet

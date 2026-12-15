@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -1322,6 +1321,10 @@ func famMiscRunLogs(t *testing.T, h *identifierRefusalsHarness) {
 		{FieldID: "structured-member:state", Left: "FMSTDISA", Right: "FMSTDISB"},
 		{FieldID: "stored-identifier:rename", Left: "FMSTRENA", Right: "FMSTRENB"},
 	}
+	// Each enforcement build's stop scans its whole stderr for these (identifierRoleStack.stop):
+	// head's and head-upgraded's for the refused write and the paths this family sends them, and
+	// the keyed, structured-member and stored-identifier stacks' for those families' seeds.
+	h.Rig.protectTokens(forbidden...)
 
 	t.Run("refusal-build", func(t *testing.T) {
 		refUA := h.nextUserAgent("logs-refused-write")
@@ -1402,26 +1405,6 @@ func famMiscRunLogs(t *testing.T, h *identifierRefusalsHarness) {
 			}
 		}
 
-		scanStack := func(label string, stack *identifierRoleStack) {
-			if stack == nil || stack.Process == nil {
-				return
-			}
-			raw := stack.Process.Output.String()
-			lines := strings.Split(raw, "\n")
-			findings := scanDispatchLogLines(lines, identifierLeakScanConfig{
-				CaseID: "logs/refusal-build/" + label,
-				Tokens: forbidden,
-			})
-			t.Logf("scanned %s stderr: %d lines sha256=%s findings=%d", label, len(lines), sha256HexString(raw), len(findings))
-			if len(findings) != 0 {
-				t.Errorf("%s stderr leaked protected identifier: %s", label, formatLeakFindingsSummary(findings))
-			}
-		}
-		scanStack("head", head)
-		if h.Upgraded != nil {
-			scanStack("head-upgraded", h.Upgraded)
-		}
-
 		// The warning build's access log may hold a synthetic marker, so its stderr stays private.
 		if h.Inputs.EvidenceDir != "" {
 			if err := os.MkdirAll(h.Inputs.EvidenceDir, 0o755); err != nil {
@@ -1450,44 +1433,25 @@ func famMiscRunLogs(t *testing.T, h *identifierRefusalsHarness) {
 		if err := os.MkdirAll(h.Inputs.EvidenceDir, 0o755); err != nil {
 			t.Fatalf("mkdir evidence dir: %v", err)
 		}
+		tokens := h.Rig.protectedTokens()
 		summary := map[string]any{
 			"mode":          h.Inputs.Mode,
 			"head_commit":   head.Health.Commit,
 			"head_log_sha":  sha256HexString(head.Process.Output.String()),
-			"checked_pairs": len(forbidden),
+			"checked_pairs": len(tokens),
 		}
 		summaryPath := filepath.Join(h.Inputs.EvidenceDir, "logs-evidence-summary.json")
 		if err := os.WriteFile(summaryPath, append([]byte(famKeyedJSON(t, summary)), '\n'), 0o644); err != nil {
 			t.Fatalf("write evidence summary: %v", err)
 		}
 
-		scannedFiles := 0
-		var allFindings []identifierLeakFinding
-		if err := filepath.WalkDir(h.Inputs.EvidenceDir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return err
-			}
-			if strings.HasPrefix(d.Name(), "private-") {
-				return nil
-			}
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			scannedFiles++
-			lines := strings.Split(string(raw), "\n")
-			findings := scanDispatchLogLines(lines, identifierLeakScanConfig{
-				CaseID: "logs/evidence/" + d.Name(),
-				Tokens: forbidden,
-			})
-			allFindings = append(allFindings, findings...)
-			return nil
-		}); err != nil {
+		scannedFiles, findings, err := scanIdentifierEvidence(h.Inputs.EvidenceDir, tokens)
+		if err != nil {
 			t.Fatalf("walk evidence dir: %v", err)
 		}
-		t.Logf("scanned %d public evidence file(s); findings=%d", scannedFiles, len(allFindings))
-		if len(allFindings) != 0 {
-			t.Errorf("public evidence leaked protected identifier: %s", formatLeakFindingsSummary(allFindings))
+		t.Logf("scanned %d public evidence file(s) for %d protected token pair(s); findings=%d", scannedFiles, len(tokens), len(findings))
+		if len(findings) != 0 {
+			t.Errorf("public evidence leaked protected identifier: %s", formatLeakFindingsSummary(findings))
 		}
 	})
 }

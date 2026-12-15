@@ -285,6 +285,9 @@ func (p *r4APIHostProcess) stop(t *testing.T) {
 		p.proc.Terminate(t)
 		p.proc.WaitExit(t, "stop "+p.label)
 	}
+	if identifierEnforcingRole(p.role) {
+		identifierScanStoppedStderr(t, "apihost-"+p.role, p.proc.Output.String(), p.rig.protectedTokens())
+	}
 }
 
 func startR4APIHostProcess(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, dbURL string) *r4APIHostProcess {
