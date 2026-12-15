@@ -10,7 +10,55 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// StagingKey is the lock of repo's stagings, held before every transaction that writes a row of
+// merge_bot_stagings (StartStaging, transition, RetireStagingHalf, ConsumeStagingHalf,
+// RecordStagingRefsDeleted and the teller's notice trigger, api.MergeBotTeller.Tell), so none of
+// them waits inside its transaction for another's row. It keeps the value StartStaging took inside
+// its transaction before it was held, hashtextextended(repo, 0), so a start of a build that takes
+// it there and every writer of this one exclude each other.
+func StagingKey(repo string) store.AdvisoryKey {
+	return store.AdvisoryKey{
+		What:    "the merge bot stagings of " + repo,
+		Session: `select pg_advisory_lock(hashtextextended($1,0))`,
+		Xact:    `select pg_advisory_xact_lock(hashtextextended($1,0))`,
+		Unlock:  `select pg_advisory_unlock(hashtextextended($1,0))`,
+		Args:    []any{repo},
+	}
+}
+
+// A writer of a build before StagingKey takes a stagings row without the key: each transaction
+// waits for its rows on the held connection before BEGIN (store.HoldStep.AwaitingRows) and takes
+// them NOWAIT as it begins. stagingRowWait and stagingRowTake are one staging's row, inFlightWait
+// and inFlightTake the repository's in-flight row, if any.
+const (
+	stagingRowWait = `select 1 from merge_bot_stagings where repo=$1 and id=$2 for update`
+	stagingRowTake = stagingRowWait + ` nowait`
+	inFlightWait   = `select 1 from merge_bot_stagings where repo=$1 and ended_at is null for update`
+	inFlightTake   = inFlightWait + ` nowait`
+)
+
+// stagingRowHold is StagingKey(repo) with staging id's row.
+func stagingRowHold(repo string, id uuid.UUID) store.HoldStep {
+	return store.HoldKeys(StagingKey(repo)).AwaitingRows(stagingRowWait, stagingRowTake, repo, id)
+}
+
+// runStaging runs apply in a transaction that holds hold from its start (store.Pool.RunHolding),
+// and commits it where apply answers true; where apply answers false, whatever it wrote rolls back.
+func (s *Store) runStaging(ctx context.Context, hold store.HoldStep, apply func(pgx.Tx) (bool, error)) (bool, error) {
+	var ok bool
+	err := s.pool.RunHolding(ctx, pgx.TxOptions{}, []store.HoldStep{hold}, func(tx pgx.Tx) error {
+		var err error
+		ok, err = apply(tx)
+		if err != nil || ok {
+			return err
+		}
+		return tx.Rollback(ctx)
+	})
+	return ok && err == nil, err
+}
 
 // Every read returns the database clock in the statement that reads its state.
 // Pushes and cancellation counts are read in the same snapshot as their parent.
@@ -82,107 +130,89 @@ func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]
 	from, to := dayBounds(day)
 	return s.stagingList(ctx, `where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
 }
+
+// StartStaging starts staging where the repository has no staging in flight, and where it is a
+// half, consumes that half of its split parent in the same transaction. Starts of one repository
+// are admitted in turn by its staging key, so the one in-flight row and the parent are only taken
+// from a transaction that holds it, and an earlier build's writer of either is waited for before
+// BEGIN.
 func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (bool, error) {
 	if staging.ID.Version() != 7 || len(staging.Members) == 0 {
 		return false, errors.New("staging needs a version-7 id and members")
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	// Serialize starts even when the preceding in-flight row ends between reads.
-	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, staging.Repo); err != nil {
-		return false, err
-	}
-	// An ending active row may publish a unit hold. Observe that ending before
-	// checking holds, rather than waiting on the unique index after stale reads.
-	var active uuid.UUID
-	err = tx.QueryRow(ctx, `select id from merge_bot_stagings where repo=$1 and ended_at is null for update`, staging.Repo).Scan(&active)
-	if err == nil {
-		return false, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
-	}
-	var half any
+	hold := store.HoldKeys(StagingKey(staging.Repo)).AwaitingRows(inFlightWait, inFlightTake, staging.Repo)
 	if staging.HalfOf != uuid.Nil {
-		half = staging.HalfOf
+		hold = hold.AwaitingRows(stagingRowWait, stagingRowTake, staging.Repo, staging.HalfOf)
 	}
-	holds, err := mergebot.ReadStagingHolds(ctx, holdReader{tx}, staging.Repo, staging.Members)
-	if err != nil {
-		return false, err
-	}
-	if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {
-		return false, nil
-	}
-	members := memberRowsOf(staging.Members)
-	tag, err := tx.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,half_of,base_sha,members,commits)
+	return s.runStaging(ctx, hold, func(tx pgx.Tx) (bool, error) {
+		// An ending active row may publish a unit hold. Observe that ending before
+		// checking holds, rather than waiting on the unique index after stale reads.
+		var active uuid.UUID
+		err := tx.QueryRow(ctx, `select id from merge_bot_stagings where repo=$1 and ended_at is null`, staging.Repo).Scan(&active)
+		if err == nil {
+			return false, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
+		}
+		var half any
+		if staging.HalfOf != uuid.Nil {
+			half = staging.HalfOf
+		}
+		holds, err := mergebot.ReadStagingHolds(ctx, holdReader{tx}, staging.Repo, staging.Members)
+		if err != nil {
+			return false, err
+		}
+		if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {
+			return false, nil
+		}
+		members := memberRowsOf(staging.Members)
+		tag, err := tx.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,half_of,base_sha,members,commits)
  select $1,$2,$3,$4,$5,$6,'[]'::jsonb where not exists (
  select 1 from (select base_sha,members from merge_bot_stagings where repo=$1 and ended_at is not null and verdict in ('passed','lands','leaves','splits','conflict') order by ended_at desc,id desc limit 1) e
  where e.base_sha=$5 and (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements(e.members) with ordinality x(m,ord))=
  (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements($6::jsonb) with ordinality x(m,ord)))
  on conflict do nothing`, staging.Repo, staging.ID, staging.Group, half, staging.BaseSHA, members)
-	if err != nil {
-		return false, err
-	}
-	if tag.RowsAffected() != 1 {
-		return false, nil
-	}
-	if staging.HalfOf != uuid.Nil {
-		claimed, err := consumeStartedHalfTx(ctx, tx, staging)
-		if err != nil || !claimed {
+		if err != nil || tag.RowsAffected() != 1 {
 			return false, err
 		}
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return false, err
-	}
-	return true, nil
+		if staging.HalfOf != uuid.Nil {
+			return consumeStartedHalfTx(ctx, tx, staging)
+		}
+		return true, nil
+	})
 }
 func (s *Store) InFlightStaging(ctx context.Context, repo string) (mergebot.Staging, time.Time, bool, error) {
 	r, found, err := s.oneStaging(ctx, `where s.repo=$1 and s.ended_at is null`, repo)
 	return r.staging, r.now, found, err
 }
 
-// transition locks the parent before checking the newest push and its run. Every
-// staging writer takes this lock, so a stale pod cannot change a later state.
+// transition holds the staging's row before checking the newest push and its run. Every staging
+// writer holds the repository's staging key and this row from its transaction's start
+// (stagingRowHold), so a stale pod cannot change a later state, and none waits for the row inside.
 func (s *Store) transition(ctx context.Context, repo string, id uuid.UUID, n int, run int64, apply func(pgx.Tx) (bool, error)) (bool, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var ended *time.Time
-	err = tx.QueryRow(ctx, `select ended_at from merge_bot_stagings where repo=$1 and id=$2 for update`, repo, id).Scan(&ended)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if ended != nil {
-		return false, nil
-	}
-	if n >= 0 {
-		var newest int
-		var current int64
-		err = tx.QueryRow(ctx, `select coalesce(max(n),0),coalesce((select run from merge_bot_staging_pushes where repo=$1 and staging=$2 order by n desc limit 1),0) from merge_bot_staging_pushes where repo=$1 and staging=$2`, repo, id).Scan(&newest, &current)
-		if err != nil {
-			return false, err
-		}
-		if newest != n || current != run {
+	return s.runStaging(ctx, stagingRowHold(repo, id), func(tx pgx.Tx) (bool, error) {
+		var ended *time.Time
+		err := tx.QueryRow(ctx, `select ended_at from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&ended)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}
-	}
-	ok, err := apply(tx)
-	if err != nil || !ok {
-		return ok, err
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return false, err
-	}
-	return true, nil
+		if err != nil || ended != nil {
+			return false, err
+		}
+		if n >= 0 {
+			var newest int
+			var current int64
+			err = tx.QueryRow(ctx, `select coalesce(max(n),0),coalesce((select run from merge_bot_staging_pushes where repo=$1 and staging=$2 order by n desc limit 1),0) from merge_bot_staging_pushes where repo=$1 and staging=$2`, repo, id).Scan(&newest, &current)
+			if err != nil {
+				return false, err
+			}
+			if newest != n || current != run {
+				return false, nil
+			}
+		}
+		return apply(tx)
+	})
 }
 func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string) (bool, error) {
 	if sha == "" || tree == "" || len(commits) == 0 {
@@ -339,13 +369,40 @@ func (s *Store) Staging(ctx context.Context, repo string, id uuid.UUID) (mergebo
 func (s *Store) StagingRefsToDelete(ctx context.Context, repo string, keep time.Duration) ([]mergebot.Staging, error) {
 	return s.stagingList(ctx, `where s.repo=$1 and s.ended_at < now()-$2::bigint*interval '1 microsecond' and s.refs_deleted_at is null order by s.ended_at,s.id limit 20`, repo, keep.Microseconds())
 }
+
+// RecordStagingRefsDeleted stamps an ended staging's refs deleted, holding its row from its
+// transaction's start (stagingRowHold).
 func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uuid.UUID) error {
-	_, err := s.pool.Exec(ctx, `update merge_bot_stagings set refs_deleted_at=now() where repo=$1 and id=$2 and ended_at is not null and refs_deleted_at is null`, repo, id)
+	_, err := s.runStaging(ctx, stagingRowHold(repo, id), func(tx pgx.Tx) (bool, error) {
+		_, err := tx.Exec(ctx, `update merge_bot_stagings set refs_deleted_at=now() where repo=$1 and id=$2 and ended_at is not null and refs_deleted_at is null`, repo, id)
+		return err == nil, err
+	})
 	return err
 }
+
+// ClaimStagingStep inserts or renews the repository's staging claim. Every pod's bot claims the
+// same row, so a claim holds the repository's staging claim key before its transaction, and the
+// statement waits for no claim of an earlier build, which takes the row alone (store.TryWrite).
 func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()) on conflict(repo) do update set claimed_at=excluded.claimed_at where merge_bot_staging_claims.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond'`, repo, interval.Microseconds())
-	return tag.RowsAffected() == 1, err
+	var claimed bool
+	err := s.pool.RunHolding(ctx, pgx.TxOptions{}, []store.HoldStep{store.HoldKeys(stagingClaimKey(repo))}, func(tx pgx.Tx) error {
+		tag, err := store.TryWrite(ctx, tx, `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()) on conflict(repo) do update set claimed_at=excluded.claimed_at where merge_bot_staging_claims.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond'`, repo, interval.Microseconds())
+		claimed = tag.RowsAffected() == 1
+		return err
+	})
+	return claimed && err == nil, err
+}
+
+// stagingClaimKey admits the writes of one repository's merge_bot_staging_claims row: its staging
+// claim (ClaimStagingStep) and its half cursor (saveHalfCursor).
+func stagingClaimKey(repo string) store.AdvisoryKey {
+	return store.AdvisoryKey{
+		What:    "the merge bot staging claim of " + repo,
+		Session: `select pg_advisory_lock(hashtext('merge_bot_staging_claims:' || $1))`,
+		Xact:    `select pg_advisory_xact_lock(hashtext('merge_bot_staging_claims:' || $1))`,
+		Unlock:  `select pg_advisory_unlock(hashtext('merge_bot_staging_claims:' || $1))`,
+		Args:    []any{repo},
+	}
 }
 func (s *Store) RecordFirstFailure(ctx context.Context, repo string, id uuid.UUID, run int64, attempt int, started time.Time) (mergebot.FailureContext, error) {
 	var failure mergebot.FailureContext

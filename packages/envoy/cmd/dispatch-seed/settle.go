@@ -337,8 +337,8 @@ func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
 
 // settleSearchItems drains search_items_queue, which 20261201082432's triggers filled with a row
 // for each item the seed wrote and each write to one, into search_items, with the server's own
-// batch (store.DrainSearchItemsQueue): until a batch takes fewer rows than a full one
-// (store.SearchItemsQueueBatch), as the server's worker drains it. So the search table holds the
+// batch (store.DrainSearchItemsQueue): until a batch leaves no rows for another at once, as the
+// server's worker drains it. So the search table holds the
 // row of every searchable item, as the server's batch reads and writes it, and a server started
 // on the seeded database finds the queue empty. Its fill finds nothing either: the migration that
 // made the fill's record ran on the empty database, which holds no searchable item, and recorded
@@ -350,13 +350,13 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	}
 	started := time.Now()
 	for done := 0; ; {
-		taken, err := r.database.DrainSearchItemsQueue(ctx)
+		taken, more, err := r.database.DrainSearchItemsQueue(ctx)
 		if err != nil {
 			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)
 		}
 		done += taken
 		r.progress("search items queue rows", done, total, started)
-		if taken < store.SearchItemsQueueBatch {
+		if !more {
 			fmt.Fprintf(r.out, "  search items queue rows %d in %s\n", done, time.Since(started).Round(time.Millisecond))
 			return nil
 		}

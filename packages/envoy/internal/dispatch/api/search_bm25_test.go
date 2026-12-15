@@ -692,16 +692,17 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 }
 
 // drainSearchItems drains search_items_queue into search_items, a batch at a time until a batch
-// comes back short, as a test server's search does before it reads (drainSearchItemsBeforeSearch):
-// a statement a test runs on its own then reads every item written before it.
+// leaves no rows for another at once, as a test server's search does before it reads
+// (drainSearchItemsBeforeSearch): a statement a test runs on its own then reads every item written
+// before it.
 func drainSearchItems(t testing.TB, ctx context.Context, database *store.Store) {
 	t.Helper()
 	for {
-		taken, err := database.DrainSearchItemsQueue(ctx)
+		_, more, err := database.DrainSearchItemsQueue(ctx)
 		if err != nil {
 			t.Fatalf("drain the search items queue: %v", err)
 		}
-		if taken < store.SearchItemsQueueBatch {
+		if !more {
 			return
 		}
 	}

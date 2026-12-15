@@ -30,9 +30,31 @@ func NewMergeBotTeller(deps Deps) *MergeBotTeller {
 
 // Tell records a departure even when it has no issue. A failed comment leaves
 // neither the record nor the comment, so the next staging step can try again.
+//
+// Its transaction holds the issue's owner lock, where the departure names an issue, and then the
+// repository's staging key (mergebotstore.StagingKey) from its start, waited for before BEGIN: the
+// tell's insert runs a trigger that writes the departure's rows and the staging's, which every
+// writer of a staging holds that key for, and the comment is the owner's write. No holder of the
+// staging key waits for an owner, so the order adds no cycle. A busy legacy owner row an earlier
+// build holds is waited for outside the transaction (store.RetryHeld), as the bot's context is no
+// request's and the call tracks its transactions itself.
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
+	ctx = store.WithTransactionTracking(ctx)
+	pool, err := t.s.readyPool()
+	if err != nil {
+		return false, err
+	}
+	return store.RetryHeld(ctx, pool, func() (bool, error) { return t.tellOnce(ctx, left) })
+}
+
+// tellOnce is one attempt of Tell, in a transaction of its own.
+func (t *MergeBotTeller) tellOnce(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
 	s := t.s
-	tx, err := s.begin(ctx)
+	hold := []store.HoldStep{store.HoldKeys(mergebotstore.StagingKey(left.Repo))}
+	if left.IssueKey != "" {
+		hold = append([]store.HoldStep{issueOwner(left.IssueKey).hold()}, hold...)
+	}
+	tx, err := s.beginHolding(ctx, hold...)
 	if err != nil {
 		return false, err
 	}

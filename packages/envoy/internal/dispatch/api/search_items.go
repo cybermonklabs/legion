@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -44,18 +45,18 @@ func RunSearchItemsWorker(ctx context.Context, database *store.Store) {
 	}
 }
 
-// drainSearchItemsQueue runs the worker's batches until one takes fewer than a full batch
-// (store.SearchItemsQueueBatch), fails, or ctx ends.
+// drainSearchItemsQueue runs the worker's batches until one leaves no queue rows for a batch at
+// once (store.DrainSearchItemsQueue), fails, or ctx ends.
 func drainSearchItemsQueue(ctx context.Context, database *store.Store) {
 	for ctx.Err() == nil {
-		taken, err := database.DrainSearchItemsQueue(ctx)
+		_, more, err := database.DrainSearchItemsQueue(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Error("dispatch: a search items worker batch failed; its queue rows wait for the next tick", "error", err)
 			}
 			return
 		}
-		if taken < store.SearchItemsQueueBatch {
+		if !more {
 			return
 		}
 	}
@@ -145,11 +146,18 @@ func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Sto
 		pause = sessionanswers.Pause(latency, c.Now, c.Sleep, slog.Default(), bm25CountsFillPauseLines)
 	}
 	loop := fillLoop{
-		fill:           func(ctx context.Context) (int64, error) { return database.FillBM25CountsWhen(ctx, pause) },
+		fill: func(ctx context.Context) (int64, error) {
+			written, err := database.FillBM25CountsWhen(ctx, pause)
+			if errors.Is(err, store.ErrBM25CountsFillYielded) {
+				slog.Info("dispatch: BM25 count fill yielded to a writer of its progress row; retrying", "rows", written)
+			}
+			return written, err
+		},
 		done:           database.BM25CountsFillDone,
 		retry:          searchItemsFillRetry,
 		gone:           store.ErrBM25CountsFillGone,
 		table:          "search_items_bm25_fill",
+		expectedRetry:  store.ErrBM25CountsFillYielded,
 		failedLine:     "dispatch: BM25 count fill failed",
 		doneFailedLine: "dispatch: reading BM25 count fill progress failed",
 		goneLine:       "dispatch: BM25 count fill cannot read its progress row, or a table or function it uses is missing, so it cannot resume",
