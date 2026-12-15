@@ -28,6 +28,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -939,16 +940,19 @@ function AgentThreadBody({
   const focusedOptions = agentConversationQuery(sessionId, thread.thread_id);
   const listOrder = agentMessageReadOrder(client, options.queryKey).answered;
   const focusedOrder = agentMessageReadOrder(client, focusedOptions.queryKey);
-  // A list answer that leaves the root out, read before the read by root began, changes nothing
-  // this thread draws: it stays drawn by its root (`byRoot`) from the same answer (`since`), and no
-  // read by root is owed. So it renders nothing. That render, and the reads its commit starts, run
-  // ahead of the read by root's answer when it lands just after the list's, and its paint waits a
-  // frame behind them.
+  // While the thread draws the conversation by its root, a list answer that still leaves the root
+  // out, read before the read by root began, changes nothing drawn: the thread stays drawn by its
+  // root (`byRoot`) from the same answer (`since`), and no read by root is owed. Such an answer
+  // renders nothing, so the read by root's answer landing just after it is not drawn behind that
+  // render and the reads its commit would start. After the loading line or an error line, the
+  // list's answer changes what is drawn, so it renders.
   const rootId = thread.thread_id;
+  const drewByRoot = useRef(false);
   const listDrawsNothing = useCallback(() => {
     const listKey = inboxAgentQuery(sessionId).queryKey;
     const list = client.getQueryState<readonly MessageRead[]>(listKey);
     return (
+      drewByRoot.current &&
       list?.status === "success" &&
       list.data?.some((candidate) => candidate.message.id === rootId) === false &&
       agentMessageReadOrder(client, agentConversationQuery(sessionId, rootId).queryKey).started >
@@ -1063,6 +1067,15 @@ function AgentThreadBody({
       client.setQueryData(focusedOptions.queryKey, [listed]);
     }
     setReadMark({ root: thread.thread_id, landed: true });
+  });
+  const drawsByRoot =
+    byRoot &&
+    !messages.isPending &&
+    !messages.isError &&
+    !refused &&
+    (answered || read !== undefined);
+  useLayoutEffect(() => {
+    drewByRoot.current = drawsByRoot;
   });
   if (messages.isPending || (byRoot && !answered && !refused && read === undefined)) {
     return <LoadingSkeleton label="Opening the conversation" />;

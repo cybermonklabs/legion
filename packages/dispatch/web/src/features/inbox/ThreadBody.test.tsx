@@ -1679,9 +1679,9 @@ test("a selected Agent root out of the list draws its turns again only for an an
   expect(screen.queryByText("Fresher focused words")).toBeNull();
 });
 
-// A refresh sends the list read, then the read by root. Where the list's answer lands first and
-// still leaves the root out, a render for it, with the reads its commit starts, ran ahead of the read
-// by root's answer in the browser and held that answer's paint a frame behind the base build's.
+// A refresh sends the list read, then the read by root. A list answer that lands first and still
+// leaves the root out renders nothing, so the read by root's answer is not drawn behind that render
+// and the reads its commit would start.
 test("a selected Agent root out of the list renders nothing for a refresh's list answer that still leaves it out", async () => {
   listed([session]);
   let stage: "listed" | "evicted" | "refresh" = "listed";
@@ -1730,6 +1730,107 @@ test("a selected Agent root out of the list renders nothing for a refresh's list
   await act(async () => byRoot.resolve(listedOnce("Fresher focused words")));
   await screen.findByText("Fresher focused words");
   expect(commits).toBeGreaterThan(0);
+});
+
+// The list read's answer is skipped only while the thread draws the conversation by its root. After
+// it drew its error line, the list's recovery changes what is drawn, even when the read by root
+// answered first and the list still leaves the root out.
+test("a selected Agent root out of the list draws its conversation once a failed list read recovers after its read by root", async () => {
+  listed([session]);
+  let stage: "listed" | "evicted" | "failing" | "recovering" = "listed";
+  const recovered = Promise.withResolvers<MessageRead[]>();
+  const byRoot = Promise.withResolvers<MessageRead[]>();
+  const reads = spyOn(api, "listAgentMessages").mockImplementation(async (_s, _p, root) => {
+    switch (stage) {
+      case "listed":
+        return listedOnce("Listed words");
+      case "evicted":
+        return root === undefined ? [] : listedOnce("Focused words");
+      case "failing":
+        if (root === undefined) throw new ApiError(503, { error: "service unavailable" });
+        return listedOnce("Focused words");
+      case "recovering":
+        return root === undefined ? recovered.promise : byRoot.promise;
+    }
+  });
+  restores.push(reads);
+  const client = renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  const listKey = agentMessagesQuery("planner").queryKey;
+  const focusedKey = agentConversationQuery("planner", "message-1").queryKey;
+  await screen.findByText("Listed words");
+  stage = "evicted";
+  await act(() => client.invalidateQueries({ queryKey: listKey }));
+  await screen.findByText("Focused words");
+  stage = "failing";
+  await act(() => client.invalidateQueries({ queryKey: listKey }));
+  await screen.findByText("Could not load this conversation.");
+  stage = "recovering";
+  act(() => {
+    void client.invalidateQueries({ queryKey: listKey });
+  });
+  await waitFor(() => {
+    expect(client.getQueryState(listKey)?.fetchStatus).toBe("fetching");
+    expect(client.getQueryState(focusedKey)?.fetchStatus).toBe("fetching");
+  });
+  await act(async () => byRoot.resolve(listedOnce("Recovered focused words")));
+  expect(screen.getByText("Could not load this conversation.")).toBeInTheDocument();
+  await act(async () => {
+    recovered.resolve([{ message: message("message-2", "Another conversation"), replies: [] }]);
+    const notified = Promise.withResolvers<void>();
+    setTimeout(notified.resolve, 0);
+    await notified.promise;
+  });
+  expect(screen.queryByText("Could not load this conversation.")).toBeNull();
+  expect(screen.getByText("Recovered focused words")).toBeInTheDocument();
+});
+
+// The same holds after the loading line: a list read reset to pending, then answered after the read
+// by root, draws the conversation.
+test("a selected Agent root out of the list draws its conversation once a pending list read answers after its read by root", async () => {
+  listed([session]);
+  let stage: "listed" | "evicted" | "reloading" = "listed";
+  const reloaded = Promise.withResolvers<MessageRead[]>();
+  const byRoot = Promise.withResolvers<MessageRead[]>();
+  const reads = spyOn(api, "listAgentMessages").mockImplementation(async (_s, _p, root) => {
+    switch (stage) {
+      case "listed":
+        return listedOnce("Listed words");
+      case "evicted":
+        return root === undefined ? [] : listedOnce("Focused words");
+      case "reloading":
+        return root === undefined ? reloaded.promise : byRoot.promise;
+    }
+  });
+  restores.push(reads);
+  const client = renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  const listKey = agentMessagesQuery("planner").queryKey;
+  const focusedKey = agentConversationQuery("planner", "message-1").queryKey;
+  await screen.findByText("Listed words");
+  stage = "evicted";
+  await act(() => client.invalidateQueries({ queryKey: listKey }));
+  await screen.findByText("Focused words");
+  stage = "reloading";
+  act(() => {
+    void client.resetQueries({ exact: true, queryKey: listKey });
+  });
+  await screen.findByRole("status", { name: "Opening the conversation" });
+  act(() => {
+    void client.invalidateQueries({ exact: true, queryKey: focusedKey });
+  });
+  await waitFor(() => {
+    expect(client.getQueryState(listKey)?.fetchStatus).toBe("fetching");
+    expect(client.getQueryState(focusedKey)?.fetchStatus).toBe("fetching");
+  });
+  await act(async () => byRoot.resolve(listedOnce("Reloaded focused words")));
+  expect(screen.getByRole("status", { name: "Opening the conversation" })).toBeInTheDocument();
+  await act(async () => {
+    reloaded.resolve([{ message: message("message-2", "Another conversation"), replies: [] }]);
+    const notified = Promise.withResolvers<void>();
+    setTimeout(notified.resolve, 0);
+    await notified.promise;
+  });
+  expect(screen.queryByRole("status", { name: "Opening the conversation" })).toBeNull();
+  expect(screen.getByText("Reloaded focused words")).toBeInTheDocument();
 });
 
 // While a release rolls, a build from before `root` answers a read by root with its window. The
