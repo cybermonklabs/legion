@@ -15,12 +15,19 @@ body: |-
   `success`, `failure` or `error` status in `statuses` and its newest in any state in
   `all_statuses`. A status whose state changes after its head settled re-arms those records, so
   each of those pull requests settles again naming it; a pull request whose record is made later,
-  from a webhook that names it or a read of the head, takes the status then. A redelivered status,
-  and one older than the context's newest, change nothing, and a newer status in the same state
-  settles nothing again. A status of a commit that no pull request's record names makes no such
-  record, and requests no GitHub read where such a status made the commit's evidence record, nor
-  does a later workflow run event that names no pull request; the first write that names the pull
-  request, such as its first check run, starts the usual read.
+  from a webhook that names it or a read of the head, takes the status then. Where the delivery
+  lists every branch that contains the commit and none is at it, the status writes no pull
+  request's record, so a pull request a push moved on settles nothing again there and costs the
+  daemon no merge-state read. A moved pull request still settles again where another branch is at
+  the commit (a head two pull requests share), where GitHub made the status before the push and
+  delivered it after, or where the delivery lists 10 branches, the most it lists; and a late status
+  on a fork's head settles nothing again until the next write that names the pull request there.
+  A redelivered status, and one older than the context's newest, change nothing, and a newer status in
+  the same state settles nothing again. A status of a commit that no pull request's record names
+  makes no such record, and requests no GitHub read where such a status made the commit's evidence
+  record, nor does a later workflow run event that names no pull request; the first write that
+  names a pull request of the commit, such as its first check run, starts the usual read, also
+  where it changes nothing else.
   The listener's `webhook-refused` alarm counts the first refusal of a status or workflow suite
   record for a delivery in each listener task, not its redeliveries.
 time: 2026-12-15T08:15:31Z

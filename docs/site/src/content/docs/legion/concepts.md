@@ -650,9 +650,10 @@ Legion uses GitHub's own review mechanisms rather than labels:
   current phase and, before `merging`, the agent of the task's implementation step (the implementer
   on the default steps), and moves the issue nowhere; in `merging` the merge and what breaks it are the merger's. The
   message names the head's commit statuses too, each with its state: Dispatch reads them from
-  GitHub for each open head where its GitHub App holds Commit statuses, and Envoy's listener writes
-  each status GitHub's status event reports on the head into the record of each pull request it
-  holds at that head, so a status that changes after the head settled settles it again. A red is for those roles to decide on — re-run a check that failed on
+  GitHub for each open head where its GitHub App holds Commit statuses, and, where that App's
+  webhook is subscribed to GitHub's status event, Envoy's listener writes each status the event
+  reports on the head into the record of each pull request it holds at that head, unless the event
+  shows no branch at the head, so a status that changes after the head settled settles it again. A red is for those roles to decide on — re-run a check that failed on
   itself, fix code that is at fault, or wait — and for GitHub to hold the merge over, under the base
   branch's own required checks, which Legion reads only to decide whether a conflicting head needs
   its merge forward now (below), and never re-implements. The reviewer reads the
