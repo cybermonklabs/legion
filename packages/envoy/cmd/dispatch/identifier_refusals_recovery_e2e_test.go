@@ -495,7 +495,7 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 			want    map[string]any
 			corrupt func(map[string]any)
 		}{
-			{"object", map[string]any{"key": "RCV-4", "title": "Control", "blocked_by": []any{}, "needs": []any{}, "advice": map[string]any{
+			{"object", map[string]any{"key": "RCV-4", "title": "Control", "blocked_by": []any{}, "needs": []any{}, "rank_revision": 0, "advice": map[string]any{
 				"issue_status": "triage", "session_writes_since_human": 0, "your_open_asks": []any{}, "decision_blocks": 0,
 				"suggestions": map[string]any{"outcome": "none", "search": "keywords_only", "search_note": "meaning search is off on this server", "related": []any{}},
 			}}, func(obj map[string]any) {
@@ -2296,7 +2296,9 @@ func recoveryDecisionBlocks(t *testing.T, markdown string) int {
 // (internal/dispatch/api/issue_queries.go issueRowSelect), and a person's advice, whose
 // decision_blocks counts the spec's blocks and whose suggestions are the related_checks row the
 // create recorded, beside the near_copy_checks row of a gate that passed, which names nothing. H
-// and R answer the issue's needs, the same list as blocked_by; W has no such member.
+// and R answer the issue's needs, the same list as blocked_by, and its delivery-rank revision
+// (rank_revision, from 666b4d3746, an ancestor of B d6f876b1, H and R and not of W); W has neither
+// member.
 func recoveryIssueAnswerWant(t *testing.T, pool *pgxpool.Pool, writer, project, title string) map[string]any {
 	t.Helper()
 	recoveryRetainCurrentState(t, pool, "first-answer-issue")
@@ -2387,6 +2389,14 @@ func recoveryIssueAnswerWant(t *testing.T, pool *pgxpool.Pool, writer, project, 
 	}
 	if writer != "W" {
 		want["needs"] = blockedBy
+		// The create reads the revision after its blocked_by links, the one rank input it writes
+		// (issue_create.go:593, :639, store.IssueRankRevisionOf), and an issue with no revision row
+		// is at revision 0 (migration 20261212070412). W's schema has no such table.
+		var revision int64
+		if err := pool.QueryRow(ctx, `SELECT coalesce((SELECT revision FROM delivery_rank_issue_revisions WHERE issue_key = $1), 0)`, key).Scan(&revision); err != nil {
+			t.Fatalf("read the delivery-rank revision of issue %s: %v", key, err)
+		}
+		want["rank_revision"] = revision
 	}
 	return want
 }
@@ -2720,8 +2730,28 @@ var recoveryEffectTables = []string{"artifacts", "artifact_versions", "comments"
 // recoveryStatusChangeTables are the tables a status change's window compares: the counts
 // recoveryCheckStatusEffects reads, the statuses and the outcome recoveryAssertStatusOutcome reads,
 // and the key row recoveryReadStoredKey reads. The window's table guard holds every other table
-// (beginTableGuard).
+// but those an accepted status change writes (recoveryStatusChangeWrites).
 var recoveryStatusChangeTables = []string{"comments", "events", "issues", "request_keys", "request_key_steps"}
+
+// recoveryStatusChangeWrites are the tables an accepted status change writes beside
+// recoveryStatusChangeTables, up to the settle that ends its window: its route's own
+// (identifierRouteWrites), and those of the comments of Dispatch's system actor it leaves, one for
+// each step of an option (issue_patch.go:1193-1197, display trees :1271-1273) and one on the issue
+// the call names (status_change.go:828, display trees :842), each through queueIssueComment
+// (comment_create.go:1285-1315). Those are what any comment's write reaches
+// (identifierCommentWrite), and two sets that no comment set of the main harness names: the
+// comment's references to the issues its body names (comment_create.go:1309), which write refs
+// (refs/refs.go:254-266) and its blocks' links (comment_block_refs, refs/item_blocks.go:45,
+// :1272), and its node and tuples (comment_create.go:1305, :1313), which the main harness compares
+// in every window instead (defaultSnapshotTables). The lines are H's; the recovery target's own
+// writers of these rows write the same tables.
+var recoveryStatusChangeWrites = func() []string {
+	tables := identifierRouteWrites(http.MethodPost, "/api/v1/issues/{key}/status-change")
+	for _, set := range slices.Concat(identifierCommentWrite, [][]string{{"refs", "comment_block_refs"}, {"graph_nodes", "graph_tuples"}}) {
+		tables = identifierWithTables(tables, set)
+	}
+	return tables
+}()
 
 type recoveryEffects struct {
 	Counts map[string]int64
@@ -4894,10 +4924,9 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		hFinKey := "rec-h-status-change-finished"
 		hFinStart := recoveryReadStatusStart(t, pool, hFinParent, hFinChild)
 		beforeFinished := recoveryCaptureEffects(t, dbStack, "before H finished status change")
-		hFinGuard := beginTableGuard(t, pool, recoveryStatusChangeTables...)
+		hFinGuard := beginTableGuard(t, pool, slices.Concat(recoveryStatusChangeTables, recoveryStatusChangeWrites)...)
 		hFinAns, hFinTE, hFinWin := recoverySend(t, client, hProc.url(""), http.MethodPost, hFinPath, hFinBody,
 			recoveryHeaders(in, true, hFinKey, idRefRecoveryPreferNone, "rec-h-fsc"))
-		hFinGuard.endTableGuard(t, "H finished status change")
 		if hFinAns.status != http.StatusOK {
 			t.Fatalf("H finished status change: status=%d body=%s", hFinAns.status, string(hFinAns.body))
 		}
@@ -4907,6 +4936,10 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		hFinLogin := famKeyedKeyLogin(t, pool, hFinKey)
 		famKeyedRequireRecoveryNotNull(t, pool, "h-status-change-finished", hFinLogin, hFinKey)
 		afterFinished := recoveryCaptureEffects(t, dbStack, "after H finished status change")
+		// The guard ends after the after capture's settle, as the core's window does, so what the
+		// change's writes start (the search index, the keyword fill, the display trees) lands inside
+		// it whenever it runs.
+		hFinGuard.endTableGuard(t, "H finished status change")
 		if err := recoveryCheckStatusEffects(beforeFinished.Counts, afterFinished.Counts, false); err != nil {
 			t.Error(err)
 		}
@@ -5300,10 +5333,10 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 					bCnt := resumeBefore.Counts
 					resumeAfter := recoveryEventHead(t, pool)
 					resHdr := recoveryHeaders(in, seed.UseAgentToken, seed.Key, idRefRecoveryPreferNone, "rec-r-resume-"+seed.ID)
-					resGuard := beginTableGuard(t, pool, recoveryStatusChangeTables...)
+					resGuard := beginTableGuard(t, pool, slices.Concat(recoveryStatusChangeTables, recoveryStatusChangeWrites)...)
 					resAns, resTE, resWin := recoverySend(t, client, in.URL, seed.Method, seed.Path, seed.Body, resHdr)
-					resGuard.endTableGuard(t, seed.ID+" resume on "+in.targetLabel())
 					resumeAfterState := recoveryCaptureEffects(t, dbStack, "after "+seed.ID+"/resume")
+					resGuard.endTableGuard(t, seed.ID+" resume on "+in.targetLabel())
 					aCnt := resumeAfterState.Counts
 					for rowKey, old := range resumeBefore.Snap.Rows["request_key_steps"].Rows {
 						got, exists := resumeAfterState.Snap.Rows["request_key_steps"].Rows[rowKey]
