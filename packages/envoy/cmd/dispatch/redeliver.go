@@ -83,9 +83,11 @@ func redeliveryHook(env settingValues) (string, error) {
 // bound, as far as the 72 hours GitHub keeps, a dry run included; a run that is not a dry run keeps
 // where it stops in turn. It leaves the running sweep's cursor and listing progress alone. It
 // opens the database DATABASE_URL names, as the server does, for the GitHub rate limits every
-// process shares, and migrates nothing. It connects to envoy.natsUrls as the nkey user
-// NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names and never runs envoy.natsSeed, so a run against a
-// NATS that requires a user needs NATS_NKEY_SEED_FILE.
+// process shares, and migrates nothing. It connects to envoy.natsUrls with the credential
+// bus.Connect reads from its environment: the service token NATS_SERVICE_TOKEN_FILE names, or one
+// minted for NATS_SERVICE_GOOGLE_AUDIENCE, else the nkey user NATS_NKEY_SEED_FILE (or
+// NATS_NKEY_SEED) names. It never runs envoy.natsSeed, so a run against a NATS that requires a
+// credential needs one of them.
 //
 // Its sweep, --dry-run included, opens the redelivery bucket as the server's sweeper does
 // (webhookSweeper, redeliver.OpenState), at the copies ENVOY_NATS_REPLICAS names. It reads that
@@ -110,8 +112,9 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 	flags.Usage = func() {
 		fmt.Fprintln(out, "usage: envoy-dispatch redeliver-webhooks --since <duration> [--dry-run]")
 		fmt.Fprintln(out, "Opens the database DATABASE_URL names, for the GitHub rate limits every Dispatch process shares.")
-		fmt.Fprintln(out, "Connects to envoy.natsUrls as the nkey user NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names;")
-		fmt.Fprintln(out, "it never runs envoy.natsSeed, so a run against a NATS that requires a user needs NATS_NKEY_SEED_FILE.")
+		fmt.Fprintln(out, "Connects to envoy.natsUrls with the service token NATS_SERVICE_TOKEN_FILE names (or one minted for")
+		fmt.Fprintln(out, "NATS_SERVICE_GOOGLE_AUDIENCE), else as the nkey user NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names;")
+		fmt.Fprintln(out, "it never runs envoy.natsSeed, so a run against a NATS that requires a credential needs one of them.")
 		fmt.Fprintln(out, "Decides only the deliveries of the hook DISPATCH_REDELIVERY_HOOK names; unset, the App hook's.")
 		flags.PrintDefaults()
 	}
