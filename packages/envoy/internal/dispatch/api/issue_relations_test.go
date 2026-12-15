@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -558,7 +559,10 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 	}
 	s := &server{}
 	response := httptest.NewRecorder()
+	// The sight gate carries the caller's viewer on every mounted request; this one sees every row,
+	// so the replay answers the recovery point as it was written.
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/OLD-1/status-change", nil)
+	request = request.WithContext(context.WithValue(request.Context(), viewerKey{}, model.Viewer{All: true}))
 	replayRecovered(s, s.replayStatusChange)(response, request, heldRequestKey{recovery: point}, nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("replay = %d %s, want 200", response.Code, response.Body.String())
