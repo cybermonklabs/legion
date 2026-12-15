@@ -432,6 +432,15 @@ def takenRows (s : State) (t : Core.Time) (r : Report) : List Row :=
 
 def noticeOf (n : Notice) : Effect := { (default : Effect) with kind := EffectNotice, notice := n }
 
+/-- The phase-finished notice an entry tells, numbered `id`: none when the notice has no kind. -/
+def toldAt (n : Notice) (id : Core.EffectID) : List Effect := if n.kind = "" then [] else [{ noticeOf n with id }]
+
+/-- The phase-finished notice an entry tells, unnumbered. -/
+def told (n : Notice) : List Effect := if n.kind = "" then [] else [noticeOf n]
+
+/-- The last effect id after the phase-finished notice is told from `x`. -/
+def afterTold (n : Notice) (x : Core.EffectID) : Core.EffectID := if n.kind = "" then x else x + 1
+
 def endStepOf (w : StepRecord) : Effect := { (default : Effect) with kind := EffectEndStep, step := w }
 
 /-- rate_retro, where `r` rates the plan at the retro. -/
@@ -532,19 +541,17 @@ theorem heldBefore_iff_holdPoint (t : Task) : (heldBefore t).2 = true ↔ HoldPo
     · simp [heldBefore, HoldPoint, hr, hm]
 
 /--
-From the stepping `B` a move starts at, the move puts `T` as `T'` at its place `T'.at` and enters it (doc.go "To
-enter a place", and "A move holds the start"): `tells` are the round's tells and `tail` the effects after the run's
-end.
+An entry (doc.go "To enter a place", and "A move holds the start"): from the stepping `B`, `T'` is put at index `i`
+and its place `T'.at` entered, moved back or not, carrying `c`, with `reason`, and the step left is told by the
+notice `ended` when that has a kind. `suffix` is the effects that follow the entry.
 -/
-def EntersFrom (B : Stepping) (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) (T' : Task)
-    (movedBack : Bool) (reason : String) (tells tail : List Effect) : Prop :=
-  let i := Case.index s r
+def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) (reason : String) (ended : Notice)
+    (suffix : List Effect) (s' : State) (effs : List Effect) : Prop :=
   let n := T'.«at»
   let step := (stepAt T' n).1
   let hold := retroHoldOf B.s T'
   let fresh := !T'.retroHeldTold.contains hold.1.code
-  let «from» := Case.stands s r
-  let ended := ended s t r
+  let «from» := ended.phase
   let waiting := if HoldPoint T' then { T' with retroHeldTold := [] } else T'
   let working := { B.s with tasks := B.s.tasks.set i waiting }
   let claim := claimOf working T' n
@@ -560,14 +567,12 @@ def EntersFrom (B : Stepping) (s : State) (t : Core.Time) (r : Report) (s' : Sta
     working.pullRequest.mergedIntoIssueBase
   let closeHolds := step.phase == Merging && working.pullRequest.state == PullRequestMerged &&
     !working.pullRequest.mergedIntoIssueBase
-  let suffix := tells ++ tail
   (hold.2 = true →
     s'.tasks = B.s.tasks.set i { T' with
       state := TaskHeldForChildren,
       retroHeldTold := if fresh = true then sortStrings (T'.retroHeldTold ++ [hold.1.code]) else T'.retroHeldTold } ∧
     s'.runs = B.s.runs ∧ s'.rows = B.s.rows ∧ s'.owed = B.s.owed ∧
-    Same effs (B.effects ++ [noticeOf ended] ++ (if fresh = true then [retroHeldOf B.s T' hold.1] else []) ++
-      tells ++ tail)) ∧
+    Same effs (B.effects ++ told ended ++ (if fresh = true then [retroHeldOf B.s T' hold.1] else []) ++ suffix)) ∧
   (hold.2 = false → childrenHold B T' «from» = true →
     let held := { T' with state := TaskAwaitingChildren }
     let cause := heldCause «from» ended.role movedBack
@@ -581,49 +586,48 @@ def EntersFrom (B : Stepping) (s : State) (t : Core.Time) (r : Report) (s' : Sta
           kind := EffectAwaitChildren
           owe := { (default : Owe) with
             claim := claimOf B.s held n, role := step.role, task := T'.id, place := n, phase := step.phase, movedBack,
-            report := carried s t r } },
+            report := c } },
         noticeOf { (default : Notice) with
           to := B.s.owner, kind := NoticeAwaitingChildren, task := T'.id, place := n, role := Architect,
-          phase := «from», summary := (carried s t r).summary, verdict := (carried s t r).verdict,
-          why := awaitingChildrenWords B.s.issue held cause B.s.openChildren }] ++
-      tells ++ tail)) ∧
+          phase := «from», summary := c.summary, verdict := c.verdict,
+          why := awaitingChildrenWords B.s.issue held cause B.s.openChildren }] ++ suffix)) ∧
   (hold.2 = false → childrenHold B T' «from» = false → step.phase = Accepting →
     s'.tasks = B.s.tasks.set i T' ∧
     s'.runs = putRun B.s.runs { (default : Run) with task := T'.id, place := n, role := step.role,
                                                        claim := claimOf B.s T' n } ∧
     s'.rows = B.s.rows ∧ s'.owed = B.s.owed ∧
-    Same effs (B.effects ++ [noticeOf ended] ++ tells ++ tail)) ∧
+    Same effs (B.effects ++ told ended ++ suffix)) ∧
   (hold.2 = false → childrenHold B T' «from» = false → step.phase ≠ Accepting → busy = true →
-    EntryOutput { B.s with tasks := B.s.tasks.set i { T' with wait := WaitAgent }, lastEffect := B.s.lastEffect + 1 + 1 }
+    EntryOutput { B.s with
+      tasks := B.s.tasks.set i { T' with wait := WaitAgent }, lastEffect := afterTold ended (B.s.lastEffect + 1) }
       (B.effects ++ [{ (default : Effect) with
         id := B.s.lastEffect + 1, kind := EffectAwaitAgent
         owe := { (default : Owe) with
           claim, role := step.role, task := T'.id, place := n, phase := step.phase,
-          movedBack, report := carried s t r, reason } },
-        { noticeOf ended with id := B.s.lastEffect + 1 + 1 }]) suffix s' effs) ∧
+          movedBack, report := c, reason } }] ++ toldAt ended (B.s.lastEffect + 1 + 1)) suffix s' effs) ∧
   (hold.2 = false → childrenHold B T' «from» = false → step.phase ≠ Accepting → busy = false → take = true →
     let entry := entryRun B.s.runs T'.id n step.role
     EntryOutput { B.s with
       tasks := B.s.tasks.set i { T' with state := TaskVerifying }, rows, owed,
-      mergerOwed := entry.2 && entry.1.given, lastEffect := last + 1 + 1 }
-      (B.effects ++ moots ++ [{ noticeOf ended with id := last + 1 },
-        { (default : Effect) with
-          id := last + 1 + 1, kind := EffectTakeMerge
+      mergerOwed := entry.2 && entry.1.given, lastEffect := afterTold ended last + 1 }
+      (B.effects ++ moots ++ toldAt ended (last + 1) ++
+        [{ (default : Effect) with
+          id := afterTold ended last + 1, kind := EffectTakeMerge
           step := { (default : StepRecord) with task := T'.id, place := n, role := step.role, claim }
           merge := { repo := B.s.pullRequest.repo, number := B.s.pullRequest.number } }]) suffix s' effs) ∧
   (hold.2 = false → childrenHold B T' «from» = false → step.phase ≠ Accepting → busy = false → take = false →
       mergedBase = true →
-    EntryOutput { B.s with tasks := B.s.tasks.set i waiting, rows, owed, lastEffect := last + 1 }
-      (B.effects ++ moots ++ [{ noticeOf ended with id := last + 1 }]) suffix s' effs) ∧
+    EntryOutput { B.s with tasks := B.s.tasks.set i waiting, rows, owed, lastEffect := afterTold ended last }
+      (B.effects ++ moots ++ toldAt ended (last + 1)) suffix s' effs) ∧
   (hold.2 = false → childrenHold B T' «from» = false → step.phase ≠ Accepting → busy = false → take = false →
       mergedBase = false →
     let entry := max (highestEntry B.s.runs step.role) (roleEntry B.s.entries step.role) + 1
     let owe : Owe := { (default : Owe) with
       claim, role := step.role, task := T'.id, place := n, phase := step.phase, entry, movedBack,
-      report := carried s t r, reason }
+      report := c, reason }
     let close := if closeHolds then
       [{ (default : Effect) with
-        id := last + 1 + 1 + 1 + 1, kind := EffectTellCloseHolds
+        id := afterTold ended (last + 1 + 1) + 1, kind := EffectTellCloseHolds
         merge := { repo := B.s.pullRequest.repo, number := B.s.pullRequest.number } }] else []
     EntryOutput { B.s with
       tasks := B.s.tasks.set i waiting, rows
@@ -631,9 +635,15 @@ def EntersFrom (B : Stepping) (s : State) (t : Core.Time) (r : Report) (s' : Sta
         task := T'.id, place := n, role := step.role, claim, entry, movedBack, given := true }
       linked := if step.role == Reviewer then withoutLinkedDecisions B.s.linked else B.s.linked
       owed := owed ++ [{ effect := last + 1, claim, task := T'.id, place := n, role := step.role, entry }]
-      lastEffect := if closeHolds then last + 1 + 1 + 1 + 1 else last + 1 + 1 + 1 }
+      lastEffect := if closeHolds then afterTold ended (last + 1 + 1) + 1 else afterTold ended (last + 1 + 1) }
       (B.effects ++ moots ++ owedEffects working EffectOweTask (last + 1) owe ++
-        [{ noticeOf ended with id := last + 1 + 1 + 1 }] ++ close) suffix s' effs)
+        toldAt ended (last + 1 + 1 + 1) ++ close) suffix s' effs)
+
+/-- A move's entry from the stepping `B` the move starts at: `T` put as `T'` at its index, told the step's end,
+followed by the round's `tells` and the effects `tail` after the run's end. -/
+def EntersFrom (B : Stepping) (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) (T' : Task)
+    (movedBack : Bool) (reason : String) (tells tail : List Effect) : Prop :=
+  Entry B (Case.index s r) T' movedBack (carried s t r) reason (ended s t r) (tells ++ tail) s' effs
 
 def LostMoveFrom (B : Stepping) (i : Nat) (n : Int64) (w : StepRecord) (tail : List Effect)
     (s' : State) (effs : List Effect) : Prop :=
@@ -1271,6 +1281,15 @@ theorem tellEnded_eq (st : Stepping) {n : Notice} (hk : n.kind ≠ "") :
   simp only [bne_iff_ne, ne_eq, hk, not_false_eq_true, ↓reduceIte]
   rfl
 
+theorem tellEnded_spec (st : Stepping) (n : Notice) :
+    tellEnded st n =
+      { st with s.lastEffect := afterTold n st.s.lastEffect, effects := st.effects ++ toldAt n (st.s.lastEffect + 1) } := by
+  unfold tellEnded afterTold toldAt
+  by_cases hk : n.kind = ""
+  · simp [hk]
+  · simp only [bne_iff_ne, ne_eq, hk, not_false_eq_true, ↓reduceIte, emit_eq]
+    rfl
+
 theorem enterRest_accepting (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
     (ha : ((stepAt t t.«at»).1.phase == Accepting) = true) :
     enterRest st t mb c reason n =
@@ -1312,21 +1331,19 @@ theorem tellEnded_pr (st : Stepping) (n : Notice) : (tellEnded st n).s.pullReque
   unfold tellEnded
   split <;> rfl
 
-theorem takeMerge_eq (st : Stepping) (t : Task) (step : LineStep) (claim : String) {n : Notice}
-    (hk : n.kind ≠ "") :
+theorem takeMerge_eq (st : Stepping) (t : Task) (step : LineStep) (claim : String) (n : Notice) :
     takeMerge st t step claim n =
-      (emit (emit { st with
+      (emit (tellEnded { st with
           s.mergerOwed := (entryRun st.s.runs t.id t.«at» step.role).2 &&
             (entryRun st.s.runs t.id t.«at» step.role).1.given,
-          s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying } }
-          (noticeOf n)).2
+          s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying } } n)
         { (default : Effect) with
           kind := EffectTakeMerge
           step := { (default : StepRecord) with task := t.id, place := t.«at», role := step.role, claim }
           merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }).2 := by
   unfold takeMerge
-  simp only [Id.run_pure, Id.run_bind, tellEnded_eq _ hk]
-  rfl
+  simp only [Id.run_pure, Id.run_bind, tellEnded_spec]
+
 
 /-- A free agent at a merge the issue may take: the old entry withdrawn, then the merge taken. -/
 theorem enterRest_take (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
@@ -1430,17 +1447,17 @@ theorem enterRest_owe (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reas
     simp only [hrv, Bool.false_eq_true, ↓reduceIte, tellEnded_pr, mootOwed_eq, owe_eq, List.append_assoc] <;>
     split <;> rfl
 
-theorem holdRetro_eq (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) {n : Notice} (hk : n.kind ≠ "") :
+theorem holdRetro_eq (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (n : Notice) :
     let fresh := !t.retroHeldTold.contains hold.code
     let t' := { t with
       state := TaskHeldForChildren,
       retroHeldTold := if fresh = true then sortStrings (t.retroHeldTold ++ [hold.code]) else t.retroHeldTold }
-    let st1 := (emit { st with s.tasks := st.s.tasks.set ti t' } (noticeOf n)).2
+    let st1 := tellEnded { st with s.tasks := st.s.tasks.set ti t' } n
     holdRetro st ti t hold n =
       if fresh = true then (emit st1 (retroHeldOf st.s t' hold)).2 else st1 := by
   dsimp only
   unfold holdRetro
-  simp only [Id.run_pure, Id.run_bind, putTask, tellEnded_eq _ hk]
+  simp only [Id.run_pure, Id.run_bind, putTask, tellEnded_spec]
   cases hf : (!t.retroHeldTold.contains hold.code) <;> simp only [hf, Bool.false_eq_true, ↓reduceIte] <;> rfl
 
 theorem runs_beforeWait (runs : List Run) :
@@ -1927,41 +1944,90 @@ theorem entryOutput_of_pre {s : State} {t : Core.Time} {r : Report} {S E : Stepp
   refine ⟨⟨L, by rw [hL, hs]⟩, rest, by rw [hrest, he], ?_⟩
   simpa [Same, List.map_append] using hmap
 
+theorem entryOutput_of_eq {E : Stepping} {next : State} {before : List Effect}
+    (hs : E.s = next) (he : E.effects = before) : EntryOutput next before [] E.s E.effects :=
+  ⟨⟨next.lastEffect, hs⟩, [], by rw [he, List.append_nil], rfl⟩
+
+theorem same_told (n : Notice) (x : Core.EffectID) : (toldAt n x).map unId = (told n).map unId := by
+  unfold toldAt told
+  split <;> simp [unId, noticeOf]
+
+theorem same_extend {a b post suffix : List Effect} (h : Same a (b ++ [])) (hp : Same post suffix) :
+    Same (a ++ post) (b ++ suffix) := by
+  unfold Same at *
+  simp only [List.append_nil] at h
+  simp only [List.map_append, h, hp]
+
+theorem entryOutput_extend {next e : State} {before effE post suffix : List Effect} (L : Core.EffectID)
+    (h : EntryOutput next before [] e effE) (hp : Same post suffix) :
+    EntryOutput next before suffix { e with lastEffect := L } (effE ++ post) := by
+  obtain ⟨⟨last, he⟩, post0, hpe, hs0⟩ := h
+  have h0 : post0 = [] := by
+    unfold Same at hs0
+    simpa using hs0
+  subst h0
+  refine ⟨⟨L, by rw [he]⟩, post, by rw [hpe, List.append_nil], hp⟩
+
+/-- An entry followed by `post` is the same entry with `post` as its suffix. -/
+theorem enters_extend {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {ended : Notice} {suffix : List Effect} {e : State} {effE post : List Effect} (L : Core.EffectID)
+    (h : Entry B i T' mb c reason ended [] e effE) (hp : Same post suffix) :
+    Entry B i T' mb c reason ended suffix { e with lastEffect := L } (effE ++ post) := by
+  unfold Entry at h ⊢
+  dsimp only at h ⊢
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  refine ⟨fun a => ?_, fun a b => ?_, fun a b c' => ?_, fun a b c' d => entryOutput_extend L (h4 a b c' d) hp,
+    fun a b c' d e' => entryOutput_extend L (h5 a b c' d e') hp,
+    fun a b c' d e' f => entryOutput_extend L (h6 a b c' d e' f) hp,
+    fun a b c' d e' f => entryOutput_extend L (h7 a b c' d e' f) hp⟩
+  · obtain ⟨x1, x2, x3, x4, x5⟩ := h1 a
+    exact ⟨x1, x2, x3, x4, same_extend x5 hp⟩
+  · obtain ⟨x1, x2, x3, x4, x5, x6, x7, x8, x9, x10⟩ := h2 a b
+    exact ⟨x1, x2, x3, x4, x5, x6, x7, x8, x9, same_extend x10 hp⟩
+  · obtain ⟨x1, x2, x3, x4, x5⟩ := h3 a b c'
+    exact ⟨x1, x2, x3, x4, same_extend x5 hp⟩
+
+/-- Closes an entry's state or effects equation once `rw` has put the entry's result in. -/
+macro "entry_close" h:term : tactic => `(tactic| first
+  | rfl
+  | (simp only [emit_eq, putTask, $h:term, List.set_set, List.append_assoc, List.cons_append, List.nil_append,
+      List.append_nil]; done)
+  | (simp only [emit_eq, putTask, $h:term, List.set_set, List.append_assoc, List.cons_append, List.nil_append,
+      List.append_nil]; rfl))
+
 set_option maxHeartbeats 4000000 in
-/-- What `enter` makes of the stepping `B` a move starts at, at the end of the move, before the attestations
-settle. -/
-theorem enters_from {B : Stepping} {T' : Task}
-    (hidB : (B.s.tasks.getD (Case.index s r) default).id = T'.id)
-    (hti : (taskIndex B.s.tasks T'.id).1 = Case.index s r)
-    (mb : Bool) (reason : String) (tells : List Effect) (endE : Effect) :
-    let X : Stepping := { B with s.tasks := B.s.tasks.set (Case.index s r) T' }
-    let S := preSettle s t r (enter X T' mb (carried s t r) reason (ended s t r)) tells endE
-    S.s.applied = B.s.applied ∧ S.s.movedAt = B.s.movedAt ∧ S.s.attests = B.s.attests ∧
-      EntersFrom B s t r S.s S.effects T' mb reason tells (endE :: rated s t r ++ readMerge s t r) := by
-  intro X S
-  have hti' : (taskIndex X.s.tasks T'.id).1 = Case.index s r := by
-    show (taskIndex (B.s.tasks.set (Case.index s r) T') T'.id).1 = _
+/-- What `enter` makes of the stepping `B` when it puts `T'` at index `i` and enters its place. -/
+theorem enters {B : Stepping} {i : Nat} {T' : Task}
+    (hidB : (B.s.tasks.getD i default).id = T'.id) (hti : (taskIndex B.s.tasks T'.id).1 = i)
+    (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
+    let X : Stepping := { B with s.tasks := B.s.tasks.set i T' }
+    let E := enter X T' mb c reason ended
+    E.s.applied = B.s.applied ∧ E.s.movedAt = B.s.movedAt ∧ E.s.attests = B.s.attests ∧
+      Entry B i T' mb c reason ended [] E.s E.effects := by
+  intro X E
+  have hti' : (taskIndex X.s.tasks T'.id).1 = i := by
+    show (taskIndex (B.s.tasks.set i T') T'.id).1 = _
     rw [taskIndex_set hidB, hti]
-  have hk := ended_kind (s := s) (t := t) (r := r)
-  have hch : childrenHold X T' (ended s t r).phase = childrenHold B T' (Case.stands s r) := by
-    rw [ended_phase, childrenHold_set]
+  have hch : childrenHold X T' ended.phase = childrenHold B T' ended.phase := childrenHold_set _ _ _ _ _
   have hrh : retroHoldOf X.s T' = retroHoldOf B.s T' := rfl
-  unfold EntersFrom
+  obtain ⟨hsa, hsm, -⟩ := enter_shape X T' mb c reason ended
+  have hsat := enter_attests X T' mb c reason ended
+  refine ⟨hsa, hsm, hsat, ?_⟩
+  unfold Entry
   dsimp only
   rcases hr : (retroHoldOf B.s T').2 with _ | _
-  · rcases hcw : childrenHold B T' (Case.stands s r) with _ | _
+  · rcases hcw : childrenHold B T' ended.phase with _ | _
     · obtain ⟨TT, hTTdef⟩ : ∃ TT : List Task,
           TT = if ((heldBefore T').2 && T'.retroHeldTold != []) = true then
-            X.s.tasks.set (Case.index s r) { T' with retroHeldTold := [] } else X.s.tasks := ⟨_, rfl⟩
-      have hst : holdsStart X T' mb (carried s t r) (ended s t r) = (false, { X with s.tasks := TT }) := by
+            X.s.tasks.set i { T' with retroHeldTold := [] } else X.s.tasks := ⟨_, rfl⟩
+      have hst : holdsStart X T' mb c ended = (false, { X with s.tasks := TT }) := by
         rw [holdsStart_none hti' (by rw [hrh, hr]) (by rw [hch, hcw]), hTTdef]
         split <;> rfl
-      have hE : enter X T' mb (carried s t r) reason (ended s t r) =
-          enterRest { X with s.tasks := TT } T' mb (carried s t r) reason (ended s t r) := by
+      have hE : E = enterRest { X with s.tasks := TT } T' mb c reason ended := by
+        show enter X T' mb c reason ended = _
         rw [enter_eq, hst]
         rfl
-      have hTT : TT = B.s.tasks.set (Case.index s r)
-          (if HoldPoint T' then { T' with retroHeldTold := [] } else T') := by
+      have hTT : TT = B.s.tasks.set i (if HoldPoint T' then { T' with retroHeldTold := [] } else T') := by
         rw [hTTdef]
         by_cases h1 : HoldPoint T'
         · have hp : (heldBefore T').2 = true := (heldBefore_iff_holdPoint T').2 h1
@@ -1974,166 +2040,130 @@ theorem enters_from {B : Stepping} {T' : Task}
             · rfl
             · exact absurd ((heldBefore_iff_holdPoint T').1 h) h1
           simp [h1, hp, X]
-      have hout : S = preSettle s t r (enterRest { X with s.tasks := TT } T' mb (carried s t r) reason (ended s t r))
-          tells endE := by
-        show preSettle s t r (enter X T' mb (carried s t r) reason (ended s t r)) tells endE = _
-        rw [hE]
       by_cases hacc : ((stepAt T' T'.«at»).1.phase == Accepting) = true
       · -- The owner's acceptance.
         have hnr : ¬ HoldPoint T' := by
           rintro (h | ⟨h, _⟩) <;> rw [h] at hacc <;> exact absurd hacc (by decide)
-        rw [enterRest_accepting _ _ _ _ _ _ hacc, tellEnded_eq _ hk] at hout
-        obtain ⟨⟨L, hL⟩, rest, hrest, hmap⟩ := pre_of hout
-        refine ⟨?_, ?_, ?_, fun h => by simp at h, fun _ h => by simp at h, fun _ _ _ => ⟨?_, ?_, ?_, ?_, ?_⟩,
+        rw [enterRest_accepting _ _ _ _ _ _ hacc, tellEnded_spec] at hE
+        refine ⟨fun h => by simp at h, fun _ h => by simp at h, fun _ _ _ => ⟨?_, ?_, ?_, ?_, ?_⟩,
           fun _ _ hna _ => absurd (by simpa using hacc) hna,
           fun _ _ hna _ _ => absurd (by simpa using hacc) hna,
           fun _ _ hna _ _ _ => absurd (by simpa using hacc) hna,
           fun _ _ hna _ _ _ => absurd (by simpa using hacc) hna⟩
-        all_goals (try rw [hL])
+        all_goals rw [hE]
         all_goals first
           | rfl
           | (show TT = _; rw [hTT]; simp [hnr])
-          | (unfold Same; rw [hrest]; simp [List.map_append, hmap, unId, emit_eq, noticeOf, X])
+          | (unfold Same; simp [List.map_append, same_told, X])
       · -- A step's start.
         have hacc' : ((stepAt T' T'.«at»).1.phase == Accepting) = false := by simpa using hacc
         subst hTT
-        obtain ⟨⟨L0, hL0⟩, -⟩ := pre_of (s := s) (t := t) (r := r)
-          (rfl : S = preSettle s t r (enter X T' mb (carried s t r) reason (ended s t r)) tells endE)
-        obtain ⟨hsa, hsm, -⟩ := enter_shape X T' mb (carried s t r) reason (ended s t r)
-        have hsat := enter_attests X T' mb (carried s t r) reason (ended s t r)
         have hwid : (if HoldPoint T' then { T' with retroHeldTold := [] } else T').id = T'.id := by
           split <;> rfl
-        have hYti : (taskIndex (B.s.tasks.set (Case.index s r)
-            (if HoldPoint T' then { T' with retroHeldTold := [] } else T')) T'.id).1 = Case.index s r := by
-          have h1 := taskIndex_set (l := B.s.tasks) (i := Case.index s r)
+        have hYti : (taskIndex (B.s.tasks.set i
+            (if HoldPoint T' then { T' with retroHeldTold := [] } else T')) T'.id).1 = i := by
+          have h1 := taskIndex_set (l := B.s.tasks) (i := i)
             (x := if HoldPoint T' then { T' with retroHeldTold := [] } else T') (hidB.trans hwid.symm)
           rw [hwid] at h1
           rw [h1]
           exact hti
-        refine ⟨by rw [hL0]; exact hsa, by rw [hL0]; exact hsm, by rw [hL0]; exact hsat,
-          fun h => by simp at h, fun _ h => by simp at h,
+        refine ⟨fun h => by simp at h, fun _ h => by simp at h,
           fun _ _ h => by rw [h] at hacc'; exact absurd hacc' (by decide), ?_, ?_, ?_, ?_⟩
         · -- The step's agent is busy.
           intro _ _ _ hb
-          have hout' := hout
-          rw [enterRest_busy { X with s.tasks := (B.s.tasks.set (Case.index s r)
-              (if HoldPoint T' then { T' with retroHeldTold := [] } else T')) } T' mb (carried s t r) reason
-              (ended s t r) hacc' hb, tellEnded_eq _ hk] at hout'
-          refine entryOutput_of_pre hout' ?_ ?_
-          · simp only [emit_eq, putTask, hYti, List.set_set]
-            rfl
-          · simp only [emit_eq, List.append_assoc, List.cons_append, List.nil_append]
-            rfl
+          rw [enterRest_busy { X with s.tasks := (B.s.tasks.set i
+              (if HoldPoint T' then { T' with retroHeldTold := [] } else T')) } T' mb c reason
+              ended hacc' hb, tellEnded_spec] at hE
+          refine entryOutput_of_eq ?_ ?_ <;> rw [hE] <;> entry_close hYti
         · -- The merge is taken.
           intro _ _ _ hb ht
-          have hout' := hout
-          rw [enterRest_take { X with s.tasks := (B.s.tasks.set (Case.index s r)
-              (if HoldPoint T' then { T' with retroHeldTold := [] } else T')) } T' mb (carried s t r) reason
-              (ended s t r) hacc' hb ht, takeMerge_eq _ _ _ _ hk] at hout'
-          refine entryOutput_of_pre hout' ?_ ?_
-          · simp only [emit_eq, putTask, hYti, List.set_set]
-            rfl
-          · simp only [emit_eq, List.append_assoc, List.cons_append, List.nil_append]
-            rfl
+          rw [enterRest_take { X with s.tasks := (B.s.tasks.set i
+              (if HoldPoint T' then { T' with retroHeldTold := [] } else T')) } T' mb c reason
+              ended hacc' hb ht, takeMerge_eq, tellEnded_spec] at hE
+          refine entryOutput_of_eq ?_ ?_ <;> rw [hE] <;> entry_close hYti
         · -- The merge is already in the issue's base.
           intro _ _ _ hb ht hm
-          have hout' := hout
-          rw [enterRest_mergedBase { X with s.tasks := (B.s.tasks.set (Case.index s r)
-              (if HoldPoint T' then { T' with retroHeldTold := [] } else T')) } T' mb (carried s t r) reason
-              (ended s t r) hacc' hb ht hm, tellEnded_eq _ hk] at hout'
-          refine entryOutput_of_pre hout' ?_ ?_
-          · simp only [emit_eq]
-            rfl
-          · simp only [emit_eq, List.append_assoc, List.cons_append, List.nil_append]
-            rfl
+          rw [enterRest_mergedBase { X with s.tasks := (B.s.tasks.set i
+              (if HoldPoint T' then { T' with retroHeldTold := [] } else T')) } T' mb c reason
+              ended hacc' hb ht hm, tellEnded_spec] at hE
+          refine entryOutput_of_eq ?_ ?_ <;> rw [hE] <;> entry_close hYti
         · -- The new entry is owed.
           intro _ _ _ hb ht hm
-          have hout' := hout
-          rw [enterRest_owe { X with s.tasks := (B.s.tasks.set (Case.index s r)
-              (if HoldPoint T' then { T' with retroHeldTold := [] } else T')) } T' mb (carried s t r) reason
-              (ended s t r) hacc' hb ht hm] at hout'
+          rw [enterRest_owe { X with s.tasks := (B.s.tasks.set i
+              (if HoldPoint T' then { T' with retroHeldTold := [] } else T')) } T' mb c reason
+              ended hacc' hb ht hm] at hE
           cases hch : ((stepAt T' T'.«at»).1.phase == Merging && B.s.pullRequest.state == PullRequestMerged &&
               !B.s.pullRequest.mergedIntoIssueBase)
-          · simp only [X, hch, Bool.false_eq_true, ↓reduceIte, tellEnded_eq _ hk] at hout' ⊢
-            refine entryOutput_of_pre hout' ?_ ?_
-            · simp only [emit_eq]
-            · simp only [emit_eq, List.append_assoc, List.cons_append, List.nil_append, List.append_nil]
-          · simp only [X, hch, ↓reduceIte, tellEnded_eq _ hk] at hout' ⊢
-            refine entryOutput_of_pre hout' ?_ ?_
-            · simp only [emit_eq]
-            · simp only [emit_eq, List.append_assoc, List.cons_append, List.nil_append]
+          · simp only [X, hch, Bool.false_eq_true, ↓reduceIte, tellEnded_spec] at hE ⊢
+            refine entryOutput_of_eq ?_ ?_ <;> rw [hE] <;> entry_close hYti
+          · simp only [X, hch, ↓reduceIte, tellEnded_spec] at hE ⊢
+            refine entryOutput_of_eq ?_ ?_ <;> rw [hE] <;> entry_close hYti
     · -- The wait on open children.
-      have hE : enter X T' mb (carried s t r) reason (ended s t r) =
-          awaitChildren X (Case.index s r) T' mb (carried s t r) (ended s t r) := by
+      have hE : E = awaitChildren X i T' mb c ended := by
+        show enter X T' mb c reason ended = _
         rw [enter_eq, holdsStart_children hti' (by rw [hrh, hr]) (by rw [hch, hcw])]
         rfl
-      obtain ⟨cs, hA⟩ := awaitChildren_eq X (Case.index s r) T' mb (carried s t r) (ended s t r)
-      have hout : S = preSettle s t r (awaitChildren X (Case.index s r) T' mb (carried s t r) (ended s t r)) tells
-          endE := by
-        show preSettle s t r (enter X T' mb (carried s t r) reason (ended s t r)) tells endE = _
-        rw [hE]
-      rw [hA] at hout
-      obtain ⟨⟨L, hL⟩, rest, hrest, hmap⟩ := pre_of hout
-      have hph := ended_phase (s := s) (t := t) (r := r)
-      refine ⟨?_, ?_, ?_, fun h => by simp at h, fun _ _ => ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩,
+      obtain ⟨cs, hA⟩ := awaitChildren_eq X i T' mb c ended
+      rw [hA] at hE
+      refine ⟨fun h => by simp at h, fun _ _ => ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩,
         fun _ h => by simp at h, fun _ h => by simp at h, fun _ h => by simp at h,
         fun _ h => by simp at h, fun _ h => by simp at h⟩
-      all_goals (try rw [hL])
+      all_goals rw [hE]
       all_goals first
         | rfl
         | (simp only [X, List.set_set]; done)
-        | (show (B.s.tasks.set (Case.index s r) T').set (Case.index s r) _ = _; exact List.set_set _ _ _ _)
-        | (rw [← hph]; rfl)
-        | (simp only [hph]; rfl)
-        | (unfold Same; rw [hrest]; simp [List.map_append, hmap, unId, noticeOf, X, hph, claimOf])
+        | (show (B.s.tasks.set i T').set i _ = _; exact List.set_set _ _ _ _)
+        | (unfold Same; simp [List.map_append, unId, noticeOf, X, claimOf])
   · -- The retro's hold.
-    have hE : enter X T' mb (carried s t r) reason (ended s t r) =
-        holdRetro X (Case.index s r) T' (retroHoldOf B.s T').1 (ended s t r) := by
+    have hE : E = holdRetro X i T' (retroHoldOf B.s T').1 ended := by
+      show enter X T' mb c reason ended = _
       rw [enter_eq, holdsStart_retro hti' (by rw [hrh, hr])]
       rfl
-    have hout : S = preSettle s t r (holdRetro X (Case.index s r) T' (retroHoldOf B.s T').1 (ended s t r)) tells
-        endE := by
-      show preSettle s t r (enter X T' mb (carried s t r) reason (ended s t r)) tells endE = _
-      rw [hE]
-    rw [holdRetro_eq _ _ _ _ hk] at hout
+    rw [holdRetro_eq, tellEnded_spec] at hE
     by_cases hf : (!T'.retroHeldTold.contains (retroHoldOf B.s T').1.code) = true
-    · simp only [hf, ↓reduceIte] at hout
-      obtain ⟨⟨L, hL⟩, rest, hrest, hmap⟩ := pre_of hout
-      refine ⟨?_, ?_, ?_, fun _ => ⟨?_, ?_, ?_, ?_, ?_⟩, fun h => by simp at h, fun h => by simp at h,
+    · simp only [hf, ↓reduceIte] at hE
+      refine ⟨fun _ => ⟨?_, ?_, ?_, ?_, ?_⟩, fun h => by simp at h, fun h => by simp at h,
         fun h => by simp at h, fun h => by simp at h, fun h => by simp at h, fun h => by simp at h⟩
-      all_goals (try rw [hL])
-      · rfl
-      · rfl
-      · rfl
-      · show (B.s.tasks.set (Case.index s r) T').set (Case.index s r) _ = _
-        rw [List.set_set]
-        simp only [hf, ↓reduceIte]
-      · rfl
-      · rfl
-      · rfl
-      · unfold Same
-        rw [hrest]
-        have hf' : (retroHoldOf B.s T').1.code ∉ T'.retroHeldTold := by simpa using hf
-        simp [List.map_append, hmap, emit_eq, unId, hf, hf', retroHeldOf, noticeOf, X]
+      all_goals rw [hE]
+      all_goals first
+        | rfl
+        | (show (B.s.tasks.set i T').set i _ = _; rw [List.set_set]; simp only [hf, ↓reduceIte])
+        | (unfold Same
+           have hf' : (retroHoldOf B.s T').1.code ∉ T'.retroHeldTold := by simpa using hf
+           simp [List.map_append, emit_eq, unId, hf, hf', retroHeldOf, same_told, X])
     · have hf0 : (!T'.retroHeldTold.contains (retroHoldOf B.s T').1.code) = false := by simpa using hf
-      simp only [hf0, Bool.false_eq_true, ↓reduceIte] at hout
-      obtain ⟨⟨L, hL⟩, rest, hrest, hmap⟩ := pre_of hout
-      refine ⟨?_, ?_, ?_, fun _ => ⟨?_, ?_, ?_, ?_, ?_⟩, fun h => by simp at h, fun h => by simp at h,
+      simp only [hf0, Bool.false_eq_true, ↓reduceIte] at hE
+      refine ⟨fun _ => ⟨?_, ?_, ?_, ?_, ?_⟩, fun h => by simp at h, fun h => by simp at h,
         fun h => by simp at h, fun h => by simp at h, fun h => by simp at h, fun h => by simp at h⟩
-      all_goals (try rw [hL])
-      · rfl
-      · rfl
-      · rfl
-      · show (B.s.tasks.set (Case.index s r) T').set (Case.index s r) _ = _
-        rw [List.set_set]
-        simp only [hf0, Bool.false_eq_true, ↓reduceIte]
-      · rfl
-      · rfl
-      · rfl
-      · unfold Same
-        rw [hrest]
-        have hf' : (retroHoldOf B.s T').1.code ∈ T'.retroHeldTold := by simpa using hf
-        simp [List.map_append, hmap, emit_eq, unId, hf0, hf', noticeOf, X]
+      all_goals rw [hE]
+      all_goals first
+        | rfl
+        | (show (B.s.tasks.set i T').set i _ = _; rw [List.set_set]; simp only [hf0, Bool.false_eq_true, ↓reduceIte])
+        | (unfold Same
+           have hf' : (retroHoldOf B.s T').1.code ∈ T'.retroHeldTold := by simpa using hf
+           simp [List.map_append, unId, hf0, hf', same_told, X])
+
+/-- What `enter` makes of the stepping `B` a move starts at, at the end of the move, before the attestations
+settle. -/
+theorem enters_from {B : Stepping} {T' : Task}
+    (hidB : (B.s.tasks.getD (Case.index s r) default).id = T'.id)
+    (hti : (taskIndex B.s.tasks T'.id).1 = Case.index s r)
+    (mb : Bool) (reason : String) (tells : List Effect) (endE : Effect) :
+    let X : Stepping := { B with s.tasks := B.s.tasks.set (Case.index s r) T' }
+    let S := preSettle s t r (enter X T' mb (carried s t r) reason (ended s t r)) tells endE
+    S.s.applied = B.s.applied ∧ S.s.movedAt = B.s.movedAt ∧ S.s.attests = B.s.attests ∧
+      EntersFrom B s t r S.s S.effects T' mb reason tells (endE :: rated s t r ++ readMerge s t r) := by
+  intro X S
+  obtain ⟨ha, hm, hat, hE⟩ := enters (B := B) hidB hti mb (carried s t r) reason (ended s t r)
+  obtain ⟨⟨L, hL⟩, rest, hrest, hmap⟩ := pre_of (s := s) (t := t) (r := r)
+    (rfl : S = preSettle s t r (enter X T' mb (carried s t r) reason (ended s t r)) tells endE)
+  refine ⟨by rw [hL]; exact ha, by rw [hL]; exact hm, by rw [hL]; exact hat, ?_⟩
+  unfold EntersFrom
+  rw [hL, hrest]
+  exact enters_extend L hE (by simpa [Same, List.map_append] using hmap)
+
+/-- info: 'Workflow.enters' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms enters
 
 end
 
@@ -4834,7 +4864,7 @@ theorem entryOutput_ne {next : State} {before suffix : List Effect} {s' : State}
 theorem entersFrom_ne {B : Stepping} {T' : Task} {s : State} {t : Core.Time} {r : Report}
     {s' : State} {effs tells tail : List Effect} {mb : Bool} {reason : String}
     (hE : EntersFrom B s t r s' effs T' mb reason tells tail) (hn : tells ++ tail ≠ []) : effs ≠ [] := by
-  unfold EntersFrom at hE
+  unfold EntersFrom Entry at hE
   dsimp only at hE
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := hE
   let waiting := if HoldPoint T' then { T' with retroHeldTold := [] } else T'
@@ -4845,9 +4875,9 @@ theorem entersFrom_ne {B : Stepping} {T' : Task} {s : State} {t : Core.Time} {r 
   let merged := step.phase == Merging && working.pullRequest.state == PullRequestMerged &&
     working.pullRequest.mergedIntoIssueBase
   rcases hr : (retroHoldOf B.s T').2 with _ | _
-  · rcases hc : childrenHold B T' (Case.stands s r) with _ | _
+  · rcases hc : childrenHold B T' (ended s t r).phase with _ | _
     · by_cases ha : step.phase = Accepting
-      · exact same_ne (h3 hr hc ha).2.2.2.2 (by simp)
+      · exact same_ne (h3 hr hc ha).2.2.2.2 fun h => hn (List.append_eq_nil_iff.mp h).2
       · by_cases hb : busy = true
         · exact entryOutput_ne (h4 hr hc ha hb) hn
         · have hb' : busy = false := by simpa using hb
@@ -4859,7 +4889,7 @@ theorem entersFrom_ne {B : Stepping} {T' : Task} {s : State} {t : Core.Time} {r 
             · have hm' : merged = false := by simpa using hm
               exact entryOutput_ne (h7 hr hc ha hb' ht' hm') hn
     · exact same_ne (h2 hr hc).2.2.2.2.2.2.2.2.2 (by simp)
-  · exact same_ne (h1 hr).2.2.2.2 (by simp)
+  · exact same_ne (h1 hr).2.2.2.2 fun h => hn (List.append_eq_nil_iff.mp h).2
 
 /-- A move on emits: the phase-finished notice or the owed task, and the run's end. -/
 theorem advancesFrom_ne {B : Stepping} {T : Task} {s : State} {t : Core.Time} {r : Report} {s' : State}
