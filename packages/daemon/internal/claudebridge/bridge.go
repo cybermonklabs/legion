@@ -1517,9 +1517,10 @@ func providerFailed(res resultLine) bool {
 // `init` (as fakeClaude plays it), and a stop can end a step after its `init` and before Claude
 // Code checks its prompt, with no echo and no turn run
 // (testdata/interrupt-before-prompt-check.jsonl). The echo says Claude Code took the input
-// (echoed), and the native transcript says it was written (nativeWrites). The evidence rule reads
-// each row of a delivery's frame first (frameLifecycle), so a final row that ends the step has
-// already decided what it decides of the delivery.
+// (echoed), where Claude Code writes lifecycle rows only once a started row of a delivery's frame
+// came before it (echoTakes), and the native transcript says it was written (nativeWrites). The
+// evidence rule reads each row of a delivery's frame first (frameLifecycle), so a final row that
+// ends the step has already decided what it decides of the delivery.
 func (b *bridge) commandLifecycle(command, state string) {
 	reads := b.reads
 	b.frameLifecycle(command, state)
