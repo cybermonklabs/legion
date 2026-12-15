@@ -381,6 +381,22 @@ type heldLanding struct {
 	attempt func() error
 }
 
+// seedRoleStep writes LEGION-208's plan at generation 1: task a, waiting, of the one step of role,
+// of the type typ. An issue at step stands there only on a plan that names that step, which the
+// issue's seed (runnerOn) then places, opening its run.
+func seedRoleStep(t *testing.T, pool *store.Pool, records record.Store, role claim.Role, typ stepplan.Type) {
+	t.Helper()
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 1, Source: record.PlanSourceOwner,
+			ArtifactID: "plan-artifact", GivenBy: mustClaimToken(t, "LEGION-208", claim.RoleArchitect), GivenAt: time.Now().UTC()}
+		task := record.PlanTask{Issue: "LEGION-208", Generation: 1, Task: "a", PlanVersion: 1, State: record.TaskWaiting}
+		steps := []record.PlanStep{{Issue: "LEGION-208", Generation: 1, Task: "a", Position: 1, Role: string(role), Type: typ}}
+		return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
+	}); err != nil {
+		t.Fatalf("seed the %s's plan: %v", role, err)
+	}
+}
+
 func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits) heldLanding {
 	t.Helper()
 	at := phase.Reviewing
@@ -401,15 +417,7 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 				typ = stepplan.TypeTesting
 			}
 		}
-		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			version := record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 1, Source: record.PlanSourceOwner,
-				ArtifactID: "plan-artifact", GivenBy: mustClaimToken(t, "LEGION-208", claim.RoleArchitect), GivenAt: time.Now().UTC()}
-			task := record.PlanTask{Issue: "LEGION-208", Generation: 1, Task: "a", PlanVersion: 1, State: record.TaskWaiting}
-			steps := []record.PlanStep{{Issue: "LEGION-208", Generation: 1, Task: "a", Position: 1, Role: string(role), Type: typ}}
-			return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
-		}); err != nil {
-			t.Fatalf("seed the %s's plan: %v", role, err)
-		}
+		seedRoleStep(t, pool, records, role, typ)
 	}
 	runner, sup := runnerOn(t, pool, records, at, "in_progress", publisher, quietLogger())
 	recorded := &pullRequestHead{head: "sha-2"}
