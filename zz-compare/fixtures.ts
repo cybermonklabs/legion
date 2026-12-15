@@ -3851,6 +3851,7 @@ const item37Family = (id: string) => /\/dimensions\/(reviewer-item37|empty-first
 const dimensionBaselines: string[] = [];
 const item37Baselines: string[] = [];
 const linkSplitBaselines: string[] = [];
+const carriedBaselines: string[] = [];
 const baselineReading = { admitted: 0, carried: 0, leadingBreaks: 0, notHtmlOnly: 0, roundTripDiffers: 0, valueDiffers: 0 };
 const item37Reading = { ...baselineReading };
 for (const plan of dimensionPlans) {
@@ -3863,6 +3864,7 @@ for (const plan of dimensionPlans) {
     );
     const tally = item37Family(plan.spec.id) ? item37Reading : baselineReading;
     for (const key of Object.keys(tally) as (keyof typeof tally)[]) tally[key] += checked.reading[key];
+    if (checked.reading.carried > 0 && !item37Family(plan.spec.id)) carriedBaselines.push(plan.spec.id);
     // As run.ts's baseline reads it: through the joined-link reading where only that reads alike.
     const linkSplit = linkSplitAlike(read(plan.spec.text), checked.items ?? []);
     if (linkSplit) linkSplitBaselines.push(plan.spec.id);
@@ -3877,9 +3879,16 @@ for (const plan of dimensionPlans) {
 console.log(`dimension baselines through the checked HTML reading: ${JSON.stringify(baselineReading)}; baseline-differs ${JSON.stringify(dimensionBaselines)}`);
 console.log(`item 37 family baselines through the checked HTML reading: ${JSON.stringify(item37Reading)}; baseline-differs ${JSON.stringify(item37Baselines)}`);
 // Plan v101 item 33: the 14 bullet and numbered HTML blocks after an empty last item differ only by
-// their first line's indentation. The checkout's writers keep an emptied task's box on its marker
-// line, so no baseline is carried as a writer ejection.
-want("M every dimension baseline reads as GFM's through the checked HTML reading", [dimensionBaselines, baselineReading.carried], [[], 0]);
+// their first line's indentation. A writer that writes an emptied task's marker alone and its box
+// alone on the next line (LINUX-3425's ejection) carries exactly the seven task texts of that
+// family as that writer path; a writer that keeps the box on its marker line carries none. Any
+// other carried baseline fails.
+const ejectedTasks = Array.from({ length: 7 }, (_, index) => `task/dimensions/empty-last/html-${index + 1}`);
+console.log(`dimension baselines carried as a writer ejection: ${JSON.stringify(carriedBaselines)}`);
+want("M every dimension baseline reads as GFM's through the checked HTML reading", [
+  dimensionBaselines,
+  carriedBaselines.length === 0 || JSON.stringify([...carriedBaselines].sort()) === JSON.stringify(ejectedTasks),
+], [[], true]);
 want("P every item 37 family baseline reads as GFM's through the checked HTML reading", item37Baselines, []);
 want("P no baseline is admitted through plan v129's leading-blank-lines writer path", [baselineReading.leadingBreaks, item37Reading.leadingBreaks], [0, 0]);
 // Plan v137 (architect 7151d363): the joined-link reading covers a hard break that ends a link's
