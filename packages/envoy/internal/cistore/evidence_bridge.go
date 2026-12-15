@@ -72,7 +72,7 @@ const (
 //     (takeCarriedFrom); the change renews the head's read request where the head it leaves owes a
 //     read. Where the write names no pull request (pull nil) and the bucket holds no record of a
 //     pull request that may be at the head, a series that defers its read defers it still
-//     (statusesAlone), and so does a series a commit status starts without a pull request.
+//     (ReadDeferred), and so does a series a commit status starts without a pull request.
 //  3. It writes, from the evidence record (settlementFrom), the record of pull, the one pull
 //     request the newest listing names, and makes it where there is none. Every other record of
 //     the head is read and bridged, never written: GitHub's pull_requests names each pull request
@@ -321,8 +321,8 @@ func (s *Store) bridgeRead(ctx context.Context, st State) (bool, error) {
 		return false, err
 	}
 	if value.accountsFor(st) && !value.gatesPublish(st) && !s.restores(value, st) {
-		if value.AskReason != "" {
-			return false, s.renewAsk(ctx, head, value.AskReason)
+		if reason := value.readToAsk(); reason != "" {
+			return false, s.renewAsk(ctx, head, reason)
 		}
 		return false, nil
 	}

@@ -177,11 +177,11 @@ func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revisio
 // The contract's read requests (cievidence.ReadRequest), at cievidence.AskKey in the same bucket: a
 // head of any age, open, closed or merged, whose whole read from GitHub the fold or another reader
 // (Dispatch's backfill of old heads, through kvask.Ask, which writes one where none waits) asks for.
-// The fold asks while the head's evidence record owes a whole read (evidenceValue.AskReason): a
+// The fold asks while the head's evidence record asks a whole read (evidenceValue.readToAsk): a
 // record an observation made, a series made again after its head's expiry, a run or a status the
 // bridge holds, and a run whose completions differ (sourceTransition, askForHeldRuns), but not
 // while a commit status that names no pull request made the record and no pull request has been
-// named since (statusesAlone). It renews the request after each source write of such a head,
+// named since (ReadDeferred). It renews the request after each source write of such a head,
 // changed or not, and after an answer that leaves such a head with a cause newer than the answer's
 // boundary (renewAsk), so a request Dispatch listed before that write or that cause is never the
 // one its answer deletes. Dispatch's CI verify loop lists them beside the read requests (Writer.Asks),
@@ -266,12 +266,8 @@ func (w *Writer) DoneAsking(ctx context.Context, head cievidence.Head, revision 
 // own read of the key ends, which against a delete still being replicated leaves the request
 // deleted. A write whose answer never came is an error, as is every other failure, so the caller
 // fails and its input is given again. Each update is sent under ctx (bus.KeyValue.UpdateWithin).
-// A reason statusesAlone prefixes asks no read yet, so renewAsk writes nothing for it. The
-// exported kvask.Ask stays an external sender's create.
+// The exported kvask.Ask stays an external sender's create.
 func (s *Store) renewAsk(ctx context.Context, head cievidence.Head, reason string) error {
-	if strings.HasPrefix(reason, statusesAlone) {
-		return nil
-	}
 	value, err := cievidence.EncodeReadRequest(cievidence.ReadRequest{Head: head, Reason: reason, AskedAt: s.clock.Now()})
 	if err != nil {
 		return err

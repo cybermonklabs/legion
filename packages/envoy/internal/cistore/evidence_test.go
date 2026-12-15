@@ -828,7 +828,7 @@ func TestTheEvidenceHeadFenceUsesTheWholeHeadFilter(t *testing.T) {
 // Every record an observation makes for a head the store holds no record of is not complete and
 // asks a whole read, whatever the observation: a run at its first state, queued; a suite at its
 // first, requested; a commit status read for a pull request, pending or success, though it carries
-// its whole state, where one that names no pull request defers the read (statusesAlone); and a
+// its whole state, where one that names no pull request defers the read (ReadDeferred); and a
 // workflow run's event of a suite, which names no pull request. No row's record holds a run or a
 // status for a read, which asks by itself (askForHeldRuns), and the last row's write makes no pull
 // request's record for the bridge to hold, so in each row the record's own making asks the read.
@@ -938,10 +938,10 @@ func TestAWorkflowEventAloneStartsNoSeries(t *testing.T) {
 }
 
 // The first write that names a pull request of a head whose read a `status` webhook deferred
-// (statusesAlone) asks that read, also where it changes nothing of the head's evidence record:
+// (ReadDeferred) asks that read, also where it changes nothing of the head's evidence record:
 // Dispatch's read for the pull request finds the status the webhook gave, by the same creator, and
-// no check run. The series then owes the read with no prefix, the read request is written, and the
-// pull request's record is made holding the status.
+// no check run. The series then owes the same read, no longer deferred, the read request is
+// written, and the pull request's record is made holding the status.
 func TestAPullRequestsFirstWriteAsksTheDeferredReadThoughItChangesNothing(t *testing.T) {
 	s, w, _ := evidenceRig(t)
 	o := capturedEvidenceRun(t)
@@ -954,8 +954,8 @@ func TestAPullRequestsFirstWriteAsksTheDeferredReadThoughItChangesNothing(t *tes
 		t.Fatalf("the webhook's status: changed %t, %v; want a change", changed, err)
 	}
 	deferred := evidenceOf(t, s, o)
-	if !strings.HasPrefix(deferred.AskReason, statusesAlone) {
-		t.Fatalf("the webhook's status left the series owing %q, want a read deferred by %q", deferred.AskReason, statusesAlone)
+	if !deferred.ReadDeferred || deferred.AskReason == "" {
+		t.Fatalf("the webhook's status left the series owing %q, deferred %t; want a read deferred", deferred.AskReason, deferred.ReadDeferred)
 	}
 	assertEvidenceAsk(t, s, o, false)
 
@@ -964,9 +964,9 @@ func TestAPullRequestsFirstWriteAsksTheDeferredReadThoughItChangesNothing(t *tes
 	if _, err := w.RecordStatus(t.Context(), read); err != nil {
 		t.Fatal(err)
 	}
-	want := strings.TrimPrefix(deferred.AskReason, statusesAlone)
-	if owed := evidenceOf(t, s, o).AskReason; owed != want {
-		t.Fatalf("Dispatch's read for pull request %s left the series owing %q, want %q", o.Number, owed, want)
+	if owed := evidenceOf(t, s, o); owed.AskReason != deferred.AskReason || owed.ReadDeferred {
+		t.Fatalf("Dispatch's read for pull request %s left the series owing %q, deferred %t; want %q, not deferred",
+			o.Number, owed.AskReason, owed.ReadDeferred, deferred.AskReason)
 	}
 	assertEvidenceAsk(t, s, o, true)
 	if got := getState(t, s, o.Owner, o.Repo, o.Number, o.SHA).Statuses[webhook.Context]; got.State != webhook.State || got.CreatedAt != webhook.CreatedAt {

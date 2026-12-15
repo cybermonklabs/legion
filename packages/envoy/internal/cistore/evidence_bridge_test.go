@@ -1205,8 +1205,8 @@ func TestALateStatusEventSettlesEachPullRequestOfItsHeadAgain(t *testing.T) {
 	if !deliver(t, "a failure that lists no branch at the head after its evidence expired", left("4028", "failure", "2026-12-01T10:16:00Z")) {
 		t.Fatal("a failure that lists no branch at the head after its evidence expired changed nothing")
 	}
-	if fresh := evidenceOf(t, r.store, o); !strings.HasPrefix(fresh.AskReason, statusesAlone) {
-		t.Fatalf("the series the failure started owes %q, want a read deferred by %q", fresh.AskReason, statusesAlone)
+	if fresh := evidenceOf(t, r.store, o); !fresh.ReadDeferred || fresh.AskReason == "" {
+		t.Fatalf("the series the failure started owes %q, deferred %t; want a read deferred", fresh.AskReason, fresh.ReadDeferred)
 	}
 	assertEvidenceAsk(t, r.store, o, false)
 	requireKept(t, "a failure after the head's evidence expired", kept)

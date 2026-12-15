@@ -810,9 +810,9 @@ func slotPoll(attempt int) time.Duration {
 
 // changeEvidence is a source change of head's evidence record through the head fence, within
 // RecordWait (changeSource), followed by the renewal of the head's read request of the contract
-// (renewAsk) wherever the head the change leaves owes a whole read (evidenceValue.AskReason): the
+// (renewAsk) wherever the head the change leaves asks a whole read (evidenceValue.readToAsk): the
 // value the change committed, or, where it changed nothing, the stored one, so an unchanged
-// redelivery renews the request too. A head that owes none gets no request written. A renewal that
+// redelivery renews the request too. A head that asks none gets no request written. A renewal that
 // fails is the change's error, so its caller gives the input again, and that retry, which changes
 // nothing, renews the request. It answers the value as apply left it and whether the change
 // committed.
@@ -831,8 +831,8 @@ func (s *Store) changeEvidence(ctx context.Context, head cievidence.Head, apply 
 	defer cancel()
 	change, err := s.changeSource(ctx, head, func(value *evidenceValue, seq, _ uint64) bool { return apply(value, seq) })
 	if err != nil {
-		if refused := change.value; errors.Is(err, bus.ErrTooLarge) && len(refused.LastFull) > 0 && refused.AskReason != "" {
-			if renewal := s.renewAsk(ctx, head, refused.AskReason); renewal != nil {
+		if refused := change.value; errors.Is(err, bus.ErrTooLarge) && len(refused.LastFull) > 0 && refused.readToAsk() != "" {
+			if renewal := s.renewAsk(ctx, head, refused.readToAsk()); renewal != nil {
 				err = errors.Join(err, renewal)
 			}
 		}
@@ -848,9 +848,9 @@ func (s *Store) changeEvidence(ctx context.Context, head cievidence.Head, apply 
 
 // sourceChange is what one source change of a head did (changeSource), as the head fence's last
 // attempt of it left it: the value as apply left it, written or not, and on a refusal the value the
-// refused attempt made, which no commit holds; whether it committed; and the read the head owes once
-// it is done, as stored -- the committed value's AskReason, or, where nothing committed, the stored
-// series' ("" where the head holds no series).
+// refused attempt made, which no commit holds; whether it committed; and the read the head asks once
+// it is done, as stored (evidenceValue.readToAsk) -- the committed value's, or, where nothing
+// committed, the stored series' ("" where the head holds no series).
 type sourceChange struct {
 	value     evidenceValue
 	committed bool
@@ -874,7 +874,7 @@ func (s *Store) changeSource(ctx context.Context, head cievidence.Head, apply fu
 	var unreadable bool
 	attempt := func(value *evidenceValue, seq uint64) bool { return apply(value, seq, before) }
 	committed, err := s.changeHead(ctx, head, func(snap *headSnapshot, op string) (*headWrite, error) {
-		before, stored = snap.sourceSeq(), snap.source.AskReason
+		before, stored = snap.sourceSeq(), snap.source.readToAsk()
 		series, unreadable = snap.source.Series, snap.source.LegacyGuardUnreadable
 		return s.sourceTransition(snap, op, attempt, &change.value)
 	})
@@ -886,7 +886,7 @@ func (s *Store) changeSource(ctx context.Context, head cievidence.Head, apply fu
 	}
 	change.committed, change.owed = committed, stored
 	if committed {
-		change.owed = change.value.AskReason
+		change.owed = change.value.readToAsk()
 		if change.value.dated != nil {
 			s.logGuardSeeded(head, change.value)
 		}
@@ -905,37 +905,31 @@ func (s *Store) changeSource(ctx context.Context, head cievidence.Head, apply fu
 // before the change that made the record.
 const askUnknownHead = "a record made for an unknown head"
 
-// statusesAlone prefixes the read a series owes while commit statuses that name no pull request, a
-// `status` webhook's (recordStatus), made it and no pull request has been named since: most commits
-// a CI service reports on are no pull request's head, so a read asked for such a status would spend
-// the GitHub App's budget on a head nothing settles. renewAsk writes no request for a reason it
-// prefixes. A later write that names no pull request either, such as a workflow run's event
-// (recordSuite), keeps the prefix while the bucket holds no pull request's record of the head, and
-// so does a status whose delivery lists branches that contain the head and none at it
-// (statusOffBranchHeads) whatever records the bucket holds; the head's first other source write
-// that names a pull request, or that finds such a record, drops it (settleDeferredRead), so the
-// series asks its read from then on.
-const statusesAlone = "statuses alone: "
+// readToAsk is the read value asks of Dispatch: its AskReason, or none while that read is deferred
+// (ReadDeferred).
+func (value evidenceValue) readToAsk() string {
+	if value.ReadDeferred {
+		return ""
+	}
+	return value.AskReason
+}
 
 // defersRead reports whether a source change of value, by a write that names no pull request and
 // finds no record of a pull request that may be at its head, keeps its read deferred
-// (statusesAlone): the series defers its read already, or the change makes it (Seq 0) where starts,
+// (ReadDeferred): the series defers its read already, or the change makes it (Seq 0) where starts,
 // the write being a commit status that names no pull request.
 func (value *evidenceValue) defersRead(starts bool) bool {
-	return (starts && value.Seq == 0) || strings.HasPrefix(value.AskReason, statusesAlone)
+	return (starts && value.Seq == 0) || value.ReadDeferred
 }
 
-// settleDeferredRead sets the read value owes after a source change of its head (writeHead):
-// prefixed with statusesAlone where alone, a change that keeps its read deferred (defersRead), and
-// unprefixed otherwise. It answers whether it dropped the prefix, which is a change of the series
-// in itself: only a committed change leaves the series owing the read, and so renewAsk asking it.
+// settleDeferredRead sets whether the read value owes after a source change of its head stays
+// deferred (writeHead): where alone, a change that keeps its read deferred (defersRead), and value
+// owes a read. It answers whether it ended a deferral, which is a change of the series in itself:
+// only a committed change leaves the series asking the read, and so renewAsk writing it.
 func (value *evidenceValue) settleDeferredRead(alone bool) bool {
-	reason, deferred := strings.CutPrefix(value.AskReason, statusesAlone)
-	if alone && reason != "" {
-		reason = statusesAlone + reason
-	}
-	value.AskReason = reason
-	return deferred && !alone
+	released := value.ReadDeferred && !alone
+	value.ReadDeferred = alone && value.AskReason != ""
+	return released
 }
 
 // sourceTransition is one source change of snap's head (D3): the change's next sequence, a new
@@ -945,7 +939,7 @@ func (value *evidenceValue) settleDeferredRead(alone bool) bool {
 // (askAfterExpiry). Only a read answer clears that reason (recordAnswer, and RecordUnreadable where
 // no cause newer than its boundary stands): every record an observation makes asks a read, though
 // one a commit status that names no pull request makes defers it until a pull request is named
-// (statusesAlone), and a record an answer makes asks only for what the answer leaves held or
+// (ReadDeferred), and a record an answer makes asks only for what the answer leaves held or
 // unresolved (askForHeldRuns).
 // Where the change goes depends on the head's slots (headSnapshot.slot): it starts the current
 // revision, joins it, or keeps the current revision's text in the kept slot first; with both slots

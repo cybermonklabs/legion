@@ -1895,7 +1895,7 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 // record keeps (writeHead), unless its delivery lists branches that contain the head and none is at
 // it (NoBranchHead): then no pull request from a branch of the repository was at the head when
 // GitHub made the status, and it writes no record. A pull request whose record a later write makes
-// takes it then. Nor does such a status ask a read of a head whose record it made (statusesAlone)
+// takes it then. Nor does such a status ask a read of a head whose record it made (ReadDeferred)
 // until a write names a pull request of the head.
 // Without an evidence bucket, the record keeps a status in success, failure or error of a pull
 // request alone: another state, and a status that names no pull request, change nothing and are no

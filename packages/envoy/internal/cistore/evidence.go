@@ -49,12 +49,22 @@ type evidenceValue struct {
 	// revision carries it and the record is not complete, as for a held run.
 	HeldStatuses []string `json:"held_statuses,omitempty"`
 	// AskReason is why the head owes a whole read (sourceTransition, askForHeldRuns), "" where it
-	// owes none. While it is set, each source write of the head renews its read request of the
-	// contract, changed or not (changeEvidence), so a write whose renewal failed renews it when its
-	// input is given again; a reason statusesAlone prefixes is owed and asked for by no request
-	// until a write that names a pull request, or finds a record of a pull request that may be at
-	// the head, drops the prefix.
+	// owes none. While the head asks it (readToAsk), each source write of the head renews its read
+	// request of the contract, changed or not (changeEvidence), so a write whose renewal failed
+	// renews it when its input is given again.
 	AskReason string `json:"ask_reason,omitempty"`
+	// ReadDeferred says the read AskReason names is owed and asked for by no request: commit
+	// statuses that name no pull request, a `status` webhook's (recordStatus), made the series and
+	// no pull request has been named since. Most commits a CI service reports on are no pull
+	// request's head, so a read asked for such a status would spend the GitHub App's budget on a head
+	// nothing settles. A later write that names no pull request either, such as a workflow run's
+	// event (recordSuite), keeps it while the bucket holds no pull request's record of the head, and
+	// so does a status whose delivery lists branches that contain the head and none at it
+	// (statusOffBranchHeads) whatever records the bucket holds; the head's first other source write
+	// that names a pull request, or that finds such a record, ends it (settleDeferredRead), and so
+	// does each change of AskReason outside that write's settling (askForHeldRuns, recordAnswer,
+	// RecordUnreadable). It is set only beside a reason.
+	ReadDeferred bool `json:"read_deferred,omitempty"`
 	// AnswersRead says a change the current revision carries was a read answer's (RecordAnswer,
 	// RecordPartialAnswer, RecordUnreadable).
 	AnswersRead bool `json:"answers_read,omitempty"`
@@ -440,7 +450,7 @@ func (s *Store) recordAnswer(ctx context.Context, answer cievidence.ReadAnswer, 
 		if value.WholeReadAt == 0 && answer.Read.Boundary >= value.FirstSeq {
 			value.WholeReadAt, value.HoldAt = answer.Read.Boundary, 0
 		}
-		value.AskReason, value.LegacyGuardUnreadable = "", false
+		value.AskReason, value.ReadDeferred, value.LegacyGuardUnreadable = "", false, false
 		value.AnswersRead = true
 		value.Unreadable = unread
 		value.askForHeldRuns()
@@ -457,12 +467,13 @@ func (s *Store) recordAnswer(ctx context.Context, answer cievidence.ReadAnswer, 
 // owing a read, within RecordWait. A renewal that fails is the answer's error: its change stays
 // committed, and Dispatch, answered an error, keeps the request it listed for another read.
 func (s *Store) renewAfterAnswer(ctx context.Context, head cievidence.Head, value evidenceValue, newer bool) error {
-	if !newer || value.AskReason == "" {
+	reason := value.readToAsk()
+	if !newer || reason == "" {
 		return nil
 	}
 	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	if err := s.renewAsk(ctx, head, value.AskReason); err != nil {
+	if err := s.renewAsk(ctx, head, reason); err != nil {
 		return fmt.Errorf("cistore: the answer of %s committed %d with a cause newer than its boundary, and its read request was not renewed: %w", head, value.Seq, err)
 	}
 	return nil
@@ -504,7 +515,7 @@ func (w *Writer) RecordUnreadable(ctx context.Context, head cievidence.Head, bou
 	cause = cutCause(cause)
 	value, newer, err := w.store.writeAnswer(ctx, head, boundary, func(value *evidenceValue, _ uint64, newer bool) bool {
 		if !newer {
-			value.AskReason = ""
+			value.AskReason, value.ReadDeferred = "", false
 		}
 		if value.constraintsCoveredBy(boundary) {
 			value.LegacyGuardUnreadable = true

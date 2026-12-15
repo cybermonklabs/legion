@@ -222,30 +222,36 @@ func (value *evidenceValue) holdsForRead() bool {
 }
 
 // askForHeldRuns sets the read the head owes for what its record holds that only a read answer
-// settles: a held run, an unresolved run, a live guard or a standing whole-read hold while the head
-// is not LegacyGuardUnreadable, or a held commit status. It never clears AskReason.
+// settles (heldRead), and ends a deferral of the read (ReadDeferred): a write that keeps the read
+// deferred defers it again after its fold (settleDeferredRead). It never clears AskReason.
 func (value *evidenceValue) askForHeldRuns() {
+	if reason := value.heldRead(); reason != "" {
+		value.AskReason, value.ReadDeferred = reason, false
+	}
+}
+
+// heldRead is the read the head owes for what its record holds that only a read answer settles: a
+// held run, an unresolved run, a live guard or a standing whole-read hold while the head is not
+// LegacyGuardUnreadable, or a held commit status; "" where it holds none of them.
+func (value *evidenceValue) heldRead() string {
 	for _, run := range value.Record.CheckRuns {
 		if run.Held {
-			value.AskReason = "check run held for a whole read"
-			return
+			return "check run held for a whole read"
 		}
 		if run.Unresolved {
-			value.AskReason = "differing completed observations"
-			return
+			return "differing completed observations"
 		}
 	}
 	if !value.LegacyGuardUnreadable && value.hasLiveGuard() {
-		value.AskReason = askGuarded
-		return
+		return askGuarded
 	}
 	if !value.LegacyGuardUnreadable && value.holdStands() {
-		value.AskReason = askWholeRead
-		return
+		return askWholeRead
 	}
 	if len(value.HeldStatuses) > 0 {
-		value.AskReason = "commit status held for a whole read"
+		return "commit status held for a whole read"
 	}
+	return ""
 }
 
 func evidenceStatus(o contracts.StatusObservation) cievidence.Status {
