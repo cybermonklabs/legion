@@ -377,9 +377,6 @@ test("a deleted task item takes its box with it: the judge reads R7's document a
     const row = plan(`K-api-move-list-delete-${name}`, "api-while-held", "default", false);
     const kept = judged(row.case, removed(text));
     const back = judged(row.case, moved);
-    if (kept.verdict === "not producible" || back.verdict === "not producible") {
-      throw new Error("a list's judgement is producible");
-    }
     expect({ extra: kept.extra, lost: kept.lost, verdict: kept.verdict }).toEqual({
       extra: [],
       lost: [],
