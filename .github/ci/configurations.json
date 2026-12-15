@@ -1126,7 +1126,7 @@
         "workflow": ".github/workflows/ci-job-envoy-go-build.yaml",
         "job": "envoy-go-build",
         "matrix": [{}],
-        "deadline_minutes": 24,
+        "deadline_minutes": 19,
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
@@ -1165,7 +1165,7 @@
         "workflow": ".github/workflows/ci-job-envoy-go-build.yaml",
         "job": "envoy-go-build",
         "matrix": [{}],
-        "deadline_minutes": 24,
+        "deadline_minutes": 19,
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
@@ -1192,7 +1192,7 @@
         "workflow": ".github/workflows/ci-job-envoy-go-build.yaml",
         "job": "envoy-go-build",
         "matrix": [{}],
-        "deadline_minutes": 24,
+        "deadline_minutes": 19,
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
