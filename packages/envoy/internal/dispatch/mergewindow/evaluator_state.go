@@ -354,8 +354,8 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 		e.log().Error("dispatch: merge window: defer inactive publication intents", "error", err)
 		return allUnread(heads), false
 	}
-	// settled holds each attempt whose write can no longer change GitHub (postSettled), but for a
-	// create with a receipt, which the read of its run settles.
+	// settled holds each attempt reserved postSettled ago or more, but for a create with a receipt,
+	// which the read of its run settles.
 	type observation struct {
 		head          string
 		receipts      []int64
@@ -470,11 +470,12 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 			}
 			posted[head] = row
 		}
-		// Retire a create whose receipt names a run this read lists, and every settled attempt: none
-		// of its writes can reach GitHub after this read began, so the read shows whatever they did,
-		// a create's run found above by its external_id or none. IDs detect uncertainty; they do not
-		// stand in for GitHub's completion/admission ordering. Until it settles, a PATCH, which has no
-		// new id to order its output, and a create GitHub may still take stay observable.
+		// Retire a create whose receipt names a run this read lists, and every settled attempt: the
+		// client sent nothing of its write after postSendBy and GitHub ends its work on a request
+		// within ten seconds, so the read is taken as GitHub's answer to it, a create's run found
+		// above by its external_id or none. IDs detect uncertainty; they do not stand in for GitHub's
+		// completion/admission ordering. Until it settles, a PATCH, which has no new id to order its
+		// output, and a create GitHub may still take stay observable.
 		if _, err := lease.Exec(ctx, `update merge_window_post_attempts set
 			unresolved=not((id=any($4::bigint[]) and received_run_id=any($5::bigint[])) or id=any($6::bigint[])),
 			observe_after=case when creates_run and received_run_id>0 and not(id=any($4::bigint[])) then null else $3::timestamptz end

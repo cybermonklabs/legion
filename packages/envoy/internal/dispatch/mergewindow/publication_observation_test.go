@@ -567,11 +567,12 @@ func TestALostCreateThatIsNotGitHubsLatestGetsOnlyItsReceipt(t *testing.T) {
 }
 
 // A write whose answer GitHub did not give leaves its attempt unresolved, since GitHub may have
-// taken it. post sends a write only until a minute after its reservation (postSendBy), so a
-// complete read of the head two minutes after it (postSettled) shows whatever the write did: that
-// read settles the attempt, and the head is read no more for it. A create whose external_id the read
-// does not list made no run, and the pass posts the verdict once. Rows: a create GitHub answered 502,
-// or 408, without taking it, and a patch it answered 502 without applying. Negative control:
+// taken it. post sends a write only until a minute after its reservation (postSendBy), and GitHub
+// ends its work on a request within ten seconds, so a complete read of the head two minutes after
+// the reservation (postSettled) settles the attempt, and the head is read no more for it. A create
+// whose external_id that read does not list is taken as having made no run, and the pass posts the
+// verdict once. Rows: a create GitHub answered 502, or 408, without taking it, and a patch it
+// answered 502 without applying. Negative control:
 // settling only a create whose run a read lists leaves each row's attempt unresolved, and the head
 // is read again every PassInterval for as long as the window judges it.
 func TestAWriteGitHubNeverTookIsSettledByOneRead(t *testing.T) {

@@ -42,15 +42,15 @@ const (
 	CapWaitPostsPerMinute = PostsPerMinute / 2
 	CapWaitPostsPerHour   = PostsPerHour / 2
 	// postSendBy bounds each post's request from its reservation (merge_window_post_attempts'
-	// attempted_at): post sends the request under a context that ends then, so no write of an
-	// attempt reaches GitHub later. It is well past githubapp.RequestTimeout, the client's own bound
-	// on a request, so it ends only a request sent long after its reservation.
+	// attempted_at): post sends the request under a context that ends then, so the client sends
+	// nothing of an attempt's write later. It is well past githubapp.RequestTimeout, the client's own
+	// bound on a request, so it ends only a request sent long after its reservation.
 	postSendBy = time.Minute
-	// postSettled is how long after its reservation an attempt's write can no longer change GitHub:
-	// postSendBy, then the ten seconds GitHub works on a request at most, and room for two
-	// replicas' clocks. A complete read of the head that starts later shows whatever the write did,
-	// so it settles the attempt (observePublications). It is less than PassInterval, so the read
-	// that follows one too early to settle an attempt settles it.
+	// postSettled is how long after its reservation a complete read of the head settles an attempt
+	// (observePublications): postSendBy, then the ten seconds GitHub documents it works on a request
+	// at most (githubWorks), and room for two replicas' clocks. The read is taken as GitHub's last
+	// word on the write; a request a network held past that is not seen. It is less than
+	// PassInterval, so the read that follows one too early to settle an attempt settles it.
 	postSettled = 2 * time.Minute
 	// githubWorks is the longest GitHub works on a request: it ends one it has spent ten seconds on
 	// (https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api).
@@ -1455,7 +1455,7 @@ func (e *Evaluator) renew(p *publication) {
 // posting (stop); any other failure leaves p incomplete and goes on. An acknowledged GitHub create
 // is logged with the run's id and why the head got a new run (change.reason), so a churn of runs
 // at a head shows in the log even if recording the verdict fails. The request is sent only until
-// postSendBy after the reservation, so a read postSettled after it shows whatever it did.
+// postSendBy after the reservation, so a read postSettled after it can settle the attempt.
 func (e *Evaluator) post(p *publication, c change) {
 	ctx, lease, log, repo := p.ctx, p.lease, p.log, p.repo
 	group := c.verdict.mergeGroup()
