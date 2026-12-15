@@ -123,7 +123,7 @@ var dependencyKeys = []dependencyRow{
 		pages: 1, attempts: 1,
 		key: func(r *http.Request) string { return repositoryKey(standInRepo(r)) },
 	},
-	// Keyed by the repository and the head commit: deriveCIResults' readAt (ciHeadKey), up to
+	// Keyed by the repository and the head commit: deriveCIResults' headIndex (ciHeadKey), up to
 	// ciCheckRunPages pages.
 	{
 		name: checkRunsRow, route: parityCheckRuns,

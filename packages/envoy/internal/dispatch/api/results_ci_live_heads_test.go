@@ -1,11 +1,12 @@
 // results_ci_live_heads_test.go holds Dispatch's copy of intake's CI evidence to a rule: the copy
 // keeps exactly the heads the results read can read. One set of issues and pull requests is read
-// by issueCIHeads at each input a results read supports, the scope of a check that names no
+// at each input a results read supports: by issueCIHeads in the scope of a check that names no
 // repository and of each repository's, at no named commit and at each commit a reader can name
-// (`?at=`). Each head of the world holds a revision 30 days old with check runs and commit
-// statuses. The protected set is the rows surviving the real retention statement: the heads the
-// reads select, and the merges they cannot yet order. Read-only requests carry their own answers
-// without changing the stored rows that decide retention.
+// (`?at=`), and, at no named commit, as a check that names a branch in `branches` is read in each
+// of those scopes (comparedWith, headBases). Each head of the world holds a revision 30 days old
+// with check runs and commit statuses. The protected set is the rows surviving the real retention
+// statement: the heads the reads select, and the merges they cannot yet order. Read-only requests
+// carry their own answers without changing the stored rows that decide retention.
 package api
 
 import (
@@ -14,6 +15,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +24,8 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -51,6 +55,8 @@ const (
 	liveHeadsSurvivingLink  = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
 	liveHeadsReadOnlyStored = "c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6"
 	liveHeadsTransient      = "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7"
+	liveHeadsPartMerge      = "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8"
+	liveHeadsWholeBare      = "c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9"
 )
 
 // The repositories of the test: the one every issue of it resolves to, another its pull requests
@@ -63,11 +69,26 @@ const (
 	liveHeadsTools            = "acme/tools"
 )
 
+// liveHeadsPartBranch is the branch of a part's pull request, which a branch-scoped check names;
+// writeHead stores every other pull request of the test on legion/work.
+const liveHeadsPartBranch = "legion/live-part"
+
 // liveHeadsInput is one input of the results read: the repository scope of a check
-// (ciRepoScopeOf, "" for a check that names no repository) and the commit a reader names
-// (noCommitNamed where it names none).
+// (ciRepoScopeOf, "" for a check that names no repository), the commit a reader names
+// (noCommitNamed where it names none), and the branch the check names in `branches`, "" for a
+// check that names none. A check that names a branch is read only where no commit is named: a
+// named commit answers every check of the issue at that commit (comparedWith).
 type liveHeadsInput struct {
-	scope, at string
+	scope, at, branches string
+}
+
+// String names the input in a failure: its scope, its commit and, where it names one, its branch.
+func (input liveHeadsInput) String() string {
+	described := "in scope " + strconv.Quote(input.scope) + " at " + strconv.Quote(input.at)
+	if input.branches != "" {
+		described += " on the branch " + strconv.Quote(input.branches)
+	}
+	return described
 }
 
 // liveHeadsSelected is one head a read of a case selects, and an input whose read selects it.
@@ -128,14 +149,14 @@ func liveHeadsCases() []liveHeadsCase {
 			seed: func(t *testing.T, world liveHeadsWorld, issue string) {
 				writeHead(t, world.database, liveHeadsWidgets, 10, liveHeadsOpen, "open", issue)
 			},
-			selected: []liveHeadsSelected{{liveHeadsInput{"", none}, head(liveHeadsWidgets, liveHeadsOpen)}},
+			selected: []liveHeadsSelected{{liveHeadsInput{"", none, ""}, head(liveHeadsWidgets, liveHeadsOpen)}},
 		},
 		{
 			name: "the newest merged head with no open head", project: "LIVEB",
 			seed: func(t *testing.T, world liveHeadsWorld, issue string) {
 				writeHead(t, world.database, liveHeadsWidgets, 20, liveHeadsNewest, "merged", issue)
 			},
-			selected: []liveHeadsSelected{{liveHeadsInput{"", none}, head(liveHeadsWidgets, liveHeadsNewest)}},
+			selected: []liveHeadsSelected{{liveHeadsInput{"", none, ""}, head(liveHeadsWidgets, liveHeadsNewest)}},
 		},
 		{
 			name: "a repository's newest merge while another repository has an open head", project: "LIVEC",
@@ -144,8 +165,8 @@ func liveHeadsCases() []liveHeadsCase {
 				writeHead(t, world.database, liveHeadsWidgets, 31, liveHeadsScopedMerge, "merged", issue)
 			},
 			selected: []liveHeadsSelected{
-				{liveHeadsInput{"", none}, head(liveHeadsInfra, liveHeadsScopedOpen)},
-				{liveHeadsInput{liveHeadsWidgets, none}, head(liveHeadsWidgets, liveHeadsScopedMerge)},
+				{liveHeadsInput{"", none, ""}, head(liveHeadsInfra, liveHeadsScopedOpen)},
+				{liveHeadsInput{liveHeadsWidgets, none, ""}, head(liveHeadsWidgets, liveHeadsScopedMerge)},
 			},
 		},
 		{
@@ -155,8 +176,8 @@ func liveHeadsCases() []liveHeadsCase {
 				writeHead(t, world.database, liveHeadsInfra, 41, liveHeadsGlobalInfra, "merged", issue)
 			},
 			selected: []liveHeadsSelected{
-				{liveHeadsInput{"", none}, head(liveHeadsInfra, liveHeadsGlobalInfra)},
-				{liveHeadsInput{liveHeadsWidgets, none}, head(liveHeadsWidgets, liveHeadsGlobalWidgets)},
+				{liveHeadsInput{"", none, ""}, head(liveHeadsInfra, liveHeadsGlobalInfra)},
+				{liveHeadsInput{liveHeadsWidgets, none, ""}, head(liveHeadsWidgets, liveHeadsGlobalWidgets)},
 			},
 		},
 		{
@@ -167,9 +188,9 @@ func liveHeadsCases() []liveHeadsCase {
 				writeHead(t, world.database, liveHeadsWidgets, 52, liveHeadsBesideNewer, "merged", issue)
 			},
 			selected: []liveHeadsSelected{
-				{liveHeadsInput{"", none}, head(liveHeadsWidgets, liveHeadsBesideOpen)},
-				{liveHeadsInput{"", liveHeadsBesideOlder}, head(liveHeadsWidgets, liveHeadsBesideOlder)},
-				{liveHeadsInput{"", liveHeadsBesideNewer}, head(liveHeadsWidgets, liveHeadsBesideNewer)},
+				{liveHeadsInput{"", none, ""}, head(liveHeadsWidgets, liveHeadsBesideOpen)},
+				{liveHeadsInput{"", liveHeadsBesideOlder, ""}, head(liveHeadsWidgets, liveHeadsBesideOlder)},
+				{liveHeadsInput{"", liveHeadsBesideNewer, ""}, head(liveHeadsWidgets, liveHeadsBesideNewer)},
 			},
 		},
 		{
@@ -179,8 +200,8 @@ func liveHeadsCases() []liveHeadsCase {
 				writeHead(t, world.database, liveHeadsWidgets, 61, liveHeadsAloneNewer, "merged", issue)
 			},
 			selected: []liveHeadsSelected{
-				{liveHeadsInput{"", none}, head(liveHeadsWidgets, liveHeadsAloneNewer)},
-				{liveHeadsInput{"", liveHeadsAloneOlder}, head(liveHeadsWidgets, liveHeadsAloneOlder)},
+				{liveHeadsInput{"", none, ""}, head(liveHeadsWidgets, liveHeadsAloneNewer)},
+				{liveHeadsInput{"", liveHeadsAloneOlder, ""}, head(liveHeadsWidgets, liveHeadsAloneOlder)},
 			},
 		},
 		{
@@ -192,7 +213,7 @@ func liveHeadsCases() []liveHeadsCase {
 				linkPullRequests(t, world.handler, issue, "https://github.com/acme/infra/pull/70")
 				writeHead(t, world.database, liveHeadsInfra, 70, liveHeadsLinked, "merged", "")
 			},
-			selected: []liveHeadsSelected{{liveHeadsInput{"", liveHeadsLinked}, head(liveHeadsInfra, liveHeadsLinked)}},
+			selected: []liveHeadsSelected{{liveHeadsInput{"", liveHeadsLinked, ""}, head(liveHeadsInfra, liveHeadsLinked)}},
 		},
 		{
 			// acme/widgets#80 and acme/infra#80 head one commit and were observed at one moment:
@@ -209,10 +230,10 @@ func liveHeadsCases() []liveHeadsCase {
 				}
 			},
 			selected: []liveHeadsSelected{
-				{liveHeadsInput{"", none}, head(liveHeadsWidgets, liveHeadsShared)},
-				{liveHeadsInput{"", none}, head(liveHeadsInfra, liveHeadsShared)},
-				{liveHeadsInput{liveHeadsWidgets, none}, head(liveHeadsWidgets, liveHeadsShared)},
-				{liveHeadsInput{liveHeadsInfra, none}, head(liveHeadsInfra, liveHeadsShared)},
+				{liveHeadsInput{"", none, ""}, head(liveHeadsWidgets, liveHeadsShared)},
+				{liveHeadsInput{"", none, ""}, head(liveHeadsInfra, liveHeadsShared)},
+				{liveHeadsInput{liveHeadsWidgets, none, ""}, head(liveHeadsWidgets, liveHeadsShared)},
+				{liveHeadsInput{liveHeadsInfra, none, ""}, head(liveHeadsInfra, liveHeadsShared)},
 			},
 			outside: []delivery.CIHead{head(liveHeadsTools, liveHeadsShared)},
 		},
@@ -259,7 +280,7 @@ func liveHeadsCases() []liveHeadsCase {
 					t.Fatalf("the pull requests at %s are of %v, want %s alone, with no lower-case twin", liveHeadsMixedCase, repos, liveHeadsMixedCaseWidgets)
 				}
 			},
-			selected: []liveHeadsSelected{{liveHeadsInput{liveHeadsWidgets, none}, head(liveHeadsWidgets, liveHeadsMixedCase)}},
+			selected: []liveHeadsSelected{{liveHeadsInput{liveHeadsWidgets, none, ""}, head(liveHeadsWidgets, liveHeadsMixedCase)}},
 		},
 		{
 			name: "a deleted issue's orphan and independently linked head", project: "LIVEL",
@@ -306,7 +327,7 @@ func liveHeadsCases() []liveHeadsCase {
 						issues, links, unattributed, independent)
 				}
 			},
-			selected: []liveHeadsSelected{{liveHeadsInput{"", none}, head(liveHeadsInfra, liveHeadsSurvivingLink)}},
+			selected: []liveHeadsSelected{{liveHeadsInput{"", none, ""}, head(liveHeadsInfra, liveHeadsSurvivingLink)}},
 			outside:  []delivery.CIHead{head(liveHeadsWidgets, liveHeadsDeleted)},
 		},
 		{
@@ -320,53 +341,110 @@ func liveHeadsCases() []liveHeadsCase {
 					State: "open", IssueKey: &issue, AttributionComplete: true,
 				}}}
 			},
-			selected:  []liveHeadsSelected{{liveHeadsInput{"", none}, head(liveHeadsWidgets, liveHeadsReadOnlyStored)}},
-			transient: []liveHeadsSelected{{liveHeadsInput{"", none}, head(liveHeadsWidgets, liveHeadsTransient)}},
+			selected:  []liveHeadsSelected{{liveHeadsInput{"", none, ""}, head(liveHeadsWidgets, liveHeadsReadOnlyStored)}},
+			transient: []liveHeadsSelected{{liveHeadsInput{"", none, ""}, head(liveHeadsWidgets, liveHeadsTransient)}},
 			outside:   []delivery.CIHead{head(liveHeadsWidgets, liveHeadsTransient)},
+		},
+		{
+			// No pull request of the issue is open. acme/widgets#140, on the part's branch, merged
+			// with a time of merge; #141, on the issue's own branch, merged later and holds none,
+			// which no read gives it, so every read of the issue's whole scope answers that it
+			// cannot order the merges and selects no head, as in "merges the read cannot order". A
+			// check that names the part's branch reads #140 alone, whose merge needs no order, and
+			// selects its final head now (headBases): the retention keeps the head a branch-scoped
+			// check reads.
+			name: "a part's merge that a check naming its branch reads", project: "LIVEN",
+			seed: func(t *testing.T, world liveHeadsWorld, issue string) {
+				writeHead(t, world.database, liveHeadsWidgets, 140, liveHeadsPartMerge, "merged", issue)
+				writeHead(t, world.database, liveHeadsWidgets, 141, liveHeadsWholeBare, "merged", issue)
+				if _, err := world.database.Pool.Exec(t.Context(),
+					`update pull_request_heads set head_ref = $2 where repo = $1 and number = 140`, liveHeadsWidgets, liveHeadsPartBranch); err != nil {
+					t.Fatalf("put acme/widgets#140 on the part's branch: %v", err)
+				}
+				if _, err := world.database.Pool.Exec(t.Context(),
+					`update pull_request_heads set merged_at = null where repo = $1 and number = 141`, liveHeadsWidgets); err != nil {
+					t.Fatalf("leave acme/widgets#141 with no time of merge: %v", err)
+				}
+			},
+			selected: []liveHeadsSelected{
+				{liveHeadsInput{"", none, liveHeadsPartBranch}, head(liveHeadsWidgets, liveHeadsPartMerge)},
+				{liveHeadsInput{liveHeadsWidgets, none, liveHeadsPartBranch}, head(liveHeadsWidgets, liveHeadsPartMerge)},
+			},
+			unread:    []delivery.CIHead{head(liveHeadsWidgets, liveHeadsWholeBare)},
+			unordered: []string{"", liveHeadsWidgets},
 		},
 	}
 }
 
 // liveHeadsInputs is every input the test reads each issue at: the scope of a check that names no
 // repository and of each repository's, each at no named commit, at each commit of the world, and
-// at liveHeadsUnrelated.
+// at liveHeadsUnrelated, and, at no named commit, as a check that names liveHeadsPartBranch.
 func liveHeadsInputs() []liveHeadsInput {
 	commits := []string{noCommitNamed,
 		liveHeadsOpen, liveHeadsNewest, liveHeadsScopedOpen, liveHeadsScopedMerge, liveHeadsGlobalWidgets,
 		liveHeadsGlobalInfra, liveHeadsBesideOpen, liveHeadsBesideOlder, liveHeadsBesideNewer, liveHeadsAloneOlder,
 		liveHeadsAloneNewer, liveHeadsLinked, liveHeadsShared, liveHeadsClosed, liveHeadsUnorderedTimed,
 		liveHeadsUnorderedBare, liveHeadsUnrelated, liveHeadsMixedCase, liveHeadsDeleted,
-		liveHeadsSurvivingLink, liveHeadsReadOnlyStored, liveHeadsTransient}
+		liveHeadsSurvivingLink, liveHeadsReadOnlyStored, liveHeadsTransient, liveHeadsPartMerge, liveHeadsWholeBare}
 	var inputs []liveHeadsInput
 	for _, scope := range []string{"", liveHeadsWidgets, liveHeadsInfra, liveHeadsTools} {
 		for _, at := range commits {
 			inputs = append(inputs, liveHeadsInput{scope: scope, at: at})
 		}
+		inputs = append(inputs, liveHeadsInput{scope: scope, at: noCommitNamed, branches: liveHeadsPartBranch})
 	}
 	return inputs
 }
 
-// liveHeadsRead is what issueCIHeads answered for one issue at one input: each head it selected, as
-// the copy keys it, and whether it could order the merges it read.
+// liveHeadsRead is the heads one issue's check CI proves is read at for one input: each head the
+// read selected, as the copy keys it, and whether it could order the merges it read.
 type liveHeadsRead struct {
 	heads   []delivery.CIHead
 	ordered bool
 }
 
-// readLiveHeads is issueCIHeads' answer for issue at input, using the request's own reader, each
-// selection keyed as the copy keys it (delivery.CIHeadOf).
+// readLiveHeads is what the results read selects for issue at input, using the request's own
+// reader, each selection keyed as the copy keys it (delivery.CIHeadOf): issueCIHeads' answer for a
+// check that names no branch, and readBranchCIHeads' for one that names input.branches.
 func readLiveHeads(t *testing.T, ctx context.Context, reader *comparisonReader, issue string, input liveHeadsInput) liveHeadsRead {
 	t.Helper()
-	served := reader.server
-	heads, ordered, err := served.issueCIHeads(ctx, issue, input.scope, reader)
-	if err != nil {
-		t.Fatalf("read the CI heads of %s in scope %q at %q: %v", issue, input.scope, input.at, err)
+	var heads []delivery.NewestHead
+	var ordered bool
+	if input.branches == "" {
+		var err error
+		if heads, ordered, err = reader.server.issueCIHeads(ctx, issue, input.scope, reader); err != nil {
+			t.Fatalf("read the CI heads of %s %v: %v", issue, input, err)
+		}
+	} else {
+		heads, ordered = readBranchCIHeads(t, ctx, reader, issue, input)
 	}
 	read := liveHeadsRead{ordered: ordered}
 	for _, head := range heads {
 		read.heads = append(read.heads, delivery.CIHeadOf(head.Repo, head.HeadSHA))
 	}
 	return read
+}
+
+// readBranchCIHeads is what deriveCIResults reads a before_merge check at, with no commit named,
+// where the check names input.branches in `branches` and input.scope in `ci_repo`: the subjects of
+// its comparison (comparedWith, headBases), as ciHeadsOf keys them, read again while a merge-time
+// fill moves the reader's generation, and whether its merges could be ordered.
+func readBranchCIHeads(t *testing.T, ctx context.Context, reader *comparisonReader, issue string, input liveHeadsInput) ([]delivery.NewestHead, bool) {
+	t.Helper()
+	checks := []displaymodel.CheckBlock{{
+		IssueKey: issue, When: docs.CheckWhenBeforeMerge, Branches: []string{input.branches}, CIRepo: input.scope,
+	}}
+	reader.learnPartBranches(checks)
+	for {
+		generation := reader.fills.generation
+		compared := reader.comparedWith(ctx, checks[0])
+		if compared.headReadErr != nil {
+			t.Fatalf("read the CI heads of %s %v: %v", issue, input, compared.headReadErr)
+		}
+		if generation == reader.fills.generation {
+			return ciHeadsOf(compared.subjects), !compared.unordered
+		}
+	}
 }
 
 // writeLiveHeadRevision applies revision 1 of head at revisionAt (applyCIRevision), with one check
@@ -398,13 +476,13 @@ func liveHeadRows(t *testing.T, database *store.Store, head delivery.CIHead) [3]
 }
 
 // TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads: Over the issues of liveHeadsCases,
-// the heads issueCIHeads selects at every input of liveHeadsInputs are, with the heads of merges a
-// read cannot order, exactly the heads the copy's retention protects, compared as the copy keys a
-// head: by its repository and its commit, so two repositories at one commit are two heads. Each
-// case's reads select its heads and no other, each by the input it names, before any head of the
-// world holds a revision. Every head then gets a revision 30 days old with a check run and a commit
-// status, and the retention keeps the rows of each protected head and deletes the rows of every
-// other.
+// the heads the results read selects at every input of liveHeadsInputs, by issueCIHeads and as a
+// check naming a branch, are, with the heads of merges a read cannot order, exactly the heads the
+// copy's retention protects, compared as the copy keys a head: by its repository and its commit,
+// so two repositories at one commit are two heads. Each case's reads select its heads and no
+// other, each by the input it names, before any head of the world holds a revision. Every head
+// then gets a revision 30 days old with a check run and a commit status, and the retention keeps
+// the rows of each protected head and deletes the rows of every other.
 func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 	t.Parallel()
 	options := resultsGitHubOptions(t,
@@ -456,15 +534,15 @@ func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 			if each.answers == nil {
 				before, after := reads[index][input], readOnly[index][input]
 				if before.ordered != after.ordered || !slices.Equal(before.heads, after.heads) {
-					t.Errorf("read-only issueCIHeads(%s) in scope %q at %q = %+v, want the stored selection %+v",
-						issues[index], input.scope, input.at, after, before)
+					t.Errorf("the read-only read of %s %v = %+v, want the stored selection %+v",
+						issues[index], input, after, before)
 				}
 			}
 			after := readLiveHeads(t, t.Context(), newComparisonReader(t.Context(), served, input.at), issues[index], input)
 			before := reads[index][input]
 			if before.ordered != after.ordered || !slices.Equal(before.heads, after.heads) {
-				t.Errorf("after the read-only read, stored issueCIHeads(%s) in scope %q at %q = %+v, want unchanged %+v",
-					issues[index], input.scope, input.at, after, before)
+				t.Errorf("after the read-only read, the stored read of %s %v = %+v, want unchanged %+v",
+					issues[index], input, after, before)
 			}
 		}
 		for _, head := range each.heads() {
@@ -501,10 +579,10 @@ func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 				selectedBy[selected.head] = true
 				head, input := selected.head, selected.input
 				if read := reads[index][input]; !slices.Contains(read.heads, head) {
-					t.Errorf("issueCIHeads(%s) in scope %q at %q selects %v before its copy rows were aged, want %s@%s among them", issues[index], input.scope, input.at, read.heads, head.Repo, head.HeadSHA)
+					t.Errorf("the read of %s %v selects %v before its copy rows were aged, want %s@%s among them", issues[index], input, read.heads, head.Repo, head.HeadSHA)
 				}
 				if !protected[head] {
-					t.Errorf("the retention does not protect %s@%s, which issueCIHeads(%s) selects in scope %q at %q", head.Repo, head.HeadSHA, issues[index], input.scope, input.at)
+					t.Errorf("the retention does not protect %s@%s, which the read of %s %v selects", head.Repo, head.HeadSHA, issues[index], input)
 				}
 				if rows := liveHeadRows(t, database, head); rows != kept {
 					t.Errorf("the copy holds %v rows (head, checks, statuses) of %s@%s after the retention, want %v: a read selects it", rows, head.Repo, head.HeadSHA, kept)
@@ -513,8 +591,8 @@ func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 			for _, selected := range append(slices.Clone(each.selected), each.transient...) {
 				head, input := selected.head, selected.input
 				if read := readOnly[index][input]; !slices.Contains(read.heads, head) {
-					t.Errorf("read-only issueCIHeads(%s) in scope %q at %q selects %v, want %s@%s among them",
-						issues[index], input.scope, input.at, read.heads, head.Repo, head.HeadSHA)
+					t.Errorf("the read-only read of %s %v selects %v, want %s@%s among them",
+						issues[index], input, read.heads, head.Repo, head.HeadSHA)
 				}
 			}
 			readOnlySelected := maps.Clone(selectedBy)
@@ -524,22 +602,24 @@ func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 			for _, input := range inputs {
 				for _, head := range readOnly[index][input].heads {
 					if !readOnlySelected[head] {
-						t.Errorf("read-only issueCIHeads(%s) in scope %q at %q selects unexpected %s@%s",
-							issues[index], input.scope, input.at, head.Repo, head.HeadSHA)
+						t.Errorf("the read-only read of %s %v selects unexpected %s@%s",
+							issues[index], input, head.Repo, head.HeadSHA)
 					}
 				}
 			}
 			for _, input := range inputs {
 				for _, head := range reads[index][input].heads {
 					if !selectedBy[head] {
-						t.Errorf("issueCIHeads(%s) in scope %q at %q selects %s@%s, which the case names no read of", issues[index], input.scope, input.at, head.Repo, head.HeadSHA)
+						t.Errorf("the read of %s %v selects %s@%s, which the case names no read of", issues[index], input, head.Repo, head.HeadSHA)
 					}
 				}
 			}
+			// A scope whose merges cannot be ordered is the issue's whole scope there: a check that
+			// names a branch orders the merges on its branch alone.
 			for _, scope := range each.unordered {
 				for _, input := range inputs {
-					if read := reads[index][input]; input.scope == scope && (read.ordered || len(read.heads) > 0) {
-						t.Errorf("issueCIHeads(%s) in scope %q at %q = %v, ordered %t; want no head and the merges unordered", issues[index], scope, input.at, read.heads, read.ordered)
+					if read := reads[index][input]; input.scope == scope && input.branches == "" && (read.ordered || len(read.heads) > 0) {
+						t.Errorf("the read of %s %v = %v, ordered %t; want no head and the merges unordered", issues[index], input, read.heads, read.ordered)
 					}
 				}
 			}
@@ -567,7 +647,7 @@ func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 	slices.SortFunc(want, compareLiveHeads)
 	slices.SortFunc(protectedList, compareLiveHeads)
 	if !slices.Equal(protectedList, want) {
-		t.Errorf("the retention protects %v, want exactly %v: the heads issueCIHeads selects at every input, and the heads of merges it cannot order", protectedList, want)
+		t.Errorf("the retention protects %v, want exactly %v: the heads the results read selects at every input, and the heads of merges it cannot order", protectedList, want)
 	}
 	if deleted != outside {
 		t.Errorf("the retention deleted %d heads, want %d: each head no read can read", deleted, outside)
