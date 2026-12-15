@@ -6364,15 +6364,41 @@ the deferred watermark triggers) inside their transaction; the head takes the li
 before `BEGIN` (`writeHoldingCommentOwners`). Each holder (`watermark-row`) holds, in one
 transaction, the issue's owner lock and then its watermark row `for update`, so the base's writer
 runs its update and waits on the row at its commit, and the head's queues on `owner_lock_hold`
-outside any transaction and writes after the release in another virtualtransaction. Each wait
-pairs by the backend that waited, never by the first later write of the issue: a wait on the row
-with that backend's write of the row and, in the same transaction, of the site's own delivery
-attempt (its comment and target, from the row capture's `comment_deliveries` rows); a wait on the
-owner key with that backend's write of the delivery, or, where it wrote none on a site that parks
-no lane, with the one other backend's (a try begun again on another connection). A request with no
-such write, or whose delivery two other backends wrote, another backend's write of the delivery
-before the waiting call's own, or an intended writer seen reaching the site with no pair leaves the
-drive without a verdict.
+outside any transaction and writes after the release in another virtualtransaction. Other
+callers wait in that hold on the same statement, so at the head the writer is told by its name
+alone: under the server's test hooks every wait of its hold, and its transaction from its first
+statement, carry an application name of its own (`dispatch-comment-resolution`, `-role-wait`,
+`-claim-refresh`, `-claim-release`, `-claim-queued`, and `-claim-hold` for
+`holdCommentDeliveryClaim`), which the row capture records on each write. The auxiliary and
+intake servers boot with `DISPATCH_TEST_HOOKS=1`; the measured server runs without them. A wait
+carrying the name is the reach, counts toward the moved wait's control (seen past 5 s, confirmed
+by R3) and takes its path; any other waiter on the same hold is listed apart
+(`other_waiting_transactions`), keeps the path its own statements give it and pairs with
+nothing. The base names no writer, so there it is told by what it runs while it waits
+(31c9b42d): each parked lane's writer by its own update (the three parked sites below), and
+`delivery-attempt-row`'s Retry by its resolution's update of the held attempt row. Every other
+Retry (`recordCommentDeliveryResolution`, `holdCommentDeliveryClaim`, `awaitMentionRoleHolder`)
+updates the attempt in a transaction of its own, whose COMMIT waits on the watermark row in its
+deferred upsert, and pg_stat_activity then shows `COMMIT`, as any committing transaction does; so
+on those four sites a waiter in a COMMIT is the writer only where its transaction wrote the
+site's delivery, by its backend and virtualtransaction, as the capture records once that commit
+lands. Each wait pairs by the backend that waited, never by the first later write of the issue
+nor by another backend's write, since each writer waits and writes on one session (at the base
+in its one transaction, at the head in `store.Pool.RunHolding`, whose owner wait and
+transaction run on the connection it acquired): a
+wait on the row with that backend's write of the row and, in the same transaction, of the site's
+own delivery attempt (its comment and target, from the row capture's `comment_deliveries` rows);
+a wait on the owner key with that backend's write of the delivery. At the head that write must
+carry the writer's name, in a later virtualtransaction of the backend, with no request or
+captured write of that backend under another name between the two, so a pooled session another
+caller used meanwhile hands its wait to no later call. A writer's request with no such write,
+none at all, another backend's write of the delivery before the waiting call's own, or a reach
+that is not the writer or has no pair leaves the drive without a verdict.
+Two limits stand. Two calls of one writer on one session, with no request and no captured write
+under another name between them, carry the same name, so a named wait of a call that ended with
+nothing written pairs with the next call's write. And no name tells which process a waiter
+belongs to: the intake server's writers carry the same names as the auxiliary server's, so a wait
+of the intake's on the site's issue would pass for the site's writer's.
 `delivery-resolution` holds a mention's Retry at its lookup of the session
 (`GET /v1/registry/<session>`), after its claim, so `recordCommentDeliveryResolution` is the first
 write to reach the hold; it completes once the Retry's attempt records its session.
@@ -6399,8 +6425,12 @@ for its life outside any pool, shows its own name once it listens; the recipe re
 grammar of its own for this. Before the probe, setup stops the
 intake and the auxiliary server and waits up to 10 s for every one of those names' stopped
 backends to end, since a backend outlives its client until its statement ends and
-`pg_stat_statements` counts a copy-rule read only then; it terminates those left and waits 5 s
-more, and one still standing ends the setup at once, the record keeping each drain. A hold whose
+`pg_stat_statements` counts a copy-rule read only then. A backend in a writer's named wait shows
+the writer's name for as long as it lasts, so the intake's and the auxiliary server's backends
+are also those the recipe read under the boot's name, by pid and backend start, every second
+while it ran and once more as it stopped; a failed read of that record ends the setup. It
+terminates those left and waits 5 s more, and one still standing ends the setup at once, the
+record keeping each drain. A hold whose
 contention drive passed still answers for its drains and its witness. It then settles every
 pending mention attempt earlier sites left (failed, as a failed send settles one, in one statement
 whose time and attempts the record keeps), so the server boots with no lane to read the copy rule
@@ -6415,21 +6445,13 @@ a database of its own; another pending attempt fails setup, and one at the hold 
 without a verdict. A gate fails the site on a send of the probe's own mention, told by its
 `target_session` and its idempotency key (`<comment>:session:<session>:<mode>` at both builds),
 until the publisher hold is given back, and forwards every other send, such as the sweep's of an
-earlier site's attempt. Only a backend blocked in the intended writer's own statement, or in the
-owner's hold while it asks for the issue's owner key, first seen after the probe's send was seen
-parked, is the reach that starts the 8 s hold, so the probe's first try is never its reach. On
-every site that names its intended writer, only such waits choose the moved wait's control (seen
-past 5 s, confirmed by R3) and take its path; any other backend the holder blocks is listed apart
-(`other_waiting_transactions`) and keeps the path its own statements give it. No statement tells
-the writer's wait in the owner's hold from another caller's: the issue's background work waits
-there too (a document's settlement and windows, a comment's windows, `docs.windowItem`). So before
-the witness, setup waits for the issue's documents (`awaitQuietOwner`, up to 900 s) and then for
+earlier site's attempt. Only a backend blocked in the intended writer's own statement at the
+base, or carrying its name at the head, first seen after the probe's send was seen parked, is
+the reach that starts the 8 s hold, so the probe's first try is never its reach. Before the
+witness, setup also waits for the issue's documents (`awaitQuietOwner`, up to 900 s) and then for
 both comments it wrote to be indexed and windowed with no forms owed (`awaitQuietComments`, up to
-900 s), and records when (`windowed_us`); a drive with no such time before the witness has no
-verdict. Each parked writer waits and writes on one session, at the base in its one statement and
-at the head in `store.Pool.RunHolding`, whose owner wait and transaction run on the connection it
-acquired, so on these three sites a wait pairs only with its own backend's write of the delivery;
-another caller's wait in the owner's hold writes none and leaves the drive without a verdict.
+900 s), whose background calls wait in the same owner's hold, and records when (`windowed_us`);
+a drive with no such time before the witness has no verdict.
 `mention-claim-refresh` waits for the sender's refresh of that claim, every 20 s
 (`refreshMentionClaims`), and completes once the claim was written after the hold.
 `mention-claim-release` stops the auxiliary server: a parked lane has no goroutine, so its drain
@@ -6642,15 +6664,17 @@ trigger after each insert, update and delete of every table of the public schema
 capture's own tables. For a backend not marked as watched, it reads one indexed row and
 returns. For a watched backend whose own `backend_start` is the one marked, it reads `pg_locks`
 once. It records in `short_transactions_writes` the virtualtransaction holding the statement's
-lock on the table it writes and the advisory locks the backend holds. The record is written
-inside the writing transaction, so a write that rolls back leaves none. It writes only the capture
-table, which has no trigger, so nothing recurs. A row-level trigger on each `CAPTURE_ROW_TABLES`
-table (`suggestion_outcome_cursor`, `write_suggestions`, `applied_deliveries`, the held rows' tables
-but `issues` and `duty_holds`, `comment_deliveries` and `outbox_role_copy_expiries`) records every
-row written there, by any backend, with its virtualtransaction (`short_transactions_rows`): the
-protected writes no waiting backend's statement capture holds. Each table's trigger is made and
-removed in a transaction of its own under a 5 s `lock_timeout`; a table it cannot reach fails the
-drive, and `lock-waits --capture` fails the phase when a trigger the install made no longer stands.
+lock on the table it writes, the advisory locks the backend holds and the application name the
+writing transaction shows. The record is written inside the writing transaction, so a write that
+rolls back leaves none. It writes only the capture table, which has no trigger, so nothing
+recurs. A row-level trigger on each `CAPTURE_ROW_TABLES` table (`suggestion_outcome_cursor`,
+`write_suggestions`, `applied_deliveries`, the held rows' tables but `issues` and `duty_holds`,
+`comment_deliveries` and `outbox_role_copy_expiries`) records every row written there, by any
+backend, with its virtualtransaction and its transaction's application name
+(`short_transactions_rows`): the protected writes no waiting backend's statement capture holds.
+Each table's trigger is made and removed in a transaction of its own under a 5 s `lock_timeout`;
+a table it cannot reach fails the drive, and `lock-waits --capture` fails the phase when a trigger
+the install made no longer stands.
 
 The capture's cost is calibrated at its install, on a probe table of its own. It measures the mean
 of 2,000 single-row insert statements three ways: with no trigger, with the trigger on an unwatched
