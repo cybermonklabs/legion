@@ -478,6 +478,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 			t.Fatalf("read the session consumer after reconnect: %v", err)
 		}
 	}
+	firstOutageLogs := ""
 
 	if !t.Run("an answer and a hand-over while the listener's connections are cut fail by name", func(t *testing.T) {
 		from := rig.harness.logs.Len()
@@ -491,6 +492,9 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 			logs := rig.harness.logs.String()[from:]
 			return logs, strings.Contains(logs, handOverFailed)
 		})
+		// The reconnect after the later server stop may itself interrupt a pull's drain. Keep the
+		// first outage's hand-over separate from any warning that later interruption produces.
+		firstOutageLogs = rig.harness.logs.String()[from:]
 		proxy.Restore()
 		reconnected(t, from)
 		relays.setOwned(true)
@@ -528,19 +532,30 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		}
 	}
 	written := map[string]int{}
-	for _, record := range warnLinesNaming(logs, sessionID) {
+	for _, record := range warnLinesNaming(firstOutageLogs, sessionID) {
 		message, _ := record["msg"].(string)
 		failure, _ := record["error"].(string)
-		switch {
-		case message == answerFailed, message == handOverFailed:
+		if message == answerFailed || message == handOverFailed {
 			written[message]++
 			if !strings.Contains(failure, reconnectingReason) {
 				t.Errorf("the relay logged %q with error %q, want it naming %q", message, failure, reconnectingReason)
 			}
-		case message == pullEnded:
-			if !strings.Contains(failure, reconnectingReason) && !strings.Contains(failure, serverShutdown) {
-				t.Errorf("the relay logged %q with error %q, want it naming %q or the server's %q", message, failure, reconnectingReason, serverShutdown)
-			}
+		}
+	}
+	for _, record := range warnLinesNaming(logs, sessionID) {
+		message, _ := record["msg"].(string)
+		failure, _ := record["error"].(string)
+		if message == pullEnded && !strings.Contains(failure, reconnectingReason) && !strings.Contains(failure, serverShutdown) {
+			t.Errorf("the relay logged %q with error %q, want it naming %q or the server's %q", message, failure, reconnectingReason, serverShutdown)
+		}
+	}
+	// A hand-over in the second outage can also observe a reconnect across its inbox drain.
+	// That warning must name the loss of a confirmed drain, rather than a buffer refusal.
+	for _, record := range warnLinesNaming(logs[pulledBefore:], sessionID) {
+		message, _ := record["msg"].(string)
+		failure, _ := record["error"].(string)
+		if message == handOverFailed && !strings.Contains(failure, reconnectingReason) && !strings.Contains(failure, "reconnected while its inbox subscription drained") {
+			t.Errorf("the second outage's hand-over logged error %q, want the reconnect or the interrupted drain", failure)
 		}
 	}
 	// The pull line's control: the second outage ends the relay's pull request, so at least one
