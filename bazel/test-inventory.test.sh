@@ -119,7 +119,7 @@ if [ -n "$expression" ]; then
     'let t = kind('*)
       touch "$STUB_DIR/walkers"
       while read -r label target; do
-        [[ $expression != *"\"$label\""* ]] || echo "$target"
+        [[ $expression != *"[\\[ ]${label//./\\.}[,\\]]"* ]] || echo "$target"
       done < "$STUB_DIR/walkers" ;;
     'let u = '*)
       while read -r label target; do
@@ -518,32 +518,52 @@ check "it names nothing else" "$(is "$(grep -c '^::error::' "$work/f1.out")" 2)"
 
 echo "a Go test lists its own directory"
 # walk_test.go lists the directory its test runs in, and glob_test.go globs a pattern that names
-# the BUILD file; safe_test.go globs *.go, which names no file a test's data leaves out, and names
-# os.ReadDir(".") only in a comment. Every Go file is in the srcs of the inner go_test.
+# the BUILD file; the other listings are written as Go allows: a call over three lines, a raw
+# string, an import alias, a name bound to ".", and "./*". safe_test.go globs *.go, which names no
+# file a test's data leaves out, and names os.ReadDir(".") only in a line comment, a block comment,
+# a string and a raw string. Every Go file is in the srcs of the inner go_test.
 make_tree "$work/tree-walk"
 printf 'package pkg\n\nfunc names() { entries, _ := os.ReadDir("."); _ = entries }\n' > "$work/tree-walk/pkg/walk_test.go"
 printf 'package pkg\n\nfunc names() { entries, _ := filepath.Glob("*"); _ = entries }\n' > "$work/tree-walk/pkg/glob_test.go"
-printf 'package pkg\n\n\t// os.ReadDir(".") lists the directory.\nfunc sources() { files, _ := filepath.Glob("*.go"); _ = files }\n' > "$work/tree-walk/pkg/safe_test.go"
+printf 'package pkg\n\nfunc names() {\n\tentries, _ := os.ReadDir(\n\t\t".",\n\t)\n\t_ = entries\n}\n' > "$work/tree-walk/pkg/multiline_test.go"
+printf 'package pkg\n\nfunc names() { _, _ = os.ReadDir(`.`) }\n' > "$work/tree-walk/pkg/raw_test.go"
+printf 'package pkg\n\nimport fp "path/filepath"\n\nfunc names() { _ = fp.WalkDir(".", nil) }\n' > "$work/tree-walk/pkg/alias_test.go"
+printf 'package pkg\n\nconst here = "."\n\nfunc names() { _, _ = os.ReadDir(here) }\n' > "$work/tree-walk/pkg/bound_test.go"
+printf 'package pkg\n\nfunc names() { _, _ = filepath.Glob("./*") }\n' > "$work/tree-walk/pkg/dotglob_test.go"
+cat > "$work/tree-walk/pkg/safe_test.go" <<'GO'
+package pkg
+
+	// os.ReadDir(".") lists the directory.
+/* os.ReadDir(".") in a block comment */
+var text = "os.ReadDir(\".\") in a string"
+var raw = `os.ReadDir(".") in a raw string`
+
+func sources() { files, _ := filepath.Glob("*.go"); _ = files }
+GO
 git -C "$work/tree-walk" add -A
-walk_srcs=$(set_attr srcs '"stringListValue":["//pkg:walk_test.go","//pkg:glob_test.go","//pkg:safe_test.go"]')
+walk_files=(walk glob multiline raw alias bound dotglob safe)
+walk_labels=$(printf '"//pkg:%s_test.go",' "${walk_files[@]}")
+walk_srcs=$(set_attr srcs "\"stringListValue\":[${walk_labels%,}]")
 { wrapper; rule //pkg:x_test_inner go_test "${INNER[tags]}" "${INNER[data]}" "$walk_srcs"; } > "$(case_dir walk)/rules.jsonl"
-printf '//pkg:walk_test.go //pkg:x_test_inner\n//pkg:glob_test.go //pkg:x_test_inner\n' > "$work/walk/walkers"
+for name in "${walk_files[@]}"; do echo "//pkg:${name}_test.go //pkg:x_test_inner"; done > "$work/walk/walkers"
 run walk "$work/tree-walk"
 check "a test that lists its directory and holds no all_files fails" "$(is "$(cat "$work/walk.status")" 1)"
 check "it names the file, the line and the test" \
   "$(contains "$(cat "$work/walk.out")" "::error::pkg/walk_test.go:3: it lists the directory its Go test runs in, and //pkg:x_test_inner holds no //pkg:all_files")"
-check "it names a glob whose pattern names the BUILD file" \
-  "$(contains "$(cat "$work/walk.out")" "::error::pkg/glob_test.go:3: it lists the directory its Go test runs in, and //pkg:x_test_inner holds no //pkg:all_files")"
-check "it names nothing else" "$(is "$(grep -c '^::error::' "$work/walk.out")" 2)"
-check "it asks which Go tests compile the file and hold no all_files" \
-  "$(is "$(grep -cF 'let t = kind("^go_test rule$", rdeps(//pkg:*, "//pkg:walk_test.go", 2)) in $t except rdeps($t, "//pkg:all_files")' "$work/walk/queries")" 1)"
-check "a glob of *.go and a comment are no listing" "$(is "$(grep -cF 'safe_test.go' "$work/walk/queries")" 0)"
+for listing in glob_test.go:3 multiline_test.go:4 raw_test.go:3 alias_test.go:5 bound_test.go:5 dotglob_test.go:3; do
+  check "it names the listing at $listing" \
+    "$(contains "$(cat "$work/walk.out")" "::error::pkg/$listing: it lists the directory its Go test runs in, and //pkg:x_test_inner holds no //pkg:all_files")"
+done
+check "it names nothing else" "$(is "$(grep -c '^::error::' "$work/walk.out")" 7)"
+check "it asks which Go tests compile the file (srcs, or a library's srcs) and hold no all_files" \
+  "$(is "$(grep -cF 'let t = kind("^go_test rule$", //pkg:*) in let c = attr(srcs, "[\[ ]//pkg:walk_test\.go[,\]]", $t) + rdeps($t, attr(srcs, "[\[ ]//pkg:walk_test\.go[,\]]", kind("^go_library rule$", //pkg:*)), 1) in ($t intersect $c) except rdeps($t, "//pkg:all_files")' "$work/walk/queries")" 1)"
+check "a glob of *.go, comments and strings are no listing" "$(is "$(grep -cF 'safe_test.go' "$work/walk/queries")" 0)"
 mkdir -p "$work/walk_held"
 cp "$work/walk/rules.jsonl" "$work/walk_held/rules.jsonl"
 run walk_held "$work/tree-walk"
 check "the same listings pass where every test that compiles them holds all_files" "$(is "$(cat "$work/walk_held.status")" 0)"
 check "it counts the listings and the Go files it read" \
-  "$(contains "$(cat "$work/walk_held.out")" "each of the 2 listings of a Go test's own directory, in 4 Go files read, is in tests that hold their package's all_files")"
+  "$(contains "$(cat "$work/walk_held.out")" "each of the 7 listings of a Go test's own directory, in 9 Go files read, is in tests that hold their package's all_files")"
 
 echo "no Go file read"
 make_tree "$work/tree-nogo"
@@ -553,5 +573,5 @@ pair > "$(case_dir nogo)/rules.jsonl"
 run nogo "$work/tree-nogo"
 check "a checkout whose Go files the check could not read fails" "$(is "$(cat "$work/nogo.status")" 1)"
 check "it says it read no Go file" \
-  "$(contains "$(cat "$work/nogo.out")" "::error::UNKNOWN: git tracks no Go file outside testdata, so no Go test's listing of its own directory was checked")"
+  "$(contains "$(cat "$work/nogo.out")" "::error::UNKNOWN: git tracks no Go file, so no Go test's listing of its own directory was checked")"
 summary "test-inventory.sh holds every test file to a target, each ci-inner test to its wrapper, the lock inputs and bazel-diff's lock answers to the tests that read them, and each Go test that lists its own directory to its package's all_files"

@@ -35,17 +35,34 @@ def narrow_contract_tests():
     go_test_part(
         name = "part_reader_test",
         of = "wrapped_reader_test",
-        args = ["-test.run", "^TestReadsItsFixture$$"],
+        args = ["-test.run", _READER],
         data = ["testdata/fixture.txt"],
+    )
+    go_test_part(
+        name = "inherited_part_test",
+        of = "wrapped_reader_test",
+        args = ["-test.run", _READER],
     )
     go_tagged_test(
         name = "tagged_reader_test",
         of = "reader_test",
         tag = "narrowtag",
     )
+    go_tagged_test(
+        name = "tagged_data_test",
+        of = "reader_test",
+        tag = "narrowtag",
+        data = ["testdata/fixture.txt"],
+    )
     go_test(
         name = "declared_reader_test",
         srcs = ["reader_test.go"],
+        args = ["-test.run", "^TestDeclaredBuildFileAndDocument$$"],
+        data = [":all_files"],
+    )
+    go_test_part(
+        name = "declared_part_test",
+        of = "wrapped_reader_test",
         args = ["-test.run", "^TestDeclaredBuildFileAndDocument$$"],
         data = [":all_files"],
     )
@@ -65,16 +82,22 @@ def narrow_contract_tests():
         "wrapped_reader_test_inner",
         "part_reader_test",
         "part_reader_test_inner",
+        "inherited_part_test",
+        "inherited_part_test_inner",
         "tagged_reader_test",
         "tagged_reader_test_inner",
+        "tagged_data_test",
+        "tagged_data_test_inner",
         "declared_reader_test",
+        "declared_part_test",
+        "declared_part_test_inner",
     ]:
         rule = native.existing_rule(name)
         _require(rule, "no target %s" % name)
         data = _names(rule["data"])
         _require("test_files" in data, "%s does not hold its package's test_files, got %r" % (name, data))
         _require("bazel_pins" in data, "%s lost //:bazel_pins, got %r" % (name, data))
-        if name == "declared_reader_test":
+        if name.startswith("declared_"):
             _require("all_files" in data, "%s lost the all_files it declares, got %r" % (name, data))
         else:
             _require("all_files" not in data, "%s holds all_files, which it does not declare, got %r" % (name, data))
