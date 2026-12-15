@@ -613,33 +613,29 @@ func TestARunOfTheCommandBarAnswersNoItemItsAskerNoLongerSees(t *testing.T) {
 
 // TestAnAnswerEncodedAsItsOwnBytesNamesNoHiddenSession drives the reads that encode their answer
 // themselves rather than through WriteJSON, each holding a writer that is HIDDEN's session on a row
-// of SEEN every viewer reads: the unpaged listing of one priority's issues with a SEEN issue
-// HIDDEN's session claims - written by its own encoder or by the general listing, as the fills of
-// priority_members stand, both of which the answer hold reads as bytes - SEEN's issue's references
-// (getIssueReferences), whose member is SEEN's document that session made, and the comment lists
-// of SEEN's issue and SEEN's document in both versions, kept as bytes (listAnswers), with a comment
-// of that session's on each. sightControl reads first, so its answers are kept first; then
-// sightOutsider reads each twice, the second time from what the first read kept. sightControl reads
-// the session in each, and sightOutsider each row with the session answered as a session with no
-// id.
+// of SEEN every viewer reads: SEEN's issue's references (getIssueReferences), whose member is
+// SEEN's document that session made, and the comment lists of SEEN's issue and SEEN's document in
+// both versions, kept as bytes (listAnswers), with a comment of that session's on each.
+// sightControl reads first, so its answers are kept first; then sightOutsider reads each twice, the
+// second time from what the first read kept. sightControl reads the session in each, and
+// sightOutsider each row with the session answered as a session with no id.
+//
+// The issue listing, whose own encoder writes the other byte answer (writeIssueSummariesJSON),
+// is no read of this test: GET /api/v1/issues is sightUntilPrivate
+// (route_api_v1_issues+get.go:17), so the gate refuses every caller, the control among them,
+// while HIDDEN is private. The row is E2a's to move; this test reads it once it is sightFiltered.
 func TestAnAnswerEncodedAsItsOwnBytesNamesNoHiddenSession(t *testing.T) {
 	t.Parallel()
-	const priority = "sight-own-bytes"
-	var advancing, naming string
+	var naming string
 	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{}), func(f *sightFixture) {
-		createTestPriority(t, f.rig.handler, map[string]any{"id": priority, "title": "Hold answers written as bytes", "owner": brokerTestPerson}, brokerTestPerson)
-		advancing = createAdvancingIssue(t, f.rig.handler, map[string]any{
-			"project": sightSeen, "title": "Work toward the held answers", "advances": []string{priority}, "force": true,
-		}, brokerTestPerson).Key
 		naming = createReferenceAPIComment(t, f.rig.handler, f.seen.issue, "See "+f.refsDocumentRef(f.seen)+".").ID
 	})
 	for what, statement := range map[string]string{
-		"claim SEEN's advancing issue":                          `update issues set claimed_by = ` + hiddenWriter + `, claimed_at = now() where key = $2`,
-		"make the comment naming SEEN's document the session's": `update comments set author = ` + hiddenWriter + ` where id = $3::uuid`,
-		"make SEEN's document the session's":                    `update artifacts set created_by = ` + hiddenWriter + ` where id = $4::uuid`,
+		"make the comment naming SEEN's document the session's": `update comments set author = ` + hiddenWriter + ` where id = $2::uuid`,
+		"make SEEN's document the session's":                    `update artifacts set created_by = ` + hiddenWriter + ` where id = $3::uuid`,
 	} {
-		seedExec(t, f.rig.database, what, `with seed as (select $1::text, $2::text, $3::text, $4::text) `+statement,
-			f.hiddenSession, advancing, naming, f.seen.document)
+		seedExec(t, f.rig.database, what, `with seed as (select $1::text, $2::text, $3::text) `+statement,
+			f.hiddenSession, naming, f.seen.document)
 	}
 	var documentComment string
 	if err := f.rig.database.Pool.QueryRow(t.Context(), `
@@ -649,7 +645,6 @@ func TestAnAnswerEncodedAsItsOwnBytesNamesNoHiddenSession(t *testing.T) {
 		t.Fatalf("write the session's comment on SEEN's document: %v", err)
 	}
 	reads := []struct{ path, row string }{
-		{"/api/v1/issues?advances=" + priority, advancing},
 		{"/api/v1/issues/" + f.seen.issue + "/references", f.seen.document},
 		{"/api/v1/issues/" + f.seen.issue + "/comments", naming},
 		{"/api/v2/issues/" + f.seen.issue + "/comments", naming},
@@ -750,38 +745,44 @@ func TestARestrictedReaderReadsNoLoginOfAPersonOutsideItsProjects(t *testing.T) 
 }
 
 // TestAReferenceRowOfNoProjectIsJudgedByItsOwnKind drives the rows of no project the references
-// reads answer, which no project rule judges: a comment on HIDDEN's session's conversation file
-// (hiddenFile), which names SEEN's issue and SEEN's project document. The comment is of no
-// project, so its own kind's rule decides it (refs.SeenNode through seenNodes, the file's
-// conversation by access.ItemOwnerClause): sightControl, who sees that session, reads it in SEEN's
-// issue's linked_from and in the document's referenced_by, in both versions, and sightOutsider,
-// who does not, reads neither. SEEN's issue's referenced_by_count equals the length of its
-// linked_from for each of them, since both judge a source of no project by the same rule.
+// reads answer, which no project rule judges: HIDDEN's session's conversation file (hiddenFile),
+// which mentions SEEN's issue and SEEN's project document. The file belongs to no project, so its
+// own kind's rule decides it (refs.SeenNode through seenNodes, the file's conversation by
+// access.DocumentClause): sightControl, who sees that session, reads it in SEEN's issue's
+// linked_from and in the document's referenced_by, in both versions, and sightOutsider, who does
+// not, reads neither. SEEN's issue's referenced_by_count equals the length of its linked_from for
+// each of them, since both judge a source of no project by the same rule.
+//
+// The two mentions are seeded as the rows the indexer writes, because no route writes a mention
+// from a row of no project: a conversation file takes no comment and no ask (400
+// ARTIFACT_AGENT_OWNED), and a direct message, the other conversation row, writes no mention at
+// all (refs/item_blocks.go: "A direct message passes no located mentions and holds none").
 //
 // Controls, each a scratch change that fails the test:
 //   - in seenReferences, keep every link of no project (write `return false` in link's first
-//     arm): the outsider reads the comment, and the test fails at "the outsider reads SEEN's
-//     issue's linked_from naming the comment on HIDDEN's session's file";
-//   - in seenReferencedBy, do the same: the test fails at "the outsider reads SEEN's document's
-//     referenced_by naming it";
+//     arm): the outsider reads the file, and the test fails at "the outsider reads
+//     /api/v1/issues/SEEN-1/references naming HIDDEN's session's file";
+//   - in seenReferencedBy, do the same: the test fails at "the outsider reads
+//     /api/v1/artifacts/<SEEN's document>/references naming" it;
 //   - in seenReferences, drop every link of no project (write `return true`): the control reads
-//     none, and the count no longer equals the list, which fails at "SEEN's issue's
+//     none, and the count no longer matches its list, which fails at "SEEN's issue's
 //     referenced_by_count is 1 and its linked_from holds 0 rows".
 func TestAReferenceRowOfNoProjectIsJudgedByItsOwnKind(t *testing.T) {
 	t.Parallel()
-	var fileComment string
 	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{}), func(f *sightFixture) {
-		written := dispatchRequest(t, f.rig.handler, http.MethodPost, "/api/v1/artifacts/"+f.hiddenFile+"/comments",
-			map[string]any{"body": "Of dispatch://" + f.seen.issue + " and " + f.refsDocumentRef(f.seen) + "."}, "alice")
-		if written.Code != http.StatusCreated {
-			t.Fatalf("comment on HIDDEN's session's file: %d %s", written.Code, written.Body.String())
+		for _, target := range [][2]string{
+			{"issue", f.seen.issue},
+			{"artifact", f.lookup(`select ref_key from artifacts where id::text = $1`, f.seen.document)},
+		} {
+			seedExec(t, f.rig.database, "the file's mention of "+target[1], `
+				insert into refs (from_kind, from_id, to_kind, to_id, kind)
+				values ('artifact', $1, $2, $3, 'mentions')`, f.hiddenFile, target[0], target[1])
 		}
-		fileComment = decodeBody[model.Comment](t, written).ID
 	})
-	// The comment is a row of no project: its file is its session's, and no project holds it.
-	if project := f.lookup(`select coalesce(a.project_key, '') from comments c join artifacts a on a.id = c.artifact_id
-		where c.id = $1::uuid`, fileComment); project != "" {
-		t.Fatalf("the comment on HIDDEN's session's file is of project %q, want a row of no project", project)
+	// The file is a row of no project: it is its session's conversation, and no project holds it.
+	file := f.lookup(`select ref_key from artifacts where id::text = $1 and project_key is null and issue_key is null`, f.hiddenFile)
+	if file == "x" {
+		t.Fatalf("HIDDEN's session's file %s is no row of a conversation alone", f.hiddenFile)
 	}
 
 	read := func(target, login string) string {
@@ -798,11 +799,11 @@ func TestAReferenceRowOfNoProjectIsJudgedByItsOwnKind(t *testing.T) {
 		"/api/v1/artifacts/" + f.seen.document + "/references",
 		"/api/v2/artifacts/" + f.seen.document + "/references?direction=in",
 	} {
-		if body := read(target, sightControl); !strings.Contains(body, fileComment) {
-			t.Errorf("the control reads %s without the comment on HIDDEN's session's file %s: %s", target, fileComment, body)
+		if body := read(target, sightControl); !strings.Contains(body, file) {
+			t.Errorf("the control reads %s without HIDDEN's session's file %s: %s", target, file, body)
 		}
-		if body := read(target, sightOutsider); strings.Contains(body, fileComment) {
-			t.Errorf("the outsider reads %s naming the comment on HIDDEN's session's file %s: %s", target, fileComment, body)
+		if body := read(target, sightOutsider); strings.Contains(body, file) {
+			t.Errorf("the outsider reads %s naming HIDDEN's session's file %s: %s", target, file, body)
 		}
 	}
 

@@ -602,15 +602,21 @@ const (
 func seedSeenTreeAndBoard(t *testing.T, f *sightFixture) {
 	t.Helper()
 	underP0 := orgIssueKey(t, f, orgSeenUnderP0Title)
+	// SEEN may already hold an architecture source, which another seed of the same fixture writes
+	// (seedHiddenReads): its id is the sequence's, and a second source of an id of this seed's own
+	// choosing would collide with it. So this seed writes one only where SEEN holds none, and the
+	// component takes the source the project holds, whichever seed wrote it.
 	for what, statement := range map[string]string{
-		"SEEN's architecture source": `insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
-			values ($1, 1, 'acme/seen-model', 'main', 1, '{"kind":"system","id":"test"}')`,
+		"SEEN's architecture source": `insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
+			select $1, 'acme/seen-model', 'main', 1, '{"kind":"system","id":"test"}'
+			where not exists (select from architecture_sources where project_key = $1)`,
 		"SEEN's architecture snapshot": `insert into architecture_snapshots (project_key, commit, files) values ($1, 'c1', '{}')`,
 	} {
 		seedExec(t, f.rig.database, what, statement, sightSeen)
 	}
 	seedExec(t, f.rig.database, "SEEN's component", `insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
-		select project_key, 'core', 'Core', '', null, id, 1 from architecture_snapshots where project_key = $1`, sightSeen)
+		select s.project_key, 'core', 'Core', '', null, s.id, (select min(a.id) from architecture_sources a where a.project_key = s.project_key)
+		from architecture_snapshots s where s.project_key = $1 and s.commit = 'c1'`, sightSeen)
 	seedExec(t, f.rig.database, "attach the issue", `insert into issue_components (issue_key, mode, reason) values ($1, 'explicit', null)`, underP0)
 	seedExec(t, f.rig.database, "attach the issue to core", `insert into issue_component_members (issue_key, project_key, component_id)
 		values ($1, $2, 'core')`, underP0, sightSeen)
