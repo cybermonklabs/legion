@@ -617,14 +617,20 @@ type RequestReady struct {
 // under way, is let go, the recorded session kept, and the claim left queued, for the desired
 // state's next start to launch. Reason is why, for the line the end logs; nothing records it. A
 // claim in a turn, or in a compaction, is not ended: the request changes nothing and answers
-// ErrInTurn, a wait, so the outbox row that asked retries it on its backoff. A claim that runs
-// nothing answers nil. Pause is the project pause this end is for (store.Pause.ID), 0 for an end
-// of no pause: an end that names a pause which is no longer the open one ends nothing and answers
-// ErrPauseEnded, decided under the lock (pauseEnded).
+// ErrInTurn, a wait, so the outbox row that asked retries it on its backoff — unless the end cuts
+// turns (CutsTurn). A claim that runs nothing answers nil. Pause is the project pause this end is
+// for (store.Pause.ID), 0 for an end of no pause: an end that names a pause which is no longer the
+// open one ends nothing and answers ErrPauseEnded, decided under the lock (pauseEnded).
+//
+// CutsTurn is the end of a claim of an issue a move to backlog paused: the move freezes every
+// writer of its issue within seconds, so the end cuts a running turn off as an asked stop does,
+// its task taken back interrupted for the next launch, rather than waiting for the turn's end.
+// Every other end leaves it false and keeps the turn.
 type RequestEnd struct {
-	Claim  claim.Token
-	Reason string
-	Pause  int64
+	Claim    claim.Token
+	Reason   string
+	Pause    int64
+	CutsTurn bool
 }
 
 // RequestFreshSession is an asker's fresh session of an agent (freshSessionOf): one decision that

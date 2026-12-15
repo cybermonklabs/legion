@@ -71,6 +71,49 @@ func TestTheDaemonsEndOfAClaimInATurnChangesNothing(t *testing.T) {
 	h.wantCalls("Suspend", stops+1)
 }
 
+// A backlog move freezes every writer of its issue within seconds (row 30 of the 2026-12-15
+// design), so its end cuts a running turn off (RequestEnd.CutsTurn), as an asked stop does: the
+// process is stopped now, the turn's task goes back interrupted and unconfirmed for the next
+// launch, the session is kept and the claim queued, and the record tells the next process its turn
+// was cut off. The control row is the same end without CutsTurn, which keeps the turn (ErrInTurn).
+func TestABacklogsEndCutsTheRunningTurnOff(t *testing.T) {
+	t.Parallel()
+	for _, cuts := range []bool{true, false} {
+		t.Run(map[bool]string{true: "a backlog's end", false: "control: another end"}[cuts], func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateWorking)
+			stops := len(h.calls("Suspend"))
+
+			err := h.handle(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog", CutsTurn: cuts})
+
+			if !cuts {
+				if !errors.Is(err, ErrInTurn) {
+					t.Fatalf("an end that keeps the turn = %v, want ErrInTurn", err)
+				}
+				h.wantState(StateWorking)
+				h.wantCalls("Suspend", stops)
+				return
+			}
+			if err != nil {
+				t.Fatalf("a backlog's end of a claim in a turn = %v, want the session ended now", err)
+			}
+			h.wantState(StateQueued)
+			h.wantCalls("Suspend", stops+1)
+			got := h.claim()
+			if got.Session != session || got.Locator != nil {
+				t.Fatalf("the ended claim records session %q and process %+v, want the session kept and no process", got.Session, got.Locator)
+			}
+			if p := got.Pending; p == nil || !p.Interrupted || !p.ConfirmedAt.IsZero() {
+				t.Fatalf("the turn's task after the cut is %+v, want it taken back interrupted and unconfirmed", p)
+			}
+			if e := got.EndedWork; !e.Turn {
+				t.Fatalf("the end records %+v, want the turn it cut off", e)
+			}
+		})
+	}
+}
+
 // An end of a launch whose agent is not ready lands at once (85b18d4c): the launched process is
 // stopped and the claim queued, so a backlog's stop returns the issue's slot though the agent
 // never comes up. It waits for no ready, in each state a launch under way passes through.

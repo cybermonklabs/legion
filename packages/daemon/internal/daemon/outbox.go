@@ -4663,8 +4663,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// A claim in a turn is not cut off: the end answers supervise.ErrInTurn, changing nothing,
 		// and the row asks again on its backoff. A launch under way stops at once, so a backlog's
-		// slot returns without waiting for an agent that has run no turn of the issue's work.
-		if err := machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: payload.Reason}); err != nil {
+		// slot returns without waiting for an agent that has run no turn of the issue's work. The
+		// end of a claim of an issue whose backlog save is made cuts its turn off
+		// (supervise.RequestEnd.CutsTurn): a move to backlog freezes every writer of its issue.
+		if err := machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: payload.Reason, CutsTurn: issue.StoppedForBacklog()}); err != nil {
 			if errors.Is(err, supervise.ErrInTurn) {
 				return routineWaiting{err: fmt.Errorf("end claim %s: %w", token, err)}
 			}

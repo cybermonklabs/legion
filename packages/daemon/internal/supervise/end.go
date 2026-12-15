@@ -29,7 +29,10 @@ var ErrPauseEnded = errors.New("the pause this end names has ended, so nothing w
 // the line it logs.
 //
 // A claim in a turn, or in a compaction, is not ended: the request answers ErrInTurn and changes
-// nothing. The one claim stored working that is ended here is the one no process stands behind,
+// nothing — unless the end cuts turns (RequestEnd.CutsTurn, a backlog's end): the turn's task is
+// taken back interrupted, as a death in a turn takes it back, and the process stopped now, so the
+// next launch is told the turn it was in was cut off. The one claim stored working that every end
+// ends is the one no process stands behind,
 // whose last report of the process it records found it gone and whose relaunch never ran
 // (processGone, Claim.ProcessGone, which states the two windows that leave one): the turn the
 // dead process was running ended with it, and there is nothing left to cut off
@@ -57,6 +60,15 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		return fmt.Errorf("end %s for pause %d: %w", m.claim.Token, request.Pause, ErrPauseEnded)
 	}
 	if m.claim.State == StateWorking {
+		if !m.deadTurn() && request.CutsTurn {
+			m.log.Info("supervise: the end cuts the claim's turn off: a move to backlog freezes its issue's writers", "reason", reason)
+			if m.compacting == nil {
+				if err := m.interrupted(ctx, "the daemon ended the session in its turn: the issue moved to backlog", ordinaryEnd); err != nil {
+					return fmt.Errorf("take back the task of %s before its end: %w", m.claim.Token, err)
+				}
+			}
+			return m.endNow(ctx)
+		}
 		if !m.deadTurn() {
 			m.log.Info("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing", "reason", reason)
 			return ErrInTurn
