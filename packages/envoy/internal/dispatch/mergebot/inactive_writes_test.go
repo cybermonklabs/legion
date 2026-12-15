@@ -65,12 +65,6 @@ func (w *modeWritePaths) CompleteCheck(context.Context, string, int64, string, s
 	w.requests = append(w.requests, "check-run complete")
 	return nil
 }
-func (w *modeWritePaths) StartCI(context.Context, string, string, string, string) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.requests = append(w.requests, "CI start")
-	return nil
-}
 func (w *modeWritePaths) CancelCI(context.Context, string, int64) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()

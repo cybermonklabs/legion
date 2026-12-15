@@ -202,9 +202,9 @@ func TestMergeBotGroupCheckDispatchFailsEarlierPart(t *testing.T) {
 	}
 }
 
-// In dispatch CI mode, a final merge group whose tree no passed staging tested, or whose members
-// are still unbound after MembershipGrace, gets its own CI through the staging route's dispatch,
-// and merge-bot follows that run's attempt-1 ci-ok (dispatch) at the group's head.
+// A final merge group whose tree no passed staging tested, or whose members are still unbound
+// after MembershipGrace, gets its own CI through the staging route's dispatch, and merge-bot
+// follows that run's attempt-1 ci-ok (dispatch) at the group's head.
 func TestMergeBotGroupCheckDispatchRunsCIOnAnUntestedTree(t *testing.T) {
 	for _, scenario := range []string{"different_tree", "no_tested_staging", "unbound_after_grace"} {
 		for _, outcome := range []struct{ name, ciOK, head, want string }{
