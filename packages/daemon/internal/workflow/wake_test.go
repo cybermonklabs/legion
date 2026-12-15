@@ -394,8 +394,8 @@ func TestASettlementWakeListsTheHeadsChecksAndTheirApps(t *testing.T) {
 	rig.apply("settled", fact)
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
 	task := wakeStarts(t, rig.pool)[0].Task
-	if summary := strings.TrimSuffix(WakeTask(pods.WakeChecks, settlementDetail(fact), StoppedByRelease), "."); !strings.HasPrefix(task, summary) {
-		t.Fatalf("the woken role's task = %q, want it to open with what the settlement came to, %q", task, summary)
+	if summary, _, _ := strings.Cut(task, listedChecksLead); summary != strings.TrimSuffix(WakeTask(pods.WakeChecks, settlementDetail(fact), StoppedByRelease), ".") {
+		t.Fatalf("the woken role's task opens %q, want what the settlement came to and then its list", summary)
 	}
 	checks, checksLeft, statuses, statusesLeft := readListed(t, task)
 	wantChecks := []listedCheck{
@@ -474,6 +474,32 @@ func TestASettlementWakeBoundsTheStatusesAfterTheFailedChecks(t *testing.T) {
 	}
 	if !strings.HasSuffix(task, listedStatusesEnd+".") {
 		t.Fatalf("the woken role's task ends %q, want the list's last sentence", task[len(task)-200:])
+	}
+}
+
+// The task's summary names the failed commit statuses the record keeps for the head once the
+// settlement applied, the ones its list names: a settlement that carries an older state of a
+// context than the one kept says nothing of that older state in either.
+func TestASettlementWakesSummaryAndListAgreeOnTheStatuses(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
+		Branch: "legion/LEGION-208", HeadSHA: "head1", CheckedHead: "head1", Generation: 1, Snapshot: "head1-1",
+		CheckRuns: []record.AttemptRun{{Name: "build", ID: 1, Head: "head1", Conclusion: record.RunSucceeded}},
+		Failing:   []string{}, Cancelled: []string{}, Statuses: []record.CommitStatus{keptStatus("deploy", record.CommitStatusSuccess, 2, "head1")}})
+	fact := laterSettlement("head1", 2, "build")
+	fact.Statuses = []record.CommitStatus{status("deploy", record.CommitStatusFailure, 1)}
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	kept := fact
+	kept.Statuses = []record.CommitStatus{keptStatus("deploy", record.CommitStatusSuccess, 2, "head1")}
+	summary, _, _ := strings.Cut(task, listedChecksLead)
+	if want := strings.TrimSuffix(WakeTask(pods.WakeChecks, settlementDetail(kept), StoppedByRelease), "."); summary != want {
+		t.Fatalf("the woken role's task opens %q, want the summary of the kept statuses, %q", summary, want)
+	}
+	if _, _, statuses, _ := readListed(t, task); !slices.Equal(statuses, []listedStatus{{context: "deploy", state: string(record.CommitStatusSuccess)}}) {
+		t.Fatalf("the task lists the statuses %+v, want deploy's kept success", statuses)
 	}
 }
 

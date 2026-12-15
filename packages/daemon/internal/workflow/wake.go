@@ -622,24 +622,20 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if len(roles) == 0 {
 		return nil, nil
 	}
-	// A list of commit statuses the decoder could not read names none, and the pull request keeps
-	// the statuses it holds for the head when the settlement is applied, since a context a
-	// settlement leaves out stays as it is kept (classify.ApplySettlement), so the task names the
-	// failed ones of those, as the CI message does.
-	if fact.StatusesUnread {
-		fact.Statuses = keptStatuses(*pr, fact.HeadSHA)
-	}
-	// The task names the checks failing and cancelled as the record reads them once the settlement
-	// applies (classify.ApplySettlement), which is what the CI message names too (settledChecks),
-	// rather than the settlement's own lists. The two differ where the settlement is a part of the
-	// head's CI: a check whose latest run GitHub skipped, beside an older run of it that failed -
-	// a pull_request run that skips a job a dispatched run of the same head ran - is failing in the
-	// record and in no list of the settlement, which names it skipped; a failure the settlement
-	// does not report at all stands in the record; and a newer run an earlier settlement reported
-	// decides its name whatever list this one gives it. A worker woken by the settlement reads the
-	// task and not the CI message (tellChecks leaves it out), so the task must not say a check
-	// the head still fails passed or was skipped.
-	fact.Failing, fact.Cancelled = settled.Failing, settled.Cancelled
+	// The task names the checks failing and cancelled, and the failed commit statuses, as the
+	// record reads them once the settlement applies (classify.ApplySettlement), which is what its
+	// list and the CI message name too (ciListed), rather than the settlement's own lists. The two
+	// differ where the settlement is a part of the head's CI: a check whose latest run GitHub
+	// skipped, beside an older run of it that failed - a pull_request run that skips a job a
+	// dispatched run of the same head ran - is failing in the record and in no list of the
+	// settlement, which names it skipped; a failure the settlement does not report at all stands in
+	// the record; a newer run an earlier settlement reported decides its name whatever list this one
+	// gives it; a status the settlement carries older than the one kept for its context does not
+	// replace it; and a settlement whose statuses the decoder could not read names none, while the
+	// record keeps those it held. A worker woken by the settlement reads the task and not the CI
+	// message (tellChecks leaves it out), so the task must not say a check the head still fails
+	// passed or was skipped, nor name a status state beside another for the same context.
+	fact.Failing, fact.Cancelled, fact.Statuses = settled.Failing, settled.Cancelled, keptStatuses(settled, fact.HeadSHA)
 	// The claim a role's wake brings back is the claim of the worker on that role's step
 	// (record.WorkerClaim, over one read of the issue's phases rows), which for the architect, whose
 	// row runs no step, is its own. A claim that works the steps of two of the roles is woken once.
@@ -748,9 +744,9 @@ func acceptanceSettled(fact intake.PullRequestChecks, number int, issue string) 
 // check` when it names neither. A woken role's fact names them as the record reads them once the
 // settlement applied (wakeOnSettlement), so a check whose latest run GitHub skipped and whose
 // older run failed is named failed, not skipped. After either of the first two it names each failed
-// commit status of fact.Statuses (record.CommitStatus.Failed), in context order: the
-// settlement's own, or, where the decoder could not read its list, the ones the pull request keeps
-// for the head (wakeOnSettlement). A settlement that names a failed status and neither a failed
+// commit status of fact.Statuses (record.CommitStatus.Failed), in context order: for a woken role,
+// the ones the record keeps for the head once the settlement applied (wakeOnSettlement), which are
+// the ones the task's list names. A settlement that names a failed status and neither a failed
 // nor a cancelled check run says the head passed every check run and then names the statuses,
 // since the head did not pass every check. With no failed status the text is the one it was before
 // the daemon read statuses.
