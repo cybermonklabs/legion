@@ -914,14 +914,19 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 				"dashboard_assets":       {primaryKey: []string{"path"}, rows: []string{row(t, map[string]any{"path": "/a.js", "size": 1})}},
 				"server_build_announcements": {primaryKey: []string{"seq"},
 					rows: []string{row(t, map[string]any{"seq": 1, "commit": hCommit, "published_at": nil})}},
-				"issue_facts_cursor": {primaryKey: []string{"name"},
-					rows: []string{row(t, map[string]any{"name": "events", "position": 41, "updated_at": at(-5 * time.Minute)})}},
-				"search_text_versions_fill": {primaryKey: []string{"id"},
-					rows: []string{row(t, map[string]any{"id": 1, "event_id": 41, "holder": "h1", "token": "t1", "rules": 3, "updated_at": at(-5 * time.Minute)})}},
-				"suggestion_outcome_cursor": {primaryKey: []string{"singleton"}, rows: []string{row(t, map[string]any{"singleton": true, "event_id": 39})}},
+				"issue_facts_cursor": {primaryKey: []string{"name"}, rows: []string{
+					row(t, map[string]any{"name": "events", "position": 41, "at": nil, "updated_at": at(-5 * time.Minute)}),
+					row(t, map[string]any{"name": recoveryFactsAheadCursor, "position": 0, "at": at(-5 * time.Minute), "updated_at": at(-5 * time.Minute)}),
+					row(t, map[string]any{"name": "stamped_builds_roll", "position": 0, "at": at(-5 * time.Minute), "updated_at": at(-5 * time.Minute)}),
+				}},
+				"search_text_versions_fill": {primaryKey: []string{"id"}, rows: []string{row(t, map[string]any{
+					"id": 1, "event_id": 41, "event_at": at(-5 * time.Minute), "reach": at(-5 * time.Minute), "holder": "h1", "token": "t1", "rules": 3,
+					"updated_at": at(-5 * time.Minute),
+				})}},
+				"suggestion_outcome_cursor": {primaryKey: []string{"singleton"}, rows: []string{row(t, map[string]any{"singleton": true, "event_id": 41})}},
 				"write_suggestions": {primaryKey: []string{"id"}, rows: []string{
-					row(t, map[string]any{"id": "w1", "swept": false, "outcome": "none"}),
-					row(t, map[string]any{"id": "w2", "swept": true, "outcome": "none"}),
+					row(t, map[string]any{"id": "w1", "swept": true, "outcome": "ignored"}),
+					row(t, map[string]any{"id": "w2", "swept": true, "outcome": "acted_on"}),
 				}},
 				"meaning_vectors":         {partitioned: true, schema: map[string]map[string]string{"column": {"project_key": "text not null"}}},
 				"meaning_vectors_default": {primaryKey: []string{"id"}, partitionOf: "meaning_vectors"},
@@ -960,8 +965,9 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 				// migrations recorded and their additions made, each added column null in every row,
 				// the killed process's registry rows pruned and its own added, the keyword fill's hold
 				// taken, a pass of a lease the exercise does not hold, its display tree build, its
-				// dashboard build, its announcement, the cursors stamped and moved, a suggestion swept,
-				// the tables its migrations create and a partition the index build loop creates.
+				// dashboard build, its announcement, the Legion facts cursors stamped, the keyword fill's
+				// cursor row held and its reach moved, the tables its migrations create and a partition
+				// the index build loop creates.
 				startup := func(t *testing.T) startupInputs {
 					in := base(t)
 					for _, name := range expectation.Migrations {
@@ -1014,20 +1020,25 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 					in["dashboard_build_assets"].rows = append(in["dashboard_build_assets"].rows, row(t, map[string]any{"build": "r-build", "path": "/b.js"}))
 					in["dashboard_assets"].rows = append(in["dashboard_assets"].rows, row(t, map[string]any{"path": "/b.js", "size": 2}))
 					in["server_build_announcements"].rows = append(in["server_build_announcements"].rows, row(t, map[string]any{"seq": 2, "commit": commit, "published_at": nil}))
-					in["issue_facts_cursor"].rows[0] = with(t, in["issue_facts_cursor"].rows[0], "updated_at", at(0))
-					stamped := with(t, with(t, in["search_text_versions_fill"].rows[0], "holder", "r1"), "token", "t2")
-					in["search_text_versions_fill"].rows[0] = with(t, stamped, "updated_at", at(0))
-					in["suggestion_outcome_cursor"].rows[0] = with(t, in["suggestion_outcome_cursor"].rows[0], "event_id", 41)
-					in["write_suggestions"].rows[0] = with(t, in["write_suggestions"].rows[0], "swept", true)
+					for i, line := range in["issue_facts_cursor"].rows {
+						in["issue_facts_cursor"].rows[i] = with(t, line, "updated_at", at(-30*time.Second))
+					}
+					in["issue_facts_cursor"].rows[1] = with(t, in["issue_facts_cursor"].rows[1], "at", at(-30*time.Second))
+					held := with(t, with(t, in["search_text_versions_fill"].rows[0], "holder", "r1"), "reach", at(-2*time.Second))
+					in["search_text_versions_fill"].rows[0] = with(t, held, "updated_at", at(-30*time.Second))
 					for _, table := range expectation.RecoveryOnly {
 						in[table] = &startupFixture{primaryKey: []string{"id"}, rows: []string{row(t, map[string]any{"id": 1})}}
 					}
 					in["meaning_vectors_rcv"] = &startupFixture{primaryKey: []string{"id"}, partitionOf: "meaning_vectors"}
 					return in
 				}
+				// The before snapshot is read a minute before the after one, so a stamp of the
+				// startup's falls between the two.
 				changesOf := func(t *testing.T, expectation recoveryStartupExpectation, before, after startupInputs) []string {
 					t.Helper()
-					return recoveryStartupChanges(newRecoveryStartupContext(commit, expectation, snapshot(t, before), snapshot(t, after)))
+					old := snapshot(t, before)
+					old.Now = now.Add(-time.Minute)
+					return recoveryStartupChanges(newRecoveryStartupContext(commit, expectation, old, snapshot(t, after)))
 				}
 				if changes := changesOf(t, recoveryStartupExpectation{}, base(t), base(t)); len(changes) != 0 {
 					t.Fatalf("two equal snapshots differ: %v", changes)
@@ -1131,11 +1142,22 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 						after: add("server_build_announcements", map[string]any{"seq": 3, "commit": otherCommit, "published_at": nil})},
 					control{name: "earlier-row-published", table: "server_build_announcements", after: set("server_build_announcements", 0, "published_at", at(0))},
 					control{name: "position-moved", table: "issue_facts_cursor", after: set("issue_facts_cursor", 0, "position", 42)},
+					control{name: "events-at-set", table: "issue_facts_cursor", after: set("issue_facts_cursor", 0, "at", at(-30*time.Second))},
+					control{name: "ahead-at-moved-backward", table: "issue_facts_cursor", after: set("issue_facts_cursor", 1, "at", at(-10*time.Minute))},
+					control{name: "ahead-at-past-the-after-snapshot", table: "issue_facts_cursor", after: set("issue_facts_cursor", 1, "at", at(time.Second))},
+					control{name: "stamped-before-the-before-snapshot", table: "issue_facts_cursor", after: set("issue_facts_cursor", 0, "updated_at", at(-2*time.Minute))},
+					control{name: "roll-at-moved", table: "issue_facts_cursor", after: set("issue_facts_cursor", 2, "at", at(-30*time.Second))},
 					control{name: "event-id-moved", table: "search_text_versions_fill", after: set("search_text_versions_fill", 0, "event_id", 42)},
-					control{name: "moved-backward", table: "suggestion_outcome_cursor", after: set("suggestion_outcome_cursor", 0, "event_id", 38)},
-					control{name: "past-the-newest-event", table: "suggestion_outcome_cursor", after: set("suggestion_outcome_cursor", 0, "event_id", 99)},
+					control{name: "event-at-moved", table: "search_text_versions_fill", after: set("search_text_versions_fill", 0, "event_at", at(-30*time.Second))},
+					control{name: "reach-within-the-margin-of-the-after-snapshot", table: "search_text_versions_fill",
+						after: set("search_text_versions_fill", 0, "reach", at(-recoveryStartupReachMargin/2))},
+					control{name: "reach-moved-backward", table: "search_text_versions_fill", after: set("search_text_versions_fill", 0, "reach", at(-10*time.Minute))},
+					control{name: "token-changed", table: "search_text_versions_fill", after: set("search_text_versions_fill", 0, "token", "t2")},
+					control{name: "holder-of-no-fill-hold", table: "search_text_versions_fill", after: set("search_text_versions_fill", 0, "holder", "h9")},
+					control{name: "rules-changed", table: "search_text_versions_fill", after: set("search_text_versions_fill", 0, "rules", 2)},
+					control{name: "cursor-moved", table: "suggestion_outcome_cursor", after: set("suggestion_outcome_cursor", 0, "event_id", 40)},
 					control{name: "swept-true-to-false", table: "write_suggestions", after: set("write_suggestions", 1, "swept", false)},
-					control{name: "outcome-changed", table: "write_suggestions", after: set("write_suggestions", 0, "outcome", "followed")},
+					control{name: "outcome-changed", table: "write_suggestions", after: set("write_suggestions", 0, "outcome", "overridden")},
 					control{name: "table-no-expectation-creates", table: "control_new", after: func(t *testing.T, in startupInputs) {
 						in["control_new"] = &startupFixture{primaryKey: []string{"id"}}
 					}},
@@ -1184,6 +1206,42 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+	t.Run("owed-at-stop", func(t *testing.T) {
+		none := recoveryOwed{}
+		for _, entry := range recoveryOwedAtStop {
+			none[entry.work] = 0
+		}
+		if names := none.names(); len(names) != 0 {
+			t.Fatalf("a drained database was named as owing %v", names)
+		}
+		for _, entry := range recoveryOwedAtStop {
+			owed := maps.Clone(none)
+			owed[entry.work] = 2
+			if names := owed.names(); !slices.Equal(names, []string{entry.work + ": 2"}) {
+				t.Errorf("a database whose %s owes two rows was named as owing %v", entry.work, names)
+			}
+		}
+		all := maps.Clone(none)
+		for work := range all {
+			all[work] = 1
+		}
+		if names := all.names(); len(names) != len(recoveryOwedAtStop) || !slices.IsSorted(names) {
+			t.Errorf("every work owing a row was named as %v, not each once in name order", names)
+		}
+	})
+	t.Run("live-registry-rows", func(t *testing.T) {
+		rows := []recoveryRegistryRow{
+			{Instance: "0195d1a0-3242-7000-8000-0000000000b1", Commit: "c4e89ca54fe3c57179dc6560543df4f02b3ec28b", Age: recoveryStartupLiveWindow - time.Second},
+			{Instance: "0195d1a0-3242-7000-8000-0000000000b2", Commit: "6cece6d2631cdcae657df24b08c873a9acc6e08d", Age: recoveryStartupLiveWindow},
+		}
+		live := recoveryLiveRegistryRows(rows)
+		if len(live) != 1 || !strings.Contains(live[0], rows[0].Instance) || !strings.Contains(live[0], rows[0].Commit) {
+			t.Errorf("a row that beat within the live window was not named alone, with its instance and commit: %v", live)
+		}
+		if live := recoveryLiveRegistryRows(rows[1:]); len(live) != 0 {
+			t.Errorf("a row that last beat a live window ago was named live: %v", live)
 		}
 	})
 }
@@ -3660,6 +3718,21 @@ const recoveryStartupFillHold = "search-text-versions-fill"
 // (processes.PruneAge): the rows of the processes the seeds kill, which never deregister.
 const recoveryStartupPruneAge = 10 * time.Minute
 
+// recoveryFactsAheadCursor is the row of issue_facts_cursor that holds the observations read ahead,
+// whose at is the moment of the page that read them (legionfacts/consumer.go observationsAheadCursor).
+const recoveryFactsAheadCursor = "legion_observations_ahead"
+
+// recoveryStartupReachMargin is the keyword fill's reach margin, how far before its batch's clock
+// the reach it computes stands at most (store/text_versions.go textVersionsReachMargin).
+const recoveryStartupReachMargin = time.Second
+
+// recoveryStartupLiveWindow is how recent a heartbeat keeps a registry row live (processes.go:67,
+// LiveWindow, at H and R). The target's Legion facts pass counts a live row of another stamped build
+// as a roll and stamps the roll row of issue_facts_cursor (legionfacts/scope.go:182-232 at R), and
+// a row the seeds' killed processes leave beats no more, so it is live for this long after its last
+// beat.
+const recoveryStartupLiveWindow = 15 * time.Second
+
 // recoveryStartupSchemaSQL reads the schema of table $1 of schema public as entries (kind, name,
 // definition): each column with its type, not null, default, identity and generation, and each
 // constraint, index and trigger. An internal trigger, which a foreign key puts on both of its
@@ -3890,10 +3963,10 @@ func recoveryStartupChangedColumns(was, is map[string]json.RawMessage, addedColu
 }
 
 // recoveryStartupContext is what the allowances judge a row change by: the recovery commit and its
-// expectation, both snapshots, what the after snapshot holds of the target's own (the registry
+// expectation, both snapshots, and what the after snapshot holds of the target's own: the registry
 // instances added under the recovery commit, every instance registered after the startup, the
-// dashboard builds added under the recovery commit and their assets), and the newest event's id in
-// either snapshot, so a change to events itself fails as that alone.
+// dashboard builds added under the recovery commit and their assets, and the holder of the keyword
+// fill's hold, "" where it holds none.
 type recoveryStartupContext struct {
 	commit        string
 	expectation   recoveryStartupExpectation
@@ -3902,7 +3975,7 @@ type recoveryStartupContext struct {
 	registered    map[string]bool
 	builds        map[string]bool
 	assets        map[string]bool
-	newestEvent   int64
+	fillHolder    string
 }
 
 func newRecoveryStartupContext(commit string, expectation recoveryStartupExpectation, before, after recoveryStartupSnapshot) *recoveryStartupContext {
@@ -3926,9 +3999,9 @@ func newRecoveryStartupContext(commit string, expectation recoveryStartupExpecta
 			c.assets[recoveryStartupString(columns, "path")] = true
 		}
 	}
-	for _, row := range slices.Concat(before.Tables["events"].Rows, after.Tables["events"].Rows) {
-		if id, ok := recoveryStartupInt(recoveryStartupDecode(row), "id"); ok && id > c.newestEvent {
-			c.newestEvent = id
+	for _, row := range after.Tables["duty_holds"].Rows {
+		if columns := recoveryStartupDecode(row); recoveryStartupString(columns, "name") == recoveryStartupFillHold {
+			c.fillHolder = recoveryStartupString(columns, "holder")
 		}
 	}
 	return c
@@ -3952,6 +4025,20 @@ func recoveryStartupInt(row map[string]json.RawMessage, column string) (int64, b
 func recoveryStartupTime(row map[string]json.RawMessage, column string) (time.Time, bool) {
 	at, err := time.Parse(time.RFC3339Nano, recoveryStartupString(row, column))
 	return at, err == nil
+}
+
+// recoveryStartupMovedWithin reports whether d moved column forward, from null or an earlier time,
+// to a time no earlier than from and no later than to.
+func recoveryStartupMovedWithin(d recoveryStartupDelta, column string, from, to time.Time) bool {
+	is, ok := recoveryStartupTime(d.After, column)
+	if !ok || is.Before(from) || is.After(to) {
+		return false
+	}
+	if string(d.Before[column]) == "null" {
+		return true
+	}
+	was, had := recoveryStartupTime(d.Before, column)
+	return had && !is.Before(was)
 }
 
 // recoveryStartupOnly reports whether columns names only columns of allowed.
@@ -3987,11 +4074,12 @@ var recoveryStartupSideAllowance = recoveryStartupAllowance{
 // the prune of rows ten minutes stale (processes.go Register and prune), the keyword fill's hold
 // (textversions), the passes of the leased loops the exercise does not hold (duty.Exclusive), its
 // display tree build (texttreefill.RecordBuild), its dashboard build (dashboard.Publish), its build
-// announcement (startup.Announcer), the Legion facts consumer's cursor stamps, the keyword fill's
-// hold on its cursor row, and the suggestion outcome pass's cursor and swept marks. Every other
-// table must keep its rows. The registry admits a process before it serves (registry.go
-// joinRegistry), so the target's /healthz answer stands for its own registry row; the allowance
-// takes no second one.
+// announcement (startup.Announcer), the stamps of its Legion facts pass, and the keyword fill's
+// hold on its cursor row with the reach its batch stores. Every other table must keep its rows:
+// the work H owes is drained before H stops (recoveryOwedAtStop), and the target starts only once
+// no row of another build is live in the registry (recoveryLiveRegistryRows), so its facts pass
+// finds no roll. The registry admits a process before it serves (registry.go joinRegistry), so the
+// target's /healthz answer stands for its own registry row; the allowance takes no second one.
 var recoveryStartupAllowances = map[string]recoveryStartupAllowance{
 	"schema_migrations": {
 		rule: "rows added only for the expectation's migrations",
@@ -4072,34 +4160,57 @@ var recoveryStartupAllowances = map[string]recoveryStartupAllowance{
 			return d.Before == nil && recoveryStartupString(d.After, "commit") == c.commit
 		},
 	},
+	// A pass writes every row (legionfacts/feeds.go:981-1000 at R): each row's updated_at, and the
+	// at of the observations read ahead, are the moments of the target's pages (consumer.go:716-731);
+	// every position, the change cursor's at (the time of the change at its seq) and the roll row's
+	// at (the moment of a page that found a roll) move only for work H left or a roll.
 	"issue_facts_cursor": {
-		rule: "updated_at stamped",
+		rule: "updated_at, and the at of " + recoveryFactsAheadCursor + ", moved forward to a time between the snapshots",
 		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
-			return d.Before != nil && d.After != nil && recoveryStartupOnly(d.Columns, "updated_at")
-		},
-	},
-	"search_text_versions_fill": {
-		rule: "the hold columns holder and token, and updated_at, written",
-		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
-			return d.Before != nil && d.After != nil && recoveryStartupOnly(d.Columns, "holder", "token", "updated_at")
-		},
-	},
-	"suggestion_outcome_cursor": {
-		rule: "event_id moved forward, to no event past the newest",
-		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
-			if d.Before == nil || d.After == nil || !recoveryStartupOnly(d.Columns, "event_id") {
+			if d.Before == nil || d.After == nil {
 				return false
 			}
-			is, moved := recoveryStartupInt(d.After, "event_id")
-			was, had := recoveryStartupInt(d.Before, "event_id")
-			return moved && is <= c.newestEvent && (!had || is >= was)
+			stamps := []string{"updated_at"}
+			if recoveryStartupString(d.After, "name") == recoveryFactsAheadCursor {
+				stamps = append(stamps, "at")
+			}
+			if !recoveryStartupOnly(d.Columns, stamps...) {
+				return false
+			}
+			for _, column := range d.Columns {
+				if !recoveryStartupMovedWithin(d, column, c.before.Now, c.after.Now) {
+					return false
+				}
+			}
+			return true
 		},
 	},
-	"write_suggestions": {
-		rule: "swept set from false to true",
+	// A batch that reads no event still writes the row (textversions/fill.go:362-366, :461-462 at
+	// R): holder, reach as greatest(reach, computed) and updated_at = now(); it writes no token,
+	// which only the row's insert sets (:335). The reach it computes is at least the reach margin
+	// before the batch's clock (store/text_versions.go:339-379).
+	"search_text_versions_fill": {
+		rule: "holder set to the keyword fill hold's holder, reach moved forward to no later than " + recoveryStartupReachMargin.String() +
+			" before the after snapshot, and updated_at moved forward to a time between the snapshots",
 		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
-			return d.Before != nil && d.After != nil && recoveryStartupOnly(d.Columns, "swept") &&
-				string(d.Before["swept"]) == "false" && string(d.After["swept"]) == "true"
+			if d.Before == nil || d.After == nil || !recoveryStartupOnly(d.Columns, "holder", "reach", "updated_at") {
+				return false
+			}
+			for _, column := range d.Columns {
+				var ok bool
+				switch column {
+				case "holder":
+					ok = c.fillHolder != "" && recoveryStartupString(d.After, "holder") == c.fillHolder
+				case "reach":
+					ok = recoveryStartupMovedWithin(d, column, time.Time{}, c.after.Now.Add(-recoveryStartupReachMargin))
+				case "updated_at":
+					ok = recoveryStartupMovedWithin(d, column, c.before.Now, c.after.Now)
+				}
+				if !ok {
+					return false
+				}
+			}
+			return true
 		},
 	},
 }
@@ -4352,6 +4463,137 @@ func recoveryAwaitBM25Fill(t *testing.T, pool *pgxpool.Pool) {
 		var done bool
 		err := pool.QueryRow(context.Background(), `SELECT done FROM search_items_bm25_fill`).Scan(&done)
 		return err == nil && done
+	})
+}
+
+// recoveryOwedAtStop is the work a loop of the recovery target would take up at its startup from
+// rows H left, each with the count of the rows it owes, which H must drain before it stops so that
+// the startup check holds those tables unchanged. The loops, R's and the same at H:
+//   - the suggestion outcome sweep judges each event past its cursor and each suggestion not swept,
+//     once each is a minute old, in passes at least a minute apart (api/suggestion_outcomes.go:51,
+//     :245-278);
+//   - the Legion facts consumer reads the events, observations and delivery changes past its
+//     cursors (legionfacts/feeds.go:916-1000);
+//   - the reference excerpt reconciliation, the compaction sweep and the reference forms drain
+//     (startup_store_loops.go:173, :177, :209) work their queues;
+//   - delivery.DrainPending moves the pending changes at boot (startup_database.go:99-104);
+//   - the delivery sweep sends each attempt still pending (api/delivery_sweep.go owedMessageAttempt,
+//     owedCommentAttempt), which as H stops is one no live process will send.
+var recoveryOwedAtStop = []struct{ work, count string }{
+	{"events past the suggestion outcome cursor", `SELECT count(*) FROM events WHERE id > coalesce((SELECT event_id FROM suggestion_outcome_cursor), 0)`},
+	{"write_suggestions not swept", `SELECT count(*) FROM write_suggestions WHERE NOT swept`},
+	{"events past the Legion facts cursor", `SELECT count(*) FROM events WHERE id > coalesce((SELECT position FROM issue_facts_cursor WHERE name = 'events'), 0)`},
+	{"legion_observations past the Legion facts cursor", `SELECT count(*) FROM legion_observations WHERE id > coalesce((SELECT position FROM issue_facts_cursor WHERE name = 'legion_observations'), 0)`},
+	{"delivery_changes past the Legion facts cursor", `SELECT count(*) FROM delivery_changes WHERE seq > coalesce((SELECT position FROM issue_facts_cursor WHERE name = 'delivery_changes'), 0)`},
+	{"doc_compaction_owed", `SELECT count(*) FROM doc_compaction_owed`},
+	{"reference_excerpt_owed", `SELECT count(*) FROM reference_excerpt_owed`},
+	{"reference_excerpt_backoff", `SELECT count(*) FROM reference_excerpt_backoff`},
+	{"refs_forms_owed", `SELECT count(*) FROM refs_forms_owed`},
+	{"refs_decisions_forms_owed", `SELECT count(*) FROM refs_decisions_forms_owed`},
+	{"refs_decisions_forms_seed_owed", `SELECT count(*) FROM refs_decisions_forms_seed_owed`},
+	{"refs_result_forms_owed", `SELECT count(*) FROM refs_result_forms_owed`},
+	{"refs_store_forms_owed", `SELECT count(*) FROM refs_store_forms_owed`},
+	{"delivery_changes_pending", `SELECT count(*) FROM delivery_changes_pending`},
+	{"comment_deliveries pending", `SELECT count(*) FROM comment_deliveries WHERE state = 'pending'`},
+	{"message_deliveries pending", `SELECT count(*) FROM message_deliveries WHERE state = 'pending'`},
+}
+
+// recoveryDrainBound is how long H may take to drain recoveryOwedAtStop: the suggestion outcome
+// sweep judges the last row H wrote once it is identifierSuggestionSettle old, in a pass that comes
+// within identifierSuggestionPassGrace of that. A work that takes longer, as the hourly compaction
+// sweep does, must owe nothing at all, and a timeout names it.
+const recoveryDrainBound = identifierSuggestionSettle + identifierSuggestionPassGrace
+
+// recoveryOwed is, by the work that owes them, how many rows that work still owes.
+type recoveryOwed map[string]int64
+
+// names is each work that still owes a row, with how many, in name order; none where nothing is
+// owed.
+func (owed recoveryOwed) names() []string {
+	var names []string
+	for _, work := range slices.Sorted(maps.Keys(owed)) {
+		if count := owed[work]; count > 0 {
+			names = append(names, fmt.Sprintf("%s: %d", work, count))
+		}
+	}
+	return names
+}
+
+// recoveryReadOwedAtStop reads recoveryOwedAtStop's counts in one round trip.
+func recoveryReadOwedAtStop(t *testing.T, pool *pgxpool.Pool) recoveryOwed {
+	t.Helper()
+	owed := recoveryOwed{}
+	batch := &pgx.Batch{}
+	for _, entry := range recoveryOwedAtStop {
+		batch.Queue(entry.count).QueryRow(func(row pgx.Row) error {
+			var count int64
+			if err := row.Scan(&count); err != nil {
+				return err
+			}
+			owed[entry.work] = count
+			return nil
+		})
+	}
+	if err := pool.SendBatch(context.Background(), batch).Close(); err != nil {
+		t.Fatalf("read the work H owes: %v", err)
+	}
+	return owed
+}
+
+// recoveryAwaitNothingOwed waits, while H still serves, until H's own loops have drained every
+// work of recoveryOwedAtStop, and fails naming what each still owes once recoveryDrainBound has
+// passed.
+func recoveryAwaitNothingOwed(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	r4PreparedPoll(t, "H's loops to drain the work it owes before it stops", recoveryDrainBound, func() (string, bool) {
+		names := recoveryReadOwedAtStop(t, pool).names()
+		return strings.Join(names, "; "), len(names) == 0
+	})
+}
+
+// recoveryRegistryRow is one row of server_processes: its instance, its commit, and how long before
+// the database's now() it last beat.
+type recoveryRegistryRow struct {
+	Instance, Commit string
+	Age              time.Duration
+}
+
+// recoveryLiveRegistryRows names each of rows still live, its last beat younger than
+// recoveryStartupLiveWindow, in the order rows holds them.
+func recoveryLiveRegistryRows(rows []recoveryRegistryRow) []string {
+	var live []string
+	for _, row := range rows {
+		if row.Age < recoveryStartupLiveWindow {
+			live = append(live, fmt.Sprintf("instance %s of commit %s, which beat %s ago", row.Instance, row.Commit, row.Age.Round(time.Millisecond)))
+		}
+	}
+	return live
+}
+
+// recoveryAwaitNoLiveRegistryRow waits, before the recovery target starts, until no row of the
+// registry is live, so its first Legion facts pass finds no other build serving; it fails naming
+// each row still live once recoveryStartupLiveWindow and a heartbeat interval have passed.
+func recoveryAwaitNoLiveRegistryRow(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	r4PreparedPoll(t, "no live registry row before the recovery target starts", recoveryStartupLiveWindow+5*time.Second, func() (string, bool) {
+		rows, err := pool.Query(context.Background(), `
+			SELECT instance::text, coalesce(commit, ''), extract(epoch FROM now() - heartbeat_at)::float8
+			FROM server_processes ORDER BY started_at, instance`)
+		if err != nil {
+			t.Fatalf("read the registry: %v", err)
+		}
+		var registry []recoveryRegistryRow
+		var row recoveryRegistryRow
+		var seconds float64
+		if _, err := pgx.ForEachRow(rows, []any{&row.Instance, &row.Commit, &seconds}, func() error {
+			row.Age = time.Duration(seconds * float64(time.Second))
+			registry = append(registry, row)
+			return nil
+		}); err != nil {
+			t.Fatalf("read the registry: %v", err)
+		}
+		live := recoveryLiveRegistryRows(registry)
+		return strings.Join(live, "; "), len(live) == 0
 	})
 }
 
@@ -5017,10 +5259,13 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		abandonedKeys[hResumed.Login+"|"+hResumed.Key] = true
 
 		allKeysAfterH = recoverySnapshotAllKeys(t, pool)
-		// H's own background passes finish the work its writes left (the edit notices, the coverage
-		// fold, the search index) while it still runs, so the startup snapshot holds what H left and
-		// none of that work falls to the recovery target's first passes.
+		// H's own background passes finish the work its writes left (the edit notices, the work of
+		// recoveryOwedAtStop, the coverage fold, the search index) while it still runs, so the
+		// startup snapshot holds what H left and none of that work falls to the recovery target's
+		// first passes. The notices go first, since each one sends appends an event the suggestion
+		// sweep and the Legion facts consumer then owe.
 		recoveryAwaitEditNotices(t, pool)
+		recoveryAwaitNothingOwed(t, pool)
 		dbStack.quiesce(t, "before H stops")
 	}) {
 		return
@@ -5031,8 +5276,11 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 	t.Run("recipient-source-counts-see-each-source", func(t *testing.T) {
 		recoveryCheckSourceCountsSeeEachSource(t, pool, idRefRecoveryProject, hJudgedIssue, hJudgedComment)
 	})
-	// Read once H has stopped and the plants above have rolled back: the database the recovery
-	// target's startup finds.
+	// The rows of the processes the seeds killed stay in the registry, live until their last beat
+	// is recoveryStartupLiveWindow old; the target starts once none is, so its Legion facts pass
+	// counts no other build serving. Read once H has stopped and the plants above have rolled
+	// back: the database the recovery target's startup finds.
+	recoveryAwaitNoLiveRegistryRow(t, pool)
 	startupBefore := recoveryReadStartupSnapshot(t, pool, "before "+in.targetLabel()+" starts")
 	report.SearchTextBeforeStartup = recoveryLongestSearchText(t, pool)
 
