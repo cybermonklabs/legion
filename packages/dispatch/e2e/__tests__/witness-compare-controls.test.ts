@@ -6,7 +6,7 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
-import { witnessControls } from "../witness/cases";
+import { witnessCases, witnessControls } from "../witness/cases";
 import { compareControls } from "../witness/compare-controls";
 import { keptRetypeIdFailures } from "../witness/control-ids";
 import { emptyRecord, type WitnessRecord } from "../witness/record";
@@ -98,6 +98,28 @@ test("compare-controls: controls missing from either side fail and a changed sto
   const base = structuredClone(head);
   base.stored.final = stored({ type: "doc", content: [] });
   expect(compareControls([head], [base])[0]?.difference).toContain("stored.final.tree");
+});
+
+test("compare-controls: an ordinary case of two writers is compared with main, a structural case is not", () => {
+  const ofCase = (id: string): WitnessRecord => {
+    const witnessCase = witnessCases.find((candidate) => candidate.id === id);
+    if (witnessCase === undefined) throw new Error(`no case ${id}`);
+    const result = emptyRecord(witnessCase, "api-while-held", "", "");
+    const seed = fixture(witnessCase.seed);
+    result.stored = { seed: stored(seed.pm_json), final: stored(structuredClone(seed.pm_json)) };
+    const markdown = { status: 200, markdown: seed.markdown };
+    result.markdown = { a: { live: markdown, newest: markdown } };
+    return result;
+  };
+  const head = ofCase("K-api-move-paragraph");
+  expect(compareControls([head], [structuredClone(head)])).toEqual([
+    { control: expect.stringContaining("K-api-move-paragraph api-while-held"), difference: null },
+  ]);
+  const base = structuredClone(head);
+  base.stored.final = stored({ type: "doc", content: [] });
+  expect(compareControls([head], [base])[0]?.difference).toContain("stored.final.tree");
+  const structural = ofCase("K-tab-api-word");
+  expect(compareControls([structural], [])).toEqual([]);
 });
 
 test("retype IDs: unchanged descendants and a changed untyped nested container keep their seed IDs", () => {

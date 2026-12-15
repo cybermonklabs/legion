@@ -1,5 +1,7 @@
 /** bun e2e/witness/compare-controls.ts <head records dir> <merge-base records dir>
- *  Compare each control's stored tree (block IDs masked) and each surface's Markdown bytes.
+ *  Compare each ordinary row's stored tree (block IDs masked) and each surface's Markdown bytes:
+ *  every row of line 6, the single-writer controls and the ordinary cases such as the API's move
+ *  of a paragraph a page types into (`K-api-move-paragraph`), whose result is main's.
  *  Retype controls also compare head's kept IDs, unmasked, with head's own seed IDs: main
  *  deliberately used fresh IDs and each run's seed IDs are random. */
 import { readFileSync } from "node:fs";
@@ -45,12 +47,12 @@ function firstDifference(a: unknown, b: unknown, path: string): string | null {
   return `${path}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`;
 }
 
-/** Key each control by its case, order and topology. A rerun's latest record wins; Playwright's
- *  attachment copies are already excluded by recordFiles. */
+/** Key each ordinary row by its case, order and topology. A rerun's latest record wins;
+ *  Playwright's attachment copies are already excluded by recordFiles. */
 function controls(records: readonly WitnessRecord[]): Map<string, WitnessRecord> {
   const held = new Map<string, WitnessRecord>();
   for (const record of records) {
-    if (record.case.control === null || record.rollback !== undefined) continue;
+    if (record.case.line !== 6 || record.rollback !== undefined) continue;
     const key =
       `${record.case.id} ${record.order.id} ${record.topology.processes} process(es)` +
       ` @${record.topology.name ?? "default"}`;

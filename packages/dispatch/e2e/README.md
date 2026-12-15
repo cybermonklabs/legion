@@ -1119,14 +1119,14 @@ The four deliberate body-row/list-item deletes beside typing elsewhere already l
 `control:K-tab:api-move-paragraph` moves the top-level paragraph Intro after the list through the API alone.
 This release's server cuts and pastes only a moved list item, and rewrites every other moved block in place, as `main`'s does, so this control is the ordinary move whose stored document and Markdown bytes must equal `main`'s.
 
-After head and merge-base collections, compare the controls from the matching run directories:
+After head and merge-base collections, compare the ordinary rows (line 6: the controls and `K-api-move-paragraph`) from the matching run directories:
 
 ```bash
 bun e2e/witness/compare-controls.ts e2e/test-results/witness-head/one e2e/test-results/witness-base/one
 bun e2e/witness/compare-controls.ts e2e/test-results/witness-head/two e2e/test-results/witness-base/two
 ```
 
-The command prints one line per control (`same` or its first differing path/byte), and exits 1 on any difference, missing control or missing/error record.
+The command prints one line per ordinary row (`same` or its first differing path/byte), and exits 1 on any difference, missing row or missing/error record.
 It compares stored final trees with every `blockId` masked and each process's live/version Markdown bytes exactly.
 The head's kept retype IDs are checked separately and unmasked against that head's seed, never against random IDs from another run.
 Base has no ID check: fresh IDs there are the intended behaviour change.
