@@ -169,6 +169,9 @@ structure ChildrenWait where
   reason : String
   since : Core.Time
   children : List String
+  /-- The start it holds begins a new session (design row 4): the runner starts it fresh once the children
+  close. -/
+  fresh : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.OpenChild` (`tree.go`). -/

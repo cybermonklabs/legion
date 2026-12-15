@@ -112,7 +112,7 @@ def waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since 
   let claim := start.claim
   let o : Owe := { (default : Owe) with
     claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, movedBack := start.movedBack,
-    report := start.report, reason := start.reason, failed := start.failed }
+    report := start.report, reason := start.reason, failed := start.failed, fresh := start.fresh }
   let a := agentOfStep step claim
   let identity : AgentWaitIdentity :=
     { generation := st.s.generation, since, agent := a.planned, claimAgent := a.claim }
@@ -145,6 +145,11 @@ def setAgentWaitFresh (st : Stepping) (episode : Core.EffectID) : Stepping := Id
       return { st with s.agentWaiters := st.s.agentWaiters.set i { w with start.fresh := true } }
     i := i + 1
   return st
+
+/-- Go's `setChildrenWaitFresh`: the start the wait on open children holds for `task` begins a new session
+(design row 4). The core never resumes that start; the runner does, once the children close, and reads this. -/
+def setChildrenWaitFresh (st : Stepping) (task : String) : Stepping :=
+  if st.s.childrenWait.owner == task then { st with s.childrenWait.fresh := true } else st
 
 def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
   let w := s.agentWaiters.getD index default
@@ -244,12 +249,19 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
     return tellEnded st ended
   return enterReady st t step claim movedBack carried reason ended false default
 
+/-- Go's `resetReruns`: the step of the task at `ti` passed, so the count of its runs again in a row starts
+over (design row 4: a pass of the step sets it to 0). -/
+def resetReruns (st : Stepping) (ti : Nat) : Stepping :=
+  { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with reruns := 0 } }
+
 /-- Go's `moveOn`: the run of the step it left ends as `worked` says, passed unless the caller named
-another result (failed, for a failure no return can take back, `defectOf`). -/
+another result (failed, for a failure no return can take back, `defectOf`). The task's count of runs again
+is 0 after it, whether the task moves to its next place, is done, or waits for attestation. -/
 def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
   let (held, st) := passAttested st ti
+  let st := resetReruns st ti
   if held then
     if !waited then
       return (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
@@ -262,26 +274,30 @@ def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (work
     st := { st with s.tasks := putTask st.s.tasks ti t }
     st := tellEnded st ended
   else
-    t := { t with «at» := t.«at» + 1, reruns := 0 }
+    t := { t with «at» := t.«at» + 1 }
     st := { st with s.tasks := putTask st.s.tasks ti t }
     st := enter st t false carried "" ended
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
-/-- Go's `oweFreshFrom`: the last `owe_task` or `await_agent` of `id` from `from` on begins a new session
-(design row 4), and its id, the episode of an agent wait that holds it. -/
-def oweFreshFrom (effects : List Effect) («from» : Nat) (id : String) : List Effect × Option Core.EffectID := Id.run do
+/-- Go's `oweFreshFrom`: the last start of `id` from `from` on (`owe_task`, `await_agent` or `await_children`)
+begins a new session (design row 4); with it, the episode of an agent wait that holds it, and whether the wait
+on open children holds it. -/
+def oweFreshFrom (effects : List Effect) («from» : Nat) (id : String) :
+    List Effect × Option Core.EffectID × Bool := Id.run do
   let mut found : Option Nat := none
   let mut i := 0
   for e in effects do
-    if i >= «from» && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id then
+    if i >= «from» && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent || e.kind == EffectAwaitChildren) &&
+        e.owe.task == id then
       found := some i
     i := i + 1
   match found with
-  | none => return (effects, none)
+  | none => return (effects, none, false)
   | some at_ =>
     let e := effects.getD at_ default
-    return (effects.set at_ { e with owe.fresh := true }, if e.kind == EffectAwaitAgent then some e.id else none)
+    return (effects.set at_ { e with owe.fresh := true }, if e.kind == EffectAwaitAgent then some e.id else none,
+      e.kind == EffectAwaitChildren)
 
 /-- Go's `rerunTells`, design row 4: where the step at `t`'s place ran `again`, the deployment's
 `rerunFreshAfter` H is above 0 and `t.reruns` reaches H, the run again starts a fresh agent and its owner is
@@ -453,9 +469,10 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
   st := enter st t true carried reason ended
   let (fresh, rerunTold) := rerunTells st.s t again
   if fresh then
-    let (effects, waited) := oweFreshFrom st.effects owed t.id
+    let (effects, waited, held) := oweFreshFrom st.effects owed t.id
     st := { st with effects }
     if let some episode := waited then st := setAgentWaitFresh st episode
+    if held then st := setChildrenWaitFresh st t.id
   for e in tells ++ rerunTold do
     st := (emit st e).2
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
@@ -513,9 +530,10 @@ def headFailed (s : State) («at» : Core.Time) (hf : HeadFailed) : State × Lis
     st := enter st counted true default why default
     let (fresh, rerunTold) := rerunTells st.s counted again
     if fresh then
-      let (effects, waited) := oweFreshFrom st.effects owed t.id
+      let (effects, waited, held) := oweFreshFrom st.effects owed t.id
       st := { st with effects }
       if let some episode := waited then st := setAgentWaitFresh st episode
+      if held then st := setChildrenWaitFresh st t.id
     for e in tells ++ rerunTold do
       st := (emit st e).2
     st := endFailedRun st ran target
@@ -857,7 +875,9 @@ def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
       st := rememberHeldRetroAgent st t.id
       continue
     let t := st.s.tasks.getD ti default
+    let owed := st.effects.length
     st := enterReady st t step w.claim w.start.movedBack w.start.report w.start.reason default true w.start.failed
+    if w.start.fresh then st := { st with effects := (oweFreshFrom st.effects owed t.id).1 }
   return (st.s, st.effects)
 
 /-- Go's `awaitAgent` (`agent_wait.go`). -/

@@ -157,14 +157,15 @@ instance : Wire PullRequest where
 
 instance : Wire ChildrenWait where
   put x rest := Wire.put x.owner <| Wire.put x.start <| Wire.put x.reason <| Wire.put x.since <|
-    Wire.put x.children rest
+    Wire.put x.children <| Wire.put x.fresh rest
   get bs := do
     let (owner, bs) ← Wire.get (α := String) bs
     let (start, bs) ← Wire.get (α := Phase) bs
     let (reason, bs) ← Wire.get (α := String) bs
     let (since, bs) ← Wire.get (α := Core.Time) bs
     let (children, bs) ← Wire.get (α := List String) bs
-    pure (⟨owner, start, reason, since, children⟩, bs)
+    let (fresh, bs) ← Wire.get (α := Bool) bs
+    pure (⟨owner, start, reason, since, children, fresh⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire OpenChild where
@@ -909,7 +910,7 @@ instance : Mark PullRequest where
 
 instance : Mark ChildrenWait where
   mark p x := ⟨Mark.mark (p + 1) x.owner, Mark.mark (p + 2) x.start, Mark.mark (p + 3) x.reason,
-    Mark.mark (p + 4) x.since, Mark.mark (p + 5) x.children⟩
+    Mark.mark (p + 4) x.since, Mark.mark (p + 5) x.children, Mark.mark (p + 6) x.fresh⟩
 
 instance : Mark OpenChild where
   mark p x := ⟨Mark.mark (p + 1) x.key, Mark.mark (p + 2) x.status, Mark.mark (p + 3) x.cycle⟩
