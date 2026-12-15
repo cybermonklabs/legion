@@ -521,6 +521,49 @@ func r4PreparedCauseCopies(left, right r4Observation, table, key string) ([]r4Ta
 	return permissions, sources
 }
 
+// r4PreparedPassCopies is the permissions of each copy, in left's windows, of the text left stored
+// at column of table's row key, as the case observed it after its pass, which prints that pass's
+// times: rule's lone CRs written as LF. The window's binding of a text that prints its pass's
+// times (identifierFragmentBinding) hands a permission B's copy with each time put for H's; that
+// must be B's stored text with H's times put, H's copy must be H's stored text, and H's text must be
+// B's with its lone CRs written as LF; any other value fails.
+func r4PreparedPassCopies(left, right r4Observation, rule, table, key, column string) []r4TablePermission {
+	stored := func(obs r4Observation) string {
+		for _, row := range obs.Tables[table] {
+			if row.Key == key {
+				text, _ := row.Columns[column].(string)
+				return text
+			}
+		}
+		return ""
+	}
+	bStored, hStored := stored(left), stored(right)
+	check := func(lv, rv any) error {
+		bound, _ := lv.(string)
+		h, _ := rv.(string)
+		want, err := identifierFragmentBoundsReplaced(bStored, hStored)
+		switch {
+		case err != nil:
+			return err
+		case h != hStored:
+			return fmt.Errorf("H's copy is not H's stored %s.%s", table, column)
+		case bound != want:
+			return fmt.Errorf("B's copy is not B's stored %s.%s", table, column)
+		}
+		if lf, err := computeR4Expected(r4PermittedTransform{Kind: r4TransformLoneCRToLF}, bound); err != nil || lf != h {
+			return fmt.Errorf("H's %s.%s is not B's with its lone CRs written as LF", table, column)
+		}
+		return nil
+	}
+	var permissions []r4TablePermission
+	for _, permit := range r4PreparedPermitCopies(rule, &left, bStored) {
+		if permit.Location.Kind == r4LocTableColumn && permit.Location.Answer != "" {
+			permissions = append(permissions, r4TablePermission{RuleID: rule, Location: permit.Location, Check: check})
+		}
+	}
+	return permissions
+}
+
 func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githubreads.Read, branch string) {
 	roles := r4PreparedRolesOf(h)
 	modes := []r4PreparedCauseBodyMode{
@@ -772,7 +815,12 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 		case "shutdown":
 			gh.setOverride("graphql", &r4PreparedReconcileOverride{Block: true})
 		}
-		pass, window := r4PreparedRestartReconcileWindowed(t, stack, gh)
+		// The case starts no process on the database after this pass's, so its witness reads the
+		// runs backfill rows the pass left, whose windows and throughs the window's calls and rows
+		// print (identifierEffectContext.bindPassCall, bindPassRow).
+		r4PreparedForgetReconcile(t, stack)
+		window := beginR4Window(t, stack.Pool, stack.Role+" delivery reconcile pass")
+		pass := r4PreparedLaunchReconcile(t, stack, gh, r4PreparedBackfillPassScopes)
 		identifierObservePass(t, obs, "", pass)
 		var got outcome
 		if kind == "shutdown" {
@@ -797,6 +845,7 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 			r4PreparedObserveDeliveryPassLog(t, obs, "", stack)
 		}
 		r4ObserveWindow(obs, "pass", window.end(t))
+		identifierObservePassWindow(t, obs, "window:pass", pass)
 		_, got.lastError = r4PreparedReadDeliveryFreshness(t, stack)
 		_, _, got.cause, _ = r4PreparedReadDeliveryCause(t, stack)
 		got.target = gh.targetOf("graphql")
@@ -856,6 +905,12 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 			r4PreparedLineFeedsAt("P09-cause", r4TableLocation("github_read_attempts", "read=delivery_reconcile", "cause")),
 			r4PreparedLineFeedsAt("P10-last-error", r4TableLocation("delivery_settings", "singleton=true", "last_error")),
 		}
+		left := bObs
+		if left == nil {
+			left = wObs
+		}
+		bToH.TablePermissions = append(r4PreparedPassCopies(*left, *hObs, "P09-cause", "github_read_attempts", "read=delivery_reconcile", "cause"),
+			r4PreparedPassCopies(*left, *hObs, "P10-last-error", "delivery_settings", "singleton=true", "last_error")...)
 	}
 	var wToB r4ComparisonConfig
 	r4PreparedCompareWitnessed(t, "cause/delivery_reconcile/"+kind, wObs, nil, bObs, hObs, wToB, bToH)
@@ -1213,6 +1268,84 @@ func TestPreparedCauseCopiesHoldEachSideToItsStoredCause(t *testing.T) {
 	} {
 		if _, err := copiesOf(bNotified, h); err == nil {
 			t.Errorf("H's notification carrying %s took the cause's copy", name)
+		}
+	}
+}
+
+func TestPreparedPassCopiesHoldEachSideToItsStoredText(t *testing.T) {
+	t.Parallel()
+	const (
+		key    = "read=delivery_reconcile"
+		target = "POST http://127.0.0.1:1/graphql: status 502: "
+		bCause = target + "R4P09HELD3A\rR4P09HELD3B"
+		hCause = target + "R4P09HELD3A\nR4P09HELD3B"
+		other  = target + "R4P09HELD3A R4P09HELD3B"
+	)
+	// observe is one side's observation: the text it stored at table's row key column, and the
+	// window's row of that table holding copied.
+	observe := func(role, table, key, column, stored, copied string) r4Observation {
+		return r4Observation{Role: role, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{},
+			Tables: map[string][]r4TableRow{table: {{Key: key, Columns: map[string]any{column: stored}}}},
+			Answers: map[string]identifierObservedAnswer{"window:pass": {RequestEffects: &identifierRequestEffectDelta{
+				Tables: map[string][]r4TableRow{table: {{Key: key, Columns: map[string]any{"operation": "added", "after": map[string]any{column: copied}}}}},
+				Probes: map[string]int64{}, Calls: map[string][]map[string]any{},
+			}}}}
+	}
+	cause := func(role, stored, copied string) r4Observation {
+		return observe(role, "github_read_attempts", key, "cause", stored, copied)
+	}
+	compare := func(b, h r4Observation) identifierComparisonResult {
+		return compareR4BToH(b, h, r4ComparisonConfig{
+			Permitted:        []r4PermittedTransform{r4PreparedLineFeedsAt("P09-cause", r4TableLocation("github_read_attempts", key, "cause"))},
+			TablePermissions: r4PreparedPassCopies(b, h, "P09-cause", "github_read_attempts", key, "cause"),
+		})
+	}
+	b := cause("B", bCause, bCause)
+	if result := compare(b, cause("H", hCause, hCause)); !result.Equal {
+		t.Fatalf("each side's copy of its own stored text did not compare equal: %s", strings.Join(result.Differences, "; "))
+	}
+	for name, h := range map[string]r4Observation{
+		"another-value-at-a-permitted-row":       cause("H", hCause, other),
+		"H's-row-holding-B's-value":              cause("H", hCause, bCause),
+		"H's-copy-differing-from-its-stored-one": cause("H", hCause, target+"R4P09HELD2A\nR4P09HELD2B"),
+	} {
+		if compare(b, h).Equal {
+			t.Errorf("%s: compared equal", name)
+		}
+	}
+	if compare(cause("B", bCause, target+"R4P09HELD2A\rR4P09HELD2B"), cause("H", hCause, target+"R4P09HELD2A\nR4P09HELD2B")).Equal {
+		t.Error("B's copy differing from its stored text took the stored text's permission")
+	}
+
+	// A text that prints its pass's times reaches the permission with B's times put for H's by the
+	// window's binding (identifierFragmentBinding).
+	const (
+		bText = "reconcile merged pull requests: search merged PRs for acme/deploy in [2026-12-15T14:07:57Z, 2026-12-15T15:07:59Z]: status 502: A\rB"
+		hText = "reconcile merged pull requests: search merged PRs for acme/deploy in [2026-12-15T14:08:06Z, 2026-12-15T15:08:08Z]: status 502: A\nB"
+	)
+	settings := func(role, stored string) r4Observation {
+		return observe(role, "delivery_settings", "singleton=true", "last_error", stored, stored)
+	}
+	permissions := r4PreparedPassCopies(settings("B", bText), settings("H", hText), "P10-last-error", "delivery_settings", "singleton=true", "last_error")
+	if len(permissions) != 1 {
+		t.Fatalf("permitted %d copies of the stored last_error, want the window's one", len(permissions))
+	}
+	bound, err := identifierFragmentBoundsReplaced(bText, hText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := permissions[0].Check
+	if err := check(bound, hText); err != nil {
+		t.Fatalf("B's stored text with H's times put, and H's stored text, failed: %v", err)
+	}
+	for name, pair := range map[string][2]string{
+		"H's-copy-other-than-its-stored-text":       {bound, strings.Replace(hText, "A\nB", "A\nC", 1)},
+		"B's-copy-keeping-its-own-times":            {bText, hText},
+		"B's-copy-other-than-its-stored-text":       {strings.Replace(bound, "A\rB", "A\rC", 1), hText},
+		"H's-copy-keeping-B's-lone-carriage-return": {bound, strings.Replace(hText, "A\nB", "A\rB", 1)},
+	} {
+		if check(pair[0], pair[1]) == nil {
+			t.Errorf("%s: passed the permission", name)
 		}
 	}
 }

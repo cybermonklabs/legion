@@ -1309,6 +1309,25 @@ func identifierPrintsPassValue(text string) bool {
 	return len(identifierWindowFragments(text)) > 0 || identifierRunsTargetPattern.MatchString(text) || identifierHeldLimitPattern.MatchString(text)
 }
 
+// identifierFragmentPaths adds to found the path of every string under value that prints a
+// reconcile window or names a runs request's created window.
+func identifierFragmentPaths(path string, value any, found map[string]bool) {
+	switch node := value.(type) {
+	case string:
+		if identifierPrintsPassValue(node) {
+			found[path] = true
+		}
+	case map[string]any:
+		for key, member := range node {
+			identifierFragmentPaths(path+"."+key, member, found)
+		}
+	case []any:
+		for index, member := range node {
+			identifierFragmentPaths(fmt.Sprintf("%s[%d]", path, index), member, found)
+		}
+	}
+}
+
 // identifierHeldLimitPattern is the text of a request the client held behind a rate limit
 // (githubapp/deliveries.go:153): the limit's scope and its github_rate_limits.updated_at as the
 // client read it (ratelimit.Store.Wait), formatted RFC3339Nano in UTC.
@@ -2803,4 +2822,87 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			}
 		})
 	}
+
+	// A reconcile pass's window prints that pass's times in its rows and calls; each binds through
+	// the window's own pass on each side, as the observed rows' texts do.
+	t.Run("a-window's-rows-and-calls-bind-their-times-through-its-own-pass", func(t *testing.T) {
+		const workflow = ".github/workflows/deploy.yml"
+		runsScope, progressScope := workflow+" workflow runs for acme/deploy", "acme/deploy "+workflow
+		listingPath := "/repos/acme/deploy/actions/workflows/" + url.PathEscape(workflow) + "/runs"
+		type side struct {
+			pass         *identifierReconcilePass
+			sample, from time.Time
+		}
+		sideOf := func(pid int, sample time.Time) side {
+			began := sample.Add(-time.Hour).Truncate(time.Microsecond)
+			from := began.Add(-identifierReconcileBackfill).Truncate(time.Second)
+			steps := []identifierReconcileStep{
+				{Scope: scope, Step: "merged_pull_requests/installation/1", Through: &through},
+				{Scope: runsScope, Step: "runs/deploy", ProgressScope: progressScope, WorkflowPath: workflow, Through: &through},
+				{Scope: runsScope, Step: "backfill/runs/deploy", ProgressScope: progressScope, WorkflowPath: workflow, Backfill: &identifierBackfillRows{
+					Before: &identifierBackfillRow{Through: from, BeganAt: began}, After: &identifierBackfillRow{Through: from.Add(24 * time.Hour), BeganAt: began}}},
+			}
+			return side{pass(pid, sample.Add(-100*time.Millisecond), firstPass(sample), steps), sample, from}
+		}
+		// printed is the times one window prints: the stored diagnostic's, the runs listing's and
+		// the merged search's window ends, the backfill listing's window start and the progress
+		// row's through.
+		type printed struct{ text, created, merged, backfill, through time.Time }
+		own := func(s side) printed { return printed{s.sample, s.sample, s.sample, s.from, s.from.Add(24 * time.Hour)} }
+		bound := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
+		since := through.Add(-identifierReconcileOverlap)
+		listing := func(window string) map[string]any {
+			raw := "created=" + url.QueryEscape(window) + "&per_page=100&page=1"
+			return identifierProbeCall(http.MethodGet, listingPath, http.StatusOK, &identifierCapturedRequest{Host: "h", EscapedPath: listingPath, RawQuery: raw,
+				RequestURI: listingPath + "?" + raw, Query: map[string]any{"created": []any{window}, "per_page": []any{"100"}, "page": []any{"1"}}, Header: map[string]any{}})
+		}
+		window := func(p printed) *identifierRequestEffectDelta {
+			body := encode(map[string]any{"query": "search", "variables": map[string]any{"q": "repo:acme/deploy is:pr is:merged merged:" + bound(since) + ".." + bound(p.merged)}})
+			search := identifierProbeCall(http.MethodPost, "/graphql", http.StatusOK, &identifierCapturedRequest{Host: "h", EscapedPath: "/graphql", RequestURI: "/graphql",
+				Header: map[string]any{}, Body: []byte(body)})
+			return &identifierRequestEffectDelta{
+				Tables: map[string][]r4TableRow{
+					"delivery_settings": {{Key: "singleton=true", Columns: map[string]any{"operation": "added", "after": map[string]any{"last_error": text(since, p.text, "x")}}}},
+					"delivery_reconcile_progress": {{Key: "step=backfill/runs/deploy", Columns: map[string]any{"operation": "added", "after": map[string]any{
+						"step": "backfill/runs/deploy", "scope": progressScope, "through": p.through.Format(time.RFC3339Nano)}}}},
+				},
+				Probes: map[string]int64{},
+				Calls: map[string][]map[string]any{"github": {
+					search, listing(bound(since) + ".." + bound(p.created)), listing(bound(p.backfill) + ".." + bound(p.backfill.Add(time.Hour-time.Second))),
+				}},
+			}
+		}
+		compare := func(l, r side, lp, rp printed) identifierComparisonResult {
+			answer := func(p printed) identifierObservedAnswer {
+				return identifierObservedAnswer{Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), RequestEffects: window(p)}
+			}
+			return compareIdentifierAnswersUnrecorded(answer(lp), answer(rp), identifierComparisonConfig{Mode: compareBToH, EffectPasses: [2]*identifierReconcilePass{l.pass, r.pass}})
+		}
+		left, right := sideOf(leftPID, leftSample), sideOf(rightPID, rightSample)
+		result := compare(left, right, own(left), own(right))
+		if !result.Equal {
+			t.Fatalf("a window's own pass times did not bind: %v", result.Differences)
+		}
+		if got := count(result, "pass-window"); got != 5 {
+			t.Fatalf("bound %d call members through the window's pass, want the search's 2 and the listings' 3", got)
+		}
+		previous, shifted := leftSample.Add(-time.Hour), leftSample.Add(time.Second)
+		after := left.from.Add(24 * time.Hour)
+		for name, p := range map[string]printed{
+			"a-diagnostic-of-the-previous-pass":       {previous, leftSample, leftSample, left.from, after},
+			"a-diagnostic-shifted-by-a-second":        {shifted, leftSample, leftSample, left.from, after},
+			"a-listing-window-of-the-previous-pass":   {leftSample, previous, leftSample, left.from, after},
+			"a-listing-window-shifted-by-a-second":    {leftSample, shifted, leftSample, left.from, after},
+			"a-search-window-of-the-previous-pass":    {leftSample, leftSample, previous, left.from, after},
+			"a-search-window-shifted-by-a-second":     {leftSample, leftSample, shifted, left.from, after},
+			"a-backfill-window-of-the-previous-pass":  {leftSample, leftSample, leftSample, left.from.Add(-time.Hour), after},
+			"a-backfill-window-shifted-by-a-second":   {leftSample, leftSample, leftSample, left.from.Add(time.Second), after},
+			"a-progress-through-of-the-previous-pass": {leftSample, leftSample, leftSample, left.from, left.from},
+			"a-progress-through-shifted-by-a-second":  {leftSample, leftSample, leftSample, left.from, after.Add(time.Second)},
+		} {
+			if compare(left, right, p, own(right)).Equal {
+				t.Errorf("%s: compared equal", name)
+			}
+		}
+	})
 }
