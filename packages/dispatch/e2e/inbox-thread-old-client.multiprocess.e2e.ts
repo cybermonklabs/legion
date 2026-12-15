@@ -12,9 +12,9 @@ import {
   conversationNameSelector,
   conversationStageDifferences,
   FROZEN_THREAD_BASE,
+  failRow,
   isThreadRegistryRead,
   type Json,
-  otherReaderBuildDifferences,
   type PairSeats,
   REPLY_PAIR_KINDS,
   REPLY_PAIR_UPDATES,
@@ -27,7 +27,9 @@ import {
   replyPairDifferences,
   retentionRowFailures,
   reversePinDifferences,
+  rowRecord,
   type SelectedConversationProof,
+  seatDifferences,
   selectedProofPartDifferences,
   splitRowFailures,
   stageContentDifferences,
@@ -651,6 +653,9 @@ interface SelectedFixture {
   control: { context: BrowserContext; page: Page; thread: ParityThread } | null;
   paint: ControlledPaintPair | null;
   contexts: BrowserContext[];
+  /** Set by a row once its record is final: a failed cleanup goes here before the row fails, so
+   *  the row's record can carry it. */
+  onCleanupFailure?: (errors: string[]) => Promise<void>;
 }
 
 /** Seeds the evicted agent root and runs `run` on a candidate page, or, with a `pair`, on a page
@@ -672,6 +677,7 @@ async function withSelectedFixture(
   const cleanupErrors: string[] = [];
   let paintBrowsers: readonly [Browser, Browser] | null = null;
   let paint: ControlledPaintPair | null = null;
+  let fixture: SelectedFixture | null = null;
   const nativeStages = withControl ? paintStages(info, "native-paint-stages", 120_000) : null;
   const step = <T>(
     name: string,
@@ -733,11 +739,20 @@ async function withSelectedFixture(
             page: paint?.pages[1] ?? (await controlContext.newPage()),
             thread: controlThread,
           };
-    await step(
-      "retention/exercise",
-      () => run({ seats, context, writer, page, thread, seed, newer, control, contexts, paint }),
-      120_000
-    );
+    const exercised = {
+      seats,
+      context,
+      writer,
+      page,
+      thread,
+      seed,
+      newer,
+      control,
+      contexts,
+      paint,
+    };
+    fixture = exercised;
+    await step("retention/exercise", () => run(exercised), 120_000);
   } catch (error) {
     failure = error;
     failed = true;
@@ -771,6 +786,9 @@ async function withSelectedFixture(
       await info.attach("selected-proof-cleanup-errors", {
         body: JSON.stringify(cleanupErrors),
         contentType: "application/json",
+      });
+      await fixture?.onCleanupFailure?.(cleanupErrors).catch((error: unknown) => {
+        cleanupErrors.push(`recording the cleanup failure: ${String(error)}`);
       });
     }
   }
@@ -1064,14 +1082,27 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     stages.push(await currentStage("read", view));
     if (seats.selected === "a") expect((await agentRootWindow(thread.id, "b")).position).toBe(-1);
     windows.push(await frozenConversationWindow(context, seed.aliases));
-    const refused = await context.request.patch(`/api/v1/messages/${thread.id}`, {
+    // The edit attempt goes to the selected seat's server on the conversation the selected page
+    // shows, so each pairing judges its own builds' refusal.
+    const refused = await context.request.patch(`/api/v1/messages/${view.thread.id}`, {
       headers: {
         Origin: new URL(baseUrl).origin,
         "Idempotency-Key": randomUUID(),
-        [processPinHeader]: "a",
+        [processPinHeader]: seats.selected,
       },
       data: { body: "An attempted edit of the selected old conversation." },
     });
+    const answeredBy = (
+      JSON.parse(refused.headers()[responseAttributionHeader.toLowerCase()] ?? "null") as {
+        process?: string;
+      } | null
+    )?.process;
+    const editSeat = seatDifferences(
+      "the edit attempt was answered by",
+      seats.selected,
+      `process ${seats.selected}`,
+      answeredBy === undefined ? null : `process ${answeredBy}`
+    );
     expect(refused.status()).toBe(409);
     expect(await refused.json()).toMatchObject({ code: "NOT_AN_ISSUE_MESSAGE" });
     stages.push(await currentStage("edit-refused", view));
@@ -1104,10 +1135,11 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     };
     // The row's record from the stages and updates so far. An update that cannot be measured
     // ends the row, but must not take the earlier pairs' records, and their content results,
-    // with it. `row` holds the row's own failures after its pairs, which the judge reads on each
-    // pair.
-    const row: RowResult = { content: [], oracle: [], checks: [] };
-    const writeRetention = async (): Promise<SelectedConversationProof> => {
+    // with it. `row` holds the row's own failures, which the judge reads on each pair; every
+    // record written before the row finished says so on each pair, so a row cut off after its
+    // pairs leaves none of them measured.
+    const row: RowResult = { content: [], oracle: [], checks: [...editSeat] };
+    const writeRetention = async (finished: boolean): Promise<SelectedConversationProof> => {
       const members = [
         ...new Set(stages.flatMap((stage) => stage.authoritative.turns.map((turn) => turn.id))),
       ];
@@ -1131,7 +1163,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         {
           key: "agent/selected-proof/retention",
           selectedProof: proof,
-          row,
+          row: rowRecord(row, finished),
           evidence: {
             initial,
             marks: normalizedJson(selectedPayload, seed.aliases),
@@ -1367,7 +1399,8 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         .locator('head > script[type="module"][src^="/assets/"]')
         .getAttribute("src");
       row.checks.push(
-        ...otherReaderBuildDifferences(
+        ...seatDifferences(
+          "the other reader's page loaded",
           seats.selected,
           entryChunkOf(webDistOf(seats.selected)),
           loaded
@@ -1388,7 +1421,12 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
       const root = seed.aliases[view.thread.id] ?? view.thread.id;
       const split =
         seats.selected === "a"
-          ? splitRowFailures(retentionRowFailures(await writeRetention()), stages, "alice", root)
+          ? splitRowFailures(
+              retentionRowFailures(await writeRetention(false)),
+              stages,
+              "alice",
+              root
+            )
           : splitRowFailures(
               conversationStageDifferences(otherStage.stage, "alice", root),
               [otherStage.stage],
@@ -1399,11 +1437,17 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
       row.oracle.push(...split.oracle);
       row.checks.push(...split.checks);
     } catch (error) {
-      // The row fails with its own error; a failure to write the partial record must not hide it.
-      await writeRetention().catch(() => undefined);
+      // The row fails with its own error, which each of its recorded pairs carries; a failure to
+      // write the partial record must not hide it.
+      failRow(row, error);
+      await writeRetention(false).catch(() => undefined);
       throw error;
     }
-    const proof = await writeRetention();
+    fixture.onCleanupFailure = async (errors) => {
+      for (const error of errors) failRow(row, error);
+      await writeRetention(true);
+    };
+    const proof = await writeRetention(true);
     expect(row).toEqual({ content: [], oracle: [], checks: [] });
     expect(
       seats.selected === "a"

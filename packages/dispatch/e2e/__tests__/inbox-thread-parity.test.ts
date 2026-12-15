@@ -22,13 +22,13 @@ import {
   decodePaintPNG,
   expectedCandidate,
   FROZEN_THREAD_BASE,
+  failRow,
   firstWitnessFrame,
   isThreadRegistryRead,
   type Json,
   liveUpdateDiagnostics,
   negativeControl,
   oracleHoldsAnswer,
-  otherReaderBuildDifferences,
   type PaintedPair,
   type PaintImage,
   type PairRumState,
@@ -40,6 +40,7 @@ import {
   type ReplyUpdatePair,
   type RetiredQuestionStage,
   type ReversePinStage,
+  ROW_UNFINISHED,
   refetchIntervalWaitMs,
   relativeUpdateContentDifferences,
   relativeUpdateDifferences,
@@ -48,8 +49,10 @@ import {
   replyPairKeys,
   retentionRowFailures,
   reversePinDifferences,
+  rowRecord,
   type SelectedAgentCorrection,
   type SelectedConversationProof,
+  seatDifferences,
   selectedProofDifferences,
   splitRowFailures,
   stageContentDifferences,
@@ -1207,16 +1210,22 @@ describe("the frozen selected-conversation proof", () => {
     expect(summary("withdrawal")).toMatchObject({ content: [], oracle, crashedAfterRead: null });
   });
 
-  test("check that the other reader's page served the selected seat's build, and give that check to every pair of the row", () => {
+  test("check that the other reader's page and the edit attempt reached the selected seat's build, and give that check to every pair of the row", () => {
     const base = "/assets/index-CdUmUIpL.js";
     const candidate = "/assets/index-DDAZSiT1.js";
-    expect(otherReaderBuildDifferences("b", base, base)).toEqual([]);
-    const wrong = otherReaderBuildDifferences("b", base, candidate);
+    const page = "the other reader's page loaded";
+    expect(seatDifferences(page, "b", base, base)).toEqual([]);
+    const wrong = seatDifferences(page, "b", base, candidate);
     expect(wrong).toEqual([
-      `row: the other reader's page loaded ${candidate}, not build b's ${base}`,
+      `row: off its seat: the other reader's page loaded ${candidate}, not build b's ${base}`,
     ]);
-    expect(otherReaderBuildDifferences("a", candidate, null)).toEqual([
-      `row: the other reader's page loaded no entry chunk, not build a's ${candidate}`,
+    expect(seatDifferences(page, "a", candidate, null)).toEqual([
+      `row: off its seat: the other reader's page loaded nothing, not build a's ${candidate}`,
+    ]);
+    expect(
+      seatDifferences("the edit attempt was answered by", "b", "process b", "process a")
+    ).toEqual([
+      "row: off its seat: the edit attempt was answered by process a, not build b's process b",
     ]);
     const [retention] = frozenProofs();
     for (const update of retention.updates ?? []) update.seats = { ...BASE_BASE };
@@ -1260,6 +1269,59 @@ describe("the frozen selected-conversation proof", () => {
       expect(pair.checks).toContain(wrong[0]);
       expect(pairState(pair, "none")).toBe("check failed");
     }
+  });
+
+  test("leave no recorded pair of a retention row measured when the row failed or was cut off after its pairs", () => {
+    const fixed = JSON.parse(
+      readFileSync(
+        fileURLToPath(new URL("../acceptance/inbox-thread-parity-launch.json", import.meta.url)),
+        "utf8"
+      )
+    ) as ParityLaunchConfig;
+    const states = (row: { content: string[]; oracle: string[]; checks: string[] }) => {
+      const [retention] = frozenProofs();
+      return summarizeBlock(
+        fixed,
+        {
+          job: 1,
+          arm: "candidate",
+          pairing: "ab",
+          first: "selected",
+          round: 1,
+          runs: 1,
+          rows: "selected-conversation",
+          offset: 0,
+          configSha256: "",
+          exit: 1,
+        },
+        [
+          {
+            path: "run/parity.json",
+            snapshot: {
+              records: [{ key: "agent/selected-proof/retention", selectedProof: retention, row }],
+            } as unknown as ParitySnapshot,
+          },
+        ]
+      ).map((pair) => pairState(pair, "none"));
+    };
+    const clean = { content: [], oracle: [], checks: [] };
+    expect(states(rowRecord(clean, true))).toEqual(["not later", "not later", "not later"]);
+    expect(rowRecord(clean, false).checks).toEqual([ROW_UNFINISHED]);
+    expect(states(rowRecord(clean, false))).toEqual([
+      "check failed",
+      "check failed",
+      "check failed",
+    ]);
+    const failed = { content: [], oracle: [], checks: [] };
+    failRow(failed, new Error("the other reader's page never drew"));
+    expect(failed.checks).toEqual([
+      "row: the row failed after its pairs were recorded: Error: the other reader's page never drew",
+    ]);
+    expect(states(rowRecord(failed, true))).toEqual([
+      "check failed",
+      "check failed",
+      "check failed",
+    ]);
   });
 
   test("rejects a candidate oracle even when the wrong actual and expected content agree", () => {

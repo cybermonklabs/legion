@@ -12,7 +12,6 @@ import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { seededDelay } from "../../web/src/lib/seeded-delay";
 import {
-  OTHER_READER_BUILD_CHECK,
   type PaintedPair,
   type PairSeats,
   type ParitySnapshot,
@@ -21,6 +20,7 @@ import {
   relativeUpdateDifferences,
   replyPairContentDifferences,
   replyPairDifferences,
+  SEAT_CHECK,
 } from "./inbox-thread-parity-compare";
 
 /** The pairings a launch counts, each with its own fixed pair count. */
@@ -789,7 +789,7 @@ function stateReasons(pair: PairSummary, state: PairState): string[] {
   }
 }
 
-function blockName(block: StartedBlock): string {
+function blockName(block: PlannedBlock & { job: number }): string {
   return `Job ${block.job}'s ${block.arm} ${block.pairing} ${block.first}-first round ${block.round} block`;
 }
 
@@ -973,15 +973,13 @@ export function judgeLaunch(
         step: "instrument",
         reason: `${name} exited ${block.exit} with no failure recorded in its pairs`,
       });
-    const wrongBuild = new Set(
-      pairs.flatMap((pair) =>
-        pair.checks.filter((check) => check.startsWith(OTHER_READER_BUILD_CHECK))
-      )
+    const offSeat = new Set(
+      pairs.flatMap((pair) => pair.checks.filter((check) => check.startsWith(SEAT_CHECK)))
     );
-    for (const check of wrongBuild)
+    for (const check of offSeat)
       blockFindings.push({
         step: "harness",
-        reason: `${name}: ${check.slice("row: ".length)}, so the pairing did not read its own builds`,
+        reason: `${name}: ${check.slice(SEAT_CHECK.length + 1)}, so the pairing did not read its own builds`,
       });
   }
   const stored = new Set(blocks.map(({ block }) => blockName(block)));
@@ -997,6 +995,22 @@ export function judgeLaunch(
     for (let run = 0; run < block.runs; run += 1) indices.add(block.offset + run);
     lost.set(`${block.arm} ${block.pairing}`, indices);
   }
+  // A Job that recorded its builds and then stopped, as it does when it cannot store a block's
+  // started.json, leaves the blocks it never began; a Job with no builds is a harness finding.
+  const begun = new Set([...stored, ...started.map(blockName)]);
+  const unstarted = new Map<string, Set<number>>();
+  for (const job of new Set(builds.map((entry) => entry.job).filter((job) => job <= launch.jobs)))
+    for (const planned of planJob(job, launch)) {
+      const name = blockName({ ...planned, job });
+      if (begun.has(name)) continue;
+      blockFindings.push({
+        step: "instrument",
+        reason: `${name} never started: its Job stopped before it`,
+      });
+      const indices = unstarted.get(`${planned.arm} ${planned.pairing}`) ?? new Set<number>();
+      for (let run = 0; run < planned.runs; run += 1) indices.add(planned.offset + run);
+      unstarted.set(`${planned.arm} ${planned.pairing}`, indices);
+    }
   for (const arm of ARMS)
     for (const pairing of ARM_PLAN[arm].pairings) {
       const declared = launch.pairs[pairingKey(arm, pairing)];
@@ -1008,7 +1022,9 @@ export function judgeLaunch(
         if (indices.has(index)) continue;
         const run = lost.get(`${arm} ${pairing}`)?.has(index)
           ? `pair ${index}: its block started but stored no pairs`
-          : `pair ${index}: no block ran it`;
+          : unstarted.get(`${arm} ${pairing}`)?.has(index)
+            ? `pair ${index}: its Job stopped before its block`
+            : `pair ${index}: no block ran it`;
         for (const kind of rowKinds(config, ARM_PLAN[arm].rows))
           score(arm, pairing, null, run, {
             kind,

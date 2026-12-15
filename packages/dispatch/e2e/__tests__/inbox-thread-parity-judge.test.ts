@@ -4,9 +4,9 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { seededDelay } from "../../web/src/lib/seeded-delay";
 import {
-  OTHER_READER_BUILD_CHECK,
   type ParitySnapshot,
   replyPairKeys,
+  SEAT_CHECK,
 } from "../acceptance/inbox-thread-parity-compare";
 import {
   ARM_PLAN,
@@ -1129,9 +1129,14 @@ describe("the two-build judge", () => {
       noPass: missedChosen.length,
     });
     expect(report.verdict).toBe("no pass");
-    expect(report.findings[0]).toEqual({
+    expect(report.findings).toContainEqual({
       step: "instrument",
       reason: `the positive control's chosen pairs ${REFRESH}: ${missedChosen.length} pairs ${STATE_PHRASES["no record"]} (index ${missedChosen.join(", ")}), so the run does not count`,
+    });
+    expect(report.findings).toContainEqual({
+      step: "instrument",
+      reason:
+        "Job 1's positive-control ab control-first round 1 block never started: its Job stopped before it",
     });
   });
 
@@ -1510,8 +1515,24 @@ describe("the two-build judge", () => {
         (pair) => pair.run === `pair ${lost.block.offset}: its block started but stored no pairs`
       )
     ).toBe(true);
-    const neverRan = judgeLaunch(launch, stored, BUILDS, started.slice(1));
-    expect(neverRan.findings).not.toContainEqual(finding);
+    const stopped = judgeLaunch(launch, stored, BUILDS, started.slice(1));
+    expect(stopped.findings).not.toContainEqual(finding);
+    expect(stopped.findings).toContainEqual({
+      step: "instrument",
+      reason:
+        "Job 1's candidate ab selected-first round 1 block never started: its Job stopped before it",
+    });
+    expect(
+      stopped.unmeasured.some(
+        (pair) => pair.run === `pair ${lost.block.offset}: its Job stopped before its block`
+      )
+    ).toBe(true);
+    const neverRan = judgeLaunch(launch, stored, [], started.slice(1));
+    expect(neverRan.findings).toContainEqual({
+      step: "harness",
+      reason: "Job 1 recorded no builds",
+    });
+    expect(neverRan.findings.some(({ reason }) => reason.includes("never started"))).toBe(false);
     expect(
       neverRan.unmeasured.some((pair) => pair.run === `pair ${lost.block.offset}: no block ran it`)
     ).toBe(true);
@@ -1521,7 +1542,7 @@ describe("the two-build judge", () => {
     const { launch, blocks } = launchOf(healthy);
     const entry = blocks.find(({ block }) => block.arm === "candidate" && block.pairing === "bb");
     if (entry === undefined) throw new Error("no base/base block");
-    const check = `${OTHER_READER_BUILD_CHECK} /assets/index-a.js, not build b's /assets/index-b.js`;
+    const check = `${SEAT_CHECK} the other reader's page loaded /assets/index-a.js, not build b's /assets/index-b.js`;
     for (const pair of entry.pairs) if (pair.kind.startsWith(SELECTED)) pair.checks = [check];
     const report = judgeLaunch(launch, blocks, BUILDS, startedOf(blocks));
     expect(report.verdict).toBe("no pass");

@@ -1427,11 +1427,17 @@ async function withReplyFixture<T>(
         events,
       }),
     };
+    // A read after the pairs were measured is the row's check, so a failure there reaches each
+    // recorded pair instead of leaving them measured.
     for (const [side, page] of pages.entries())
-      stages.observe(
-        `${name}/${side}/held-read-marks`,
-        await page.evaluate(() => Reflect.get(window, "__heldReadMarks") ?? null)
-      );
+      try {
+        stages.observe(
+          `${name}/${side}/held-read-marks`,
+          await page.evaluate(() => Reflect.get(window, "__heldReadMarks") ?? null)
+        );
+      } catch (error) {
+        cleanupErrors.push(`${name}/${side}/held-read-marks: ${String(error)}`);
+      }
   } catch (error) {
     outcome = { error };
   } finally {

@@ -14,10 +14,11 @@
 # --store-key), and stops if the candidate's bundle holds a marker. <p> overrides every
 # pairing's pair count for a smoke launch. It then runs the blocks
 # `inbox-thread-parity-judge.ts --plan` gives Job <j>, each with A's web dist set to its arm's
-# build, and after each block writes the block's pairs.json and stores it under
-# job-<j>/<block>/.
-# It exits 3 when a build or its record fails and 1 when a block's rows or its store failed,
-# after every block.
+# build. Before each block it stores the block's started.json, and after it the block's
+# pairs.json, both under job-<j>/<block>/.
+# It exits 3 when a build, its record or a block's started.json fails, at once, so the blocks it
+# did not start are the judge's to name; and 1 when a block's rows or its pairs.json store
+# failed, after every block.
 set -uo pipefail
 
 job="" jobs="" rounds="" pairs="" out=/work/out

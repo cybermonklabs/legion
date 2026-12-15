@@ -1426,22 +1426,37 @@ export function splitRowFailures(
   };
 }
 
-/** The start of the row check `otherReaderBuildDifferences` writes, which the judge reads. */
-export const OTHER_READER_BUILD_CHECK = "row: the other reader's page loaded";
+/** The start of every row check `seatDifferences` writes, which the judge reads. */
+export const SEAT_CHECK = "row: off its seat:";
 
-/** Where the other reader's page loaded another build than the selected seat's `build`: the
- *  entry chunk its markup names (`loaded`) against that build's own (`expected`). Each pairing
- *  reads the other reader on its own selected build, so another build's page is a row check. */
-export function otherReaderBuildDifferences(
+/** Where a read the row makes on the selected seat's `build` reached another build: `what`
+ *  answered with `actual` (an entry chunk, a process) where that build's own is `expected`. Each
+ *  pairing reads the other reader and the edit attempt on its own selected build, so another
+ *  build's answer is a row check. */
+export function seatDifferences(
+  what: string,
   build: PairBuild,
   expected: string,
-  loaded: string | null
+  actual: string | null
 ): string[] {
-  return loaded === expected
+  return actual === expected
     ? []
-    : [
-        `${OTHER_READER_BUILD_CHECK} ${loaded ?? "no entry chunk"}, not build ${build}'s ${expected}`,
-      ];
+    : [`${SEAT_CHECK} ${what} ${actual ?? "nothing"}, not build ${build}'s ${expected}`];
+}
+
+/** The check every pair of a row whose record was written before the row finished carries, so
+ *  a row cut off after its pairs were recorded leaves none of them measured. */
+export const ROW_UNFINISHED = "row: the row did not finish";
+
+/** The record of `row` as written before the row finished (`finished` false) or after. */
+export function rowRecord(row: RowResult, finished: boolean): RowResult {
+  return finished ? row : { ...row, checks: [...row.checks, ROW_UNFINISHED] };
+}
+
+/** Records on `row` a failure after its pairs were recorded, so each of them carries it as a
+ *  check and none is scored as measured. */
+export function failRow(row: RowResult, error: unknown): void {
+  row.checks.push(`row: the row failed after its pairs were recorded: ${String(error)}`);
 }
 
 function selectedProofChecks(proofs: SelectedConversationProof[], complete: boolean): string[] {
