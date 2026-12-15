@@ -370,7 +370,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		}
 		guard := leakguard.New(leakguard.Options{
 			OnVisibility: call.guardAnswered,
-			BeforeCurl:   call.curlRead(ghKindGuardRead),
+			OnCurl:       call.curlRead(ghKindGuardRead),
 			OnStep:       steps.write,
 			OnTLSTimeout: guardTLS.told,
 			Curl:         leakguardCurl,

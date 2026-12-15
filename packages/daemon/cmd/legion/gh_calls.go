@@ -303,19 +303,17 @@ func (c *ghCallRecord) countRequest(kind ghCallKind, graphql bool) {
 	}
 }
 
-// curlRead is the guard's request hook, shared by visibility, parent and credential reads.
-// The completion counts only a started child and the HTTP status its output actually contains.
-func (c *ghCallRecord) curlRead(kind ghCallKind) func(context.Context, string) (func(leakguard.CurlResponse, error), error) {
-	return func(_ context.Context, path string) (func(leakguard.CurlResponse, error), error) {
-		return func(response leakguard.CurlResponse, _ error) {
-			if response.Exit < 0 {
-				return
-			}
-			status, _ := response.Status()
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			c.observeREST(kind, http.MethodGet, "/"+path, status)
-		}, nil
+// curlRead is the guard's observer of its reads through curl, shared by visibility, parent and
+// credential reads. It counts only a started child and the HTTP status its output actually contains.
+func (c *ghCallRecord) curlRead(kind ghCallKind) func(string, leakguard.CurlResponse) {
+	return func(path string, response leakguard.CurlResponse) {
+		if response.Exit < 0 {
+			return
+		}
+		status, _ := response.Status()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.observeREST(kind, http.MethodGet, "/"+path, status)
 	}
 }
 

@@ -1,9 +1,7 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,12 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-func TestGhCurlCountsUseTheObservedStatusRatherThanExitOrError(t *testing.T) {
+func TestGhCurlCountsUseTheObservedStatusRatherThanTheExit(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name        string
 		response    leakguard.CurlResponse
-		err         error
 		attempts    int
 		charged     int
 		revalidated int
@@ -27,11 +24,11 @@ func TestGhCurlCountsUseTheObservedStatusRatherThanExitOrError(t *testing.T) {
 		{name: "HTTP failure", response: leakguard.CurlResponse{Stdout: "HTTP/2 404\r\n\r\n"}, attempts: 1, charged: 1},
 		{name: "revalidation", response: leakguard.CurlResponse{Stdout: "HTTP/2 304\r\n\r\n"}, attempts: 1, revalidated: 1},
 		{name: "body failure", response: leakguard.CurlResponse{Exit: 56, Stdout: "HTTP/2 200\r\n\r\n"}, attempts: 1, charged: 1},
-		{name: "cancel after answer", response: leakguard.CurlResponse{Exit: 143, Stdout: "HTTP/2 200\r\n\r\n"}, err: context.Canceled, attempts: 1, charged: 1},
-		{name: "cancel after 304", response: leakguard.CurlResponse{Exit: 143, Stdout: "HTTP/2 304\r\n\r\n"}, err: context.Canceled, attempts: 1, revalidated: 1},
+		{name: "cancel after answer", response: leakguard.CurlResponse{Exit: 143, Stdout: "HTTP/2 200\r\n\r\n"}, attempts: 1, charged: 1},
+		{name: "cancel after 304", response: leakguard.CurlResponse{Exit: 143, Stdout: "HTTP/2 304\r\n\r\n"}, attempts: 1, revalidated: 1},
 		{name: "no answer", response: leakguard.CurlResponse{Exit: 28}, attempts: 1},
 		{name: "exit zero without answer", attempts: 1},
-		{name: "never started", response: leakguard.CurlResponse{Exit: -1}, err: errors.New("start failed")},
+		{name: "never started", response: leakguard.CurlResponse{Exit: -1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -54,11 +51,7 @@ func TestGhCurlCountsUseTheObservedStatusRatherThanExitOrError(t *testing.T) {
 					if owner.parent {
 						record.guardAnswered(leakguard.VisibilityFromGitHub)
 					}
-					finish, err := record.curlRead(owner.request)(context.Background(), "repos/acme/widgets")
-					if err != nil {
-						t.Fatal(err)
-					}
-					finish(row.response, row.err)
+					record.curlRead(owner.request)("repos/acme/widgets", row.response)
 					if !owner.parent {
 						record.guardAnswered(leakguard.VisibilityFromCurl)
 					}

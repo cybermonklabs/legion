@@ -178,7 +178,7 @@ func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (sta
 	}
 	defer func() { call.end(status) }()
 	guard := leakguard.New(leakguard.Options{
-		Curl: leakguardCurl, BeforeCurl: call.curlRead(ghKindPrePush),
+		Curl: leakguardCurl, OnCurl: call.curlRead(ghKindPrePush),
 		RoleState: ghRoleStateBase, GhRead: ghGuardRead(env, call.relays, call.guardRepository), Env: environ,
 		OnVisibility: call.guardAnswered, OnTLSTimeout: guardTLS.told, Stderr: stderr,
 	})
