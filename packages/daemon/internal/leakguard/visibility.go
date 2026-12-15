@@ -127,11 +127,11 @@ func (g *Guard) FreshVisibility(ctx context.Context, slug string) (Visibility, e
 // visibility is Visibility, trusting and keeping answers where kept says so.
 func (g *Guard) visibility(ctx context.Context, slug string, kept bool) (Visibility, error) {
 	if kept {
-		if visibility, ok := g.daemonVisibility(ctx, slug); ok {
+		if visibility, ok := g.keptVisibility(slug); ok {
 			g.reportVisibility(VisibilityFromCache)
 			return visibility, nil
 		}
-		if visibility, ok := g.keptVisibility(slug); ok {
+		if visibility, ok := g.daemonVisibility(ctx, slug); ok {
 			g.reportVisibility(VisibilityFromCache)
 			return visibility, nil
 		}

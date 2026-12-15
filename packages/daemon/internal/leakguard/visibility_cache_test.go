@@ -1333,3 +1333,34 @@ func TestVisibilityUsesProjectDaemonAndFallsBack(t *testing.T) {
 		}
 	})
 }
+
+func TestKeptVisibilityDoesNotWaitForHungDaemon(t *testing.T) {
+	roleState := t.TempDir()
+	tokenPath := filepath.Join(t.TempDir(), "boot-token")
+	if err := os.WriteFile(tokenPath, []byte("test-boot-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		<-release
+	}))
+	defer server.Close()
+	defer close(release)
+	guard := New(Options{
+		RoleState: roleState,
+		Env: append(fixtureenv.Isolated(t.TempDir()),
+			"LEGION_DAEMON_URL="+server.URL,
+			"LEGION_BOOT_TOKEN_FILE="+tokenPath,
+			"LEGION_GENERATION=1",
+			"XDG_STATE_HOME="+t.TempDir()),
+	})
+	guard.keepVisibility(theRepo, Private)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	got, err := guard.Visibility(ctx, theRepo)
+	if err != nil || got != Private || requests.Load() != 0 {
+		t.Fatalf("Visibility = %q, %v, daemon requests %d; want kept private without a request", got, err, requests.Load())
+	}
+}
