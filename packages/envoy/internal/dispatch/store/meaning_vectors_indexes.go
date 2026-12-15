@@ -24,7 +24,9 @@ var ErrMeaningVectorIndexBuildHeld = errors.New("another process holds the meani
 
 // meaningVectorIndexesPending reads, in one statement, whether the fill is done and unpaused,
 // whether a project's partition still lacks a valid graph, and how many rows the default
-// partition holds (counted only once the fill is done and unpaused).
+// partition holds by its planner estimate (read only once the fill is done and unpaused). The
+// estimate is pg_class's, which takes no lock of the partition: a count would wait behind an
+// attach that holds it, and queue every later writer of the partition behind that wait.
 const meaningVectorIndexesPending = `select f.done and not f.paused,
 	exists (select 1 from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
@@ -33,7 +35,8 @@ const meaningVectorIndexesPending = `select f.done and not f.paused,
 		  and not exists (select 1 from pg_class x join pg_index i on i.indexrelid = x.oid
 			where x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw' and i.indrelid = c.oid
 			  and ` + searchIndexReadable + `)),
-	case when f.done and not f.paused then (select count(*) from public.meaning_vectors_default) else 0 end
+	case when f.done and not f.paused then (select greatest(c.reltuples, 0)::bigint from pg_class c
+		where c.oid = 'public.meaning_vectors_default'::regclass) else 0 end
 	from public.meaning_vectors_fill f where f.singleton`
 
 // BuildMeaningVectorIndexes builds named partitions' HNSW indexes after the fill.
@@ -71,6 +74,8 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 	if !done || paused {
 		return nil, nil
 	}
+	// The default partition is listed by name alone: pg_relation_size opens the relation it
+	// measures, and on the default partition it would wait behind an attach.
 	rows, err := conn.Query(ctx, `select c.relname, coalesce(p.key, ''), coalesce(`+searchIndexReadable+`, false)
 		from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
@@ -78,7 +83,8 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 		left join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw'
 		left join pg_index i on i.indexrelid = x.oid and i.indrelid = c.oid
 		where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public'
-		order by pg_relation_size(c.oid) + coalesce(pg_total_relation_size(c.reltoastrelid), 0), c.relname`)
+		order by case when c.relname = 'meaning_vectors_default' then 0
+			else pg_relation_size(c.oid) + coalesce(pg_total_relation_size(c.reltoastrelid), 0) end, c.relname`)
 	if err != nil {
 		return nil, fmt.Errorf("list meaning vector partitions: %w", err)
 	}

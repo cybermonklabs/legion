@@ -139,7 +139,7 @@ func TestMeaningVectorMoveBeforeReembedKeepsLatestVector(t *testing.T) {
 			} else {
 				assertStored("after re-embed with source upsert", "second", 0.02)
 			}
-			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
 				t.Fatal(err)
 			}
 			assertStored("after repair", "second", 0.02)

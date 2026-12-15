@@ -538,9 +538,9 @@ var indexPasses = map[string]string{
 	// run, restate the post's node from the row they locked, caused by their own event, so the
 	// run's change of the post is named (changed_by_run). None reads a row of either side to
 	// decide what the other says: the clear of the post's row is clearDeletedPostBody's, below.
-	"api/message_corrections.go#editMessageAs":    "the edit request's own body, the message's row it locked and the message's own event",
-	"api/message_corrections.go#deleteMessageAs":  "the delete request, the message's row it locked and the message's own event",
-	"api/comment_delete.go#deleteCommentPrepared": "the delete request, the comment's row it locked and the comment's own event",
+	"api/message_corrections.go#editMessageAs":        "the edit request's own body, the message's row it locked and the message's own event",
+	"api/message_corrections.go#deleteMessageAttempt": "the delete request, the message's row it locked and the message's own event",
+	"api/comment_delete.go#deleteCommentPrepared":     "the delete request, the comment's row it locked and the comment's own event",
 	// The orphaning of a comment's anchor, which the accept and the reject arms of
 	// commentActionIn and deleteCommentPrepared queue when their document write finds the anchor's mark
 	// gone (docs.ErrAnchorOrphaned). It sets the orphaned key of the anchor the comment's own row

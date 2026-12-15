@@ -3207,6 +3207,11 @@ A process that finds it held tries again
   a key passes its window by the clock alone, an answer run passes its own and a search record its 90 days by the clock too, and a delivery is owed because the process holding it died, which commits nothing to announce.
   It keeps the lease name the suggestion outcome sweep carried this work under, so during a roll the earlier release's pass and this one still exclude each other on it.
 
+- The meaning vector index pass (`api.RunMeaningVectorIndexBuild`) attaches each new project's partition of `meaning_vectors` at boot and each minute in every process, and the keyed writes' maintenance sweep repairs the queued meaning vector owners in each pass (`store.RepairMeaningVectorOwners`).
+  A write of a project with no partition of its own copies nothing into `meaning_vectors`: it queues an owner repair that waits for the partition (migration `20261216010614`; `internal/dispatch/store/README.md`, Meaning vectors).
+  So a new project's vectors are missing from `meaning_vectors` until its partition is attached and its owners repaired, about a minute or two.
+  No search reads that table yet.
+
 Outside these classes, the document compaction sweep (lease `document-compaction`) runs every hour from a tick at start whether or not NATS is configured.
 The display tree fill (lease `text-tree-fill`, `texttreefill.Run`) runs every hour from a tick at start and holds its lease for a whole pass, which stores a tree for every stored text that has none at this build's display-parser version.
 The outbox's publish scan is woken, never periodic (`outbox.Run`), and settlement resumption runs every minute.

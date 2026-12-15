@@ -290,7 +290,7 @@ func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		api.RunMaintenanceSweep(sweeping, r.database.Pool, 50*time.Millisecond, leases, nil)
+		api.RunMaintenanceSweep(sweeping, r.database.Pool, 50*time.Millisecond, leases, store.DefaultMeaningVectorOwnerRepairCopies, nil)
 	}()
 	defer func() {
 		stop()
@@ -765,8 +765,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A message of alice's on the issue deleted for a run she asked: the message's node named
 		// changed by it.
-		Name: "api/message_corrections.go#deleteMessageAs, made for a run", Database: r.database,
-		Sites: []string{"api/message_corrections.go#deleteMessageAs"},
+		Name: "api/message_corrections.go#deleteMessageAttempt, made for a run", Database: r.database,
+		Sites: []string{"api/message_corrections.go#deleteMessageAttempt"},
 		Ready: func(t *testing.T) {
 			deletedMessage = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages",
 				map[string]any{"body": "A message a run deletes."}, "alice", http.StatusCreated)).ID

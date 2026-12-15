@@ -3,17 +3,18 @@ package embedqueue
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // changeWatch runs before once before the next change statement a step sends. Find statements
@@ -315,16 +316,18 @@ func TestAReadmissionOfAOneIndexKindChangesOneRowHoldingAVectorAStatement(t *tes
 	}
 }
 
-// Three stale issue rows gain vectors from a worker whose commit lands while the repair's change
-// waits on their row locks, after its snapshot weighed them as holding none. The change takes no
-// row lock of its own, so it learns of the vectors only as its update meets each row's newest
-// version: it leaves the three rows to the next repair rather than write three vector-holding rows,
-// six HNSW inserts, in one statement. The next repair weighs them and repairs them within the
-// bound, and each keeps the worker's vector.
+// Three stale issue rows gain vectors from a worker whose transaction holds their row locks when
+// the repair's change reaches them, after the repair's find weighed them as holding none. The
+// change waits for none of them: its 1 ms lock try refuses it, so it writes none of the three
+// vector-holding rows, nine HNSW inserts its budget never weighed, and the walk logs each key's
+// refusal and goes on rather than fail the pass. Once the worker commits, the next repair weighs
+// the vectors and repairs the rows within the bound, and each keeps the worker's vector.
 func TestARepairLeavesARowThatGainsAVectorDuringItsChangeToTheNextRepair(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it reads the refusal lines through the default logger (logtest.SetDefault).
 	database := storetest.Open(t)
 	ctx := context.Background()
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
 	keys := []string{"RVEC-1", "RVEC-2", "RVEC-3"}
 	for _, key := range keys {
 		seedIssue(t, database, "RVEC", key, "The title "+key+"'s trigger saw")
@@ -332,51 +335,35 @@ func TestARepairLeavesARowThatGainsAVectorDuringItsChangeToTheNextRepair(t *test
 	withTableTriggersOff(t, database, "issues", func(q querier) {
 		mustExec(t, q, `update issues set title = 'Restored: ' || title where project_key = 'RVEC'`)
 	})
-	committed := make(chan error, 1)
+	var worker pgx.Tx
 	watch := &changeWatch{querier: database.Pool, before: func() {
-		worker, err := database.Pool.Begin(ctx)
-		if err != nil {
+		var err error
+		if worker, err = database.Pool.Begin(ctx); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = worker.Rollback(context.Background()) })
 		for _, key := range keys {
 			embedRowAs(t, worker, issueKind, key, configuredIdentity)
 		}
-		// The worker commits once the change waits behind its row locks, after the change's
-		// snapshot, which saw no vector. A test that ends first, as when the repair fails, stops
-		// the worker's polling and waits for it, and the cleanup before rolls its transaction back.
-		polling, stop := context.WithCancel(testwait.Context(t))
-		stopped := make(chan struct{})
-		t.Cleanup(func() {
-			stop()
-			<-stopped
-		})
-		go func() {
-			defer close(stopped)
-			for {
-				waiters, err := storetest.LockWaiters(polling, worker)
-				if err != nil {
-					_ = worker.Rollback(ctx)
-					committed <- err
-					return
-				}
-				if waiters > 0 {
-					committed <- worker.Commit(ctx)
-					return
-				}
-				time.Sleep(5 * time.Millisecond)
-			}
-		}()
 	}}
 	var repaired int64
 	if err := (coverStep{&repaired, repairStaleIssues, []any{issueKind}, coverageStatementRows}).walk(ctx, watch, func() {}, issueKind); err != nil {
 		t.Fatalf("repair: %v", err)
 	}
-	if err := testwait.Receive(t, "the worker's commit of the three vectors", committed); err != nil {
-		t.Fatalf("the worker's commit: %v", err)
-	}
 	if repaired != 0 {
-		t.Fatalf("the repair wrote %d rows a worker gave vectors during its change (%v), want none", repaired, watch.changed)
+		t.Fatalf("the repair wrote %d rows a worker was giving vectors (%v), want none", repaired, watch.changed)
+	}
+	var refused []string
+	for _, record := range passRecords(records, slog.LevelInfo, store.MeaningVectorOwnerBusy) {
+		if attrs := attrsOf(record); attrs["site"].String() == "coverage" {
+			refused = append(refused, attrs["owner"].String())
+		}
+	}
+	if want := []string{"issue/RVEC-1", "issue/RVEC-2", "issue/RVEC-3"}; !slices.Equal(refused, want) {
+		t.Fatalf("the repair logged refusals for %v, want %v", refused, want)
+	}
+	if err := worker.Commit(ctx); err != nil {
+		t.Fatalf("the worker's commit: %v", err)
 	}
 	next := &changeWatch{querier: database.Pool}
 	if err := (coverStep{&repaired, repairStaleIssues, []any{issueKind}, coverageStatementRows}).walk(ctx, next, func() {}, issueKind); err != nil {

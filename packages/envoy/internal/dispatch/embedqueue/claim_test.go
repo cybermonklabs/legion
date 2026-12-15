@@ -141,6 +141,14 @@ func TestCommitEmbeddingsWritesABatchInStatementsOfBoundedHNSWInserts(t *testing
 			     or position(quote_literal($1::text) in pg_get_expr(i.indpred, i.indrelid)) > 0)`, kind).Scan(&indexes); err != nil {
 			t.Fatal(err)
 		}
+		var copied bool
+		if err := database.Pool.QueryRow(ctx, `select position(quote_literal($1::text) in pg_get_triggerdef(oid)) > 0
+			from pg_trigger where tgname = 'meaning_vectors_insert'`, kind).Scan(&copied); err != nil {
+			t.Fatal(err)
+		}
+		if copied {
+			indexes++
+		}
 		if indexes != hnswInserts(kind) {
 			t.Errorf("%s has %d HNSW indexes, queue weighs it as %d", kind, indexes, hnswInserts(kind))
 		}
@@ -498,18 +506,21 @@ func seedPendingVectors(t *testing.T, database *store.Store, prefix string, coun
 }
 
 // A claim statement locks only the rows it settles or claims. Two issues' rows hold vectors and
-// are pending, so the first statement of a claim of both picks both and takes the older alone, two
-// HNSW inserts. While that statement's write of the taken row is held (a test trigger on its update
-// waits for an advisory lock the test holds, as a cold HNSW insert holds the statement), another
-// session locks the row the statement picked and did not take, FOR UPDATE NOWAIT. Once let go, the
-// claim's next statement claims that row too.
+// are pending, so the first statement of a claim of both picks both and takes the older alone,
+// three HNSW inserts. While that statement's write of the taken row is held (a test trigger on its
+// update waits for an advisory lock the test holds, as a cold HNSW insert holds the statement),
+// another session locks the row the statement picked and did not take, FOR UPDATE NOWAIT. Once let
+// go, the claim's next statement claims that row too. The trigger's function waits with no
+// lock_timeout of its own: it stands for the time a cold HNSW insert spends reading the graph's
+// pages, which no lock_timeout ends, where the statement's 1 ms lock try (writeBoundSetting) ends
+// every heavyweight lock wait, pgvector's HNSW update page lock included, and would refuse it.
 func TestAClaimLocksNoRowPastItsHNSWInsertCut(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedPendingVectors(t, database, "narrow-a-", 1, "2020-01-01")
 	notTaken := seedPendingVectors(t, database, "narrow-b-", 1, "2020-01-02")[0]
-	mustExec(t, database.Pool, `create function hold_taken_claim() returns trigger language plpgsql as $$
+	mustExec(t, database.Pool, `create function hold_taken_claim() returns trigger language plpgsql set lock_timeout = 0 as $$
 		begin perform pg_advisory_xact_lock(712878); return new; end $$`)
 	mustExec(t, database.Pool, `create trigger hold_taken_claim after update of next_attempt_at on embeddings
 		for each row execute function hold_taken_claim()`)
@@ -822,23 +833,24 @@ func startPausedClaim(t *testing.T, database *store.Store, pausedID string, limi
 }
 
 // A claim statement never writes a second row holding a vector: a row whose locked version weighs
-// more than its read did is passed, written nothing. weight-a holds a vector and weight-b holds
-// none, so the statement's read takes both, one insert in all; weight-b is given a vector between
-// that read and the lock, and the statement claims weight-a alone, one row written. A later claim
-// takes weight-b.
+// more than its read did is passed, written nothing. weight-b, the older, holds no vector and
+// weight-a holds one, so the statement's read takes both, weight-a's two inserts in all; a row
+// holding a vector weighs past statementInserts, so the read takes no row after one. weight-b is
+// given a vector between that read and the lock, and the statement claims weight-a alone, one row
+// written. A later claim takes weight-b.
 func TestAClaimRechecksItsInsertWeightAfterTheUnlockedRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	mustExec(t, database.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, next_attempt_at, embedding)
-		values ('comment_block', 'weight-a', 'First text', 'a', '2020-01-01', $1::vector),
-		       ('comment_block', 'weight-b', 'Second text', 'b', '2020-01-02', null)`, embed.Literal(oneVector()))
+		values ('comment_block', 'weight-b', 'First text', 'b', '2020-01-01', null),
+		       ('comment_block', 'weight-a', 'Second text', 'a', '2020-01-02', $1::vector)`, embed.Literal(oneVector()))
 	recordQueueWrites(t, database)
-	letGo, answered := startPausedClaim(t, database, "weight-a", 2)
+	letGo, answered := startPausedClaim(t, database, "weight-b", 2)
 	mustExec(t, database.Pool, `update embeddings set embedding = $1::vector where id = 'weight-b'`, embed.Literal(oneVector()))
 	mustExec(t, database.Pool, `truncate queue_writes`)
 	letGo()
-	got := testwait.Receive(t, "the claim whose second row gained a vector", answered)
+	got := testwait.Receive(t, "the claim whose vectorless row gained a vector", answered)
 	if got.err != nil || !slices.Equal(got.claimed, []string{"weight-a"}) || len(got.settled) != 0 || !slices.Equal(got.passed, []string{"weight-b"}) {
 		t.Fatalf("claim = %+v, want weight-a claimed and weight-b passed, not a second row holding a vector written", got)
 	}

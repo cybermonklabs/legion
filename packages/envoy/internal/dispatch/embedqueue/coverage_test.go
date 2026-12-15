@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -635,58 +636,108 @@ func TestAnIssueWhoseSpecIsBlankEmbedsItsTitleAlone(t *testing.T) {
 	}
 }
 
-// The repair is a compare-and-swap: a trigger write that commits after the pass read the row and
-// before it updated it wins, keeping the trigger's text, hash, claim and counters. The trigger's
-// transaction holds the row while the pass's update waits on it, so the interleaving is exact.
+// The repair is a compare-and-swap: a trigger write that lands after the pass read the row and
+// before it updated it wins, keeping the trigger's text, hash, claim and counters. A write that
+// commits after the change's snapshot and before its update meets the row is caught by the
+// update's guard, which it checks again on the row's newest version: a function of the test
+// (pause_cover_change) holds the change there while the write commits, and its wait sets no
+// lock_timeout of its own, since what it stands for, the time between the two, is no lock wait. A
+// write whose transaction still holds the row when the change reaches it is waited for by
+// nothing: the change's 1 ms lock try refuses it, the pass leaves the row to the next pass and
+// returns, and the write then commits.
 func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	seedIssue(t, database, "CASW", "CASW-1", "First title")
-	withTriggersOff(t, database, func(q querier) {
-		mustExec(t, q, `update issues set title = 'Restored title' where key = 'CASW-1'`)
+	// openLiveWrite seeds an issue whose row's text is stale, and opens the trigger write: the
+	// issue's live title, written with its trigger on, and a claim with counters on its row.
+	openLiveWrite := func(t *testing.T) (*store.Store, pgx.Tx, time.Time) {
+		database := storetest.Open(t)
+		ctx := context.Background()
+		seedIssue(t, database, "CASW", "CASW-1", "First title")
+		withTriggersOff(t, database, func(q querier) {
+			mustExec(t, q, `update issues set title = 'Restored title' where key = 'CASW-1'`)
+		})
+		claimedUntil := time.Now().Add(time.Hour).Truncate(time.Microsecond)
+		writer, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the writer: %v", err)
+		}
+		t.Cleanup(func() { _ = writer.Rollback(context.Background()) })
+		if _, err := writer.Exec(ctx, `update issues set title = 'Live title' where key = 'CASW-1'`); err != nil {
+			t.Fatalf("live write: %v", err)
+		}
+		if _, err := writer.Exec(ctx, `
+			update embeddings set attempt_count = 2, confirmed_failures = 1, next_attempt_at = $1
+			where kind = 'issue' and id = 'CASW-1'`, claimedUntil); err != nil {
+			t.Fatalf("claim the live row: %v", err)
+		}
+		return database, writer, claimedUntil
+	}
+	requireLiveWrite := func(t *testing.T, database *store.Store, claimedUntil time.Time) {
+		t.Helper()
+		var text, hash, liveHash string
+		var attempts, confirmed int
+		var nextAttempt time.Time
+		if err := database.Pool.QueryRow(context.Background(), `
+			select text_snapshot, content_hash, encode(sha256(convert_to('Live title', 'UTF8')), 'hex'), attempt_count, confirmed_failures, next_attempt_at
+			from embeddings where kind = 'issue' and id = 'CASW-1'`,
+		).Scan(&text, &hash, &liveHash, &attempts, &confirmed, &nextAttempt); err != nil {
+			t.Fatalf("read the row: %v", err)
+		}
+		if text != "Live title" || hash != liveHash || attempts != 2 || confirmed != 1 || !nextAttempt.Equal(claimedUntil) {
+			t.Errorf("row after the pass: text %q hash %q attempts %d confirmed %d next %v; want the live write's 'Live title', its hash, 2, 1, %v",
+				text, hash, attempts, confirmed, nextAttempt, claimedUntil)
+		}
+	}
+	t.Run("committed during the change", func(t *testing.T) {
+		t.Parallel()
+		database, writer, claimedUntil := openLiveWrite(t)
+		ctx := context.Background()
+		mustExec(t, database.Pool, `create function pause_cover_change(vector boolean) returns boolean language plpgsql set lock_timeout = 0 as $$
+			begin perform pg_advisory_xact_lock(712880); return vector; end $$`)
+		paused := repairStaleIssues
+		paused.change = strings.Replace(repairStaleIssues.change, "e.embedding is not null as vector", "pause_cover_change(e.embedding is not null) as vector", 1)
+		if paused.change == repairStaleIssues.change {
+			t.Fatal("the repair's change no longer reads its rows' vector flags where the pause goes")
+		}
+		holder, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the holder: %v", err)
+		}
+		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+		mustExec(t, holder, `select pg_advisory_xact_lock(712880)`)
+		second := storetest.SecondProcess(t, database)
+		var repaired int64
+		walked := make(chan error, 1)
+		go func() {
+			walked <- coverStep{&repaired, paused, []any{issueKind}, coverageStatementRows}.walk(ctx, second.Pool, func() {}, issueKind)
+		}()
+		storetest.WaitForLockWaiters(t, holder, 1)
+		if err := writer.Commit(ctx); err != nil {
+			t.Fatalf("commit the live write: %v", err)
+		}
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatalf("let the change go: %v", err)
+		}
+		if err := testwait.Receive(t, "the repair once its change was let go", walked); err != nil {
+			t.Fatalf("repair: %v", err)
+		}
+		if repaired != 0 {
+			t.Errorf("the repair wrote %d rows over the live write, want none", repaired)
+		}
+		requireLiveWrite(t, database, claimedUntil)
 	})
-	claimedUntil := time.Now().Add(time.Hour).Truncate(time.Microsecond)
-	writer, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the writer: %v", err)
-	}
-	defer writer.Rollback(ctx)
-	if _, err := writer.Exec(ctx, `update issues set title = 'Live title' where key = 'CASW-1'`); err != nil {
-		t.Fatalf("live write: %v", err)
-	}
-	if _, err := writer.Exec(ctx, `
-		update embeddings set attempt_count = 2, confirmed_failures = 1, next_attempt_at = $1
-		where kind = 'issue' and id = 'CASW-1'`, claimedUntil); err != nil {
-		t.Fatalf("claim the live row: %v", err)
-	}
-
-	second := storetest.SecondProcess(t, database)
-	passDone := make(chan error, 1)
-	go func() {
-		passDone <- Cover(ctx, Deps{Store: second, Embedder: newPlaceEmbedder(configuredIdentity)})
-	}()
-	storetest.WaitForLockWaiters(t, writer, 1)
-	if err := writer.Commit(ctx); err != nil {
-		t.Fatalf("commit the live write: %v", err)
-	}
-	if err := testwait.Receive(t, "Cover to return once the live write committed", passDone); err != nil {
-		t.Fatalf("Cover: %v", err)
-	}
-
-	var text, hash, liveHash string
-	var attempts, confirmed int
-	var nextAttempt time.Time
-	if err := database.Pool.QueryRow(ctx, `
-		select text_snapshot, content_hash, encode(sha256(convert_to('Live title', 'UTF8')), 'hex'), attempt_count, confirmed_failures, next_attempt_at
-		from embeddings where kind = 'issue' and id = 'CASW-1'`,
-	).Scan(&text, &hash, &liveHash, &attempts, &confirmed, &nextAttempt); err != nil {
-		t.Fatalf("read the row: %v", err)
-	}
-	if text != "Live title" || hash != liveHash || attempts != 2 || confirmed != 1 || !nextAttempt.Equal(claimedUntil) {
-		t.Errorf("row after the pass: text %q hash %q attempts %d confirmed %d next %v; want the live write's 'Live title', its hash, 2, 1, %v",
-			text, hash, attempts, confirmed, nextAttempt, claimedUntil)
-	}
+	t.Run("held through the pass", func(t *testing.T) {
+		t.Parallel()
+		database, writer, claimedUntil := openLiveWrite(t)
+		ctx := context.Background()
+		if err := Cover(ctx, Deps{Store: storetest.SecondProcess(t, database), Embedder: newPlaceEmbedder(configuredIdentity)}); err != nil {
+			t.Fatalf("Cover beside the held live write: %v", err)
+		}
+		if err := writer.Commit(ctx); err != nil {
+			t.Fatalf("commit the live write: %v", err)
+		}
+		requireLiveWrite(t, database, claimedUntil)
+	})
 }
 
 // A vector another identity made leaves the index's rows: a row embedded at its current text goes

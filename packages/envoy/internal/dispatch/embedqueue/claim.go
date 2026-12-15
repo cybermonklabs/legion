@@ -53,13 +53,28 @@ const statementDeadline = 5 * time.Second
 
 // boundSetting is the statement runWithin sends before the one it bounds: statement_timeout local
 // to the batch's implicit transaction, so the connection goes back to its pool with its own.
-const boundSetting = `select set_config('statement_timeout', $1, true)`
+// writeBoundSetting is boundSetting with a lock_timeout of 1 ms beside it, for a write
+// (serverBound.lockTry). It ends every heavyweight lock wait the statement would make, so the
+// write is refused rather than waiting: a row another transaction holds, where the write takes its
+// rows without FOR UPDATE SKIP LOCKED (repairStaleIssues' update); a relation another transaction
+// holds, such as a table a migration alters, or the meaning vectors' default partition, which a
+// partition attach holds ACCESS EXCLUSIVE and the vector trigger reads only to delete the copy of a
+// source whose owner is gone; and pgvector's HNSW update page lock, which each HNSW insert takes in
+// share mode and an insert that moves the graph's entry point, or a vacuum of the index, takes
+// exclusive. The meaning vector owner key is not among them: the statement tries it
+// (store.MeaningVectorOwnerTry), and the vector trigger's request then finds it held.
+const (
+	boundSetting      = `select set_config('statement_timeout', $1, true)`
+	writeBoundSetting = `select set_config('statement_timeout', $1, true), set_config('lock_timeout', '1ms', true)`
+)
 
 // serverBound is the bound runWithin puts on a statement: the statement_timeout PostgreSQL ends it
-// at, as boundSetting takes it (a bare number of milliseconds), and the client's deadline on it.
+// at, as boundSetting takes it (a bare number of milliseconds), the client's deadline on it, and
+// whether each of its lock waits is a try (writeBoundSetting).
 type serverBound struct {
 	timeout  string
 	deadline time.Duration
+	lockTry  bool
 }
 
 // boundOf is the serverBound of a statement PostgreSQL ends at server, whose client waits deadline.
@@ -67,11 +82,20 @@ func boundOf(server, deadline time.Duration) serverBound {
 	return serverBound{timeout: strconv.FormatInt(store.StatementTimeout(server).Milliseconds(), 10), deadline: deadline}
 }
 
-// writeBound is statementBound and statementDeadline as runBounded puts them on a statement.
-var writeBound = boundOf(statementBound, statementDeadline)
+// writeBound is statementBound and statementDeadline as runBounded puts them on a statement, whose
+// lock waits are tries.
+var writeBound = func() serverBound {
+	bound := boundOf(statementBound, statementDeadline)
+	bound.lockTry = true
+	return bound
+}()
 
 // errPassedBound marks the error of a statement PostgreSQL ended at its server bound (runWithin).
 var errPassedBound = errors.New("PostgreSQL ended the statement at its server bound")
+
+// errLockRefused marks the error of a write PostgreSQL ended at its 1 ms lock_timeout
+// (writeBoundSetting, SQLSTATE 55P03): it rolled back, and its rows are left for the next pass.
+var errLockRefused = errors.New("PostgreSQL refused the statement a lock it would have waited for")
 
 // rolledBackMessage is the message of the warning warnRolledBack writes.
 const rolledBackMessage = "dispatch embedqueue: a statement passed its server bound and rolled back"
@@ -104,7 +128,11 @@ func runWithin(ctx context.Context, q batcher, bound serverBound, read func(pgx.
 	ctx, cancel := context.WithTimeout(ctx, bound.deadline)
 	defer cancel()
 	batch := &pgx.Batch{}
-	batch.Queue(boundSetting, bound.timeout)
+	if bound.lockTry {
+		batch.Queue(writeBoundSetting, bound.timeout)
+	} else {
+		batch.Queue(boundSetting, bound.timeout)
+	}
 	batch.Queue(sql, args...)
 	results := q.SendBatch(ctx, batch)
 	_, err := results.Exec()
@@ -115,18 +143,23 @@ func runWithin(ctx context.Context, q batcher, bound serverBound, read func(pgx.
 		err = closed
 	}
 	var pgErr *pgconn.PgError
-	if err != nil && ctx.Err() == nil && errors.As(err, &pgErr) && pgErr.Code == "57014" {
+	switch {
+	case err == nil || ctx.Err() != nil:
+	case errors.As(err, &pgErr) && pgErr.Code == "57014":
 		return fmt.Errorf("%w: %w", errPassedBound, err)
+	case bound.lockTry && store.IsLockNotAvailable(err):
+		return fmt.Errorf("%w: %w", errLockRefused, err)
 	}
 	return err
 }
 
 // leftToClaim reports whether err, a runBounded statement's error while the caller's ctx is live,
-// is the statement's own end at its bound: PostgreSQL's at statementBound or the client's at
-// statementDeadline. Such an end says nothing of the database or of the batch's other rows, so the
-// caller leaves the statement's rows to their claim and goes on; any other error ends the caller.
+// is the statement's own end at its bound, PostgreSQL's at statementBound or the client's at
+// statementDeadline, or at its lock try (errLockRefused). Such an end says nothing of the database
+// or of the batch's other rows, so the caller leaves the statement's rows to their claim and goes
+// on; any other error ends the caller.
 func leftToClaim(ctx context.Context, err error) bool {
-	return ctx.Err() == nil && (errors.Is(err, errPassedBound) || errors.Is(err, context.DeadlineExceeded))
+	return ctx.Err() == nil && (errors.Is(err, errPassedBound) || errors.Is(err, errLockRefused) || errors.Is(err, context.DeadlineExceeded))
 }
 
 // execResult reads the result of a bounded statement that answers no rows (runBounded).
@@ -144,13 +177,18 @@ func warnRolledBack(path, kind, id string) {
 }
 
 // warnRolledBackRows writes warnRolledBack's warning for each of rows where err carries
-// errPassedBound, and nothing for any other error.
+// errPassedBound, store.MeaningVectorOwnerBusy's line with path as its site for each where err
+// carries errLockRefused, and nothing for any other error.
 func warnRolledBackRows(err error, path string, rows []pendingRow) {
-	if !errors.Is(err, errPassedBound) {
-		return
-	}
-	for _, row := range rows {
-		warnRolledBack(path, row.kind, row.id)
+	switch {
+	case errors.Is(err, errPassedBound):
+		for _, row := range rows {
+			warnRolledBack(path, row.kind, row.id)
+		}
+	case errors.Is(err, errLockRefused):
+		for _, row := range rows {
+			slog.Info(store.MeaningVectorOwnerBusy, "site", path, "owner", meaningOwner(row.kind, row.id), "error", err)
+		}
 	}
 }
 
@@ -211,7 +249,7 @@ func (c *claimRenewal) renew(ctx context.Context, need time.Duration) {
 		return
 	}
 	c.last = c.clock.Now()
-	if err := c.extend(ctx, c.rows); err != nil {
+	if err := c.extend(ctx, c.rows); err != nil && !errors.Is(err, errLockRefused) {
 		slog.Error("dispatch embedqueue: claim renewal failed", "error", err)
 	}
 }
@@ -250,11 +288,23 @@ func extendClaim(ctx context.Context, deps Deps, rows []pendingRow) error {
 	// reason - the row's new content_hash makes it eligible again immediately otherwise.
 	for start, end := 0, 0; start < len(rows); start = end {
 		end = statementEnd(rows, start)
-		err := runBounded(ctx, deps.Store.Pool, execResult, `
-			update embeddings e set next_attempt_at = now() + $4
-			from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash)
-			where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-		`, kinds[start:end], ids[start:end], hashes[start:end], claimWindow)
+		var heldKinds, heldIDs []string
+		err := runBounded(ctx, deps.Store.Pool, func(results pgx.BatchResults) error {
+			return results.QueryRow().Scan(&heldKinds, &heldIDs)
+		}, `
+			with v as (
+				select * from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash)
+			),
+			locked as materialized (
+				select e.kind, e.id from v join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+				for update of e skip locked
+			),
+			changed as (
+				update embeddings e set next_attempt_at = now() + $4
+				from locked l where e.kind = l.kind and e.id = l.id
+			)
+			`+heldRows, kinds[start:end], ids[start:end], hashes[start:end], claimWindow)
+		logHeldRows("renew", heldKinds, heldIDs)
 		if err != nil {
 			warnRolledBackRows(err, "renewal", rows[start:end])
 			return err

@@ -21,6 +21,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -55,17 +56,28 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 // who acts: the work of DELETE /api/v1/comments/{id} and DELETE /api/v2/comments/{id}. Its
 // prologue is the comment twin of the message delete's (lockedCommentForCorrection): the owner
 // locked without the closed refusal, then the author and a post already deleted. It answers the
-// comment as the delete leaves it, or the refusal.
+// comment as the delete leaves it, or the refusal. A delete whose write found one of the comment's
+// windows held (clearDeletedPostBody, store.ErrRowsBusy) rolled back and answered nothing, and it
+// deletes again, its hold waiting for the windows before it begins (refs.OwnerWindowsHold); each
+// such rewrite logs rowsHeldRewrite, with writer comment-delete and the comment's id as owner.
 func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
-	if err := s.withPreparedWrite(r.Context(), nil, func(ctx context.Context) error {
-		return s.deleteCommentPrepared(w, r.WithContext(ctx), actor)
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
+	for {
+		err := s.withPreparedWrite(r.Context(), nil, func(ctx context.Context) error {
+			return s.deleteCommentPrepared(w, r.WithContext(ctx), actor)
+		})
+		if errors.Is(err, store.ErrRowsBusy) {
+			s.log().Info(rowsHeldRewrite, "writer", "comment-delete", "owner", r.PathValue("id"), "error", err)
+			continue
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+		}
+		return
 	}
 }
 
 func (s *server) deleteCommentPrepared(w http.ResponseWriter, r *http.Request, actor model.Actor) (stale error) {
-	tx, err := s.beginCommentHolding(r.Context(), r.PathValue("id"))
+	tx, err := s.beginCommentDeleteHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -357,6 +369,9 @@ func (s *server) deleteCommentPrepared(w http.ResponseWriter, r *http.Request, a
 		events = append(events, versionEvent)
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
+		if store.IsLockNotAvailable(err) {
+			return fmt.Errorf("%w: %w", store.ErrRowsBusy, err)
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}

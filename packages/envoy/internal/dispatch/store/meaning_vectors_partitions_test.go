@@ -4,11 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMeaningVectorProjectRecreateAfterReset(t *testing.T) {
@@ -271,4 +278,212 @@ func assertMeaningVectorPartitionLog(t *testing.T, output, project, level string
 	if !found {
 		t.Fatalf("no log for project %s: %s", project, output)
 	}
+}
+
+// An attach's statements each run under a bound, so its transaction, which holds the default
+// partition ACCESS EXCLUSIVE, ends within 2.5 s. A trigger on the default partition's deletes makes
+// the move of the project's three rows take 3 s, as a large backlog a release before 20261216010614
+// left would: the move ends at its 900 ms bound, the attach rolls back, its transaction open under
+// 2.5 s, and logs the project, the move, its timeout and bound and the three rows, which stay in the
+// default partition. The next pass, the move fast again, attaches the partition and logs it with the
+// three rows it moved.
+func TestAMeaningVectorPartitionAttachPastItsBoundRollsBackWithinItAndLeavesItsRowsInTheDefaultPartition(t *testing.T) {
+	// Not parallel: it reads the attach's line through the default logger (logtest.SetDefault).
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{
+		`insert into projects (key,name,default_assignee) values ('MVBND','Bound','alice@example.test')`,
+		`insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,model,embedding)
+			select 'MVBND','issue','MVBND-' || n,'MVBND-' || n,'user','test',
+			  ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::halfvec(1536) from generate_series(1, 3) n`,
+		`create function slow_default_delete() returns trigger language plpgsql as $$ begin perform pg_sleep(1); return old; end $$`,
+		`create trigger slow_default_delete before delete on meaning_vectors_default for each row execute function slow_default_delete()`,
+	} {
+		if _, err := db.Pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	stop := oldestTransaction(t, db)
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if oldest := stop(); oldest >= 2500*time.Millisecond {
+		t.Errorf("the attach's transaction stayed open %s, want under 2.5 s", oldest)
+	}
+	passed := loggedLines(records, meaningVectorsAttachPassedBoundLine)
+	if len(passed) != 1 {
+		t.Fatalf("the pass logged %d attaches past their bound, want one", len(passed))
+	}
+	project, statement := loggedAttr(t, passed[0], "project").String(), loggedAttr(t, passed[0], "statement").String()
+	timeout, bound, rows := loggedAttr(t, passed[0], "timeout").String(), loggedAttr(t, passed[0], "bound").String(), loggedAttr(t, passed[0], "rows").Int64()
+	if project != "MVBND" || statement != "move of the project's rows" || timeout != "statement_timeout" || bound != "900ms" || rows != 3 {
+		t.Errorf("the attach logged project %s, statement %q, timeout %s, bound %s and %d rows; want MVBND, the move, statement_timeout, 900ms and 3", project, statement, timeout, bound, rows)
+	}
+	var where string
+	var count int
+	if err := db.Pool.QueryRow(ctx, `select min(tableoid::regclass::text), count(*) from meaning_vectors where project_key = 'MVBND'`).Scan(&where, &count); err != nil {
+		t.Fatal(err)
+	}
+	if where != "meaning_vectors_default" || count != 3 {
+		t.Fatalf("after the rolled-back attach the project's %d rows are in %s, want its 3 in the default partition", count, where)
+	}
+	if _, err := db.Pool.Exec(ctx, `drop trigger slow_default_delete on meaning_vectors_default`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Pool.QueryRow(ctx, `select min(tableoid::regclass::text), count(*) from meaning_vectors where project_key = 'MVBND'`).Scan(&where, &count); err != nil {
+		t.Fatal(err)
+	}
+	if where != "meaning_vectors_p_mvbnd" || count != 3 {
+		t.Fatalf("after the next pass the project's %d rows are in %s, want its 3 in its own partition", count, where)
+	}
+	attached := loggedLines(records, meaningVectorsAttachedLine)
+	if len(attached) != 1 || loggedAttr(t, attached[0], "project").String() != "MVBND" || loggedAttr(t, attached[0], "rows").Int64() != 3 {
+		t.Fatalf("the passes logged %d attaches, want one of MVBND moving its 3 rows", len(attached))
+	}
+	if passed := loggedLines(records, meaningVectorsAttachPassedBoundLine); len(passed) != 1 {
+		t.Fatalf("the passes logged %d attaches past their bound, want the first alone", len(passed))
+	}
+}
+
+// While writers of a new project overlap with no gap between them, its attach lands on its first
+// pass and the writes go on into its partition. The writers are one chain on two connections
+// (writeMeaningVectorChain): each transaction gives an issue of MVGRO a vector, and the next begins
+// and writes before it commits, so a write is open at every moment. Before 20261216010614 each such
+// write held the default partition ROW EXCLUSIVE to its commit and every attach's NOWAIT was
+// refused; the control is that release's sync. The test runs a pass every 100 ms, 20 at most, and
+// requires the attach among them, the chain still writing once it landed, and a write copied into
+// the partition by the chain itself. Once the chain stops and the repair has run, every vector the
+// chain wrote is in the partition once, the default partition holds none, and no transaction stayed
+// open 2.5 s or more.
+func TestAMeaningVectorPartitionAttachLandsWhileWritersOverlapWithNoGap(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	const issues = 400
+	execFixture(t, ctx, db, "seed a project with no partition", fmt.Sprintf(`
+		insert into projects (key, name, default_assignee) values ('MVGRO', 'Grow', 'alice@example.test');
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'MVGRO-' || n, 'MVGRO', n, 'Grow ' || n, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
+		from generate_series(1, %d) n`, issues))
+	stop := oldestTransaction(t, db)
+	writing, stopWriting := context.WithCancel(ctx)
+	defer stopWriting()
+	var written atomic.Int64
+	chained := make(chan error, 1)
+	go func() { chained <- writeMeaningVectorChain(writing, db, "MVGRO", issues, &written) }()
+	testwait.Eventually(t, "the chain to commit 20 writes", func() bool { return written.Load() >= 20 })
+	passes, attached := 0, false
+	for !attached && passes < 20 {
+		passes++
+		if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+			t.Fatalf("pass %d: %v", passes, err)
+		}
+		if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_inherits where inhrelid = to_regclass('public.meaning_vectors_p_mvgro'))`).Scan(&attached); err != nil {
+			t.Fatal(err)
+		}
+		if !attached {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	landed := written.Load()
+	if attached {
+		testwait.Eventually(t, "the chain to copy a vector into the attached partition", func() bool {
+			var copies int
+			return db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_p_mvgro`).Scan(&copies) == nil && copies > 0
+		})
+	}
+	stopWriting()
+	if err := testwait.Receive(t, "the chain to stop", chained); err != nil {
+		t.Fatalf("the chain's write %d: %v", written.Load()+1, err)
+	}
+	total := written.Load()
+	oldest := stop()
+	if !attached {
+		t.Fatalf("the attach did not land in %d passes while the chain wrote %d vectors", passes, total)
+	}
+	if total <= landed {
+		t.Fatalf("the chain committed %d writes, none after the attach landed at its %dth, want writes still running then", total, landed)
+	}
+	t.Logf("the attach landed on pass %d after %d of the chain's writes; the chain wrote %d in all; the oldest transaction was open %s",
+		passes, landed, total, oldest)
+	for range 10 {
+		var queued int
+		if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&queued); err != nil {
+			t.Fatal(err)
+		}
+		if queued == 0 {
+			break
+		}
+		if _, err := RepairMeaningVectorOwners(ctx, db.Pool, MeaningVectorOwnerRepairBatch, DefaultMeaningVectorOwnerRepairCopies); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var sources, copies, inPartition, inDefault int
+	if err := db.Pool.QueryRow(ctx, `select
+		(select count(*) from embeddings where kind = 'issue' and id like 'MVGRO-%' and embedding is not null),
+		(select count(*) from meaning_vectors where kind = 'issue' and id like 'MVGRO-%'),
+		(select count(*) from meaning_vectors_p_mvgro),
+		(select count(*) from only meaning_vectors_default where project_key = 'MVGRO')`).Scan(&sources, &copies, &inPartition, &inDefault); err != nil {
+		t.Fatal(err)
+	}
+	if sources == 0 || copies != sources || inPartition != sources || inDefault != 0 {
+		t.Fatalf("once the repair ran, %d sources hold a vector and have %d copies, %d in the partition and %d in the default partition; want one each, in the partition", sources, copies, inPartition, inDefault)
+	}
+	if oldest >= 2500*time.Millisecond {
+		t.Errorf("a transaction stayed open %s while the project was written and attached, want under 2.5 s", oldest)
+	}
+}
+
+// writeMeaningVectorChain gives the issues project-1 to project-issues vectors, in turn and again
+// from the first, until ctx ends, each in a transaction of its own on one of two connections: the
+// next transaction begins and writes before the last one commits, so a write is open at every
+// moment. written counts the committed transactions. It answers nil once ctx ends.
+func writeMeaningVectorChain(ctx context.Context, db *Store, project string, issues int, written *atomic.Int64) error {
+	var conns [2]*pgxpool.Conn
+	for i := range conns {
+		conn, err := db.Pool.Acquire(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Release()
+		conns[i] = conn
+	}
+	write := func(conn *pgxpool.Conn, n int) (pgx.Tx, error) {
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(ctx, `update embeddings set embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector,
+			model = 'test', embedded_at = now() where kind = 'issue' and id = $1`, fmt.Sprintf("%s-%d", project, n%issues+1)); err != nil {
+			_ = tx.Rollback(context.Background())
+			return nil, err
+		}
+		return tx, nil
+	}
+	open, err := write(conns[0], 0)
+	for n := 1; err == nil; n++ {
+		var next pgx.Tx
+		if next, err = write(conns[n%2], n); err != nil {
+			_ = open.Rollback(context.Background())
+			break
+		}
+		if err = open.Commit(ctx); err != nil {
+			_ = next.Rollback(context.Background())
+			break
+		}
+		written.Add(1)
+		open = next
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
 }

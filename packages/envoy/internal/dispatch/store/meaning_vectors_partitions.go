@@ -2,16 +2,70 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const meaningVectorsPartitionAttachLockKey int64 = 0x4d56454350415254
 
+// The bounds of a partition attach's transaction (attachMeaningVectorPartitionInTx), which holds the
+// meaning vectors' default partition ACCESS EXCLUSIVE from its lock to its end, the lock ATTACH
+// PARTITION takes to scan it. meaningVectorsAttachTransactionBound, its transaction_timeout, ends
+// the whole transaction on the server at 2.5 s, and meaningVectorsAttachIdleBound, its
+// idle_in_transaction_session_timeout, ends it sooner where the client stops between two
+// statements; neither ends a commit whose flush the storage holds, which no timeout ends. Inside
+// them each of its six statements before the move of the project's rows out of the default
+// partition runs under meaningVectorsAttachStepBound, and the move and ATTACH PARTITION, which scans
+// the default partition for rows of the project, each under meaningVectorsAttachMoveBound: 2.4 s in
+// all, so a slow statement ends at its own bound before the transaction's.
+//
+// The three are variables only so a test can lift them past the time it holds an attach at a gate,
+// as embeddingProjectKeyProgressEvery is a variable only so a test can see a progress line; such a
+// test is not parallel.
+var (
+	meaningVectorsAttachStepBound        = 100 * time.Millisecond
+	meaningVectorsAttachMoveBound        = 900 * time.Millisecond
+	meaningVectorsAttachTransactionBound = 2500 * time.Millisecond
+)
+
+const meaningVectorsAttachIdleBound = 500 * time.Millisecond
+
+// The lines an attach writes for an operator to follow it: one that committed
+// (attachMeaningVectorPartition), and one that rolled back at a bound (EnsureMeaningVectorPartitions,
+// meaningVectorsAttachPassedBound).
+const (
+	meaningVectorsAttachedLine          = "dispatch: a meaning vector partition was attached"
+	meaningVectorsAttachPassedBoundLine = "dispatch: a meaning vector partition attach passed its bound and rolled back"
+)
+
+// meaningVectorsAttachPassedBound is the error of an attach PostgreSQL ended at one of its bounds:
+// the statement it was running, the timeout that ended it (statement_timeout, SQLSTATE 57014;
+// transaction_timeout, 25P04; idle_in_transaction_session_timeout, 25P03) and its bound, and how
+// many rows of the project the default partition held under the attach's lock, the rows it was to
+// move, or -1 where it ended before it counted them.
+type meaningVectorsAttachPassedBound struct {
+	statement, timeout string
+	bound              time.Duration
+	rows               int64
+	err                error
+}
+
+func (e *meaningVectorsAttachPassedBound) Error() string {
+	return fmt.Sprintf("the attach's %s passed its %s of %s: %v", e.statement, e.timeout, e.bound, e.err)
+}
+
+func (e *meaningVectorsAttachPassedBound) Unwrap() error { return e.err }
+
 // EnsureMeaningVectorPartitions creates missing project partitions outside request transactions.
-// The default partition keeps a project's rows until the attach transaction moves them.
+// No Dispatch writer copies a vector into the default partition (migration 20261216010614); the
+// attach moves out the rows of the project a writer outside Dispatch or a release before that one
+// put there.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 	rows, err := s.Pool.Query(ctx, `select p.key, public.meaning_vectors_partition_name(p.key)
 		from public.projects p
@@ -47,9 +101,14 @@ func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if IsLockNotAvailable(err) {
-				slog.Info("dispatch: meaning vector partition attach timed out", "project", p.key, "error", err)
-			} else {
+			var passed *meaningVectorsAttachPassedBound
+			switch {
+			case IsLockNotAvailable(err):
+				slog.Info(MeaningVectorOwnerBusy, "site", "attach", "owner", p.key, "project", p.key, "error", err)
+			case errors.As(err, &passed):
+				slog.Warn(meaningVectorsAttachPassedBoundLine, "project", p.key, "statement", passed.statement,
+					"timeout", passed.timeout, "bound", passed.bound.String(), "rows", passed.rows, "error", err)
+			default:
 				slog.Error("dispatch: meaning vector partition attach failed", "project", p.key, "error", err)
 			}
 		}
@@ -57,50 +116,95 @@ func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 	return ctx.Err()
 }
 
+// attachMeaningVectorPartition attaches table as key's partition in a transaction of its own
+// (attachMeaningVectorPartitionInTx), and logs meaningVectorsAttachedLine, with the project, the
+// rows it moved out of the default partition and how long it took, once one commits.
 func (s *Store) attachMeaningVectorPartition(ctx context.Context, key, table string) error {
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		return attachMeaningVectorPartitionInTx(ctx, tx, key, table)
+	started := time.Now()
+	moved := int64(-1)
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		var err error
+		moved, err = attachMeaningVectorPartitionInTx(ctx, tx, key, table)
+		return err
 	})
+	if err == nil && moved >= 0 {
+		slog.Info(meaningVectorsAttachedLine, "project", key, "rows", moved, "duration", time.Since(started))
+	}
+	return err
 }
 
-func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table string) error {
-	if _, err := tx.Exec(ctx, `set local lock_timeout='500ms'`); err != nil {
-		return err
+// attachMeaningVectorPartitionInTx attaches table as key's partition, taking every lock without
+// waiting: the attach key as a try; then the two locks ATTACH PARTITION takes, in its order, NOWAIT,
+// which joins no lock queue, so no writer of the default partition queues behind the attach; and
+// lock_timeout 1 ms for what is left. A refusal answers 55P03, and the next minute's pass tries
+// again. ONLY, because LOCK TABLE on a partitioned table locks every partition too, which a vacuum
+// or a graph build of any partition would refuse. Its first statement sets its bounds: the
+// transaction's (meaningVectorsAttachTransactionBound, meaningVectorsAttachIdleBound) and each
+// statement's (meaningVectorsAttachStepBound, meaningVectorsAttachMoveBound). An attach PostgreSQL
+// ends at one answers meaningVectorsAttachPassedBound, the transaction rolls back, leaving the
+// default partition as it was, and the next minute's pass tries again. It answers how many rows it
+// moved out of the default partition, or -1 where it attached nothing: another attach held the key,
+// or the partition was attached already.
+func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table string) (int64, error) {
+	rows := int64(-1)
+	bounded := func(statement string, bound time.Duration, err error) (int64, error) {
+		var pgErr *pgconn.PgError
+		if ctx.Err() != nil || !errors.As(err, &pgErr) {
+			return -1, err
+		}
+		passed := &meaningVectorsAttachPassedBound{statement: statement, rows: rows, err: err}
+		switch pgErr.Code {
+		case "57014":
+			passed.timeout, passed.bound = "statement_timeout", StatementTimeout(bound)
+		case "25P04":
+			passed.timeout, passed.bound = "transaction_timeout", StatementTimeout(meaningVectorsAttachTransactionBound)
+		case "25P03":
+			passed.timeout, passed.bound = "idle_in_transaction_session_timeout", StatementTimeout(meaningVectorsAttachIdleBound)
+		default:
+			return -1, err
+		}
+		return -1, passed
 	}
-	// Serialize attach attempts without taking any lock in a project creation request.
-	var locked bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, meaningVectorsPartitionAttachLockKey).Scan(&locked); err != nil {
-		return err
+	step := meaningVectorsAttachStepBound
+	millis := func(d time.Duration) string { return strconv.FormatInt(StatementTimeout(d).Milliseconds(), 10) }
+	if _, err := tx.Exec(ctx, `set local transaction_timeout = `+millis(meaningVectorsAttachTransactionBound)+
+		`; set local idle_in_transaction_session_timeout = `+millis(meaningVectorsAttachIdleBound)+
+		`; `+StatementTimeoutSetting(step)+`; set local lock_timeout = '1ms'`); err != nil {
+		return -1, err
 	}
-	if !locked {
-		return nil
-	}
-	var attached bool
-	if err := tx.QueryRow(ctx, `select exists(select 1 from pg_inherits h join pg_class c on c.oid=h.inhrelid
-		join pg_namespace n on n.oid=c.relnamespace where h.inhparent='public.meaning_vectors'::regclass
-		and n.nspname='public' and c.relname=$1)`, table).Scan(&attached); err != nil {
-		return err
-	}
-	if attached {
-		return nil
-	}
-	if _, err := tx.Exec(ctx, `lock table public.meaning_vectors_default in access exclusive mode`); err != nil {
-		return err
-	}
+	// The attach key serializes attach attempts without taking any lock in a project creation
+	// request.
+	var locked, attached bool
 	var literal string
-	if err := tx.QueryRow(ctx, `select quote_literal($1::text)`, key).Scan(&literal); err != nil {
-		return err
+	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1), exists(select 1 from pg_inherits h join pg_class c on c.oid=h.inhrelid
+		join pg_namespace n on n.oid=c.relnamespace where h.inhparent='public.meaning_vectors'::regclass
+		and n.nspname='public' and c.relname=$2), quote_literal($3::text)`, meaningVectorsPartitionAttachLockKey, table, key).
+		Scan(&locked, &attached, &literal); err != nil {
+		return bounded("read of its key and partition", step, err)
+	}
+	if !locked || attached {
+		return -1, nil
+	}
+	if _, err := tx.Exec(ctx, `lock table only public.meaning_vectors in share update exclusive mode nowait`); err != nil {
+		return bounded("lock of meaning_vectors", step, err)
+	}
+	if _, err := tx.Exec(ctx, `lock table only public.meaning_vectors_default in access exclusive mode nowait`); err != nil {
+		return bounded("lock of the default partition", step, err)
 	}
 	child := pgx.Identifier{"public", table}.Sanitize()
 	constraint := pgx.Identifier{table + "_project_check"}.Sanitize()
 	if _, err := tx.Exec(ctx, `create table `+child+` (like public.meaning_vectors including all)`); err != nil {
-		return err
+		return bounded("create of the partition", step, err)
 	}
 	if _, err := tx.Exec(ctx, `alter table `+child+` add constraint `+constraint+` check (project_key = `+literal+`)`); err != nil {
-		return err
+		return bounded("check constraint of the partition", step, err)
 	}
-	// A sync planned before attach commits can still target the default partition
-	// after these rows move. Repair each moved owner after older writers drain.
+	if err := tx.QueryRow(ctx, `select (select count(*) from only public.meaning_vectors_default where project_key = $1),
+		set_config('statement_timeout', $2, true)`, key, millis(meaningVectorsAttachMoveBound)).Scan(&rows, nil); err != nil {
+		return bounded("count of the rows to move", step, err)
+	}
+	// A writer outside Dispatch, or a release before 20261216010614, wrote these rows, so a copy can
+	// be older than its source: repair each moved owner after older writers drain.
 	// embedding_prefix is generated, so the move names every column it writes.
 	if _, err := tx.Exec(ctx, `with moved as (delete from public.meaning_vectors_default where project_key=$1
 		returning project_key, kind, id, owner_id, author_kind, model, embedding),
@@ -108,8 +212,10 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 		  select * from moved returning kind, id)
 		insert into public.meaning_vectors_owner_repairs (kind, owner_id)
 		select distinct kind, case when kind = 'issue' then id else split_part(id, '#', 1) end from copied`, key); err != nil {
-		return err
+		return bounded("move of the project's rows", meaningVectorsAttachMoveBound, err)
 	}
-	_, err := tx.Exec(ctx, `alter table public.meaning_vectors attach partition `+child+` for values in (`+literal+`)`)
-	return err
+	if _, err := tx.Exec(ctx, `alter table public.meaning_vectors attach partition `+child+` for values in (`+literal+`)`); err != nil {
+		return bounded("ATTACH PARTITION", meaningVectorsAttachMoveBound, err)
+	}
+	return rows, nil
 }
