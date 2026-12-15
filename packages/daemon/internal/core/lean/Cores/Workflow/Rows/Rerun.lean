@@ -1,24 +1,23 @@
 import Cores.Workflow.Rows.ReturnWhole
-import Cores.Workflow.Rows.HeadFailedWhole
 import Cores.Workflow.Rows.Fixtures
 
 /-!
 # Row 4 of INFRA-3570's design: a step that runs itself again starts a fresh agent at the limit
 
-The rule, with LEGION's calls of 18:24Z and 21:28Z: a failed step whose work returns to the place it failed
-at runs again, and the task counts its runs again in a row (`Task.reruns`); a return elsewhere, a pass of the
-step, the return of an input and a rejoin or a failed head that moves the task elsewhere set the count to 0.
-With `H` the deployment's `rerunFreshAfter` (0 never), the run again that brings the count to `H` starts a
-fresh agent and its owner is told (`rerun-fresh`; the controller, `rerun-controller` addressed to no one,
-where the owner works the step itself), and the one that brings it to `2H` tells the controller.
+The rule, with LEGION's calls of 18:24Z and 21:28Z: `N`, the deployment's `rerunFreshAfter`, is the limit (0
+never). `Task.reruns` counts the runs again of the step at the task's place in a row: a failed step whose work
+returns to its own place counts one more; a move on (to the next place, a pass of the last step, a pass that waits
+for attestation), a return to another place and the return of an input set it to 0. Exactly at `reruns = N` the
+start of the run again is fresh, on whatever start it takes (`owe_task`, `await_agent` with the agent wait it
+stores, `await_children` with `ChildrenWait.fresh`), and the owner is told (`rerun-fresh` to the owner, naming the
+task and the place); where the owner works the step the controller is told instead (`rerun-controller`, addressed
+to no one). Exactly at `2N` the controller is told. The notice comes after the start, its open, the
+phase-finished notice and the round's tells, right before the `end_step`.
 
-`RerunRule` states it over any function shaped as the copy's `returnWork` and `rerun_rule` proves it of the
-copy; `RerunHeadFailed` states it over the step for a failed head of a task that implements and
-`rerun_head_failed` proves it of the copy's `step`. The fresh mark is stated on every start the return
-adds, whatever its kind (`owe_task`, `await_agent`, `await_children`), on the agent wait that holds an
-`await_agent`, and on the wait on open children that holds an `await_children`; `waitAgent_keeps_fresh`
-and `agentAvailable_keeps_fresh` carry it through the later conversions of a held start. `moveOn_resets` and
-`returnInput_resets` are the resets. `Faults/Rerun*.lean` refute the rule for three wrong copies.
+`RerunRule` states it over any function shaped as the copy's `returnWork`, and `rerun_rule` proves it of the
+copy. `waitAgent_keeps_fresh` and `agentAvailable_keeps_fresh` carry the fresh mark through the later forms of a
+held start; `moveOn_resets` and `returnInput_resets` are the resets. `Faults/Rerun*.lean` refute the rule for
+three wrong copies, and the examples at the end run the rule's cases through the copy's `step`.
 -/
 
 namespace Workflow.Rows.Rerun
@@ -32,15 +31,71 @@ set_option linter.unusedSimpArgs false
 /-- A notice of kind `k`. -/
 def isNoticeOf (k : String) (e : Effect) : Bool := e.kind == EffectNotice && e.notice.kind == k
 
+/-- A notice of either kind row 4 tells. -/
+def isRerunNotice (e : Effect) : Bool := isNoticeOf NoticeRerunFresh e || isNoticeOf NoticeRerunController e
+
+/-- A start of any task: an `owe_task`, an `await_agent` or an `await_children`. -/
+def isAnyStart (e : Effect) : Bool :=
+  e.kind == EffectOweTask || e.kind == EffectAwaitAgent || e.kind == EffectAwaitChildren
+
 /-- A start of task `id` that begins a new session. -/
 def freshStart (id : String) (e : Effect) : Bool := isStart id e && e.owe.fresh
 
 /-- A start of task `id` that does not. -/
 def staleStart (id : String) (e : Effect) : Bool := isStart id e && !e.owe.fresh
 
-/-- A notice of kind `k` that is not addressed to `to` or does not name task `id` at `place`. -/
-def strayNotice (k to id : String) (place : Int64) (e : Effect) : Bool :=
-  isNoticeOf k e && !(e.notice.to == to && e.notice.task == id && e.notice.place == place)
+/-! ## The rule -/
+
+/-- Row 4 for a failed step of a task that implements, under the hypotheses of `ReturnRule`, where the
+phase-finished notice is of neither kind row 4 tells. `T` is the task, `H` the limit, `m` the effects the
+return adds; the run is again where the work goes back to `T`'s own place.
+
+- the count: one more where the run is again, else 0; no other task's count changes;
+- the start: the one start of `T` added begins a new session exactly where the count reaches `H` (`0 < H`),
+  and no start of another task added does; where it waits for a busy agent, the agent wait of its episode
+  holds the same mark (where no waiter before had that episode), and where it waits for open children,
+  `ChildrenWait` is `T`'s and holds the same mark;
+- the owner: told once (`rerun-fresh`, to the owner, naming `T` and its place) exactly where the count reaches
+  `H` and the owner does not work the step;
+- the controller: told once (`rerun-controller`, to no one, naming `T` and its place) exactly where the count
+  reaches `2H`, or reaches `H` where the owner works the step;
+- the order: such a notice is the last effect before the run's `end_step`, after every other effect added. -/
+def RerunRule (rw : ReturnFn) : Prop :=
+  ∀ (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (round : Bool) (ended : Notice)
+    (worked : StepRecord),
+    ti < st.s.tasks.length → (taskIndex st.s.tasks (st.s.tasks.getD ti default).id).1 = ti →
+    implements (st.s.tasks.getD ti default) = true →
+    (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+    (st.s.tasks.getD ti default).line.length < 2 ^ 62 → ImplementsAtSteps (st.s.tasks.getD ti default) →
+    Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
+    (0 < rt → Working (st.s.tasks.getD ti default) rt) →
+    ended.kind ≠ NoticeRerunFresh → ended.kind ≠ NoticeRerunController →
+    let T := st.s.tasks.getD ti default
+    let H := st.s.rerunFreshAfter
+    let out := rw st ti rt c reason round ended worked
+    let T' := out.s.tasks.getD ti default
+    let again := T'.«at» = T.«at»
+    let owner := (stepAt T T.«at»).1.owner = true
+    let fresh := 0 < H ∧ again ∧ T.reruns + 1 = H
+    (again → T'.reruns = T.reruns + 1) ∧ (¬ again → T'.reruns = 0) ∧
+    (∀ j, j ≠ ti → (out.s.tasks.getD j default).reruns = (st.s.tasks.getD j default).reruns) ∧
+    ∃ m, out.effects = st.effects ++ m ∧
+      m.countP (freshStart T.id) = (if fresh then 1 else 0) ∧
+      m.countP (staleStart T.id) = (if fresh then 0 else 1) ∧
+      (∀ e ∈ m, isAnyStart e = true → e.owe.fresh = true → e.owe.task = T.id) ∧
+      (∀ e ∈ m, isStart T.id e = true → e.kind = EffectAwaitAgent → (∀ w ∈ st.s.agentWaiters, w.episode ≠ e.id) →
+        (∃ w ∈ out.s.agentWaiters, w.episode = e.id) ∧
+        ∀ w ∈ out.s.agentWaiters, w.episode = e.id → w.task = T.id ∧ (w.start.fresh = true ↔ fresh)) ∧
+      (∀ e ∈ m, isStart T.id e = true → e.kind = EffectAwaitChildren →
+        out.s.childrenWait.owner = T.id ∧ (out.s.childrenWait.fresh = true ↔ fresh)) ∧
+      m.countP (isNoticeOf NoticeRerunFresh) = (if fresh ∧ ¬ owner then 1 else 0) ∧
+      (∀ e ∈ m, isNoticeOf NoticeRerunFresh e = true →
+        e.notice.to = st.s.owner ∧ e.notice.task = T.id ∧ e.notice.place = T.«at») ∧
+      m.countP (isNoticeOf NoticeRerunController) =
+        (if 0 < H ∧ again ∧ (T.reruns + 1 = 2 * H ∨ (T.reruns + 1 = H ∧ owner)) then 1 else 0) ∧
+      (∀ e ∈ m, isNoticeOf NoticeRerunController e = true →
+        e.notice.to = "" ∧ e.notice.task = T.id ∧ e.notice.place = T.«at») ∧
+      (∀ e ∈ m, isRerunNotice e = true → ∃ pre x, m = pre ++ [e, x] ∧ x.kind = EffectEndStep)
 
 /-! ## What an entry adds -/
 
@@ -232,17 +287,20 @@ theorem Grows.takeMerge {n : Notice} {a b : Stepping} (h : Grows (EnterQuiet n) 
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   grows_peel n
 
+set_option maxHeartbeats 1000000 in
 theorem Grows.enterReady {n : Notice} {a b : Stepping} (h : Grows (EnterQuiet n) a b) (t : Task) (step : LineStep)
-    (claim : String) (mb : Bool) (c : Handoff) (reason : String) :
-    Grows (EnterQuiet n) a (Workflow.enterReady b t step claim mb c reason n false default) := by
+    (claim : String) (mb : Bool) (c : Handoff) (reason : String) (fromAgent : Bool) (failed : FailedInput) :
+    Grows (EnterQuiet n) a (Workflow.enterReady b t step claim mb c reason n fromAgent failed) := by
   unfold Workflow.enterReady
-  simp only [Bool.not_false, ↓reduceIte, ite_true]
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals try simp only [Id.run_pure]
-  all_goals first
-    | (with_reducible refine Grows.takeMerge ?_ _ _ _; grows_peel n)
-    | grows_peel n
+  cases fromAgent
+  all_goals
+    simp only [Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte, ite_true]
+    dsimp only [Id.run, pure, bind]
+    repeat' split
+    all_goals try simp only [Id.run_pure]
+    all_goals first
+      | (with_reducible refine Grows.takeMerge ?_ _ _ _; grows_peel n)
+      | grows_peel n
 
 theorem Grows.holdRetro {n : Notice} {a b : Stepping} (h : Grows (EnterQuiet n) a b) (ti : Nat) (t : Task)
     (hold : RetroHold) : Grows (EnterQuiet n) a (Workflow.holdRetro b ti t hold n) := by
@@ -252,33 +310,35 @@ theorem Grows.holdRetro {n : Notice} {a b : Stepping} (h : Grows (EnterQuiet n) 
 
 /-! ## What an entry leaves for the rule -/
 
-/-- What an entry leaves: effects added that `EnterEffect` allows, the agent waiter of each `await_agent` and
-the wait on open children, of `id` and holding no new session, of each `await_children` it adds; the owner and
-the limit kept; each agent waiter one of before or of `id` holding a start that begins no new session. -/
+/-- What an entry leaves: effects added that `EnterEffect` allows; for each `await_agent` it adds whose id no
+waiter before has, exactly one agent waiter of that episode; the wait on open children, of `id` and holding no new
+session, of each `await_children` it adds; the owner and the limit kept; each agent waiter one of before or of
+`id` holding a start that begins no new session. -/
 def EnterOut (n : Notice) (id : String) (a b : Stepping) : Prop :=
   (∃ m, b.effects = a.effects ++ m ∧ (∀ f ∈ m, EnterEffect n f) ∧
-    (∀ f ∈ m, f.kind = EffectAwaitAgent → ∃ w ∈ b.s.agentWaiters, w.episode = f.id) ∧
+    (∀ f ∈ m, f.kind = EffectAwaitAgent → (∀ w ∈ a.s.agentWaiters, w.episode ≠ f.id) →
+      b.s.agentWaiters.countP (·.episode == f.id) = 1) ∧
     (∀ f ∈ m, f.kind = EffectAwaitChildren → b.s.childrenWait.owner = id ∧ b.s.childrenWait.fresh = false)) ∧
   b.s.owner = a.s.owner ∧ b.s.rerunFreshAfter = a.s.rerunFreshAfter ∧
   ∀ w ∈ b.s.agentWaiters, w ∈ a.s.agentWaiters ∨ (w.task = id ∧ w.start.fresh = false)
 
 theorem Grows.out {n : Notice} {id : String} {a b : Stepping} (h : Grows (EnterQuiet n) a b) : EnterOut n id a b := by
   obtain ⟨⟨m, e, p⟩, o, r, w, -⟩ := h
-  exact ⟨⟨m, e, fun f hf => (p f hf).1, fun f hf hk => absurd hk (p f hf).2.1,
+  exact ⟨⟨m, e, fun f hf => (p f hf).1, fun f hf hk _ => absurd hk (p f hf).2.1,
     fun f hf hk => absurd hk (p f hf).2.2⟩, o, r, fun x hx => Or.inl (w x hx)⟩
 
 theorem EnterOut.of_grows {n : Notice} {id : String} {a b c : Stepping} (h1 : Grows (EnterQuiet n) a b)
     (h2 : EnterOut n id b c) : EnterOut n id a c := by
   obtain ⟨⟨m1, e1, p1⟩, o1, r1, w1, -⟩ := h1
   obtain ⟨⟨m2, e2, p2, q2, c2⟩, o2, r2, w2⟩ := h2
-  refine ⟨⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], fun f hf => ?_, fun f hf hk => ?_, fun f hf hk => ?_⟩,
+  refine ⟨⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], fun f hf => ?_, fun f hf hk hno => ?_, fun f hf hk => ?_⟩,
     o2.trans o1, r2.trans r1, fun x hx => ?_⟩
   · rcases List.mem_append.mp hf with hf | hf
     · exact (p1 f hf).1
     · exact p2 f hf
   · rcases List.mem_append.mp hf with hf | hf
     · exact absurd hk (p1 f hf).2.1
-    · exact q2 f hf hk
+    · exact q2 f hf hk (fun w hw => hno w (w1 w hw))
   · rcases List.mem_append.mp hf with hf | hf
     · exact absurd hk (p1 f hf).2.2
     · exact c2 f hf hk
@@ -298,13 +358,13 @@ theorem EnterOut.keep {n : Notice} {id : String} {a b c : Stepping} (h : EnterOu
     (quiet_ended n _).1
   refine ⟨?_, ho.trans o, hr.trans r, fun x hx => w x (hw ▸ hx)⟩
   rcases he with he | he
-  · exact ⟨m, by rw [he, e], p, fun f hf hk => hw ▸ q f hf hk, fun f hf hk => hc ▸ cw f hf hk⟩
-  · refine ⟨m ++ [_], by rw [he, e, List.append_assoc], fun f hf => ?_, fun f hf hk => ?_, fun f hf hk => ?_⟩
+  · exact ⟨m, by rw [he, e], p, fun f hf hk hno => hw ▸ q f hf hk hno, fun f hf hk => hc ▸ cw f hf hk⟩
+  · refine ⟨m ++ [_], by rw [he, e, List.append_assoc], fun f hf => ?_, fun f hf hk hno => ?_, fun f hf hk => ?_⟩
     · rcases List.mem_append.mp hf with hf | hf
       · exact p f hf
       · rw [List.mem_singleton.mp hf]; exact hq
     · rcases List.mem_append.mp hf with hf | hf
-      · exact hw ▸ q f hf hk
+      · exact hw ▸ q f hf hk hno
       · rw [List.mem_singleton.mp hf] at hk; exact absurd hk notice_kinds.2.1
     · rcases List.mem_append.mp hf with hf | hf
       · exact hc ▸ cw f hf hk
@@ -337,7 +397,7 @@ theorem awaitChildren_out (n : Notice) (st : Stepping) (ti : Nat) (t : Task) (mb
   split
   all_goals
     refine ⟨⟨[_, _], by simp only [emit, List.append_assoc, List.cons_append, List.nil_append]; rfl,
-      fun f hf => ?_, fun f hf hk => ?_, fun f hf _ => ⟨rfl, rfl⟩⟩, rfl, rfl,
+      fun f hf => ?_, fun f hf hk _ => ?_, fun f hf _ => ⟨rfl, rfl⟩⟩, rfl, rfl,
       fun x hx => Or.inl hx⟩
     · simp only [List.mem_cons, List.not_mem_nil, or_false] at hf
       rcases hf with rfl | rfl
@@ -372,6 +432,46 @@ theorem mem_put {α : Type} [Inhabited α] (l : List α) (v : α) (cmp : α → 
     · exact Or.inl hx
     · exact Or.inr hx
 
+theorem countP_set_add {α : Type} [Inhabited α] (p : α → Bool) :
+    ∀ (l : List α) (j : Nat) (v : α), j < l.length →
+      (l.set j v).countP p + (if p (l.getD j default) = true then 1 else 0) = l.countP p + (if p v = true then 1 else 0)
+  | [], _, _, h => by simp at h
+  | x :: xs, 0, v, _ => by
+    simp only [List.set_cons_zero, List.countP_cons, List.getD_cons_zero]
+    omega
+  | x :: xs, j + 1, v, h => by
+    simp only [List.set_cons_succ, List.countP_cons, List.getD_cons_succ]
+    have := countP_set_add p xs j v (by simpa using h)
+    omega
+
+/-- Putting a value of `p` into a list that holds none leaves exactly one. -/
+theorem countP_put {α : Type} [Inhabited α] (p : α → Bool) (l : List α) (v : α) (cmp : α → α → Ordering)
+    (h0 : l.countP p = 0) (hv : p v = true) : (put l v cmp).countP p = 1 := by
+  unfold put
+  have hb : (binarySearchFunc l v cmp).2 = true → (binarySearchFunc l v cmp).1 < l.length := by
+    unfold binarySearchFunc
+    dsimp only [Id.run, bind, pure]
+    intro h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    exact h.1
+  generalize binarySearchFunc l v cmp = r at hb
+  obtain ⟨i, found⟩ := r
+  cases found
+  · simp only [Bool.false_eq_true, ↓reduceIte, List.countP_append, List.countP_cons, hv]
+    have h1 := (List.take_sublist i l).countP_le (p := p)
+    have h2 := (List.drop_sublist i l).countP_le (p := p)
+    omega
+  · simp only [↓reduceIte]
+    have hi := hb rfl
+    have hg : p (l.getD i default) = false := by
+      have hm : l.getD i default ∈ l := by
+        rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi]
+        exact List.getElem_mem hi
+      simpa using List.countP_eq_zero.mp h0 _ hm
+    have h := countP_set_add p l i v hi
+    rw [hg, hv, h0] at h
+    simpa using h
+
 /-- `waitAgent` in parts: after the moot of the task's waits, an `await_agent` and its `open`, and one waiter of
 the task added, holding the start's fresh mark. -/
 theorem waitAgent_parts (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
@@ -380,7 +480,7 @@ theorem waitAgent_parts (st : Stepping) (t : Task) (step : LineStep) (start : Ow
         (Workflow.mootAgentTask st t.id Core.EntrySuperseded).effects ++ [aw, op] ∧
       (waitAgent st t step start since).s.agentWaiters =
         put (Workflow.mootAgentTask st t.id Core.EntrySuperseded).s.agentWaiters w cmp ∧
-      aw.kind = EffectAwaitAgent ∧ aw.owe.fresh = start.fresh ∧ op.kind = EffectOpen ∧
+      aw.kind = EffectAwaitAgent ∧ aw.owe.fresh = start.fresh ∧ aw.owe.task = t.id ∧ op.kind = EffectOpen ∧
       w.task = t.id ∧ w.episode = aw.id ∧ w.start.fresh = start.fresh ∧
       (waitAgent st t step start since).s.owner = (Workflow.mootAgentTask st t.id Core.EntrySuperseded).s.owner ∧
       (waitAgent st t step start since).s.rerunFreshAfter =
@@ -392,7 +492,7 @@ theorem waitAgent_parts (st : Stepping) (t : Task) (step : LineStep) (start : Ow
   generalize Workflow.mootAgentTask st t.id Core.EntrySuperseded = X
   dsimp only [emit]
   apply Exists.intro; apply Exists.intro; apply Exists.intro; apply Exists.intro
-  refine ⟨?eq, ?ws, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?eq, ?ws, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   case eq => simp only [List.append_assoc, List.cons_append, List.nil_append]; rfl
   case ws => rfl
   all_goals rfl
@@ -401,7 +501,7 @@ theorem waitAgent_out (n : Notice) (st : Stepping) (t : Task) (step : LineStep) 
     (hfr : start.fresh = false) : EnterOut n t.id st (waitAgent st t step start since) := by
   obtain ⟨⟨m, e, p⟩, o, r, w, -⟩ :=
     Grows.mootAgentTask (quiet_moot n) (Grows.refl (EnterQuiet n) st) t.id Core.EntrySuperseded
-  obtain ⟨aw, op, x, cmp, he, hw, hak, haf, hok, hxt, hxe, hxf, ho, hr, -⟩ := waitAgent_parts st t step start since
+  obtain ⟨aw, op, x, cmp, he, hw, hak, haf, -, hok, hxt, hxe, hxf, ho, hr, -⟩ := waitAgent_parts st t step start since
   refine ⟨⟨m ++ [aw, op], by rw [he, e, List.append_assoc], fun f hf => ?_, fun f hf hk => ?_, fun f hf hk => ?_⟩,
     ho.trans o, hr.trans r, fun y hy => ?_⟩
   · rcases List.mem_append.mp hf with hf | hf
@@ -414,7 +514,10 @@ theorem waitAgent_out (n : Notice) (st : Stepping) (t : Task) (step : LineStep) 
     · exact absurd hk (p f hf).2.1
     · simp only [List.mem_cons, List.not_mem_nil, or_false] at hf
       rcases hf with rfl | rfl
-      · exact ⟨x, hw ▸ (mem_put _ _ _).1, hxe⟩
+      · intro hno
+        rw [hw]
+        refine countP_put _ _ _ _ (List.countP_eq_zero.mpr fun y hy => ?_) (by simp [hxe])
+        simpa using hno y (w y hy)
       · exact absurd (hok.symm.trans hk) (by decide)
   · rcases List.mem_append.mp hf with hf | hf
     · exact absurd hk (p f hf).2.2
@@ -470,7 +573,7 @@ theorem enter_out (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Hando
         all_goals
           refine hu _ (EnterOut.tellEnded (EnterOut.of_grows ?_ (waitAgent_out n _ u _ _ _ rfl)))
           grows_peel n
-      · exact (Grows.enterReady hg2 u _ _ mb c reason).out
+      · exact (Grows.enterReady hg2 u _ _ mb c reason false default).out
   · simp only [↓reduceIte]
     exact (EnterOut.of_grows hg hs).rememberHeld t.id
 
@@ -592,18 +695,6 @@ theorem oweFreshFrom_one (pre A : List Effect) (id : String) (h1 : A.countP (isS
   dsimp only
   rw [hget, List.set_append_right _ _ (by omega), show 0 + pre.length + j - pre.length = j by omega]
 
-theorem countP_set_add {α : Type} [Inhabited α] (p : α → Bool) :
-    ∀ (l : List α) (j : Nat) (v : α), j < l.length →
-      (l.set j v).countP p + (if p (l.getD j default) = true then 1 else 0) = l.countP p + (if p v = true then 1 else 0)
-  | [], _, _, h => by simp at h
-  | x :: xs, 0, v, _ => by
-    simp only [List.set_cons_zero, List.countP_cons, List.getD_cons_zero]
-    omega
-  | x :: xs, j + 1, v, h => by
-    simp only [List.set_cons_succ, List.countP_cons, List.getD_cons_succ]
-    have := countP_set_add p xs j v (by simpa using h)
-    omega
-
 /-- One start of `id` in `A`, at `j`: every start of `id` in `A` is it. -/
 theorem start_unique {A : List Effect} {id : String} {j : Nat} {x e : Effect} (h1 : A.countP (isStart id) = 1)
     (hx : A[j]? = some x) (hP : isStart id x = true) (he : e ∈ A) (hPe : isStart id e = true) : e = x := by
@@ -661,34 +752,11 @@ theorem setAgentWaitFresh_find (st : Stepping) (ep : Core.EffectID) :
   · cases h : st.s.agentWaiters.findIdx? (·.episode == ep) <;> rfl
   · intro a s; rfl
 
-/-- Where some waiter has the episode, `setAgentWaitFresh` marks one of them: a waiter of the episode holds a fresh
-start, and every waiter is one of before or that one. -/
-theorem setAgentWaitFresh_some (st : Stepping) (ep : Core.EffectID) (h : ∃ w ∈ st.s.agentWaiters, w.episode = ep) :
-    ∃ w ∈ st.s.agentWaiters, w.episode = ep ∧
-      (setAgentWaitFresh st ep) = { st with s.agentWaiters := (setAgentWaitFresh st ep).s.agentWaiters } ∧
-      { w with start.fresh := true } ∈ (setAgentWaitFresh st ep).s.agentWaiters ∧
-      ∀ y ∈ (setAgentWaitFresh st ep).s.agentWaiters, y ∈ st.s.agentWaiters ∨ y = { w with start.fresh := true } := by
-  rw [setAgentWaitFresh_find]
-  cases hf : st.s.agentWaiters.findIdx? (·.episode == ep) with
-  | none =>
-    obtain ⟨w, hw, he⟩ := h
-    have := List.findIdx?_eq_none_iff.mp hf w hw
-    simp [he] at this
-  | some j =>
-    obtain ⟨hj, hp, -⟩ := List.findIdx?_eq_some_iff_getElem.mp hf
-    have hget : st.s.agentWaiters.getD j default = st.s.agentWaiters[j] := by
-      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj]; rfl
-    refine ⟨st.s.agentWaiters[j], List.getElem_mem hj, by simpa using hp, rfl, ?_, fun y hy => ?_⟩
-    · simp only [Option.map_some, Option.getD_some, markWaiter, hget]
-      exact List.mem_iff_getElem.mpr ⟨j, by simpa using hj, by simp⟩
-    · simp only [Option.map_some, Option.getD_some, markWaiter, hget] at hy
-      exact List.mem_or_eq_of_mem_set hy
-
 theorem tellsLoop_spec : ∀ (tells : List Effect) (x : Stepping),
     ∃ T, (tellsLoop tells x).effects = x.effects ++ T ∧
       (∀ p : Effect → Bool, (∀ (e : Effect) (i : Core.EffectID), p { e with id := i } = p e) →
         T.countP p = tells.countP p) ∧
-      (∀ e ∈ T, ∃ f ∈ tells, e.kind = f.kind) ∧ (tellsLoop tells x).s.agentWaiters = x.s.agentWaiters ∧
+      (∀ e ∈ T, ∃ f ∈ tells, ∃ i, e = { f with id := i }) ∧ (tellsLoop tells x).s.agentWaiters = x.s.agentWaiters ∧
       (tellsLoop tells x).s.childrenWait = x.s.childrenWait
   | [], x => ⟨[], by simp [tellsLoop, Id.run]; rfl, fun _ _ => rfl, fun _ h => (by cases h), rfl, rfl⟩
   | e :: rest, x => by
@@ -697,9 +765,73 @@ theorem tellsLoop_spec : ∀ (tells : List Effect) (x : Stepping),
     refine ⟨{ e with id := x.s.lastEffect + 1 } :: T, by rw [hT]; simp [emit], fun p hp => ?_, fun f hf => ?_, hw, hcw⟩
     · simp only [List.countP_cons, hc p hp, hp]
     · rcases List.mem_cons.mp hf with rfl | hf
-      · exact ⟨e, List.mem_cons_self, rfl⟩
-      · obtain ⟨g, hg, hgk⟩ := hk f hf
-        exact ⟨g, List.mem_cons_of_mem _ hg, hgk⟩
+      · exact ⟨e, List.mem_cons_self, _, rfl⟩
+      · obtain ⟨g, hg, i, hgi⟩ := hk f hf
+        exact ⟨g, List.mem_cons_of_mem _ hg, i, hgi⟩
+
+theorem tellsLoop_append : ∀ (a b : List Effect) (x : Stepping), tellsLoop (a ++ b) x = tellsLoop b (tellsLoop a x)
+  | [], _, _ => rfl
+  | e :: a, b, x => by rw [List.cons_append, tellsLoop_cons, tellsLoop_cons, tellsLoop_append a b]
+
+/-- Where the tells end with `r`, the effects the loop adds end with `r`. -/
+theorem last_of_loop {M : Stepping} {pre A T tells : List Effect} {r : Effect}
+    (hM : M.effects = pre ++ A) (hT : (tellsLoop (tells ++ [r]) M).effects = M.effects ++ T) :
+    ∃ m0 i, A ++ T = m0 ++ [{ r with id := i }] := by
+  obtain ⟨T0, hT0, -⟩ := tellsLoop_spec tells M
+  rw [tellsLoop_append, tellsLoop_cons] at hT
+  have hl : (tellsLoop [] (emit (tellsLoop tells M) r).2).effects =
+      (tellsLoop tells M).effects ++ [{ r with id := (tellsLoop tells M).s.lastEffect + 1 }] := rfl
+  rw [hl, hT0, hM] at hT
+  refine ⟨A ++ T0, (tellsLoop tells M).s.lastEffect + 1, ?_⟩
+  have h := List.append_cancel_left (as := pre ++ A) (bs := T)
+    (cs := T0 ++ [{ r with id := (tellsLoop tells M).s.lastEffect + 1 }])
+    (by rw [← hT]; simp only [List.append_assoc])
+  rw [h, List.append_assoc]
+
+/-- Setting at `j` a value `q` refuses, in a list that holds at most one value of `p` (which each value of `q`
+is) and a value of `q` at `j`, leaves no value of `q`. -/
+theorem set_clears {α : Type} [Inhabited α] (p q : α → Bool) (l : List α) (j : Nat) (v : α) (hj : j < l.length)
+    (h1 : l.countP p ≤ 1) (hqp : ∀ x, q x = true → p x = true) (hqj : q (l.getD j default) = true)
+    (hqv : q v = false) : ∀ y ∈ l.set j v, q y = false := by
+  have h := countP_set_add q l j v hj
+  rw [hqj, hqv] at h
+  have hle : l.countP q ≤ l.countP p := List.countP_mono_left (fun x _ hx => hqp x hx)
+  have h0 : (l.set j v).countP q = 0 := by simp only [↓reduceIte, Bool.false_eq_true] at h; omega
+  intro y hy
+  simpa using List.countP_eq_zero.mp h0 y hy
+
+/-- The agent waiters an entry leaves for an `await_agent` it adds, of an episode no waiter before had: one, of
+`id`, holding no new session; and once the first of them is marked, every waiter of the episode holds one. -/
+theorem waiter_marked (L L0 : List AgentWaiter) (id : String) (ep : Core.EffectID)
+    (h1 : L.countP (·.episode == ep) = 1) (hno : ∀ w ∈ L0, w.episode ≠ ep)
+    (hL : ∀ w ∈ L, w ∈ L0 ∨ (w.task = id ∧ w.start.fresh = false)) :
+    (∃ w ∈ L, w.episode = ep) ∧ (∀ w ∈ L, w.episode = ep → w.task = id ∧ w.start.fresh = false) ∧
+    ∃ j, L.findIdx? (·.episode == ep) = some j ∧
+      (∃ w ∈ L.set j { L.getD j default with start.fresh := true }, w.episode = ep) ∧
+      ∀ w ∈ L.set j { L.getD j default with start.fresh := true }, w.episode = ep → w.task = id ∧ w.start.fresh = true := by
+  have hown : ∀ w ∈ L, w.episode = ep → w.task = id ∧ w.start.fresh = false := fun w hw he =>
+    (hL w hw).resolve_left (fun h => hno w h he)
+  obtain ⟨w0, hw0, he0⟩ := List.countP_pos_iff.mp (show 0 < L.countP (·.episode == ep) by omega)
+  have he0' : w0.episode = ep := by simpa using he0
+  cases hf : L.findIdx? (·.episode == ep) with
+  | none =>
+    have := List.findIdx?_eq_none_iff.mp hf w0 hw0
+    simp [he0'] at this
+  | some j =>
+    obtain ⟨hj, hp, -⟩ := List.findIdx?_eq_some_iff_getElem.mp hf
+    have hget : L.getD j default = L[j] := by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj]; rfl
+    have hje : L[j].episode = ep := by simpa using hp
+    have hjo := hown L[j] (List.getElem_mem hj) hje
+    refine ⟨⟨w0, hw0, he0'⟩, hown, j, rfl, ⟨{ L.getD j default with start.fresh := true },
+      List.mem_iff_getElem.mpr ⟨j, by rw [List.length_set]; exact hj, List.getElem_set_self _⟩,
+      by rw [hget]; exact hje⟩, fun w hw hwe => ⟨?_, ?_⟩⟩
+    · rcases List.mem_or_eq_of_mem_set hw with hw | rfl
+      · exact (hown w hw hwe).1
+      · rw [hget]; exact hjo.1
+    · have hc := set_clears (fun x : AgentWaiter => x.episode == ep) (fun x => x.episode == ep && !x.start.fresh)
+        L j { L.getD j default with start.fresh := true } hj (by omega) (fun x hx => by simp_all)
+        (by rw [hget]; simp [hje, hjo.2]) (by simp) w hw
+      simpa [hwe] using hc
 
 theorem kind_of_start {id : String} {e : Effect} (h : isStart id e = true) :
     e.kind = EffectOweTask ∨ e.kind = EffectAwaitAgent ∨ e.kind = EffectAwaitChildren := by
@@ -714,8 +846,8 @@ theorem quiet_kinds {e : Effect} (h : e.kind = EffectPost ∨ e.kind = EffectNot
   rcases h with h | h | h <;> rw [h] <;> exact ⟨by decide, by decide⟩
 
 /-- What a return writes from its entry on, for the rule: the entry's start marked fresh exactly where
-`rerunTells` says, with the agent wait or the wait on open children that holds it; and the counts of every other
-kind of effect the round's and the rerun's tells add. -/
+`rerunTells` says, with every agent waiter or the wait on open children that holds it; every other effect one the
+entry allows or one of the round's and the rerun's tells, those last, in order. -/
 theorem rerun_tail (n : Notice) (st0 : Stepping) (k : Nat) (u : Task) (c : Handoff) (reason : String) (again : Bool)
     (tells : List Effect) (hkk : (taskIndex st0.s.tasks u.id).1 = k) (hk : k < st0.s.tasks.length)
     (hid : (st0.s.tasks.getD k default).id = u.id) (ha : (stepAt u u.«at»).1.phase ≠ Accepting)
@@ -730,16 +862,18 @@ theorem rerun_tail (n : Notice) (st0 : Stepping) (k : Nat) (u : Task) (c : Hando
       (∀ p : Effect → Bool, (∀ e : Effect, p { e with owe.fresh := true } = p e) →
         (∀ (e : Effect) (i : Core.EffectID), p { e with id := i } = p e) → (∀ e, EnterEffect n e → p e = false) →
         m.countP p = (tells ++ R.2).countP p) ∧
+      (∀ e ∈ m, EnterEffect n e ∨ isStart u.id e = true ∨ ∃ f ∈ tells ++ R.2, ∃ i, e = { f with id := i }) ∧
+      (∀ r, R.2 = [r] → ∃ m0 i, m = m0 ++ [{ r with id := i }]) ∧
       (∀ e ∈ m, e.kind = EffectAwaitAgent → e.owe.task = u.id → (∀ w ∈ st0.s.agentWaiters, w.episode ≠ e.id) →
-        (∃ w ∈ out.s.agentWaiters, w.episode = e.id ∧ w.task = u.id ∧ w.start.fresh = R.1) ∧
-        ∀ w ∈ out.s.agentWaiters, w.episode = e.id → w.task = u.id) ∧
+        (∃ w ∈ out.s.agentWaiters, w.episode = e.id) ∧
+        ∀ w ∈ out.s.agentWaiters, w.episode = e.id → w.task = u.id ∧ w.start.fresh = R.1) ∧
       (∀ e ∈ m, e.kind = EffectAwaitChildren → e.owe.task = u.id →
         out.s.childrenWait.owner = u.id ∧ out.s.childrenWait.fresh = R.1) := by
   intro E R out
   let st1 : Stepping := { st0 with s.tasks := putTask st0.s.tasks k u }
   have hids : st1.s.tasks.map (·.id) = st0.s.tasks.map (·.id) := ids_put hid
   have hidx : (taskIndex st1.s.tasks u.id).1 = k := by rw [taskIndex_of_ids _ hids, hkk]
-  have hget : st1.s.tasks.getD k default = u := putTask_getD_self hk
+  have hget : st1.s.tasks.getD k default = u := putTask_getD_same hk
   have hkey : key u = key (st1.s.tasks.getD (taskIndex st1.s.tasks u.id).1 default) := by rw [hidx, hget]
   obtain ⟨⟨A, hA, hAe, hAw, hAc⟩, hEo, hEr, hEw⟩ := enter_out n st1 u true c reason hkey
   have hst := starts_enter_exact u.id st1 u true c reason n hkey ha hr hm
@@ -758,15 +892,16 @@ theorem rerun_tail (n : Notice) (st0 : Stepping) (k : Nat) (u : Task) (c : Hando
   obtain ⟨T, hT, hTc, hTk, hTw, hTcw⟩ := tellsLoop_spec (tells ++ R.2) M
   have hTnot : ∀ e ∈ T, e.kind ≠ EffectAwaitAgent ∧ e.kind ≠ EffectAwaitChildren ∧ isStart u.id e = false := by
     intro e he
-    obtain ⟨f, hf, hfk⟩ := hTk e he
+    obtain ⟨f, hf, i, rfl⟩ := hTk e he
     obtain ⟨h1, h2⟩ := quiet_kinds (hRq f hf)
-    refine ⟨hfk ▸ h1, hfk ▸ h2, ?_⟩
-    cases hs : isStart u.id e
+    refine ⟨h1, h2, ?_⟩
+    show isStart u.id f = false
+    cases hs : isStart u.id f
     · rfl
     · rcases kind_of_start hs with h | h | h
-      · rcases hRq f hf with h' | h' | h' <;> rw [← hfk, h] at h' <;> exact absurd h' (by decide)
-      · exact absurd h (hfk ▸ h1)
-      · exact absurd h (hfk ▸ h2)
+      · rcases hRq f hf with h' | h' | h' <;> rw [h] at h' <;> exact absurd h' (by decide)
+      · exact absurd h h1
+      · exact absurd h h2
   have hEA : E.effects = st0.effects ++ A := hA
   have hAp : ∀ p : Effect → Bool, (∀ e, EnterEffect n e → p e = false) → A.countP p = 0 :=
     fun p hp => List.countP_eq_zero.mpr fun e he => by simp [hp e (hAe e he)]
@@ -785,19 +920,6 @@ theorem rerun_tail (n : Notice) (st0 : Stepping) (k : Nat) (u : Task) (c : Hando
   have hstart : ∀ e : Effect, e.kind = EffectAwaitAgent ∨ e.kind = EffectAwaitChildren → e.owe.task = u.id →
       isStart u.id e = true := fun e hk ht => by
     rcases hk with hk | hk <;> simp [isStart, hk, ht]
-  have hwait : ∀ f ∈ A, f.kind = EffectAwaitAgent → (∀ w ∈ st0.s.agentWaiters, w.episode ≠ f.id) →
-      ∃ w ∈ E.s.agentWaiters, w.episode = f.id ∧ w.task = u.id ∧ w.start.fresh = false := by
-    intro f hf hk hno
-    obtain ⟨w, hw, he⟩ := hAw f hf hk
-    rcases hEw w hw with hw' | hw'
-    · exact absurd he (hno w hw')
-    · exact ⟨w, hw, he, hw'⟩
-  have htask : ∀ (id' : Core.EffectID), (∀ w ∈ st0.s.agentWaiters, w.episode ≠ id') →
-      ∀ w ∈ E.s.agentWaiters, w.episode = id' → w.task = u.id := by
-    intro id' hno w hw he
-    rcases hEw w hw with hw' | hw'
-    · exact absurd he (hno w hw')
-    · exact hw'.1
   refine ⟨hEo, hEr, ?_⟩
   by_cases hF : R.1 = true
   · obtain ⟨j, x, hx, hP, hof⟩ := oweFreshFrom_one st0.effects A u.id hA1
@@ -832,7 +954,7 @@ theorem rerun_tail (n : Notice) (st0 : Stepping) (k : Nat) (u : Task) (c : Hando
       rcases List.mem_or_eq_of_mem_set he with he | rfl
       · rw [start_unique hA1 hx hP he hs]; exact ⟨rfl, rfl⟩
       · exact ⟨rfl, rfl⟩
-    refine ⟨A.set j v ++ T, by rw [hout, hT, hMe, List.append_assoc], ?_, ?_, fun p hp hi hn => ?_, ?_, ?_⟩
+    refine ⟨A.set j v ++ T, by rw [hout, hT, hMe, List.append_assoc], ?_, ?_, fun p hp hi hn => ?_, ?_, ?_, ?_, ?_⟩
     · have h := countP_set_add (freshStart u.id) A j v hjA
       have hgx : A.getD j default = x := by rw [List.getD_eq_getElem?_getD, hx]; rfl
       have h1 : freshStart u.id x = false := by simp [freshStart, hxf]
@@ -858,6 +980,14 @@ theorem rerun_tail (n : Notice) (st0 : Stepping) (k : Nat) (u : Task) (c : Hando
     · rw [List.countP_append, countP_set_same p A j v (by
         rw [List.getD_eq_getElem?_getD, hx]; exact hp x), hAp p hn, hTc p hi]
       simp
+    · intro e he
+      rcases List.mem_append.mp he with he | he
+      · rcases List.mem_or_eq_of_mem_set he with he | rfl
+        · exact Or.inl (hAe e he)
+        · exact Or.inr (Or.inl hP)
+      · exact Or.inr (Or.inr (hTk e he))
+    · intro r hR2
+      exact last_of_loop hMe (by rw [← hR2]; exact hT)
     · intro e he hk ht hno
       rcases List.mem_append.mp he with he | he
       · obtain ⟨hid', hkd⟩ := hone e he (hstart e (Or.inl hk) ht)
@@ -867,15 +997,16 @@ theorem rerun_tail (n : Notice) (st0 : Stepping) (k : Nat) (u : Task) (c : Hando
           simp only [hxa, E2, beq_self_eq_true, ↓reduceIte]
           simp (config := { decide := true }) [EffectAwaitAgent, EffectAwaitChildren]
         rw [hid'] at hno ⊢
-        obtain ⟨w, hw, hwe, -, -⟩ := hwait x hxA hxa hno
-        obtain ⟨w0, hw0, he0, -, hmem, hall⟩ := setAgentWaitFresh_some E1 x.id ⟨w, hw, hwe⟩
-        have hout_w : out.s.agentWaiters = (setAgentWaitFresh E1 x.id).s.agentWaiters := by
-          rw [hout, hTw, hMw]
-        rw [hout_w]
-        refine ⟨⟨_, hmem, he0, htask x.id hno w0 hw0 he0, hF.symm⟩, fun y hy hye => ?_⟩
-        rcases hall y hy with hy | rfl
-        · exact htask x.id hno y hy hye
-        · exact htask x.id hno w0 hw0 he0
+        obtain ⟨-, -, j', hjf, hex, hall⟩ := waiter_marked E.s.agentWaiters st0.s.agentWaiters u.id x.id
+          (hAw x hxA hxa hno) hno hEw
+        have hout_w : out.s.agentWaiters =
+            E.s.agentWaiters.set j' { E.s.agentWaiters.getD j' default with start.fresh := true } := by
+          rw [hout, hTw, hMw, setAgentWaitFresh_find]
+          show (((E.s.agentWaiters.findIdx? (·.episode == x.id)).map (markWaiter E1)).getD E1).s.agentWaiters = _
+          rw [hjf]
+          rfl
+        rw [hout_w, hF]
+        exact ⟨hex, hall⟩
       · exact absurd hk (hTnot e he).1
     · intro e he hk ht
       rcases List.mem_append.mp he with he | he
@@ -895,17 +1026,24 @@ theorem rerun_tail (n : Notice) (st0 : Stepping) (k : Nat) (u : Task) (c : Hando
       · exact absurd hk (hTnot e he).2.1
   · have hF' : R.1 = false := by simpa using hF
     have hME : M = E := by simp only [M, hF', Bool.false_eq_true, ↓reduceIte]
-    refine ⟨A ++ T, by rw [hout, hT, hME, hEA, List.append_assoc], ?_, ?_, fun p hp hi hn => ?_, ?_, ?_⟩
+    have hMe : M.effects = st0.effects ++ A := by rw [hME, hEA]
+    refine ⟨A ++ T, by rw [hout, hT, hMe, List.append_assoc], ?_, ?_, fun p hp hi hn => ?_, ?_, ?_, ?_, ?_⟩
     · rw [List.countP_append, hAfr, hTfr, hF']; rfl
     · rw [List.countP_append, hAst, hTst, hF']; rfl
     · rw [List.countP_append, hAp p hn, hTc p hi]
       simp
+    · intro e he
+      rcases List.mem_append.mp he with he | he
+      · exact Or.inl (hAe e he)
+      · exact Or.inr (Or.inr (hTk e he))
+    · intro r hR2
+      exact last_of_loop hMe (by rw [← hR2]; exact hT)
     · intro e he hk ht hno
       rcases List.mem_append.mp he with he | he
-      · obtain ⟨w, hw, hwe, hwt, hwf⟩ := hwait e he hk hno
-        have hout_w : out.s.agentWaiters = E.s.agentWaiters := by rw [hout, hTw, hME]
+      · have hout_w : out.s.agentWaiters = E.s.agentWaiters := by rw [hout, hTw, hME]
+        obtain ⟨hex, hall, -⟩ := waiter_marked E.s.agentWaiters st0.s.agentWaiters u.id e.id (hAw e he hk hno) hno hEw
         rw [hout_w, hF']
-        exact ⟨⟨w, hw, hwe, hwt, hwf⟩, fun y hy hye => htask e.id hno y hy hye⟩
+        exact ⟨hex, hall⟩
       · exact absurd hk (hTnot e he).1
     · intro e he hk _
       rcases List.mem_append.mp he with he | he
@@ -913,5 +1051,931 @@ theorem rerun_tail (n : Notice) (st0 : Stepping) (k : Nat) (u : Task) (c : Hando
         rw [hcw, hF']
         exact hAc e he hk
       · exact absurd hk (hTnot e he).2.1
+
+/-! ## The count of runs again an entry leaves -/
+
+theorem putTask_getD (l : List Task) (k j : Nat) (u : Task) :
+    (putTask l k u).getD j default = if j = k ∧ k < l.length then u else l.getD j default := by
+  unfold putTask
+  by_cases hj : j = k
+  · subst hj
+    by_cases hk : j < l.length
+    · simp [List.getD_eq_getElem?_getD, hk]
+    · simp [hk, List.set_eq_of_length_le (Nat.le_of_not_lt hk)]
+  · simp [hj, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj)]
+
+/-- Writing at `k` a task with the count of the task there keeps every task's count. -/
+theorem reruns_put_same (l : List Task) (k : Nat) (u : Task) (hu : u.reruns = (l.getD k default).reruns) (j : Nat) :
+    ((putTask l k u).getD j default).reruns = (l.getD j default).reruns := by
+  rw [putTask_getD]
+  split
+  · rename_i h; rw [h.1]; exact hu
+  · rfl
+
+/-- Writing a task with `t`'s count leaves each task's count as it was or `t`'s. -/
+theorem reruns_put_of (l : List Task) (k : Nat) (u t : Task) (hu : u.reruns = t.reruns) (j : Nat) :
+    ((putTask l k u).getD j default).reruns = (l.getD j default).reruns ∨
+      ((putTask l k u).getD j default).reruns = t.reruns := by
+  rw [putTask_getD]
+  split
+  · exact Or.inr hu
+  · exact Or.inl rfl
+
+theorem or_of_eq {α : Type} {a b c d : α} (h : a = b) (h1 : b = c ∨ b = d) : a = c ∨ a = d := h ▸ h1
+
+theorem holdsStart_reruns (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) (j : Nat) :
+    ((holdsStart st t mb c n).2.s.tasks.getD j default).reruns = (st.s.tasks.getD j default).reruns ∨
+      ((holdsStart st t mb c n).2.s.tasks.getD j default).reruns = t.reruns := by
+  unfold holdsStart
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  split
+  · unfold holdRetro
+    simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+    tasks_kept
+    all_goals exact reruns_put_of _ _ _ t (by rfl) j
+  · split
+    · unfold awaitChildren
+      simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+      tasks_kept
+      all_goals exact reruns_put_of _ _ _ t (by rfl) j
+    · split
+      · dsimp only
+        exact reruns_put_of _ _ _ t (by rfl) j
+      · exact Or.inl rfl
+
+theorem enterReady_reruns (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)
+    (hr : t.reruns = (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).reruns) (j : Nat) :
+    ((enterReady st t step claim mb c reason ended fromAgent failed).s.tasks.getD j default).reruns =
+      (st.s.tasks.getD j default).reruns := by
+  unfold enterReady
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, ite_s_tasks, ite_id_s_tasks, ite_self, emit_tasks,
+    tellEnded_tasks, owe_tasks, rememberRunningAgent_tasks, mootOwed_tasks, mootAgentTask_tasks, takeMerge_tasks]
+  repeat' split
+  all_goals first | rfl | exact reruns_put_same _ _ _ (by exact hr) j
+
+/-- Entering `t` leaves each task's count of runs again as it was or `t`'s. -/
+theorem enter_reruns (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) (j : Nat) :
+    ((enter st t mb c reason n).s.tasks.getD j default).reruns = (st.s.tasks.getD j default).reruns ∨
+      ((enter st t mb c reason n).s.tasks.getD j default).reruns = t.reruns := by
+  have h1 := holdsStart_reruns (forgetRunningAgent st t.id) t mb c n j
+  rw [forgetRunningAgent_tasks] at h1
+  unfold enter
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c n = p at h1 ⊢
+  obtain ⟨holds, st2⟩ := p
+  dsimp only at h1 ⊢
+  have hu : (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default).reruns =
+      (st2.s.tasks.getD (taskIndex st2.s.tasks (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default).id).1
+        default).reruns := by rw [taskIndex_getD_self]
+  refine or_of_eq ?_ h1
+  split
+  · rw [rememberHeldRetroAgent_tasks]
+  · split
+    · simp only [tellEnded_tasks]
+    · split
+      · split
+        all_goals
+          simp only [tellEnded_tasks, waitAgent_tasks, mootOwed_tasks]
+          exact reruns_put_same _ _ _ (by exact hu) j
+      · exact enterReady_reruns _ _ _ _ _ _ _ _ _ _ hu j
+
+/-! ## Row 4 of the copy -/
+
+theorem countRound_reruns (s : State) (t : Task) (pr : PullRequest) (p : Int64) :
+    (countRound s t pr p).1.reruns = t.reruns := by
+  unfold countRound
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  repeat' split
+  all_goals rfl
+
+theorem countRound_isCap (s : State) (t : Task) (pr : PullRequest) (p : Int64) :
+    ∀ e ∈ (countRound s t pr p).2, isCap e = true := by
+  by_cases h : openMergeForHead pr = false ∧ (s.roundCap > 0 && t.rounds + 1 - t.conflictRounds >= s.roundCap) = true
+  · rw [countRound_tells_exact s t pr p h.1 h.2]
+    exact capTells_cap s t p
+  · rw [countRound_tells_none s t pr p (by
+      cases h1 : openMergeForHead pr <;>
+        cases h2 : (s.roundCap > 0 && t.rounds + 1 - t.conflictRounds >= s.roundCap) <;> simp_all)]
+    intro e he
+    cases he
+
+theorem cap_not_rerun {e : Effect} (h : isCap e = true) : isRerunNotice e = false := by
+  simp only [isCap, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
+  rcases h with (h | h) | ⟨h1, h2⟩
+  · simp [isRerunNotice, isNoticeOf, h, EffectPost, EffectNotice]
+  · simp [isRerunNotice, isNoticeOf, h, EffectTell, EffectNotice]
+  · simp [isRerunNotice, isNoticeOf, h2, NoticePullRequestBlocked, NoticeRerunFresh, NoticeRerunController]
+
+theorem enter_not_rerun {n : Notice} (hf : n.kind ≠ NoticeRerunFresh) (hc : n.kind ≠ NoticeRerunController)
+    {e : Effect} (h : EnterEffect n e) : isRerunNotice e = false := by
+  by_cases hk : e.kind = EffectNotice
+  · rcases h.2 hk with h | h | h
+    · simp [isRerunNotice, isNoticeOf, h, hf, hc]
+    · simp [isRerunNotice, isNoticeOf, h, NoticeAwaitingChildren, NoticeRerunFresh, NoticeRerunController]
+    · simp [isRerunNotice, isNoticeOf, h, NoticeRetroHeld, NoticeRerunFresh, NoticeRerunController]
+  · simp [isRerunNotice, isNoticeOf, hk]
+
+theorem two_ne (h : Int64) (hp : 0 < h) : h ≠ 2 * h := by
+  intro he
+  have h2 : (2 : Int64) * h = h + h := by
+    rw [show (2 : Int64) = 1 + 1 from rfl, Int64.add_mul, Int64.one_mul]
+  rw [h2] at he
+  have : h = 0 := by
+    have := congrArg (· - h) he
+    simp at this
+    exact this.symm
+  subst this
+  exact absurd hp (by decide)
+
+/-- `rerunTells` read as row 4's words: the run again starts fresh where the count reaches a positive limit; the
+owner is told there unless the owner works the step; the controller is told at twice the limit, or at the limit
+where the owner works the step; each tell names the task and its place, and there is at most one. -/
+theorem rerunTells_spec (s : State) (t : Task) (again : Bool) :
+    ((rerunTells s t again).1 = true ↔ 0 < s.rerunFreshAfter ∧ again = true ∧ t.reruns = s.rerunFreshAfter) ∧
+    (rerunTells s t again).2.countP (isNoticeOf NoticeRerunFresh) =
+      (if 0 < s.rerunFreshAfter ∧ again = true ∧ t.reruns = s.rerunFreshAfter ∧
+          ¬ (stepAt t t.«at»).1.owner = true then 1 else 0) ∧
+    (rerunTells s t again).2.countP (isNoticeOf NoticeRerunController) =
+      (if 0 < s.rerunFreshAfter ∧ again = true ∧ (t.reruns = 2 * s.rerunFreshAfter ∨
+          (t.reruns = s.rerunFreshAfter ∧ (stepAt t t.«at»).1.owner = true)) then 1 else 0) ∧
+    (∀ e ∈ (rerunTells s t again).2, isRerunNotice e = true ∧ again = true ∧ e.notice.task = t.id ∧
+      e.notice.place = t.«at» ∧ (isNoticeOf NoticeRerunFresh e = true → e.notice.to = s.owner) ∧
+      (isNoticeOf NoticeRerunController e = true → e.notice.to = "")) ∧
+    ((rerunTells s t again).2 = [] ∨ ∃ r, (rerunTells s t again).2 = [r]) := by
+  unfold rerunTells
+  dsimp only
+  cases again with
+  | false => simp
+  | true =>
+    by_cases hp : 0 < s.rerunFreshAfter
+    · have hle : ¬ s.rerunFreshAfter ≤ 0 := Int64.not_le.mpr hp
+      have h3 : ¬ s.rerunFreshAfter = 2 * s.rerunFreshAfter := two_ne _ hp
+      have h4 : ¬ 2 * s.rerunFreshAfter = s.rerunFreshAfter := fun h => h3 h.symm
+      by_cases h1 : t.reruns = s.rerunFreshAfter
+      · cases ho : (stepAt t t.«at»).1.owner <;>
+          simp [hle, hp, h1, h3, ho, isNoticeOf, isRerunNotice, NoticeRerunFresh, NoticeRerunController]
+      · by_cases h2 : t.reruns = 2 * s.rerunFreshAfter
+        · simp [hle, hp, h1, h2, h4, isNoticeOf, isRerunNotice, NoticeRerunFresh, NoticeRerunController]
+        · simp [hle, hp, h1, h2]
+    · have hle : s.rerunFreshAfter ≤ 0 := Int64.not_lt.mp hp
+      simp [hle, hp]
+
+theorem ite_iff {p q : Prop} [Decidable p] [Decidable q] (h : p ↔ q) (a b : Nat) :
+    (if p then a else b) = (if q then a else b) := by
+  by_cases hp : p
+  · simp [hp, h.mp hp]
+  · have hq : ¬ q := fun hq => hp (h.mpr hq)
+    simp [hp, hq]
+
+theorem rerun_rule : RerunRule returnWork := by
+  intro st ti rt c reason round ended worked hti hfirst himp hok hN hsteps hw hwrt hef hec
+  simp only []
+  generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst
+  obtain ⟨hspec, hne, -, -, -⟩ := returnPlace_spec T rt hok hN
+  have heq := returnWork_eq st ti rt c reason round ended worked (by rw [hTdef]; exact defectOf_implements rt himp)
+    (returnAttested_implements c round (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
+  rw [hTdef] at heq
+  let P := returnPlace T rt
+  let T2 : Task := { T with wait := "", «at» := P.1, pass := T.pass + 1,
+                            reruns := if (P.1 == T.«at») = true then T.reruns + 1 else 0 }
+  let ct := if (round || P.2) = true then countRound st.s T2 st.s.pullRequest T.«at» else (T2, [])
+  let w : StepRecord := { worked with result := ResultFailed, returnedTo := P.1 }
+  let E := enter { st with s.tasks := putTask st.s.tasks ti ct.1 } ct.1 true c reason ended
+  let L := rerunTail E st.effects.length ct.1.id ct.1 (P.1 == T.«at») ct.2
+  let endE : Effect := { (default : Effect) with kind := EffectEndStep, step := w }
+  let ee : Effect := { endE with id := L.s.lastEffect + 1 }
+  have hout : returnWork st ti rt c reason round ended worked = (emit L endE).2 := heq
+  rw [hout]
+  have hct : ct.1.id = T.id ∧ ct.1.«at» = P.1 ∧ ct.1.reruns = T2.reruns ∧ ct.1.line = T.line ∧ Quiet ct.2 ∧
+      ∀ e ∈ ct.2, isCap e = true := by
+    by_cases hc : (round || P.2) = true
+    · have hk := countRound_key st.s T2 st.s.pullRequest T.«at»
+      have hct : ct = countRound st.s T2 st.s.pullRequest T.«at» := by simp only [ct, hc, ↓reduceIte]
+      rw [hct]
+      exact ⟨hk.1, hk.2.1, countRound_reruns _ _ _ _, hk.2.2.2.2, countRound_tells _ _ _ _, countRound_isCap _ _ _ _⟩
+    · have hct : ct = (T2, []) := by simp only [ct, hc, Bool.false_eq_true, ↓reduceIte]
+      rw [hct]
+      exact ⟨rfl, rfl, rfl, rfl, by simp [Quiet], by intro e he; cases he⟩
+  obtain ⟨hcid, hcat, hcrr, hcline, hq, hqc⟩ := hct
+  have hwd : Working T P.1 := working_dest T rt P.1 hsteps hN hw hwrt hspec
+  have hs : stepAt ct.1 ct.1.«at» = stepAt T P.1 := by rw [hcat, stepAt_congr hcline]
+  have hkk : (taskIndex st.s.tasks ct.1.id).1 = ti := by rw [hcid]; exact hfirst
+  have hid : (st.s.tasks.getD ti default).id = ct.1.id := by rw [hTdef, hcid]
+  obtain ⟨hEo, hEr, m, hm, hfr, hstl, hcnt, hmem, hlast, hwait, hchild⟩ :=
+    rerun_tail ended st ti ct.1 c reason (P.1 == T.«at») ct.2 hkk hti hid (by rw [hs]; exact hwd.1)
+      (by rw [hs]; exact hwd.2.1) (by rw [hs]; exact hwd.2.2) hq
+  obtain ⟨hkey, -⟩ := tailOf_spec st ti ct.1 ct.2 (P.1 == T.«at») c reason ended w hti hid hkk
+  have hat : ((emit L endE).2.s.tasks.getD ti default).«at» = P.1 :=
+    (congrArg (fun k => k.2.1) hkey).trans hcat
+  have hrr : ((emit L endE).2.s.tasks.getD ti default).reruns = ct.1.reruns := by
+    rw [emit_tasks, rerunTail_tasks]
+    rcases enter_reruns { st with s.tasks := putTask st.s.tasks ti ct.1 } ct.1 true c reason ended ti with h | h
+    · rw [h]; exact congrArg Task.reruns (putTask_getD_same hti)
+    · exact h
+  have hag : ((emit L endE).2.s.tasks.getD ti default).«at» = T.«at» ↔ (P.1 == T.«at») = true := by
+    rw [hat, beq_iff_eq]
+  have hagain : (P.1 == T.«at») = true → ct.1.reruns = T.reruns + 1 ∧
+      (stepAt ct.1 ct.1.«at»).1.owner = (stepAt T T.«at»).1.owner := fun hA =>
+    ⟨by rw [hcrr]; simp only [T2, hA, ↓reduceIte], by rw [hs, beq_iff_eq.mp hA]⟩
+  obtain ⟨hR1, hRf, hRc, hRe, hR0⟩ := rerunTells_spec E.s ct.1 (P.1 == T.«at»)
+  rw [hEr] at hR1 hRf hRc
+  have hRq : Quiet (ct.2 ++ (rerunTells E.s ct.1 (P.1 == T.«at»)).2) := fun e he => by
+    rcases List.mem_append.mp he with he | he
+    · exact hq e he
+    · exact rerunTells_quiet E.s ct.1 _ e he
+  have hfresh : (rerunTells E.s ct.1 (P.1 == T.«at»)).1 = true ↔ (0 < st.s.rerunFreshAfter ∧
+      ((emit L endE).2.s.tasks.getD ti default).«at» = T.«at» ∧ T.reruns + 1 = st.s.rerunFreshAfter) := by
+    rw [hR1, hag]
+    constructor
+    · rintro ⟨h0, h1, h2⟩; exact ⟨h0, h1, by rw [← (hagain h1).1]; exact h2⟩
+    · rintro ⟨h0, h1, h2⟩; exact ⟨h0, h1, by rw [(hagain h1).1]; exact h2⟩
+  have heff : (emit L endE).2.effects = st.effects ++ (m ++ [ee]) := by
+    show L.effects ++ [ee] = _
+    rw [hm, List.append_assoc]
+  have heeR : isRerunNotice ee = false := by simp [isRerunNotice, isNoticeOf, ee, endE, EffectEndStep, EffectNotice]
+  have heeS : isAnyStart ee = false := by
+    simp [isAnyStart, ee, endE, EffectEndStep, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
+  have hRN : ∀ k, (k = NoticeRerunFresh ∨ k = NoticeRerunController) → ∀ e, isNoticeOf k e = true →
+      isRerunNotice e = true := by
+    rintro k (rfl | rfl) e h <;> simp [isRerunNotice, h]
+  have hcntN : ∀ k, (k = NoticeRerunFresh ∨ k = NoticeRerunController) →
+      (m ++ [ee]).countP (isNoticeOf k) = (rerunTells E.s ct.1 (P.1 == T.«at»)).2.countP (isNoticeOf k) := by
+    intro k hk
+    have hee : [ee].countP (isNoticeOf k) = 0 := by
+      simp only [List.countP_singleton]
+      cases h : isNoticeOf k ee
+      · rfl
+      · rw [hRN k hk ee h] at heeR; cases heeR
+    have h0 : ct.2.countP (isNoticeOf k) = 0 := List.countP_eq_zero.mpr fun e he h => by
+      have := cap_not_rerun (hqc e he); rw [hRN k hk e h] at this; cases this
+    rw [List.countP_append, hee, Nat.add_zero, hcnt (isNoticeOf k) (fun _ => rfl) (fun _ _ => rfl) (fun e he => by
+      cases h : isNoticeOf k e
+      · rfl
+      · have := enter_not_rerun hef hec he; rw [hRN k hk e h] at this; cases this), List.countP_append, h0,
+      Nat.zero_add]
+  -- what a notice of row 4's kinds among the effects added is
+  have hnotice : ∀ e ∈ m ++ [ee], isRerunNotice e = true →
+      ∃ f ∈ (rerunTells E.s ct.1 (P.1 == T.«at»)).2, e.notice = f.notice := by
+    intro e he hr
+    rcases List.mem_append.mp he with he | he
+    · rcases hmem e he with h | h | ⟨f, hf, i, rfl⟩
+      · rw [enter_not_rerun hef hec h] at hr; cases hr
+      · exfalso
+        rcases kind_of_start h with hk | hk | hk <;>
+          simp [isRerunNotice, isNoticeOf, hk, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren, EffectNotice] at hr
+      · rcases List.mem_append.mp hf with hf | hf
+        · have := cap_not_rerun (hqc f hf)
+          change isRerunNotice f = true at hr
+          rw [this] at hr; cases hr
+        · exact ⟨f, hf, rfl⟩
+    · rw [List.mem_singleton.mp he, heeR] at hr; cases hr
+  refine ⟨fun ha => ?_, fun ha => ?_, fun j hj => ?_, m ++ [ee], heff, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [hrr, hcrr]; simp only [T2, hag.mp ha, ↓reduceIte]
+  · rw [hrr, hcrr]
+    have h : (P.1 == T.«at») = false := by
+      cases h : (P.1 == T.«at»)
+      · rfl
+      · exact absurd (hag.mpr h) ha
+    simp only [T2, h, Bool.false_eq_true, ↓reduceIte]
+  · have hids : (putTask st.s.tasks ti ct.1).map (·.id) = st.s.tasks.map (·.id) := ids_put hid
+    have hidx : (taskIndex (putTask st.s.tasks ti ct.1) ct.1.id).1 = ti := by rw [taskIndex_of_ids _ hids, hkk]
+    have hf := enter_frame { st with s.tasks := putTask st.s.tasks ti ct.1 } ct.1 true c reason ended (by
+      show key ct.1 = key ((putTask st.s.tasks ti ct.1).getD (taskIndex (putTask st.s.tasks ti ct.1) ct.1.id).1 default)
+      rw [hidx, putTask_getD_same hti])
+    change Frame (taskIndex (putTask st.s.tasks ti ct.1) ct.1.id).1 (putTask st.s.tasks ti ct.1) E.s.tasks at hf
+    rw [hidx] at hf
+    rw [emit_tasks, rerunTail_tasks, hf.2.1 j hj, putTask_getD]
+    simp [hj]
+  · have hee : [ee].countP (freshStart T.id) = 0 := by
+      simp [freshStart, isStart, ee, endE, EffectEndStep, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
+    rw [List.countP_append, hee, Nat.add_zero, ← hcid, hfr]
+    exact ite_iff hfresh 1 0
+  · have hee : [ee].countP (staleStart T.id) = 0 := by
+      simp [staleStart, isStart, ee, endE, EffectEndStep, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
+    rw [List.countP_append, hee, Nat.add_zero, ← hcid, hstl]
+    exact ite_iff hfresh 0 1
+  · intro e he hs hf
+    have hk : e.kind = EffectOweTask ∨ e.kind = EffectAwaitAgent ∨ e.kind = EffectAwaitChildren := by
+      simp only [isAnyStart, Bool.or_eq_true, beq_iff_eq] at hs
+      exact or_assoc.mp hs
+    rcases List.mem_append.mp he with he | he
+    · rcases hmem e he with h | h | ⟨f, hf', i, rfl⟩
+      · rw [h.1 hk] at hf; cases hf
+      · rw [← hcid]; simp only [isStart, Bool.and_eq_true, beq_iff_eq] at h; exact h.2
+      · exfalso
+        obtain ⟨h1, h2⟩ := quiet_kinds (hRq f hf')
+        rcases hk with hk | hk | hk
+        · change f.kind = EffectOweTask at hk
+          rcases hRq f hf' with h' | h' | h' <;> rw [hk] at h' <;> exact absurd h' (by decide)
+        · exact h1 hk
+        · exact h2 hk
+    · rw [List.mem_singleton.mp he, heeS] at hs; cases hs
+  · intro e he hs hk hno
+    have he' : e ∈ m := by
+      rcases List.mem_append.mp he with he | he
+      · exact he
+      · rw [List.mem_singleton.mp he] at hk
+        exact absurd hk (by simp [ee, endE, EffectEndStep, EffectAwaitAgent])
+    have ht : e.owe.task = ct.1.id := by
+      rw [hcid]; simp only [isStart, Bool.and_eq_true, beq_iff_eq] at hs; exact hs.2
+    obtain ⟨hex, hall⟩ := hwait e he' hk ht hno
+    refine ⟨hex, fun x hx hxe => ?_⟩
+    obtain ⟨h1, h2⟩ := hall x hx hxe
+    exact ⟨hcid ▸ h1, by rw [h2]; exact hfresh⟩
+  · intro e he hs hk
+    have he' : e ∈ m := by
+      rcases List.mem_append.mp he with he | he
+      · exact he
+      · rw [List.mem_singleton.mp he] at hk
+        exact absurd hk (by simp [ee, endE, EffectEndStep, EffectAwaitChildren])
+    have ht : e.owe.task = ct.1.id := by
+      rw [hcid]; simp only [isStart, Bool.and_eq_true, beq_iff_eq] at hs; exact hs.2
+    obtain ⟨h1, h2⟩ := hchild e he' hk ht
+    have h2' : (emit L endE).2.s.childrenWait.fresh = (rerunTells E.s ct.1 (P.1 == T.«at»)).1 := h2
+    exact ⟨hcid ▸ h1, by rw [h2']; exact hfresh⟩
+  · rw [hcntN _ (Or.inl rfl), hRf]
+    refine ite_iff ⟨fun ⟨h0, h1, h2, h3⟩ => ?_, fun ⟨⟨h0, h1, h2⟩, h3⟩ => ?_⟩ 1 0
+    · obtain ⟨hr1, ho⟩ := hagain h1
+      exact ⟨⟨h0, hag.mpr h1, by rw [← hr1]; exact h2⟩, by rw [← ho]; exact h3⟩
+    · have h1' := hag.mp h1
+      obtain ⟨hr1, ho⟩ := hagain h1'
+      exact ⟨h0, h1', by rw [hr1]; exact h2, by rw [ho]; exact h3⟩
+  · intro e he hn
+    obtain ⟨f, hf, hef'⟩ := hnotice e he (hRN _ (Or.inl rfl) e hn)
+    obtain ⟨-, hA, htask, hplace, hto, -⟩ := hRe f hf
+    have hnf : isNoticeOf NoticeRerunFresh f = true := by
+      have hke : e.kind = EffectNotice := by simp only [isNoticeOf, Bool.and_eq_true, beq_iff_eq] at hn; exact hn.1
+      have hkf : f.kind = EffectNotice := by
+        have := (hRe f hf).1
+        simp only [isRerunNotice, isNoticeOf, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at this
+        rcases this with h | h <;> exact h.1
+      simp only [isNoticeOf, Bool.and_eq_true, beq_iff_eq] at hn ⊢
+      exact ⟨hkf, hef' ▸ hn.2⟩
+    rw [hef']
+    exact ⟨(hto hnf).trans hEo, htask.trans hcid, hplace.trans (hcat.trans (beq_iff_eq.mp hA))⟩
+  · rw [hcntN _ (Or.inr rfl), hRc]
+    refine ite_iff ⟨fun ⟨h0, h1, h2⟩ => ?_, fun ⟨h0, h1, h2⟩ => ?_⟩ 1 0
+    · obtain ⟨hr1, ho⟩ := hagain h1
+      refine ⟨h0, hag.mpr h1, ?_⟩
+      rw [← hr1, ← ho]; exact h2
+    · have h1' := hag.mp h1
+      obtain ⟨hr1, ho⟩ := hagain h1'
+      refine ⟨h0, h1', ?_⟩
+      rw [hr1, ho]; exact h2
+  · intro e he hn
+    obtain ⟨f, hf, hef'⟩ := hnotice e he (hRN _ (Or.inr rfl) e hn)
+    obtain ⟨-, hA, htask, hplace, -, hto⟩ := hRe f hf
+    have hnf : isNoticeOf NoticeRerunController f = true := by
+      have hkf : f.kind = EffectNotice := by
+        have := (hRe f hf).1
+        simp only [isRerunNotice, isNoticeOf, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at this
+        rcases this with h | h <;> exact h.1
+      simp only [isNoticeOf, Bool.and_eq_true, beq_iff_eq] at hn ⊢
+      exact ⟨hkf, hef' ▸ hn.2⟩
+    rw [hef']
+    exact ⟨hto hnf, htask.trans hcid, hplace.trans (hcat.trans (beq_iff_eq.mp hA))⟩
+  · intro e he hr
+    have hcntR : m.countP isRerunNotice = (rerunTells E.s ct.1 (P.1 == T.«at»)).2.countP isRerunNotice := by
+      rw [hcnt isRerunNotice (fun _ => rfl) (fun _ _ => rfl) (fun e he => enter_not_rerun hef hec he),
+        List.countP_append, List.countP_eq_zero.mpr (fun e he h => by rw [cap_not_rerun (hqc e he)] at h; cases h),
+        Nat.zero_add]
+    have he' : e ∈ m := by
+      rcases List.mem_append.mp he with he | he
+      · exact he
+      · rw [List.mem_singleton.mp he, heeR] at hr; cases hr
+    have hpos : 0 < m.countP isRerunNotice := List.countP_pos_iff.mpr ⟨e, he', hr⟩
+    rcases hR0 with hl | ⟨r, hl⟩
+    · rw [hl, List.countP_nil] at hcntR
+      omega
+    · obtain ⟨m0, i, hm0⟩ := hlast r hl
+      have hr1 : isRerunNotice r = true := (hRe r (by rw [hl]; exact List.mem_singleton_self r)).1
+      rw [hl, hm0, List.countP_append] at hcntR
+      have hr' : isRerunNotice { r with id := i } = true := hr1
+      simp only [List.countP_singleton, hr1, hr', ↓reduceIte] at hcntR
+      have h0 : m0.countP isRerunNotice = 0 := by omega
+      rw [hm0] at he'
+      rcases List.mem_append.mp he' with he' | he'
+      · exact absurd (List.countP_pos_iff.mpr ⟨e, he', hr⟩) (by omega)
+      · refine ⟨m0, ee, ?_, rfl⟩
+        rw [hm0, List.mem_singleton.mp he']
+        simp
+
+/-- info: 'Workflow.Rows.Rerun.rerun_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rerun_rule
+
+/-! ## The fresh mark through the later forms of a held start -/
+
+/-- `waitAgent` keeps the mark of the start it holds (`start.fresh`, which the runner's `await_agent` hands back
+from an `owe_task`): the one start it adds is an `await_agent` of the task with that mark, the agent waiter of its
+episode holds the same mark, and where no waiter before had that episode, every waiter of it does. -/
+theorem waitAgent_keeps_fresh (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
+    let out := waitAgent st t step start since
+    ∃ m, out.effects = st.effects ++ m ∧ m.countP isAnyStart = 1 ∧
+      ∀ e ∈ m, isAnyStart e = true → e.kind = EffectAwaitAgent ∧ e.owe.task = t.id ∧ e.owe.fresh = start.fresh ∧
+        (∃ w ∈ out.s.agentWaiters, w.episode = e.id ∧ w.task = t.id ∧ w.start.fresh = start.fresh) ∧
+        ((∀ w ∈ st.s.agentWaiters, w.episode ≠ e.id) →
+          ∀ w ∈ out.s.agentWaiters, w.episode = e.id → w.task = t.id ∧ w.start.fresh = start.fresh) := by
+  intro out
+  obtain ⟨⟨m, e, p⟩, -, -, w, -⟩ :=
+    Grows.mootAgentTask (P := fun f => f.kind = EffectMoot) (fun _ h => h) (Grows.refl _ st) t.id
+      Core.EntrySuperseded
+  obtain ⟨aw, op, x, cmp, he, hw, hak, haf, hat, hok, hxt, hxe, hxf, -, -, -⟩ :=
+    waitAgent_parts st t step start since
+  have hm0 : ∀ f ∈ m, isAnyStart f = false := fun f hf => by
+    simp [isAnyStart, p f hf, EffectMoot, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
+  have haw : isAnyStart aw = true := by simp [isAnyStart, hak]
+  have hop : isAnyStart op = false := by
+    simp [isAnyStart, hok, EffectOpen, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
+  refine ⟨m ++ [aw, op], by rw [he, e, List.append_assoc], ?_, fun f hf hs => ?_⟩
+  · rw [List.countP_append, List.countP_eq_zero.mpr fun f hf => by simp [hm0 f hf]]
+    simp [haw, hop]
+  · rcases List.mem_append.mp hf with hf | hf
+    · rw [hm0 f hf] at hs; cases hs
+    · simp only [List.mem_cons, List.not_mem_nil, or_false] at hf
+      rcases hf with rfl | rfl
+      · refine ⟨hak, hat, haf, ⟨x, hw ▸ (mem_put _ _ _).1, hxe, hxt, hxf⟩, fun hno y hy hye => ?_⟩
+        have hy' : y ∈ put (mootAgentTask st t.id Core.EntrySuperseded).s.agentWaiters x cmp := hw ▸ hy
+        rcases (mem_put _ _ _).2 y hy' with hy | rfl
+        · exact absurd hye (hno y (w y hy))
+        · exact ⟨hxt, hxf⟩
+      · rw [hop] at hs; cases hs
+
+/-- info: 'Workflow.Rows.Rerun.waitAgent_keeps_fresh' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms waitAgent_keeps_fresh
+
+/-- An owed task. -/
+def isOwe (e : Effect) : Bool := e.kind == EffectOweTask
+
+theorem owe_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
+    count isOwe (holdsStart st t mb c n).2 = count isOwe st := by
+  unfold holdsStart holdRetro awaitChildren
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  repeat' split
+  all_goals simp [count_ite, count_ite', count_emit, count_tellEnded, count_mk, isOwe, EffectNotice, EffectOweTask,
+    EffectAwaitChildren]
+
+theorem taskIndex_found' {l : List Task} {id : String} (h : (taskIndex l id).2 = true) :
+    (taskIndex l id).1 < l.length ∧ (l.getD (taskIndex l id).1 default).id = id := by
+  rw [taskIndex_eq] at h ⊢
+  cases hi : firstIndex id (l.map (·.id)) with
+  | none => simp [hi] at h
+  | some k =>
+    have hg := firstIndex_some_get hi
+    simp only [List.getElem?_map, Option.map_eq_some_iff] at hg
+    obtain ⟨u, hu, hid⟩ := hg
+    simp only [Option.map_some, Option.getD_some]
+    exact ⟨(List.getElem?_eq_some_iff.mp hu).1, by simp [List.getD_eq_getElem?_getD, hu, hid]⟩
+
+/-- An agent wait that stands names a task of the state. -/
+theorem waitTask_found {s : State} {w : AgentWaiter} (h : invalidAgentWait s w = "") :
+    (taskIndex s.tasks w.task).2 = true := by
+  unfold invalidAgentWait at h
+  simp only [Id.run] at h
+  cases hf : (taskIndex s.tasks w.task).2
+  · simp only [hf, Bool.not_false, ↓reduceIte] at h
+    split at h <;> exact absurd h (by decide)
+  · rfl
+
+/-- Marking from `pre`'s end the last start of `id`, where the effects after `pre` hold at most one start of `id`,
+none of them yet fresh, and each owed task among them is of `id`: each of those owed tasks is then fresh. -/
+theorem mark_owes (pre A : List Effect) (id : String) (h1 : A.countP (isStart id) ≤ 1)
+    (hf : ∀ e ∈ A, isStart id e = true → e.owe.fresh = false)
+    (ht : ∀ e ∈ A, e.kind = EffectOweTask → e.owe.task = id) :
+    ∃ A', (oweFreshFrom (pre ++ A) pre.length id).1 = pre ++ A' ∧
+      ∀ e ∈ A', e.kind = EffectOweTask → e.owe.task = id ∧ e.owe.fresh = true := by
+  have hst : ∀ e ∈ A, e.kind = EffectOweTask → isStart id e = true := fun e he hk => by
+    simp [isStart, hk, ht e he hk]
+  rcases Nat.lt_or_ge (A.countP (isStart id)) 1 with h0 | h0
+  · have h0' : A.countP (isStart id) = 0 := by omega
+    have hnone : ∀ x ∈ A, isStart id x = false := fun x hx => by simpa using List.countP_eq_zero.mp h0' x hx
+    refine ⟨A, ?_, fun e he hk => absurd (hst e he hk) (by rw [hnone e he]; decide)⟩
+    have hlow := lastFrom_low (startFrom pre.length id) pre A 0 none (fun j x hx => by
+      have hj : j < pre.length := (List.getElem?_eq_some_iff.mp hx).1
+      simp only [startFrom_eq, Nat.zero_add]
+      simp [show ¬ (j ≥ pre.length) by omega])
+    have hn := lastFrom_none (startFrom pre.length id) A (0 + pre.length) none (fun j x hx => by
+      simp [startFrom_eq, hnone x (List.mem_of_getElem? hx)])
+    rw [oweFreshFrom_eq, hlow, hn]
+  · obtain ⟨j, x, hx, hP, hof⟩ := oweFreshFrom_one pre A id (by omega)
+    have hjA : j < A.length := (List.getElem?_eq_some_iff.mp hx).1
+    have hxA : x ∈ A := List.mem_of_getElem? hx
+    have hgx : A.getD j default = x := by rw [List.getD_eq_getElem?_getD, hx]; rfl
+    refine ⟨A.set j { x with owe.fresh := true }, by rw [hof], fun e he hk => ?_⟩
+    have hc := set_clears (isStart id) (fun e => isStart id e && !e.owe.fresh) A j { x with owe.fresh := true } hjA
+      h1 (fun y hy => by simp only [Bool.and_eq_true] at hy; exact hy.1)
+      (by rw [hgx]; simp [hP, hf x hxA hP]) (by simp) e he
+    rcases List.mem_or_eq_of_mem_set he with he' | rfl
+    · have hs := hst e he' hk
+      refine ⟨ht e he' hk, ?_⟩
+      simpa [hs] using hc
+    · refine ⟨?_, rfl⟩
+      simp only [isStart, Bool.and_eq_true, beq_iff_eq] at hP
+      exact hP.2
+
+/-- What the passes of `agentAvailable` keep: the agent waiters are some of the state's, and every `owe_task`
+starts the task of a waiter of the state with that waiter's mark. -/
+def FreshInv (s : State) (st : Stepping) : Prop :=
+  (∀ w ∈ st.s.agentWaiters, w ∈ s.agentWaiters) ∧
+    ∀ e ∈ st.effects, e.kind = EffectOweTask → ∃ w ∈ s.agentWaiters, w.task = e.owe.task ∧ e.owe.fresh = w.start.fresh
+
+theorem FreshInv.moot {s : State} {B : Stepping} (h : FreshInv s B) (i : Nat) (by_ : Core.Withdrawal) :
+    FreshInv s (mootAgentWait B i by_) := by
+  refine ⟨fun w hw => h.1 w ?_, fun e he hk => h.2 e ?_ hk⟩
+  · simp only [mootAgentWait, removeAgentWait, emit] at hw
+    rcases List.mem_append.mp hw with hw | hw
+    · exact List.mem_of_mem_take hw
+    · exact List.mem_of_mem_drop hw
+  · simp only [mootAgentWait, removeAgentWait, emit, List.mem_append, List.mem_singleton] at he
+    rcases he with he | rfl
+    · exact he
+    · exact absurd hk (by simp [EffectMoot, EffectOweTask])
+
+theorem holdsStart_waiters (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
+    (holdsStart st t mb c n).2.s.agentWaiters = st.s.agentWaiters := by
+  unfold holdsStart holdRetro awaitChildren
+  simp only [Id.run]
+  repeat' (first | split | rfl | simp only [emit, tellEnded])
+
+theorem rememberHeldRetroAgent_parts (st : Stepping) (task : String) :
+    (rememberHeldRetroAgent st task).s.agentWaiters = st.s.agentWaiters ∧
+      (rememberHeldRetroAgent st task).effects = st.effects := by
+  unfold rememberHeldRetroAgent rememberRunningAgent
+  simp only [Id.run]
+  repeat' (first | split | exact ⟨rfl, rfl⟩)
+
+/-- One pass of `agentAvailable`'s starting loop, from the stepping `st2` that closed the wait of `w` and wrote its
+task `T` back at `ti`: each `owe_task` the pass adds starts `w`'s task with `w`'s mark. -/
+theorem start_pass (s : State) (B st2 : Stepping) (T : Task) (w : AgentWaiter) (ti : Nat) (step : LineStep)
+    (hB : FreshInv s B) (hwin : w ∈ s.agentWaiters) (hid : T.id = w.task)
+    (he2 : ∃ c : Effect, st2.effects = B.effects ++ [c] ∧ c.kind ≠ EffectOweTask)
+    (hw2 : ∀ x ∈ st2.s.agentWaiters, x ∈ s.agentWaiters)
+    (hti2 : (taskIndex st2.s.tasks T.id).1 = ti) (hget : st2.s.tasks.getD ti default = T) :
+    FreshInv s (rememberHeldRetroAgent (holdsStart st2 T w.start.movedBack w.start.report default).2 T.id) ∧
+      (w.start.fresh = true → FreshInv s
+        { enterReady (holdsStart st2 T w.start.movedBack w.start.report default).2
+            ((holdsStart st2 T w.start.movedBack w.start.report default).2.s.tasks.getD ti default) step w.claim
+            w.start.movedBack w.start.report w.start.reason default true w.start.failed with
+          effects := (oweFreshFrom
+            (enterReady (holdsStart st2 T w.start.movedBack w.start.report default).2
+              ((holdsStart st2 T w.start.movedBack w.start.report default).2.s.tasks.getD ti default) step w.claim
+              w.start.movedBack w.start.report w.start.reason default true w.start.failed).effects
+            (holdsStart st2 T w.start.movedBack w.start.report default).2.effects.length
+            ((holdsStart st2 T w.start.movedBack w.start.report default).2.s.tasks.getD ti default).id).1 }) ∧
+      (w.start.fresh = false → FreshInv s
+        (enterReady (holdsStart st2 T w.start.movedBack w.start.report default).2
+          ((holdsStart st2 T w.start.movedBack w.start.report default).2.s.tasks.getD ti default) step w.claim
+          w.start.movedBack w.start.report w.start.reason default true w.start.failed)) := by
+  generalize hH : holdsStart st2 T w.start.movedBack w.start.report default = H
+  generalize hu : H.2.s.tasks.getD ti default = u
+  generalize hE : enterReady H.2 u step w.claim w.start.movedBack w.start.report w.start.reason default true
+    w.start.failed = E
+  have h2 : FreshInv s st2 := by
+    obtain ⟨c, hc, hck⟩ := he2
+    refine ⟨hw2, fun e he hk => ?_⟩
+    rw [hc] at he
+    rcases List.mem_append.mp he with he | he
+    · exact hB.2 e he hk
+    · rw [List.mem_singleton.mp he] at hk; exact absurd hk hck
+  -- the hold adds no owed task
+  have hH2 : FreshInv s H.2 := by
+    obtain ⟨mH, hmH⟩ : ∃ mH, H.2.effects = st2.effects ++ mH := by
+      rw [← hH]
+      rcases holdsStart_out default st2 T w.start.movedBack w.start.report with
+        ⟨-, ⟨⟨m, hm, -⟩, -⟩⟩ | ⟨-, ⟨⟨m, hm, -⟩, -⟩⟩
+      · exact ⟨m, hm⟩
+      · exact ⟨m, hm⟩
+    have hc : count isOwe H.2 = count isOwe st2 := by
+      rw [← hH]; exact owe_holdsStart st2 T w.start.movedBack w.start.report default
+    have hc' : (st2.effects ++ mH).countP isOwe = st2.effects.countP isOwe := by
+      rw [← hmH]; exact hc
+    rw [List.countP_append] at hc'
+    have h0 : mH.countP isOwe = 0 := by omega
+    refine ⟨fun x hx => h2.1 x (by rw [← hH, holdsStart_waiters] at hx; exact hx), fun e he hk => ?_⟩
+    rw [hmH] at he
+    rcases List.mem_append.mp he with he | he
+    · exact h2.2 e he hk
+    · exact absurd (List.countP_eq_zero.mp h0 e he) (by simp [isOwe, hk])
+  -- the task at the waiter's index is still the waiter's task
+  have huid : u.id = w.task := by
+    have hf := holdsStart_frame st2 T w.start.movedBack w.start.report default (by rw [hti2, hget])
+    rw [hti2, hH] at hf
+    have hk := hf.key_eq ti
+    rw [hget, hu] at hk
+    exact (congrArg Prod.fst hk).trans hid
+  obtain ⟨⟨A, hA, hAq⟩, -, -, hEw, -⟩ := Grows.enterReady (Grows.refl (EnterQuiet default) H.2) u
+    step w.claim w.start.movedBack w.start.report w.start.reason true w.start.failed
+  rw [hE] at hA hEw
+  have hle : ∀ x, A.countP (isStart x) ≤ one u.id x := fun x => by
+    have := starts_enterReady_le x H.2 u step w.claim w.start.movedBack w.start.report
+      w.start.reason default true w.start.failed
+    rw [hE] at this
+    simp only [starts, count] at this
+    rw [hA, List.countP_append] at this
+    omega
+  have hAt : ∀ e ∈ A, e.kind = EffectOweTask → e.owe.task = u.id := fun e he hk => by
+    have hs : isStart e.owe.task e = true := by simp [isStart, hk]
+    have h1 := hle e.owe.task
+    have h2 : 0 < A.countP (isStart e.owe.task) := List.countP_pos_iff.mpr ⟨e, he, hs⟩
+    by_cases hne : e.owe.task = u.id
+    · exact hne
+    · simp only [one, Ne.symm hne, ↓reduceIte] at h1
+      omega
+  have hAf : ∀ e ∈ A, isStart u.id e = true → e.owe.fresh = false := fun e he hs =>
+    (hAq e he).1.1 (kind_of_start hs)
+  refine ⟨?_, fun hfr => ?_, fun hfr => ⟨fun x hx => hH2.1 x (hEw x hx), fun e he hk => ?_⟩⟩
+  · obtain ⟨hw', he'⟩ := rememberHeldRetroAgent_parts H.2 T.id
+    exact ⟨fun x hx => hH2.1 x (hw' ▸ hx), fun e he hk => hH2.2 e (he' ▸ he) hk⟩
+  · obtain ⟨A', hA', hA'o⟩ := mark_owes H.2.effects A u.id (by have := hle u.id; simp [one] at this; exact this)
+      hAf hAt
+    refine ⟨fun x hx => hH2.1 x (hEw x hx), fun e he hk => ?_⟩
+    change e ∈ (oweFreshFrom E.effects H.2.effects.length u.id).1 at he
+    rw [hA, hA'] at he
+    rcases List.mem_append.mp he with he | he
+    · exact hH2.2 e he hk
+    · obtain ⟨ht, hf⟩ := hA'o e he hk
+      exact ⟨w, hwin, by rw [ht, huid], by rw [hf, hfr]⟩
+  · rw [hA] at he
+    rcases List.mem_append.mp he with he | he
+    · exact hH2.2 e he hk
+    · refine ⟨w, hwin, by rw [hAt e he hk, huid], ?_⟩
+      rw [hfr]
+      exact (hAq e he).1.1 (Or.inl hk)
+
+theorem waiter_of {s : State} {B : Stepping} {i : Nat} (hB : FreshInv s B)
+    (hep : (B.s.agentWaiters.getD i default).episode ≠ 0) : B.s.agentWaiters.getD i default ∈ s.agentWaiters := by
+  have hi : i < B.s.agentWaiters.length := Nat.lt_of_not_le fun h => hep (by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none h]
+    rfl)
+  exact hB.1 _ (by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi]
+    exact List.getElem_mem hi)
+
+theorem pass_waiters {s : State} {B : Stepping} (hB : FreshInv s B) (e : Effect) (i : Nat) :
+    ∀ x ∈ (removeAgentWait (emit B e).2 i).s.agentWaiters, x ∈ s.agentWaiters := fun x hx => hB.1 x (by
+  simp only [removeAgentWait, emit] at hx
+  rcases List.mem_append.mp hx with hx | hx
+  · exact List.mem_of_mem_take hx
+  · exact List.mem_of_mem_drop hx)
+
+theorem pass_index (B : Stepping) (e : Effect) (i ti : Nat) (T : Task) (hT : (B.s.tasks.getD ti default).id = T.id)
+    (hti : (taskIndex B.s.tasks T.id).1 = ti) :
+    (taskIndex (putTask (removeAgentWait (emit B e).2 i).s.tasks ti T) T.id).1 = ti := by
+  show (taskIndex (putTask B.s.tasks ti T) T.id).1 = ti
+  rw [taskIndex_of_ids _ (ids_put hT)]
+  exact hti
+
+theorem pass_get (B : Stepping) (e : Effect) (i ti : Nat) (T : Task) (hlt : ti < B.s.tasks.length) :
+    (putTask (removeAgentWait (emit B e).2 i).s.tasks ti T).getD ti default = T :=
+  putTask_getD_same (l := B.s.tasks) hlt
+
+set_option hygiene false in
+/-- A pass of `agentAvailable`'s starting loop, from `hb : FreshInv s b.1`: it skips the wait or starts it. -/
+macro "start_step" : tactic => `(tactic| (
+  split
+  · exact hb
+  · rename_i hc
+    obtain ⟨hep, hinv⟩ := hpass b hb hc
+    obtain ⟨hlt, hid⟩ := taskIndex_found' (waitTask_found hinv)
+    have hwin := waiter_of hb hep
+    split
+    · dsimp only [ForInStep.val]
+      exact (start_pass s b.1 _ _ _ _ default hb (by exact hwin) (by exact hid)
+        (by exact ⟨_, rfl, by simp [EffectClose, EffectOweTask]⟩) (by exact pass_waiters hb _ _)
+        (by exact pass_index _ _ _ _ _ rfl (congrArg (fun x => (taskIndex _ x).1) hid))
+        (by exact pass_get _ _ _ _ _ hlt)).1
+    · dsimp only [ForInStep.val]
+      split
+      all_goals rename_i b' heq
+      all_goals split at heq
+      all_goals cases heq
+      · refine (start_pass s b.1 _ _ _ _ _ hb (by exact hwin) (by exact hid)
+          (by exact ⟨_, rfl, by simp [EffectClose, EffectOweTask]⟩) (by exact pass_waiters hb _ _)
+          (by exact pass_index _ _ _ _ _ rfl (congrArg (fun x => (taskIndex _ x).1) hid))
+          (by exact pass_get _ _ _ _ _ hlt)).2.1 ?_
+        assumption
+      · refine (start_pass s b.1 _ _ _ _ _ hb (by exact hwin) (by exact hid)
+          (by exact ⟨_, rfl, by simp [EffectClose, EffectOweTask]⟩) (by exact pass_waiters hb _ _)
+          (by exact pass_index _ _ _ _ _ rfl (congrArg (fun x => (taskIndex _ x).1) hid))
+          (by exact pass_get _ _ _ _ _ hlt)).2.2 ?_
+        exact Bool.eq_false_iff.mpr ‹_›))
+
+/-- `agentAvailable` keeps the mark of each start it takes from an agent wait: every `owe_task` it emits starts the
+task of an agent waiter of the state it read and begins a new session exactly where that waiter's start does. -/
+theorem agentAvailable_keeps_fresh (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint) :
+    ∀ e ∈ (agentAvailable s at_ g point).2, e.kind = EffectOweTask →
+      ∃ w ∈ s.agentWaiters, w.task = e.owe.task ∧ e.owe.fresh = w.start.fresh := by
+  have hinit : FreshInv s { s := s, effects := [], «at» := at_ } := ⟨fun _ h => h, fun e he => by cases he⟩
+  have hpass : ∀ (b : Stepping × Nat), FreshInv s b.1 →
+      ¬((b.1.s.agentWaiters.getD b.2 default).episode == 0 ||
+          (b.1.s.agentWaiters.getD b.2 default).generation != g ||
+          invalidAgentWait b.1.s (b.1.s.agentWaiters.getD b.2 default) != "" ||
+          Option.any (fun p => p.episode != (b.1.s.agentWaiters.getD b.2 default).episode ||
+            p.subject != agentWaitSubject b.1.s.issue (b.1.s.agentWaiters.getD b.2 default)) point ||
+          !agentWaitReady b.1.s b.2) = true →
+      (b.1.s.agentWaiters.getD b.2 default).episode ≠ 0 ∧
+        invalidAgentWait b.1.s (b.1.s.agentWaiters.getD b.2 default) = "" := by
+    intro b _ hc
+    simp only [Bool.or_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, Bool.not_eq_true', not_or] at hc
+    exact ⟨hc.1.1.1.1, by simpa using hc.1.1.2⟩
+  unfold agentAvailable
+  split
+  · intro e he; cases he
+  · simp only [Id.run_bind, id_bind, id_pure, id_run]
+    split
+    · split
+      · refine (forIn_inv _ _ _ (fun b : Stepping × Nat => FreshInv s b.1) hinit ?_).2
+        intro _ b hb
+        split
+        · split
+          · exact hb.moot _ _
+          · exact hb
+        · exact hb
+      · refine (forIn_inv _ _ _ (fun b : Stepping × Nat => FreshInv s b.1) ?_ ?_).2
+        · refine forIn_inv _ _ _ (fun b : Stepping × Nat => FreshInv s b.1) hinit ?_
+          intro _ b hb
+          split
+          · split
+            · exact hb.moot _ _
+            · exact hb
+          · exact hb
+        · intro _ b hb
+          start_step
+    · split
+      · exact hinit.2
+      · refine (forIn_inv _ _ _ (fun b : Stepping × Nat => FreshInv s b.1) hinit ?_).2
+        intro _ b hb
+        start_step
+
+/-- info: 'Workflow.Rows.Rerun.agentAvailable_keeps_fresh' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms agentAvailable_keeps_fresh
+
+/-! ## The resets -/
+
+theorem put_reruns_zero (l : List Task) (k : Nat) (u : Task) (hu : u.reruns = 0) :
+    ((putTask l k u).getD k default).reruns = 0 := by
+  rw [putTask_getD]
+  split
+  · exact hu
+  · rename_i h
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_lt fun hl => h ⟨rfl, hl⟩)]
+    rfl
+
+theorem reruns_zero_put (l : List Task) (k : Nat) (u : Task) (hu : u.reruns = 0)
+    (hl : (l.getD k default).reruns = 0) : ((putTask l k u).getD k default).reruns = 0 := by
+  rcases reruns_put_of l k u u rfl k with h | h <;> rw [h] <;> assumption
+
+theorem reruns_of_tasks {X Y : Stepping} {k : Nat} (h : X.s.tasks = Y.s.tasks)
+    (hY : (Y.s.tasks.getD k default).reruns = 0) : (X.s.tasks.getD k default).reruns = 0 := h ▸ hY
+
+/-- A move on leaves the count of runs again of the task at `ti` 0 on every branch: the task moves to its next
+place, is done, or waits for attestation. -/
+theorem moveOn_resets (st : Stepping) (ti : Nat) (c : Handoff) (ended : Notice) (worked : StepRecord) :
+    ((moveOn st ti c ended worked).s.tasks.getD ti default).reruns = 0 := by
+  unfold moveOn
+  simp only [Id.run_pure, id_pure, id_run]
+  generalize passAttested st ti = p
+  obtain ⟨held, st1⟩ := p
+  dsimp only
+  have h0 : ((resetReruns st1 ti).s.tasks.getD ti default).reruns = 0 := put_reruns_zero _ _ _ rfl
+  generalize resetReruns st1 ti = st2 at h0 ⊢
+  split
+  · split
+    · exact h0
+    · exact h0
+  · split
+    · simp only [emit_tasks, tellEnded_tasks, forgetRunningAgent_tasks]
+      exact reruns_zero_put _ _ _ h0 h0
+    · simp only [emit_tasks]
+      rcases enter_reruns _ _ false c "" ended ti with h | h
+      · rw [h]; exact reruns_zero_put _ _ _ h0 h0
+      · rw [h]; exact h0
+
+/-- info: 'Workflow.Rows.Rerun.moveOn_resets' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms moveOn_resets
+
+theorem inputTail_reruns (st : Stepping) (id : String) (input : Task) (tells : List Effect) (why : FailedInput)
+    (carried : Handoff) (reason : String) (h : input.reruns = 0) :
+    ((inputTail st id input tells why carried reason).s.tasks.getD (taskIndex st.s.tasks id).1 default).reruns = 0 := by
+  have hE0 := put_reruns_zero st.s.tasks (taskIndex st.s.tasks id).1 input h
+  unfold inputTail
+  simp only [id_pure, id_run, id_bind]
+  have hE := enter_reruns { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks id).1 input } input true
+    carried reason default (taskIndex st.s.tasks id).1
+  generalize enter { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks id).1 input } input true carried
+    reason default = E at hE ⊢
+  have hE1 : (E.s.tasks.getD (taskIndex st.s.tasks id).1 default).reruns = 0 := by
+    rcases hE with h' | h'
+    · rw [h']; exact hE0
+    · rw [h']; exact h
+  refine reruns_of_tasks (Y := E) ?_ hE1
+  refine forIn_inv _ _ _ (fun x : Stepping => x.s.tasks = E.s.tasks) ?_ (fun _ _ hx => hx)
+  refine forIn_inv _ _ _ (fun x : Stepping => x.s.tasks = E.s.tasks) rfl (fun _ x hx => ?_)
+  repeat' split
+  all_goals simp only [ForInStep.val, setAgentWaitFailure_tasks, hx]
+
+/-- The return of an input leaves the input's count of runs again 0. -/
+theorem returnInput_resets (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (counts : Bool)
+    (carried : Handoff) (reason : String) :
+    ((returnInput st id place why counts carried reason).s.tasks.getD (taskIndex st.s.tasks id).1 default).reruns = 0 := by
+  rw [returnInput_eq]
+  dsimp only
+  apply inputTail_reruns
+  split
+  · rw [countRound_reruns]
+  · rfl
+
+/-- info: 'Workflow.Rows.Rerun.returnInput_resets' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms returnInput_resets
+
+/-! ## The rule's cases through the copy's `step` -/
+
+section Examples
+
+open Workflow.Rows.Fixtures
+
+/-- Task `a` at place 1 of `line`, with `n` runs again counted. -/
+def planTask (line : List LineStep) (n : Int64) : Task := { task "a" line 1 with reruns := n }
+
+/-- Issue `LEG-7` with task `a`, the outliner's run at place 1, and the limit `h`. -/
+def planState (line : List LineStep) (n h : Int64) : State :=
+  { issue [planTask line n] [run "a" 1 "outliner" 1] with rerunFreshAfter := h }
+
+/-- The outliner's report on task `a`: its step failed, naming no step. -/
+def fails : Event := NewReport 200 (reportOf "fail" "outliner" "a" 1 VerdictFail "retry")
+
+/-- The outliner's report on task `a`: its step passed. -/
+def passes : Event := NewReport 200 (reportOf "pass" "outliner" "a" 1 VerdictPass "done")
+
+/-- The notices of kind `k` among `es` addressed to `to` and naming task `a` at place 1. -/
+def toldOf (k to : String) (es : List Effect) : Nat :=
+  es.countP fun e => isNoticeOf k e && e.notice.to == to && e.notice.task == "a" && e.notice.place == 1
+
+/-- (i) The outliner, before the implementer, fails with the limit 2 and one run again counted: the count
+reaches 2, the run again starts fresh, and the owner is told. -/
+theorem fresh_at_limit :
+    let r := step (planState [outliner, implementer] 1 2) fails
+    (r.1.tasks.getD 0 default).reruns = 2 ∧ r.2.countP (freshStart "a") = 1 ∧ r.2.countP (staleStart "a") = 0 ∧
+      toldOf NoticeRerunFresh owner r.2 = 1 ∧ r.2.countP (isNoticeOf NoticeRerunFresh) = 1 ∧
+      r.2.countP (isNoticeOf NoticeRerunController) = 0 := by
+  decide
+
+/-- (ii) With the limit 2 and three runs again counted, the count reaches 4: the controller is told, and the run
+again does not start fresh. -/
+theorem controller_at_twice :
+    let r := step (planState [outliner, implementer] 3 2) fails
+    (r.1.tasks.getD 0 default).reruns = 4 ∧ r.2.countP (freshStart "a") = 0 ∧
+      toldOf NoticeRerunController "" r.2 = 1 ∧ r.2.countP (isNoticeOf NoticeRerunController) = 1 ∧
+      r.2.countP (isNoticeOf NoticeRerunFresh) = 0 := by
+  decide
+
+/-- (iii) With the limit 0 the count still rises, and nothing starts fresh or is told. -/
+theorem never_at_zero :
+    let r := step (planState [outliner, implementer] 9 0) fails
+    (r.1.tasks.getD 0 default).reruns = 10 ∧ r.2.countP (freshStart "a") = 0 ∧
+      r.2.countP isRerunNotice = 0 := by
+  decide
+
+/-- (iv) Where the owner works the step, the run again at the limit starts fresh and the controller is told
+instead of the owner. -/
+theorem owner_worked :
+    let r := step (planState [{ outliner with owner := true }, implementer] 1 2) fails
+    (r.1.tasks.getD 0 default).reruns = 2 ∧ r.2.countP (freshStart "a") = 1 ∧
+      toldOf NoticeRerunController "" r.2 = 1 ∧ r.2.countP (isNoticeOf NoticeRerunController) = 1 ∧
+      r.2.countP (isNoticeOf NoticeRerunFresh) = 0 := by
+  decide
+
+/-- (v) A pass of the last step sets the count to 0. -/
+theorem pass_resets :
+    let r := step (planState [outliner] 4 2) passes
+    (r.1.tasks.getD 0 default).reruns = 0 ∧ r.2.countP isRerunNotice = 0 := by
+  decide
+
+/-- The outliner's step, worked by agent `worker`. -/
+def work : LineStep := { outliner with agent := "worker" }
+
+/-- Task `a` one run again below the limit 2, while task `b` holds agent `worker`. -/
+def busy : State :=
+  { issue [planTask [work, implementer] 1, task "b" [work] 1] [run "a" 1 "outliner" 1] with
+    rerunFreshAfter := 2, runningAgentsKnown := true,
+    runningAgents := [{ task := "b", agent := "worker", claimAgent := "LEG-7/outliner", childrenHeld := false }] }
+
+/-- (vi) At the limit with the agent busy, the run again waits for the agent, fresh: the `await_agent` and the
+agent waiter of its episode both hold the mark, and the owner is told; once the agent is free, the `owe_task` it
+starts holds the mark. -/
+theorem fresh_through_wait :
+    let q := step busy fails
+    let r := step { q.1 with runningAgents := [] } (NewAgentAvailable 201 3)
+    (q.1.tasks.getD 0 default).reruns = 2 ∧
+      q.2.countP (fun e => e.kind == EffectAwaitAgent && e.owe.task == "a" && e.owe.fresh) = 1 ∧
+      q.2.countP (staleStart "a") = 0 ∧
+      q.1.agentWaiters.map (fun w => (w.task, w.start.fresh)) = [("a", true)] ∧
+      q.1.agentWaiters.map (·.episode) = (q.2.filter (·.kind == EffectAwaitAgent)).map (·.id) ∧
+      toldOf NoticeRerunFresh owner q.2 = 1 ∧
+      r.2.countP (fun e => e.kind == EffectOweTask && e.owe.task == "a" && e.owe.fresh) = 1 ∧
+      r.2.countP (staleStart "a") = 0 := by
+  decide
+
+end Examples
 
 end Workflow.Rows.Rerun
