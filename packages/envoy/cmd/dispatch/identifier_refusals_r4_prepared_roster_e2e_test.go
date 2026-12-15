@@ -161,24 +161,26 @@ func (h *r4PreparedRosterHook) set(inner func(w http.ResponseWriter, r *http.Req
 	h.inner = inner
 }
 
-// holdAll holds every session-list read until release or the read's own end, signalling each.
-func (h *r4PreparedRosterHook) holdAll() (<-chan struct{}, func()) {
-	held := make(chan struct{}, 8)
+// holdAll holds every session-list read until release or the read's own end, signalling each on
+// held as it arrives, and on ended where its own end, before release, lets it go.
+func (h *r4PreparedRosterHook) holdAll() (held, ended <-chan struct{}, release func()) {
+	heldCh, endedCh := make(chan struct{}, 8), make(chan struct{}, 8)
 	releaseCh := make(chan struct{})
 	var once sync.Once
 	h.set(func(w http.ResponseWriter, r *http.Request) bool {
 		if !r4PreparedIsSessionList(r) {
 			return false
 		}
-		held <- struct{}{}
+		heldCh <- struct{}{}
 		select {
 		case <-releaseCh:
 		case <-r.Context().Done():
+			endedCh <- struct{}{}
 			return true
 		}
 		return false
 	})
-	return held, func() {
+	return heldCh, endedCh, func() {
 		once.Do(func() {
 			close(releaseCh)
 			h.set(nil)
@@ -406,7 +408,7 @@ func (r *r4PreparedRosterRun) read(step string, s *r4PreparedStack, path string)
 	ans, effects := s.windowedCall(r.t, credPersonalPerson, http.MethodGet, path, "", nil)
 	win.End = time.Now()
 	r4PreparedObserveAnswer(r.obs, step, http.MethodGet, ans, win)
-	r4ObserveWindow(r.obs, step, effects)
+	r4ObserveWindow(r.obs, step, r4PreparedWindowSettings(effects, s))
 	r.obs.Probes[step+"|listener_session_reads"] = r.hook.reads.Load() - before
 	return ans
 }
@@ -431,7 +433,7 @@ func (r *r4PreparedRosterRun) async(step string, s *r4PreparedStack, path string
 		body, _ := io.ReadAll(resp.Body)
 		r4PreparedObserveAnswer(r.obs, step, http.MethodGet, httpAnswer{status: resp.StatusCode, header: resp.Header, body: body}, identifierTimeWindow{Start: win.Start, End: time.Now()})
 	}()
-	return closed, func() { r4ObserveWindow(r.obs, step, window.end(r.t)) }
+	return closed, func() { r4ObserveWindow(r.obs, step, r4PreparedWindowSettings(window.end(r.t), s)) }
 }
 
 func (r *r4PreparedRosterRun) rows(table string, s *r4PreparedStack) {
@@ -825,7 +827,7 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 		run.reads("uncached", a)
 		run.read("uncached-again|v1", a, "/api/v1/agents")
 	case "drain":
-		held, release := hook.holdAll()
+		held, _, release := hook.holdAll()
 		defer release()
 		done, end := run.async("drain|v1", a, "/api/v1/agents", ctx)
 		<-held
@@ -858,17 +860,22 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 		end()
 		run.rows("late|route_roster", a)
 	case "winner-read-failure":
-		held, release := hook.holdAll()
+		held, _, release := hook.holdAll()
 		defer release()
 		done, end := run.async("candidate|v1", a, "/api/v1/agents", ctx)
 		<-held
 		// A newer row whose one session cannot decode: the held fetch loses the sent_at race, and
-		// its read of that winner fails, so it serves its own candidate.
+		// its read of that winner fails, so it serves its own candidate. The row expires as the
+		// product stores an answered row, its sent_at plus the stack's TTL (bindRosterExpiry).
+		ttl, err := identifierSettingDuration(a.env, identifierRouteRosterTTLSetting, identifierRouteRosterTTL)
+		if err != nil {
+			t.Fatalf("roster/%s TTL setting: %v", name, err)
+		}
 		if _, err := a.Pool.Exec(ctx, `
 			insert into route_roster (answered, sessions, sent_at, expires_at)
-			values (true, '[{"session_id":123}]'::jsonb, now(), now() + interval '2 hours')
+			values (true, '[{"session_id":123}]'::jsonb, now(), now() + make_interval(secs => $1::float8))
 			on conflict (id) do update set answered = true, sessions = excluded.sessions,
-				sent_at = excluded.sent_at, expires_at = excluded.expires_at`); err != nil {
+				sent_at = excluded.sent_at, expires_at = excluded.expires_at`, ttl.Seconds()); err != nil {
 			t.Fatalf("seed unreadable winner: %v", err)
 		}
 		release()
@@ -926,7 +933,7 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 		})
 		run.reads("silent", a)
 	case "cancel":
-		held, release := hook.holdAll()
+		held, _, release := hook.holdAll()
 		cancelCtx, cancel := context.WithCancel(ctx)
 		done, end := run.async("cancelled|v1", a, "/api/v1/agents", cancelCtx)
 		<-held
@@ -944,10 +951,22 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 		run.rows("cancelled|route_roster", a)
 		run.reads("after", a)
 	case "lifetime":
-		held, release := hook.holdAll()
+		// The case tests a process stopped while its read is held: the read is seen held at the
+		// hook before the stop, and let go only once the stop has ended it there.
+		held, ended, release := hook.holdAll()
+		defer release()
 		done, end := run.async("lifetime|v1", a, "/api/v1/agents", ctx)
-		<-held
+		select {
+		case <-held:
+		case <-time.After(r4PreparedWait):
+			t.Fatalf("roster/lifetime setup: %s's agents read was not seen held at the listener hook before the stop", role.Name)
+		}
 		a.Process.Terminate(t)
+		select {
+		case <-ended:
+		case <-time.After(r4PreparedWait):
+			t.Fatalf("roster/lifetime setup: %s's stop did not end its held read", role.Name)
+		}
 		release()
 		<-done
 		a.Process.WaitExit(t, "roster lifetime stop")

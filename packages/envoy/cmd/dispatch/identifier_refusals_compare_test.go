@@ -10966,6 +10966,10 @@ type identifierRequestEffectDelta struct {
 	// window's (r4WindowFronts), whose case configures no answer's effects. A comparison takes it
 	// only where both sides' deltas carry the same (identifierDeltaEffectConfig).
 	EffectConfig *identifierEffectConfig `json:"-"`
+	// Settings is, by name, each setting of identifierWindowSettings that the stack's Dispatch
+	// process ran with, where the case recorded them (r4PreparedWindowSettings): a value a row or a
+	// call derives from one binds through its own side's, and only where both sides carry them.
+	Settings map[string]string `json:"-"`
 }
 
 func identifierFailedEffects(stage string, err error) *identifierRequestEffectDelta {
@@ -11689,8 +11693,20 @@ func (c *identifierEffectContext) signedToken(path string, left, right any, _ fu
 }
 
 // nestedJSON compares two JSON texts a string carries token by token, binding each differing token
-// as an effect value, or as the copy an effect-call permission of the pair verified (r4Copies).
-func (c *identifierEffectContext) nestedJSON(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+// as an effect value, or as the copy an effect-call permission of the pair verified (r4Copies). A
+// text at a location an R4 permission names is held to that permission alone, as compareJSONValues
+// holds every other value a permission names.
+func (c *identifierEffectContext) nestedJSON(path string, left, right any, permit func(left, right any) error, res *identifierComparisonResult) {
+	if permit != nil {
+		if err := permit(left, right); err != nil {
+			res.differ(fmt.Sprintf("%s failed its R4 rule: %v", path, err), identifierDifferenceFact{
+				Kind: "r4-permission", Location: path, Detail: "failed its R4 rule", Left: identifierFactOf(left), Right: identifierFactOf(right),
+			})
+			return
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "r4-permission", Source: "the R4 rule of its location"})
+		return
+	}
 	ls, _ := left.(string)
 	rs, _ := right.(string)
 	lWin, rWin, _ := c.windows()
@@ -12252,6 +12268,7 @@ func (c *identifierEffectContext) bindRow(root, table, lKey, rKey string, l, r m
 		c.bindRowDerived(root+".after", table, "after", lKey, rKey, lAfter, rAfter, times)
 		c.bindTokenUse(root, table, lBefore, rBefore, lAfter, rAfter, times)
 		c.bindBackoff(root, table, lPrior, rPrior, lAfter, rAfter, times)
+		c.bindRosterExpiry(root, table, lPrior, rPrior, lAfter, rAfter, times)
 	}
 	c.bindTransactionValues(root, table, lPrior, rPrior, lAfter, rAfter, times)
 	c.bindReadHold(root, table, lPrior, rPrior, lAfter, rAfter, times)
@@ -12315,6 +12332,99 @@ func identifierBackoffOwn(image map[string]any, win identifierTimeWindow) error 
 	lo, hi := identifierOutboxBackoff(attempt)
 	if win.Start.IsZero() || win.End.IsZero() || next.Before(win.Start.Add(lo)) || next.After(win.End.Add(hi)) {
 		return fmt.Errorf("next_attempt_at %s outside [%s, %s] of attempt %d", text, win.Start.Add(lo).Format(time.RFC3339Nano), win.End.Add(hi).Format(time.RFC3339Nano), attempt)
+	}
+	return nil
+}
+
+// The names of the settings of a stack's Dispatch process a value its window holds derives from
+// (identifierWindowSettings).
+const (
+	identifierRouteRosterTTLSetting      = "DISPATCH_TEST_ROUTE_ROSTER_TTL"
+	identifierCIReconcileIntervalSetting = "DISPATCH_TEST_CI_RECONCILE_INTERVAL"
+)
+
+// identifierWindowSettings are the settings a window carries where its case records them
+// (identifierRequestEffectDelta.Settings): the TTL of a stored listener answer (bindRosterExpiry)
+// and the CI reconcile's period (bindRunsListing).
+var identifierWindowSettings = []string{identifierRouteRosterTTLSetting, identifierCIReconcileIntervalSetting}
+
+// identifierSettingDuration is the duration settings give name, a Go duration as the boot
+// configuration reads it, or def, the build's own, where they name none.
+func identifierSettingDuration(settings map[string]string, name string, def time.Duration) (time.Duration, error) {
+	text, ok := settings[name]
+	if !ok {
+		return def, nil
+	}
+	return time.ParseDuration(text)
+}
+
+// The stored listener answer's two TTLs (api/issue_route_status.go routeRosterTTL and
+// routeRosterSilenceTTL, :139-140 at W 6cece6d2 and B d4ead431, :140-141 at H): an answered fetch's,
+// which DISPATCH_TEST_ROUTE_ROSTER_TTL replaces, and a silence's, which no setting changes.
+const (
+	identifierRouteRosterTTL        = 5 * time.Second
+	identifierRouteRosterSilenceTTL = 5 * time.Second
+)
+
+// bindRosterExpiry binds the expires_at of route_roster's one row, where the window wrote it on each
+// side, to its own row and its side's settings (identifierRosterExpiryOwn): storeRouteRosterQuery
+// writes an answered fetch's expiry as its sent_at plus the answered TTL, and a silence's as the
+// database's now() plus the silence TTL (api/issue_route_status.go:392-393, with the TTLs at :420,
+// at W 6cece6d2 and B d4ead431; :393-394 and :421 at H). The answered TTL is
+// DISPATCH_TEST_ROUTE_ROSTER_TTL where the side's settings name it, which each build reads
+// (cmd/dispatch/boot_config_testing.go:27 at all three), hands on (startup_services.go:398 at W,
+// :366 at B and H) and takes as the stored answer's TTL (api/server.go:1037 at W, :1076 at B and H,
+// cmp.Or(deps.RouteRosterTTL, routeRosterTTL)), else routeRosterTTL.
+func (c *identifierEffectContext) bindRosterExpiry(root, table string, lPrior, rPrior, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
+	written := func(prior, after map[string]any) bool {
+		return after["expires_at"] != nil && (prior == nil || !jsonEqualExact(prior["expires_at"], after["expires_at"]))
+	}
+	if table != "route_roster" || !written(lPrior, lAfter) || !written(rPrior, rAfter) || c.left.Settings == nil || c.right.Settings == nil {
+		return
+	}
+	lWin, rWin, windowed := c.windows()
+	times[root+".after.expires_at"] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+		lErr, rErr := identifierRosterExpiryOwn(lAfter, c.left.Settings, lWin), identifierRosterExpiryOwn(rAfter, c.right.Settings, rWin)
+		if windowed && lErr == nil && rErr == nil {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "roster-expiry", Source: "each side's own write time inside its window plus the TTL its settings give"})
+			return
+		}
+		res.differ(fmt.Sprintf("%s is not its own write time plus its side's TTL: left=%v right=%v", path, lErr, rErr), identifierGeneratedFact("roster-expiry", path, "expiry is not its own write time plus its side's TTL", left, right))
+	}}
+}
+
+// identifierRosterExpiryOwn is nil where image's expires_at is its own write time plus the TTL
+// settings give (bindRosterExpiry): an answered row's sent_at, inside win, plus the answered TTL
+// exactly; a silence's write time, which the row does not keep, inside win, plus the silence TTL.
+func identifierRosterExpiryOwn(image map[string]any, settings map[string]string, win identifierTimeWindow) error {
+	if win.Start.IsZero() || win.End.IsZero() {
+		return fmt.Errorf("no capture window")
+	}
+	expiresText, _ := image["expires_at"].(string)
+	expires, err := time.Parse(time.RFC3339Nano, expiresText)
+	if err != nil {
+		return fmt.Errorf("expires_at is no time: %w", err)
+	}
+	if image["answered"] != true {
+		if written := expires.Add(-identifierRouteRosterSilenceTTL); !win.contains(written) {
+			return fmt.Errorf("a silence's expires_at %s less %s is outside its window", expiresText, identifierRouteRosterSilenceTTL)
+		}
+		return nil
+	}
+	ttl, err := identifierSettingDuration(settings, identifierRouteRosterTTLSetting, identifierRouteRosterTTL)
+	if err != nil {
+		return fmt.Errorf("%s: %w", identifierRouteRosterTTLSetting, err)
+	}
+	sentText, _ := image["sent_at"].(string)
+	sent, err := time.Parse(time.RFC3339Nano, sentText)
+	if err != nil {
+		return fmt.Errorf("sent_at is no time: %w", err)
+	}
+	if !win.contains(sent) {
+		return fmt.Errorf("sent_at %s is outside its window", sentText)
+	}
+	if !expires.Equal(sent.Add(ttl)) {
+		return fmt.Errorf("expires_at %s is not sent_at %s plus %s", expiresText, sentText, ttl)
 	}
 	return nil
 }
@@ -13072,8 +13182,9 @@ func (c *identifierEffectContext) storedETag(lHeaders, rHeaders map[string]any, 
 // bindCall declares the bindings of a pair of calls of one call log, at the left call's path: each
 // value as sent; the call's own host, stream position and blob-store signature against the side's
 // stand-in endpoint, stream head and signing secret; its Content-Length against its own body; a
-// blob call's SDK invocation id (sdkInvocation); and a notification's envelope draws
-// (bindEnvelopeDraws), bound before the values that carry them are.
+// blob call's SDK invocation id (sdkInvocation); a listing of a workflow's runs' created range
+// (bindRunsListing); and a notification's envelope draws (bindEnvelopeDraws), bound before the
+// values that carry them are.
 func (c *identifierEffectContext) bindCall(at, log string, l, r map[string]any, ids map[string]string, times map[string]identifierTimestampBinding) {
 	if log == "nats" {
 		c.bindEnvelopeDraws(l, r)
@@ -13137,6 +13248,136 @@ func (c *identifierEffectContext) bindCall(at, log string, l, r map[string]any, 
 			times[at+".headers.Amz-Sdk-Invocation-Id[0]"] = identifierTimestampBinding{Derived: c.sdkInvocation(l, r)}
 		}
 	}
+	if log == "github" {
+		c.bindRunsListing(at, l, r, times)
+	}
+}
+
+// The spans the CI reconcile's listings of a workflow's runs take from their clock
+// (cireconcile/ciresults.go, the same values at W 6cece6d2, B d4ead431 and H): CIResultsRetention,
+// the watermark's floor (:24 at W, :23 at B and H); CIResultsSweepReach, CIResultsRerunLimit,
+// CIResultsRunTimeLimit and CIResultsRetention together (:51 at W, :50 at B and H, of :32, :41 and
+// :24 at W, :31, :40 and :23 at B and H); CIResultsRecentReach (:63 at W, :62 at B and H); and
+// Interval, the loop's period where DISPATCH_TEST_CI_RECONCILE_INTERVAL gives none
+// (cireconcile.go:127 at W, :124 at B and H), which each build reads
+// (cmd/dispatch/boot_config_testing.go:32 at W, :33 at B and H) and runs the loop and bounds each
+// pass at (startup_github_loops.go:98 at W, :96 at B and H; PassTimeout, cireconcile.go:140 at W,
+// :137 at B and H; Reconciler.period, cireconcile/cireconcile.go:415 at W, :416 at B and H).
+const (
+	identifierCIResultsRetention   = 7 * 24 * time.Hour
+	identifierCIResultsSweepReach  = (30+35)*24*time.Hour + identifierCIResultsRetention
+	identifierCIResultsRecentReach = time.Hour
+	identifierCIReconcileInterval  = 5 * time.Minute
+)
+
+// identifierRunsListingPath is the escaped path of a listing of one workflow's runs
+// (/repos/{owner}/{repo}/actions/workflows/{workflow_path}/runs).
+var identifierRunsListingPath = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/[^/]+/runs$`)
+
+// identifierRunsListingCreated is the created member of a call that lists a workflow's runs.
+func identifierRunsListingCreated(call map[string]any) (string, bool) {
+	path, _ := call["escaped_path"].(string)
+	query, _ := call["query"].(map[string]any)
+	values, _ := query["created"].([]any)
+	if !identifierRunsListingPath.MatchString(path) || len(values) != 1 {
+		return "", false
+	}
+	created, ok := values[0].(string)
+	return created, ok
+}
+
+// bindRunsListing binds two paired listings of a workflow's runs whose created ranges differ: the
+// created=<since>..<until> member fetchWorkflowRunsPage formats from the two ends it is handed
+// (delivery/github_runs.go:264 at W 6cece6d2, :314 at B d4ead431, :352 at H), and the raw query
+// and request URI that carry it, each byte of which outside the range compares exactly. Each side's
+// range binds to its own side's code and window, both sides' to one form of that code
+// (identifierRunsListingOwn). It binds only where both windows carry their stacks' settings.
+func (c *identifierEffectContext) bindRunsListing(at string, l, r map[string]any, times map[string]identifierTimestampBinding) {
+	lCreated, lok := identifierRunsListingCreated(l)
+	rCreated, rok := identifierRunsListingCreated(r)
+	if !lok || !rok || lCreated == rCreated || c.left.Settings == nil || c.right.Settings == nil {
+		return
+	}
+	lWin, rWin, _ := c.windows()
+	own := func() error {
+		lPeriod, lErr := identifierSettingDuration(c.left.Settings, identifierCIReconcileIntervalSetting, identifierCIReconcileInterval)
+		rPeriod, rErr := identifierSettingDuration(c.right.Settings, identifierCIReconcileIntervalSetting, identifierCIReconcileInterval)
+		if lErr != nil || rErr != nil {
+			return fmt.Errorf("%s: left %v, right %v", identifierCIReconcileIntervalSetting, lErr, rErr)
+		}
+		lForm, lErr := identifierRunsListingOwn(lCreated, lWin, lPeriod)
+		rForm, rErr := identifierRunsListingOwn(rCreated, rWin, rPeriod)
+		switch {
+		case lErr != nil || rErr != nil:
+			return fmt.Errorf("left %v, right %v", lErr, rErr)
+		case lForm != rForm:
+			return fmt.Errorf("the left is a %s listing and the right a %s one", lForm, rForm)
+		}
+		return nil
+	}
+	const source = "each end of each side's range from its own CI reconcile's code and clock"
+	times[at+".query.created[0]"] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+		if err := own(); err != nil {
+			res.differ(fmt.Sprintf("%s created range is not its own side's: %v", path, err), identifierGeneratedFact("runs-listing", path, "created range is not its own side's", left, right))
+			return
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "runs-listing", Source: source})
+	}}
+	lEscaped, rEscaped := url.QueryEscape(lCreated), url.QueryEscape(rCreated)
+	for _, member := range []string{"raw_query", "request_uri"} {
+		times[at+"."+member] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+			lb, _ := identifierEffectBytes(left)
+			rb, _ := identifierEffectBytes(right)
+			err := own()
+			if err == nil && (strings.Count(string(lb), lEscaped) != 1 || strings.Replace(string(lb), lEscaped, rEscaped, 1) != string(rb)) {
+				err = fmt.Errorf("the bytes differ outside the created range")
+			}
+			if err != nil {
+				res.differ(fmt.Sprintf("%s created range is not its own side's: %v", path, err), identifierGeneratedFact("runs-listing", path, "created range is not its own side's", left, right))
+				return
+			}
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "runs-listing", Source: source})
+		}}
+	}
+}
+
+// identifierRunsListingOwn is the form of the code that wrote created, a listing's
+// <since>..<until>, each end time.RFC3339 in UTC, on a side whose window is win and whose CI
+// reconcile's period is period, or why it is no form of it. readCIResultsRuns takes until from the
+// clock (cireconcile/ciresults.go:176 at W 6cece6d2, :173 at B d4ead431 and H), so it lies in the
+// window to the second the format keeps. since is the clock less a span, in one of three forms:
+// recent, a process's first pass's recentSince, the clock as that pass began less the period and
+// CIResultsRecentReach (pass.go:234 at W, :237 at B and H), a clock that lies in the window and is
+// no later than until's, since recentUntil is the until of that same pass (ciresults.go:249 at W,
+// :233 at B and H); sweep, until less CIResultsSweepReach (:311 at W, :295 at B and H); and
+// retention, until less CIResultsRetention, where the watermark the process keeps in memory is
+// earlier (:307 at W, :291 at B and H). The code reads no end from storage.
+func identifierRunsListingOwn(created string, win identifierTimeWindow, period time.Duration) (string, error) {
+	sinceText, untilText, ok := strings.Cut(created, "..")
+	since, sErr := time.Parse(time.RFC3339, sinceText)
+	until, uErr := time.Parse(time.RFC3339, untilText)
+	if !ok || sErr != nil || uErr != nil {
+		return "", fmt.Errorf("created %q is no range of two times", created)
+	}
+	if win.Start.IsZero() || win.End.IsZero() {
+		return "", fmt.Errorf("no capture window")
+	}
+	// The format drops the clock's fraction of a second, so a clock end at t stands for a sample in
+	// [t, t+1s), which must meet the window.
+	inWindow := func(t time.Time) bool { return !t.After(win.End) && t.Add(time.Second).After(win.Start) }
+	if !inWindow(until) {
+		return "", fmt.Errorf("until %s is outside its window", untilText)
+	}
+	switch {
+	case since.Equal(until.Add(-identifierCIResultsSweepReach)):
+		return "sweep", nil
+	case since.Equal(until.Add(-identifierCIResultsRetention)):
+		return "retention", nil
+	}
+	if began := since.Add(period + identifierCIResultsRecentReach); inWindow(began) && began.Before(until.Add(time.Second)) {
+		return "recent", nil
+	}
+	return "", fmt.Errorf("since %s is no end its code takes for until %s", sinceText, untilText)
 }
 
 // identifierCallLengthOwn reports whether v, a call's Content-Length, is the length of the call's
@@ -17307,6 +17548,35 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 	})
 
+	t.Run("a-permitted-json-text-column-is-held-to-its-permission", func(t *testing.T) {
+		const key = "id=true"
+		layout := func(separator string) string {
+			return `{"V":2,` + separator + `"L":{"t":"p","w":80,"h":24,"x":0,"y":0,"I":"%30"}}`
+		}
+		window := func(win identifierTimeWindow, text string) r4Observation {
+			d := delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"route_roster": {{
+				Key: key, Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"id": true, "sessions": []any{map[string]any{"session_id": "s-1", "tmux_place": map[string]any{"layout": text}}},
+				}},
+			}}})
+			return r4Observation{Answers: map[string]identifierObservedAnswer{"first|v1": {
+				Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: win, RequestEffects: d,
+			}}}
+		}
+		location := r4TableLocation("route_roster", key, "after.sessions[0].tmux_place.layout")
+		location.Answer = "first|v1"
+		permitted := r4ComparisonConfig{Permitted: []r4PermittedTransform{{RuleID: "P15-layout", Location: location, Kind: r4TransformLoneCRToLF}}}
+		for name, separator := range map[string]string{"json-lone": "\r", "json-mixed": "\r\r\n"} {
+			b := window(lWin, layout(separator))
+			if res := compareR4BToH(b, window(rWin, layout(r4StringLoneCRToLF(separator))), permitted); !res.Equal {
+				t.Fatalf("%s: H's JSON text with each lone CR written as LF must pass its permission: %v", name, res.Differences)
+			}
+			if res := compareR4BToH(b, window(rWin, layout(" ")), permitted); res.Equal || !located(res, "answer:first|v1:table:route_roster["+key+"].after.sessions[0].tmux_place.layout") {
+				t.Fatalf("%s: H's JSON text that differs outside the permitted transform must fail there: %v", name, res.Differences)
+			}
+		}
+	})
+
 	bound := func(res identifierComparisonResult, kind, source string) bool {
 		return slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
 			return b.Kind == kind && (source == "" || b.Source == source)
@@ -17462,6 +17732,95 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			r.Window = rWin
 			if effects(l, r).Equal {
 				t.Errorf("%s: a next attempt outside its own write time plus its back-off must fail", name)
+			}
+		}
+	})
+
+	t.Run("a-stored-roster's-expiry-binds-to-its-own-write-time-and-its-side's-ttl", func(t *testing.T) {
+		roster := func(win identifierTimeWindow, answered bool, sent, expires time.Time, settings map[string]string) *identifierRequestEffectDelta {
+			d := delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"route_roster": {{Key: "id=true", Columns: map[string]any{
+				"operation": "added",
+				"after":     map[string]any{"id": true, "answered": answered, "sent_at": stamp(sent), "expires_at": stamp(expires)},
+			}}}})
+			d.Settings = settings
+			return d
+		}
+		hour := map[string]string{identifierRouteRosterTTLSetting: "1h"}
+		lSent, rSent := lWin.Start.Add(500*time.Millisecond), rWin.Start.Add(700*time.Millisecond)
+		l := roster(lWin, true, lSent, lSent.Add(time.Hour), hour)
+		if res := effects(l, roster(rWin, true, rSent, rSent.Add(time.Hour), hour)); !res.Equal || !bound(res, "roster-expiry", "") {
+			t.Fatalf("each side's own sent_at plus the TTL its settings give must bind: %v", res.Differences)
+		}
+		unset := map[string]string{}
+		if res := effects(roster(lWin, true, lSent, lSent.Add(identifierRouteRosterTTL), unset), roster(rWin, true, rSent, rSent.Add(identifierRouteRosterTTL), unset)); !res.Equal {
+			t.Fatalf("a side whose settings name no TTL must bind its build's own: %v", res.Differences)
+		}
+		silent := func(win identifierTimeWindow, sent, written time.Time) *identifierRequestEffectDelta {
+			return roster(win, false, sent, written.Add(identifierRouteRosterSilenceTTL), hour)
+		}
+		lSilent := silent(lWin, lSent, lWin.End.Add(-100*time.Millisecond))
+		if res := effects(lSilent, silent(rWin, rSent, rWin.End.Add(-100*time.Millisecond))); !res.Equal || !bound(res, "roster-expiry", "") {
+			t.Fatalf("a silence written inside each side's own window plus the silence TTL must bind: %v", res.Differences)
+		}
+		for name, c := range map[string]struct{ l, r *identifierRequestEffectDelta }{
+			"one-second-past-its-ttl":     {l, roster(rWin, true, rSent, rSent.Add(time.Hour+time.Second), hour)},
+			"one-second-short-of-its-ttl": {l, roster(rWin, true, rSent, rSent.Add(time.Hour-time.Second), hour)},
+			"the-other-side's-ttl":        {l, roster(rWin, true, rSent, rSent.Add(time.Hour), map[string]string{identifierRouteRosterTTLSetting: "2s"})},
+			"a-silence-a-second-later":    {lSilent, silent(rWin, rSent, rWin.End.Add(900*time.Millisecond))},
+			"no-settings-recorded":        {roster(lWin, true, lSent, lSent.Add(time.Hour), nil), roster(rWin, true, rSent, rSent.Add(time.Hour), nil)},
+		} {
+			if effects(c.l, c.r).Equal {
+				t.Errorf("%s: an expiry that is not its own write time plus its side's TTL must fail", name)
+			}
+		}
+	})
+
+	t.Run("a-runs-listing's-created-range-binds-each-end-to-its-own-side's-code", func(t *testing.T) {
+		const path = "/repos/acme/widgets/actions/workflows/ci-results.yaml/runs"
+		listing := func(win identifierTimeWindow, since, until time.Time) *identifierRequestEffectDelta {
+			created := since.UTC().Format(time.RFC3339) + ".." + until.UTC().Format(time.RFC3339)
+			rawQuery := "created=" + url.QueryEscape(created) + "&per_page=10&page=1"
+			call := identifierProbeCall(http.MethodGet, path, http.StatusOK, &identifierCapturedRequest{
+				Host: "github.example", EscapedPath: path, RawQuery: rawQuery, RequestURI: path + "?" + rawQuery,
+				Query: map[string]any{"created": []any{created}, "per_page": []any{"10"}, "page": []any{"1"}},
+			})
+			d := delta(win, 0, nil, map[string][]map[string]any{"github": {call}}, nil)
+			d.Settings = map[string]string{identifierCIReconcileIntervalSetting: "1s"}
+			return d
+		}
+		// Each side's pass runs inside one second of its window, so an end a second off its own
+		// falls outside that window or off its code's span.
+		within := func(win identifierTimeWindow) identifierTimeWindow {
+			return identifierTimeWindow{Start: win.Start.Add(200 * time.Millisecond), End: win.Start.Add(700 * time.Millisecond)}
+		}
+		lSec, rSec := within(lWin), within(rWin)
+		lUntil, rUntil := lSec.Start.Add(100*time.Millisecond), rSec.Start.Add(200*time.Millisecond)
+		forms := map[string]time.Duration{
+			"recent":    time.Second + identifierCIResultsRecentReach,
+			"sweep":     identifierCIResultsSweepReach,
+			"retention": identifierCIResultsRetention,
+		}
+		another := map[string]string{"recent": "sweep", "sweep": "retention", "retention": "recent"}
+		for form, span := range forms {
+			l := listing(lSec, lUntil.Add(-span), lUntil)
+			if res := effects(l, listing(rSec, rUntil.Add(-span), rUntil)); !res.Equal || !bound(res, "runs-listing", "") {
+				t.Fatalf("%s: each side's range from its own clock and its code's span must bind: %v", form, res.Differences)
+			}
+			elsewhere := listing(rSec, rUntil.Add(-span), rUntil)
+			call := elsewhere.Calls["github"][0]
+			call["request_uri"] = append([]byte("/elsewhere"), call["request_uri"].([]byte)...)
+			for name, r := range map[string]*identifierRequestEffectDelta{
+				"since-a-second-earlier":         listing(rSec, rUntil.Add(-span-time.Second), rUntil),
+				"since-a-second-later":           listing(rSec, rUntil.Add(-span+time.Second), rUntil),
+				"until-a-second-earlier":         listing(rSec, rUntil.Add(-span), rUntil.Add(-time.Second)),
+				"until-a-second-later":           listing(rSec, rUntil.Add(-span), rUntil.Add(time.Second)),
+				"bytes-outside-the-range":        elsewhere,
+				"another-form-on-the-right":      listing(rSec, rUntil.Add(-forms[another[form]]), rUntil),
+				"the-left's-window-on-the-right": listing(rSec, lUntil.Add(-span), lUntil),
+			} {
+				if effects(l, r).Equal {
+					t.Errorf("%s %s: a range off its own side's code must fail", form, name)
+				}
 			}
 		}
 	})
