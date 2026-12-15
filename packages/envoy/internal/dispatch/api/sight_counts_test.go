@@ -74,8 +74,8 @@ func seedSightCounts(t *testing.T, rig *brokerTokenRig, f *sightFixture) sightCo
 		dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+seed.underP0+"/comments",
 			map[string]any{"body": "A remark under HIDDEN's priority."}, sightOutsider))
 	seededRowID(t, "alice's reply to "+sightOutsider+"'s comment", http.StatusCreated,
-		dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+seed.thread+"/reply",
-			map[string]any{"body": "Alice answers the remark."}, "alice"))
+		dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+seed.underP0+"/comments",
+			map[string]any{"body": "Alice answers the remark.", "reply_to": seed.thread}, "alice"))
 	return seed
 }
 
@@ -453,8 +453,8 @@ func TestACountOrAPriorityOfAHiddenIssueIsNoneToAViewerWhoDoesNotSeeIt(t *testin
 	eventPriorities(t, false)
 	f.hiddenNoLonger(t)
 	seededRowID(t, "alice's second reply to "+sightOutsider+"'s comment", http.StatusCreated,
-		dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+seed.thread+"/reply",
-			map[string]any{"body": "Alice answers the remark again."}, "alice"))
+		dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+seed.underP0+"/comments",
+			map[string]any{"body": "Alice answers the remark again.", "reply_to": seed.thread}, "alice"))
 	counts(t, true)
 	priorities(t, true)
 	marksAll(t, true)

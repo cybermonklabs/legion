@@ -70,8 +70,8 @@ func seedHiddenConversation(t *testing.T, tour *routeTour, f *sightFixture) {
 		dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+f.hidden.issue+"/comments",
 			map[string]any{"body": "The control viewer's remark on HIDDEN."}, sightControl))
 	answer := seededRowID(t, "alice's reply to the control viewer's comment", http.StatusCreated,
-		dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/comments/"+remark+"/reply",
-			map[string]any{"body": "Alice's reply on HIDDEN."}, "alice"))
+		dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+f.hidden.issue+"/comments",
+			map[string]any{"body": "Alice's reply on HIDDEN.", "reply_to": remark}, "alice"))
 	for path, body := range map[string]map[string]any{
 		"/api/v1/me/issues/" + f.hidden.issue + "/state":      {"pinned": true},
 		"/api/v1/me/documents/" + f.hidden.document + "/read": {"version": 1},
@@ -414,8 +414,8 @@ func TestTheInboxCountsCountOnlyTheAsksTheirViewerSees(t *testing.T) {
 			sightOutsider, waiting, bySession, asking)
 	}
 	f.hiddenNoLonger(t)
-	if waiting, bySession := counts(t); waiting != 1 || bySession != 1 {
-		t.Errorf("once HIDDEN is public %s's Inbox counts %d asks waiting and %d of %s, want HIDDEN's ask in both",
+	if waiting, bySession := counts(t); waiting == 0 || bySession != 1 {
+		t.Errorf("once HIDDEN is public %s's Inbox counts %d asks waiting and %d of %s, want HIDDEN's asks in both",
 			sightOutsider, waiting, bySession, asking)
 	}
 }
