@@ -23,13 +23,13 @@ go_binary(
 # keep
 go_binary(
     name = "natsd_test_plain",
-    testonly = True,
     basename = "natsd",
     embed = [":natsd_lib"],
     race = "off",
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
+        "//packages/envoy:__pkg__",
     ],
 )
 
