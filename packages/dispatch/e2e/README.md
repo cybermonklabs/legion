@@ -123,13 +123,15 @@ The package script `bun run e2e:embedder` builds `@legion/contracts` and the SPA
 `e2e:embedder:run` sets `DISPATCH_E2E_EMBEDDER=fake` and runs the `search-tiers` rows in the `chromium` project.
 
 The reset before each row (`resetDatabase`, `e2e/reset.ts`) accounts for every table of the
-schema in one of four groups: the tables its list names and every table whose foreign key
-reaches one of those, directly or through another such table; the store's tables it deletes a
+schema in one of five groups: the tables its list names and every table whose foreign key
+reaches one of those, directly or through another such table; the partitioned tables it empties
+under ROW EXCLUSIVE, with every partition (`rowLocked`: `meaning_vectors`, whose partitions the
+server attaches and indexes concurrently at run time); the store's tables it deletes a
 scenario's rows from; the rows it writes back; and the tables it keeps, each with its reason
 beside its name (`kept`). A migration that adds a table puts it in one of them: the row of
 `e2e/reset.e2e.ts` reads the schema the server migrated and fails naming each table in none, an
-empty table included.
-The required root and kept lists also cover older server builds.
+empty table included, and counts a partition of a table the reset empties as covered.
+The required root, `rowLocked` and kept lists also cover older server builds.
 A missing listed table is skipped only when one checked-out migration creates it and `public.schema_migrations` does not record that version.
 A later recorded version does not prove that an earlier one ran, since migrations can merge out of order.
 An existing listed table is always included, even when its creating version is not recorded.

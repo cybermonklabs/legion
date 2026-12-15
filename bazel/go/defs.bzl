@@ -158,12 +158,12 @@ def service_test_tags(tags, job_services):
     host's tools), and linux-sandbox mounts the host's files read-only, so the owner's sandbox does
     not stop such a read: the external test_tags gave the target for it stays. An owner that reads
     no job's server runs under block-network, so its tests reach nothing but the servers it
-    starts. One that also reads a job's server (job_services) needs the runner's network to reach
-    it, and that server's state is an input of no key, so it stays external: cacheable does not
-    lift it. Such an owner also carries a _JOB_SERVICE_TAG tag for each."""
+    starts. One that also reads a job's server (job_services) needs requires-network to reach it,
+    and that server's state is an input of no key, so it stays external: cacheable does not lift
+    it. Such an owner also carries a _JOB_SERVICE_TAG tag for each."""
     kept = [tag for tag in without(tags, _SANDBOX_EXITS + ["block-network"]) if not tag.startswith(_JOB_SERVICE_TAG)]
     if job_services:
-        return kept + ([] if "external" in kept else ["external"]) + [_JOB_SERVICE_TAG + service for service in job_services]
+        return kept + ([] if "external" in kept else ["external"]) + ["requires-network"] + [_JOB_SERVICE_TAG + service for service in job_services]
     return kept + ["block-network"]
 
 def job_services_error(name, services, job_services, tags):

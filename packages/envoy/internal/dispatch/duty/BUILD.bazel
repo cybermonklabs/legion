@@ -59,6 +59,7 @@ go_test(
     tags = [
         "external",
         "native-envoy-go",
+        "requires-network",
     ],  # keep
     deps = [
         "//packages/envoy/internal/clock",
@@ -93,5 +94,6 @@ go_test_part(
     tags = [
         "exclusive",
         "external",
+        "requires-network",
     ],
 )

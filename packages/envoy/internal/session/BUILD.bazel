@@ -44,6 +44,7 @@ go_test(
     srcs = [
         "bucket_age_test.go",
         "cache_test.go",
+        "callers_loss_recovery_test.go",
         "change_test.go",
         "claim_refresh_one_read_test.go",
         "claim_test.go",

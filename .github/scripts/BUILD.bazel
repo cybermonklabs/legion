@@ -1733,6 +1733,7 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
@@ -1740,6 +1741,13 @@ exports_files(
 exports_files(
     ["go-cpu-exec.py"],
     visibility = ["//visibility:public"],
+)
+
+# The comment citation check (//scripts:check_comment_citations) runs through with-legion-base.sh,
+# which fetches the change base with fetch-depth-if-shallow.sh.
+exports_files(
+    ["with-legion-base.sh"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 # Two scripts the targets in //packages/envoy run: the operating-limits link gate
@@ -1828,6 +1836,7 @@ exports_files(
         "//packages/daemon:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//scripts/e2e/lib:__pkg__",
+        "//scripts:__pkg__",
         "//tools:__pkg__",
     ],
 )
