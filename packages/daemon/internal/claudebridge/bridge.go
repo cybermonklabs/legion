@@ -113,8 +113,9 @@ type delivery struct {
 	readBound <-chan time.Time
 	rewrite   bool
 	// receipts is the line's take_receipts mark: its client reads the answers and receipt lines
-	// of InboxReceiptsVariable.
-	receipts bool
+	// of InboxReceiptsVariable. rowSeen is its row_seen mark (InboxDelivery.RowSeen): the bridge
+	// never hands it to Claude Code (answerSeen).
+	receipts, rowSeen bool
 	// held marks a frame no record holds, which the bridge keeps queued to hand over once a
 	// record can be written (holdUnrecorded).
 	held bool
@@ -946,7 +947,8 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // where its step ended without its echo). A line of a person's Send a stop withdrew, before a
 // restart or after one, is answered withdrawn and never queued (answeredWithdrawn), and so is a
 // relay's notice of a Send whose line the bridge refused and that it withdrew or still holds
-// (answeredNotice).
+// (answeredNotice). Any other line whose client saw Claude Code's row of it (row_seen) is never
+// queued either: answerSeen answers it.
 //
 // Once a snapshot of the transcript is loaded, a delivery with a native UUID is reconciled first:
 // one the session's transcript records, or one of a UUID already waiting, is answered and never
@@ -978,7 +980,14 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // UUID stays refused with it, so the line is taken where a row of its own is and is otherwise
 // refused as that Send was, never written (expireQueue).
 func (b *bridge) deliver(d delivery) {
-	if b.answeredWithdrawn(d) || b.answeredNotice(d) || b.recovered && b.answeredFromJournal(&d) {
+	if b.answeredWithdrawn(d) || b.answeredNotice(d) {
+		return
+	}
+	if d.rowSeen {
+		b.answerSeen(d)
+		return
+	}
+	if b.recovered && b.answeredFromJournal(&d) {
 		return
 	}
 	if d.derived {

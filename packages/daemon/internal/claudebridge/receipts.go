@@ -3,6 +3,7 @@ package claudebridge
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"net"
 	"slices"
 )
@@ -26,6 +27,12 @@ import (
 // (lateDropped), a restart's read, or a replay's own evidence. While such a mark waits, the bridge
 // reads the transcript again on its clock (rereadOwed), so a session that reads it for nothing
 // else still decides the Send.
+//
+// A line marked row_seen is a marked person's Send whose client recorded Claude Code's own row of
+// it while no take of its line reached the client: the bridge that took the line ended before it
+// answered, say. The bridge never hands such a line to Claude Code (answerSeen). Where nothing it
+// holds decides it, the line keeps an owed mark of its own (oweSeen), and only a read that finds
+// its row takes it, which owes its client a settled line as above.
 
 // receiptLine is one settled or refused line.
 type receiptLine struct {
@@ -190,6 +197,84 @@ func (b *bridge) markUnread(d delivery) {
 	b.record(&journalOp{records: []JournalRecord{markRecord(JournalOwed, d)}, durable: b.rereadOwed, unwritable: keepTrying})
 }
 
+// errSeenRefused answers a line marked row_seen whose attempt the journal holds refused: evidence
+// decided that Claude Code did not take the attempt's line, which a row its client recorded does
+// not overturn here.
+var errSeenRefused = errors.New("the bridge refused this attempt on evidence that Claude Code did not take its line")
+
+// answerSeen answers d, a line marked row_seen, and never hands it to Claude Code: its client
+// recorded Claude Code's row of it, and a second hand-over would be a second user row. Only the
+// row, or what the bridge decides of the attempt by it, answers the line; a handover record alone
+// proves no take. A take the journal holds answers it taken, and a refusal there answers it
+// refused (errSeenRefused). An attempt an earlier bridge handed over is answered as the restart
+// decides it (answeredFromJournal): taken on its row, or as the frame the restart replays once,
+// where a read that succeeded finds no row, is decided (C1); until the restart has decided it, and
+// while its read fails, the line is owed (oweSeen), and that decision answers it. A frame of its
+// UUID this bridge holds answers it as that frame is decided, as it answers a client's
+// resubmission of a frame it holds (answeredNatively, joinHeld), and a row of its UUID in the
+// loaded snapshot of the transcript answers it taken once that take is durable (answerTaken).
+// With none of these, it is owed until a read finds its row (oweSeen).
+func (b *bridge) answerSeen(d delivery) {
+	s := b.attempts[JournalAttempt{ID: d.id, UUID: d.uuid}]
+	earlier := s != nil && s.handover != nil && s.earlier
+	_, written := b.native[d.uuid]
+	switch {
+	case s != nil && s.taken:
+		b.log.Printf("Envoy delivery %s, whose client saw its row, is taken: the journal holds its take", d.id)
+		d.respond(nil)
+	case s != nil && s.refused > 0:
+		b.log.Printf("Envoy delivery %s, whose client saw its row, is refused: the journal holds a refusal of its attempt", d.id)
+		d.respond(errSeenRefused)
+	case earlier && (!b.recovered || s.outcome == recoveredOwed):
+		b.oweSeen(d)
+	case earlier && b.answeredFromJournal(&d):
+		b.log.Printf("Envoy delivery %s, whose client saw its row, is answered as the restart decided its attempt (%s)", d.id, s.outcome)
+	case b.holdsDelivery(d.uuid):
+		b.log.Printf("Envoy delivery %s, whose client saw its row, is answered as the frame of its UUID the bridge holds", d.id)
+		if b.native == nil || !b.answeredNatively(d, b.queue, false) {
+			b.joinHeld(d, b.queue)
+		}
+	case written:
+		b.log.Printf("Envoy delivery %s, whose client saw its row, is in the native transcript, so Claude Code took it", d.id)
+		b.answerTaken(d, JournalEvidenceRow)
+	default:
+		b.oweSeen(d)
+	}
+}
+
+// oweSeen keeps d, a line marked row_seen that nothing the bridge holds decides yet, owed and
+// unwritten. Its owed mark carries its message and receipts mark (markRecord), which no handover
+// record of this bridge's may hold, so the take or refusal that later decides its attempt owes its
+// client a settled or refused line (Journal.Receipts): a read of the native transcript that finds
+// its row (decideLate), or, for an attempt an earlier bridge handed over, the restart's decision
+// of it once a read of the restored transcript succeeds (recoverAttempt). Once the mark is durable
+// the transcript is read from now, and again on the clock while it waits (rereadOwed). Its line is
+// answered undecided once the mark is durable, or once the journal fails to record it: neither a
+// take nor a refusal, so its client holds the Send until that line. A read that fails leaves it
+// owed, and so does a native read that finds no row.
+func (b *bridge) oweSeen(d delivery) {
+	b.log.Printf("Envoy delivery %s, whose client saw its row, is not handed to Claude Code: it is owed until its row, or the restart's decision of its attempt, decides it", d.id)
+	answered := false
+	undecided := func() {
+		if answered {
+			return
+		}
+		answered = true
+		d.refuse(codeUndecided, "no record or read of this bridge decides this Send yet; it is never written, and a settled or refused line follows once its row, or the restart's decision of its attempt, decides it")
+	}
+	b.record(&journalOp{records: []JournalRecord{markRecord(JournalOwed, d)},
+		durable: func() {
+			undecided()
+			b.readFromNow()
+			b.rereadOwed()
+		},
+		unwritable: func(err error) bool {
+			b.log.Printf("the owed mark of Envoy delivery %s waits for the journal: %v", d.id, err)
+			undecided()
+			return true
+		}})
+}
+
 // decideLate takes each person's Send an owed mark keeps that no take or refused record answers
 // (Journal.owedSends) and nothing else of the bridge holds (holdsDelivery, decisionQueued), at the
 // end of a read that succeeded, where the loaded snapshot records its row: its take, once durable,
@@ -210,7 +295,7 @@ func (b *bridge) decideLate() {
 		if _, written := b.native[a.UUID]; !written || b.holdsDelivery(a.UUID) || b.decisionQueued(a) {
 			continue
 		}
-		b.log.Printf("Envoy delivery %s, answered %s, is in the native transcript, so Claude Code took it: a settled line follows once its take is durable", a.ID, codeTranscriptUnread)
+		b.log.Printf("Envoy delivery %s, which an owed mark keeps, is in the native transcript, so Claude Code took it: a settled line follows once its take is durable", a.ID)
 		delete(b.handed, a.UUID)
 		b.answerTaken(delivery{id: a.ID, uuid: a.UUID, message: late.message, receipts: true}, JournalEvidenceRow)
 	}
@@ -272,8 +357,8 @@ type owedSend struct {
 }
 
 // owedSends is each attempt of a person's Send, handed over or saved behind undecided input with
-// receipt_required, that a durable owed mark keeps and that no durable take or refused record
-// answers, in the order of their marks.
+// receipt_required or marked row_seen (oweSeen), that a durable owed mark keeps and that no durable
+// take or refused record answers, in the order of their marks.
 func (j *Journal) owedSends() []owedSend {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -307,7 +392,7 @@ func (j *Journal) owedSends() []owedSend {
 			continue
 		}
 		switch r.Kind {
-		case JournalHandover, JournalHeld:
+		case JournalHandover, JournalHeld, JournalOwed:
 			if r.ReceiptRequired && r.Message != "" {
 				s.message = r.Message
 			}

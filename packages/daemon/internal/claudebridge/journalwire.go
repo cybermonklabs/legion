@@ -413,9 +413,14 @@ func (b *bridge) handoverRecord(d delivery, line []byte) JournalRecord {
 		ReceiptRequired: d.receipts, ClaudePID: b.claudePID, ClaudeStart: b.claudeStart, ClaudeVersion: b.claudeVersion, CaptureID: b.captureID}
 }
 
-// markRecord is an owed or undecided mark of d.
+// markRecord is an owed or undecided mark of d. The mark of a line marked row_seen carries its
+// message and receipts mark, which a handover record carries for any other line (oweSeen).
 func markRecord(kind JournalKind, d delivery) JournalRecord {
-	return JournalRecord{Kind: kind, ID: d.id, UUID: d.uuid}
+	r := JournalRecord{Kind: kind, ID: d.id, UUID: d.uuid}
+	if d.rowSeen {
+		r.Message, r.ReceiptRequired = d.message, true
+	}
+	return r
 }
 
 // recordUnrecorded is why a record could not be written, as a refusal's reason gives it.

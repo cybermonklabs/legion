@@ -59,6 +59,13 @@ type InboxDelivery struct {
 	// TakeReceipts marks a line of a client that reads InboxReceiptsVariable's codes and lines; a
 	// line without it keeps every answer an older client knows.
 	TakeReceipts bool `json:"take_receipts,omitempty"`
+	// RowSeen marks a marked person's Send whose client recorded Claude Code's own row of it while
+	// no take of its line reached the client, as where the bridge that took the line ended before
+	// it answered: the bridge never hands such a line to Claude Code, and answers it from its
+	// journal or a read of the transcript that finds that row (answerSeen). The line carries no
+	// Content, so a bridge that predates the mark refuses it as malformed rather than handing it
+	// over.
+	RowSeen bool `json:"row_seen,omitempty"`
 }
 
 type InboxAnswer struct {
@@ -263,7 +270,9 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			switch err := json.Unmarshal(line, &d); {
 			case err != nil:
 				refusal = malformedDelivery
-			case d.Kind == "" && (d.ID == "" || d.Content == ""):
+			case d.Kind == "" && d.RowSeen && (d.ID == "" || d.UUID == "" || d.Message == "" || !d.TakeReceipts):
+				refusal = "an inbox line marked row_seen needs an id, a uuid, a message and take_receipts"
+			case d.Kind == "" && (d.ID == "" || d.Content == "" && !d.RowSeen):
 				refusal = malformedDelivery
 			case d.Kind == "" && d.LegacyUUID != "" && (d.UUID == "" || d.LegacyUUID == d.UUID):
 				refusal = "an inbox delivery's legacy_uuid needs a uuid of the line's own that differs from it"
@@ -273,7 +282,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 					// A redelivery may change its rendered text, but keeps the same wire id.
 					d.UUID = heldTag(d.ID)
 				}
-				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, derived: derived, message: d.Message, content: d.Content, blocks: d.Blocks, receipts: d.TakeReceipts, answer: answer}}
+				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, derived: derived, message: d.Message, content: d.Content, blocks: d.Blocks, receipts: d.TakeReceipts, rowSeen: d.RowSeen, answer: answer}}
 			case d.Kind == "turns" && d.ID == "":
 				refusal = "an inbox turns line has no id"
 			case d.Kind == "turns":

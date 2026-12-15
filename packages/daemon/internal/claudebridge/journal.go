@@ -112,7 +112,8 @@ const (
 	// after the mark, is answered by a settled or refused line on the receipts connection. The
 	// bridge makes the mark durable before it sends such a late line, and appends one when it
 	// records a frame it answered frame_unrecorded and when it answers a marked person's Send
-	// transcript_unread (markUnread).
+	// transcript_unread (markUnread). The mark of a line marked row_seen, which no handover of
+	// this bridge's may hold, carries the line's Message and ReceiptRequired itself (oweSeen).
 	JournalOwed      JournalKind = "owed"
 	JournalUndecided JournalKind = "undecided"
 	// JournalRefused is a refusal of a frame the bridge handed over from its own queue: ID, UUID
@@ -531,20 +532,21 @@ func parseJournal(data []byte) ([]journalEntry, error) {
 // receiptsOwed reads the receipt obligations entries hold. A delivery handed over, or held behind
 // undecided input (JournalHeld), with receipt_required that an owed or undecided record marks,
 // before or after its take, owes the plugin a line for each take (settled) and refused record
-// (refused) of it that no later ack of that line answers; owed holds each with the record it
-// answers. waiting holds every such delivery that owes a line, or whose mark no take or refused
-// record has answered yet. A take of a delivery no record marks was answered on its own request,
-// and owes nothing.
+// (refused) of it that no later ack of that line answers; so does a delivery whose owed mark
+// carries receipt_required itself, a line marked row_seen (oweSeen). owed holds each with the
+// record it answers. waiting holds every such delivery that owes a line, or whose mark no take or
+// refused record has answered yet. A take of a delivery no record marks was answered on its own
+// request, and owes nothing.
 func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord, waiting map[JournalAttempt]bool) {
 	capable := make(map[JournalAttempt]bool)
 	marked := make(map[JournalAttempt]bool)
 	for _, entry := range entries {
 		r := entry.record
 		a := JournalAttempt{ID: r.ID, UUID: r.UUID}
-		switch {
-		case (r.Kind == JournalHandover || r.Kind == JournalHeld) && r.ReceiptRequired:
+		if (r.Kind == JournalHandover || r.Kind == JournalHeld || r.Kind == JournalOwed) && r.ReceiptRequired {
 			capable[a] = true
-		case r.Kind == JournalOwed || r.Kind == JournalUndecided:
+		}
+		if r.Kind == JournalOwed || r.Kind == JournalUndecided {
 			marked[a] = true
 		}
 	}

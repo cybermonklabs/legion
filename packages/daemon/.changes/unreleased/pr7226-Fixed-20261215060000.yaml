@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  The Claude Code bridge reads a delivery line marked row_seen, which claude-envoy writes with no
+  content for a person's Send whose row it saw Claude Code write while no take of the line reached
+  it. The bridge never hands such a line to Claude Code, and a handover record alone does not answer
+  it taken: only the Send's row decides it. It answers the line taken where its journal holds the
+  attempt's take or a read of the transcript finds the row, refused where the journal holds a
+  refusal of the attempt, and, for an attempt an earlier bridge handed over, as the restart decides
+  it: taken on its row, or as the frame it hands over once more where a read finds no row is
+  decided. Otherwise it answers the line undecided, keeps it owed, reads the transcript again on its
+  clock until a read finds the row or the restart decides the attempt, and then sends one settled
+  or refused line on the receipts connection.
+time: 2026-12-15T06:00:00Z
+custom:
+  Issue: pr7226

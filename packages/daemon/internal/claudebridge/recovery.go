@@ -382,9 +382,10 @@ func (b *bridge) owedAttempts() []JournalAttempt {
 }
 
 // lateOwedWaits is whether an owed mark that no take or refused record answers keeps a Send this
-// bridge handed over, so answered transcript_unread (markUnread). One an earlier bridge handed over
-// is no such Send: the restart decided it, or a failed read keeps it owed (owedAttempts), and the
-// Claude Code it went to writes no later row of it.
+// bridge handed over, so answered transcript_unread (markUnread), or a line marked row_seen
+// (oweSeen), which only its row decides. One an earlier bridge handed over is no such Send: the
+// restart decided it, or a failed read keeps it owed (owedAttempts), and the Claude Code it went to
+// writes no later row of it.
 func (b *bridge) lateOwedWaits() bool {
 	return b.journal != nil && slices.ContainsFunc(b.journal.owedSends(), func(late owedSend) bool {
 		s := b.attempts[late.attempt]

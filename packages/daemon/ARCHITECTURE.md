@@ -198,6 +198,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   A report decides nothing about a delivery, and the bridge clears an attempt's hold only once that attempt's take is durable; Dispatch clears every other hold in the transaction that settles the attempt.
   A plugin that marks its inbox lines `take_receipts` gets answers that hold a delivery rather than refuse it (`undecided`, `take_unrecorded`, `frame_unrecorded`) and a receipts connection on the inbox, on which the bridge sends each settled or refused line once its journal holds that line durable (`internal/claudebridge/receipts.go`).
   A person's Send the bridge answered `transcript_unread` gets one such line too, once a later read or a replay decides it (`markUnread`, `decideLate`).
+  A line marked `row_seen`, a person's Send whose plugin recorded Claude Code's own row of it while no take of its line reached the plugin, is never handed to Claude Code, and a handover record alone does not answer it taken: the bridge answers it from its journal's take or refusal of the attempt, as the restart decides an attempt an earlier bridge handed over (taken on its row, or as the frame it replays once where a read finds no row is decided), or from a read of the transcript that finds its row; otherwise it answers it `undecided` and keeps it owed until that row or the restart's decision decides it, which sends one settled or refused line (`answerSeen`, `oweSeen`).
 
 ## Credentials and controller
 

@@ -7,7 +7,10 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -507,5 +510,145 @@ func TestAReplayOfASendAnsweredTranscriptUnreadSendsOneSettledLine(t *testing.T)
 	receipts.noAnswer()
 	if n := second.writes(dispatchUUID); n != 1 {
 		t.Fatalf("the restart handed the Send over %d times, want once:\n%s\nthe bridge logged:\n%s", n, second.recorded(), second.log)
+	}
+}
+
+// seenLine is the line of the marked person's Send "send" whose client recorded Claude Code's own
+// row of it (InboxDelivery.RowSeen), with content where it is not "": claude-envoy writes none.
+func seenLine(content string) map[string]any {
+	line := marked("send", dispatchUUID, content)
+	line["row_seen"] = true
+	if content == "" {
+		delete(line, "content")
+	}
+	return line
+}
+
+// A line marked row_seen after a restart is never handed to Claude Code: it is answered undecided
+// at once and owed, whether the restart lost its attempt's handover record or holds it, and
+// whether the reads of the transcript fail past the bound at which a Send is refused
+// transcript_unread or succeed without its row. A read that then finds its row takes it once,
+// which sends the receipts connection one settled line: the read of the native transcript where
+// no handover is recorded, and the restart's read of the restored transcript where one is. The
+// controls: a bridge that treats the marked line as new refuses the line claude-envoy writes,
+// which has no content, as malformed, and answers a line with content transcript_unread at that
+// bound, or hands it to Claude Code where a read finds no row of it; a bridge that answers a
+// marked line taken from its handover record answers the last row taken at once.
+func TestALineWhoseClientSawItsRowIsNeverHandedOver(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		content  string
+		handover bool
+		readable bool
+	}{
+		{name: "its client's line, the handover lost and the transcript unreadable"},
+		{name: "a line with content, the handover lost and the transcript unreadable", content: sendScript},
+		{name: "a line with content, the handover lost and the transcript without its row", content: sendScript, readable: true},
+		{name: "its client's line, the handover recorded and the transcript unreadable", handover: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var seed []JournalRecord
+			if row.handover {
+				seed, _ = earlierHandover(t, nil, nil, nil)
+			}
+			var unreadable string
+			clock := &stopClock{}
+			r := restartRig(t, &journalFiles{}, clock, nil, seed, func(config string) {
+				if row.readable {
+					return
+				}
+				unreadable = filepath.Join(config, "projects", unreadableProject, sessionID+".jsonl")
+				if err := os.MkdirAll(unreadable, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}, "-p", "--resume", sessionID)
+			inbox := r.dialInbox()
+			inbox.writeLine(seenLine(row.content))
+			// The line is answered at once where the bridge refuses it or knows the mark, and
+			// otherwise once the reads decide it; the clock is raised only once the bridge has
+			// taken the line and read for it, so the bound a line waits on runs from before it.
+			if row.content == "" {
+				inbox.undecidedAnswer("send")
+			}
+			r.waitFor("the end of a read of the transcript", func() bool {
+				log := r.log.String()
+				return strings.Contains(log, "the read of the native transcript failed") || strings.Contains(log, "bytes of the native transcript in")
+			})
+			if !row.readable {
+				clock.raise(unreadBound + rereadDelay)
+			}
+			if row.content != "" {
+				inbox.undecidedAnswer("send")
+			}
+			r.waitFor("the line's owed mark", func() bool {
+				return slices.ContainsFunc(r.journalAll(JournalOwed, dispatchUUID), func(mark JournalRecord) bool {
+					return mark.Message == "dispatch-send" && mark.ReceiptRequired
+				})
+			})
+			receipts := r.receiptClient("receipts")
+			receipts.noAnswer()
+			if unreadable != "" {
+				if err := os.Remove(unreadable); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.transcriptHolds(nativeRow(dispatchUUID))
+			clock.raise(3 * unreadBound)
+			receipts.receipt(JournalAckSettled, "send", dispatchUUID, 0)
+			r.quiet()
+			receipts.noAnswer()
+			if n := r.writes(dispatchUUID); n != 0 {
+				t.Fatalf("the bridge handed the Send over %d times:\n%s\nthe bridge logged:\n%s", n, r.recorded(), r.log)
+			}
+			if takes := r.journalAll(JournalTake, dispatchUUID); len(takes) != 1 || takes[0].Evidence != JournalEvidenceRow {
+				t.Fatalf("the journal holds the takes %+v, want one of its row", takes)
+			}
+		})
+	}
+}
+
+// A line marked row_seen of an attempt an earlier bridge handed over is not answered taken from
+// that handover record: while the restart's read of the transcript fails it is answered undecided
+// and owed, and once a read succeeds and finds no row, the restart hands the frame over once more
+// under the capture's witness (C1), whose take sends the receipts connection one settled line. The
+// Send reaches Claude Code once, by that replay, and never for the line. The control, a bridge
+// that answers the marked line taken from its handover record, answers it taken at once.
+func TestALineWhoseClientSawItsRowIsAnsweredAsTheRestartsReplay(t *testing.T) {
+	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
+	seed, _ := earlierHandover(t, []JournalRecord{start}, nil, nil)
+	var unreadable string
+	clock := &stopClock{}
+	r := restartRig(t, &journalFiles{}, clock, readAhead, seed, func(config string) {
+		unreadable = filepath.Join(config, "projects", unreadableProject, sessionID+".jsonl")
+		if err := os.MkdirAll(unreadable, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}, "-p", "--resume", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(seenLine(""))
+	inbox.undecidedAnswer("send")
+	r.waitFor("the line's owed mark", func() bool {
+		return slices.ContainsFunc(r.journalAll(JournalOwed, dispatchUUID), func(mark JournalRecord) bool {
+			return mark.Message == "dispatch-send" && mark.ReceiptRequired
+		})
+	})
+	receipts := r.receiptClient("receipts")
+	receipts.noAnswer()
+	if n := r.writes(dispatchUUID); n != 0 {
+		t.Fatalf("the bridge wrote the Send to Claude Code %d times while its restart's read failed:\n%s", n, r.recorded())
+	}
+	if err := os.Remove(unreadable); err != nil {
+		t.Fatal(err)
+	}
+	clock.raise(rereadDelay)
+	r.stepEnds()
+	receipts.receipt(JournalAckSettled, "send", dispatchUUID, 0)
+	r.quiet()
+	receipts.noAnswer()
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the Send to Claude Code %d times, want once, by the replay:\n%s\nthe bridge logged:\n%s", n, r.recorded(), r.log)
+	}
+	if !strings.Contains(r.log.String(), "the restart hands attempt "+dispatchUUID+" over once more") {
+		t.Fatalf("the restart did not replay the frame; the bridge logged:\n%s", r.log)
 	}
 }
