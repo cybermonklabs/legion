@@ -205,8 +205,8 @@ func TestAStoppedTaskAtNoActKeepsItsPassWhenItStartsAgain(t *testing.T) {
 // need finishes, its first start names the defect, including after another stop and restart.
 // Removing the waiting task gives the defect back; replacing the plan gives it to the first new
 // task. Other tasks do not name that defect, an earlier generation's defect, or a request.
-// An open, unbound child does not hold starts of a multi-task plan; the single-owner held-start
-// disclosure is covered separately below.
+// An open, unbound child does not hold starts of a multi-task plan, and closes before the merge,
+// which an open child holds; the single-owner held-start disclosure is covered separately below.
 func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T) {
 	t.Parallel()
 	type restart int
@@ -441,6 +441,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 								taskMoves(t, pool, engine, root.Key, "need", TriggerImplementationReady, "")
 								if held {
 									noChildHold()
+									mirrorChild(t, pool, cwChild, root.Key, "done", 2)
 								}
 								lacks(t, "sibling implementer", onlyStart("sibling").Task, text, earlier, request)
 								taskPull("sibling")
@@ -472,6 +473,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 								defectStands("after a version replaced the plan", root.Generation, false)
 								if held {
 									noChildHold()
+									mirrorChild(t, pool, cwChild, root.Key, "done", 2)
 								}
 								discloses("first new task's implementer", onlyStart("d").Task, replacing.Plan.Tasks[0].Text)
 								taskPull("d")
