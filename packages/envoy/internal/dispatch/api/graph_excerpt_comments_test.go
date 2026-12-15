@@ -211,6 +211,7 @@ func TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText(t *testing.T
 // place in each reading, reading the whole text cut, reading a piece with its mark dropped,
 // spelling a whole text that is no piece, or summing a piece's spelling, fails a row.
 func TestAnExcerptDecidesItsCommentsInTheGrammarItsTreeIsDrawnIn(t *testing.T) {
+	// Not parallel: rows call pmdoc.CreateStagedForTest, which changes the process-wide creation policy.
 	const formula = "- [x] <!-- -->\n  $$\n  x^2\n  $$\n"
 	const before = "$$\r\nx\r\n$$\r\n\r\n- [x] <!-- -->"
 	const ended = "- $$\n  x\r\n- [x] <!-- -->"
@@ -244,7 +245,6 @@ func TestAnExcerptDecidesItsCommentsInTheGrammarItsTreeIsDrawnIn(t *testing.T) {
 		{"an input head behind a mark whose whole text decides the task", pmdoc.RenderingRead{}, false, marked, marked + "\n  # K\n", true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 			if row.creating {
 				defer pmdoc.CreateStagedForTest()()
 			}
