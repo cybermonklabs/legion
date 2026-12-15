@@ -881,8 +881,9 @@ const (
 // checksListed is what the task of a role a settlement wakes says after what the settlement came
 // to (settlementDetail, acceptanceSettled), so the role reads the head's CI from its task rather
 // than from GitHub: each check of pr's settlement as settledChecks names it, quoted, with the
-// word it is named by, the id of its run where the check failed or was cancelled, and the App that
-// posted the run, or that no settlement named one; then each commit status pr keeps for the
+// word it is named by, the id of the run whose log tells why the check failed or was cancelled
+// (its own run, or the older run that decides it beside a newer one GitHub skipped), and the App
+// that posted the run, or that no settlement named one; then each commit status pr keeps for the
 // checked head, with its state; and that any other status is unread, since the listener records
 // no pending status and no status GitHub's webhook delivers. The checks that failed or were
 // cancelled come first, then the rest, each in name order. The statuses take their share of
@@ -928,8 +929,15 @@ func checksListed(pr record.PullRequest) string {
 	for _, name := range names {
 		run := runs[name]
 		var about []string
-		if run.ID > 0 && red(name) {
-			about = append(about, listedRun+strconv.FormatInt(run.ID, 10))
+		// A red check whose newest run GitHub skipped is red by an older run of it (its verdict,
+		// record.AttemptRun.Verdict), and that run's log holds the failure: the skipped one ran
+		// nothing.
+		id := run.ID
+		if run.RanNothing() && run.Verdict.ID != 0 {
+			id = run.Verdict.ID
+		}
+		if id > 0 && red(name) {
+			about = append(about, listedRun+strconv.FormatInt(id, 10))
 		}
 		if run.AppID > 0 {
 			about = append(about, listedApp+strconv.FormatInt(run.AppID, 10))
