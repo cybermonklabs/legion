@@ -105,22 +105,6 @@ theorem find_binding {bindings : List WorkflowDeliveryNotice} {b : WorkflowDeliv
       rw [hn']
       exact ih hn.2 hb'
 
-def BindingOrigins (s : WorkflowDeliveryState) : Prop :=
-  ∀ b ∈ s.notices, ∃ issue task ep,
-    '/' ∉ issue.toList ∧
-    b.ref = ⟨Workflow.ObligationNotice, Core.workflowNoticeSubject issue task, ep⟩ ∧
-    b.notice = stopNoticeId issue ep
-
-def BindingTableCorresponds (s : WorkflowDeliveryState) : Prop :=
-  ∀ id : ID, id.kind = Workflow.ObligationNotice →
-    ((∃ b ∈ s.notices, b.ref = id) ↔
-      (find? id s.workflow.table.entries).isSome = true)
-
-theorem binding_table_empty (s : WorkflowDeliveryState)
-    (hb : s.notices = []) (ht : s.workflow.table.entries = []) : BindingTableCorresponds s := by
-  intro id _
-  simp [hb, ht, find?]
-
 theorem binding_refs_unique (s : WorkflowDeliveryState)
     (hn : (s.notices.map (·.notice)).Nodup) (horigin : BindingOrigins s)
     (a b : WorkflowDeliveryNotice) (ha : a ∈ s.notices) (hb : b ∈ s.notices)
@@ -497,14 +481,14 @@ theorem deliver_carries_bound (l : Limits) (dl : Delivery.Limits) (r : WorkflowD
       f.noticeCarried.notice = b.notice ∧ wrapDelivery f ∈ (workflowDeliveryDeliver l dl r e).effects := by
   obtain ⟨hw, heff⟩ := deliver_fields l dl r e
   rw [hw] at hgone
-  rcases fold_carried l e.«at» b N0 hb huniq (Delivery.step dl r.s.delivery e).2
-      { r with s := { r.s with delivery := (Delivery.step dl r.s.delivery e).1 } } hsub hheld with
+  rw [heff]
+  generalize Delivery.step dl r.s.delivery e = p at hgone ⊢
+  rcases p with ⟨ds, fs⟩
+  rcases fold_carried l e.«at» b N0 hb huniq fs { r with s := { r.s with delivery := ds } } hsub hheld with
     ⟨x, hx⟩ | ⟨f, hf, hk, hnote⟩
   · rw [hx] at hgone
     simp at hgone
-  · refine ⟨f, hf, hk, hnote, ?_⟩
-    rw [heff]
-    exact (fold_effects l e.«at» _ _).2 f hf
+  · exact ⟨f, hf, hk, hnote, (fold_effects l e.«at» _ _).2 f hf⟩
 
 theorem notice_carry_sufficient : NoticeCarrySufficient stepWorkflowDelivery := by
   intro l dl s e b hinv hkind hheld hb hp he ⟨f, hf, hk, hid⟩
@@ -572,24 +556,24 @@ theorem route_cases (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliverySta
   unfold stepWorkflowDelivery
   dsimp only
   by_cases h1 : e.part = partWorkflow ∨ e.part = partTable
-  · rw [if_pos h1]
+  · rw [ite_eq_left h1]
     by_cases h2 : e.workflow.part = partTable ∧ e.workflow.table.kind = "notice_carried"
-    · rw [if_pos h2]
+    · rw [ite_eq_left h2]
       exact Or.inl rfl
-    · rw [if_neg h2]
+    · rw [ite_eq_right h2]
       refine Or.inr (Or.inl ⟨h2, ?_⟩)
       generalize stepWorkflow l s.workflow e.workflow = p
       rcases p with ⟨ws, wfx⟩
       exact stops_workflow l dl _ wfx _
-  · rw [if_neg h1]
+  · rw [ite_eq_right h1]
     by_cases h3 : e.part = partDelivery
-    · rw [if_pos h3]
+    · rw [ite_eq_left h3]
       by_cases h4 : allowsWorkflowDelivery s e.delivery = true
-      · rw [if_pos h4]
+      · rw [ite_eq_left h4]
         exact Or.inr (Or.inr ⟨h3, rfl, rfl⟩)
-      · rw [if_neg h4]
+      · rw [ite_eq_right h4]
         exact Or.inl rfl
-    · rw [if_neg h3]
+    · rw [ite_eq_right h3]
       exact Or.inl rfl
 
 /-- A bound stop notice's obligation ends only at the `notice_shown` of that notice's sent attempt,
@@ -625,6 +609,16 @@ info: 'Daemon.WorkflowDeliveryWitness.notice_carry_required' depends on axioms: 
 -/
 #guard_msgs in #print axioms notice_carry_required
 
+/--
+info: 'Daemon.WorkflowDeliveryWitness.notice_carry_sufficient' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms notice_carry_sufficient
+
+/--
+info: 'Daemon.WorkflowDeliveryWitness.binding_refs_unique' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms binding_refs_unique
+
 theorem wellBound_of_origins (s : WorkflowDeliveryState) (b : WorkflowDeliveryNotice)
     (hinv : BindInv s) (horigin : BindingOrigins s) (hb : b ∈ s.notices)
     (hheld : (find? b.ref s.workflow.table.entries).isSome = true) : WellBound s b := by
@@ -649,6 +643,13 @@ theorem notice_carry_required_of_origins (l : Limits) (dl : Delivery.Limits)
       f.delivery.kind == Delivery.EffectNoticeCarried &&
       f.delivery.noticeCarried.notice == b.notice) = true :=
   notice_carry_required l dl s e b (wellBound_of_origins s b hinv horigin hb hheld) hgone
+
+/--
+info: 'Daemon.WorkflowDeliveryWitness.notice_carry_required_of_origins' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms notice_carry_required_of_origins
 
 /-! ## Witnesses: one stop's publish, stale show and own carry; a second stop's carry -/
 
@@ -780,12 +781,16 @@ theorem another_notice_carry_keeps_stop :
   decide +kernel
 
 /--
-info: 'Daemon.WorkflowDeliveryWitness.stop_publish_wrong_attempt_and_matching_carry' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Daemon.WorkflowDeliveryWitness.stop_publish_wrong_attempt_and_matching_carry' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms stop_publish_wrong_attempt_and_matching_carry
 
 /--
-info: 'Daemon.WorkflowDeliveryWitness.another_notice_carry_keeps_stop' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Daemon.WorkflowDeliveryWitness.another_notice_carry_keeps_stop' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms another_notice_carry_keeps_stop
 
