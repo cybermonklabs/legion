@@ -753,7 +753,8 @@ go_test_part(
 )
 
 # These guards inspect the host Go dependency graph and remain external until that graph is a
-# declared Bazel input. They run apart from listener_test, outside the sandbox.
+# declared Bazel input. They run apart from listener_test, outside the sandbox, under race as
+# main's race unit ran them (#9561).
 # keep
 go_test(
     name = "listener_source_guards_test",
@@ -763,6 +764,7 @@ go_test(
     ],
     data = ["//packages/envoy:tree"],
     embed = [":listener_lib"],
+    race = "on",
     tags = [
         "no-sandbox",
         "requires-network",

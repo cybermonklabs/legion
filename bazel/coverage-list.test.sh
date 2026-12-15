@@ -495,11 +495,28 @@ check "keeps a plain Go test's mode" \
   "$(has "$list" "go${tab}plain tags=integration race=on${tab}test-arm64/arm64${tab}//plain:plain_test (leg 1)")"
 check "lists a reused Go owner's package by the owner's label" \
   "$(has "$list" "go${tab}db tags=integration race=on${tab}test-arm64/arm64${tab}//db:store_test (leg 1)")"
-check "lists a timed Go owner's package by the owner's label" \
-  "$(has "$list" "go${tab}db tags=integration race=on${tab}test-arm64/arm64${tab}//db:timed_test (leg 1)")"
+# Both owners run package db in one mode on this leg, so the list holds that package once, under
+# the least of their labels: a row is (kind, test, where) with its least detail (Listing.add).
+check "lists the package two owners run in one mode once, under the least label" \
+  "$(is "$(printf '%s\n' "$list" | grep -c "^go${tab}db tags=integration race=on${tab}test-arm64/arm64${tab}")" 1)"
 check "lists a shell owner's harness by the owner's label" \
   "$(has "$list" "harness${tab}shell/db.test.sh${tab}test-arm64/arm64${tab}//shell:db_test (leg 1)")"
 check "lists a shell owner as no Go test" "$(lacks "$list" "^go${tab}shell ")"
+
+echo "case: the BEP lists a timed Go owner's package under its own label"
+# The timed owner alone on its leg, so its row is not another owner's of the same package and mode.
+mkdir -p "$work/timed-bep/bazel-bep-test-arm64-1/ordinary"
+cat > "$work/timed-bep/bazel-bep-test-arm64-1/ordinary/bep.json" <<'JSON'
+{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"sections":[{"optionList":{"option":[{"combinedForm":"--@@rules_go+//go/config:tags=integration"},{"combinedForm":"--@@rules_go+//go/config:race=true"}]}}]}}
+{"id":{"testResult":{"label":"//db:timed_test"}},"testResult":{}}
+JSON
+status=0
+list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub-timed-bep.log" STUB_QUERY="$work/service-query.jsonl" \
+  python3 "$tool" --from-bep "$work/timed-bep" --root "$root" 2> "$work/err") || status=$?
+check "exits 0" "$(is "$status" 0)"
+check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "lists a timed Go owner's package by the owner's label" \
+  "$(has "$list" "go${tab}db tags=integration race=on${tab}test-arm64/arm64${tab}//db:timed_test (leg 1)")"
 
 echo "case: a service owner whose inner test the graph lacks is an error, not a clean list"
 grep -v '"name": "//db:store_test_inner"' "$work/service-query.jsonl" > "$work/service-missing.jsonl"

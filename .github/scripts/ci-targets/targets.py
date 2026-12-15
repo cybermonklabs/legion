@@ -73,10 +73,11 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      DISPATCH_BUILD_CACHE in env_inherit; daily, its tests tagged daily-compare. The leg's
      preparation (.github/scripts/ci-leg.sh, dispatch-e2e-prepare.sh) reads these facts, never
      the labels, so a target gets a preparation by declaring it.
-  6. Each leg's time limit, in minutes: its family's measured limit from the table (the pair limit
-     on the scheduled run of main, which runs the daily pair), or the default while that is
-     pending; where the leg holds a test whose own deadline (its tag deadline:<seconds>) plus the
-     family's setup is longer, that.
+  6. Each leg's time limit, in minutes: its family's limit from the table where it names one (the
+     pair limit on the scheduled run of main, which runs the daily pair), else its setup plus
+     LEG_WORK_FACTOR times its estimated test work plus LEG_BUILD_MINUTES; where the leg holds a
+     test whose own deadline (its tag deadline:<seconds>) plus the family's setup is longer, that.
+     GitHub cancels a leg that runs past it, and ci-ok fails a cancelled leg.
   It writes, under --out: parts/<job>-<leg>.txt for each leg of each test job, 1 to the job's
   count (one label a line, empty for a class's one empty leg); selection.json, the manifest every
   leg validates before it runs (.github/scripts/ci-leg.sh validate); and browser-expected.json,
@@ -88,10 +89,11 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   No job's `if:` reads either.
 
 slow
-  Checks the slow tag, which keeps a test off pull requests, against the table: every test
-  tagged slow must measure above SLOW_SECONDS uncached in .github/ci/test-times.json, the
+  Checks the slow tag, which keeps a test off pull requests, against the table, both ways: every
+  test tagged slow must measure above SLOW_SECONDS uncached in .github/ci/test-times.json, the
   developing-ci bar above which a suite runs in the merge group only, and a test tagged slow with
-  no row, or a row at or below it, refuses by name. No test carries both slow and
+  no row, or a row at or below it, refuses by name; a row above it whose test carries neither slow
+  nor merge-group-placement refuses by name too. No test carries both slow and
   merge-group-placement, the placement that rests on no reading. The table never places a test:
   select reads the tags alone.
 
@@ -156,11 +158,15 @@ PLAYWRIGHT_DATA = "//packages/dispatch:e2e_data"
 # @bun_checkout's install, as a label of the module's repository: `@bun_checkout//:install`, or
 # its canonical form `@@+_repo_rules+bun_checkout//:install`, as query output prints it.
 BUN_CHECKOUT_INSTALL = "bun_checkout//:install"
-# GitHub's limit for a job that sets no timeout-minutes, and the most a hosted runner gives one.
-DEFAULT_MINUTES = 360
+# The most a hosted runner gives one job.
 MAX_MINUTES = 360
 # A family's setup, before the table measures it: checkout, restores, installs and setup-bazel.
 DEFAULT_SETUP_MINUTES = 15
+# A leg's limit where the table names none: its setup, twice its estimated test work (its tests'
+# uncached seconds summed as if they ran one at a time) and 15 minutes for its builds and evidence,
+# so a leg that stalls is cut within about an hour, not after GitHub's 360 minutes.
+LEG_WORK_FACTOR = 2
+LEG_BUILD_MINUTES = 15
 # How many wrappers deep a test's data is followed for bun_checkout and playwright.
 DATA_DEPTH = 4
 
@@ -442,11 +448,19 @@ def data_reach(labels, rules):
 
 
 def limit_minutes(table, job, pair):
+    """The family's limit from the table (None where it names none) and its setup minutes."""
     limits = ((table or {}).get("limits") or {}).get(job) or {}
     limit = limits.get("pair_minutes" if pair else "ordinary_minutes")
     setup = limits.get("setup_minutes")
-    return (limit if isinstance(limit, int) and limit > 0 else DEFAULT_MINUTES,
+    return (limit if isinstance(limit, int) and limit > 0 else None,
             setup if isinstance(setup, int) and setup >= 0 else DEFAULT_SETUP_MINUTES)
+
+
+def leg_minutes(limit, setup, predicted_seconds):
+    """A leg's limit before its tests' own deadlines: the table's, else its estimated work's."""
+    if limit is not None:
+        return limit
+    return setup + math.ceil(LEG_WORK_FACTOR * predicted_seconds / 60) + LEG_BUILD_MINUTES
 
 
 def select(args):
@@ -562,7 +576,8 @@ def select(args):
                 "daily": [label for label in part if "daily-compare" in tests[label]["tags"]],
             }
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
-            minutes = max([limit] + [math.ceil(seconds / 60) + setup for seconds in deadlines if seconds])
+            minutes = max([leg_minutes(limit, setup, predicted[number - 1])]
+                          + [math.ceil(seconds / 60) + setup for seconds in deadlines if seconds])
             if minutes > MAX_MINUTES:
                 print(f"::warning::{job} leg {number} would need {minutes} minutes, above the {MAX_MINUTES} a hosted "
                       f"runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
@@ -599,9 +614,12 @@ def is_seconds(value):
 
 def check_slow(_args):
     """The slow tag keeps a test off pull requests, which developing-ci allows only for a suite
-    measured above ten minutes: every tagged test must have a table row above SLOW_SECONDS."""
+    measured above ten minutes: every tagged test must have a table row above SLOW_SECONDS, and
+    every row above it must name a test tagged slow or merge-group-placement, so a pull request
+    runs no suite the table measures above ten minutes."""
     rules = query_xml('attr(tags, "\\bslow\\b", tests(//...))')
     tagged = {label for label, rule in rules.items() if "slow" in rule["tags"]}
+    placed = set(query_xml('attr(tags, "\\bmerge-group-placement\\b", tests(//...))'))
     faults = [f"{label} is tagged slow and merge-group-placement: a test takes one of the two placements"
               for label in sorted(tagged) if "merge-group-placement" in rules[label]["tags"]]
     rows = (read_table() or {}).get("targets") or {}
@@ -613,10 +631,16 @@ def check_slow(_args):
         elif seconds <= SLOW_SECONDS:
             faults.append(f"{label} is tagged slow and measures {seconds:g} s uncached in {TIMES}, not above "
                           f"{SLOW_SECONDS} s: take the tag off so pull requests run it")
+    for label, row in sorted(rows.items()):
+        seconds = (row or {}).get("uncached_seconds")
+        if is_seconds(seconds) and seconds > SLOW_SECONDS and label not in tagged and label not in placed:
+            faults.append(f"{label} measures {seconds:g} s uncached in {TIMES}, above {SLOW_SECONDS} s, and is "
+                          f"tagged neither slow nor merge-group-placement: tag it slow so pull requests leave it "
+                          f"out, or drop its row if the target is gone")
     if faults:
         raise Refusal("; ".join(faults))
-    print(f"slow: {len(tagged)} tests carry the tag, each measured above {SLOW_SECONDS} s uncached in {TIMES}",
-          file=sys.stderr)
+    print(f"slow: {len(tagged)} tests carry the tag, each measured above {SLOW_SECONDS} s uncached in {TIMES}, "
+          f"and every row above it is tagged slow or merge-group-placement", file=sys.stderr)
 
 
 def main(argv):

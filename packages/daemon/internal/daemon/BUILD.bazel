@@ -1,7 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "deadline_test", "harness_test", "test_tags")  # keep
-load(":test_groups.bzl", "GROUPS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
+load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
 
 go_library(
     name = "daemon",
@@ -1054,10 +1054,11 @@ go_test(
         "workspace_release_confirmation_test.go",
     ],
     # The race legs' last group, and every test no group names (test_groups.bzl); the plugin-pack
-    # tests are daemon_plugin_pack_test's.
+    # tests are daemon_plugin_pack_test's, and the kept-decision property test
+    # daemon_kept_property_test's.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK),
+        anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK + KEPT_PROPERTY),
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
     deadline = 1800,  # keep
@@ -1177,7 +1178,6 @@ go_test(
         "LEGION_TEST_NATS_MONITOR_URL": "",
         "LEGION_TEST_NATS_URL": "",
     },
-    env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],  # keep
     race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     # Exclusive, so Bazel runs it alone in its leg, as one race target per runner ran it before the
@@ -1357,7 +1357,6 @@ go_test_part(
         "//packages/envoy:tree",
     ],
     deadline = 1800,
-    env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
     race = "on",
 )
 
@@ -1370,10 +1369,32 @@ go_test_part(
         anchored(GROUPS[1]),
     ],
     deadline = 1800,
-    env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
     race = "on",
     # daemon_test's tags without slow: this part is at or under 600 s uncached in
     # .github/ci/test-times.json, and slow is only for a test above 600 s.
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# The kept-decision property test, apart from daemon_test's other tests: it alone reads
+# LEGION_KEPT_PROPERTY_RUNS (keptPropertyEnv), which a pull-request leg sets to 8 and a merge group
+# leaves empty, so only this target's key differs between the two. It runs in group 2's build and
+# with group 2's tags, as it did inside that group.
+# keep
+go_test_part(
+    name = "daemon_kept_property_test",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(KEPT_PROPERTY),
+    ],
+    deadline = 1800,
+    env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
+    race = "on",
     tags = [
         "exclusive",
         "no-sandbox",

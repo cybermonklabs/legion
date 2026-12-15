@@ -217,10 +217,7 @@ go_test(
         "LEGION_TEST_NATS_MONITOR_URL": "",
         "LEGION_TEST_NATS_URL": "",
     },
-    env_inherit = [
-        "LEGION_E2E_PG_DSN",
-        "LEGION_RUN_FUZZ_ITERS",
-    ],  # keep
+    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -277,7 +274,7 @@ go_test_part(
         anchored(OPERATION_RACE_TESTS),
     ],
     deadline = 900,
-    env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
+    env_inherit = [],
     race = "on",
 )
 

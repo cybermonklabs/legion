@@ -17,3 +17,14 @@ The [Dispatch suite notes](dispatch-browser.md#the-third-lane-references) descri
 Preparation supplies the Playwright data and tools before ordinary execution.
 Each browser shard starts and checks its own file store.
 The repository-cache path stays `/tmp/legion-bazel`, which bare and container jobs see under the same spelling; build and test reuse uses the configured remote cache, not a Bazel disk cache.
+
+## The browser runtime inputs
+
+A Dispatch browser shard runs bytes that no target declares: the contracts bundle the leg's preparation builds, the generated API types and OpenAPI document, the leg's tools, the container's image and options, and the container's PostgreSQL server.
+`runtime-inputs browser <lane>` (`tools/bazelci/cmd/runtime-inputs`) reads them into the identities `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` of the one service `dispatch-browser`, as main's dispatch-browser workflow did before each shard.
+In a leg whose manifest entry says `playwright`, the service step (`ci-leg.sh service`) writes those two identities into the frozen `runtime.bazelrc` in place of `runtime-inputs services`' identities, so a change to any of those bytes reaches the shards' cache keys.
+The lane is `pull-request` on the pull_request route and `full` on every other route.
+The step builds the program and runs it from the checkout's root, which it reads; under `bazel run` its working directory would be its runfiles.
+The job's `env` gives it the container's image and options, `BROWSER_IMAGE` and `BROWSER_CONTAINER_OPTIONS`, by YAML anchors on the `container:` keys, so the two cannot drift.
+The job starts no service container, and the step refuses a leg that is given one, as the browser identities hold no job service.
+A failed run, or output other than the two assignments, fails the leg by name.

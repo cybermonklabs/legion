@@ -121,6 +121,11 @@
 # packages raised by half, by hand and their CPU left as it was, as a wait on Postgres would.
 # These cases use a fixture with five Postgres packages and four others in leg 5.
 # F5's package check and the roundtrips and invocation CPU cases use a separate fixture below.
+# The graph cases G1-G3 read run 94001, made up here, not captured: two test legs of test-arm64,
+# each with the step that keeps its evidence, and their bazel-bep-* artifacts as
+# .github/scripts/ci-leg.sh lays them out: leg 1's ordinary and fresh Go ledgers, holding a go_test
+# and a service-wrapped Go test executed with their test2json events, a reused go_test and a shell
+# service test that is no Go result; and leg 2, a validated empty part.
 #
 # The roundtrips cases serve separate jobs pages for `jobs?filter=all&per_page=30&page=<n>`.
 # roundtrips-walls.hand-made.tsv supplies the invocation, plain, half-delay and both full-delay
@@ -2645,6 +2650,112 @@ done
 read_with "$native" spread --runs "${six[@]}"
 check "deleted shares and checks are not required for the native spread" "$(is "$status:$err" '0:')"
 check "the five legs each have six successful job-runs" "$(is "$(pick spread n=6 job | wc -l)" 5)"
+
+echo "case G1: coverage reads a graph run's Go ledgers from its test legs' artifacts, never by a job's id"
+# A graph run of two test legs, made up here as .github/scripts/ci-leg.sh lays a leg's artifact out:
+# test-arm64 leg 1 ran its ordinary run and a daily fresh run, each keeping its Go ledger under
+# <run>/go-test-events/, and leg 2 was a validated empty part, which keeps only its empty-part record.
+graph_go="$work/graph-go"
+mkdir -p "$graph_go/artifacts"
+jq -cn '{total_count: 2, jobs: [range(1; 3) as $leg | {id: (94100 + $leg), name: "test-arm64 (\($leg))",
+  status: "completed", conclusion: "success", run_attempt: 1,
+  started_at: "2026-12-15T05:00:00Z", completed_at: "2026-12-15T05:10:00Z",
+  steps: [{name: "Keep this leg\u0027s evidence", conclusion: "success"}]}]}' > "$graph_go/jobs-94001-all-p1.json"
+# go_ledger <go-test-events dir> <label>=<kind>=<executed|reused>[=go]...: one invocation's ledger,
+# test-arm64-1, as ci-leg.sh writes it: the labels as targets.txt, those marked go as go-targets.txt
+# (without the main repository's @@), a passed BEP of each (its configuration, its one result and
+# its summary), and for each executed Go result its test2json events and its executed.jsonl line.
+go_ledger() {
+  local events=$1 ledger="$1/bazel/test-arm64-1" spec label kind how go plain id file
+  shift
+  mkdir -p "$ledger"
+  printf '{"name":"test-arm64-1"}\n' > "$events/bazel/invocations.jsonl"
+  : > "$ledger/targets.txt"
+  : > "$ledger/go-targets.txt"
+  : > "$ledger/executed.jsonl"
+  : > "$ledger/bep.json"
+  for spec in "$@"; do
+    IFS='=' read -r label kind how go <<< "$spec"
+    plain=${label#@@}
+    printf '%s\n' "$plain" >> "$ledger/targets.txt"
+    id=$(jq -cn --arg label "$label" '{label: $label, run: 1, shard: 1, attempt: 1}')
+    jq -cn --arg label "$label" --arg kind "$kind rule" --argjson id "$id" --arg how "$how" '
+      {id: {targetConfigured: {label: $label}}, configured: {targetKind: $kind}},
+      {id: {testResult: $id}, testResult: ({status: "PASSED"}
+        + (if $how == "reused" then {executionInfo: {cachedRemotely: true}} else {} end))},
+      {id: {testSummary: {label: $label}}, testSummary: {overallStatus: "PASSED", totalRunCount: 1}}' >> "$ledger/bep.json"
+    [[ $go == go ]] || continue
+    printf '%s\n' "$plain" >> "$ledger/go-targets.txt"
+    [[ $how == executed ]] || continue
+    file="bazel-test-arm64-1-pkg-${plain#//pkg:}-1-1-1.jsonl"
+    jq -cn --arg package "$modpath/pkg" '
+      {Action: "run", Package: $package, Test: "TestA"}, {Action: "pass", Package: $package, Test: "TestA", Elapsed: 0.1},
+      {Action: "pass", Package: $package, Elapsed: 0.2}' > "$events/$file"
+    jq -cn --argjson id "$id" --arg file "$file" '{id: $id, events: $file}' >> "$ledger/executed.jsonl"
+  done
+  jq -cn '{id: {buildFinished: {}}, finished: {overallSuccess: true, exitCode: {name: "SUCCESS"}}, lastMessage: true}' >> "$ledger/bep.json"
+}
+leg1_art="$graph_go/artifacts/bazel-bep-test-arm64-1"
+go_ledger "$leg1_art/ordinary/go-test-events" //pkg:plain_test=go_test=executed=go \
+  @@//pkg:service_test=service_test=executed=go //pkg:cached_test=go_test=reused=go \
+  //pkg:shell_service_test=service_test=executed
+go_ledger "$leg1_art/fresh/go-test-events" //pkg:plain_test=go_test=executed=go
+mkdir -p "$graph_go/artifacts/bazel-bep-test-arm64-2"
+printf '%064d\n' 0 > "$graph_go/artifacts/bazel-bep-test-arm64-2/empty-part"
+read_with "$graph_go" coverage --run 94001 --root "$module"
+check "it exits 0 and prints nothing on stderr: the run need hold no Go job" "$(is "$status:$err" 0:)"
+check "the ordinary run's three Go results are read: the go_test and the service-wrapped Go test executed, one reused" \
+  "$(is "$(pick 'coverage: test legs of run 94001' run=ordinary artifact go_targets executed reused events_files bad_lines verdict)" \
+    $'bazel-bep-test-arm64-1\t3\t2\t1\t2\t0\tread: 2 executed, 1 reused')"
+check "the fresh run's ledger is read too" \
+  "$(is "$(pick 'coverage: test legs of run 94001' run=fresh artifact go_targets executed reused verdict)" \
+    $'bazel-bep-test-arm64-1\t1\t1\t0\tread: 1 executed, 0 reused')"
+check "the empty leg is a validated empty part, not a clean Go run" \
+  "$(is "$(pick 'coverage: test legs of run 94001' artifact=bazel-bep-test-arm64-2 run verdict)" $'-\tno test: a validated empty part')"
+check "it downloaded the legs' artifacts once by their pattern, and no artifact named for a job's id" \
+  "$(is "$(count_calls '^run download 94001 -R cybermonklabs/legion -p bazel-bep-\* -D '):$(count_calls ' -n go-test-events-')" '1:0')"
+check "and it leaves no download behind" "$(is "$left" "")"
+
+echo "case G2: a service-wrapped Go test's executed result is held to its events, as a go_test's is"
+graph_variant="$work/graph-go-service-no-events"
+cp -R "$graph_go" "$graph_variant"
+rm -- "$graph_variant/artifacts/bazel-bep-test-arm64-1/ordinary/go-test-events/bazel-test-arm64-1-pkg-service_test-1-1-1.jsonl"
+read_with "$graph_variant" coverage --run 94001 --root "$module"
+check "without the service-wrapped test's events, coverage exits 1 naming it, and nothing else" \
+  "$(is "$status|$err" "1|go_cpu_record.py coverage: bazel-bep-test-arm64-1 ordinary: UNKNOWN: Bazel execution/reuse evidence: test-arm64-1: no execution events for //pkg:service_test")"
+graph_variant="$work/graph-go-service-not-configured"
+cp -R "$graph_go" "$graph_variant"
+printf '//pkg:other_service_test\n' >> "$graph_variant/artifacts/bazel-bep-test-arm64-1/ordinary/go-test-events/bazel/test-arm64-1/go-targets.txt"
+read_with "$graph_variant" coverage --run 94001 --root "$module"
+check "a Go target of go-targets.txt that the BEP does not configure is UNKNOWN" \
+  "$(is "$status:$(contains "$err" 'test-arm64-1: //pkg:other_service_test of go-targets.txt missing from BEP')" 1:true)"
+
+echo "case G3: a leg that kept no ledger is not read, never clean"
+for missing in ledger go-targets record artifacts; do
+  graph_variant="$work/graph-go-no-$missing"
+  cp -R "$graph_go" "$graph_variant"
+  case $missing in
+    ledger)
+      rm -r -- "$graph_variant/artifacts/bazel-bep-test-arm64-1/ordinary/go-test-events"
+      want="go_cpu_record.py coverage: bazel-bep-test-arm64-1 ordinary: UNKNOWN: no Go ledger: no go-test-events/bazel/"
+      ;;
+    go-targets)
+      rm -- "$graph_variant/artifacts/bazel-bep-test-arm64-1/ordinary/go-test-events/bazel/test-arm64-1/go-targets.txt"
+      want="go_cpu_record.py coverage: bazel-bep-test-arm64-1 ordinary: UNKNOWN: Bazel execution/reuse evidence: test-arm64-1: no go-targets.txt, so which results are Go results is unknown"
+      ;;
+    record)
+      rm -- "$graph_variant/artifacts/bazel-bep-test-arm64-2/empty-part"
+      want="go_cpu_record.py coverage: bazel-bep-test-arm64-2: UNKNOWN: no ordinary or fresh run and no empty-part record"
+      ;;
+    artifacts)
+      rm -r -- "$graph_variant/artifacts"
+      mkdir -p "$graph_variant/artifacts"
+      want="go_cpu_record.py coverage: run 94001's test legs: UNKNOWN: no artifact bazel-bep-*"
+      ;;
+  esac
+  read_with "$graph_variant" coverage --run 94001 --root "$module"
+  check "with no $missing, coverage exits 1 naming only that" "$(is "$status|$err" "1|$want")"
+done
 
 echo "case Bars1: every requested package ran and ended before time is judged"
 bars_captured="$work/bars-captured"

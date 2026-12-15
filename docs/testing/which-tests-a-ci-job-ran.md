@@ -10,7 +10,8 @@ A Go target that starts its own servers is such a wrapper (a `service_test`, or 
 Each test's `Elapsed` is its own logged duration, while the package terminal's `Elapsed` is that result's BEP `testAttemptDurationMillis` divided by 1000.
 Bazel events have no `Time`: the log is converted after execution, so a timestamp would describe conversion, not the test.
 The CPU wrapper does not run on a cache hit, so a reused pass contributes no execution events and no CPU seconds to this run.
-Where a Go job also uploads `go-test-events-<job id>` (such as `envoy-go`'s CPU record jobs, and any standalone `go test` script), those files hold one JSON object per line, where `<job id>` is the check run id from the jobs API and the job's URL.
+Where a Go job also uploads `go-test-events-<job id>` (`envoy-go`'s native CPU record jobs, and any standalone `go test` script), those files hold one JSON object per line, where `<job id>` is the check run id from the jobs API and the job's URL.
+A test leg of the graph uploads no such artifact: its Go events are in its `bazel-bep-<job>-<leg>`, which `.github/scripts/go_cpu_record.py coverage --run <run id>` reads, the ordinary and the fresh run alike ([the CPU time of each test binary](the-cpu-time-of-each-test-binary.md)).
 Without `-v`, a package that passes prints only its `ok` line, so the job's log names no test and gives no test a time;
 `test.log`, `test.xml`, and `*.jsonl` events name each test, its result, and its elapsed seconds.
 
