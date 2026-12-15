@@ -31,7 +31,7 @@ func forcedSessionConsumers(t *testing.T, urls []string, conn *natsgo.Conn, repl
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), forcedLed)
 	defer cancel()
-	if _, err := consumernames.CreateSessionBucket(ctx, conn, replicas, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(ctx, conn, ConnRequester{Conn: conn}, replicas, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
 	}
 	return forcedProcess(t, urls)
@@ -84,7 +84,7 @@ func forcedCleanup(t *testing.T, consumers *SessionConsumers, sessionID string) 
 // current, its open operation's candidate ("" with none open) and its retired names.
 func forcedSelection(t *testing.T, conn *natsgo.Conn, sessionID string) (current, candidate string, retired []string) {
 	t.Helper()
-	record, _, err := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn}).Read(context.Background(), sessionID)
+	record, _, err := consumernames.NewKVStore(ConnRequester{Conn: conn}).Read(context.Background(), sessionID)
 	if err != nil {
 		t.Fatalf("read the selection record of %s: %v", sessionID, err)
 	}

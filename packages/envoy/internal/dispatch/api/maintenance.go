@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -28,10 +29,11 @@ const maintenanceLease = "suggestion-outcomes"
 // RunMaintenanceSweep deletes every Idempotency-Key past its window (sweepRequestKeys) and every
 // spent DPoP proof past its acceptance window (store.DPoPProofs.Sweep), ends every answer run
 // past its window that stored no terminal event, states gone every run past the hour and removes
-// its rows (sweepGoingRequests), deletes the oldest search records past their 90 days with their
-// opened hits, at most 1,000 a pass (sweepSearchRecords), and then sends every delivery a process
-// that died left owed (resumeDeliveries, the server's resumeOwedDeliveries). resumeDeliveries is
-// nil where nothing delivers. It stops when ctx is done.
+// its rows (sweepGoingRequests), repairs up to 100 queued meaning-vector owners, deletes the oldest
+// search records past their 90 days with their opened hits, at most 1,000 a pass
+// (sweepSearchRecords), and then sends every delivery a process that died left owed
+// (resumeDeliveries, the server's resumeOwedDeliveries). resumeDeliveries is nil where nothing
+// delivers. It stops when ctx is done.
 //
 // It is a timer and not a woken loop (duty.RunWoken), the shape every other sweep of this server
 // took, because no commit announces any of its work: a key and a proof record pass their windows
@@ -74,6 +76,7 @@ func runMaintenanceSweepOn(
 // record sweep, in that order, then the owed deliveries' resume where resumeDeliveries is not nil.
 // Each sweep's failure is logged and the next still runs. A test triggers one pass by calling it,
 // rather than running the loop on an interval shortened to bring a tick sooner.
+// The meaning-vector owner repair also runs between the answer run and search record sweeps.
 func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries func(context.Context) error) {
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
@@ -83,6 +86,18 @@ func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries fun
 	}
 	if err := sweepGoingRequests(ctx, pool, nil); err != nil {
 		slog.Warn("dispatch: going request sweep failed", "error", err)
+	}
+	count, err := store.RepairMeaningVectorOwners(ctx, pool, store.MeaningVectorOwnerRepairBatch)
+	if err != nil {
+		if ctx.Err() == nil {
+			if errors.Is(err, store.ErrMeaningVectorOwnerRepairStatisticsUnavailable) {
+				slog.Warn("dispatch: meaning vector owner repair failed", "error", err)
+			} else {
+				slog.Error("dispatch: meaning vector owner repair failed", "error", err)
+			}
+		}
+	} else if count > 0 {
+		slog.Info("dispatch: meaning vector owners repaired", "count", count)
 	}
 	if err := sweepSearchRecords(ctx, pool); err != nil {
 		slog.Warn("dispatch: search record sweep failed", "error", err)

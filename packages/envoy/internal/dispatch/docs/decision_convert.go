@@ -802,8 +802,8 @@ type keptElsewhere struct {
 
 // keptAcrossRenderers marks matched each of waiting whose Keep agreed with its section's text in
 // another renderer version's or grammar's spelling, by the rule the release before's Decisions
-// read kept such a decision by in main's #4369 (markKeptAcrossRenderers). A Keep holds the sum of
-// the text it agreed with and the version the decision then stood at, not the text, and that
+// read kept such a decision by. A Keep holds the sum of the text it agreed with and the version
+// the decision then stood at, not the text, and that
 // version's stored markdown holds the text. A renderer change (pmdoc.RendererVersion) leaves every
 // version stored before it in its renderer's spelling of the document, so a section kept before
 // the change sums otherwise in this build's spelling though nobody changed it, and a grammar change

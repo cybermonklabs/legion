@@ -1083,11 +1083,12 @@ func citeCoreIssuesAtStamp(t *testing.T, database *store.Store, document string,
 }
 
 // requireDollarCutLeftOutAtVersionOne runs one excerpt reconciliation pass over document, whose
-// version 1 is stamped in the math grammar and whose live text, in the base grammar, holds
-// `Costs $x$; see dispatch://CORE-1.` and `Plain cites dispatch://CORE-2.`, and fails unless the
-// pass recorded the document at version 1, not deferred: CORE-1's mention with no excerpt, its
-// literal dollars being a formula under the math stamp, and CORE-2's with its cut, served in the
-// stored version's grammar, with neither mention owed, listed again or backed off.
+// version 1 is stamped in the math grammar and whose live text, in the base grammar, holds a
+// paragraph that costs `$x$` and mentions the first issue and a plain paragraph that mentions the
+// second, and fails unless the pass recorded the document at version 1, not deferred: the first
+// issue's mention with no excerpt, its literal dollars being a formula under the math stamp, and
+// the second's with its cut, served in the stored version's grammar, with neither mention owed,
+// listed again or backed off.
 func requireDollarCutLeftOutAtVersionOne(t *testing.T, database *store.Store, service *Service, document string) {
 	t.Helper()
 	ctx := context.Background()
