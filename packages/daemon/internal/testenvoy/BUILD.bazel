@@ -34,7 +34,6 @@ go_test(
     embed = [":testenvoy"],
     tags = ["x86_64"],
     deps = [
-        ":testenvoy",
         "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testnats",
         "//packages/envoy/testexec",

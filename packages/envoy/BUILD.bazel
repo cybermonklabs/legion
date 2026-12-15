@@ -1292,45 +1292,30 @@ go_srcs(
     ],
 )
 
-# The listener alone (the tests of infra/gcp, infra/host/heldportwrapper and
-# packages/daemon/internal/testenvoy, which build it with the host go).
+# The listener alone, for the tests of infra/gcp and infra/host/heldportwrapper,
+# which build it with the host go.
 # keep
 go_srcs(
     name = "listener_go_srcs",
     visibility = [
-        "//packages/daemon/internal/testenvoy:__pkg__",
         "//packages/envoy/infra/gcp:__pkg__",
         "//packages/envoy/infra/host/heldportwrapper:__pkg__",
     ],
     deps = ["//packages/envoy/cmd/listener"],
 )
 
-# The Dispatch server and the listener (packages/daemon/internal/intake and
-# packages/envoy/infra/core, which build both with the host go).
+# The Dispatch server and the listener, for packages/envoy/infra/core,
+# which builds both with the host go.
 # keep
 go_srcs(
     name = "dispatch_listener_go_srcs",
     visibility = [
-        "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/infra/core:__pkg__",
     ],
     deps = [
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
     ],
-)
-
-# The fixture provisioning command, which packages/daemon/internal/intake and
-# packages/daemon/internal/testenvoy build with the host go (testbuild.ProvisionFixtureBuckets).
-# The other tests that start a listener provision their server in process (bustest).
-# keep
-go_srcs(
-    name = "fixturebuckets_go_srcs",
-    visibility = [
-        "//packages/daemon/internal/intake:__pkg__",
-        "//packages/daemon/internal/testenvoy:__pkg__",
-    ],
-    deps = ["//packages/envoy/internal/testnats/cmd/fixturebuckets"],
 )
 
 # The merge-window command's Go sources, for :merge_window_image (docker buildx compiles it inside
