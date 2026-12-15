@@ -212,8 +212,6 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// one. So is OMP_SESSION_EXCLUSIVE (runtime.SessionExclusiveVariable), which a resumed pane is
 	// told: this controller resumes no recorded session, and an inherited value would stop it where
 	// Oh My Pi would otherwise move a held session to a new id.
-	// A session REST budget inherited from a role is dropped too: an operator-run controller
-	// takes the built-in default, not that role's daemon setting.
 	// A machine that holds its Dispatch credential at the broker drops the operator's own
 	// Dispatch bearer and pointer as well: either
 	// would be presented in place of the traded token as a bearer Dispatch refuses
@@ -239,7 +237,6 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	delete(env, runtime.RoleIdentitiesVariable)
 	delete(env, "LEGION_SLACK_CHANNELS")
 	delete(env, runtime.SessionExclusiveVariable)
-	delete(env, ghconfig.SessionRESTBudgetVariable)
 	if cfg.DispatchTokenBroker {
 		delete(env, "DISPATCH_TOKEN")
 		delete(env, "DISPATCH_TOKEN_FILE")

@@ -158,7 +158,7 @@ func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (sta
 	var guardTLS guardTLSTimeout
 	environ := ghRoutedEnviron(os.Environ())
 	env := environmentOf(environ)
-	call, err := newGhCall(env, stderr)
+	call := newGhCall(env, stderr)
 	call.kind, call.command = ghKindPrePush, "leak-check pre-push"
 	call.repository = leakguard.RepoFromURL(url)
 	// The owner and the app slug are both read from the environment the guard's visibility read
@@ -177,10 +177,6 @@ func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (sta
 		call.appSlug = ghAppSlug(readEnv)
 	}
 	defer func() { call.end(status) }()
-	if err != nil {
-		fmt.Fprintln(stderr, "legion leak-check: "+err.Error())
-		return 2, nil
-	}
 	guard := leakguard.New(leakguard.Options{
 		Curl: leakguardCurl, BeforeCurl: call.curlRead(ghKindPrePush),
 		RoleState: ghRoleStateBase, GhRead: ghGuardRead(env, call.relays, call.guardRepository), Env: environ,

@@ -1988,7 +1988,6 @@ docs/testing/a-file-a-test-runs.md	no
 docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md	no
 docs/testing/a-go-test-that-opens-a-nats-client.md	no
 docs/testing/a-go-test-that-starts-a-copy-of-its-own-test-binary.md	no
-docs/testing/a-legion-gh-test-that-spends-a-sessions-rest-budget.md	no
 docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md	no
 docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md	no
 docs/testing/a-test-databases-teardown-waits-for-its-binary.md	no

@@ -64,7 +64,7 @@ const (
 	// call's own process, whose requests count as the guard's (countRequest).
 	ghKindGuardRead
 	// ghKindPrePush owns the pre-push process's guard and parent reads. It writes no gh call
-	// log, and no container line unless it made or refused a request.
+	// log, and no container line unless it made a request.
 	ghKindPrePush
 )
 
@@ -85,7 +85,6 @@ type ghCallRecord struct {
 	env    map[string]string
 	start  time.Time
 	kind   ghCallKind
-	budget *ghBudget
 	relays *ghRelays
 
 	command, owner, repository, appSlug string
@@ -139,13 +138,14 @@ type ghCallLine struct {
 }
 
 // ghRequests is shared by the line and the guard hand-over file. Totals never depend on routes.
-// REST includes unanswered upstream attempts, not locally refused requests.
+// REST includes unanswered upstream attempts.
 type ghRequests struct {
-	REST        int                      `json:"rest"`
-	GraphQL     int                      `json:"graphql"`
-	OtherHosts  int                      `json:"other_hosts"`
-	Charged     int                      `json:"charged"`
-	Revalidated int                      `json:"revalidated"`
+	REST        int `json:"rest"`
+	GraphQL     int `json:"graphql"`
+	OtherHosts  int `json:"other_hosts"`
+	Charged     int `json:"charged"`
+	Revalidated int `json:"revalidated"`
+	// Refused is always 0; it stays because the line's readers parse it.
 	Refused     int                      `json:"refused"`
 	CacheErrors int                      `json:"cache_errors"`
 	RESTPaths   map[string]ghRouteCounts `json:"rest_paths,omitempty"`
@@ -154,15 +154,14 @@ type ghRequests struct {
 type ghRouteCounts struct {
 	Charged     int `json:"charged,omitempty"`
 	Revalidated int `json:"revalidated,omitempty"`
-	Refused     int `json:"refused,omitempty"`
 }
 
 func (r ghRouteCounts) plus(other ghRouteCounts) ghRouteCounts {
-	return ghRouteCounts{r.Charged + other.Charged, r.Revalidated + other.Revalidated, r.Refused + other.Refused}
+	return ghRouteCounts{r.Charged + other.Charged, r.Revalidated + other.Revalidated}
 }
 
 func (r ghRouteCounts) minus(other ghRouteCounts) ghRouteCounts {
-	return ghRouteCounts{r.Charged - other.Charged, r.Revalidated - other.Revalidated, r.Refused - other.Refused}
+	return ghRouteCounts{r.Charged - other.Charged, r.Revalidated - other.Revalidated}
 }
 
 const (
@@ -195,7 +194,7 @@ func (r ghRequests) plus(other ghRequests) ghRequests {
 	sum := ghRequests{
 		REST: r.REST + other.REST, GraphQL: r.GraphQL + other.GraphQL, OtherHosts: r.OtherHosts + other.OtherHosts,
 		Charged: r.Charged + other.Charged, Revalidated: r.Revalidated + other.Revalidated,
-		Refused: r.Refused + other.Refused, CacheErrors: r.CacheErrors + other.CacheErrors,
+		CacheErrors: r.CacheErrors + other.CacheErrors,
 	}
 	for key, counts := range r.RESTPaths {
 		sum.addRoute(key, counts)
@@ -211,7 +210,7 @@ func (r ghRequests) minus(sent ghRequests) ghRequests {
 	d := ghRequests{
 		REST: r.REST - sent.REST, GraphQL: r.GraphQL - sent.GraphQL, OtherHosts: r.OtherHosts - sent.OtherHosts,
 		Charged: r.Charged - sent.Charged, Revalidated: r.Revalidated - sent.Revalidated,
-		Refused: r.Refused - sent.Refused, CacheErrors: r.CacheErrors - sent.CacheErrors,
+		CacheErrors: r.CacheErrors - sent.CacheErrors,
 	}
 	for key, counts := range r.RESTPaths {
 		d.addRoute(key, counts.minus(sent.RESTPaths[key]))
@@ -244,17 +243,14 @@ func ghRESTKey(path string) string {
 }
 
 // newGhCall sets platform trust before any child or TLS work. Relays open sockets only on demand.
-// Even on a budget error, the record owns its relays so the caller can end it normally.
-func newGhCall(env map[string]string, stderr io.Writer) (*ghCallRecord, error) {
+func newGhCall(env map[string]string, stderr io.Writer) *ghCallRecord {
 	ghRelayPlatformStart()
 	call := &ghCallRecord{env: env, start: time.Now(), guard: ghGuardNone}
 	if ghroute.CallerToken(env) == "" {
 		call.appSlug = ghAppSlug(env)
 	}
-	var err error
-	call.budget, err = newGhBudget(env, stderr)
 	call.relays = newGhRelays(stderr, call)
-	return call, err
+	return call
 }
 
 func (c *ghCallRecord) observe(kind ghCallKind, request *http.Request, response *http.Response, err error) {
@@ -310,44 +306,17 @@ func (c *ghCallRecord) countRequest(kind ghCallKind, graphql bool) {
 // curlRead is the guard's request hook, shared by visibility, parent and credential reads.
 // The completion counts only a started child and the HTTP status its output actually contains.
 func (c *ghCallRecord) curlRead(kind ghCallKind) func(context.Context, string) (func(leakguard.CurlResponse, error), error) {
-	return func(ctx context.Context, path string) (func(leakguard.CurlResponse, error), error) {
-		var reservation *ghBudgetReservation
-		if c.budget != nil {
-			request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/"+path, nil)
-			if err != nil {
-				return nil, err
-			}
-			reservation, err = c.budget.reserve(request)
-			if err != nil {
-				if ghBudgetRefused(err) {
-					c.refuse(request)
-				}
-				return nil, err
-			}
-		}
+	return func(_ context.Context, path string) (func(leakguard.CurlResponse, error), error) {
 		return func(response leakguard.CurlResponse, _ error) {
-			status, _ := response.Status()
-			if response.Exit < 0 {
-				status = 0
-			}
-			reservation.finish(status)
 			if response.Exit < 0 {
 				return
 			}
+			status, _ := response.Status()
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			c.observeREST(kind, http.MethodGet, "/"+path, status)
 		}, nil
 	}
-}
-
-// refuse counts a REST request that the local budget did not send upstream. In particular,
-// do not also observe the synthetic 429 as a GitHub answer.
-func (c *ghCallRecord) refuse(request *http.Request) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.gh.Refused++
-	c.gh.addRoute(ghRESTKey(request.URL.Path), ghRouteCounts{Refused: 1})
 }
 
 func (c *ghCallRecord) cacheError() {
@@ -517,7 +486,7 @@ func (c *ghCallRecord) end(status int) {
 	case ghKindCredential:
 		appendGhCallLog(c.env, c.repository, c.command, c.visibility(), status)
 		c.mu.Lock()
-		made := c.gh.REST + c.gh.Refused
+		made := c.gh.REST
 		c.mu.Unlock()
 		if made == 0 {
 			return
@@ -528,7 +497,7 @@ func (c *ghCallRecord) end(status int) {
 		}
 	case ghKindPrePush:
 		c.mu.Lock()
-		made := c.gh.REST + c.gh.GraphQL + c.gh.Refused + c.guardREST + c.guardGraphQL
+		made := c.gh.REST + c.gh.GraphQL + c.guardREST + c.guardGraphQL
 		c.mu.Unlock()
 		if made == 0 {
 			return

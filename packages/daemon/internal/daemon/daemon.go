@@ -2713,7 +2713,6 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		PaneUser:                reads.pane,
 		TmuxPath:                reads.tmuxPath,
 		Environ:                 reads.environ,
-		GitHubSessionRESTBudget: cfg.GitHubSessionRESTBudget,
 		Log:                     log,
 	}
 	if block := cfg.Runtime.Tmux; block != nil {

@@ -85,7 +85,7 @@ func TestGhCurlCountsUseTheObservedStatusRatherThanExitOrError(t *testing.T) {
 
 func TestDirectCurlReadsKeepTheirProcessOwnerAndSession(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"shared visibility", "pre-push visibility", "pre-push parent", "credential"} {
+	for _, kind := range []string{"shared visibility", "pre-push visibility", "pre-push parent", "credential", "direct credential helper"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			env, proxy := ghRelayRig(t)
@@ -114,6 +114,23 @@ func TestDirectCurlReadsKeepTheirProcessOwnerAndSession(t *testing.T) {
 				proxy.relayReplies("api.github.com", "GET", "/repos/outside-author/sample-project", ghRelayReply{Body: ghRelayForkBody})
 				_, wait := ghShim(t, t.TempDir(), "", env, forkRequest("outside-author/sample-project.git"), "auth", "git-credential", "get")
 				run = wait()
+			case "direct credential helper":
+				// A git child of gh runs its !legion helper itself, in the environment gh hands that
+				// git (ghChildEnviron), so the helper's fork read has no enclosing call's record.
+				environ := make([]string, 0, len(env))
+				for name, value := range env {
+					environ = append(environ, name+"="+value)
+				}
+				child := environmentOf(ghChildEnviron(environ, map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]}))
+				child[ghRoutedDirVar], child["GH_CONFIG_DIR"] = env["GH_CONFIG_DIR"], t.TempDir()
+				child[testCurlEnv] = env[testCurlEnv]
+				child["LEGION_TEST_SHIM_CREDENTIAL"] = "1"
+				proxy.relayReplies("api.github.com", "GET", "/repos/outside-author/sample-project", ghRelayReply{Body: ghRelayForkBody})
+				_, wait := ghShim(t, t.TempDir(), "", child, forkRequest("outside-author/sample-project.git"), "get")
+				run = wait()
+				if run.stdout != "username=x-access-token\npassword=ghs_acme_write\n" {
+					t.Errorf("the direct helper answered %q, want acme's token", run.stdout)
+				}
 			}
 			if run.code != 0 {
 				t.Fatalf("exit %d, stderr %q", run.code, run.stderr)
@@ -129,8 +146,11 @@ func TestDirectCurlReadsKeepTheirProcessOwnerAndSession(t *testing.T) {
 			if got := ghRelaySum(lines, "guard_rest"); got != guardREST {
 				t.Errorf("guard_rest=%d, want %d: %v", got, guardREST, lines)
 			}
-			ghRelayWantTotals(t, lines, charged, 0, 0)
+			ghRelayWantTotals(t, lines, charged, 0)
 			wantRouteCounts(t, line, map[string]ghRouteCounts{"repo": {Charged: charged}})
+			if kind == "direct credential helper" && (line["command"] != "git-credential" || line["repository"] != "outside-author/sample-project") {
+				t.Errorf("the direct helper's line lost its command or repository: %v", line)
+			}
 			if got := len(proxy.relayTake()); got != charged {
 				t.Errorf("proxy received %d requests, want %d", got, charged)
 			}

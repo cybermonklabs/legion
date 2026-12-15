@@ -335,11 +335,9 @@ func answerVisibilityRead(ctx context.Context, environ []string, repo ghrepo.Rep
 // gh reads /dev/null on standard input and writes stdout and stderr itself, which runGh hands it
 // as this process's own descriptors, as runGhChild hands them to gh. This exits with gh's status.
 //
-// gh's requests go through call's relay as the guard's reads do (ghVisibilityReadChild), under the
-// session's REST budget, and call counts them as the check's visibility read's are counted
-// (ghCallRecord.guardReads): no line of the call log, and its counts handed to the call whose
-// check runs it, or a line of its own. A request the budget refuses reaches gh as the relay's 429,
-// or 503 where the budget's state cannot be read (ghBudgetResponse), and gh's exit is the lookup's.
+// gh's requests go through call's relay as the guard's reads do (ghVisibilityReadChild), and call
+// counts them as the check's visibility read's are counted (ghCallRecord.guardReads): no line of
+// the call log, and its counts handed to the call whose check runs it, or a line of its own.
 //
 // gh runs in a process group of its own (procgroup.Configure), under visibilityAnswerBound
 // counted from started, the moment runGh started: the check gives a try of the lookup 20 s for the

@@ -459,7 +459,7 @@ func TestTheCacheTreatsMissingStorageAsANonfatalMiss(t *testing.T) {
 			if second.code != 0 || second.stdout != ghRelayBody || len(requests) != 1 || requests[0].headers.Get("If-None-Match") != "" {
 				t.Errorf("trimmer deletion did not become a nonfatal miss: exit=%d stdout=%q requests=%+v", second.code, second.stdout, requests)
 			}
-			ghRelayWantTotals(t, second.lines(t), 1, 0, 0)
+			ghRelayWantTotals(t, second.lines(t), 1, 0)
 			for _, line := range second.lines(t) {
 				if line["cache_errors"] != float64(0) {
 					t.Errorf("missing storage is not a cache error: %v", line)
@@ -502,7 +502,7 @@ func TestTheCacheCountsUnwritableStorageWithoutFailingTheCall(t *testing.T) {
 			if cacheErrors == 0 {
 				t.Error("cache failure was not counted")
 			}
-			ghRelayWantTotals(t, run.lines(t), 1, 0, 0)
+			ghRelayWantTotals(t, run.lines(t), 1, 0)
 		})
 	}
 }
@@ -521,7 +521,7 @@ func TestAnUnansweredRevalidationKeepsTheStoredAnswer(t *testing.T) {
 	if failed.code == 0 {
 		t.Fatal("unanswered upstream request succeeded")
 	}
-	ghRelayWantTotals(t, failed.lines(t), 0, 0, 0)
+	ghRelayWantTotals(t, failed.lines(t), 0, 0)
 	for path, before := range entries {
 		after, err := os.ReadFile(path)
 		if err != nil || !bytes.Equal(before, after) {
@@ -535,7 +535,7 @@ func TestAnUnansweredRevalidationKeepsTheStoredAnswer(t *testing.T) {
 	if run.code != 0 || run.stdout != ghRelayBody || len(requests) != 1 || requests[0].headers.Get("If-None-Match") != ghRelayETag {
 		t.Errorf("the cached validator was lost after a failed request: exit=%d stdout=%q requests=%+v", run.code, run.stdout, requests)
 	}
-	ghRelayWantTotals(t, run.lines(t), 0, 1, 0)
+	ghRelayWantTotals(t, run.lines(t), 0, 1)
 }
 
 // The relay stores an answer only after it has streamed the whole body to gh, under the

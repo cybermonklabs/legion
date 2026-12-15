@@ -78,6 +78,7 @@ go_library(
         "contract_20261209150614_retired-merger-retries.go",
         "contract_20261211120656_retired-activity.go",
         "contract_20261211144214_retired-owed-bridge.go",
+        "contract_20261215031312_gh-session-rest-budget-removed.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",

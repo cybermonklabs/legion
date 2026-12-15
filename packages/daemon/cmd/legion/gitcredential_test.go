@@ -359,7 +359,7 @@ func forkRequest(path string) string {
 
 // forkReadPane sets the environment the helper's fork read runs in: LEGION_GH_OWNERS_DIR names
 // root, GH_CONFIG_DIR names configDir, or nothing where configDir is "", and XDG_STATE_HOME names
-// a directory of the test's own for the fork read's session budget and call log.
+// a directory of the test's own for the fork read's call log.
 func forkReadPane(t *testing.T, root, configDir string) {
 	t.Helper()
 	t.Setenv("LEGION_GH_OWNERS_DIR", root)

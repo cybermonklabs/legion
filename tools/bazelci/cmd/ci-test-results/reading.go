@@ -1132,12 +1132,6 @@ func record(ctx context.Context, tool string, argv []string) int {
 		fmt.Fprintln(os.Stderr, "record:", errReadingStopped)
 		return 1
 	}
-	// A call the pod's own hourly REST budget refused is the pod's, not GitHub's answer: it is not
-	// recorded, so the resumed recording asks it again and records the answer.
-	if exit != 0 && strings.Contains(stderr.String(), "LEGION_GH_SESSION_REST_BUDGET") {
-		os.Stderr.Write(stderr.Bytes())
-		return exit
-	}
 	err := withLock(state, func() error {
 		if _, err := os.Stat(filepath.Join(state, stoppedMark)); err == nil {
 			return errReadingStopped

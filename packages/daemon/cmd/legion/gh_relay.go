@@ -230,31 +230,15 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	upstream.URL.User, upstream.URL.Fragment, upstream.URL.RawFragment = nil, "", ""
 	upstream.Close = false
 	ghRelayStripHopHeaders(upstream.Header)
-	reservation, err := r.owner.call.budget.reserve(upstream)
-	if err != nil {
-		if !ghBudgetRefused(err) {
-			panic(http.ErrAbortHandler)
-		}
-		r.owner.call.refuse(upstream)
-		ghBudgetResponse(w, err)
-		return
-	}
 	if err := ghRelayReplayable(upstream); err != nil {
-		reservation.finish(0)
 		r.failed(upstream, err)
 		panic(http.ErrAbortHandler)
 	}
 	cache := r.owner.cache.request(upstream, r.owner.call.cacheError)
 	if upstream.Context().Err() != nil {
-		reservation.finish(0)
 		panic(http.ErrAbortHandler)
 	}
 	response, err := r.transport.RoundTrip(upstream)
-	status := 0
-	if response != nil {
-		status = response.StatusCode
-	}
-	reservation.finish(status)
 	r.owner.call.observe(r.kind, upstream, response, err)
 	if err != nil {
 		r.failed(upstream, err)
