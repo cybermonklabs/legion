@@ -60,13 +60,14 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 			records := record.NewStore()
 			cfg := config.Config{Roles: []config.Role{{Name: "critic", Type: planwords.TypeReview}}}
 			if tc.unplanned {
-				// This case models a record from before plans were stored. seedIssueAt would
-				// create today's default plan for an implementing issue, so write the issue's
-				// standing directly and check that no plan exists.
+				// This case models a record from before plans were stored, which an older release left
+				// and today's next step of the issue gives its default plan: today's writer refuses an
+				// issue at implementing with no plan rows, so the row is written as that release wrote
+				// it, and the check below holds it to having no plan.
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
-						Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
-					if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Implementing}); err != nil {
+					if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
+						repo, default_branch, github_repo) values ($1, $1, 'CAPTURE', 'root', 'implementing', 1, 'in_progress', 'U', 0,
+						'acme/widgets', 'main', 'acme/widgets')`, key); err != nil {
 						return err
 					}
 					planned, err := records.HasPlan(ctx, tx, key, 1)

@@ -459,11 +459,6 @@ func TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast(t *testing.T) {
 		records := record.NewStore()
 		branchOf := map[string]string{}
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			if err := records.PutStanding(ctx, tx, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1",
-				Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"},
-				record.PhaseCopy{Phase: phase.Implementing}); err != nil {
-				return err
-			}
 			v := record.PlanVersion{Issue: "CAPTURE-1", Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 				GivenAt: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)}
 			tasks := []record.PlanTask{
@@ -477,6 +472,11 @@ func TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast(t *testing.T) {
 				{Issue: "CAPTURE-1", Generation: 1, Task: "b", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
 			}
 			if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+				return err
+			}
+			if err := records.PutStanding(ctx, tx, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1",
+				Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"},
+				record.PhaseCopy{Phase: phase.Implementing}); err != nil {
 				return err
 			}
 			for _, task := range []string{"b", "a"} {
