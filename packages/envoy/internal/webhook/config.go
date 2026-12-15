@@ -47,6 +47,8 @@ type GitHubWebhook struct {
 	// takes no claim away. Empty where the variable is unset or blank, where the listener marks no
 	// run. Only the listener may first mark a run; every writer preserves the stored mark for the
 	// same CheckRunID, including an absent mark. A run first found by Dispatch stays ordinary.
+	// It also names the App whose webhook the listener serves, the only webhook whose `status`
+	// deliveries it records (GitHubHandler): with the variable unset or blank, it records none.
 	// A value that is not a GitHub App id refuses the start.
 	MergeWindowAppID string
 	// RepositoryRenames is each repository GitHub renamed, as ENVOY_GITHUB_REPOSITORY_RENAMES

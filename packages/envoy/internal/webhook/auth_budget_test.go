@@ -51,7 +51,7 @@ var routes = []route{
 	{
 		name: "github",
 		handler: func(secret string, publisher Publisher, bodies *BodyBudget, _ ...HandlerOption) http.Handler {
-			return GitHubHandler(secret, "@legion", "", publisher, &mockRecorder{}, bodies)
+			return GitHubHandler(secret, "@legion", "", "", publisher, &mockRecorder{}, bodies)
 		},
 		request: func(secret string, body io.Reader, size int) *http.Request {
 			data, signed := readSigned(body, secret != "")
@@ -157,7 +157,7 @@ func TestSlackBodiesDrawFromTheBudgetGitHubBodiesDo(t *testing.T) {
 		)
 		bodies := NewBodyBudget(DefaultBodyBudget, nil)
 		pub := &mockPublisher{}
-		github := GitHubHandler(secret, "@legion", "", pub, &mockRecorder{}, bodies)
+		github := GitHubHandler(secret, "@legion", "", "", pub, &mockRecorder{}, bodies)
 		stall := make(chan struct{})
 		var senders []*testBody
 		for _, n := range []int{sent, sent, sent, 0} {
@@ -239,7 +239,7 @@ func TestADeliveryThatFindsNoRoomIsAnswered503AfterItsRoomWait(t *testing.T) {
 		pub := &mockPublisher{}
 		stall := make(chan struct{})
 		stallOnce := sync.OnceFunc(func() { close(stall) })
-		holder := GitHubHandler(secret, "@legion", "", pub, &mockRecorder{}, bodies)
+		holder := GitHubHandler(secret, "@legion", "", "", pub, &mockRecorder{}, bodies)
 		codes, done := serveUnsigned(holder, []*testBody{{remaining: githubMaxBody, stallAfter: 2 * budget, stall: stall}})
 		// A check that fails below still lets the holder end, and waits for it: a goroutine left
 		// blocked when the bubble's root ends panics the whole test binary.

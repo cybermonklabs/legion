@@ -21,11 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-// GitHub's `status` event names a commit and no pull request. Signed `status` deliveries through
-// the real webhook handler, wired to a listener's CI store over a CI evidence bucket on a NATS
-// server of the test's own, are each answered 200 once the head's evidence record holds what they
-// carry, and the store's revision loop publishes the record on the revisions stream, which a
-// durable reads as Dispatch's does. Before any pull request names the head:
+// GitHub's `status` event names a commit and no pull request. Signed `status` deliveries of the
+// App's webhook through the real webhook handler, wired to a listener's CI store over a CI evidence
+// bucket on a NATS server of the test's own, are each answered 200 once the head's evidence record
+// holds what they carry, and the store's revision loop publishes the record on the revisions
+// stream, which a durable reads as Dispatch's does. Before any pull request names the head:
 //
 //   - the revision carries the context's newest status, pending, whole: its id, context, state,
 //     created_at, target URL, description and creator, the delivery's sender; it is not complete,
@@ -55,14 +55,16 @@ func TestAStatusEventReachesItsHeadsEvidenceBeforeAPullRequestNamesTheHead(t *te
 	if err != nil {
 		t.Fatalf("open a writer of the buckets: %v", err)
 	}
-	const secret = "s"
-	handler := webhook.GitHubHandler(secret, "@legion", "", client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	const secret, app = "s", "901"
+	handler := webhook.GitHubHandler(secret, "@legion", "", app, client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	post := func(event, delivery, body string) {
 		t.Helper()
 		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(body))
 		req.Header.Set("X-GitHub-Delivery", delivery)
 		req.Header.Set("X-GitHub-Event", event)
 		req.Header.Set("X-Hub-Signature-256", sign(secret, []byte(body)))
+		req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
+		req.Header.Set("X-GitHub-Hook-Installation-Target-ID", app)
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
 		if rr.Code != 200 {

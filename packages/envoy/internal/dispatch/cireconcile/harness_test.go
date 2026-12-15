@@ -59,6 +59,10 @@ const (
 	otherApp          = 98765
 
 	webhookSecret = "cireconcile-secret"
+	// webhookApp is Dispatch's App, whose webhook the listener's handler serves, the only webhook
+	// whose `status` deliveries the listener records (webhook.GitHubHandler); serve sends each
+	// delivery with that webhook's hook target headers.
+	webhookApp = "123456"
 )
 
 // checksSubject is where the listener publishes the head's settlement: the owner and name GitHub
@@ -366,7 +370,7 @@ func (h *harness) startListener(options ...cistore.Option) {
 	cistore.StartSummaryLoop(loop, listener, h.bus, listenerDebounce, listenerTick,
 		metrics.New().NewGauge("held", ""), logging.NewWithWriter("loop", h.loopLogs))
 	h.listener = listener
-	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, listener, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, webhookApp, h.bus, listener, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 }
 
 // driveLoop moves the CI store's clock to the earliest moment armed on it when that moment is no
@@ -923,6 +927,8 @@ func (h *harness) serve(event, body, delivery string) (int, string) {
 	mac := hmac.New(sha256.New, []byte(webhookSecret))
 	mac.Write([]byte(body))
 	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	request.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
+	request.Header.Set("X-GitHub-Hook-Installation-Target-ID", webhookApp)
 	recorder := httptest.NewRecorder()
 	testwait.Returns(h.t, "the listener's webhook handler to answer the "+event+" delivery "+delivery, func() {
 		h.webhook.ServeHTTP(recorder, request)

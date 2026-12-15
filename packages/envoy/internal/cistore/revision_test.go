@@ -1267,7 +1267,7 @@ func TestTwoSlotsBackpressureAThirdHealthyRecordCommit(t *testing.T) {
 		}
 	}
 	const secret = "s"
-	gh := webhook.GitHubHandler(secret, "@legion", "", nil, r.store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	gh := webhook.GitHubHandler(secret, "@legion", "", "", nil, r.store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	handler := func(rr *httptest.ResponseRecorder, body []byte, delivery string) {
 		req := httptest.NewRequest("POST", "/webhook/github", bytes.NewReader(body))
 		req.Header.Set("X-GitHub-Delivery", delivery)

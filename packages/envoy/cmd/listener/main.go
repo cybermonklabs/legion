@@ -1191,7 +1191,9 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, opts ..
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
 		routes = append(routes, webhookRoute{path: "/webhook/github", recordsChecks: true, handler: func(publisher webhook.Publisher, ciStore *cistore.Store) http.Handler {
-			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies)
+			// The merge window's App is Dispatch's, whose webhook this route serves
+			// (webhook.GitHubWebhook.MergeWindowAppID): unset, no `status` delivery is recorded.
+			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, github.MergeWindowAppID, publisher, ciStore, bodies)
 		}})
 	}
 	if slack := cfg.Slack; slack != nil {

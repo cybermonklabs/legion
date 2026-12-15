@@ -105,9 +105,15 @@ var (
 // App can hold a head, GitHub Actions' or one naming no App (contracts.GithubSuiteCanHold). That
 // App is the signed body's check_suite.app.id, never the delivery's target headers: the signature
 // does not cover them, and one signed suite can reach the listener through several Apps' webhooks
-// or a repository's, so the webhook that delivered it cannot say whose suite it is. Each handler
-// remembers the failed deliveries it has logged (failedDeliveries).
-func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget) http.HandlerFunc {
+// or a repository's, so the webhook that delivered it cannot say whose suite it is.
+// webhookAppID is the id of the App whose webhook the listener serves, Dispatch's: a `status`
+// delivery is recorded only where that App's webhook delivered it (githubAppWebhook), which is
+// the webhook an operator subscribes to `status` to turn statuses on and the one whose failed
+// deliveries Dispatch's redelivery sweep asks GitHub for again (internal/dispatch/redeliver). A
+// `status` delivery of any other webhook, and every one while webhookAppID is empty, is answered
+// 200 as ignored, recorded nowhere and published nowhere. Each handler remembers the failed
+// deliveries it has logged (failedDeliveries).
+func GitHubHandler(secret, mentionTrigger, verdictAppID, webhookAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -198,9 +204,10 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				logRecorded(sha, "", "")
 			}
 		}
-		// A commit status names a commit and no pull request. It is recorded on its head before the
-		// delivery is answered, and published nowhere (contracts.GithubEnvelopes).
-		if event == "status" {
+		// A commit status names a commit and no pull request, and is published nowhere
+		// (contracts.GithubEnvelopes). One the App's webhook delivered is recorded on its head
+		// before the delivery is answered; any other goes on below, where nothing records it.
+		if event == "status" && githubAppWebhook(targetType, targetID, webhookAppID) {
 			recorded := 0
 			if observation, ok := contracts.GithubStatusEventObservation(payload); ok {
 				if err := ci.RecordStatus(answer, observation); err != nil {
@@ -300,6 +307,15 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	}
+}
+
+// githubAppWebhook reports whether a delivery's hook target headers, targetType and targetID,
+// name the webhook of the App appID: GitHub names there the resource whose webhook sent the
+// delivery, integration and the App's id for an App's webhook, a repository and its id for a
+// repository's. The signature does not cover those headers, but a forged pair can only make the
+// listener record a status GitHub signed. An empty appID names no App.
+func githubAppWebhook(targetType, targetID, appID string) bool {
+	return appID != "" && targetType == "integration" && targetID == appID
 }
 
 // publishResult is how a `github published` line names the stream's answer to one publish:

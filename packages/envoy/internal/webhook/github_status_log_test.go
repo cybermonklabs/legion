@@ -11,14 +11,14 @@ import (
 	"testing"
 )
 
-// A signed `status` delivery whose CI store fails is answered 503 and logs, beside its identity,
-// the counted failure line alone. Its redelivery, stored, logs what each successful CI store logs:
-// one `github recorded` line, whose status is the commit status's state, and a `ci-recorded`
-// outcome of one record. Neither delivery publishes anything.
+// A signed `status` delivery through the App's webhook whose CI store fails is answered 503 and
+// logs, beside its identity, the counted failure line alone. Its redelivery, stored, logs what
+// each successful CI store logs: one `github recorded` line, whose status is the commit status's
+// state, and a `ci-recorded` outcome of one record. Neither delivery publishes anything.
 func TestAStatusRedeliveredAfterAFailedStoreLogsItsRecordAndOutcome(t *testing.T) {
 	logged := captureLog(t)
 	recorder, publisher := &failNthCIRecorder{failAt: 1}, &mockPublisher{}
-	handler := GitHubHandler("s", "@legion", "", publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+	handler := GitHubHandler("s", "@legion", "", "101", publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil))
 	body, err := json.Marshal(githubFixture(t, "status-example"))
 	if err != nil {
 		t.Fatal(err)
@@ -31,6 +31,7 @@ func TestAStatusRedeliveredAfterAFailedStoreLogsItsRecordAndOutcome(t *testing.T
 		req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
 		req.Header.Set("X-GitHub-Delivery", "status-delivery")
 		req.Header.Set("X-GitHub-Event", "status")
+		req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
 		req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "101")
 		req.Header.Set("X-Hub-Signature-256", githubSign("s", body))
 		response := httptest.NewRecorder()

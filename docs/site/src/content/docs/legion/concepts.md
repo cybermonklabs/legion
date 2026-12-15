@@ -651,8 +651,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   on the default steps), and moves the issue nowhere; in `merging` the merge and what breaks it are the merger's. The
   message names the head's commit statuses too, each with its state: Dispatch reads them from
   GitHub for each open head where its GitHub App holds Commit statuses, and, where that App's
-  webhook is subscribed to GitHub's status event, Envoy's listener writes each status the event
-  reports on the head into the record of each pull request it holds at that head, unless the event
+  webhook is subscribed to GitHub's status event and Envoy's listener names that App in
+  `ENVOY_MERGE_WINDOW_APP_ID`, the listener writes each status that webhook reports on the head
+  into the record of each pull request it holds at that head, unless the event
   lists one to nine branches that contain the head and none is at it, so a status that changes after the head settled settles it again. A red is for those roles to decide on — re-run a check that failed on
   itself, fix code that is at fault, or wait — and for GitHub to hold the merge over, under the base
   branch's own required checks, which Legion reads only to decide whether a conflicting head needs

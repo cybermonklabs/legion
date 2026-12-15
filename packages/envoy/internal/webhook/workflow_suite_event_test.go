@@ -27,7 +27,7 @@ func TestAWorkflowRunRecordsItsSuitesEvent(t *testing.T) {
 					rec.suiteErr = errors.New("evidence storage refused the write")
 				}
 				pub := &mockPublisher{}
-				handler := GitHubHandler("s", "@legion", "", pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
+				handler := GitHubHandler("s", "@legion", "", "", pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
 				req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
 				req.Header.Set("X-GitHub-Delivery", "workflow-suite-event")
 				req.Header.Set("X-GitHub-Event", "workflow_run")
