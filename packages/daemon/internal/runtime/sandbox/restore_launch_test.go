@@ -39,8 +39,12 @@ func TestATodosRelaunchTellsItsRoleToRestoreTheSavedWork(t *testing.T) {
 	}
 
 	next.Generation, next.BootToken, next.RestoreSavedWork = 3, "boot-tester-g3", true
-	if _, err := g.r.Resume(g.ctx, &kept, next); err != nil {
+	third, err := g.r.Resume(g.ctx, &kept, next)
+	if err != nil {
 		t.Fatalf("Resume generation 3 with the restore: %v", err)
+	}
+	if third.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("generation 3 moved from pod %s to %s, want its pod kept", loc.Sandbox.PodUID, third.Sandbox.PodUID)
 	}
 	start = lastStart(t, g, workerToken)
 	if got := startEnv(start)[shimwire.RestoreSavedWorkEnv]; start.Generation != 3 || got != "1" {
