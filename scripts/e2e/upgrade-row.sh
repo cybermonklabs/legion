@@ -511,7 +511,7 @@ run_case_A() {
   anchor A0
   gen1=$(generation)
   stop_daemon A_daemon_old
-  claude_pid=$(jq -s -r --arg i "$issue" '[.[] | select(.kind == "start" and .issue == $i and .session != null)] | last | .pid // empty' "$evidence/processes.jsonl")
+  claude_pid=$(jq -R -s -r --arg i "$issue" '[split("\n")[] | fromjson? | select(.kind == "start" and .issue == $i and .session != null)] | last | .pid // empty' "$evidence/processes.jsonl")
   note "the old daemon is down; the pane's Claude Code ${claude_pid:-?} runs on: $( [ -n "$claude_pid" ] && kill -0 "$claude_pid" 2>/dev/null && echo alive || echo NOT FOUND)"
   s1=$(token_of A S1)
   delay "$s1" 45000
@@ -612,7 +612,7 @@ after_relaunch() {
   collect
   end_case "${case_name}_daemon_head"
 }
-pane_claude() { jq -s -c --arg i "$issue" '[.[] | select(.kind == "start" and .issue == $i and .session != null)] | last' "$evidence/processes.jsonl"; }
+pane_claude() { jq -R -s -c --arg i "$issue" '[split("\n")[] | fromjson? | select(.kind == "start" and .issue == $i and .session != null)] | last' "$evidence/processes.jsonl"; }
 
 run_case_C() {
   local s1 s2 claude pid
