@@ -68,9 +68,9 @@ module ci_fold_core {
   // provenance is 0 for source-established state, or the earliest bridge version of an unknown
   // in-progress display's queued lower bound. Such a lower bound establishes no source status.
   // full retains the last full source row while held; an unknown run's full row stays ABSENT.
-  // read is the resolving read time (0 for a webhook); seq stamps a completion or unresolved state.
-  // Guards (guard, covered) never enter revisions.
-  type Run = { status: int, conclusion: str, unresolved: bool, read: int, seq: int,
+  // read is the resolving read time (0 for a webhook) and boundary that read's boundary; seq stamps
+  // a completion or unresolved state. Guards (guard, covered) never enter revisions.
+  type Run = { status: int, conclusion: str, unresolved: bool, read: int, boundary: int, seq: int,
     provenance: int, held: bool, full: RunText, guard: int, covered: bool }
   // An observation (read 0) or a read answer of one run, as CompareRun takes it.
   type Incoming = { status: int, conclusion: str, read: int, boundary: int }
@@ -80,7 +80,9 @@ module ci_fold_core {
   // highest check-run id the record holds (cievidence.NewestRunOfName), 0 for none.
   // `carriedConflicts` keeps, by run id and exact conclusion, each pull request's concluded value
   // the series took as a conflict of its run (carryConcluded), so bridging it again changes
-  // nothing, also after a read settles the run.
+  // nothing, also after a read settles the run. `first` is the version of the series' first commit
+  // (S1). `bridged` holds each pull request whose record a committing change of the series bridged
+  // or wrote: a legacy record of any other is Option X's after that first commit.
   type Record = {
     present: bool,
     series: int,
@@ -89,6 +91,8 @@ module ci_fold_core {
     complete: bool,
     readAsked: bool,
     carriedConflicts: Set[ConcludedRun],
+    first: int,
+    bridged: Set[int],
   }
   // A read of the whole head: its read time, its snapshot boundary (the head sequence when it
   // began) and GitHub's state of each run then.
@@ -165,7 +169,7 @@ module ci_fold_core {
     read: { time: 0, boundary: 0, answer: IDS.mapBy(_ => NOT_CREATED) },
   }
   pure val NO_RUN_TEXT: RunText = { status: ABSENT, conclusion: NONE, unresolved: false }
-  pure val NOT_HELD: Run = { status: ABSENT, conclusion: NONE, unresolved: false, read: 0, seq: 0,
+  pure val NOT_HELD: Run = { status: ABSENT, conclusion: NONE, unresolved: false, read: 0, boundary: 0, seq: 0,
     provenance: 0, held: false, full: NO_RUN_TEXT, guard: 0, covered: false }
   pure val NO_ENTRY: Entry = { id: 0, conclusion: NONE, unresolved: false }
   pure val NO_PROJECTED: Projected = { id: 0, status: ABSENT, conclusion: NONE, guarded: false }
@@ -184,9 +188,11 @@ module ci_fold_core {
     complete: false,
     readAsked: false,
     carriedConflicts: Set(),
+    first: 0,
+    bridged: Set(),
   }
 
-  pure def newRecord(series: int): Record = { ...noRecord(series), present: true }
+  pure def newRecord(series: int, first: int): Record = { ...noRecord(series), present: true, first: first }
 
   // A sparse source advance still counts for working source order, projection and settlement.
   // Revisions retain the whole last full row while held; without one the run stays ABSENT.
@@ -234,9 +240,9 @@ module ci_fold_core {
   pure def takeSource(held: Run, incoming: Incoming, at: int): Run = {
     val order = compareRun(held, incoming)
     if (order == NEWER and incoming.status < COMPLETED)
-      { ...held, status: incoming.status, conclusion: NONE, unresolved: false, read: 0, seq: 0, provenance: 0 }
+      { ...held, status: incoming.status, conclusion: NONE, unresolved: false, read: 0, boundary: 0, seq: 0, provenance: 0 }
     else if (order == NEWER)
-      { ...held, status: COMPLETED, conclusion: incoming.conclusion, unresolved: false, read: incoming.read, seq: at, provenance: 0 }
+      { ...held, status: COMPLETED, conclusion: incoming.conclusion, unresolved: false, read: incoming.read, boundary: incoming.boundary, seq: at, provenance: 0 }
     else if (order == UNRESOLVED and not(held.unresolved))
       { ...held, unresolved: true, seq: at }
     else if (order == EQUAL and incoming.status != ABSENT and held.provenance > 0)
@@ -253,7 +259,7 @@ module ci_fold_core {
     else if (order == EQUAL and incoming.read == 0 and held.provenance == 0) taken
     else if (order == NEWER or order == EQUAL) {
       val confirmed = if (held.held and incoming.read > 0 and incoming.status == COMPLETED)
-        { ...taken, read: incoming.read } else taken
+        { ...taken, read: incoming.read, boundary: incoming.boundary } else taken
       { ...confirmed, held: false, full: runText(confirmed) }
     }
     else if (not(taken.held)) { ...taken, full: runText(taken) }
@@ -284,9 +290,11 @@ module ci_fold_core {
   pure def anyHeld(runs: int -> Run): bool = IDS.exists(id => runs.get(id).held)
 
   // The series holds proof of a run where it holds the run unresolved, holds a read answer's state
-  // of it, or holds a guard record of it, live or cleared: a marker or a record the build before
-  // wrote then seeds no guard of it.
-  pure def proven(held: Run): bool = held.unresolved or held.read > 0 or held.guard > 0 or held.covered
+  // of it at a boundary that covers the constraint's version `v`, or holds a guard record of it,
+  // live or cleared: a marker or a record the build before wrote then seeds no guard of it. A read
+  // below `v` began before the constraint and cannot show what it imports.
+  pure def proven(held: Run, v: int): bool =
+    held.unresolved or (held.read > 0 and held.boundary >= v) or held.guard > 0 or held.covered
 
   // A run the record holds unresolved or guarded: every projection of it is in progress, with no
   // conclusion. No run of id 0.
@@ -314,7 +322,7 @@ module ci_fold_core {
 
   // Display imports never advance known source state. Markers independently seed guards; genuine
   // sparse completed or pre-start entries remain source facts even while held for full fields.
-  pure def bridgeEntry(r: Record, e: Projected, guard: bool, at: int): Record =
+  pure def bridgeEntry(r: Record, e: Projected, guard: bool, v: int, at: int): Record =
     if (e.id == 0) r
     else {
       val current = r.runs.get(e.id)
@@ -322,25 +330,33 @@ module ci_fold_core {
       val taken =
         if (e.status == IN_PROGRESS and e.conclusion == NONE) importDisplay(current, at)
         else importRun(current, incoming, at)
-      val held = if (guard and not(proven(taken))) { ...taken, guard: at } else taken
+      val held = if (guard and not(proven(taken, v))) { ...taken, guard: at } else taken
       val named = namedRun(r, e.id)
       if (held == r.runs.get(e.id) and named == r.named) r
       else { ...r, runs: r.runs.set(e.id, held), named: named, complete: r.complete and not(held.held), readAsked: true }
     }
 
-  // Bridge the latest persisted projection of one pull request, not the last published
-  // settlement: the name's entry, then the other App's run. The marker guards each run it holds.
-  // All in-progress empty-conclusion entries are displays, including a legacy carry with no
-  // marker. Without active evidence, Option X independently guards every legacy entry.
-  pure def bridgeProjection(r: Record, o: Projection, at: int, active: bool): Record = {
-    val optionX = o.legacy and not(active)
+  // Bridge the latest persisted projection of pull request p, not the last published settlement:
+  // the name's entry, then the other App's run. The marker guards each run it holds. All
+  // in-progress empty-conclusion entries are displays, including a legacy carry with no marker.
+  // Option X independently guards every entry of a legacy record without active evidence, and of
+  // one after the series' first commit whose pull request no committing change of the series
+  // bridged or wrote. A marker and the first commit's records constrain at S1; a later record
+  // constrains at the version that bridges it, so only a read at or above that proves its runs.
+  pure def bridgeProjection(r: Record, p: int, o: Projection, at: int, active: bool): Record = {
+    val late = active and not(r.bridged.contains(p))
+    val optionX = o.legacy and (not(active) or late)
+    val v = if (o.legacy and late) at else r.first
     val named: Projected = { id: o.id, status: o.status, conclusion: o.conclusion, guarded: o.guarded }
-    bridgeEntry(bridgeEntry(r, named, o.guarded or optionX, at), o.other, o.other.guarded or optionX, at)
+    bridgeEntry(bridgeEntry(r, named, o.guarded or optionX, v, at), o.other, o.other.guarded or optionX, v, at)
   }
 
   // The bridge of every pull request's record of the head, in PR order 1 then 2.
   pure def bridgedRecord(r: Record, ps: int -> Projection, at: int, active: bool): Record =
-    bridgeProjection(bridgeProjection(r, ps.get(1), at, active), ps.get(2), at, active)
+    bridgeProjection(bridgeProjection(r, 1, ps.get(1), at, active), 2, ps.get(2), at, active)
+
+  // The pull requests whose record exists: each change that reads the head's records bridges them.
+  pure def withRecords(ps: int -> Projection): Set[int] = PULL_REQUESTS.filter(p => ps.get(p) != NO_PROJECTION)
 
   // A pull request's stored concluded value meets the series' run of its id after the change's
   // own input, so a completion of that run in the same change meets it too. It is no source
@@ -380,7 +396,7 @@ module ci_fold_core {
   // (RecordPartialAnswer), leaves it not complete. A read answer where the store holds no record
   // starts a new series. A run it leaves unresolved or guarded asks another read.
   pure def answerRecord(r: Record, rd: Read, ps: int -> Projection, at: int, whole: bool): Record = {
-    val base = bridgedRecord(if (r.present) r else newRecord(r.series + 1), ps, at, r.present)
+    val base = bridgedRecord(if (r.present) r else newRecord(r.series + 1, at), ps, at, r.present)
     val runs = IDS.mapBy(id => clearGuard(takeRun(base.runs.get(id), {
       status: rd.answer.get(id).status,
       conclusion: rd.answer.get(id).conclusion,
@@ -398,7 +414,7 @@ module ci_fold_core {
   // a cause newer than its boundary: what its own bridge took in, or a version committed after the
   // read began (`last`, the head sequence before this change).
   pure def unreadableRecord(r: Record, rd: Read, ps: int -> Projection, last: int, at: int): Record = {
-    val before = if (r.present) r else newRecord(r.series + 1)
+    val before = if (r.present) r else newRecord(r.series + 1, at)
     val base = carriedRecord(bridgedRecord(before, ps, at, r.present), ps, at)
     val newer = base != before or last > rd.boundary
     { ...base, complete: false, readAsked: newer and base.readAsked }
@@ -728,15 +744,18 @@ module ci_fold_core {
   }
 
   // Commits r as the head's next version: the head sequence grows by one and never restarts, and
-  // the version's text is frozen in an owed revision. A change waits while two are owed.
+  // the version's text is frozen in an owed revision. A change waits while two are owed. The series
+  // counts each pull request whose record the change bridged, and the lowest-numbered one it names:
+  // a webhook's change writes one record for each listed pull request, and only the first commits.
   action commit(r: Record, rs: Reads, prs: Set[int]): bool = {
     val ps = project(projections, prs, r, github.shared)
     val generations = normalizeGenerations(rearmProjections(settlements, projections, ps, legacySettlements), legacySettlements)
+    val written = prs.filter(p => prs.forall(q => p <= q))
     all {
       seq < MAX_SEQ,
       sender.owed.length() < SLOTS,
       github' = github,
-      record' = r,
+      record' = { ...r, bridged: r.bridged.union(withRecords(projections)).union(written) },
       seq' = seq + 1,
       reached' = reach(reached, r),
       reads' = rs,
@@ -751,7 +770,7 @@ module ci_fold_core {
 
   // Every observation-created series is incomplete and asks a whole read, including queued.
   action recreate(o: Observation): bool = {
-    val r = carriedRecord(observeRecord(bridgedRecord(newRecord(record.series + 1), projections, seq + 1, false), o, seq + 1), projections, seq + 1)
+    val r = carriedRecord(observeRecord(bridgedRecord(newRecord(record.series + 1, seq + 1), projections, seq + 1, false), o, seq + 1), projections, seq + 1)
     all {
       not(record.present),
       github.inflight.contains(o),
@@ -1039,8 +1058,8 @@ module ci_fold_core {
     if (not(pass.valid)) { pass: pass, wrote: false }
     else {
       val active = pass.evidence.present
-      val base = if (active) pass.evidence else newRecord(pass.evidence.series + 1)
-      val trial = carryConcluded(bridgeProjection(base, o, pass.sequence + 1, active), o.concluded, pass.sequence + 1)
+      val base = if (active) pass.evidence else newRecord(pass.evidence.series + 1, pass.sequence + 1)
+      val trial = carryConcluded(bridgeProjection(base, p, o, pass.sequence + 1, active), o.concluded, pass.sequence + 1)
       if (trial != pass.evidence or gated(pass.evidence, o) or requiresRestore(pass.evidence, o, shared)) {
         val r = carriedRecord(bridgedRecord(base, pass.projections, pass.sequence + 1, active), pass.projections, pass.sequence + 1)
         val ps = project(pass.projections, Set(p), r, shared)
@@ -1049,7 +1068,7 @@ module ci_fold_core {
         val nextPass =
           if (r == pass.evidence) { ...pass, projections: ps, settlements: ss }
           else {
-            evidence: r,
+            evidence: { ...r, bridged: r.bridged.union(withRecords(pass.projections)) },
             sequence: pass.sequence + 1,
             reached: reach(pass.reached, r),
             sender: { ...pass.sender, owed: pass.sender.owed.append({ series: r.series, seq: pass.sequence + 1, text: text(r) }) },
@@ -2389,20 +2408,24 @@ module ci_fold {
           { pull: 1, published: { generation: 2, entry: { id: 2, conclusion: core::FAILURE, unresolved: false } } })
         and core::settlements.get(1).published.generation == 2 and core::neverBackward)
 
-  // Equal legacy entries still need one deferred schema/ext restoration under active evidence.
+  // Equal legacy entries still need one deferred schema/ext restoration under active evidence. The
+  // series' first commit writes PR 1's record, so the build before's later write of it is no late
+  // record for Option X.
   run anEqualLegacyRestoreDefersWithoutRearmingTest =
     core::init
+      .then(core::recreate(core::QUEUED_1))
       .then(core::advance(1))
       .then(core::advance(1))
       .then(core::startRead)
       .then(core::answerReadOf(1))
       .then(core::legacyWrite(1, core::completed(1, core::SUCCESS)))
+      .expect(core::settlements.get(1).generation == 2)
       .then(core::publishSettlements)
-      .expect(core::seq == 1 and not(core::projections.get(1).legacy)
-        and core::settlements.get(1).generation == 1 and not(core::settlements.get(1).claim.present)
+      .expect(core::seq == 2 and not(core::projections.get(1).legacy)
+        and core::settlements.get(1).generation == 2 and not(core::settlements.get(1).claim.present)
         and core::settlements.get(1).published == core::NO_PUBLISHED and core::settlementEmissions == List())
       .then(core::publishSettlements)
-      .expect(core::settlements.get(1).published.generation == 1 and core::neverBackward)
+      .expect(core::settlements.get(1).published.generation == 2 and core::neverBackward)
 
   // A renewed claim rechecks authorization after an expiry bridge; a preserved H/C still emits.
   run aRenewedClaimPublishesAfterAHashPreservingBridgeTest =
@@ -2555,6 +2578,67 @@ module ci_fold {
       .expect(core::seq == 4 and core::record.runs.get(1).status == core::COMPLETED and not(core::record.runs.get(1).unresolved)
         and core::record.carriedConflicts == Set() and core::projections.get(1).concluded == { id: 1, conclusion: core::SUCCESS }
         and core::settlements.get(1).generation == 2 and core::neverBackward)
+
+  // A read answer makes the series and bridges no pull request's record, since none exists. The
+  // build before then writes PR 1's record, which no committing change of the series bridged or
+  // wrote, so the next commit that bridges it guards its run (Option X) and asks a read, although
+  // the series holds active evidence. The guard enters at g+1; the covering read and the next
+  // write complete it at g+2, and the run passes then.
+  run aLegacyRecordFirstBridgedAfterTheFirstCommitIsGuardedTest =
+    core::init
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .expect(core::seq == 1 and core::record.present and core::record.runs.get(1).status == core::QUEUED
+        and core::record.runs.get(1).read == 0 and core::projections.get(1) == core::NO_PROJECTION
+        and core::record.first == 1 and core::record.bridged == Set())
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::legacyWrite(1, core::completed(1, core::SUCCESS)))
+      .expect(core::projections.get(1).legacy and core::settlements.get(1).generation == 1)
+      .then(core::observe(core::QUEUED_1))
+      .expect(core::seq == 2 and core::record.runs.get(1).guard == 2 and core::record.runs.get(1).status == core::COMPLETED
+        and core::record.runs.get(1).held and core::record.readAsked
+        and core::projections.get(1).status == core::IN_PROGRESS and core::projections.get(1).guarded
+        and not(core::projections.get(1).legacy) and core::settlements.get(1).generation == 2
+        and core::record.bridged == Set(1))
+      .then(core::publishRevision)
+      .then(core::startRead)
+      .then(core::answerReadOf(2))
+      .expect(core::seq == 3 and core::record.runs.get(1).guard == 0 and core::record.runs.get(1).covered
+        and not(core::record.runs.get(1).held) and not(core::record.readAsked) and core::settlements.get(1).generation == 2)
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .expect(core::seq == 3 and core::projections.get(1).status == core::COMPLETED and core::settlements.get(1).generation == 3)
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published == { generation: 3, entry: { id: 1, conclusion: core::SUCCESS, unresolved: false } }
+        and core::neverBackward and core::settlementGroupsSafe)
+
+  // The series' first commit writes PR 1's record; a read begun at that version answers run 1's
+  // completion, at a boundary at or above S1 but below the version that later bridges PR 2's
+  // record. The build before writes that record, the run's first constraint after the read: the
+  // read is no proof of it, so the bridge guards the run and asks a read, and only a read whose
+  // boundary covers the guard clears it.
+  run anOldReadIsNoProofForALateRecordTest =
+    core::init
+      .then(core::recreate(core::QUEUED_1))
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .expect(core::seq == 2 and core::record.runs.get(1).status == core::COMPLETED and core::record.runs.get(1).read == 1
+        and core::record.runs.get(1).guard == 0 and not(core::record.readAsked)
+        and core::record.runs.get(1).boundary == 1 and core::record.first == 1 and core::record.bridged == Set(1))
+      .then(core::listOnSecondPullRequest)
+      .then(core::legacyWrite(2, core::completed(1, core::SUCCESS)))
+      .then(core::publishRevision)
+      .then(core::observe(core::QUEUED_1))
+      .expect(core::seq == 3 and core::record.runs.get(1).guard == 3 and core::record.readAsked
+        and core::PULL_REQUESTS.forall(p => core::projections.get(p).status == core::IN_PROGRESS and core::projections.get(p).guarded)
+        and core::record.bridged == Set(1, 2) and core::neverBackward)
+      .then(core::publishRevision)
+      .then(core::startRead)
+      .then(core::answerReadOf(2))
+      .expect(core::seq == 4 and core::record.runs.get(1).guard == 0 and core::record.runs.get(1).covered
+        and not(core::record.readAsked) and core::neverBackward)
 }
 
 // TLC sees only this instance, with jointly ranked live names and constant diagnostics.

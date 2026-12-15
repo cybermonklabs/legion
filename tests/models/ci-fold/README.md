@@ -37,8 +37,8 @@ Normalizing after each raw update relates the two interpretations in both direct
 Concrete scripts keep their literal generation assertions, including 1..6 and exact `g+1`/`g+2`; replay must never use finite ranks.
 `timeClass` is not a generation name: normalization leaves every projection's class unchanged and still ranks only `(C,P,L)` jointly, renaming a present `claim.gen` with the same ranking.
 The class-only rule moves only `C`, by one raw step and never twice in one write, so `C` stays the greatest live name and I1 and K=P below still hold.
-The stored concluded value and the series' kept carried-conflict entries are not generation names either: normalization leaves them unchanged and still ranks only `(C,P,L)`.
-A concluded change moves only `C`, by the same one raw step of `rearmProjections`, so I1 and K=P still hold.
+The stored concluded value, the series' kept carried-conflict entries, its bridged set, S1 and each run's read boundary are not generation names either: normalization leaves them unchanged and still ranks only `(C,P,L)`.
+A concluded change moves only `C`, by the same one raw step of `rearmProjections`; the other four change only which guards and carried conflicts the evidence takes, whose projections re-arm through that same step, so I1 and K=P still hold.
 
 ### Claims and the inductive generation argument
 
@@ -193,16 +193,25 @@ Each contains the highest-id run of the name and, for a shared name, the other A
 
 The per-projection `guarded` flags represent `ext.unresolved_runs`: only projected run ids that evidence held unresolved or guarded, with no saved conclusion.
 The series holds each run's guard version (`guard`, zero when no live guard) and whether a read cleared a guard (`covered`).
-A live or cleared guard, an unresolved run or an established read answer proves the run within the series.
+Each run also keeps the boundary of the read whose time `read` keeps, and the record keeps `first`, the version of the series' first commit (S1).
+A live or cleared guard, an unresolved run, or a read answer at a boundary at or above the constraint's version proves the run within the series.
+
+The record keeps `bridged`, the pull requests whose record a committing change of the series bridged or wrote; it goes with the series.
+A committing change adds each pull request whose record it bridged.
+A committing `recreate` or `observe` also adds the lowest-numbered listed pull request, which the replay writes first: `observe` calls `Record` once for each listed pull request in order, and only the first call commits.
+An answer commit names no pull request, and a summary commit names only the claimed one, whose record it bridges, so each adds only what it bridged.
+Go records a written key only after that record write commits; the model takes the commit and the record write in one step, with no crash between them, so it adds the key in that step, and the crash and lost-race cases are Go's rows.
 
 The bridge seeds a guard at its current version only if the series has no proof of the run:
 
-- For a run whose id is in the PR record's marker.
-- For every run bridged from a legacy record with no active evidence, completed runs included (Option X).
+- For a run whose id is in the PR record's marker; the constraint's version is S1.
+- For every run bridged from a legacy record with no active evidence, completed runs included (Option X); the constraint's version is S1.
+- For every run bridged from a legacy record, after the series' first commit, of a pull request not in `bridged` (Option X's second trigger, `o.legacy and (not(active) or not(bridged.contains(p)))`); the constraint's version is the version that bridges it.
 
+A read below the constraint's version began before the record it imports was bridged, so it is no proof of that record.
 Seeding a guard commits a version and asks a read.
 A stale marker within a series seeds nothing, commits nothing and asks nothing.
-Expiry removes guard records, so surviving markers and legacy records re-stamp at the next series' first version.
+Expiry removes guard records and `bridged`, so surviving markers and legacy records re-stamp at the next series' first version.
 A pre-expiry read cannot clear that new guard.
 Only an answer containing the run with boundary at or above the guard version clears it.
 A partial answer containing the run can clear it while the head stays incomplete.
@@ -273,7 +282,7 @@ Restoring legacy `ext` with matching groups advances nothing; restoring differen
 Marker-only changes and repeated writes advance nothing.
 A write that changes only the primary time class follows `classRearms` (below).
 With active evidence the measured restore republishes at prior + 1.
-Without active evidence guard entry is prior + 1, repeated guarded writes and a bare answer stay there, and release and publication are prior + 2.
+Without active evidence, and for a legacy record the series first bridges after its first commit, guard entry is prior + 1, repeated guarded writes and a bare answer stay there, and release and publication are prior + 2.
 The published entry remains separate from the projection; an outstanding claim retains its own generation through re-arms.
 
 `legacyCarryMasked(p)` models a metadata-only write by the build before.
@@ -330,7 +339,7 @@ Skipped primaries, the whole-read hold, partial and unreadable answers against t
 | State | Meaning |
 | --- | --- |
 | `github` | Source run states, the one conclusion change, all observations, listed PRs and whether the name has two Apps. |
-| `record` | Current evidence series, working source fields, provenance, holds, last full rows, guards, name's run, completeness, read ask and kept carried-conflict entries. |
+| `record` | Current evidence series, its first version (S1), working source fields, provenance, holds, last full rows, each run's read time and boundary, guards, name's run, completeness, read ask, kept carried-conflict entries and the pull requests its committing changes bridged or wrote. |
 | `seq` | Last committed head version, retained across expiry. |
 | `reached` | Highest genuine source statuses and resolved failures reached in the current series, and the name's highest id/source status. |
 | `reads` | Number of reads begun and at most one pending snapshot, its time and source boundary. |
@@ -422,7 +431,7 @@ A read omitting a held rerun keeps its genuine sparse source state, omits it fro
 | `optionXGenerationsMatchBothEvidenceBranchesTest` | Active restore emits FAILURE at P=3=L+1 and crashes with claim gen 3. After expiry frozen main first reclaims only to C=4/L=2, then settles in its next pass at L=4. The expired Option X branch guards at C=5=L+1 and completes/publishes FAILURE at P=6=L+2; repeats and the bare read add no generation. |
 | `identicalUnmarkedResendsDoNotEnableACrashTest` | Both PRs resend identical publications in order; raw unchanged resends cannot enable a crash, and nonsummary calls clear emissions. |
 | `aRestorationOnlyCrashPassEmitsNothingTest` | A stale derived record is restored and re-armed without emission; its raw changed pass still enables a crash, and the next pass publishes. |
-| `anEqualLegacyRestoreDefersWithoutRearmingTest` | Equal legacy-to-derived conversion defers once, with unchanged sequence/generation and no claim or emission. |
+| `anEqualLegacyRestoreDefersWithoutRearmingTest` | The series' first commit writes PR 1's record; the build before then writes run 1's completion into it (C=2), which a read already gave the evidence. The equal legacy-to-derived conversion defers once, with unchanged sequence/generation (2/2) and no claim or emission, and the next pass publishes at 2. |
 | `aRenewedClaimPublishesAfterAHashPreservingBridgeTest` | A derived projection surviving expiry renews and emits in the same pass when the bridge preserves H/C. |
 | `aRenewedClaimRefusalRetainsItsGenerationUntilReclaimTest` | A hash-changing pre-publish bridge retains the old claim; the next pass reclaims only and a later pass emits. |
 | `aReclaimBeforeAnEqualLegacyRestoreAdvancesOnceTest` | Reclaim plus equal legacy restoration is exactly +1 C, no new claim and no emission. |
@@ -430,6 +439,8 @@ A read omitting a held rerun keeps its genuine sparse source state, omits it fro
 | `aClaimedLegacyObserveOnlyReclaimsTest` | Frozen main's claimed pass only reclaims; its next unclaimed pass can publish and mark at C. |
 | `aLegacyPrimaryTimestampClearsOnRecreationTest` | After expiry a legacy in-progress write leaves PR 1's run 2 with a start time at C=3; recreation bridges it as a held display, so the derived entry has no time and another App's run 1, a class-only legacy-to-derived restore that advances C once to 4. |
 | `aConcludedOlderRunRearmsAQueuedPrimaryTest` | GitHub completes run 1 and creates rerun 2; the record is made from queued run 2 at C=1, then the older completed run 1 arrives: the entry stays queued but keeps run 1 as its concluded value, so C=2, as main's writer re-arms; the same run again and, after expiry, the carried value with queued run 2 and run 1 again keep the value and C=2. |
+| `aLegacyRecordFirstBridgedAfterTheFirstCommitIsGuardedTest` | A read answer makes the series and bridges no record; the build before then writes PR 1's record at C=1. The next commit bridges it with active evidence, and Option X's second trigger guards run 1 at that version and asks a read: guard entry at C=2, release by a covering read, completion at C=3 and publication at 3. |
+| `anOldReadIsNoProofForALateRecordTest` | The series' first commit writes PR 1's record; a read answers run 1 at boundary 1 (S1). The build before writes PR 2's record, and the commit at version 3 that bridges it guards run 1 at 3, since a read below 3 is no proof; a read at boundary 3 clears the guard. |
 
 No model-only trace establishes a production outcome.
 
@@ -439,7 +450,7 @@ No model-only trace establishes a production outcome.
 The manifest registers it as `go_tests` entry `replay` (`^TestTheFoldAgreesWithTheCIFoldModel$`) backing the hold property `foldAgrees`.
 All package tests run non-parallel.
 
-For the 16 deterministic schedules named in the plan, the adapter invokes the pinned `quint parse` (`--out` and `--source-map`) on the real `ci_fold.qnt`, verifies single-file closure and `ci_fold_core(NORMALIZE = false) as core`, preserves parsed argument expressions verbatim into single `val` bindings in generated `driver_<scheduleName>` modules, and writes one deterministic `tests/models/ci-fold/ci_fold_schedules.qnt` plus a copied `.github/ci-tools.yaml` inside a canonical `t.TempDir()` under a dedicated `t.Chdir` subtest so nothing is written into the checkout.
+For the 18 deterministic schedules named in the plan, the adapter invokes the pinned `quint parse` (`--out` and `--source-map`) on the real `ci_fold.qnt`, verifies single-file closure and `ci_fold_core(NORMALIZE = false) as core`, preserves parsed argument expressions verbatim into single `val` bindings in generated `driver_<scheduleName>` modules, and writes one deterministic `tests/models/ci-fold/ci_fold_schedules.qnt` plus a copied `.github/ci-tools.yaml` inside a canonical `t.TempDir()` under a dedicated `t.Chdir` subtest so nothing is written into the checkout.
 Each schedule asserts exact trace length `executableSteps + 1`, resolves `...Of(t)` helper picks against the unique pre-state pending read of time `t`, and compares `mbtStep` against the driver's independently exported `expectedCall`.
 Outside that subtest, sampled replay runs the unchanged concrete domain (`ci_fold`, seed `0x51ae`, 12 traces, 200 samples, 20 steps), requiring all 20 leaves (`init` and all 19 protocol leaves) and an observation of run 1 while run 2 is completed.
 
