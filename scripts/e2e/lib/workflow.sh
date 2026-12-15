@@ -292,7 +292,9 @@ run_pull_requests() {
 # the listing's stdout is parsed: gh can write to stderr on a listing that succeeds (the devbox shim
 # names an inherited GH_TOKEN on every call), and a word of that line would become a
 # `gh pr close <word>`, which gh reads as a branch name. The listing's stderr, its reason on a
-# failure included, goes to the caller's stderr.
+# failure included, goes to the caller's stderr. The close names its command before -R: the devbox
+# shim's leak check refuses a call that changes GitHub when an option comes before the command,
+# since it cannot read what such a call targets, and passes a read with one.
 close_run_pull_requests() {
   local prs pr out refused=0
   prs=$(run_pull_requests) || {
@@ -300,7 +302,7 @@ close_run_pull_requests() {
     return 1
   }
   for pr in $prs; do
-    if out=$(gh -R "$repo" pr close "$pr" --delete-branch 2>&1); then
+    if out=$(gh pr close "$pr" -R "$repo" --delete-branch 2>&1); then
       printf 'closed %s#%s and deleted its branch\n' "$repo" "$pr"
     elif [ "$(gh -R "$repo" pr view "$pr" --json state --jq .state 2>/dev/null)" = CLOSED ]; then
       printf 'closed %s#%s; its branch was not deleted: %s\n' "$repo" "$pr" "$out"
