@@ -47,14 +47,17 @@ func evidenceHeadOf(o contracts.CIObservation) cievidence.Head {
 	return cievidence.Head{Owner: o.Owner, Repo: o.Repo, SHA: o.SHA}
 }
 
-// headWriteKind distinguishes the two events that do not name a pull request. Only a
-// status can start a series without requesting a read, or update already listed pulls.
+// headWriteKind distinguishes the events that do not name a pull request. Only a commit status can
+// start a series without requesting a read, or update the records of pull requests already listed:
+// statusEventOnly is a status whose delivery may list a branch at its commit, and
+// statusOffBranchHeads one whose delivery lists no branch there (StatusObservation.NoBranchHead).
 type headWriteKind uint8
 
 const (
 	listedWrite headWriteKind = iota
 	workflowEventOnly
 	statusEventOnly
+	statusOffBranchHeads
 )
 
 // writeHead is each source write of a head with an evidence bucket (Store.Record, recordRuns,
@@ -66,9 +69,9 @@ const (
 //     evidence record where the store holds none, never made or gone, then fold's observation,
 //     and then the concluded runs those records carry, met with the runs as fold left them
 //     (takeCarriedFrom); the change renews the head's read request where the head it leaves owes a
-//     read. Where the write names no pull request (pull nil) and the bucket holds no pull request's
-//     record of the head, a series that defers its read defers it still (statusesAlone), and so
-//     does a series a commit status starts without a pull request (statusEventOnly).
+//     read. Where the write names no pull request (pull nil) and the bucket holds no record of a
+//     pull request that may be at the head, a series that defers its read defers it still
+//     (statusesAlone), and so does a series a commit status starts without a pull request.
 //  3. It writes, from the evidence record (settlementFrom), the record of pull, the one pull
 //     request the newest listing names, and makes it where there is none. Every other record of
 //     the head is read and bridged, never written: GitHub's pull_requests names each pull request
@@ -77,9 +80,17 @@ const (
 //     build before never writes a record its observation does not name. For statusEventOnly, no
 //     observation of the status names a pull request, so it writes each record of the head the
 //     first step read, by the listing and the webhook mark that record keeps: a status settles
-//     again each pull request a listing named for that commit, and no other. Any other write that
-//     names none (a workflow run's event: pull nil) writes no record. A read answer is written by
-//     writeAnswer.
+//     again each pull request a listing named for that commit, and no other. For
+//     statusOffBranchHeads, GitHub lists every branch that contains the commit and none is at it,
+//     so no pull request from a branch of the repository is at the commit: each record of it is
+//     of a pull request a push moved on or that closed, whose settlement there no reader uses, or
+//     of a fork's head, which no branch of the repository carries. None is written, so none
+//     settles again; such a record takes the status at the next write that names its pull
+//     request at the commit. A pull request a push moved on still settles again at the commit
+//     where the delivery cannot say it moved: another branch, such as a second pull request's,
+//     is still at the commit; GitHub made the status before the push and delivered it after; or
+//     the list holds 10 branches. Any other write that names none (a workflow run's event: pull
+//     nil) writes no record. A read answer is written by writeAnswer.
 //  4. Where a change of this call committed and a record write it made then committed, and the
 //     series knows that record's pull request from no bridge, it adds the pull request to the
 //     series' written key (recordWritten). A change that committed nothing, a record write that
@@ -107,13 +118,17 @@ func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *liste
 		if err != nil {
 			return evidenceValue{}, changed, err
 		}
+		atHead := records
+		if kind == statusOffBranchHeads {
+			atHead = nil
+		}
 		take := fold
 		value, took, err := s.changeEvidence(ctx, head, func(value *evidenceValue, seq uint64) bool {
 			// Check inside the fence, before bridging. A series may expire between attempts.
 			if kind == workflowEventOnly && value.Seq == 0 {
 				return false
 			}
-			deferring := pull == nil && len(records) == 0 && value.defersRead(kind == statusEventOnly)
+			deferring := pull == nil && len(atHead) == 0 && value.defersRead(kind == statusEventOnly || kind == statusOffBranchHeads)
 			bridged := value.bridge(records, seq)
 			folded := take != nil && take(value, seq)
 			carried := value.takeCarriedFrom(records, seq)

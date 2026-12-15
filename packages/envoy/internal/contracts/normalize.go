@@ -467,6 +467,11 @@ type StatusObservation struct {
 	// Webhook says a `status` webhook delivery gave it (GithubStatusEventObservation), whose
 	// creator is the delivery's sender; otherwise GitHub's read of the head gave it.
 	Webhook bool
+	// NoBranchHead says the delivery lists every branch of the repository that contains the
+	// commit, each with its head, and the commit is none of their heads: no pull request from a
+	// branch of the repository is at the commit. GitHub lists at most githubStatusBranchesMax
+	// branches, so a list that long may leave a branch out, and says nothing.
+	NoBranchHead bool
 }
 
 // TerminalStatusState reports whether state belongs in a settled checks envelope's statuses:
@@ -522,12 +527,13 @@ const githubGhostLogin = "ghost"
 
 // GithubStatusEventObservation maps the commit status a `status` webhook delivery carries, which
 // holds the status's own fields at the top of its body and its head's sha in sha, through
-// GithubStatusObservation, marked Webhook. The delivery names no pull request, so Number is empty.
-// It names no creator either, so CreatorLogin and CreatorID are its sender's: the user GitHub says
-// triggered the event, which GitHub documents as no promise of who caused it. A sender that is
-// GitHub's ghost placeholder, or none, leaves them empty, as a statuses listing leaves a null
-// creator, so the CI store holds the status for a read rather than name a placeholder as its
-// creator. ok is false where GithubStatusObservation's is.
+// GithubStatusObservation, marked Webhook. The delivery names no pull request, so Number is empty;
+// it lists the branches that contain the commit with their heads, which say whether a branch is at
+// the commit (NoBranchHead). It names no creator either, so CreatorLogin and CreatorID are its
+// sender's: the user GitHub says triggered the event, which GitHub documents as no promise of who
+// caused it. A sender that is GitHub's ghost placeholder, or none, leaves them empty, as a statuses
+// listing leaves a null creator, so the CI store holds the status for a read rather than name a
+// placeholder as its creator. ok is false where GithubStatusObservation's is.
 func GithubStatusEventObservation(body map[string]any) (StatusObservation, bool) {
 	owner, repo := githubRepo(body)
 	observation, ok := GithubStatusObservation(body, owner, repo, "", stringValue(body["sha"]))
@@ -535,11 +541,31 @@ func GithubStatusEventObservation(body map[string]any) (StatusObservation, bool)
 		return StatusObservation{}, false
 	}
 	observation.Webhook = true
+	observation.NoBranchHead = atNoBranchHead(body, observation.SHA)
 	if login := nestedString(body, "sender", "login"); !strings.EqualFold(login, githubGhostLogin) {
 		observation.CreatorLogin = truncateWithEllipsis(login, maxEnvelopeTextRunes)
 		observation.CreatorID = nestedNumberString(body, "sender", "id")
 	}
 	return observation, true
+}
+
+// githubStatusBranchesMax is the most branches a `status` delivery lists (the status event's
+// `branches`, octokit/webhooks payload-schemas/api.github.com/status/event.schema.json).
+const githubStatusBranchesMax = 10
+
+// atNoBranchHead reports whether a `status` delivery's body lists every branch that contains sha,
+// fewer than githubStatusBranchesMax, and sha is none of their heads (StatusObservation.NoBranchHead).
+func atNoBranchHead(body map[string]any, sha string) bool {
+	branches, listed := body["branches"].([]any)
+	if !listed || len(branches) >= githubStatusBranchesMax {
+		return false
+	}
+	for _, branch := range branches {
+		if strings.EqualFold(nestedString(mapValue(branch), "commit", "sha"), sha) {
+			return false
+		}
+	}
+	return true
 }
 
 // LegionVerdictCheck is the check run the Legion daemon writes on a head from its verdict.

@@ -2,6 +2,7 @@ package contracts
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -235,6 +236,54 @@ func TestGithubStatusEventObservationTakesNoPlaceholderSenderAsItsCreator(t *tes
 		t.Run(row.name, func(t *testing.T) {
 			if got, ok := GithubStatusEventObservation(delivery(row.sender)); !ok || got != row.want {
 				t.Fatalf("observation = %+v, %v; want %+v", got, ok, row.want)
+			}
+		})
+	}
+}
+
+// A `status` delivery lists the branches that contain its commit, each with its head, at most ten
+// (the status event's `branches`, octokit/webhooks payload-schemas/api.github.com/status). A full
+// list in which the commit is no branch's head says that no pull request from a branch of the
+// repository is at the commit; a list of ten may leave a branch out, and a delivery with no list
+// says nothing either.
+func TestAStatusDeliverySaysWhetherABranchIsAtItsCommit(t *testing.T) {
+	t.Parallel()
+	const sha = "6113728f27ae82c7b1a177c8d03f9e96e0adf246"
+	branch := func(name, head string) map[string]any {
+		return map[string]any{"name": name, "commit": map[string]any{"sha": head, "url": "https://api.github.com/repos/acme/widgets/commits/" + head}, "protected": false}
+	}
+	others := func(n int) []any {
+		var list []any
+		for i := range n {
+			list = append(list, branch(fmt.Sprintf("topic-%d", i), fmt.Sprintf("%040d", i+1)))
+		}
+		return list
+	}
+	for _, row := range []struct {
+		name     string
+		branches any
+		want     bool
+	}{
+		{"the commit is a listed branch's head", append(others(2), branch("feature", sha)), false},
+		{"the commit is a listed branch's head, in capitals", []any{branch("feature", strings.ToUpper(sha))}, false},
+		{"every listed branch moved past the commit", others(3), true},
+		{"no branch contains the commit", []any{}, true},
+		{"nine branches, none at the commit", others(9), true},
+		{"ten branches, which may leave one out", others(10), false},
+		{"no list", nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body := map[string]any{
+				"id": float64(6805126730), "sha": sha, "name": "acme/widgets", "context": "default", "state": "success",
+				"created_at": "2019-05-15T15:20:55+00:00", "updated_at": "2019-05-15T15:20:55+00:00",
+				"repository": map[string]any{"name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}},
+			}
+			if row.branches != nil {
+				body["branches"] = row.branches
+			}
+			got, ok := GithubStatusEventObservation(body)
+			if !ok || got.NoBranchHead != row.want {
+				t.Fatalf("NoBranchHead = %t (mapped %t), want %t", got.NoBranchHead, ok, row.want)
 			}
 		})
 	}

@@ -184,8 +184,8 @@ type Suite struct {
 // check run nor for the tester or architect check run that carries a verdict, and it takes no
 // part in whether the head is ready to settle (settlementReady). Dispatch's CI reconcile records
 // it from GitHub's read of the head. The listener's `status` webhook, whose event names no pull
-// request, records it in the head's evidence record and in each pull request's record of that head
-// the bucket holds (writeHead).
+// request, records it in the head's evidence record and, while a branch may be at that head, in
+// each pull request's record of the head the bucket holds (writeHead).
 type Status struct {
 	Context string `json:"context"`
 	State   string `json:"state"` // success|failure|error
@@ -447,9 +447,9 @@ type NewestStatus struct {
 
 // Listing is how a pull request was named as one carrying its head, and when: a pull request's
 // record is written only for the pull request the newest listing names, and, by a commit status
-// that names no pull request, for each pull request an earlier listing named (writeHead). The
-// listing stays in the pull request's own record, never in the head's evidence record, whose
-// versions are its evidence's changes alone.
+// that names no pull request and whose delivery may list a branch at the commit, for each pull
+// request an earlier listing named (writeHead). The listing stays in the pull request's own record,
+// never in the head's evidence record, whose versions are its evidence's changes alone.
 type Listing struct {
 	// By is the source that named it: listedByWebhook (a webhook's pull_requests), listedByRead
 	// (Dispatch's read of the open pull request) or listedByRecord (the record the build before
@@ -1798,8 +1798,9 @@ func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObserva
 // RecordStatus folds a commit status of a webhook into its head's record, waiting for it no longer
 // than ctx allows, and answers the error alone, as Record does (recordStatus). A `status` delivery
 // names no pull request, so with an evidence bucket the status goes into the head's evidence record
-// and into each pull request's record of the head the bucket holds, by the listing that record
-// keeps and with no webhook mark; without one it is recorded nowhere.
+// and, where the delivery may list a branch at the head, into each pull request's record of the
+// head the bucket holds, by the listing that record keeps and with no webhook mark; without one it
+// is recorded nowhere.
 func (s *Store) RecordStatus(ctx context.Context, observation contracts.StatusObservation) error {
 	_, err := s.recordStatus(ctx, observation)
 	return err
@@ -1891,11 +1892,13 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 // newest terminal status (contracts.TerminalStatusState, the rule of statuses alone) and its Ext
 // each context's newest status in any state. A `status` webhook's (Webhook), which names no pull
 // request, writes the record of each pull request of the head the bucket holds, by the listing that
-// record keeps (writeHead); a pull request whose record a later write makes takes it then. Nor does
-// it ask a read of a head whose record such a status made (statusesAlone) until a write names a pull
-// request of the head. Without an evidence bucket, the record keeps a status in success, failure
-// or error of a pull request alone: another state, and a status that names no pull request, change
-// nothing and are no error.
+// record keeps (writeHead), unless its delivery lists no branch at the head (NoBranchHead): then no
+// pull request from a branch of the repository is at the head, and it writes no record. A pull
+// request whose record a later write makes takes it then. Nor does such a status ask a read of a
+// head whose record it made (statusesAlone) until a write names a pull request of the head.
+// Without an evidence bucket, the record keeps a status in success, failure or error of a pull
+// request alone: another state, and a status that names no pull request, change nothing and are no
+// error.
 func (s *Store) recordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
 	if observation.Context == "" {
 		return false, fmt.Errorf("cistore: commit status in state %q of %s/%s@%s has no context, which keys a status",
@@ -1904,7 +1907,10 @@ func (s *Store) recordStatus(ctx context.Context, observation contracts.StatusOb
 	if s.evidence.Opened() {
 		head := cievidence.Head{Owner: observation.Owner, Repo: observation.Repo, SHA: observation.SHA}
 		kind := listedWrite
-		if observation.Webhook {
+		switch {
+		case observation.Webhook && observation.NoBranchHead:
+			kind = statusOffBranchHeads
+		case observation.Webhook:
 			kind = statusEventOnly
 		}
 		_, changed, err := s.writeHead(ctx, head, s.naming(observation.Number, byRead), foldStatus(observation), kind)

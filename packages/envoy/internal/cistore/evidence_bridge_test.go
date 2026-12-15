@@ -981,18 +981,23 @@ func TestAPullRequestNoListingNamesGetsNoNewSettlement(t *testing.T) {
 	})
 }
 
-// A commit status GitHub's `status` webhook gives names a commit and no pull request (Number
-// empty), and a change of its state after the pull requests whose records of that commit the bucket
-// holds settled settles each of them again. Before any pull request names the head the status makes
-// no record and asks no read; the check run that names pull request 2 asks it. Once pull requests 2
-// and 3 name the head, pull request 2 names another head too and all three records settled, a late
-// success of the context re-arms the records of pull requests 2 and 3 alone, each keeping its own
-// listing and webhook mark, and the next pass settles each naming the success; the record of the
-// other head is not written. A redelivery of that success changes nothing, and a newer success in
-// the same state writes its time and re-arms nothing, so no pass settles after either. A late
-// failure the head's evidence record took before the write of the CI bucket after it failed
-// answers an error and leaves both records holding the success; its redelivery changes no
+// A commit status GitHub's `status` webhook gives names a commit and no pull request, and lists the
+// branches that contain the commit with their heads. Before any pull request names the head the
+// status makes no record and asks no read; the check run that names pull request 2 asks it. Once
+// pull requests 2 and 3 name the head and both records settled, a late success whose delivery lists
+// a branch at the head re-arms both records, each keeping its own listing and webhook mark, and the
+// next pass settles each naming the success. A redelivery of that success changes nothing, and a
+// newer success in the same state writes its time and re-arms nothing, so no pass settles after
+// either. A late failure the head's evidence record took before the write of the CI bucket after it
+// failed answers an error and leaves both records holding the success; its redelivery changes no
 // evidence, re-arms both records, and the next pass settles each naming the failure.
+//
+// Pushes then move both pull requests to another head. A status whose delivery lists no branch at
+// the head (NoBranchHead) reaches the head's evidence record and writes neither pull request's record
+// of the head, so no pass settles either there again. A status whose delivery lists a branch at the
+// head again, as after a push back, settles both again. Once the head's evidence record expired and
+// its read request was answered, a status that lists no branch at the head starts a series that
+// defers its read, asks none, and writes neither record.
 func TestALateStatusEventSettlesEachPullRequestOfItsHeadAgain(t *testing.T) {
 	r := newBridgeRig(t)
 	kv := &writeKV{KeyValue: r.store.watcher.KV().Legacy(), written: map[string][]writtenState{}}
@@ -1000,12 +1005,19 @@ func TestALateStatusEventSettlesEachPullRequestOfItsHeadAgain(t *testing.T) {
 	pub := &recPub{}
 	logger := logging.New("test")
 	o := capturedEvidenceRun(t)
+	head := evidenceHeadOf(o)
 	status := func(id, state, createdAt string) contracts.StatusObservation {
 		return contracts.StatusObservation{
 			Owner: o.Owner, Repo: o.Repo, SHA: o.SHA, ID: id, Context: "ci/preview", State: state, CreatedAt: createdAt,
 			URL: "https://ci.example.com/preview/" + id, Description: "The preview build is " + state,
 			CreatorLogin: "preview-bot[bot]", CreatorID: "41", Webhook: true,
 		}
+	}
+	// left is status as a delivery that lists no branch at the head gives it.
+	left := func(id, state, createdAt string) contracts.StatusObservation {
+		s := status(id, state, createdAt)
+		s.NoBranchHead = true
+		return s
 	}
 	deliver := func(t *testing.T, what string, observation contracts.StatusObservation) bool {
 		t.Helper()
@@ -1019,24 +1031,20 @@ func TestALateStatusEventSettlesEachPullRequestOfItsHeadAgain(t *testing.T) {
 	if !deliver(t, "a pending status before any pull request names the head", status("4021", "pending", "2026-12-01T09:58:00Z")) {
 		t.Fatal("a pending status before any pull request names the head changed nothing")
 	}
-	if records, err := r.store.headRecords(t.Context(), evidenceHeadOf(o)); err != nil || len(records) != 0 {
+	if records, err := r.store.headRecords(t.Context(), head); err != nil || len(records) != 0 {
 		t.Fatalf("a status that names no pull request made the records %+v (%v)", records, err)
 	}
 	assertEvidenceAsk(t, r.store, o, false)
 
-	other, moved := o, o
+	other := o
 	other.Number = "3"
-	moved.SHA = "0123456789abcdef0123456789abcdef01234567"
 	observeEvidence(t, r.store, o)
 	assertEvidenceAsk(t, r.store, o, true)
-	for _, observation := range []contracts.CIObservation{other, moved} {
-		observeEvidence(t, r.store, observation)
+	observeEvidence(t, r.store, other)
+	key2, key3 := Key(o.Owner, o.Repo, "2", o.SHA), Key(o.Owner, o.Repo, "3", o.SHA)
+	if first := r.settleNow(t, pub, logger, key2, key3); len(first) != 2 {
+		t.Fatalf("the two records settled %d times, want once each: %+v", len(first), first)
 	}
-	key2, key3, movedKey := Key(o.Owner, o.Repo, "2", o.SHA), Key(o.Owner, o.Repo, "3", o.SHA), Key(o.Owner, o.Repo, "2", moved.SHA)
-	if first := r.settleNow(t, pub, logger, key2, key3, movedKey); len(first) != 3 {
-		t.Fatalf("the three records settled %d times, want once each: %+v", len(first), first)
-	}
-	movedRaw, _, movedRevision := storedRaw(t, r.store, movedKey)
 	settled := map[string]State{}
 	keepSettled := func() {
 		for _, key := range []string{key2, key3} {
@@ -1076,6 +1084,31 @@ func TestALateStatusEventSettlesEachPullRequestOfItsHeadAgain(t *testing.T) {
 			t.Fatalf("%s: the pass settled the pull requests %v, want 2 and 3 once each", what, numbers)
 		}
 	}
+	type stored struct {
+		raw      []byte
+		revision uint64
+	}
+	keep := func() map[string]stored {
+		kept := map[string]stored{}
+		for _, key := range []string{key2, key3} {
+			raw, _, revision := storedRaw(t, r.store, key)
+			kept[key] = stored{raw, revision}
+		}
+		return kept
+	}
+	// requireKept fails unless both records are as kept, byte for byte at the same revision, and the
+	// next pass settles neither.
+	requireKept := func(t *testing.T, what string, kept map[string]stored) {
+		t.Helper()
+		for key, was := range kept {
+			if raw, _, revision := storedRaw(t, r.store, key); revision != was.revision || !bytes.Equal(raw, was.raw) {
+				t.Fatalf("%s, which lists no branch at %s, wrote %s (revision %d to %d)", what, o.SHA, key, was.revision, revision)
+			}
+		}
+		if again := r.settleNow(t, pub, logger, key2, key3); len(again) != 0 {
+			t.Fatalf("%s, which lists no branch at %s, settled %d times, want none: %+v", what, o.SHA, len(again), again)
+		}
+	}
 
 	r.fake.Advance(time.Minute)
 	success := StatusRef{Context: "ci/preview", State: "success", CreatedAt: "2026-12-01T10:05:00Z"}
@@ -1084,9 +1117,6 @@ func TestALateStatusEventSettlesEachPullRequestOfItsHeadAgain(t *testing.T) {
 		t.Fatal("the late success changed nothing")
 	}
 	requireRearmed(t, "the late success", success)
-	if raw, _, revision := storedRaw(t, r.store, movedKey); revision != movedRevision || !bytes.Equal(raw, movedRaw) {
-		t.Fatalf("a status of %s wrote %s, the record of another head (revision %d to %d)", o.SHA, movedKey, movedRevision, revision)
-	}
 	settleAgain(t, "the late success", success)
 
 	keepSettled()
@@ -1136,6 +1166,49 @@ func TestALateStatusEventSettlesEachPullRequestOfItsHeadAgain(t *testing.T) {
 	}
 	requireRearmed(t, "the late failure given again", failure)
 	settleAgain(t, "the late failure given again", failure)
+
+	r.fake.Advance(time.Minute)
+	movedSHA := "0123456789abcdef0123456789abcdef01234567"
+	for _, number := range []string{"2", "3"} {
+		pushed := o
+		pushed.Number, pushed.SHA = number, movedSHA
+		observeEvidence(t, r.store, pushed)
+	}
+	if moved := r.settleNow(t, pub, logger, Key(o.Owner, o.Repo, "2", movedSHA), Key(o.Owner, o.Repo, "3", movedSHA)); len(moved) != 2 {
+		t.Fatalf("the pushed head settled %d times, want once for each pull request: %+v", len(moved), moved)
+	}
+	keepSettled()
+	kept := keep()
+	seq = evidenceOf(t, r.store, o).Seq
+	if !deliver(t, "an error after both pull requests moved on", left("4026", "error", "2026-12-01T10:12:00Z")) {
+		t.Fatal("an error after both pull requests moved on changed nothing")
+	}
+	if took := evidenceOf(t, r.store, o); took.Seq <= seq || !slices.ContainsFunc(took.Record.Statuses, func(s cievidence.Status) bool { return s.ID == 4026 }) {
+		t.Fatalf("the head's evidence record at %d (from %d) did not take the error: %+v", took.Seq, seq, took.Record.Statuses)
+	}
+	requireKept(t, "an error after both pull requests moved on", kept)
+
+	back := StatusRef{Context: "ci/preview", State: "success", CreatedAt: "2026-12-01T10:14:00Z"}
+	if !deliver(t, "a success that lists a branch at the head again", status("4027", back.State, back.CreatedAt)) {
+		t.Fatal("a success that lists a branch at the head again changed nothing")
+	}
+	requireRearmed(t, "a success that lists a branch at the head again", back)
+	settleAgain(t, "a success that lists a branch at the head again", back)
+
+	if revision, asked := askedAt(t, r.store, head); asked {
+		doneAsking(t, r.writer, head, revision)
+	}
+	assertEvidenceAsk(t, r.store, o, false)
+	r.expireEvidence(t)
+	kept = keep()
+	if !deliver(t, "a failure that lists no branch at the head after its evidence expired", left("4028", "failure", "2026-12-01T10:16:00Z")) {
+		t.Fatal("a failure that lists no branch at the head after its evidence expired changed nothing")
+	}
+	if fresh := evidenceOf(t, r.store, o); !strings.HasPrefix(fresh.AskReason, statusesAlone) {
+		t.Fatalf("the series the failure started owes %q, want a read deferred by %q", fresh.AskReason, statusesAlone)
+	}
+	assertEvidenceAsk(t, r.store, o, false)
+	requireKept(t, "a failure after the head's evidence expired", kept)
 }
 
 // A `status` webhook names its delivery's sender as the status's creator, which need not be the

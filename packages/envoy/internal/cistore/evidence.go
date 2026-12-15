@@ -52,8 +52,8 @@ type evidenceValue struct {
 	// owes none. While it is set, each source write of the head renews its read request of the
 	// contract, changed or not (changeEvidence), so a write whose renewal failed renews it when its
 	// input is given again; a reason statusesAlone prefixes is owed and asked for by no request
-	// until a write that names a pull request, or finds a pull request's record of the head, drops
-	// the prefix.
+	// until a write that names a pull request, or finds a record of a pull request that may be at
+	// the head, drops the prefix.
 	AskReason string `json:"ask_reason,omitempty"`
 	// AnswersRead says a change the current revision carries was a read answer's (RecordAnswer,
 	// RecordPartialAnswer, RecordUnreadable).
