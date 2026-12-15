@@ -1,19 +1,14 @@
 import Cores.Workflow.SettlePasses
 
 /-!
-# The stationary move: the acceptance of the `MovesOn` repair
+# The stationary move is no settle
 
-ReviewJoinSol (another model family) wrote this against `e6eeae0941b6`, where `AttestRule`'s moving
-clause constrained only the effects: a settle that writes the task's correctly shaped `end_step` and
-leaves the task where it was satisfied the rule, and the first pass with it. Both theorems below
-elaborate on that commit, which is the fault; the control beside them kernel-proves that the real
+ReviewJoinSol (another model family) found that at `e6eeae0941b6` `AttestRule`'s moving clause constrained only the
+effects: a settle that writes the task's correctly shaped `end_step` and leaves the task where it was satisfied the
+rule, and the first pass with it (commit `a2f8d26dbaad`). The moving clause now states the move (`MovedOn`): past its
+last place the task is left waiting for nothing. `stationary_is_not_a_settle` states that the stationary output fails
+the rule and the first pass; `actual_move_changes_task_but_admitted_output_does_not` is the control, that the real
 `settleAttestations` does move the task.
-
-This module is the acceptance of the repair, not a statement we want to keep true: once the moving
-clause states the move through `Entry`, `rule_accepts_stationary` and `first_pass_accepts_stationary`
-must stop typechecking, and the module keeps the control and says in a theorem of its own that the
-stationary output is no settle. The module is not imported by `Cores.Workflow` while it still
-elaborates.
 -/
 
 namespace ReviewStationaryMove
@@ -40,38 +35,28 @@ theorem normal_case : MovesOn before.s (before.s.tasks.getD 0 default) ∧
     ¬ GateRead (before.s.tasks.getD 0 default) := by
   decide +kernel
 
-theorem rule_accepts_stationary :
-    AttestRule before.s (before.s.tasks.getD 0 default) (before.s.tasks.getD 0 default) [endOnly] := by
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · intro h _
-    exact False.elim ((by decide : (before.s.tasks.getD 0 default).state ≠ TaskPassed) h)
-  · intro h _
-    rcases h with h | h <;>
-      exact False.elim ((by decide : implements (before.s.tasks.getD 0 default) ≠ false) h.1)
-  · intro _ _
-    exact ⟨endOnly, List.mem_cons_self, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · intro _ h
-    exact False.elim (normal_case.2 h)
-
-theorem first_pass_accepts_stationary : AttestationsSettled before stationary := by
-  refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_, rfl, rfl, rfl,
-    [endOnly], rfl, ?_, ?_⟩
-  · intro h
-    rcases h with h | h
-    · exact False.elim ((by decide : before.s.attests ≠ false) h)
-    · exact False.elim ((by decide : before.s.lingers ≠ true) h)
-  · intro j
-    exact Or.inl rfl
-  · intro _ _ j hj
-    have hj0 : j = 0 := by change j < 1 at hj; omega
-    subst j
-    exact rule_accepts_stationary
+/-- The stationary output fails the rule of its task, and so the first pass of a `Settle`. -/
+theorem stationary_is_not_a_settle :
+    ¬ AttestRule before 0 (before.s.tasks.getD 0 default) [endOnly] ∧ ¬ AttestationsSettled before stationary := by
+  have hRule : ∀ m, ¬ AttestRule before 0 (before.s.tasks.getD 0 default) m := by
+    intro m h
+    unfold AttestRule at h
+    obtain ⟨-, -, h3, -⟩ := h
+    obtain ⟨-, hmv⟩ := h3 normal_case.1 (Or.inl normal_case.2)
+    have hw := movedOn_last_wait hmv (by decide +kernel)
+    exact absurd hw (by decide +kernel)
+  refine ⟨hRule _, ?_⟩
+  rintro ⟨-, -, -, -, -, m, -, -, hr⟩
+  exact hRule m (hr rfl rfl 0 (by decide))
 
 theorem actual_move_changes_task_but_admitted_output_does_not :
     stationary.s.tasks = before.s.tasks ∧
     (settleAttestations before).s.tasks ≠ stationary.s.tasks := by
   decide +kernel
 
-#print axioms rule_accepts_stationary
-#print axioms first_pass_accepts_stationary
+/--
+info: 'ReviewStationaryMove.stationary_is_not_a_settle' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms stationary_is_not_a_settle
+
 end ReviewStationaryMove

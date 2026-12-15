@@ -77,7 +77,7 @@ def AttestationsSettled (st A : Stepping) : Prop :=
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                     (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
     (st.s.attests = true → st.s.lingers = false → ∀ j, j < st.s.tasks.length →
-      SettleAttest.AttestRule st.s (st.s.tasks.getD j default) (A.s.tasks.getD j default) m)
+      SettleAttest.AttestRule st j (A.s.tasks.getD j default) m)
 
 /-- The settle that does nothing does not settle `completeCase`: its passed task's attestation is complete, and the
 rule makes it done. -/

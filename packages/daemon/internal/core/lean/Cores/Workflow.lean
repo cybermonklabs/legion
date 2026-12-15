@@ -44,6 +44,8 @@ import Cores.Workflow.Faults.RunEndOwnEnds
 import Cores.Workflow.Faults.SettleReleaseFirst
 import Cores.Workflow.Faults.SettleLeavesComplete
 import Cores.Workflow.Faults.Compare
+import Cores.Workflow.Faults.SettleGateFaults
+import Cores.Workflow.Witnesses.StationaryMove
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
