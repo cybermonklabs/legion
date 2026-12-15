@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -159,6 +160,27 @@ type displayTreeReader struct {
 	// composed is each tree read from the trees of other texts (askAnswerPart), made once every
 	// registered field has its tree.
 	composed []func()
+	// degraded says resolve drew copies of block asks' texts as the flat text each is after a read
+	// of their sources failed (copiesDrawFlat). Such an answer is kept by no one and goes out with
+	// no validator, so the next read draws them from their sources again (degradedAnswer).
+	degraded bool
+}
+
+// copiesDrawFlat reports whether err, a failed read of the sources copies of block asks' texts
+// draw from, lets each copy draw as the flat text it is, and marks the read degraded where it
+// does. The end of the request's context does not: nobody reads that answer, so it fails the read.
+func (r *displayTreeReader) copiesDrawFlat(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || r.ctx.Err() != nil {
+		return false
+	}
+	r.degraded = true
+	return true
+}
+
+// degradedAnswer reports whether r drew any copy of a block ask's text from its row after a read of
+// its sources failed (copiesDrawFlat), false for a caller given no reader.
+func (r *displayTreeReader) degradedAnswer() bool {
+	return r != nil && r.degraded
 }
 
 type displayTextKey struct {
@@ -376,8 +398,9 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode, gram
 // The reads of the sources a block ask's texts draw from run first: the answers' stored label
 // renderings, which asks are block asks, and their documents. A failed read of one of them fails
 // the response rather than changing its rendering, but where every text that read serves is a copy
-// of a block ask's question or answer part, each of which then draws as the flat text it is and
-// the failure is logged (resolveAnswerParts, resolveAskQuestions, resolveNativeAsks). A stored
+// of a block ask's question or answer part and the request's context has not ended: each copy
+// then draws as the flat text it is, the failure is logged, and the answer is degraded, kept by no
+// one (copiesDrawFlat; resolveAnswerParts, resolveAskQuestions, resolveNativeAsks). A stored
 // label rendering that does not match its answer draws each label from its row (storedLabels), and
 // a document that gives no block draws its asks' texts from their rows (readAskRenderings). Only
 // the derivable display-tree cache may fall back otherwise. A tree composed of other texts' trees
@@ -418,7 +441,9 @@ func (r *displayTreeReader) resolve() error {
 	if r == nil {
 		return nil
 	}
-	r.resolveAnswerParts()
+	if err := r.resolveAnswerParts(); err != nil {
+		return err
+	}
 	if err := r.resolveLabelSources(); err != nil {
 		return err
 	}

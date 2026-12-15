@@ -84,6 +84,10 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // is built from the list this server kept at its last build, reading only the comments marked
 // since (commentListAnswer).
 //
+// A list or a page that drew a copy of a block ask's text as the flat text it is, after a read of
+// that copy's sources failed (displayTreeReader.degradedAnswer), is kept by no one and goes out
+// with no ETag, so neither this server nor a client holds it for a later read (withoutValidator).
+//
 // A list at a cut is read whole every time, as a page of the feed at a cut is (listIssueEvents):
 // it reads no basis (readCommentListBasis), whose counters keep no history, and nothing kept, and
 // it goes out under an ETag over the cut and its own bytes, kept under no key
@@ -128,7 +132,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			s.writeCommentListAnswer(w, key, answer, basis.keeps())
+			s.writeCommentListAnswer(w, key, answer, withoutValidator(w, basis.keeps(), answer.degraded))
 			return
 		}
 	}
@@ -139,6 +143,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 	// present shows every reader.
 	var reads any
 	var err error
+	degraded := false
 	if page == nil {
 		var comments []model.Comment
 		comments, err = s.loadOwnerComments(r.Context(), s.deps.Store.Pool, everyReader, owner, artifactFilter)
@@ -151,7 +156,9 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			err = reader.resolve()
 		}
 	} else {
-		reads, err = s.readCommentThreadPage(r.Context(), *owner.IssueKey, artifactFilter, *page, trees)
+		var threads commentThreadPage
+		threads, err = s.readCommentThreadPage(r.Context(), *owner.IssueKey, artifactFilter, *page, trees)
+		reads, degraded = threads, threads.degraded
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -166,7 +173,18 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 		s.writePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
-	s.writeListAnswer(w, key, encoded, basis.keeps())
+	s.writeListAnswer(w, key, encoded, withoutValidator(w, basis.keeps(), degraded))
+}
+
+// withoutValidator is whether an answer is kept (keeps), taking out of w the ETag the answer's
+// basis set where the answer is degraded: such an answer is kept by no one, and a client given no
+// validator for it asks for the whole answer again.
+func withoutValidator(w http.ResponseWriter, keeps, degraded bool) bool {
+	if degraded {
+		w.Header().Del("ETag")
+		return false
+	}
+	return keeps
 }
 
 // commentListBasis is what a comment list's validator is built on (commentListETag), with whether

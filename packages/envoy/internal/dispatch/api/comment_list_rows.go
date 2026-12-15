@@ -186,6 +186,10 @@ type commentList struct {
 	// charge is what the rows and the pieces hold (newCommentList); the cache charges it beside the
 	// list's entry and key (commentListEntrySize).
 	charge int64
+	// degraded says the read drew a reply's copy of a block ask's text as the flat text it is after
+	// a read of its sources failed (displayTreeReader.degradedAnswer): the list and its answer are
+	// kept by no one and go out with no validator.
+	degraded bool
 }
 
 // commentListCache is the lists one server keeps, least recently used first out, under a bound
@@ -311,7 +315,7 @@ func (c *commentListCache) nearlyFull() bool {
 // commentListAnswer is the list owner answers at the present, scoped to filter and read with or
 // without its display trees, built from the list kept for it where there is one and whole
 // otherwise; basis is what the request's validator was read from. The list is kept for the next
-// read unless no row holds its owner (writeKeptListAnswer says why).
+// read unless no row holds its owner (writeKeptListAnswer says why) or it is degraded.
 func (s *server) commentListAnswer(ctx context.Context, owner owner, filter, name string, trees bool, basis commentListBasis) (*commentList, error) {
 	key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees}
 	var answer *commentList
@@ -329,7 +333,7 @@ func (s *server) commentListAnswer(ctx context.Context, owner owner, filter, nam
 	if err != nil {
 		return nil, err
 	}
-	if basis.keeps() && !answer.unstored {
+	if basis.keeps() && !answer.unstored && !answer.degraded {
 		s.commentLists.put(key, answer)
 	}
 	return answer, nil
@@ -352,7 +356,9 @@ func (s *server) buildCommentList(ctx context.Context, owner owner, filter strin
 	if err != nil {
 		return nil, err
 	}
-	return newCommentList(basis.commentListStamp, basis.createdAt, rows, nil), nil
+	list := newCommentList(basis.commentListStamp, basis.createdAt, rows, nil)
+	list.degraded = reader.degradedAnswer()
+	return list, nil
 }
 
 // updateCommentList builds owner's list from kept: it reads, in one snapshot, the comments marked
@@ -468,7 +474,9 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 		rows = append(rows, row)
 	}
 	rows = append(rows, freshRows[next:]...)
-	return newCommentList(now, kept.createdAt, rows, kept.pieces), nil
+	list := newCommentList(now, kept.createdAt, rows, kept.pieces)
+	list.degraded = reader.degradedAnswer()
+	return list, nil
 }
 
 // continuedBy says whether now, a stamp read in an update's snapshot, continues the history l was

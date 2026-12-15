@@ -24,11 +24,12 @@ type askAnswerPartRead struct {
 }
 
 // hiddenIn is the Starts of read's hidden comments that markdown holds, counted from its own
-// start, where markdown is read as the text they were found in was - in this build's input
-// grammar, which rendering gives it - and is the tail of read's text: the answerer's words, or the
-// whole part. Any other stretch holds none.
-func (read askAnswerPartRead) hiddenIn(markdown string, rendering pmdoc.RenderingRead) []int {
-	if len(read.hidden) == 0 || rendering.Grammar() != pmdoc.DisplayGrammarNow() || !strings.HasSuffix(read.text, markdown) {
+// start, where markdown is the tail of read's text, the bytes the Starts count: the answerer's
+// words, or the whole part, as one run or as the flat text it is a copy of. Any other stretch holds
+// none. The Starts were found in this build's input grammar; a stretch read in another leaves out
+// the same comments, which only a block that math alone opens or closes could have moved.
+func (read askAnswerPartRead) hiddenIn(markdown string) []int {
+	if len(read.hidden) == 0 || !strings.HasSuffix(read.text, markdown) {
 		return nil
 	}
 	offset := len(read.text) - len(markdown)
@@ -57,7 +58,7 @@ func (r *displayTreeReader) askAnswerPart(mode pmdoc.DisplayMode, askID, text st
 
 // askAnswerPartWithout is askAnswerPart for an edge's excerpt whose tree leaves out the task-form
 // comments at the Starts hidden names, which graphExcerptsHidden found in the excerpt read whole
-// in this build's input grammar: they are left out of the stretch of it read so (hiddenIn,
+// in this build's input grammar: they are left out of the stretch of it that holds them (hiddenIn,
 // excerptTreeWithout).
 func (r *displayTreeReader) askAnswerPartWithout(mode pmdoc.DisplayMode, askID, text string, hidden []int, into func(json.RawMessage)) {
 	if r != nil && text != "" {
@@ -72,13 +73,17 @@ func (r *displayTreeReader) askAnswerPartWithout(mode pmdoc.DisplayMode, askID, 
 // split - a pin to a revision an earlier answer made, the part of an answer since replaced, any
 // text a reader with no sources cannot read the answer of - draws whole as the flat text it is a
 // copy of, as the cut it may be; and so does every part where the read of the answers or of their
-// stored renderings fails, which is logged.
-func (r *displayTreeReader) resolveAnswerParts() {
+// stored renderings fails, which is logged (copiesDrawFlat), but where the request's context has
+// ended, which fails the read.
+func (r *displayTreeReader) resolveAnswerParts() error {
 	if len(r.answerParts) == 0 {
-		return
+		return nil
 	}
 	answers, sources, err := r.readAnswerPartSources()
 	if err != nil {
+		if !r.copiesDrawFlat(err) {
+			return err
+		}
 		slog.Warn("dispatch: read the answers of the block asks whose answer part a read copies failed; drawing each copy from its row",
 			"parts", len(r.answerParts), "error", err)
 	}
@@ -91,6 +96,7 @@ func (r *displayTreeReader) resolveAnswerParts() {
 		}
 		r.answerRuns(read, answerPartRuns(pieces, sources[chosenKey(read.askID, answer)]))
 	}
+	return nil
 }
 
 // readAnswerPartSources is the answer each ask askAnswerPart took holds now and the renderings of
@@ -116,10 +122,10 @@ func (r *displayTreeReader) readAnswerPartSources() (map[string]model.AskAnswer,
 
 // answerText registers into the tree of markdown, read's whole text or a stretch of it, read back
 // as rendering says and as a cut where cut says so, with the task-form comments of read it holds
-// left out (hiddenIn, excerptTreeWithout).
+// left out (hiddenIn), read as the cut an edge's excerpt is (excerptTreeWithout).
 func (r *displayTreeReader) answerText(read askAnswerPartRead, markdown string, rendering pmdoc.RenderingRead, cut bool, into func(json.RawMessage)) {
-	if hidden := read.hiddenIn(markdown, rendering); len(hidden) > 0 {
-		into(json.RawMessage(excerptTreeWithout(read.mode, markdown, blockTreeSource{}, hidden)))
+	if hidden := read.hiddenIn(markdown); len(hidden) > 0 {
+		into(json.RawMessage(excerptTreeWithout(read.mode, markdown, blockTreeSource{read: rendering}, hidden)))
 		return
 	}
 	grammar := rendering.Grammar()
