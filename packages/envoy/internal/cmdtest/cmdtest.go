@@ -135,23 +135,29 @@ var buildCount struct {
 	n int
 }
 
-// prebuiltCommand resolves a declared listener build when its test target supplies the complete
-// flag-to-runfile map. A missing entry is a failure, not permission to build from the host checkout.
+// prebuiltCommand resolves a declared command and its flag-to-runfile map. A missing entry is a
+// failure, not permission to build from the host checkout.
 func prebuiltCommand(c Command) (string, bool, error) {
 	raw, configured := os.LookupEnv("ENVOY_TEST_BINARIES")
 	if !configured {
 		return "", false, nil
 	}
-	if c.Name != "envoy-listener" || c.Dir != "" || c.Target != "" || c.Env != nil || os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" {
-		return "", true, fmt.Errorf("the declared listener binaries do not cover command %+v or an overlay", c)
+	if c.Dir != "" || c.Target != "" || c.Env != nil || os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" {
+		return "", true, fmt.Errorf("the declared binaries do not cover command %+v or an overlay", c)
 	}
-	var binaries map[string]string
-	if err := json.Unmarshal([]byte(raw), &binaries); err != nil {
+	var manifest struct {
+		Command  string            `json:"command"`
+		Binaries map[string]string `json:"binaries"`
+	}
+	if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
 		return "", true, fmt.Errorf("parse ENVOY_TEST_BINARIES: %w", err)
 	}
-	path, found := binaries[strings.Join(c.Flags, "\n")]
+	if manifest.Command == "" || c.Name != manifest.Command {
+		return "", true, fmt.Errorf("no declared binaries for command %q", c.Name)
+	}
+	path, found := manifest.Binaries[strings.Join(c.Flags, "\n")]
 	if !found || !filepath.IsLocal(filepath.FromSlash(path)) {
-		return "", true, fmt.Errorf("no declared listener binary for flags %q", c.Flags)
+		return "", true, fmt.Errorf("no declared binary for %s with flags %q", c.Name, c.Flags)
 	}
 	root := os.Getenv("TEST_SRCDIR")
 	if root == "" {

@@ -35,7 +35,7 @@ func TestPrebuiltCommandSelection(t *testing.T) {
 	// Not parallel: it uses t.Setenv to change process-wide build settings.
 	root := t.TempDir()
 	t.Setenv("TEST_SRCDIR", root)
-	t.Setenv("ENVOY_TEST_BINARIES", `{"":"_main/default","-ldflags\n-X main.flag=1":"_main/variant"}`)
+	t.Setenv("ENVOY_TEST_BINARIES", `{"command":"envoy-listener","binaries":{"":"_main/default","-ldflags\n-X main.flag=1":"_main/variant"}}`)
 	t.Setenv("ENVOY_TEST_GO_OVERLAY", "")
 
 	for _, row := range []struct {
@@ -54,6 +54,7 @@ func TestPrebuiltCommandSelection(t *testing.T) {
 		{Name: "envoy-listener", Flags: []string{"-ldflags", "-X main.flag=2"}},
 		{Name: "another-command"},
 		{Name: "envoy-listener", Dir: "other"},
+		{Name: "envoy-listener", Target: "./other"},
 		{Name: "envoy-listener", Env: []string{"X=1"}},
 	} {
 		if _, configured, err := prebuiltCommand(command); !configured || err == nil {
@@ -65,9 +66,31 @@ func TestPrebuiltCommandSelection(t *testing.T) {
 		t.Errorf("prebuiltCommand with an overlay: configured %t, error %v; want refusal", configured, err)
 	}
 	t.Setenv("ENVOY_TEST_GO_OVERLAY", "")
-	t.Setenv("ENVOY_TEST_BINARIES", `{"":"../outside"}`)
+	t.Setenv("ENVOY_TEST_BINARIES", `{"command":"envoy-listener","binaries":{"":"../outside"}}`)
 	if _, configured, err := prebuiltCommand(Command{Name: "envoy-listener"}); !configured || err == nil {
 		t.Errorf("prebuiltCommand with an outside path: configured %t, error %v; want refusal", configured, err)
+	}
+}
+
+func TestPrebuiltCommandManifestNamesTheCommand(t *testing.T) {
+	// Not parallel: it uses t.Setenv to change process-wide build settings.
+	root := t.TempDir()
+	t.Setenv("TEST_SRCDIR", root)
+	t.Setenv("ENVOY_TEST_BINARIES", `{"command":"another-command","binaries":{"":"_main/other"}}`)
+	t.Setenv("ENVOY_TEST_GO_OVERLAY", "")
+
+	got, configured, err := prebuiltCommand(Command{Name: "another-command"})
+	if want := filepath.Join(root, "_main/other"); err != nil || !configured || got != want {
+		t.Fatalf("prebuiltCommand(another-command) = %q, %t, %v; want %q", got, configured, err, want)
+	}
+	if _, configured, err := prebuiltCommand(Command{Name: "envoy-listener"}); !configured || err == nil {
+		t.Errorf("prebuiltCommand for an undeclared command: configured %t, error %v; want refusal", configured, err)
+	}
+	for _, raw := range []string{`{`, `{"binaries":{"":"_main/other"}}`} {
+		t.Setenv("ENVOY_TEST_BINARIES", raw)
+		if _, configured, err := prebuiltCommand(Command{}); !configured || err == nil {
+			t.Errorf("prebuiltCommand with manifest %q: configured %t, error %v; want refusal", raw, configured, err)
+		}
 	}
 }
 

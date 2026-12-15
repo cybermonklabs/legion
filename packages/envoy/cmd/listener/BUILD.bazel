@@ -111,13 +111,31 @@ go_binary(
 )
 
 # These binaries are the exact builds requested by cmdtest in the sandboxed listener tests.
-_PROMPT_FLAGS = "-X main.promptReconnectBuild=1 -X main.durableBindIntervalBuild=100ms -X main.discoveryRetrySpacingBuild=10ms -X main.discoveryRetryFirstBuild=20ms -X main.ciSummaryTickBuild=10ms"
-_PROMPT_DEFS = {
-    "main.promptReconnectBuild": "1",
-    "main.durableBindIntervalBuild": "100ms",
-    "main.discoveryRetrySpacingBuild": "10ms",
-    "main.discoveryRetryFirstBuild": "20ms",
-    "main.ciSummaryTickBuild": "10ms",
+_PROMPT_DEFS = [
+    ("main.promptReconnectBuild", "1"),
+    ("main.durableBindIntervalBuild", "100ms"),
+    ("main.discoveryRetrySpacingBuild", "10ms"),
+    ("main.discoveryRetryFirstBuild", "20ms"),
+    ("main.ciSummaryTickBuild", "10ms"),
+]
+_LISTENER_DEFS = {
+    "default": [],
+    "prompt": _PROMPT_DEFS,
+    "silent_cut": _PROMPT_DEFS + [("main.silentCutPingIntervalBuild", "250ms")],
+    "short_grant": _PROMPT_DEFS + [("main.copiedBucketNoGrantBackoffBuild", "100ms")],
+    "short_budget": _PROMPT_DEFS + [("main.sendRequestBudgetBuild", "350ms")],
+    "held_windows": _PROMPT_DEFS + [
+        ("main.laneForwardTimeoutBuild", "1000h"),
+        ("main.claimReadTimeoutBuild", "1000h"),
+        ("main.sendRequestBudgetBuild", "1000h"),
+    ],
+    "alone": [
+        ("main.publishAckWaitBuild", "1h0m0s"),
+        ("main.consumerAckWaitBuild", "2h0m0s"),
+        ("main.storeRequestWaitBuild", "2h0m0s"),
+        ("main.sendRequestBudgetBuild", "2h0m0s"),
+    ],
+    "store_wait": [("main.storeRequestWaitBuild", "2h0m0s")],
 }
 
 # keep
@@ -134,7 +152,7 @@ go_binary(
     embed = [":listener_lib"],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
-    x_defs = _PROMPT_DEFS,
+    x_defs = {key: value for key, value in _LISTENER_DEFS["prompt"]},
 )
 
 # keep
@@ -143,7 +161,7 @@ go_binary(
     embed = [":listener_lib"],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
-    x_defs = _PROMPT_DEFS | {"main.silentCutPingIntervalBuild": "250ms"},
+    x_defs = {key: value for key, value in _LISTENER_DEFS["silent_cut"]},
 )
 
 # keep
@@ -152,7 +170,7 @@ go_binary(
     embed = [":listener_lib"],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
-    x_defs = _PROMPT_DEFS | {"main.copiedBucketNoGrantBackoffBuild": "100ms"},
+    x_defs = {key: value for key, value in _LISTENER_DEFS["short_grant"]},
 )
 
 # keep
@@ -161,7 +179,7 @@ go_binary(
     embed = [":listener_lib"],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
-    x_defs = _PROMPT_DEFS | {"main.sendRequestBudgetBuild": "350ms"},
+    x_defs = {key: value for key, value in _LISTENER_DEFS["short_budget"]},
 )
 
 # keep
@@ -170,11 +188,7 @@ go_binary(
     embed = [":listener_lib"],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
-    x_defs = _PROMPT_DEFS | {
-        "main.laneForwardTimeoutBuild": "1000h",
-        "main.claimReadTimeoutBuild": "1000h",
-        "main.sendRequestBudgetBuild": "1000h",
-    },
+    x_defs = {key: value for key, value in _LISTENER_DEFS["held_windows"]},
 )
 
 # keep
@@ -183,12 +197,7 @@ go_binary(
     embed = [":listener_lib"],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
-    x_defs = {
-        "main.publishAckWaitBuild": "1h0m0s",
-        "main.consumerAckWaitBuild": "2h0m0s",
-        "main.storeRequestWaitBuild": "2h0m0s",
-        "main.sendRequestBudgetBuild": "2h0m0s",
-    },
+    x_defs = {key: value for key, value in _LISTENER_DEFS["alone"]},
 )
 
 # keep
@@ -197,18 +206,12 @@ go_binary(
     embed = [":listener_lib"],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
-    x_defs = {"main.storeRequestWaitBuild": "2h0m0s"},
+    x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"]},
 )
 
 _LISTENER_BINARIES = {
-    "": "$(rlocationpath :listener_test_default)",
-    "-ldflags\n" + _PROMPT_FLAGS: "$(rlocationpath :listener_test_prompt)",
-    "-ldflags\n" + _PROMPT_FLAGS + " -X main.silentCutPingIntervalBuild=250ms": "$(rlocationpath :listener_test_silent_cut)",
-    "-ldflags\n" + _PROMPT_FLAGS + " -X main.copiedBucketNoGrantBackoffBuild=100ms": "$(rlocationpath :listener_test_short_grant)",
-    "-ldflags\n" + _PROMPT_FLAGS + " -X main.sendRequestBudgetBuild=350ms": "$(rlocationpath :listener_test_short_budget)",
-    "-ldflags\n" + _PROMPT_FLAGS + " -X main.laneForwardTimeoutBuild=1000h -X main.claimReadTimeoutBuild=1000h -X main.sendRequestBudgetBuild=1000h": "$(rlocationpath :listener_test_held_windows)",
-    "-ldflags\n-X main.publishAckWaitBuild=1h0m0s -X main.consumerAckWaitBuild=2h0m0s -X main.storeRequestWaitBuild=2h0m0s -X main.sendRequestBudgetBuild=2h0m0s": "$(rlocationpath :listener_test_alone)",
-    "-ldflags\n-X main.storeRequestWaitBuild=2h0m0s": "$(rlocationpath :listener_test_store_wait)",
+    ("-ldflags\n" + " ".join(["-X %s=%s" % (key, value) for key, value in defs]) if defs else ""): "$(rlocationpath :listener_test_%s)" % name
+    for name, defs in _LISTENER_DEFS.items()
 }
 
 _HOST_GO_GUARDS = [
@@ -607,7 +610,10 @@ go_test(
         "//packages/envoy:tree",  # keep
     ],
     embed = [":listener_lib"],
-    env = {"ENVOY_TEST_BINARIES": json.encode(_LISTENER_BINARIES)},  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "envoy-listener",
+        "binaries": _LISTENER_BINARIES,
+    })},  # keep
     services = ["postgres"],  # keep
     # forced-order.sh's run of this package compiles its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs).
@@ -698,6 +704,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
+    services = ["postgres"],
 )
 
 # These guards inspect the host Go dependency graph and remain external until that graph is a
