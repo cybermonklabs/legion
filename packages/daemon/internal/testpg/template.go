@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -29,10 +30,10 @@ func Clone(t testing.TB, prefix string) string {
 }
 
 // CloneStore opens a clone, closing its pool before the clone is dropped. Its pool's
-// transactions take Project's barrier.
+// transactions take Project's barrier, and sqlcheck.Process sees its statements.
 func CloneStore(t testing.TB, prefix string) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), Clone(t, prefix))
+	st, err := store.OpenTraced(context.Background(), Clone(t, prefix), sqlcheck.Process)
 	if err != nil {
 		t.Fatalf("open the cloned database: %v", err)
 	}
@@ -41,13 +42,15 @@ func CloneStore(t testing.TB, prefix string) *store.Store {
 	return st
 }
 
-// ClonePool opens a clone with the daemon's pool configuration, including its text rule.
+// ClonePool opens a clone with the daemon's pool configuration, including its text rule;
+// sqlcheck.Process sees its statements.
 func ClonePool(t testing.TB, prefix string) *pgxpool.Pool {
 	t.Helper()
 	config, err := pg.PoolConfig(Clone(t, prefix))
 	if err != nil {
 		t.Fatalf("configure a pool on the cloned database: %v", err)
 	}
+	config.ConnConfig.Tracer = sqlcheck.Process
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatalf("open a pool on the cloned database: %v", err)
@@ -77,9 +80,10 @@ func ForProject(pool store.TxPool) store.TxPool {
 }
 
 // OpenStore is store.Open for a test that opens a store of its own on a database, its pool naming
-// Project as the project whose barrier its transactions take (ForProject).
+// Project as the project whose barrier its transactions take (ForProject); sqlcheck.Process
+// sees its statements.
 func OpenStore(ctx context.Context, dsn string) (*store.Store, error) {
-	st, err := store.Open(ctx, dsn)
+	st, err := store.OpenTraced(ctx, dsn, sqlcheck.Process)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +122,10 @@ func Held(t testing.TB, ctx context.Context) context.Context {
 // the process exits. A package with another TestMain wrapper composes them:
 //
 //	func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_intake_test", func() int { return testnats.Main(m) })) }
+//
+// It reads the tables of tree state from the template once it is migrated (sqlcheck.Load), and
+// fails the binary where sqlcheck.Process saw the daemon read tree state project-wide under a tree
+// scope (sqlcheck.Check).
 func Main(prefix string, run func() int) int {
 	return shared.Main(prefix, func(ctx context.Context, dsn string) error {
 		st, err := store.Open(ctx, dsn)
@@ -125,7 +133,9 @@ func Main(prefix string, run func() int) int {
 			return fmt.Errorf("open the template database: %w", err)
 		}
 		defer st.Close()
-		_, err = st.Migrate(ctx)
-		return err
-	}, run)
+		if _, err := st.Migrate(ctx); err != nil {
+			return err
+		}
+		return sqlcheck.Load(ctx, st.Pool())
+	}, func() int { return sqlcheck.Check(run) })
 }

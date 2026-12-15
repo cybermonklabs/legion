@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -52,6 +53,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -1395,7 +1397,9 @@ func startDaemonLogging(t *testing.T, cfg config.Config, o overrides, log *slog.
 // so every launch on a repository reads its default branch from a stand-in rather than from
 // github.com, and a test that sets no rest of its own for the owed admission pass gets
 // testOwedPassRest (overrides.owedRest), so a fact's owed pass runs within milliseconds of the
-// last pass rather than two seconds of the wall clock after it.
+// last pass rather than two seconds of the wall clock after it. sqlcheck.Process sees every
+// statement the daemon's store sends, beside any tracer the test sets (overrides.storeTracer), so
+// the test binary fails where the daemon reads tree state project-wide under a tree scope.
 //
 // It waits for the daemon's own signal that it serves HTTP, not for a poll of /healthz to pass
 // within a fixed time: the boot takes what the machine's load makes it take, and a bound of the
@@ -1418,6 +1422,11 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	}
 	if o.owedRest == 0 {
 		o.owedRest = testOwedPassRest
+	}
+	if o.storeTracer == nil {
+		o.storeTracer = sqlcheck.Process
+	} else {
+		o.storeTracer = multitracer.New(o.storeTracer, sqlcheck.Process)
 	}
 	kept := &syncBuffer{}
 	log = slog.New(slog.NewMultiHandler(log.Handler(), slog.NewJSONHandler(kept, nil)))

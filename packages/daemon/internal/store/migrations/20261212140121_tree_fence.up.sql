@@ -4,7 +4,7 @@
 -- legion_take_trees (20261212082621_tree_locks) sets the transaction-local setting legion.fence to
 -- `trees:<the roots it holds>`, and to `trees:` under a scope of no tree. Each table that holds
 -- tree state gets an after-row trigger, <table>_tree_fence, that calls legion_tree_fence with its
--- fence class (internal/record's FenceClasses): the kind, and the columns that name the row's
+-- fence class: the kind, and the columns that name the row's
 -- tree, an issue whose record names it, a claim whose claim names it, or a pull request whose
 -- recorded issue names it. tg_argv is zero-based: tg_argv[0] is the kind and tg_argv[1:tg_nargs - 1]
 -- the columns. Under a fence, the function finds the tree of each row a write makes or removes,
@@ -158,8 +158,8 @@ begin
   loop
     begin
       for fenced in select * from (values
-        -- One row per fenced table: its name, its fence class's kind and that class's columns
-        -- (internal/record's FenceClasses). An exclusive table names no column.
+        -- One row per fenced table: its name, its fence class's kind and that class's columns.
+        -- An exclusive table names no column.
         ('issues', 'tree', array['tree']),
         ('claims', 'tree', array['tree']),
         ('tree_lifecycles', 'tree', array['tree']),

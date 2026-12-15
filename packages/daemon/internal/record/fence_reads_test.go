@@ -5,526 +5,237 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/parser"
-	"go/token"
 	"maps"
-	"os"
+	"path"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk"
+	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// projectReadAllowed is each function of the daemon's source that may send a statement the walk
-// classes as a project read of tree state without treelock.ProjectRead, or that may call
-// treelock.AllowProjectRead, by the walk's package and name, with the reason. The repository-cache
-// refresh publishes what it reads under a generation fence (the repository caches' generation): a
-// record committed meanwhile is either in its read or added after it. It reads only through the
-// fenced Store.LiveIssues until its writes take tree keys, and then reads under AllowProjectRead.
-// The rest read no row of tree state: the walk lists them because their text names a table.
-var projectReadAllowed = map[string]string{
-	"internal/daemon workflowRuntime.refreshCacheRepositories": "generation-fenced publication, under AllowProjectRead (M7)",
-	"internal/platform/pg Lock":                                "an advisory lock statement, which names the outbox only in its lock's key and reads no row",
-	"internal/platform/pg TakeLock":                            "an advisory lock statement, which names the outbox only in its lock's key and reads no row",
-	"internal/record readMergeSchema":                          "a read of the catalog, which names issues and pull_requests to to_regclass and reads no row",
-}
+// readCall calls one function of the daemon in tx, under ctx, and answers its error.
+type readCall func(ctx context.Context, tx pgx.Tx) error
 
-// keyColumns are the columns whose comparison to a parameter binds a read of tree state to the rows
-// of the key it names (isProjectRead). A read bound by another column is a project read to the
-// classifier: give it the guard, or add its column here where the column names one key's rows.
-var keyColumns = []string{"key", "issue", "tree", "token", "claim", "claim_token", "id", "issue_key", "artifact_id"}
-
-// treeStateTables are the tables of the tree, issue, claim and pull_request fence classes.
-func treeStateTables() []string {
-	var tables []string
-	for table, class := range FenceClasses {
-		switch class.Kind {
-		case "tree", "issue", "claim", "pull_request":
-			tables = append(tables, table)
-		}
-	}
-	slices.Sort(tables)
-	return tables
-}
-
-// unreadReason is why the uses of one table's text in one function, under one label, are no
-// project read the walk misses, and how many there are.
-type unreadReason struct {
-	uses   int
-	reason string
-}
-
-// unreadTreeStateUses is each use of a tree-state table's text that the walk reads into no
-// statement (claimwalk.UnreadUses), by its table, package, function and label, with how many such
-// uses each holds and why none is a project read the walk misses. The walk lists every other
-// statement of the table, so a use added to a function here, or a new function, fails the test
-// until it is read or given its reason, and a use removed fails it too (unreadMismatches).
-var unreadTreeStateUses = map[string]unreadReason{
-	"claim_sessions internal/daemon supervision.suspendSessionConflicts: constant table text": {1, "an update an error log line tells the operator to run by hand; the daemon sends none"},
-	"issues cmd/legion newStateCommand: constant table text":                                  {1, "the state command's help text; no statement"},
-	"issues internal/record Postgres.ClearChangeGeneration: phases":                           {1, "a predicate of the clear's updates and deletes (runStatements), writes the write fence holds"},
-	"issues internal/record Postgres.ClearChangeGeneration: where":                            {1, "a predicate of the clear's updates and deletes (runStatements), writes the write fence holds"},
-	"issues internal/record Postgres.clearGeneration: where":                                  {1, "a predicate of the clear's updates and deletes (runStatements), writes the write fence holds"},
-	"outbox internal/daemon nextChangeWrite.first: constant table text":                       {1, "an error message"},
-	"outbox internal/platform/pg LockEach: sql":                                               {1, "pg's per-row outbox lock statements, each of the one row its id names"},
-	"outbox internal/platform/pg TakeLockEach: sql":                                           {1, "pg's per-row outbox lock statements, each of the one row its id names"},
-	"outbox internal/record Postgres.NameUndeliveredHookPrompt: constant table text":          {2, "error messages"},
-	"outbox internal/record Postgres.PutStatusWriteAttempt: constant table text":              {2, "error messages"},
-	"pod_releases internal/store podResumesWithoutAFirstTurnQuery: constant table text":       {1, "a subquery of podResumesWithoutAFirstTurn's read, which the walk lists under pod_resumes"},
-}
-
-// unreadMismatches is each difference between the unread uses the walk reports, counted by
-// unreadTreeStateUses' key, and that table.
-func unreadMismatches(unread map[string]int) []string {
-	var mismatches []string
-	for _, use := range slices.Sorted(maps.Keys(unread)) {
-		if listed, ok := unreadTreeStateUses[use]; !ok {
-			mismatches = append(mismatches, fmt.Sprintf("the walk reads %d uses of %s into no statement, so it cannot say whether one is a project read; read them into one, or give unreadTreeStateUses their reason", unread[use], use))
-		} else if listed.uses != unread[use] {
-			mismatches = append(mismatches, fmt.Sprintf("the walk reads %d uses of %s into no statement, and unreadTreeStateUses gives the reason of %d", unread[use], use, listed.uses))
-		}
-	}
-	for _, use := range slices.Sorted(maps.Keys(unreadTreeStateUses)) {
-		if unread[use] == 0 {
-			mismatches = append(mismatches, fmt.Sprintf("unreadTreeStateUses names %s, which the walk no longer reports", use))
-		}
-	}
-	return mismatches
-}
-
-// unreadUse is a claimwalk.UnreadUses line: package, function, the use's file and line, and label.
-var unreadUse = regexp.MustCompile(`^(\S+) (.+?) (\S+:[0-9]+): (.*)$`)
-
-// projectReads is every project read of tree state in the daemon's source (isProjectRead), by the
-// walk's package and function, each with its statements and their places, and the count of each
-// unread use of a tree-state table's text (unreadTreeStateUses' keys), by its distinct places.
-func projectReads(t *testing.T, root string) (map[string][]claimwalk.Statement, map[string]int) {
-	t.Helper()
-	walked, err := claimwalk.WalkTables(root, treeStateTables())
-	unread := map[string]int{}
-	var tables *claimwalk.UnreadTables
-	if errors.As(err, &tables) {
-		places := map[string]bool{}
-		for table, uses := range tables.Tables {
-			for _, use := range uses.Uses {
-				parts := unreadUse.FindStringSubmatch(use)
-				if parts == nil {
-					t.Fatalf("an unread use of %s the test cannot read: %q", table, use)
-				}
-				key := table + " " + parts[1] + " " + parts[2] + ": " + parts[4]
-				if place := key + " " + parts[3]; !places[place] {
-					places[place] = true
-					unread[key]++
-				}
-			}
-		}
-	} else if err != nil {
-		t.Fatalf("walk the statements of the tree-state tables: %v", err)
-	}
-	reads := map[string][]claimwalk.Statement{}
-	for _, table := range slices.Sorted(maps.Keys(walked)) {
-		for _, statement := range walked[table].Statements {
-			read, err := isProjectRead(statement.Text)
-			if err != nil {
-				t.Errorf("%s %s sends a text the parser does not read, so the test cannot class it: %q: %v", statement.Package, statement.Function, statement.Text, err)
-				continue
-			}
-			if read {
-				key := statement.Package + " " + statement.Function
-				statement.Order = 0
-				if !slices.Contains(reads[key], statement) {
-					reads[key] = append(reads[key], statement)
-				}
-			}
-		}
-	}
-	return reads, unread
-}
-
-// sourceFunctions is every function declaration of the non-test Go files of root's module, by the
-// walk's package (the directory under root) and name (Name, or Type.Method), and the file set that
-// places them.
-func sourceFunctions(t *testing.T, root string) (map[string]*ast.FuncDecl, *token.FileSet) {
-	t.Helper()
-	functions := map[string]*ast.FuncDecl{}
-	fset := token.NewFileSet()
-	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			if name := entry.Name(); path != root && (name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			return err
-		}
-		pkg, err := filepath.Rel(root, filepath.Dir(path))
-		if err != nil {
-			return err
-		}
-		for _, declaration := range file.Decls {
-			function, ok := declaration.(*ast.FuncDecl)
-			if !ok || function.Body == nil {
-				continue
-			}
-			functions[filepath.ToSlash(pkg)+" "+walkName(function)] = function
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("parse the daemon's source: %v", err)
-	}
-	return functions, fset
-}
-
-// walkName is a declaration's name as the walk writes it: Name, or Type.Method.
-func walkName(function *ast.FuncDecl) string {
-	if function.Recv == nil || len(function.Recv.List) == 0 {
-		return function.Name.Name
-	}
-	receiver := function.Recv.List[0].Type
-	for {
-		switch typed := receiver.(type) {
-		case *ast.StarExpr:
-			receiver = typed.X
-			continue
-		case *ast.IndexExpr:
-			receiver = typed.X
-			continue
-		case *ast.IndexListExpr:
-			receiver = typed.X
-			continue
-		case *ast.Ident:
-			return typed.Name + "." + function.Name.Name
-		}
-		return function.Name.Name
-	}
-}
-
-// guardedAt is whether the read at line, inside function, runs under the guard: the innermost
-// function literal around line that takes a context, as a transaction the function opens runs its
-// body (`func(ctx context.Context, tx pgx.Tx) error`), or else the function itself, has the guard
-// on that context as its first statement. A guarded literal elsewhere in the function guards no
-// read outside it.
-func guardedAt(function *ast.FuncDecl, fset *token.FileSet, line int) bool {
-	context, body := contextParam(function.Type), function.Body
-	ast.Inspect(function.Body, func(node ast.Node) bool {
-		literal, ok := node.(*ast.FuncLit)
-		if !ok {
-			return true
-		}
-		if line < fset.Position(literal.Pos()).Line || line > fset.Position(literal.End()).Line {
-			return false
-		}
-		if inner := contextParam(literal.Type); inner != "" {
-			context, body = inner, literal.Body
-		}
-		return true
-	})
-	return context != "" && guardedByProjectRead(body, context)
-}
-
-// within is whether line is one of function's lines.
-func within(function *ast.FuncDecl, fset *token.FileSet, line int) bool {
-	return line >= fset.Position(function.Pos()).Line && line <= fset.Position(function.End()).Line
-}
-
-// contextParam is the name of function's context.Context parameter, or "".
-func contextParam(function *ast.FuncType) string {
-	for _, field := range function.Params.List {
-		selector, ok := field.Type.(*ast.SelectorExpr)
-		if !ok || selector.Sel.Name != "Context" || !isIdent(selector.X, "context") || len(field.Names) != 1 {
-			continue
-		}
-		return field.Names[0].Name
-	}
-	return ""
-}
-
-// guardedByProjectRead is whether body's first statement is the read fence's guard on context,
-// which returns the fence's refusal before anything is read: `if err :=
-// treelock.ProjectRead(context); err != nil { return …, err }`.
-func guardedByProjectRead(body *ast.BlockStmt, context string) bool {
-	if body == nil || len(body.List) == 0 {
-		return false
-	}
-	guard, ok := body.List[0].(*ast.IfStmt)
-	if !ok || guard.Init == nil || guard.Else != nil || len(guard.Body.List) != 1 {
-		return false
-	}
-	assign, ok := guard.Init.(*ast.AssignStmt)
-	if !ok || assign.Tok != token.DEFINE || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
-		return false
-	}
-	name, ok := assign.Lhs[0].(*ast.Ident)
-	call, isCall := assign.Rhs[0].(*ast.CallExpr)
-	if !ok || !isCall || !isTreelockCall(call, "ProjectRead") || len(call.Args) != 1 || !isIdent(call.Args[0], context) {
-		return false
-	}
-	condition, ok := guard.Cond.(*ast.BinaryExpr)
-	if !ok || condition.Op != token.NEQ || !isIdent(condition.X, name.Name) || !isIdent(condition.Y, "nil") {
-		return false
-	}
-	returned, ok := guard.Body.List[0].(*ast.ReturnStmt)
-	return ok && len(returned.Results) > 0 && isIdent(returned.Results[len(returned.Results)-1], name.Name)
-}
-
-// isTreelockCall is whether call calls treelock's function name.
-func isTreelockCall(call *ast.CallExpr, name string) bool {
-	selector, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || selector.Sel.Name != name {
-		return false
-	}
-	pkg, ok := selector.X.(*ast.Ident)
-	return ok && pkg.Name == "treelock"
-}
-
-func isIdent(expression ast.Expr, name string) bool {
-	ident, ok := expression.(*ast.Ident)
-	return ok && ident.Name == name
-}
-
-// callsTreelock is whether node calls treelock's function name.
-func callsTreelock(node ast.Node, name string) bool {
-	found := false
-	ast.Inspect(node, func(node ast.Node) bool {
-		if call, ok := node.(*ast.CallExpr); ok && isTreelockCall(call, name) {
-			found = true
-		}
-		return !found
-	})
-	return found
-}
-
-// fencedByName are the project reads of tree state the walk cannot class, fenced by name with the
-// reason the walk cannot see them.
+// fencedByName are the reads of tree state across the project that the trace cannot see, with the
+// reason: each must answer ErrNeedsExclusive under a tree scope.
 var fencedByName = map[string]string{
-	"internal/record ReadLineFacts":      "reads through Store calls, which the walk names instead",
-	"internal/record ReadLineFactsUnder": "reads through Store calls, which the walk names instead",
-	"internal/record Postgres.TreeTold": "reads design_news_told_in, a SQL function the walk does not see into, whose body reads " +
-		"every confirmed delivery's carried news in the database (design_news_standing) to answer for one tree",
+	"record Postgres.TreeTold": "reads design_news_told_in, a SQL function whose body reads every confirmed delivery's " +
+		"carried news in the database (design_news_standing) to answer for one tree; a parse tree does not show a function's body",
 }
 
-// listedFencedReads are the other functions the plan names as project reads of tree state, which
-// the walk must class as such or the list has lost one, less those fenced by name.
+// listedFencedReads are the functions the plan names as reads of tree state across the project:
+// under Exclusive() the trace must see each send one, or the check cannot see the reads it holds.
 var listedFencedReads = []string{
-	"internal/record Postgres.ControllerNoticePending",
-	"internal/record Postgres.Issues", "internal/record Postgres.LiveIssues", "internal/record Postgres.QueuedRootsUnder",
-	"internal/record Postgres.SlottedIssues", "internal/record Postgres.OpenPullRequestsOnBase", "internal/record Postgres.Slots",
-	"internal/record HeldTodoWake", "internal/record Postgres.OpenPullRequests", "internal/record Postgres.HolderClaims",
-	"internal/record Postgres.AllPhases", "internal/record Postgres.GatedIssues", "internal/record Postgres.UnfinishedLanes",
-	"internal/record Postgres.PendingStatusWrites", "internal/record Postgres.Assignments",
+	"record Postgres.ControllerNoticePending",
+	"record Postgres.Issues", "record Postgres.LiveIssues", "record Postgres.QueuedRootsUnder",
+	"record Postgres.SlottedIssues", "record Postgres.OpenPullRequestsOnBase", "record Postgres.Slots",
+	"record HeldTodoWake", "record Postgres.OpenPullRequests", "record Postgres.HolderClaims",
+	"record Postgres.AllPhases", "record Postgres.GatedIssues", "record Postgres.UnfinishedLanes",
+	"record Postgres.PendingStatusWrites", "record Postgres.Assignments",
 }
 
-// fencedFunctions calls each fenced read of this package that is no exported method of Postgres,
-// or that refuses a zero argument before it reads, by the walk's name. Every other exported method
-// is called by name (fencedCall).
-func fencedFunctions(records *Postgres) map[string]func(ctx context.Context, tx pgx.Tx) error {
-	return map[string]func(ctx context.Context, tx pgx.Tx) error{
-		"HeldTodoWake": func(ctx context.Context, tx pgx.Tx) error { _, _, err := HeldTodoWake(ctx, tx, "TEST"); return err },
-		"ReadLineFacts": func(ctx context.Context, tx pgx.Tx) error {
+// argumentCalls calls each function that is no exported method, or that refuses a zero argument
+// before it reads, by its package and name: methodCalls calls every other with zero arguments.
+func argumentCalls(records *Postgres) map[string]readCall {
+	return map[string]readCall{
+		"record HeldTodoWake": func(ctx context.Context, tx pgx.Tx) error { _, _, err := HeldTodoWake(ctx, tx, "TEST"); return err },
+		"record ReadLineFacts": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := ReadLineFacts(ctx, tx, records, "TEST", nil, nil)
 			return err
 		},
-		"ReadLineFactsUnder": func(ctx context.Context, tx pgx.Tx) error {
+		"record ReadLineFactsUnder": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := ReadLineFactsUnder(ctx, tx, records, "TEST", nil, nil, SlotRule{})
 			return err
 		},
-		"RenameCandidates": func(ctx context.Context, tx pgx.Tx) error {
+		"record Postgres.OpenPullRequestsOnBase": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.OpenPullRequestsOnBase(ctx, tx, "acme/widgets", "main")
+			return err
+		},
+		"record RenameCandidates": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := RenameCandidates(ctx, tx, "TEST", "acme/widgets", nil)
 			return err
 		},
-		"ResetGatesAfterEarlierRelease": func(ctx context.Context, tx pgx.Tx) error {
+		"record ResetGatesAfterEarlierRelease": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := ResetGatesAfterEarlierRelease(ctx, tx, records, "TEST", nil, time.Now())
 			return err
 		},
-		"RunsAStep": func(ctx context.Context, tx pgx.Tx) error { _, err := RunsAStep(ctx, tx, "agent"); return err },
-		"Postgres.countIntakeGiveUp": func(ctx context.Context, tx pgx.Tx) error {
+		"record RunsAStep": func(ctx context.Context, tx pgx.Tx) error { _, err := RunsAStep(ctx, tx, "agent"); return err },
+		"record Postgres.countIntakeGiveUp": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.countIntakeGiveUp(ctx, tx, "TEST", NoticeGiveUp{ID: 1, Consumer: "legion-go-TEST-dispatch"}, time.Now())
 			return err
 		},
-		"Postgres.PauseHeldRows": func(ctx context.Context, tx pgx.Tx) error {
+		"record Postgres.PauseHeldRows": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.PauseHeldRows(ctx, tx, "TEST", time.Now())
 			return err
 		},
-		"Postgres.MarkPauseHeldRows": func(ctx context.Context, tx pgx.Tx) error {
+		"record Postgres.MarkPauseHeldRows": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.MarkPauseHeldRows(ctx, tx, "TEST", 0, time.Now())
 			return err
 		},
-		"Postgres.StartsWaitingForPodSince": func(ctx context.Context, tx pgx.Tx) error {
+		"record Postgres.StartsWaitingForPodSince": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.StartsWaitingForPodSince(ctx, tx, "TEST")
+			return err
+		},
+		"store PauseLetOutsTx": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := store.PauseLetOutsTx(ctx, tx, "TEST", 1, "implementer", time.Now())
+			return err
+		},
+		"store OpenPauseStopsTx": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := store.OpenPauseStopsTx(ctx, tx, 1)
 			return err
 		},
 	}
 }
 
-// fencedCall calls the fenced read of this package the walk names name (Name or Postgres.Method):
-// a function of fencedFunctions, or else Postgres's exported method of that name with ctx, tx and
-// the zero value of each further parameter. The fence answers before any of them is read. Its
-// error is the method's last result.
-func fencedCall(records *Postgres, name string) (func(ctx context.Context, tx pgx.Tx) error, bool) {
-	if call, ok := fencedFunctions(records)[name]; ok {
-		return call, true
-	}
-	method, ok := strings.CutPrefix(name, "Postgres.")
-	if !ok {
-		return nil, false
-	}
-	value := reflect.ValueOf(records).MethodByName(method)
-	if !value.IsValid() || value.Type().NumIn() < 2 || value.Type().NumOut() == 0 {
-		return nil, false
-	}
-	return func(ctx context.Context, tx pgx.Tx) error {
-		args := []reflect.Value{reflect.ValueOf(ctx), reflect.ValueOf(tx)}
-		for i := 2; i < value.Type().NumIn(); i++ {
-			args = append(args, reflect.Zero(value.Type().In(i)))
+// methodCalls is a call of each exported method of receiver whose first parameter is a context,
+// by name ("<pkg> <Type>.<Method>"): with the call's transaction where a parameter is a pgx.Tx and
+// the zero value of every other parameter. Its error is the method's last result where that is an
+// error, and nil otherwise.
+func methodCalls(pkg string, receiver any) map[string]readCall {
+	value := reflect.ValueOf(receiver)
+	calls := map[string]readCall{}
+	contextType, txType, errorType := reflect.TypeFor[context.Context](), reflect.TypeFor[pgx.Tx](), reflect.TypeFor[error]()
+	for i := range value.NumMethod() {
+		method, kind := value.Method(i), value.Type().Method(i)
+		if method.Type().NumIn() == 0 || method.Type().In(0) != contextType {
+			continue
 		}
-		call := value.Call
-		if value.Type().IsVariadic() {
-			call = value.CallSlice
+		calls[pkg+" "+value.Type().Elem().Name()+"."+kind.Name] = func(ctx context.Context, tx pgx.Tx) error {
+			args := []reflect.Value{reflect.ValueOf(ctx)}
+			for i := 1; i < method.Type().NumIn(); i++ {
+				if in := method.Type().In(i); in == txType {
+					args = append(args, reflect.ValueOf(tx))
+				} else {
+					args = append(args, reflect.Zero(in))
+				}
+			}
+			call := method.Call
+			if method.Type().IsVariadic() {
+				call = method.CallSlice
+			}
+			results := call(args)
+			if len(results) == 0 || !method.Type().Out(len(results)-1).Implements(errorType) {
+				return nil
+			}
+			err, _ := results[len(results)-1].Interface().(error)
+			return err
 		}
-		results := call(args)
-		err, _ := results[len(results)-1].Interface().(error)
-		return err
-	}, true
+	}
+	return calls
 }
 
-// Every function of the daemon's source that reads tree state project-wide refuses to under a tree
-// scope: a fact that holds some trees' keys must not decide on state of trees it does not hold, so
-// such a read answers treelock.ErrNeedsExclusive, and the runner runs the fact again exclusive. The
-// walk lists each runtime statement of every tree, issue, claim and pull_request table, in every
-// package; one whose top-level command is a SELECT and that binds no key predicate (isProjectRead)
-// is a project read, and the innermost function around the line that sends it, that takes a
-// context, must start with the guard on that context (guardedAt), unless the allow table names the
-// function with its reason. The functions fenced by name are held to it at their declaration.
-// Every production call of treelock.AllowProjectRead is in a function the allow table names. Each
-// fenced function of this package answers ErrNeedsExclusive under ForTrees("A") and reads under
-// Exclusive() and with nothing taken. The control is that the walk lists record's
-// Postgres.LiveIssues as a project read.
+// Every function of the daemon that reads tree state across the project in the transaction a scope
+// governs refuses to under a tree scope: a fact that holds some trees' keys must not decide on
+// state of trees it does not hold, so such a read answers treelock.ErrNeedsExclusive before it is
+// sent, and the runner runs the fact again exclusive. The test calls every exported method of
+// record's Postgres, store's Store and store's PodRecords that takes a context, and the functions
+// argumentCalls names, on a store whose statements a sqlcheck.Tracer classes. Each runs three
+// times, each in a transaction of the test's own that stands for the runner's: under Exclusive(),
+// where the trace shows whether it reads tree state across the project in that transaction; under
+// ForTrees("A"), where it must send no such read where treelock.ProjectRead refuses and, where it
+// sent one under Exclusive(), answer ErrNeedsExclusive; and with nothing taken, where it must not
+// answer ErrNeedsExclusive. A read in a transaction the function opens for itself takes no scope,
+// so the fence does not govern it (sqlcheck.Read.Taken). The reads fencedByName names, which
+// the trace cannot see, answer ErrNeedsExclusive under ForTrees("A"). The control is that the
+// trace sees each read the plan names (listedFencedReads) read tree state across the project
+// under Exclusive().
 func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 	t.Parallel()
-	root, err := testcheckout.Path("../..")
+	trace := &sqlcheck.Tracer{All: true}
+	st, err := store.OpenTraced(context.Background(), testpg.Clone(t, "legion_record_test"), trace)
+	if err != nil {
+		t.Fatalf("open the traced store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	testpg.ForProject(st.Pool())
+	pods, err := st.PodRecordsOf(testpg.Project)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reads, unread := projectReads(t, root)
-	if _, ok := reads["internal/record Postgres.LiveIssues"]; !ok {
-		t.Fatalf("the walk saw no project read: it lists no project read of record's Postgres.LiveIssues among %d", len(reads))
-	}
-	for _, mismatch := range unreadMismatches(unread) {
-		t.Error(mismatch)
-	}
-	fenced := map[string][]claimwalk.Statement{}
-	for key, statements := range reads {
-		if _, ok := projectReadAllowed[key]; !ok {
-			fenced[key] = statements
-		}
-	}
-	functions, fset := sourceFunctions(t, root)
-	for _, key := range slices.Sorted(maps.Keys(fencedByName)) {
-		if _, ok := fenced[key]; ok {
-			continue
-		}
-		function, ok := functions[key]
-		if !ok || !guardedByProjectRead(function.Body, contextParam(function.Type)) {
-			t.Errorf("%s is fenced by name (%s), and its first statement is not `if err := treelock.ProjectRead(ctx); err != nil { return …, err }`", key, fencedByName[key])
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(fenced)) {
-		function, ok := functions[key]
-		if !ok {
-			t.Errorf("%s reads tree state project-wide, and the test finds no declaration of it to read", key)
-			continue
-		}
-		for _, statement := range fenced[key] {
-			if !within(function, fset, statement.Line) {
-				t.Errorf("%s reads tree state project-wide at %s:%d, outside the lines of the declaration the test finds", key, statement.File, statement.Line)
-				continue
-			}
-			if !guardedAt(function, fset, statement.Line) {
-				t.Errorf("%s reads tree state project-wide at %s:%d (%q), and the first statement of the innermost function around it that takes a context is not `if err := treelock.ProjectRead(ctx); err != nil { return …, err }` on that context. Give it the guard, or, where the statement binds one key's rows by a column keyColumns lacks (%v), add the column there", key, filepath.Base(statement.File), statement.Line, statement.Text, keyColumns)
+	records := NewStore()
+	calls := argumentCalls(records)
+	for _, receiver := range []struct {
+		pkg   string
+		value any
+	}{{"record", records}, {"store", st}, {"store", pods}} {
+		for name, call := range methodCalls(receiver.pkg, receiver.value) {
+			if _, ok := calls[name]; !ok {
+				calls[name] = call
 			}
 		}
 	}
-	for _, key := range listedFencedReads {
-		if _, ok := reads[key]; !ok {
-			t.Errorf("the walk lists no project read of %s, which the plan names as one", key)
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(functions)) {
-		if callsTreelock(functions[key].Body, "AllowProjectRead") {
-			if _, ok := projectReadAllowed[key]; !ok {
-				t.Errorf("%s calls treelock.AllowProjectRead, and the allow table does not name it", key)
-			}
-		}
+	if len(calls) < 400 {
+		t.Fatalf("the test found %d functions to call, fewer than the 400 record's Postgres and store's Store hold: it cannot see the reads", len(calls))
 	}
 
-	st := migratedStore(t)
-	records := NewStore()
 	trees, exclusive := treelock.ForTrees("A"), treelock.Exclusive()
-	called := slices.Sorted(maps.Keys(fenced))
-	for key := range fencedByName {
-		if _, ok := fenced[key]; !ok {
-			called = append(called, key)
+	reading := map[string]bool{}
+	for _, name := range slices.Sorted(maps.Keys(calls)) {
+		call := calls[name]
+		mark := trace.Mark()
+		err := readUnder(st, &exclusive, call)
+		if errors.Is(err, treelock.ErrNeedsExclusive) {
+			t.Errorf("%s under Exclusive(): %v, want no refusal", name, err)
 		}
-	}
-	slices.Sort(called)
-	for _, key := range called {
-		name, ok := strings.CutPrefix(key, "internal/record ")
-		if !ok {
-			continue
+		for _, read := range trace.Since(mark) {
+			if !read.Taken {
+				continue
+			}
+			if read.Err != nil {
+				t.Errorf("%s under Exclusive() sent a statement the trace cannot class: %s", name, read)
+				continue
+			}
+			reading[name] = true
 		}
-		call, ok := fencedCall(records, name)
-		if !ok {
-			t.Errorf("%s reads tree state project-wide, and the test has no call of it", key)
-			continue
-		}
-		for _, under := range []struct {
-			name  string
-			scope *treelock.Scope
-			want  error
-		}{
-			{"ForTrees(A)", &trees, treelock.ErrNeedsExclusive},
-			{"Exclusive()", &exclusive, nil},
-			{"nothing taken", nil, nil},
-		} {
-			err := readUnder(st, under.scope, call)
-			if !errors.Is(err, under.want) && !(under.want == nil && err == nil) {
-				t.Errorf("%s under %s: %v, want %v", key, under.name, err, under.want)
+		mark = trace.Mark()
+		err = readUnder(st, &trees, call)
+		for _, read := range trace.Since(mark) {
+			if read.Refused {
+				t.Errorf("%s under ForTrees(A) sent a read of tree state across the project, or one the trace cannot class: %s. "+
+					"Its first statement must be `if err := treelock.ProjectRead(ctx); err != nil { return …, err }`", name, read)
 			}
 		}
+		if _, byName := fencedByName[name]; (reading[name] || byName) && !errors.Is(err, treelock.ErrNeedsExclusive) {
+			t.Errorf("%s reads tree state across the project, and under ForTrees(A) answers %v, want %v", name, err, treelock.ErrNeedsExclusive)
+		}
+		if err := readUnder(st, nil, call); errors.Is(err, treelock.ErrNeedsExclusive) {
+			t.Errorf("%s with nothing taken: %v, want no refusal", name, err)
+		}
 	}
+	for _, name := range listedFencedReads {
+		if !reading[name] {
+			t.Errorf("the trace saw %s read no tree state across the project under Exclusive(), and the plan names it as such a read: the check cannot see it", name)
+		}
+	}
+	for name := range fencedByName {
+		if _, ok := calls[name]; !ok {
+			t.Errorf("%s is fenced by name, and the test has no call of it", name)
+		}
+	}
+	t.Logf("called %d functions; %d of them read tree state across the project", len(calls), len(reading))
 }
 
 // readUnder calls read in a transaction of st after taking scope where it is set. The transaction
 // stands for the runner's, as writeUnder's does: the runner would answer ErrNeedsExclusive by running
-// the read again exclusive, and the test reads the refusal itself.
-func readUnder(st *store.Store, scope *treelock.Scope, read func(ctx context.Context, tx pgx.Tx) error) error {
-	ctx := context.Background()
+// the read again exclusive, and the test reads the refusal itself. A call that panics answers its
+// panic as an error, and one that runs past readBound answers its context's.
+func readUnder(st *store.Store, scope *treelock.Scope, read readCall) (err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), readBound)
+	defer cancel()
 	tx, err := st.Pool().BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	scoped := treelock.WithHeld(ctx, testpg.Project, pgx.ReadCommitted)
 	defer treelock.HeldOf(scoped).End()
 	treelock.HeldOf(scoped).MarkRunner()
@@ -533,5 +244,63 @@ func readUnder(st *store.Store, scope *treelock.Scope, read func(ctx context.Con
 			return fmt.Errorf("take: %w", err)
 		}
 	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("panicked: %v", recovered)
+		}
+	}()
 	return read(scoped, tx)
+}
+
+// readBound is how long one call of readUnder may run. Eight store methods (AdmitClaim and the tree
+// lifecycle's among them) take the barrier exclusive in a transaction of their own, which waits for
+// the test's transaction until the bound ends; every other call takes milliseconds.
+const readBound = 3 * time.Second
+
+// projectReadAllowed is each function of the daemon's source that may call
+// treelock.AllowProjectRead, by its package and name (functionName), with the reason: a read under
+// that context passes the read fence, so the trace does not see it. The repository-cache refresh
+// publishes what it reads under a generation fence (the repository caches' generation): a record
+// committed meanwhile is either in its read or added after it. It reads through the fenced
+// Store.LiveIssues, exclusive until C5, whose writes take tree keys; it then reads under
+// AllowProjectRead.
+var projectReadAllowed = map[string]string{
+	"internal/daemon (*workflowRuntime).refreshCacheRepositories": "generation-fenced publication, under AllowProjectRead (M7)",
+}
+
+// Every production call of treelock.AllowProjectRead is in a function projectReadAllowed names: the
+// read fence passes a read under that context, and the trace with it, so a call elsewhere would let
+// a read of tree state across the project through unseen. The control is that the same scan finds
+// treelock.ProjectRead called in at least 50 functions, so it sees treelock's calls.
+func TestOnlyTheCacheRefreshAllowsAProjectRead(t *testing.T) {
+	t.Parallel()
+	callers := map[string][]string{}
+	files := 0
+	for _, dir := range []string{"cmd", "internal"} {
+		files += eachDeclaration(t, filepath.Join("..", ".."), dir, func(file, function string, decl ast.Decl) {
+			ast.Inspect(decl, func(node ast.Node) bool {
+				call, ok := node.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				if selector, ok := call.Fun.(*ast.SelectorExpr); ok {
+					if pkg, ok := selector.X.(*ast.Ident); ok && pkg.Name == "treelock" {
+						callers[selector.Sel.Name] = append(callers[selector.Sel.Name], path.Dir(file)+" "+function)
+					}
+				}
+				return true
+			})
+		})
+	}
+	if files < 100 {
+		t.Fatalf("read %d non-test Go files of the daemon's source, want the whole of it", files)
+	}
+	if guards := len(slices.Compact(slices.Sorted(slices.Values(callers["ProjectRead"])))); guards < 50 {
+		t.Fatalf("the scan finds treelock.ProjectRead called in %d functions, fewer than 50: it cannot see treelock's calls", guards)
+	}
+	for _, name := range callers["AllowProjectRead"] {
+		if _, ok := projectReadAllowed[name]; !ok {
+			t.Errorf("%s calls treelock.AllowProjectRead, and projectReadAllowed does not name it", name)
+		}
+	}
 }

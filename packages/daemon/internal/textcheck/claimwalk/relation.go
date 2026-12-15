@@ -13,14 +13,12 @@ import (
 // tableRelation reads texts for the uses of one table through PostgreSQL's
 // scanner and parser, by the two rules of the package documentation:
 // readsTable for a text a send can carry, namesRelation for the unread-use
-// audit. It keeps each answer by its text, and reads libpg_query's answers
-// through readings, which every relation of one walk shares.
+// audit. It keeps each answer by its text.
 type tableRelation struct {
-	table    string
-	reads    map[string]tableRead
-	inner    map[string]bool
-	named    map[string]bool
-	readings *libpgReadings
+	table string
+	reads map[string]tableRead
+	inner map[string]bool
+	named map[string]bool
 }
 
 // tableRead is readsTable's answer for one text.
@@ -29,85 +27,8 @@ type tableRead struct {
 	err   error
 }
 
-func newTableRelation(table string, readings *libpgReadings) *tableRelation {
-	return &tableRelation{table: table, reads: map[string]tableRead{}, inner: map[string]bool{}, named: map[string]bool{}, readings: readings}
-}
-
-// libpgReadings keeps libpg_query's answer for each text the relations of one
-// walk read: the scanner's tokens, and what the walk reads of the parser's
-// tree (parsedReading). The walk of many tables (walkTablesSSA) judges each
-// text once for each table, and libpg_query answers a text the same way each
-// time, so the walk scans and parses each text once.
-type libpgReadings struct {
-	scanned map[string]scannedReading
-	parsed  map[string]*parsedReading
-}
-
-// scannedReading is the scanner's answer for one text.
-type scannedReading struct {
-	tokens []*pg_query.ScanToken
-	err    error
-}
-
-// parsedReading is what the walk reads of the parser's answer for one text:
-// its refusal, the name of each RangeVar of the tree as the parser folds it,
-// whatever its schema, whether a DO statement stands anywhere in it, and the
-// string constant of a text that is one SELECT of one target that is that
-// constant (literalNames).
-type parsedReading struct {
-	err         error
-	relations   map[string]bool
-	do          bool
-	constant    string
-	hasConstant bool
-}
-
-func newLibpgReadings() *libpgReadings {
-	return &libpgReadings{scanned: map[string]scannedReading{}, parsed: map[string]*parsedReading{}}
-}
-
-// scan is the scanner's answer for reading. Each call gets its own slice of
-// the tokens: afterRelationWord deletes the comments from the one it gets.
-func (l *libpgReadings) scan(reading string) ([]*pg_query.ScanToken, error) {
-	answer, ok := l.scanned[reading]
-	if !ok {
-		answer.tokens, answer.err = scan(reading)
-		l.scanned[reading] = answer
-	}
-	return slices.Clone(answer.tokens), answer.err
-}
-
-// parse is what the walk reads of the parser's answer for reading. It visits
-// each node of the tree once (holdsMessage), whichever tables ask.
-func (l *libpgReadings) parse(reading string) *parsedReading {
-	if answer, ok := l.parsed[reading]; ok {
-		return answer
-	}
-	answer := &parsedReading{relations: map[string]bool{}}
-	l.parsed[reading] = answer
-	tree, err := parse(reading)
-	if err != nil {
-		answer.err = err
-		return answer
-	}
-	holdsMessage(tree.ProtoReflect(), func(message protoreflect.Message) bool {
-		switch node := message.Interface().(type) {
-		case *pg_query.RangeVar:
-			answer.relations[node.GetRelname()] = true
-		case *pg_query.DoStmt:
-			answer.do = true
-		}
-		return false
-	})
-	if statements := tree.GetStmts(); len(statements) == 1 {
-		targets := statements[0].GetStmt().GetSelectStmt().GetTargetList()
-		if len(targets) == 1 {
-			if value := targets[0].GetResTarget().GetVal().GetAConst().GetSval(); value != nil {
-				answer.constant, answer.hasConstant = value.GetSval(), true
-			}
-		}
-	}
-	return answer
+func newTableRelation(table string) *tableRelation {
+	return &tableRelation{table: table, reads: map[string]tableRead{}, inner: map[string]bool{}, named: map[string]bool{}}
 }
 
 // relationWords are the tokens after which namesRelation counts a token that
@@ -222,7 +143,7 @@ var errDOStatement = errors.New("a DO statement whose body can build and execute
 // (errSignedSpanAfterMinus). A DO statement anywhere in the tree refuses
 // (errDOStatement), since its body can build and execute SQL that no
 // constant names. Otherwise text reads the table where the tree holds its
-// relation (parsedReading), or where a string constant of the reading,
+// relation (holdsRelation), or where a string constant of the reading,
 // decoded, reads it as an inner string (readsString).
 func (r *tableRelation) readsTable(text string) (bool, error) {
 	if answer, ok := r.reads[text]; ok {
@@ -239,21 +160,20 @@ func (r *tableRelation) judgeTable(text string) tableRead {
 		return tableRead{err: fmt.Errorf("%w: %q", errSignedSpanAfterMinus, rendered(text))}
 	}
 	reading := readingOf(text)
-	tree := r.readings.parse(reading)
-	err := tree.err
+	tree, err := parse(reading)
 	var tokens []*pg_query.ScanToken
 	// A string constant can read the table only where the reading may name
 	// it or holds a quote, which a nested literal needs.
 	if err == nil && (mayName(reading, r.table) || strings.Contains(reading, "'")) {
-		tokens, err = r.readings.scan(reading)
+		tokens, err = scan(reading)
 	}
 	switch {
 	case err != nil:
 		return tableRead{err: fmt.Errorf("%w (%v): %q", errNoWholeSQL, err, rendered(text))}
-	case tree.do:
+	case holdsDO(tree.ProtoReflect()):
 		return tableRead{err: errDOStatement}
 	}
-	return tableRead{reads: tree.relations[r.table] || r.stringNames(reading, tokens, r.readsString)}
+	return tableRead{reads: holdsRelation(tree.ProtoReflect(), r.table) || stringNames(reading, tokens, r.readsString)}
 }
 
 // readsString judges a decoded string by its name tokens and its own string
@@ -272,17 +192,18 @@ func (r *tableRelation) readsString(text string) bool {
 	reads := false
 	quoted := strings.Contains(text, "'")
 	if mayName(text, r.table) || quoted {
-		tokens, err := r.readings.scan(text)
+		tokens, err := scan(text)
 		if err != nil {
 			reads = mayName(text, r.table)
 		} else {
-			reads = r.stringNames(text, tokens, r.readsString) ||
+			reads = stringNames(text, tokens, r.readsString) ||
 				slices.ContainsFunc(tokens, func(token *pg_query.ScanToken) bool {
 					return namesTable(text, token, r.table)
 				})
 		}
 		if !reads && quoted {
-			reads = r.readings.parse(text).err != nil
+			_, err = parse(text)
+			reads = err != nil
 		}
 	}
 	r.inner[text] = reads
@@ -292,14 +213,14 @@ func (r *tableRelation) readsString(text string) bool {
 // stringNames reads each string constant of tokens, of reading, with names,
 // decoded (literalNames). A Unicode-escaped string and UESCAPE, whose escapes
 // the walk does not decode, count as naming.
-func (r *tableRelation) stringNames(reading string, tokens []*pg_query.ScanToken, names func(string) bool) bool {
+func stringNames(reading string, tokens []*pg_query.ScanToken, names func(string) bool) bool {
 	for _, token := range tokens {
 		switch token.GetToken() {
 		case pg_query.Token_USCONST, pg_query.Token_UESCAPE:
 			return true
 		case pg_query.Token_SCONST:
 			start, end := int(token.GetStart()), int(token.GetEnd())
-			if 0 <= start && start < end && end <= len(reading) && r.literalNames(reading[start:end], names) {
+			if 0 <= start && start < end && end <= len(reading) && literalNames(reading[start:end], names) {
 				return true
 			}
 		}
@@ -310,15 +231,20 @@ func (r *tableRelation) stringNames(reading string, tokens []*pg_query.ScanToken
 // literalNames decodes one string literal before reading it with names.
 // Where parsing fails, its text between delimiters is a superset. Escaped
 // strings count conservatively without decoding an escape character.
-func (r *tableRelation) literalNames(source string, names func(string) bool) bool {
+func literalNames(source string, names func(string) bool) bool {
 	if lowerASCII(source[0]) == 'e' {
 		if strings.Contains(source, `\`) {
 			return true
 		}
 		source = source[1:]
 	}
-	if literal := r.readings.parse("select " + source); literal.hasConstant {
-		return names(literal.constant)
+	if tree, err := parse("select " + source); err == nil && len(tree.GetStmts()) == 1 {
+		targets := tree.GetStmts()[0].GetStmt().GetSelectStmt().GetTargetList()
+		if len(targets) == 1 {
+			if value := targets[0].GetResTarget().GetVal().GetAConst().GetSval(); value != nil {
+				return names(value.GetSval())
+			}
+		}
 	}
 	if source[0] == '$' {
 		if end := strings.IndexByte(source[1:], '$'); end >= 0 {
@@ -372,7 +298,7 @@ func (r *tableRelation) afterRelationWord(reading string) bool {
 	if !mayName(reading, r.table) && !strings.Contains(reading, "'") {
 		return false
 	}
-	scanned, err := r.readings.scan(reading)
+	scanned, err := scan(reading)
 	if err != nil {
 		if holdsFolded(reading, "e'") && strings.Contains(reading, `\`) {
 			return true
@@ -383,7 +309,7 @@ func (r *tableRelation) afterRelationWord(reading string) bool {
 	tokens := slices.DeleteFunc(scanned, func(token *pg_query.ScanToken) bool {
 		return token.GetToken() == pg_query.Token_SQL_COMMENT || token.GetToken() == pg_query.Token_C_COMMENT
 	})
-	if r.continuedStringNames(reading, tokens, r.namesRelation) {
+	if continuedStringNames(reading, tokens, r.namesRelation) {
 		return true
 	}
 	for i, token := range tokens {
@@ -410,7 +336,7 @@ func (r *tableRelation) afterRelationWord(reading string) bool {
 // PostgreSQL's newline continuations, even where the bundled parser rejects
 // them. An initial E prefix applies to every piece, so a later piece's
 // backslash still counts as an escape.
-func (r *tableRelation) continuedStringNames(reading string, tokens []*pg_query.ScanToken, names func(string) bool) bool {
+func continuedStringNames(reading string, tokens []*pg_query.ScanToken, names func(string) bool) bool {
 	for i := 0; i < len(tokens); i++ {
 		token := tokens[i]
 		switch token.GetToken() {
@@ -443,7 +369,7 @@ func (r *tableRelation) continuedStringNames(reading string, tokens []*pg_query.
 				source = joined.String()
 			}
 		}
-		if r.literalNames(source, names) {
+		if literalNames(source, names) {
 			return true
 		}
 	}
@@ -455,8 +381,26 @@ func (r *tableRelation) continuedStringNames(reading string, tokens []*pg_query.
 // a FROM list, of a GRANT or of a CREATE INDEX among them, whatever word
 // comes before it.
 func (r *tableRelation) parsedRelation(reading string) bool {
-	tree := r.readings.parse(reading)
-	return tree.err == nil && tree.relations[r.table]
+	tree, err := parse(reading)
+	return err == nil && holdsRelation(tree.ProtoReflect(), r.table)
+}
+
+// holdsRelation says whether any node of message is a RangeVar whose
+// relname, as the parser folds it, is table, whatever its schema.
+func holdsRelation(message protoreflect.Message, table string) bool {
+	return holdsMessage(message, func(message protoreflect.Message) bool {
+		relation, ok := message.Interface().(*pg_query.RangeVar)
+		return ok && relation.GetRelname() == table
+	})
+}
+
+// holdsDO says whether any node of message is a DO statement, wherever it
+// stands among the statements of a text.
+func holdsDO(message protoreflect.Message) bool {
+	return holdsMessage(message, func(message protoreflect.Message) bool {
+		_, do := message.Interface().(*pg_query.DoStmt)
+		return do
+	})
 }
 
 // holdsMessage visits every message node until matches returns true. It

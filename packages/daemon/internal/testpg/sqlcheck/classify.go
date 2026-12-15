@@ -1,28 +1,60 @@
-package record
+package sqlcheck
 
 import (
 	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
-
-	"github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk"
+	"sync"
 )
 
-// isProjectRead is whether text, a statement the walk lists for a tree-state table, reads that
-// state project-wide: its top-level command is a SELECT (a WITH's among them), and it walks a
+// keyColumns are the columns whose comparison to a parameter binds a read of tree state to the rows
+// of the key it names (isProjectRead). A read bound by another column is a project read to the
+// classifier: give it the guard, or add its column here where the column names one key's rows.
+var keyColumns = []string{"key", "issue", "tree", "token", "claim", "claim_token", "id", "issue_key", "artifact_id"}
+
+// libpgQuery makes the calls of libpg_query one at a time, and guards classed: pg_query_parse
+// points the process's standard error at a pipe of its own until it returns, so two calls at once
+// can leave it at a pipe one of them has closed.
+var libpgQuery sync.Mutex
+
+// classed is each text isProjectRead has classed, with its class.
+var classed = map[string]class{}
+
+type class struct {
+	read bool
+	err  error
+}
+
+// isProjectRead is whether text reads tree state project-wide: one of its statements has a SELECT
+// (a WITH's among them) as its top-level command, reads a table of tree state (Load), and walks a
 // recursive WITH or no key binds it. A key binds it where one of keyColumns, or a repository with
 // its number or branch, is compared to a parameter (or any() of one), and neither a NOT nor an OR
-// with a branch the key does not bind holds the comparison: under `$1 is null or key = any($1)`,
-// a null parameter reads every row. A UNION, INTERSECT or EXCEPT is keyed only where each of its
+// with a branch the key does not bind holds the comparison: under `$1 is null or key = any($1)`, a
+// null parameter reads every row. A UNION, INTERSECT or EXCEPT is keyed only where each of its
 // parts is, as an OR's branches are, each part with the keys of the WITH queries it reads: under
-// `… where project = $1 union all … where issue = any($2)`, the first part reads every row of
-// the project. A WITH whose top-level command is an INSERT, an UPDATE or a DELETE is a write,
-// which the write fence holds. The tree is PostgreSQL's parser's (claimwalk.ParseJSON, one call at
-// a time with the walk's), of the text with each part the walk could not read ({label}) as a
-// number.
+// `… where project = $1 union all … where issue = any($2)`, the first part reads every row of the
+// project. A WITH whose top-level command is an INSERT, an UPDATE or a DELETE is a write, which the
+// write fence holds. A read through a SQL function, whose body the parse tree does not show, is no
+// read here. The tree is PostgreSQL's parser's, through pg_query_go.
 func isProjectRead(text string) (bool, error) {
-	tree, err := claimwalk.ParseJSON(claimwalk.Unread.ReplaceAllString(text, "0"))
+	tables := treeState.Load()
+	if tables == nil {
+		return false, errNotLoaded
+	}
+	libpgQuery.Lock()
+	defer libpgQuery.Unlock()
+	if known, ok := classed[text]; ok {
+		return known.read, known.err
+	}
+	read, err := classify(text, *tables)
+	classed[text] = class{read, err}
+	return read, err
+}
+
+// classify is isProjectRead of text over tables, with libpgQuery held.
+func classify(text string, tables map[string]bool) (bool, error) {
+	tree, err := parseJSON(text)
 	if err != nil {
 		return false, err
 	}
@@ -34,18 +66,38 @@ func isProjectRead(text string) (bool, error) {
 	if err := json.Unmarshal([]byte(tree), &parsed); err != nil {
 		return false, err
 	}
-	if len(parsed.Stmts) != 1 {
-		return false, nil
+	for _, statement := range parsed.Stmts {
+		selected, ok := statement.Stmt["SelectStmt"].(map[string]any)
+		if !ok || !readsTable(selected, tables) {
+			continue
+		}
+		if with, ok := selected["withClause"].(map[string]any); ok && with["recursive"] == true {
+			return true, nil
+		}
+		if keys := statementKeysWithin(selected, nil); !keys.column && !(keys.repo && keys.repoPart) {
+			return true, nil
+		}
 	}
-	selected, ok := parsed.Stmts[0].Stmt["SelectStmt"].(map[string]any)
-	if !ok {
-		return false, nil
+	return false, nil
+}
+
+// readsTable is whether node, a parse tree, reads one of tables: names it in a RangeVar.
+func readsTable(node any, tables map[string]bool) bool {
+	switch typed := node.(type) {
+	case []any:
+		return slices.ContainsFunc(typed, func(item any) bool { return readsTable(item, tables) })
+	case map[string]any:
+		if relation, ok := typed["RangeVar"].(map[string]any); ok {
+			name, _ := relation["relname"].(string)
+			return tables[name]
+		}
+		for _, value := range typed {
+			if readsTable(value, tables) {
+				return true
+			}
+		}
 	}
-	if with, ok := selected["withClause"].(map[string]any); ok && with["recursive"] == true {
-		return true, nil
-	}
-	keys := statementKeysWithin(selected, nil)
-	return !keys.column && !(keys.repo && keys.repoPart), nil
+	return false
 }
 
 // statementKeys is which keys a statement compares to a parameter.

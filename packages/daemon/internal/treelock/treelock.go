@@ -367,8 +367,9 @@ func ProjectRead(ctx context.Context) error {
 }
 
 // AllowProjectRead is ctx under which ProjectRead allows a project-wide read for reason, which the
-// context keeps. It has one named use, the repository-cache refresh (M7), whose caller the
-// claimwalk test lists with this reason; a read with no reason is a programming error.
+// context keeps. It has one named use, the repository-cache refresh (M7), whose caller record's
+// TestOnlyTheCacheRefreshAllowsAProjectRead lists with this reason; a read with no reason is a
+// programming error.
 func AllowProjectRead(ctx context.Context, reason string) context.Context {
 	if reason == "" {
 		panic("treelock.AllowProjectRead needs the reason the read decides no tree state")
