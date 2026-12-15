@@ -146,16 +146,6 @@ type Config struct {
 	// (pathShape), so a refusal of the file names the key and never the path (readPlanGuidance),
 	// judged on the path as written, as instructionsUnshaped is.
 	planGuidanceUnshaped bool
-	// PrivateNameRulesFile is the deployment's private-name rule file, a gitleaks rule file the
-	// daemon reads and compiles at boot and hands every launch as the launch secret
-	// leakguard.RulesSecret, so that every role's leak guard runs it (internal/daemon's readBoot
-	// and launchSecrets): `private_name_rules_file`, resolved against the file's directory, else
-	// LEGION_PRIVATE_NAME_RULES_FILE (leakguard.RulesFileVar) in the daemon's environment, as
-	// written. "" names none, and every role's guard then runs no private-name rule.
-	// PrivateNameRulesNamedBy is which of the two named it, as the operator wrote it, so that a
-	// refusal of the file names the setting the operator has to change; "" when none is named.
-	PrivateNameRulesFile    string
-	PrivateNameRulesNamedBy string
 	// GitOrigin is where every clone and fetch of the deployment's repositories goes, and what
 	// each clone's origin remote names: `git_base_url`, an https base URL (workspace.ParseGitBaseURL),
 	// with `git_ca_file`, resolved against the file's directory and made absolute, the CA bundle
@@ -503,6 +493,7 @@ var warnedKeys = map[string]string{
 	"pod_update_retask_hours":    "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
 	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
+	"private_name_rules_file":    "the leak guard runs no private-name rule file any more: every role's guard runs the shared public leak check the deployment names and the credential rules, and the daemon reads no rule file and hands none to a launch; remove private_name_rules_file from legion.yaml",
 }
 
 // migrationKeys are the keys refused with a migration message, mapped to that message verbatim.
@@ -545,7 +536,6 @@ type fileConfig struct {
 	// key: 0 is a value an operator may set, and the count reader refuses it.
 	WorkerWakesPerMinute *int
 	OperatorTokenFile    *string
-	PrivateNameRulesFile *string
 	EnvoyURL             *string
 	NatsURLs             []string
 	EnvoyTokenFile       *string
@@ -1641,18 +1631,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 
-	// The deployment's private-name rule file: the variable first and the file's key over it, as
-	// postgres_dsn is read. A variable set to the empty string names none, as a role's guard reads
-	// the same variable (leakguard.Guard.rules); a key set to it is refused by its reader, as every
-	// other path key's is. The variable is a setting of its own and not a fallback the key retires:
-	// a daemon of an earlier release refuses the key, so a deployment that may roll back names the
-	// file there.
-	if named := env(leakguard.RulesFileVar); named != "" {
-		cfg.PrivateNameRulesFile, cfg.PrivateNameRulesNamedBy = named, leakguard.RulesFileVar
-	}
-	if file.PrivateNameRulesFile != nil {
-		cfg.PrivateNameRulesFile, cfg.PrivateNameRulesNamedBy = underConfig(*file.PrivateNameRulesFile, configDir), "private_name_rules_file"
-	}
 	if err := resolveGitOrigin(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}

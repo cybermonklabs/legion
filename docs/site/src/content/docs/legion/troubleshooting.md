@@ -478,8 +478,8 @@ Check, in order:
    `outbox row failed`, with `kind` `issue_branch`.
 
    A refusal that a retry meets again ends the row instead: a 403 that is no rate limit, a 404, a
-   409, a create's 422, a base ref that names no commit, or a branch name the deployment's
-   private-name rules match. The daemon logs it once, records it, tells the owning architect once
+   409, a create's 422, or a base ref that names no commit. The daemon logs it once, records it,
+   tells the owning architect once
    for each generation (a `branch-refused` notice), and starts the issue's roles without the write,
    so the first push makes the branch. The daemon logs the refusal for good like this:
 

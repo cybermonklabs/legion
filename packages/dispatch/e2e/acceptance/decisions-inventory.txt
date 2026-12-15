@@ -65,7 +65,6 @@ docs/kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md	no
 docs/kubernetes/the-daemons-own-envoy-credential-no-envoy_token_file.md	no
 docs/kubernetes/the-deployments-capability-report.md	no
 docs/kubernetes/the-deployments-git-server.md	no
-docs/kubernetes/the-deployments-private-name-rules.md	no
 docs/kubernetes/the-disk-dies-with-its-pod.md	no
 docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md	no
 docs/kubernetes/the-image-guard.md	no

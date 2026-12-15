@@ -147,13 +147,11 @@ type workspaceSave struct {
 }
 
 // savedProject is what a run reads of the daemon's state: the project, where its pods run, its
-// pause, the repository the record of each issue names, and the deployment's private-name rule
-// file, "" for none.
+// pause, and the repository the record of each issue names.
 type savedProject struct {
 	key, token, namespace, image string
 	paused                       *api.PausedView
 	repos                        map[string]ghrepo.Repository
-	rulesFile                    string
 }
 
 // run is the command's body: the refusal of a project that is not paused, then every issue pod
@@ -186,7 +184,7 @@ func (s workspaceSave) run(ctx context.Context) int {
 	issuePods := slices.DeleteFunc(listed, func(p projectPod) bool { return p.issue == "" })
 	slices.SortFunc(issuePods, func(a, b projectPod) int { return strings.Compare(a.name, b.name) })
 
-	r := &saveRun{workspaceSave: s, pods: pods, image: project.image, repos: project.repos, rulesFile: project.rulesFile,
+	r := &saveRun{workspaceSave: s, pods: pods, image: project.image, repos: project.repos,
 		origins: map[ghrepo.Repository]*originClone{}}
 	results := make([]podSave, len(issuePods))
 	var wg sync.WaitGroup
@@ -285,7 +283,7 @@ func (s workspaceSave) project(ctx context.Context) (savedProject, error) {
 		}
 	}
 	return savedProject{key: state.Settings.Project, token: token, namespace: kubernetes.Namespace, image: kubernetes.Image, paused: state.Paused,
-		repos: repos, rulesFile: state.Settings.PrivateNameRulesFile}, nil
+		repos: repos}, nil
 }
 
 // refusal is why a run may not read the project's pods, or "": a project that runs, and one whose
@@ -331,14 +329,13 @@ func (p savedProject) pauseAfter(after savedProject, err error) (string, bool) {
 }
 
 // saveRun is a run past its refusals: the pods, the worker image the bundles are made in, the
-// repository the record of each issue names, the deployment's private-name rule file, and the bare
-// clone of each repository a pod holds, made once for the run.
+// repository the record of each issue names, and the bare clone of each repository a pod holds,
+// made once for the run.
 type saveRun struct {
 	workspaceSave
-	pods      projectPods
-	image     string
-	repos     map[string]ghrepo.Repository
-	rulesFile string
+	pods  projectPods
+	image string
+	repos map[string]ghrepo.Repository
 
 	mu      sync.Mutex
 	origins map[ghrepo.Repository]*originClone
@@ -801,22 +798,12 @@ func (r *saveRun) origin(ctx context.Context, repo ghrepo.Repository) (*originCl
 }
 
 // guardEnv is the environment the leak guard of the run's pushes reads and starts its children
-// from: git's in the bare clones, naming the rule file the daemon's settings name where it names
-// none of its own. A pod's guard runs the deployment's rules, and a file named here that this
-// machine cannot read refuses every push, as it refuses a pod's.
+// from: git's in the bare clones.
 func (r *saveRun) guardEnv() []string {
-	env := r.gitEnv
-	if env == nil {
-		env = operatorGitEnv()
+	if r.gitEnv == nil {
+		return operatorGitEnv()
 	}
-	named := slices.ContainsFunc(env, func(entry string) bool {
-		value, ok := strings.CutPrefix(entry, leakguard.RulesFileVar+"=")
-		return ok && value != ""
-	})
-	if r.rulesFile != "" && !named {
-		env = append(slices.Clip(env), leakguard.RulesFileVar+"="+r.rulesFile)
-	}
-	return env
+	return r.gitEnv
 }
 
 // originClone is a bare clone of a repository whose branches, tags and pull requests' heads are
@@ -851,7 +838,7 @@ func (o *originClone) guardFor(checker string) *leakguard.Guard {
 	if checker != "" {
 		env = append(env, leakguard.CheckerVar+"="+checker)
 	}
-	guard := leakguard.New(leakguard.Options{Env: env, Curl: leakguardCurl, RoleState: ghRoleStateBase, Stderr: o.stderr})
+	guard := leakguard.New(leakguard.Options{Env: env})
 	o.guards[checker] = guard
 	return guard
 }

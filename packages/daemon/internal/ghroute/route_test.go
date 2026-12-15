@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -952,40 +951,6 @@ func TestReadGitRemotesRefusesALineGhReadsOtherwise(t *testing.T) {
 			}
 			if remotes, err := ReadGitRemotes(context.Background(), os.Environ()); err == nil || !strings.Contains(err.Error(), `git remote -v printed a line for the remote "origin"`) || strings.Contains(err.Error(), "evilown") {
 				t.Errorf("ReadGitRemotes = %+v, %v; want the line refused by its remote's name alone", remotes, err)
-			}
-		})
-	}
-}
-
-// The files a call would send to GitHub as content are read out of the same parse that reads the
-// owner, so the leak guard reads each file's text (leakguard.GhRequest.Sent) and needs no second
-// reader of the argv. The parse knows each option's arity from the leaf's own help, which is what
-// a table of option names cannot: `-F` is --body-file in `gh pr create` and --field in `gh api`,
-// a short cluster gives its last letter the next argument (`-dF <path>` is `--draft --body-file
-// <path>`), and an attached value may carry an `=` of its own (`-F=<path>`). A file a field names
-// carries the field's name. A value of `-`, an `@-`, a field given a literal and a raw field name
-// no file to open; a `-` and an `@-` are standard input instead, which the parse answers is sent,
-// with the use the option that named it makes of it, or none where two options with different
-// uses did, and with the name of each field whose value it is: `query` in a `gh api graphql`
-// call is what makes the guard read that input one GraphQL literal at a time. `gh workflow run
-// --json`, at a last value of true, names it as a request body; `--json` of any other command
-// takes the fields to print and names none. Each command here has a leaf, so its answer is never
-// nil, a command that sends nothing among them: the guard then reads nothing of it from the argv
-// again. The answer is compared whole, since the names of the fields of standard input are
-// leakguard's own and can be seen no other way (ghroutetest.SentFileCalls).
-func TestGhTargetOfReadsTheFilesTheCallWouldSend(t *testing.T) {
-	t.Parallel()
-	for _, tc := range ghroutetest.SentFileCalls {
-		t.Run(tc.Name, func(t *testing.T) {
-			target, err := TargetOf(tc.Argv, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories)
-			if err != nil {
-				t.Fatalf("TargetOf(%q) = %v", tc.Argv, err)
-			}
-			if target.Sent == nil {
-				t.Fatalf("TargetOf(%q) handed no parse of what the call sends, so the guard would read the argv again", tc.Argv)
-			}
-			if !reflect.DeepEqual(target.Sent, tc.Want) {
-				t.Errorf("TargetOf(%q) read what the call sends as %+v, want %+v", tc.Argv, target.Sent, tc.Want)
 			}
 		})
 	}

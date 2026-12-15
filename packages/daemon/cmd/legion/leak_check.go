@@ -9,14 +9,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
@@ -54,7 +52,7 @@ var prepushCheckPath = "/opt/legion/githooks/prepush-check"
 func newLeakCheckCommand(stderr io.Writer) *cobra.Command {
 	return group(&cobra.Command{
 		Use:    "leak-check",
-		Short:  "run the leak guard over a write the shell is about to make: git's pre-push hook runs its pre-push form, the rule file's port test runs its text form, and the rebuild tool's stage runs its credentials form (never a person)",
+		Short:  "run the leak guard over a write the shell is about to make: git's pre-push hook runs its pre-push form, and the rebuild tool runs its text form for a public scan and its credentials form for its stage (never a person)",
 		Hidden: true,
 	},
 		leakCheckCommand("pre-push <remote> <url>", 2, leakCheckPrePushUsage, "check a push before git makes it, and clear with no check one that can only write to a path on this machine", runLeakCheckPrePush, stderr),
@@ -126,17 +124,10 @@ type clearedPush struct {
 // leakCheckPrePush is the leak check of the push git hands the hook, and the push it cleared: nil
 // where nothing more runs, for a push it refused or could not check, a signal, and a push that can
 // only write to a path on this machine (leakguard's Guard.StaysLocal). It clears such a push
-// before the guard runs: no shared check is found or run, no commit is read and nothing is
-// printed, since it copies bytes already on this machine's disk and a later push of them to a
-// host through the pod's git wrapper meets this hook again. Every other push gets the guard
-// (leakguard's Guard.Push) over the update lines read once from standard input. A stall of the TLS
-// handshake the guard's own gh read met (guardTLSTimeout) is recorded after the guard's answer is
-// reported, as `legion gh` records one once its call is over (recordGuardTLSTimeout). The call's
-// record ends as this returns (ghCallRecord.end): its final line carries the guard's status and
-// the guard's seconds, and the call's relays close. In a pane or a pod, which names LEGION_GH_PATH
-// and puts the wrapper that runs `legion gh` first on PATH, the guard reads the destination's
-// visibility with the real gh itself, as `legion gh` routes that read (ghGuardRead), and starts no
-// `legion gh` for it; elsewhere it runs `gh` from PATH.
+// before the guard runs: no shared check is found or run and nothing is printed, since it copies
+// bytes already on this machine's disk and a later push of them to a host through the pod's git
+// wrapper meets this hook again. Every other push gets the guard (leakguard's Guard.Push) over the
+// update lines read once from standard input.
 func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (status int, push *clearedPush) {
 	remote, url := args[0], args[1]
 	what := leakguard.PushName(remote)
@@ -155,41 +146,12 @@ func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (sta
 	if err != nil {
 		return setupFailure("the repository the hook runs in could not be read", err)
 	}
-	var guardTLS guardTLSTimeout
-	environ := ghRoutedEnviron(os.Environ())
-	env := environmentOf(environ)
-	call := newGhCall(env, stderr)
-	call.kind, call.command = ghKindPrePush, "leak-check pre-push"
-	call.repository = leakguard.RepoFromURL(url)
-	// The owner and the app slug are both read from the environment the guard's visibility read
-	// runs with (ghGuardReadEnviron): where the read drops the caller's token variables, the line
-	// names the app GIT_AUTHOR_NAME names and the owner ghCallOwner gives for the directory the
-	// pushed repository routes to, else GH_CONFIG_DIR, as with no caller's token.
-	if readEnv := environmentOf(ghGuardReadEnviron(environ)); ghroute.CallerToken(readEnv) == "" {
-		dir := env["GH_CONFIG_DIR"]
-		owner, name, _ := strings.Cut(call.repository, "/")
-		if call.repository != "" {
-			if routed, err := ghroute.DirFor(env["LEGION_GH_OWNERS_DIR"], owner, name); err == nil {
-				dir = routed
-			}
-		}
-		call.owner = ghCallOwner(readEnv, dir, owner)
-		call.appSlug = ghAppSlug(readEnv)
-	}
-	defer func() { call.end(status) }()
-	guard := leakguard.New(leakguard.Options{
-		Curl: leakguardCurl, OnCurl: call.curlRead(ghKindPrePush),
-		RoleState: ghRoleStateBase, GhRead: ghGuardRead(env, call.relays, call.guardRepository), Env: environ,
-		OnVisibility: call.guardAnswered, OnTLSTimeout: guardTLS.told, Stderr: stderr,
-	})
+	guard := leakguard.New(leakguard.Options{})
 	if guard.StaysLocal(ctx, dir, url) {
 		return leakguard.StatusClean, nil
 	}
 	req := leakguard.PushRequest{Dir: dir, Remote: remote, URL: url, Updates: updates}
 	status = leakCheckReport(ctx, stderr, "", guard.Push(ctx, req))
-	if signal, ok := recordGuardTLSTimeout(ctx, guardTLS, stderr); ok {
-		return signal, nil
-	}
 	if status != leakguard.StatusClean {
 		return status, nil
 	}
@@ -310,18 +272,17 @@ func prepushStepCancel(ctx context.Context) syscall.Signal {
 
 // runLeakCheckText is the text half: the whole of standard input is the text, its first line the
 // title and the rest the body, and kind is what a refusal calls it ("the pull request body").
-// It names no destination repository, which the guard reads as public and so scans, the
-// fail-closed answer: a caller that runs this knows it is about to publish the text. Its one
-// caller today is .github/scripts/check-private-names-port.test.sh, which drives this door and
-// the frozen check-private-names.sh over one fixture set and compares their verdicts.
+// The shared check reads it in its check-public-text shape (leakguard's Guard.Text). Its caller
+// is the rebuild tool's public scan
+// (packages/pi-legion/scripts/skill-scenarios/credential-scans.ts, scanWithLeakGuard), for a case
+// bound for a public place.
 func runLeakCheckText(ctx context.Context, args []string, stderr io.Writer) int {
 	kind := args[0]
 	text, err := io.ReadAll(leakCheckStdin)
 	if err != nil {
 		return leakCheckReport(ctx, stderr, kind, &leakguard.SetupFailure{What: kind, Why: "the text could not be read", Err: err})
 	}
-	guard := leakguard.New(leakguard.Options{Curl: leakguardCurl})
-	return leakCheckReport(ctx, stderr, kind, guard.Text(ctx, leakguard.TextRequest{Text: string(text)}))
+	return leakCheckReport(ctx, stderr, kind, leakguard.New(leakguard.Options{}).Text(ctx, string(text)))
 }
 
 // runLeakCheckCredentials is the credentials half: the whole of standard input is the text, and
@@ -329,8 +290,7 @@ func runLeakCheckText(ctx context.Context, args []string, stderr io.Writer) int 
 // rule for Dispatch's agent token, `dsp_` and 43 URL-safe base64 characters, with the allowlists
 // of a Dispatch document token, a personal token's id in a Dispatch act (`"token_id":"<uuid>"`)
 // and an SSH key's fingerprint after the word key (`key SHA256:<43 base64>`), and nothing else
-// (leakguard.CheckCredentials): no shared
-// check, no private-name rule file, no visibility read, so a customer's name, a private name or
+// (leakguard.CheckCredentials): no shared check and no visibility read, so a customer's name or
 // private code passes it, and a credential or a private key does not. Its caller is the rebuild
 // tool's stage (packages/pi-legion/scripts/skill-scenarios/rebuild.ts), for a planning case that
 // opts in: the case goes to a build bucket that other builds of the company read and that must
@@ -348,29 +308,19 @@ func runLeakCheckCredentials(ctx context.Context, args []string, stderr io.Write
 }
 
 // leakCheckReport prints one answer of the guard and is the status to exit with. A cleared write
-// prints nothing here, and so does one cleared with no rule file named: the guard then ran the
-// shared check alone, where one runs, and the daemon's boot has said once that the deployment
-// names no rule file.
-// Separately, a push can print one `legion leak-check:` line if the guard could not read a fork
-// parent, and one if it could not remove a scratch repository. Neither line refuses the push.
+// prints nothing here.
 //
-// A refusal prints the guard's own report. One by the private-name rules — the deployment's rule
-// file, which LEGION_PRIVATE_NAME_RULES_FILE names — shows, for each finding, the record, the
-// rule's description, the text that matched and the line it stands on: the agent about to make
-// the write wrote that text, so there is nothing in it to hide from the agent the refusal is shown
-// to. One by the credential rules (the credentials form) shows, for each finding, the line and
-// the rule's id alone, and last the ids of every rule that matched, since its caller keeps the
-// report where the text must not go. A setup
-// failure prints the guard's own line, which says it is one, so a person reading a log
-// tells a broken pod from a write that names something private; and a not-found prints the
-// guard's line for a destination GitHub answers 404 for, which is neither.
+// A refusal prints the guard's own report: the shared check's, or, for the credentials form, the
+// line and the rule's id of each finding alone, and last the ids of every rule that matched, since
+// its caller keeps the report where the text must not go. A setup failure prints the guard's own
+// line, which says it is one, so a person reading a log tells a broken pod from a write the check
+// refused.
 //
 // The statuses are the shared public leak check's own vocabulary, which is what a pre-push hook
 // needs, and they are the guard's exported constants rather than a second copy of the three
 // numbers: 0 for a write it cleared, 3 for one it refused, and 2 for a check that could not be
-// made to run and for a destination GitHub answers 404 for. A usage error above is 2 as well — a
-// call nobody could read is a call nobody has checked — and so is an error of none of the guard's
-// three kinds, which fails closed.
+// made to run. A usage error above is 2 as well — a call nobody could read is a call nobody has
+// checked — and so is an error of neither of the guard's two kinds, which fails closed.
 //
 // what renames the write where the caller has a better word for it than the guard's own — the
 // text shape's kind — and leaves the guard's wording alone when it is empty, which is what the
@@ -399,15 +349,9 @@ func leakCheckReport(ctx context.Context, stderr io.Writer, what string, err err
 		fmt.Fprintln(stderr, setup.Error())
 		return leakguard.StatusSetupFailure
 	}
-	var notFound *leakguard.NotFound
-	if errors.As(err, &notFound) {
-		notFound.What = cmp.Or(what, notFound.What)
-		fmt.Fprintln(stderr, notFound.Error())
-		return leakguard.StatusSetupFailure
-	}
 	fmt.Fprintln(stderr, (&leakguard.SetupFailure{
 		What: cmp.Or(what, "the write"),
-		Why:  "the guard answered with none of a refusal, a setup failure and a not-found answer",
+		Why:  "the guard answered with neither a refusal nor a setup failure",
 		Err:  err,
 	}).Error())
 	return leakguard.StatusSetupFailure

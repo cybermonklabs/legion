@@ -30,8 +30,7 @@ import (
 // check exits with as well — `legion leak-check`, which a pre-push hook runs — and a second copy
 // of the three numbers is one an edit here would silently part from. checkWantsStdin stays
 // unexported: it is a step of the gh shape's own handshake (Guard.askAgain), never a status this
-// package answers a caller with. `legion leak-check` also exits StatusSetupFailure for a
-// destination GitHub answers 404 for (a *NotFound), a write it has not cleared either.
+// package answers a caller with.
 const (
 	StatusClean        = 0 // the write is clean
 	StatusSetupFailure = 2 // a check could not run or finish, or a 404 for the destination
@@ -59,6 +58,10 @@ const CheckVar = "PUBLIC_LEAK_CHECK"
 
 // checkName is the shared check's file name, which is how it is found on PATH.
 const checkName = "public-leak-check.sh"
+
+// checkProgram is the shared check's program, beside the script Resolve finds, whose sha256 says
+// which check is installed: the script only runs it.
+const checkProgram = "public_leak_check.py"
 
 // pointerFile is the path of the file that names the check, under the configuration home: the
 // last place Resolve looks.
@@ -188,13 +191,11 @@ func BrokenAt(err error) (string, bool) {
 
 // sharedRun is the shared check one write runs, as sharedCheck answers it. path is what the write's
 // shape runs: the launcher of the private copy under a deployment's manifest digest, the check
-// Resolve found under none, and "" where no shared check runs. program is the
-// public_leak_check.py the digest covered, nil under no digest. dir is the private copy's
+// Resolve found under none, and "" where no shared check runs. dir is the private copy's
 // directory, "" where there is none.
 type sharedRun struct {
-	path    string
-	program []byte
-	dir     string
+	path string
+	dir  string
 }
 
 // remove removes the private copy, where there is one. Every entry point defers it as soon as
@@ -213,9 +214,9 @@ func (r sharedRun) remove() {
 // sharedCheck is the shared check a write of what runs (Resolve), or a sharedRun with no path and
 // no error where none is named and the environment names no deployment checker (CheckerVar): a
 // deployment that runs no shared leak check of its own (Setting.Configured) refuses no write for
-// the check's absence, and the write gets the rest of the guard, the visibility read and the
-// private-name pass. Under a deployment that names one, and wherever a check is named but cannot
-// be resolved, the answer is the setup failure WhyNoCheck, which refuses the write.
+// the check's absence, and the write is cleared. Under a deployment that names one, and wherever a
+// check is named but cannot be resolved, the answer is the setup failure WhyNoCheck, which refuses
+// the write.
 //
 // Under a deployment's manifest digest the check found must be that check too: the manifest digest
 // of its four files (readHeldCheck: the launcher script, the program, the must-pass lines and the
@@ -276,7 +277,7 @@ func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 		return sharedRun{}, &SetupFailure{What: what, Why: "the shared public leak check could not be copied where only this role can reach it",
 			Err: fmt.Errorf("the check at %s, of the manifest digest %s=%s: %w", shownText(check), CheckerVar, checker, err)}
 	}
-	return sharedRun{path: filepath.Join(dir, checkName), program: held.files[checkProgram], dir: dir}, nil
+	return sharedRun{path: filepath.Join(dir, checkName), dir: dir}, nil
 }
 
 // PrivateCopyBase is where a guard under a deployment's digest makes the copy of the check it runs
@@ -288,14 +289,13 @@ func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 // holds it to the layout's names.
 const PrivateCopyBase = "/var/run/legion/private"
 
-// RoleStateBase is where a guard keeps a repository's private or internal visibility answer for
-// PrivateVisibilityBound (keepVisibility): in an issue pod, the role's own memory-backed state
-// directory, which `legion launcher role-init` binds back at this path inside that role's own
-// mount namespace alone (internal/launcher's FixedRoot and RoleStateDir), so no other role of the
-// pod reaches it, though every role runs as one user; the controller's pod mounts its one role's
-// there. It lasts the pod's life and is not cleared per generation. It is spelled here because
-// internal/launcher imports this package, and internal/launcher's layout test holds it to the
-// layout's names.
+// RoleStateBase is the role's own state directory: in an issue pod, the role's own memory-backed
+// state directory, which `legion launcher role-init` binds back at this path inside that role's
+// own mount namespace alone (internal/launcher's FixedRoot and RoleStateDir), so no other role of
+// the pod reaches it, though every role runs as one user; the controller's pod mounts its one
+// role's there. It lasts the pod's life and is not cleared per generation. cmd/legion keeps its
+// copies of gh's help there (WritableRoleState). It is spelled here because internal/launcher
+// imports this package, and internal/launcher's layout test holds it to the layout's names.
 const RoleStateBase = "/var/run/legion/state"
 
 // privateCopyFallback is where the copy is made where PrivateCopyBase does not exist: /tmp itself,
@@ -415,6 +415,16 @@ func found(path, source string) (string, error) {
 	return path, nil
 }
 
+// withoutPath is err reduced to what went wrong where it is a *fs.PathError, whose own message
+// repeats the path: the message err goes into names the file already.
+func withoutPath(err error) error {
+	var path *fs.PathError
+	if errors.As(err, &path) {
+		return path.Err
+	}
+	return err
+}
+
 // promptsNothing is the part of a child's environment that makes a credential prompt fail closed.
 // The shared check runs git against the destination remote, and a git that cannot find a
 // credential asks for one: on a pod there is no terminal to ask, and the check would stall until
@@ -460,8 +470,7 @@ func modeArgv(path, mode string, args ...string) []string {
 // repository's visibility (gh's REST read; where that is refused for a rate limit, gh's GraphQL
 // read and git's ls-remote; where gh failed on its connection, gh's token answer, curl's REST read
 // and git's ls-remote; and where `legion gh` refuses it for an owner the project does not serve,
-// git's ls-remote), a read of what a push's destination holds, or a git command a push's records
-// are read with.
+// git's ls-remote), or a git command of a push.
 type child struct {
 	// argv is the command and its arguments, argv[0] naming the program.
 	argv []string
@@ -479,12 +488,11 @@ type child struct {
 	// which Guard.env splits once. It is made from the whole base because what one entry may keep
 	// can depend on another, as ALL_PROXY does on what HTTPS_PROXY names (TokenChildKeeps). The
 	// guard's own names and env go on top either way. Nil keeps the whole base. The anonymous
-	// Git reads for visibility and the fork parent (anonymousGit) use lsRemoteInherits. The curl
-	// read (Guard.CurlGet) uses TokenChildKeeps. The destination read (Guard.advertised) uses
-	// heldReadInherits for its transport policy and its GIT_DIR and GIT_CONFIG* exclusions.
-	// The read of the push's configuration (Guard.pushConfiguration) keeps all of the base but
-	// GIT_CONFIG (withoutConfigFile). The read of git's own exec path (Guard.ownExecPath) keeps all
-	// of the base but GIT_EXEC_PATH (withoutExecPath).
+	// Git read for visibility (anonymousGit) uses lsRemoteInherits. The curl read
+	// (Guard.CurlGet) uses TokenChildKeeps. The read of the push's configuration
+	// (Guard.pushConfiguration) keeps all of the base but GIT_CONFIG (withoutConfigFile). The read
+	// of git's own exec path (Guard.ownExecPath) keeps all of the base but GIT_EXEC_PATH
+	// (withoutExecPath).
 	inherit func(base []string) func(name, value string) bool
 	// stdin is the child's standard input, nil for none.
 	stdin io.Reader
@@ -495,16 +503,10 @@ type child struct {
 	// own diagnostics (GH_DEBUG, GIT_TRACE) cannot change it: the REST and GraphQL visibility
 	// reads read gh's answer alone (Guard.ghVisibility, Guard.graphQLVisibility), the read through
 	// curl curl's answer alone (Guard.CurlGet), the token read quotes gh's error without its output
-	// (Guard.ghToken), a git read of a push's records quotes git's error without the push's content
-	// (Guard.git), the read of git's own exec path reads git's answer alone (Guard.ownExecPath),
-	// and the read of what a push's destination holds reads git's list of its refs, and git's
-	// answer of which of them the clone holds, alone (Guard.advertised). Nil answers the two
+	// (Guard.ghToken), a git read quotes git's error without its output (Guard.git), and the read
+	// of git's own exec path reads git's answer alone (Guard.ownExecPath). Nil answers the two
 	// together.
 	stderr io.Writer
-	// stdout, where it is not nil, takes the child's standard output as the child writes it, and
-	// run answers what is left: the standard error, unless stderr takes that too. A reader that
-	// takes a blob at a time as git writes it holds one blob, not all of them (blobBatch).
-	stdout io.Writer
 	// output, where it is not nil, is the reader of what a gh read that Options.GhRead answered
 	// prints (GhReadChild.Output, Guard.ghReadChild): run hands it the writer of the child's
 	// standard error, and the child writes to the writer it answers in that one's place.
@@ -527,15 +529,15 @@ func program(base []string, name string) string {
 }
 
 // run runs c under ctx and answers its exit status and everything it printed, out and err
-// together unless c.stderr takes err or c.stdout takes out. The error is a child that could not
-// be run at all: one that did not start, one the end of ctx stopped, which is a *stoppedError, or
-// one a signal ended, which has no status. A status is an answer, and no status is not.
+// together unless c.stderr takes err. The error is a child that could not be run at all: one that
+// did not start, one the end of ctx stopped, which is a *stoppedError, or one a signal ended,
+// which has no status. A status is an answer, and no status is not.
 //
 // Where c.output is set, the child writes through the writer it answers for the writer of its
 // standard error: both streams, as one writer, where run reads them together, so exec still copies
 // them through one pipe and one goroutine writes printed; its standard error alone where c.stderr
-// or c.stdout takes a stream. The end c.output answers is called once the child has run, whatever
-// it answered, with the status the child ran to (procgroup.ExitStatus), and before printed is read.
+// takes it. The end c.output answers is called once the child has run, whatever it answered, with
+// the status the child ran to (procgroup.ExitStatus), and before printed is read.
 func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 	cmd, killed := g.command(ctx, c)
 	var printed bytes.Buffer
@@ -543,14 +545,11 @@ func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 	if c.stderr != nil {
 		cmd.Stderr = c.stderr
 	}
-	if c.stdout != nil {
-		cmd.Stdout = c.stdout
-	}
 	end := func(int) {}
 	if c.output != nil {
 		var through io.Writer
 		through, end = c.output(cmd.Stderr)
-		if c.stderr == nil && c.stdout == nil {
+		if c.stderr == nil {
 			cmd.Stdout = through
 		}
 		cmd.Stderr = through

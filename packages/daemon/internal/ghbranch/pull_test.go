@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
 // commenting is a fake GitHub over g's real repository that also takes a comment on a pull request,
@@ -74,7 +72,7 @@ func TestClosePullRequestCommentsThenClosesAndLeavesAClosedOneAlone(t *testing.T
 		t.Fatalf("open the pull request of legion/ACME-1.e: %v", err)
 	}
 
-	closed, err := ClosePullRequest(ctx, widgets(api), repo, 1, "Merged in #2.", nil)
+	closed, err := ClosePullRequest(ctx, widgets(api), repo, 1, "Merged in #2.")
 	if err != nil || !closed {
 		t.Fatalf("ClosePullRequest of an open pull request = %v, %v; want it closed", closed, err)
 	}
@@ -89,7 +87,7 @@ func TestClosePullRequestCommentsThenClosesAndLeavesAClosedOneAlone(t *testing.T
 		t.Fatalf("the requests GitHub received = %q, want the test's open, then the read, the comment and the close, in that order: %q", got, wantCalls)
 	}
 
-	closed, err = ClosePullRequest(ctx, widgets(api), repo, 1, "Merged in #2.", nil)
+	closed, err = ClosePullRequest(ctx, widgets(api), repo, 1, "Merged in #2.")
 	if err != nil || closed {
 		t.Fatalf("ClosePullRequest of a closed pull request = %v, %v; want it left as it is", closed, err)
 	}
@@ -97,37 +95,10 @@ func TestClosePullRequestCommentsThenClosesAndLeavesAClosedOneAlone(t *testing.T
 		t.Fatalf("the comments GitHub received after a close made again = %q, want the one", got)
 	}
 
-	_, err = ClosePullRequest(ctx, widgets(api), repo, 9, "Merged in #2.", nil)
+	_, err = ClosePullRequest(ctx, widgets(api), repo, 9, "Merged in #2.")
 	var answer *githubrest.Answer
 	if !errors.As(err, &answer) || answer.Status != http.StatusNotFound {
 		t.Fatalf("ClosePullRequest of a pull request GitHub lacks = %v, want an error wrapping GitHub's 404", err)
-	}
-}
-
-// A comment is published on GitHub as a pull request's body is, so a comment the rules the caller
-// hands ClosePullRequest match is refused before anything is sent: with the fixture's rules
-// (leakguardtest), a comment naming the fixture's invented host asks GitHub for nothing, and the
-// refusal shows the comment the rule matched.
-func TestClosePullRequestRefusesACommentTheRulesMatch(t *testing.T) {
-	rules, err := leakguard.LoadRules([]byte(leakguardtest.Rules))
-	if err != nil {
-		t.Fatalf("compile the fixture rules: %v", err)
-	}
-	g := githubtest.GitRepository(t, "acme", "widgets", "main")
-	api, _, requests := commenting(t, g)
-	comment := "Merged in " + leakguardtest.RulesHost
-
-	_, err = ClosePullRequest(context.Background(), widgets(api), ghrepo.MustParse("acme/widgets"), 1, comment, rules)
-
-	var refused *leakguard.Refusal
-	if !errors.As(err, &refused) {
-		t.Fatalf("ClosePullRequest with a comment naming the fixture's host = %v, want a leak guard refusal", err)
-	}
-	if want := []string{leakguardtest.ReportLine("the pull request's comment", leakguardtest.RulesHostClass, leakguardtest.RulesHost, 1, comment)}; !slices.Equal(refused.Lines, want) {
-		t.Errorf("the report is %q, want %q", refused.Lines, want)
-	}
-	if sent := requests(); len(sent) != 0 {
-		t.Errorf("GitHub was asked for %v, want nothing", sent)
 	}
 }
 
@@ -148,11 +119,11 @@ func TestOpenPullRequestAnswersTheOneThatIsOpen(t *testing.T) {
 	g.Commit(t, "legion/ACME-1.e", map[string]string{"e.txt": "e\n"}, "e")
 	ctx := context.Background()
 
-	first, err := OpenPullRequest(ctx, widgets(api), repo, "legion/ACME-1.e", "main", "ACME-1: e", "Dispatch: ACME-1", nil)
+	first, err := OpenPullRequest(ctx, widgets(api), repo, "legion/ACME-1.e", "main", "ACME-1: e", "Dispatch: ACME-1")
 	if err != nil || first != 1 {
 		t.Fatalf("OpenPullRequest = %d, %v; want pull request 1", first, err)
 	}
-	second, err := OpenPullRequest(ctx, widgets(api), repo, "legion/ACME-1.e", "main", "ACME-1: e", "Dispatch: ACME-1", nil)
+	second, err := OpenPullRequest(ctx, widgets(api), repo, "legion/ACME-1.e", "main", "ACME-1: e", "Dispatch: ACME-1")
 	if err != nil || second != first {
 		t.Fatalf("OpenPullRequest again = %d, %v; want the open one, %d", second, err, first)
 	}
@@ -164,43 +135,12 @@ func TestOpenPullRequestAnswersTheOneThatIsOpen(t *testing.T) {
 	if err := widgets(api).Post(ctx, "/git/refs", map[string]string{"ref": "refs/heads/legion/ACME-1.d", "sha": g.Head(t, "main")}, nil); err != nil {
 		t.Fatalf("make legion/ACME-1.d at main: %v", err)
 	}
-	none, err := OpenPullRequest(ctx, widgets(api), repo, "legion/ACME-1.d", "main", "ACME-1: d", "Dispatch: ACME-1", nil)
+	none, err := OpenPullRequest(ctx, widgets(api), repo, "legion/ACME-1.d", "main", "ACME-1: d", "Dispatch: ACME-1")
 	var answer *githubrest.Answer
 	if !errors.As(err, &answer) || answer.Status != http.StatusUnprocessableEntity || !strings.Contains(err.Error(), "no commit of legion/ACME-1.d that main lacks") {
 		t.Fatalf("OpenPullRequest of a branch at its base = %d, %v; want an error saying it holds no commit main lacks, wrapping GitHub's 422", none, err)
 	}
 	if pulls := g.PullRequests(); len(pulls) != 1 {
 		t.Fatalf("the pull requests GitHub holds after the open of a branch at its base = %+v, want the one of legion/ACME-1.e", pulls)
-	}
-}
-
-// A pull request's title and body are published on GitHub as a comment is, so a text the rules the
-// caller hands OpenPullRequest match is refused before anything is sent: with the fixture's rules
-// (leakguardtest), a body naming the fixture's invented host asks GitHub for nothing, and the
-// refusal shows the body the rule matched.
-func TestOpenPullRequestRefusesATextTheRulesMatch(t *testing.T) {
-	rules, err := leakguard.LoadRules([]byte(leakguardtest.Rules))
-	if err != nil {
-		t.Fatalf("compile the fixture rules: %v", err)
-	}
-	g := githubtest.GitRepository(t, "acme", "widgets", "main")
-	api, paths := serveRepo(t, g)
-	g.Commit(t, "legion/ACME-1.e", map[string]string{"e.txt": "e\n"}, "e")
-	body := "Built on " + leakguardtest.RulesHost
-
-	_, err = OpenPullRequest(context.Background(), widgets(api), ghrepo.MustParse("acme/widgets"), "legion/ACME-1.e", "main", "ACME-1: e", body, rules)
-
-	var refused *leakguard.Refusal
-	if !errors.As(err, &refused) {
-		t.Fatalf("OpenPullRequest with a body naming the fixture's host = %v, want a leak guard refusal", err)
-	}
-	if want := []string{leakguardtest.ReportLine("the pull request's body", leakguardtest.RulesHostClass, leakguardtest.RulesHost, 1, body)}; !slices.Equal(refused.Lines, want) {
-		t.Errorf("the report is %q, want %q", refused.Lines, want)
-	}
-	if sent := paths(); len(sent) != 0 {
-		t.Errorf("GitHub was asked for %v, want nothing", sent)
-	}
-	if pulls := g.PullRequests(); len(pulls) != 0 {
-		t.Errorf("the pull requests GitHub holds = %+v, want none", pulls)
 	}
 }

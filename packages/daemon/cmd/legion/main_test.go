@@ -44,12 +44,8 @@ import (
 // tests without it, such a copy runs the tests, each of which starts copies that run them again.
 // Every copy is started from legionCopy, which refuses to start one in such a process
 // (legionCopyRefusal), and TestACopyStartedAsLegionRunsAsLegion fails in such a build by name.
-// Three tests set testMainEnv=1 in their own process:
-// TestLeakCheckPrePushTellsAVisibilityRead404AsNotFound and
-// TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries, through pushVisibilityReadEnv, and
-// TestLeakCheckPrePushReadsAnUnservedOwnersVisibilityWithNoCredential. The `gh` wrapper they put
-// first on PATH must be exactly the script `legion gh` accepts (isGhWrapper), so it cannot set the
-// variable for the copy, which inherits it from the test. Each starts its copies before it sets it.
+// TestAProcessStartedAsLegionStartsNoCopy sets testMainEnv=1 in its own process, and starts no
+// copy after it.
 const testMainEnv = "LEGION_CMD_TEST_MAIN"
 
 // testCurlEnv names, to this package's test binary run as `legion` (TestMain), the stand-in curl
@@ -110,9 +106,8 @@ const (
 var builtPrepushRepositoriesFile, builtPrepushCheckPath = prepushRepositoriesFile, prepushCheckPath
 
 // testRoleStateEnv names, to this package's test binary run as `legion` (TestMain), the role
-// state volume base directory (ghRoleStateBase) the leak guard keeps private and internal
-// visibility answers under and `legion gh` its copies of gh's help. Only this test binary reads
-// the variable; the legion binary has none.
+// state volume base directory (ghRoleStateBase) `legion gh` keeps its copies of gh's help under.
+// Only this test binary reads the variable; the legion binary has none.
 const testRoleStateEnv = "LEGION_TEST_ROLE_STATE"
 
 // cmdTestParallelism is how many of this package's tests run at once when the command line names
@@ -160,12 +155,6 @@ func TestMain(m *testing.M) {
 	// (testTLSStampsEnv); a run as `legion` whose test names them takes them below.
 	tlsTimeoutCurl, tlsTimeoutStampDir = leakguardtest.NoCurl, tlsTimeoutStamps
 	if os.Getenv(testMainEnv) == "1" {
-		// A test's stand-in shared check is no copy of the pinned one, so the test names the
-		// public_leak_check.py its stand-in carries as the one the read rule was proven against
-		// (ghCheckAt). Only this test binary reads the variable; the legion binary has none.
-		if proven := os.Getenv(testProvenCheckEnv); proven != "" {
-			ghProvenCheckSHA256 = proven
-		}
 		// A test's stand-in curl for the guard's curl reads and for the curl probe of the record of
 		// a TLS handshake timeout, which reach no network. Only this test binary reads the
 		// variable; the legion binary has none, and its guards and records run the system's own
@@ -186,10 +175,9 @@ func TestMain(m *testing.M) {
 			}
 			tlsTimeoutBound = bound
 		}
-		// A test's role state directory, where the guard keeps private and internal visibility
-		// answers and `legion gh` its copies of gh's help. Only this test binary reads the
-		// variable; the legion binary has none. Where unset, it is noRoleState, so no child
-		// process reaches the pod's real /var/run/legion/state.
+		// A test's role state directory, where `legion gh` keeps its copies of gh's help. Only
+		// this test binary reads the variable; the legion binary has none. Where unset, it is
+		// noRoleState, so no child process reaches the pod's real /var/run/legion/state.
 		if roleState := os.Getenv(testRoleStateEnv); roleState != "" {
 			ghRoleStateBase = roleState
 		} else {

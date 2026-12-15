@@ -5,17 +5,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
 // RefusalKind is why a write of an issue's branch failed in a way the same write meets again
-// (Refusal): what GitHub answered, or that the deployment's rules refuse the branch's name.
+// (Refusal): what GitHub answered.
 type RefusalKind string
 
 const (
-	// RefusedName is a branch name the deployment's private-name rules match (leakguard.Refusal):
-	// the name is the issue's own, so every retry sends the same one.
-	RefusedName RefusalKind = "name-refused"
 	// RefusedForbidden is a REST call GitHub answered 403 that is no rate limit: the App lacks a
 	// permission the call needs, which only a person grants.
 	RefusedForbidden RefusalKind = "forbidden"
@@ -50,8 +46,8 @@ const (
 )
 
 // Refusal is a failure of Create or Reset that the same call meets again, with its kind: GitHub's
-// verdict on the App, the repository or the request, or the deployment's rules on the branch's
-// name. Err is the failure as the call met it, and its text is the refusal's.
+// verdict on the App, the repository or the request. Err is the failure as the call met it, and its
+// text is the refusal's.
 type Refusal struct {
 	Kind RefusalKind
 	Err  error
@@ -101,7 +97,7 @@ func withRefusal(err error) error {
 }
 
 // refusalKind is the kind of refusal err is, and whether it is one a retry meets again. These are
-// GitHub's documented refusals of the calls Create and Reset make, and the deployment's rules:
+// GitHub's documented refusals of the calls Create and Reset make:
 //
 //   - a REST answer that is no rate limit: 403 (the App lacks the permission), 404 (a repository
 //     the App cannot see, a base GitHub does not have, a commit a compare does not find), 409 (a
@@ -109,8 +105,7 @@ func withRefusal(err error) error {
 //   - the mutation's answer that is no rate limit: the GraphQL endpoint's 403 or 404, and an
 //     updateRefs error of type FORBIDDEN, INSUFFICIENT_SCOPES or NOT_FOUND;
 //   - an answer that lacks what the call needs: no commit, no node id, a compare status this
-//     package does not read, and neither the base nor the fallback on GitHub;
-//   - a branch name the deployment's rules match.
+//     package does not read, and neither the base nor the fallback on GitHub.
 //
 // Nothing else is. A rate limit of either API (a 429, the secondary limit's 403, GraphQL's
 // RATE_LIMITED), a 5xx, a 401 for a token GitHub did not take, an updateRefs error of no type
@@ -118,10 +113,7 @@ func withRefusal(err error) error {
 // pass on a retry, as the merge-state reads read GitHub's answers (internal/daemon's queryGate.settle):
 // an answer of GitHub's own is GitHub's verdict, and no answer is no verdict.
 func refusalKind(err error) (RefusalKind, bool) {
-	var named *leakguard.Refusal
 	switch {
-	case errors.As(err, &named):
-		return RefusedName, true
 	case errors.Is(err, errNoBase):
 		return RefusedNoBase, true
 	case errors.Is(err, errNoCommit):

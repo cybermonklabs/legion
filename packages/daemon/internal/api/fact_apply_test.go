@@ -161,7 +161,6 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/claims/release-records":       {none: "a read of the claim's release records; " + noFact},
 		"POST /legion/v1/claims/wait":                  {none: ownSecret + "; its fact, intake.WaitDeclared, writes a wait on the claim's own open run and ends no step"},
 		"POST /legion/v1/claims/wait-news":             {none: ownSecret + "; its fact, intake.WaitNews, ends the claim's declared wait and no step"},
-		"POST /legion/v1/repositories/visibility":      {none: "a read of repository visibility; " + noFact},
 		"POST /legion/v1/grants":                       {none: "a grant's mint; " + noFact},
 		"POST /legion/v1/controller/secret":            {none: "the controller's secret; " + noFact},
 		"POST /legion/v1/controller/notice":            {none: "reads a published controller notice; " + noFact},
@@ -238,9 +237,10 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 				return withdrawDefectAs(r.h, architect.grant(t), "LEGION-208", "1", "same as an earlier defect")
 			}}}
 		}},
-		"POST /legion/v1/children/park": {none: "a removed route's refusal; " + noFact},
-		"POST /legion/v1/escalations":   {none: "it applies no fact: it queues the architect's escalation to the controller in a transaction of its own"},
-		"POST /legion/v1/stall/stopped": {none: "it applies no fact: it queues a root architect's stopped stall watch as an alert in a transaction of its own"},
+		"POST /legion/v1/children/park":           {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/repositories/visibility": {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/escalations":             {none: "it applies no fact: it queues the architect's escalation to the controller in a transaction of its own"},
+		"POST /legion/v1/stall/stopped":           {none: "it applies no fact: it queues a root architect's stopped stall watch as an alert in a transaction of its own"},
 		"POST /legion/v1/phase/retry": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
 			// A failure of the architect's claim holds an issue in accepting, whose role is the
 			// architect's (workflow's claimFailed), and the held run is the step of the phase its

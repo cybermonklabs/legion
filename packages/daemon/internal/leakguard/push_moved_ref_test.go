@@ -19,27 +19,23 @@ func checkedPush(t *testing.T, guard *Guard, req PushRequest) error {
 	return guard.RecheckPushRefs(bound(t), req)
 }
 
-// A source that moves while the shared check reads the push is refused on every path the guard
-// takes, with no rules, to a private and to a public destination. The refusal names the source as
-// a setup failure names it, bounded (shownText), the object it named when checked and the one it
-// names now, and says nothing was sent and to push again. A branch whose name is longer than that
-// bound is shown cut, not whole. A source git's push matches no ref for, HEAD, moves when the check
-// makes a ref that git's push then matches it to, a weak one (refs/remotes/HEAD/HEAD) included.
+// A source that moves while the shared check reads the push is refused. The refusal names the
+// source as a setup failure names it, bounded (shownText), the object it named when checked and
+// the one it names now, and says nothing was sent and to push again. A branch whose name is longer
+// than that bound is shown cut, not whole. A source git's push matches no ref for, HEAD, moves
+// when the check makes a ref that git's push then matches it to, a weak one
+// (refs/remotes/HEAD/HEAD) included.
 func TestPushRefMovedDuringSharedCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		ref  string
 		// made is the ref the check moves or makes, ref where it is empty.
-		made       string
-		rules      bool
-		visibility Visibility
-		cut        bool
+		made string
+		cut  bool
 	}{
-		{"no rules", "refs/heads/main", "", false, Public, false},
-		{"private destination", "refs/heads/main", "", true, Private, false},
-		{"public destination", "refs/heads/main", "", true, Public, false},
-		{"a branch name past the shown bound", "refs/heads/" + strings.Repeat("a-long-branch-name-", 12), "", false, Public, true},
-		{"HEAD, which gains a remote-tracking ref refs/remotes/HEAD/HEAD", "HEAD", "refs/remotes/HEAD/HEAD", false, Public, false},
+		{"a branch", "refs/heads/main", "", false},
+		{"a branch name past the shown bound", "refs/heads/" + strings.Repeat("a-long-branch-name-", 12), "", true},
+		{"HEAD, which gains a remote-tracking ref refs/remotes/HEAD/HEAD", "HEAD", "refs/remotes/HEAD/HEAD", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.cut && shownText(tc.ref) == tc.ref {
@@ -60,16 +56,8 @@ func TestPushRefMovedDuringSharedCheck(t *testing.T) {
 			git.Run(repo, "git", "update-ref", "refs/heads/main", checked)
 			git.Run(repo, "git", "update-ref", tc.ref, checked)
 			check := leakguardtest.Write(t, root, fmt.Sprintf("cat >/dev/null\ngit update-ref %s %s\n", made, later))
-			env := fixtureenv.Isolated(t.TempDir())
-			if tc.rules {
-				env = withRules(t, env)
-			}
-			guard := New(Options{Check: check, Env: env, Visibility: answers(tc.visibility, nil), RoleState: t.TempDir()})
-			url := remote
-			if tc.visibility == Private {
-				url = "https://github.com/example/repo.git"
-			}
-			err := checkedPush(t, guard, PushRequest{Dir: repo, Remote: "origin", URL: url, Updates: []Update{{LocalRef: tc.ref, LocalSHA: checked, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}}})
+			guard := New(Options{Check: check, Env: fixtureenv.Isolated(t.TempDir())})
+			err := checkedPush(t, guard, PushRequest{Dir: repo, Remote: "origin", URL: remote, Updates: []Update{{LocalRef: tc.ref, LocalSHA: checked, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}}})
 			if err == nil {
 				t.Fatal("moved source was cleared")
 			}

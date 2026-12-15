@@ -31,16 +31,16 @@ import (
 
 // prepushRig is one case's destinations and the runner of its setup: its own git daemon, Q (a bare
 // repository behind it, on the kit's trusted list, whose main holds three commits of the fixture,
-// main[2] its tip), a home that setup and every push share, the fixture rule file
-// (leakguardtest.WriteRules) and the shared check (prepushCheck, leakguardtest.Write).
+// main[2] its tip), a home that setup and every push share, and the shared check (prepushCheck,
+// leakguardtest.Write).
 type prepushRig struct {
-	kit          *prepushKit
-	root, home   string
-	setup        fixturegit.Runner
-	daemon       *fixturegit.GitDaemon
-	q, qURL      string
-	main         []string
-	rules, check string
+	kit        *prepushKit
+	root, home string
+	setup      fixturegit.Runner
+	daemon     *fixturegit.GitDaemon
+	q, qURL    string
+	main       []string
+	check      string
 	// standIn is the fixture's files, by their paths in a commit (prepushStandInFiles).
 	standIn map[string]string
 	// pairs is the runtime's git settings (sandbox.GitConfigPairs), which each push carries.
@@ -71,7 +71,6 @@ func newPrepushRig(t *testing.T, kit *prepushKit) *prepushRig {
 	}
 	r.git(t, r.q, "update-ref", "refs/heads/main", parent)
 	kit.trust(t, r.qURL)
-	r.rules = leakguardtest.WriteRules(t, root)
 	r.check = leakguardtest.Write(t, root, prepushCheck)
 	return r
 }
@@ -657,7 +656,6 @@ func (r *prepushRig) environment(t *testing.T, kit *prepushKit, dir string, p pr
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_ALLOW_PROTOCOL="+protocols,
 		leakguard.CheckVar+"="+r.check, prepushCheckLog+"="+filepath.Join(dir, "update-lines"),
-		leakguard.RulesFileVar+"="+r.rules,
 		prepushStandInLog+"="+filepath.Join(dir, "stand-in"),
 		prepushPushMark+"="+dir,
 	)

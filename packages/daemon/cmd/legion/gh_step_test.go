@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
@@ -25,7 +24,7 @@ func stepSeen(who, file, steps string) string {
 // ghStepLine is a line the step file holds: a step `legion gh` started and the milliseconds since
 // the command started, as the stand-ins of TestLegionGhWritesTheStepItStarts record it after who
 // ran.
-var ghStepLine = regexp.MustCompile(`^([a-z-]+): (config|help|check|visibility|rules|gh) (0|[1-9][0-9]*)$`)
+var ghStepLine = regexp.MustCompile(`^([a-z-]+): (config|help|check|gh) (0|[1-9][0-9]*)$`)
 
 // lastStep is what the step file of a call that ran its real gh holds at the end: that step's
 // line alone.
@@ -34,11 +33,10 @@ var lastStep = regexp.MustCompile(`^gh (0|[1-9][0-9]*)\n$`)
 // `legion gh` writes the step a call is in to the file LEGION_GH_STEP_FILE names, at the start of
 // each step, as the one line `<step> <milliseconds since the command started>`, by a file made
 // beside it and renamed over it. The stand-ins of a guarded write read that file as they run: gh's
-// help reads read help, the shared check reads check, the guard's visibility read, which the guard
-// runs with the real gh itself (ghGuardRead), reads visibility, and the call itself reads gh, each
-// later than the one before it. No gh is given the variable. A variable naming a path whose
-// directory is of mode 0755, or is a link to a directory of mode 0700, or a relative path, writes
-// nothing, and the call ends as it does with a step file.
+// help reads read help, the shared check reads check, and the call itself reads gh, each later
+// than the one before it. No gh is given the variable. A variable naming a path whose directory is
+// of mode 0755, or is a link to a directory of mode 0700, or a relative path, writes nothing, and
+// the call ends as it does with a step file.
 func TestLegionGhWritesTheStepItStarts(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -94,7 +92,6 @@ func TestLegionGhWritesTheStepItStarts(t *testing.T) {
 			bin := t.TempDir()
 			stub := filepath.Join(bin, "real-gh")
 			script := "#!/bin/sh\nfor last; do :; done\nwho=call\n" +
-				"case \" $* \" in\n" + ghVisibilityReadArgv + ") who=visibility-read;;\nesac\n" +
 				"if [ \"$last\" = --help ]; then who=help-read; fi\n" +
 				stepSeen("\"$who\"", path, steps) +
 				ghStandInPrefix(help) + "exit 0\n"
@@ -106,10 +103,9 @@ func TestLegionGhWritesTheStepItStarts(t *testing.T) {
 				"LEGION_GH_OWNERS_DIR": root,
 				"LEGION_GH_PATH":       stub,
 				"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), stepSeen("check", path, steps)+leakguardtest.Passes),
-				leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 				ghStepFileVar:          value,
 			}
-			args := []string{"pr", "create", "-R", "acme/widgets", "--title", "a title the rules pass"}
+			args := []string{"pr", "create", "-R", "acme/widgets", "--title", "a title the check clears"}
 			code, stdout, stderr := legionGhIn(t, cwd, env, "", args...)
 			if code != 0 || stdout != "" {
 				t.Fatalf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 0 and nothing on standard output, as with no step file", args, code, stdout, stderr)
@@ -144,7 +140,7 @@ func TestLegionGhWritesTheStepItStarts(t *testing.T) {
 					got = append(got, seen)
 				}
 			}
-			if want := []string{"help-read: help", "check: check", "visibility-read: visibility", "call: gh"}; !slices.Equal(got, want) {
+			if want := []string{"help-read: help", "check: check", "call: gh"}; !slices.Equal(got, want) {
 				t.Errorf("the runs read the steps %q, want %q", got, want)
 			}
 			// The last step is the real gh's, and the file is all that is left in its directory.

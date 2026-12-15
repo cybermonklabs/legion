@@ -441,6 +441,9 @@ func printsAnswer(path string, status int) string {
 	return "cat " + shellWord(path) + "\nexit " + strconv.Itoa(status) + "\n"
 }
 
+// curlNotFound serves GitHub's 404 from ../../internal/leakguard/testdata/fork-read/not-found.http.
+func curlNotFound(t *testing.T) string { return printsAnswer(forkReadFixture(t, "not-found.http"), 0) }
+
 // shellWord is s as one word of a shell script, single-quoted.
 func shellWord(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"

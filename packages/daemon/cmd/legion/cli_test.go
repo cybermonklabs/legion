@@ -138,7 +138,7 @@ func goBuildLegion(dir, binary, ldflags string) error {
 // same path as its record's curl and tlsTimeoutStamps as its record's stamps directory, so no
 // record of a TLS handshake timeout it makes probes a host or keeps a stamp of the machine's, as
 // TestMain gives this binary's own (testTLSStampsEnv). It links noRoleState as its role state
-// volume (ghRoleStateBase), so neither its guards' kept answers nor its copies of gh's help reach
+// volume (ghRoleStateBase), so no copy of gh's help it keeps reaches
 // the pod's real /var/run/legion/state, as TestMain gives a run of this binary that names none
 // (testRoleStateEnv). It links noPrepushList as its trusted list (prepushRepositoriesFile) and
 // noPrepushCheck as its push step (prepushCheckPath), as TestMain gives a run of this binary as

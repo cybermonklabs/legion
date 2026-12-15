@@ -31,9 +31,8 @@ type RepositoryUpstream struct {
 // or its wait (CurlResponse.RateLimit), no status line, any status but 200, with GitHub's message
 // and, for a redirect, where it points, since curl follows none; and, of a 200, a body that is not
 // JSON and an answer for another repository than slug (a full_name that differs from it beyond
-// case). Whether the repository is a fork is its caller's to judge. cmd/legion's credential helper
-// (its readForkAnswer) and the guard's read of a fork's parent both read GitHub's answer here, so
-// the two read it the same way.
+// case). Whether the repository is a fork is its caller's to judge: cmd/legion's credential helper
+// (its readForkAnswer).
 func ReadRepositoryAnswer(response CurlResponse, slug string) (RepositoryAnswer, error) {
 	if response.Exit != 0 {
 		if unreached := response.Unreached(); unreached != nil {

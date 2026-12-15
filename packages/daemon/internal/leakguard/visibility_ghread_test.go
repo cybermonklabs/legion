@@ -56,7 +56,6 @@ func TestAVisibilityReadRunsTheGhTheCallerAnswersWithTheEnvironmentItAnswers(t *
 	var environs [][]string
 	var sources []VisibilitySource
 	guard := New(Options{
-		RoleState:    t.TempDir(),
 		OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
 		Env:          append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
 		GhRead: func(slug string, environ []string) (GhReadChild, error) {
@@ -153,8 +152,7 @@ func TestAVisibilityReadTheCallerRefusesForAnUnservedOwnerIsReadWithNoCredential
 			writeProgram(t, bin, "git", recordsItsCall(record)+answersTheRefs)
 			var asked []string
 			visibility, err := New(Options{
-				RoleState: t.TempDir(),
-				Env:       append(append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()), env...),
+				Env: append(append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()), env...),
 				GhRead: func(slug string, _ []string) (GhReadChild, error) {
 					asked = append(asked, slug)
 					return GhReadChild{}, tc.refused

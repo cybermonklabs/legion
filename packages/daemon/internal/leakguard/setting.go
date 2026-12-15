@@ -52,10 +52,9 @@ const ManifestVar = "LEGION_LEAK_CHECK_MANIFEST_SHA256"
 // a role's environment it names the one check the role may write under: a role's shim reads the
 // pod's install only under it and starts no agent unless the install's manifest digest is it
 // (Installed), and the guard refuses a write for want of a check, or under a check whose manifest
-// digest is anything else, only under it (Guard.sharedCheck). It does not decide `legion gh`'s
-// checked-only reads, which only the resolved check's program does (GhRequest.ProvenCheck). It is
-// exported because each of those reads it, and a second copy of the string in any of them is one
-// an edit here would silently part from.
+// digest is anything else, only under it (Guard.sharedCheck). It is exported because each of
+// those reads it, and a second copy of the string in any of them is one an edit here would
+// silently part from.
 const CheckerVar = "LEGION_LEAK_CHECKER_MANIFEST_SHA256"
 
 // BytecodeCheckerVar is the name the pod's launcher tells every role it starts the bytecode pair
@@ -149,10 +148,9 @@ func readManifestFile(dir, name string) ([]byte, error) {
 
 // heldCheck is a check as one read of its four files took them (readHeldCheck): each file's bytes
 // by its name, their manifest digest, and the directory they were read from. A guard under a
-// deployment's digest runs these bytes and no others (Guard.sharedCheck, privateCopy), and
-// `legion gh`'s checked-only read hashes its program from them (provenCheck), so nothing written
-// to the install after the read reaches the write it was read for. bytecode is the pair the guard
-// read beside them under BytecodeCheckerVar, nil where the role is told none.
+// deployment's digest runs these bytes and no others (Guard.sharedCheck, privateCopy), so nothing
+// written to the install after the read reaches the write it was read for. bytecode is the pair
+// the guard read beside them under BytecodeCheckerVar, nil where the role is told none.
 type heldCheck struct {
 	files    map[string][]byte
 	digest   string

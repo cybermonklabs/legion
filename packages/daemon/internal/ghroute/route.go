@@ -2,9 +2,7 @@
 // routes them to the one gh directory of a Legion credential bundle that answers for them all
 // (DirFor), so the caller runs gh with that directory and no other, as `legion gh`, the gh every
 // pane and pod runs, does. DirFor is also the pick `legion git-credential` answers git with, and
-// ForkDir its pick for a fork whose owner the bundle holds no directory for. The package also
-// says whether the command writes nothing, by a rule proven against the shared leak check the
-// worker image pins (Target.WritesNothing, ReadsProvenCheckSHA256).
+// ForkDir its pick for a fork whose owner the bundle holds no directory for.
 package ghroute
 
 import (
@@ -30,110 +28,23 @@ import (
 // "" where the selectors named no owner or two; Repo, that repository's name keyed as gh reads a
 // name of it (ghconfig.RepositoryName) where every selector of the command named that one
 // repository of that owner, and "" where they named more than one, where one named the owner
-// alone, and where none named a repository at all; Command, the path of the leaf command it runs
-// as gh's own help names it (`pr list` for `pr ls`), nil where gh only prints (printsOnly: `gh`, a
-// group alone, a leaf's help, `gh help`, `gh --version`, `gh -h`); Sent, what the command would
-// send to GitHub beside its argv (sentFiles), the leak guard's to read: the files it sends as
-// content, the use it makes of standard input, leakguard.StdinUnknown where no option names it (a
-// file option's `-`, a field's `@-`, `gh workflow run --json`) or two name it with different uses,
-// and whether any of them names it, so that the command sends its standard input as content as
-// well. TargetOf answers it for every command, so a caller's guard reads none of it out of the
-// argv again (leakguard.GhRequest.Sent), and a command that only prints gets the zero GhSent,
-// which names nothing (printsOnly); it is nil only in a Target a caller builds without TargetOf,
-// as `legion gh` builds the targets of its two exact reads, which it hands no guard (cmd/legion's
-// runGh); and WritesNothing, whether the call is in a read grammar (writesNothing), false for a
-// help call, so that under the shared check that rule was proven against (ReadsProvenCheckSHA256)
-// a caller's guard runs that check alone for it (leakguard.GhRequest.WritesNothing). Such a call
-// sends no file: no grammar names an option of sentFileOptions
-// (TestGhReadGrammarNamesEachOptionAsItsHelpDoes).
+// alone, and where none named a repository at all; and Command, the path of the leaf command it
+// runs as gh's own help names it (`pr list` for `pr ls`), nil where gh only prints (printsOnly:
+// `gh`, a group alone, a leaf's help, `gh help`, `gh --version`, `gh -h`).
 type Target struct {
-	Dir           string
-	Owner         string
-	Repo          string
-	Command       []string
-	Sent          *leakguard.GhSent
-	WritesNothing bool
+	Dir     string
+	Owner   string
+	Repo    string
+	Command []string
 }
 
 // printsOnly is TargetOf's target of a command gh only prints for — `gh --version` and `gh -h`,
 // each the whole argv (TargetOf refuses any other -h before the leaf's name), `gh` with no
 // command, a group with no leaf, a leaf whose help is asked for, by `--help` or by a `-h` no
-// option of the leaf takes, and `gh help`, with a command or without — which names no owner, no
-// command and sends nothing beside its argv. Its Sent is the zero GhSent, so a caller's guard
-// opens no file its options name: `gh pr comment 1 --body-file <path> --help` prints the leaf's
-// help and reads no <path>, and a guard that read the leaf's options with tables of its own would
-// refuse the call where no file is at <path>.
+// option of the leaf takes, and `gh help`, with a command or without — which names no owner and
+// no command.
 func printsOnly() Target {
-	return Target{Sent: &leakguard.GhSent{}}
-}
-
-// sentFileOptions are the options of gh 2.98.0, by long name, whose value names a file gh
-// sends to GitHub as content, each with the use its value of `-` makes of standard input
-// (leakguard.StdinUse): the request body for `gh api`'s --input, the value of a field for
-// --field, whose file is the `@<path>` half of a `<name>=@<path>` value, and text GitHub stores as
-// it stands for the rest. They are the options leakguard's own tables read (its readGhArgv),
-// read here by their long names because the leaf's own help has already said which option each
-// argument is: a `-F` is --body-file in `gh pr create`, --notes-file in `gh release create` and
-// --field in `gh api` and `gh workflow run`, and a short cluster (`-dF <path>`) and an attached
-// value (`-F=<path>`) are read as pflag reads them.
-var sentFileOptions = map[string]leakguard.StdinUse{
-	"body-file":  leakguard.StdinText,
-	"notes-file": leakguard.StdinText,
-	"input":      leakguard.StdinRequestBody,
-	"from-file":  leakguard.StdinText,
-	"field":      leakguard.StdinField,
-}
-
-// sentFiles is what the parsed command would send to GitHub beside its argv (leakguard.GhSent),
-// for the leak guard to read as one answer (leakguard.GhRequest.Sent): the files it sends as
-// content, each named once and each named by the option it came from, whose text the guard
-// reads; the use the command makes of standard input; and whether it sends that input as content
-// at all. command is the leaf's path. What each option's value names is leakguard.GhSent's rule,
-// the one the guard's own reader of a bare argv keeps to, so the two readers name what one
-// option's value sends the same way. Finding the values is this parse's reading by the leaf's
-// help, which reads calls the guard's own reader cannot, such as `gh pr create -dF <path>`
-// (`--draft --body-file <path>`), and the guard takes this answer in place of its own reading.
-// The answer is never nil, so a command that sends nothing is a command the guard reads nothing
-// of, rather than one it reads the argv of again with tables of its own. A file a field names
-// (`-F <name>=@<path>` in `gh api`) carries the field's name (leakguard.GhFile.Field), which is
-// what tells the guard that the file of a `gh api graphql` call's `query` field is a GraphQL
-// query.
-//
-// A value of `-`, and an `@-`, is standard input, which is no file to open, and which the guard
-// reads as leakguard.GhRequest.Sent says. What is answered for it instead is that it is sent and
-// the use the option that named it makes of it (sentFileOptions), since that says what the
-// input is: `gh api --input -` makes it the request body, a `--field <name>=@-` the value of
-// a field, and each other option text GitHub stores as it stands. `gh workflow run --json`, where
-// its last value is true (ghArgs.booleans), names it too (leakguard.GhSent.UsesStdin): gh reads
-// the run's inputs from it as one JSON object (cmd/legion's testdata/gh-help/workflow_run.txt),
-// and GitHub keeps each input apart, so it is a JSON request body, read one string at a time.
-// Only the command path says so, since `--json` takes the names of fields to print in every other
-// gh command. (leakguard.GhSent.UsesStdin says what two options naming it with different uses
-// answer.) The options are read in the order their names sort, since a parse holds each option's
-// values together and not the argv's order across options, and a report that named two files
-// must name them the same way twice.
-func sentFiles(command []string, parsed ghArgs) *leakguard.GhSent {
-	sent := &leakguard.GhSent{}
-	for _, name := range slices.Sorted(maps.Keys(sentFileOptions)) {
-		use, option := sentFileOptions[name], "--"+name
-		for _, value := range parsed.values[name] {
-			path, field := value, ""
-			if use == leakguard.StdinField {
-				fieldName, after, found := strings.Cut(value, "=")
-				if !found || !strings.HasPrefix(after, "@") {
-					// A field given a literal value, and `gh project field-list --field <name>`,
-					// name no file.
-					continue
-				}
-				path, field = strings.TrimPrefix(after, "@"), fieldName
-			}
-			sent.Names(option, path, field, use)
-		}
-	}
-	if parsed.booleans["json"] && slices.Equal(command, []string{"workflow", "run"}) {
-		sent.UsesStdin(leakguard.StdinRequestBody)
-	}
-	return sent
+	return Target{}
 }
 
 // CallerToken is the first of GH_TOKEN and GITHUB_TOKEN that env sets, in gh's own order, and
@@ -150,13 +61,11 @@ func CallerToken(env map[string]string) string {
 }
 
 // TargetOf reads the Target of the gh command argv (gh's arguments, without `gh`): the gh
-// directory it runs with, the repository it acts on, the leaf command it runs, what it sends
-// beside its argv (Sent, never nil) and whether the call writes nothing (writesNothing, over argv
-// as typed and the leaf's path). A command naming no owner gets a target with no owner, no
-// repository and no directory. It fails closed: whenever it cannot be certain which gh directory
-// the command needs it is an error, which names the argument it could not place, and nothing is
-// sent. `gh --version` and `gh -h` alone, and a command whose last --help is true, name none and
-// send nothing, since gh only prints (printsOnly).
+// directory it runs with, the repository it acts on and the leaf command it runs. A command naming
+// no owner gets a target with no owner, no repository and no directory. It fails closed: whenever
+// it cannot be certain which gh directory the command needs it is an error, which names the
+// argument it could not place. `gh --version` and `gh -h` alone, and a command whose last --help
+// is true, name none, since gh only prints (printsOnly).
 //
 // It reads the command as gh does, from gh's own help of each command on the way (help): the
 // path of subcommands down to the leaf the arguments run, every option's arity, and the arguments
@@ -199,8 +108,7 @@ func CallerToken(env map[string]string) string {
 // directory) and whose working directory's remotes named no github.com repository for it, runs
 // with GH_CONFIG_DIR's directory, the one a command naming no owner runs with, rather than being
 // refused (R4 of dispatch://INFRA-3399); every other call is routed and refused by the rule
-// above. The target's WritesNothing stays writesNothing's alone, which a caller's guard reads the
-// call by. The target's repository is the one repository they all name, which is none where a
+// above. The target's repository is the one repository they all name, which is none where a
 // selector names an owner alone. A GraphQL query naming its repository otherwise, by a node id or
 // in the query text, names none gh could resolve. GH_HOST naming another host than github.com,
 // where gh would send no token of the bundle's, and a GH_TOKEN or GITHUB_TOKEN, which gh sends in
@@ -287,9 +195,7 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 		return Target{}, err
 	}
 	if parsed.help {
-		// No read grammar names --help or -h (readLeaves, apiReadOptions), so a help call is no
-		// call that writes nothing (writesNothing): it sends nothing, and a caller's guard that
-		// reads it reads its argv alone.
+		// No read grammar names --help or -h (readLeaves, apiReadOptions): a help call only prints.
 		return printsOnly(), nil
 	}
 	// A refused command only prints under --help, as any command does.
@@ -303,17 +209,15 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	if err := sel.fromOwnRepository(cmd, parsed, env, remotes); err != nil {
 		return Target{}, err
 	}
-	sent := sentFiles(cmd.path, parsed)
-	reads := writesNothing(argv, cmd.path)
 	fallback := ""
-	if reads || graphQLQueryRead(argv) {
+	if writesNothing(argv, cmd.path) || graphQLQueryRead(argv) {
 		fallback = env["GH_CONFIG_DIR"]
 	}
 	dir, err := sel.dir(dirFor, fallback)
 	if err != nil {
 		return Target{}, err
 	}
-	return Target{Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path, Sent: sent, WritesNothing: reads}, nil
+	return Target{Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path}, nil
 }
 
 // cannotPlace is TargetOf's refusal of an argument it cannot place: name, what it is, and why,

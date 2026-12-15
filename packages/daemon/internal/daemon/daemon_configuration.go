@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -500,10 +499,6 @@ type plan struct {
 	project       string
 	operatorToken string
 	secrets       map[string]string
-	// privateNameRules is the deployment's private-name rule file as boot compiled it
-	// (bootReads.privateNameRules), which the outbox's branch create runs (ghbranch.Create); nil
-	// when the deployment names none, and the create then runs no private-name rule.
-	privateNameRules *leakguard.RuleSet
 	// listener is what every call of the daemon's to the Envoy listener presents: the bearer
 	// secrets' ENVOY_TOKEN holds, or the daemon's own broker token. run sets it once boot has
 	// settled the daemon's credentials (settleCredentials), before anything calls the listener.
@@ -659,17 +654,11 @@ type plan struct {
 // prepare is every refusal that needs nothing but the configuration and the machine (readBoot's,
 // then what writes or runs something: the state directory, the instructions copy, the plan guidance
 // copy, and what the runtime needs) — all before the plugin gate runs and before any agent can
-// launch. It logs the boot's one line on the deployment's private-name rules: privateNameRulesNone
-// before readBoot, the first thing that can stop the boot, where the deployment names no rule
-// file; and the file, its sha256 and its number of rules once readBoot has compiled it where it
-// names one, since a file readBoot cannot use stops the boot with its own message instead.
+// launch.
 func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	getenv := o.getenv
 	if getenv == nil {
 		getenv = os.Getenv
-	}
-	if cfg.PrivateNameRulesFile == "" {
-		log.Info(privateNameRulesNone)
 	}
 	// A test that replaced the runtime runs no host Oh My Pi, so boot resolves no OMP invocation.
 	hostOMP := o.runtime == nil
@@ -680,9 +669,6 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, host, log)
 	if err != nil {
 		return plan{}, err
-	}
-	if reads.privateNameRules != nil {
-		logPrivateNameRules(log, cfg.PrivateNameRulesFile, reads.privateNameRules)
 	}
 	warnWhatEveryPaneReaches(cfg, reads, log)
 	// The pane user's modes, which every writer of a file or a directory a pane reads is handed
@@ -731,7 +717,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	}
 	p := plan{
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
-		project: reads.project, operatorToken: reads.operatorToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
+		project: reads.project, operatorToken: reads.operatorToken, secrets: reads.secrets, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, stopBudget: stop,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,

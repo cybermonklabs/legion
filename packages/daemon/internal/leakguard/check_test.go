@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -161,7 +159,7 @@ func TestACheckNamedByARelativePathIsABrokenSetup(t *testing.T) {
 				if at, broken := BrokenAt(resolved); !broken || at != checkName {
 					t.Fatalf("Resolve = %v, want a broken setup at %s", resolved, checkName)
 				}
-				failed := setupFailure(t, guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"}))
+				failed := setupFailure(t, guard.Text(bound(t), "a clean title\n"))
 				says(t, failed, WhyNoCheck, source.said+" names "+checkName+", which is no absolute path")
 				if ran, _ := os.ReadFile(record); len(ran) != 0 {
 					t.Fatalf("a check of the name ran: %q", ran)
@@ -318,30 +316,6 @@ func TestTheVisibilityReadIsTheOneTheSharedCheckMakes(t *testing.T) {
 	}
 }
 
-// A destination the exemption could not cover is read for no visibility at all, and refuses the
-// write. `legion gh` lets the check's own visibility read through unchecked only for a slug
-// ghrepo.Parse takes, so a read for any other slug would come back through `legion gh`, into
-// the guard, into a read of the same slug, with no end to it. The guard makes no such read: a
-// slug the parser refuses is a setup failure where the write is, which is where the recursion
-// is broken, and the gh of the pod is never started.
-func TestADestinationTheParserRefusesReadsNoVisibility(t *testing.T) {
-	var asked []string
-	guard := New(Options{
-		Check:      leakguardtest.Write(t, t.TempDir(), passes),
-		Visibility: answers(Public, &asked),
-		Env:        withRules(t, fixtureenv.Isolated(t.TempDir())),
-	})
-	// An owner GitHub serves none under: a name beginning with a hyphen.
-	err := guard.Text(bound(t), TextRequest{Repo: "-invented-org/invented-repo", Text: "a clean title\n"})
-	failed := setupFailure(t, err)
-	if !strings.Contains(failed.Why, "no repository GitHub serves") {
-		t.Errorf("the setup failure is %q, want it to say the destination is no repository", failed.Error())
-	}
-	if len(asked) != 0 {
-		t.Errorf("the visibility of %q was read, want no read at all", asked)
-	}
-}
-
 // The environment every child runs in makes a credential prompt fail closed: git asks nothing of
 // a terminal, and the askpass programs both name one that answers nothing, so a check whose git
 // cannot find a credential fails rather than waiting for a person who is not there.
@@ -355,8 +329,8 @@ func TestAChildCannotBeAskedForACredential(t *testing.T) {
 } > "${STANDIN_RECORD}"
 exit 0
 `
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), reports), Public, "STANDIN_RECORD="+record)
-	if err := guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"}); err != nil {
+	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), reports), "STANDIN_RECORD="+record)
+	if err := guard.Text(bound(t), "a clean title\n"); err != nil {
 		t.Fatalf("a clean text: %v", err)
 	}
 	read, err := os.ReadFile(record)
@@ -399,7 +373,7 @@ func stopsAfterItsInput(pids string) string {
 func stoppedPush(t *testing.T, ctx context.Context, onceSleeping func()) (*SetupFailure, time.Duration, string, time.Time) {
 	t.Helper()
 	pids := filepath.Join(t.TempDir(), "sleep")
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), stopsAfterItsInput(pids)), Public)
+	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), stopsAfterItsInput(pids)))
 	req := PushRequest{
 		Dir:     t.TempDir(),
 		Remote:  "origin",
@@ -512,167 +486,6 @@ func says(t *testing.T, failed *SetupFailure, wants ...string) {
 	}
 }
 
-// boundAfterCheck gives the caller its bound at the first Deadline query after the shared check
-// is released. holdCheck's FIFO holds that check until a writer meets its reader. Releasing it
-// starts no clock: the check's remaining work and any delay before the first query consume none
-// of the interval. Later work, including a push's destination read, can consume some of it.
-// An earlier Deadline query returns no deadline and records a failure for stopSaid.
-type boundAfterCheck struct {
-	*testwait.PassedDeadline
-	bound time.Duration
-	let   chan struct{}
-	early atomic.Bool
-	// mu guards the interval and its timer, armed once at the first post-release query.
-	mu       sync.Mutex
-	firstAsk time.Time
-	deadline time.Time
-	timer    *time.Timer
-	callDone chan struct{}
-}
-
-func (c *boundAfterCheck) Deadline() (time.Time, bool) {
-	select {
-	case <-c.let:
-	default:
-		c.early.Store(true)
-		return time.Time{}, false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.firstAsk.IsZero() {
-		c.firstAsk = time.Now()
-		c.deadline = c.firstAsk.Add(c.bound)
-		if c.Err() == nil {
-			c.timer = time.AfterFunc(time.Until(c.deadline), c.Pass)
-		}
-	}
-	return c.deadline, true
-}
-
-// interval is the first post-release query and its deadline, both zero if no such query occurred.
-func (c *boundAfterCheck) interval() (time.Time, time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.firstAsk, c.deadline
-}
-
-// answered keeps the guard-call worker available for holdCheck's cleanup join if the verdict wait
-// ends before the call does.
-func (c *boundAfterCheck) answered(t *testing.T, what string, call func()) {
-	t.Helper()
-	c.callDone = make(chan struct{})
-	go func() {
-		defer close(c.callDone)
-		call()
-	}()
-	testwait.Receive(t, what, c.callDone)
-}
-
-// holdCheck replaces guard's shared check with one held on a FIFO. Its caller's interval starts
-// at the first post-release Deadline query, not at the FIFO release.
-func holdCheck(t *testing.T, guard *Guard, bound time.Duration) *boundAfterCheck {
-	t.Helper()
-	dir := t.TempDir()
-	fifo := filepath.Join(dir, "release")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	guard.opts.Check = leakguardtest.Write(t, dir, "cat >/dev/null 2>&1\nread -r _ < "+shQuote(fifo)+"\nexit 0\n")
-	c := &boundAfterCheck{PassedDeadline: testwait.NewPassedDeadline(), bound: bound, let: make(chan struct{})}
-	released := make(chan error, 1)
-	t.Cleanup(func() {
-		// Pass also ends a call that never asked for Deadline and therefore armed no timer.
-		c.Pass()
-		defer func() {
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			if c.timer != nil {
-				c.timer.Stop()
-			}
-		}()
-		// Keep this reader open until the writer joins, even if it has not begun its open yet.
-		reader, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-		if err != nil {
-			t.Errorf("open the held check's cleanup reader: %v", err)
-		} else {
-			defer reader.Close()
-		}
-		teardown, cancel := testwait.TeardownContext(t)
-		defer cancel()
-		select {
-		case err := <-released:
-			if err != nil {
-				t.Errorf("release the held check's FIFO: %v", err)
-			}
-		case <-teardown.Done():
-			t.Errorf("the held check's release worker did not return during cleanup: %v", teardown.Err())
-		}
-		if c.callDone != nil {
-			select {
-			case <-c.callDone:
-			case <-teardown.Done():
-				t.Errorf("the held check's guard call did not return during cleanup: %v", teardown.Err())
-			}
-		}
-	})
-	go func() {
-		release, err := os.OpenFile(fifo, os.O_WRONLY, 0)
-		if err == nil {
-			close(c.let)
-			err = release.Close()
-		}
-		released <- err
-	}()
-	return c
-}
-
-// stopSaid is the sentence the stop beneath err says of program, its times as the guard says them
-// (spoken), once that stop is held to ctx, the call's context. The guard counts from the moment it
-// started program (Guard.run), so the start it counted from is the deadline less the bound, and
-// the moment of the stop is that start plus the run. The start must come no earlier than the
-// guard's first ask for the deadline after release (ctx's firstAsk), since the guard starts
-// program only after that ask, and before the deadline, which program ran until; the stop no
-// earlier than the deadline, which is what ended program, and no later than now, after the call
-// answered. So the bound is more than 0 and no more than the caller's, and the run no shorter than
-// the bound. None of these comparisons rounds, so however long the guard took before it started
-// program, the verdict is the same.
-func stopSaid(t *testing.T, ctx *boundAfterCheck, err error, program string) string {
-	t.Helper()
-	answered := time.Now()
-	firstAsk, deadline := ctx.interval()
-	var stopped *stoppedError
-	if !errors.As(err, &stopped) {
-		t.Fatalf("%v carries no stop of %s beneath it", err, program)
-	}
-	if ctx.early.Load() {
-		t.Fatal("the guard asked for the caller's deadline before the shared check's FIFO release, which this test's context does not answer")
-	}
-	select {
-	case <-ctx.let:
-	default:
-		t.Fatal("the shared check was never let finish")
-	}
-	if firstAsk.IsZero() {
-		t.Fatal("the guard asked for no deadline between the shared check and the read")
-	}
-	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		t.Fatalf("the caller's context ended with %v, want its deadline to have stopped %s", ctx.Err(), program)
-	}
-	if got := deadline.Sub(firstAsk); got != 2*time.Second {
-		t.Fatalf("the caller's interval is %s, want two seconds from the first post-release deadline query", got)
-	}
-	began := deadline.Add(-stopped.bound)
-	ended := began.Add(stopped.ran)
-	if stopped.program != program || stopped.cancelled || began.Before(firstAsk) || !began.Before(deadline) ||
-		ended.Before(deadline) || ended.After(answered) {
-		t.Fatalf("the stop beneath %q is of %s (by a cancel: %v), begun %s after the guard's first ask for the deadline and %s before the deadline, "+
-			"ended %s after the deadline and %s before the call answered; want a stop of %s by the deadline, begun after that "+
-			"ask and before the deadline, ended at or after the deadline and before the call answered",
-			err, stopped.program, stopped.cancelled, began.Sub(firstAsk), deadline.Sub(began), ended.Sub(deadline), answered.Sub(ended), program)
-	}
-	return stopped.Error()
-}
-
 // A stop's sentence selects milliseconds or seconds after rounding to milliseconds: 999.5 ms is
 // the transition, so 999.6 ms says "1 s". A bound of 364 ms must not read as "0 s".
 func TestAStopSaysASecondOrMoreInSecondsAndLessInMilliseconds(t *testing.T) {
@@ -750,7 +563,7 @@ func TestASharedCheckKilledByACancelSaysSoWithItsTime(t *testing.T) {
 // why first. Read as a status, it was "exited -1, which it does not document", with that output.
 func TestASharedCheckASignalEndedKeepsWhatItPrinted(t *testing.T) {
 	killsItself := "cat >/dev/null\necho 'LEAK CHECK ERROR: out of memory reading the history' >&2\nkill -KILL $$\n"
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), killsItself), Public)
+	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), killsItself))
 	err := guard.Push(bound(t), PushRequest{
 		Dir:     t.TempDir(),
 		Remote:  "origin",
@@ -767,9 +580,9 @@ func TestASharedCheckASignalEndedKeepsWhatItPrinted(t *testing.T) {
 // A read of the guard's that a signal ended after its program printed (the kernel's out-of-memory
 // kill) fails naming the signal, with what it printed beneath, as the same read's failed exit
 // carries it: the gh visibility read, its GraphQL read, the curl read, the read with no credential,
-// a git read of a push's records, which quotes only git's standard error (gitSaid), never the
-// push's content on its standard output, and the token read, which quotes only its standard error,
-// never the password on its standard output. Each row's stand-in is the one program it names, first
+// a git read, which quotes only git's standard error (gitSaid), never its standard output, and the
+// token read, which quotes only its standard error, never the password on its standard output.
+// Each row's stand-in is the one program it names, first
 // on PATH, printing and killing itself; the curl read runs Guard.curl, never PATH's, so it is
 // pointed at the stand-in.
 func TestAReadASignalEndedKeepsWhatItPrinted(t *testing.T) {
@@ -795,7 +608,7 @@ func TestAReadASignalEndedKeepsWhatItPrinted(t *testing.T) {
 		{"the GraphQL read", "gh", toStderr, nil, func(g *Guard) error { _, err := g.graphQLVisibility(bound(t), slug); return err }},
 		{"the curl read", "curl", toStderr, []string{"GH_TOKEN=" + theToken}, func(g *Guard) error { _, err := g.curlVisibility(bound(t), slug); return err }},
 		{"the read with no credential", "git", toStderr, nil, func(g *Guard) error { _, err := g.lsRemote(bound(t), githubOrigin, slug); return err }},
-		{"a git read of a push's records", "git", "echo '+the pushed line'\n" + toStderr, nil, func(g *Guard) error { _, err := g.git(bound(t), t.TempDir(), "rev-list", "HEAD"); return err }},
+		{"a git read", "git", "echo '+a line of output'\n" + toStderr, nil, func(g *Guard) error { _, err := g.git(bound(t), t.TempDir(), "rev-list", "HEAD"); return err }},
 		{"the token read", "gh", "echo 'password=" + theToken + "'\n" + toStderr, nil, func(g *Guard) error { _, err := g.ghToken(bound(t), slug, TokenOf(g.base())); return err }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -813,9 +626,7 @@ func TestAReadASignalEndedKeepsWhatItPrinted(t *testing.T) {
 // (TestTheServedChecksHelpIsReadFromItsStandardOutputAlone), and Guard.ownExecPath (local.go),
 // which parses `git --exec-path` through Guard.run with its standard error apart and which no row
 // holds, are the reads of this package that parse another program's answer through Guard.run or
-// Guard.git. The read of what a push's destination holds (Guard.advertised, through Guard.run and
-// Guard.gitFed) keeps git's standard error apart the same way. Guard.lsRemote reads only git's exit
-// status and parses no output.
+// Guard.git. Guard.lsRemote reads only git's exit status and parses no output.
 //
 // The fixtures under testdata/gh-rest-read/ were captured on 2026-11-27 with gh 2.98.0:
 //
@@ -901,7 +712,7 @@ func TestEveryReadOfTheGuardAnswersFromItsStandardOutputAlone(t *testing.T) {
 			},
 		},
 		{
-			name:    "a git read of a push's records",
+			name:    "a git read",
 			program: "git",
 			stdout:  "printf '%s\\n' " + shQuote(commit) + "\n",
 			stderr:  diagnostics,
@@ -924,44 +735,4 @@ func TestEveryReadOfTheGuardAnswersFromItsStandardOutputAlone(t *testing.T) {
 			}
 		})
 	}
-}
-
-// The gh visibility read and the git reads of a push's records keep the setup failure of their
-// own, and the stop is the error beneath it, naming the program, the time it ran and its bound.
-// Its times are the guard's count from the moment it started the program (Guard.run). The caller's
-// interval starts at its first post-release Deadline query (holdCheck); the shared check consumes
-// none of it, but later work before the stopped read can. The line is held to the stop beneath it,
-// and the stop to that first query and the caller's deadline (stopSaid), without rounding.
-func TestAReadStoppedByItsBoundNamesItsProgramItsTimeAndItsBound(t *testing.T) {
-	// neverAnswers is the PATH entry of a directory whose one program is name, which sleeps past
-	// any test binary's deadline, in front of the test's own PATH: the guard's lookup finds it
-	// before the real one, and the check's bash still finds everything else.
-	neverAnswers := func(t *testing.T, name string) string {
-		dir := t.TempDir()
-		if err := testexec.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexec sleep 86400\n"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		return "PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")
-	}
-	t.Run("the gh visibility read", func(t *testing.T) {
-		guard := New(Options{Env: withRules(t, append(fixtureenv.Isolated(t.TempDir()), neverAnswers(t, "gh")))})
-		ctx := holdCheck(t, guard, 2*time.Second)
-		var err error
-		ctx.answered(t, "the text whose gh visibility read never answers", func() {
-			err = guard.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"})
-		})
-		says(t, setupFailure(t, err), "could not be read: "+stopSaid(t, ctx, err, "gh"))
-	})
-	t.Run("a git read of the push's records", func(t *testing.T) {
-		guard := gitFirst(t, `case " $* " in
-*" ls-remote "*) exit 0 ;;
-esac
-exec sleep 86400
-`)
-		req := aPushOf(t, map[string]string{"README.md": "one\n"}).req
-		ctx := holdCheck(t, guard, 2*time.Second)
-		var err error
-		ctx.answered(t, "the push whose git read never answers", func() { err = guard.Push(ctx, req) })
-		says(t, setupFailure(t, err), "what the push adds could not be read: "+stopSaid(t, ctx, err, "git"))
-	})
 }

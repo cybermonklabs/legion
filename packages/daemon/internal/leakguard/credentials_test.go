@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/zricethezav/gitleaks/v8/config"
 	"github.com/zricethezav/gitleaks/v8/detect"
 )
@@ -43,12 +42,22 @@ func credentialRules(t *testing.T) *RuleSet {
 	return rules
 }
 
+// agentTokenRuleAlone is the rule of Dispatch's agent token compiled alone, with no rule of
+// gitleaks' default set.
+func agentTokenRuleAlone(t *testing.T) *RuleSet {
+	t.Helper()
+	rules, err := compileRules(dispatchAgentTokenRule)
+	if err != nil {
+		t.Fatalf("the agent token's rule did not compile: %v", err)
+	}
+	return rules
+}
+
 // gitleaks' default rule set refuses a credential and a private key, naming each one's rule and
-// the line its match starts on, and passes what the deployment's private-name rules and the shared
-// public check refuse beside a credential: a customer's name in prose and a machine of the
-// invented tailnet, which the fixture's private-name rules refuse (TestTheFixtureRulesMatchWhatTheyAreWrittenFor).
-// The control row runs the same token through a rule set without gitleaks' default rules, the
-// private-name fixture's: it passes there, so the refusal is the default set's own.
+// the line its match starts on, and passes what is no credential: a customer's name in prose, a
+// machine's host and a repository's name. The control row runs the same token through a rule set
+// without gitleaks' default rules, the Dispatch agent token's rule alone: it passes there, so the
+// refusal is the default set's own.
 func TestCredentialRulesRefuseACredentialAndPassANameInProse(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -74,15 +83,15 @@ func TestCredentialRulesRefuseACredentialAndPassANameInProse(t *testing.T) {
 		},
 		{
 			name: "a customer's name in prose",
-			text: "a reader could make Anthropic refuse every INFRA session\n",
+			text: "a reader could make Quillmere Freight refuse every INFRA session\n",
 		},
 		{
-			name: "a machine of the invented tailnet",
-			text: "the runner answers at " + leakguardtest.RulesHost + " today\n",
+			name: "a machine's host and a repository's name",
+			text: "the runner of invented-org/invented-repo answers at vm-1.example.internal today\n",
 		},
 		{
 			name:  "the token under a rule set without gitleaks' default rules",
-			rules: fixtureRules,
+			rules: agentTokenRuleAlone,
 			text:  "a title of no interest\nthe token is " + plantedGitHubToken + " for now\n",
 		},
 	} {
@@ -116,7 +125,7 @@ func TestCheckCredentialsReportsTheRuleAndTheLineAlone(t *testing.T) {
 	if refusal(t, err).By != byCredentialRules {
 		t.Errorf("the refusal names %q, want %q", refusal(t, err).By, byCredentialRules)
 	}
-	if err := CheckCredentials(bound(t), what, "a reader could make Anthropic refuse every INFRA session\n"); err != nil {
+	if err := CheckCredentials(bound(t), what, "a reader could make Quillmere Freight refuse every INFRA session\n"); err != nil {
 		t.Errorf("a customer's name in prose: %v, want it cleared", err)
 	}
 	ended, cancel := context.WithCancel(bound(t))
@@ -224,7 +233,7 @@ func TestCredentialsFindAKeyAcrossTwoFragmentsOnce(t *testing.T) {
 	head := prose(credentialFragmentBytes - 1024)
 	key := pemKey(40)
 	text := head + key + prose(4096)
-	fragments := credentialFragments(newRecordText(text), credentialFragmentBytes, credentialOverlapBytes)
+	fragments := credentialFragments(newTextLines(text), credentialFragmentBytes, credentialOverlapBytes)
 	if len(fragments) < 2 || strings.Contains(fragments[0].text, key) || !strings.Contains(fragments[0].text, "-----BEGIN") {
 		t.Fatalf("the key does not straddle the first fragment's end: %d fragments", len(fragments))
 	}
@@ -261,7 +270,7 @@ func plantedText(n int) string {
 // all through it, the agent token's line among them.
 func TestCredentialsInFragmentsFindWhatTheWholeTextHolds(t *testing.T) {
 	text := plantedText(1 << 20)
-	if fragments := credentialFragments(newRecordText(text), credentialFragmentBytes, credentialOverlapBytes); len(fragments) < 4 {
+	if fragments := credentialFragments(newTextLines(text), credentialFragmentBytes, credentialOverlapBytes); len(fragments) < 4 {
 		t.Fatalf("the text is %d fragments, want 4 or more", len(fragments))
 	}
 	rules := credentialRules(t)
@@ -294,7 +303,7 @@ func TestCredentialFragmentsScanTheLinesBeforeALongLineTwiceAtMost(t *testing.T)
 	}
 	begin := "-----BEGIN " + "PRIVATE KEY-----\n"
 	text := head + begin + body.String() + "-----END " + "PRIVATE KEY-----\n" + prose(2000)
-	fragments := credentialFragments(newRecordText(text), fragmentBytes, overlapBytes)
+	fragments := credentialFragments(newTextLines(text), fragmentBytes, overlapBytes)
 	if !strings.HasSuffix(fragments[0].text, begin) {
 		t.Fatalf("the first fragment does not end at the key's first line: %d fragments", len(fragments))
 	}
@@ -401,7 +410,7 @@ var plantedDocumentDigits = func() string {
 // release's own rules match, which CredentialRules runs with the document token allowed.
 func defaultRulesAlone(t *testing.T) *RuleSet {
 	t.Helper()
-	rules, err := LoadRules([]byte(config.DefaultConfig))
+	rules, err := compileRules(config.DefaultConfig)
 	if err != nil {
 		t.Fatalf("gitleaks' default rules did not compile: %v", err)
 	}

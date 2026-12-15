@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
 // Create creates branch on repo, whose REST API github calls, at the current commit of base, a
@@ -26,28 +25,10 @@ import (
 // other answer, to the read of base or to the create, is an error naming the repository, the ref
 // and GitHub's answer (a
 // *githubrest.Answer, its status and body). An error the same call meets again, a 403 or a 422 of
-// the create among them, is a *Refusal naming its kind (refusalKind, PermanentRefusal).
-//
-// The ref name passes the deployment's private-name rules before anything is sent: rules, the
-// rule set the daemon compiled from the deployment's rule file at boot, run alone
-// (leakguard.RuleSet.Check). A name they match, and a rule pass that could not be made to run, are
-// each an error, and the base is not even read. Nil rules are a deployment that names no rule
-// file, and no private-name rule runs. Either way the create reads no environment, so it depends
-// on nothing but what its caller hands it, and never on a rule file its process's environment may
-// point at. The check lives here rather than in the daemon that calls Create so that the
-// package's contract holds for every caller: a create of this package publishes no ref name the
-// rules it is handed refuse.
-//
-// The rule pass alone runs, and no shared public leak check: a ref name is a branch name of the
-// daemon's own making, which can carry one of the deployment's private names and none of what the
-// shared check reads for, a secret, customer text or private code. The write itself is one POST
-// of a ref and a sha.
-func Create(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch, base string, rules *leakguard.RuleSet) (err error) {
+// the create among them, is a *Refusal naming its kind (refusalKind, PermanentRefusal). The write
+// itself is one POST of a ref and a sha.
+func Create(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch, base string) (err error) {
 	defer func() { err = withRefusal(err) }()
-	ref, err := refOf(ctx, repo, branch, rules)
-	if err != nil {
-		return err
-	}
 	var read struct {
 		Object struct {
 			SHA string `json:"sha"`
@@ -60,35 +41,21 @@ func Create(ctx context.Context, github githubrest.Client, repo ghrepo.Repositor
 	if head == "" {
 		return fmt.Errorf("read refs/heads/%s of %s: %w", base, repo, errNoCommit)
 	}
-	return createRef(ctx, github, repo, ref, head)
+	return createRef(ctx, github, repo, "refs/heads/"+branch, head)
 }
 
 // CreateAt is Create at commit, a full commit id, in place of the current commit of a base: it
 // reads no branch, so a caller that kept the commit a branch stood at makes the branch there
 // whatever that branch holds now. A branch GitHub already has is left where it is, with success,
-// every other answer is an error as Create's is, an empty commit is an error before anything is
-// sent, and the ref name passes rules first, as Create's does.
-func CreateAt(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch, commit string, rules *leakguard.RuleSet) (err error) {
+// every other answer is an error as Create's is, and an empty commit is an error before anything
+// is sent.
+func CreateAt(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch, commit string) (err error) {
 	defer func() { err = withRefusal(err) }()
-	ref, err := refOf(ctx, repo, branch, rules)
-	if err != nil {
-		return err
-	}
+	ref := "refs/heads/" + branch
 	if commit == "" {
 		return fmt.Errorf("create %s on %s: %w", ref, repo, errNoCommit)
 	}
 	return createRef(ctx, github, repo, ref, commit)
-}
-
-// refOf is branch's ref, refs/heads/<branch>, once rules pass it (Create).
-func refOf(ctx context.Context, repo ghrepo.Repository, branch string, rules *leakguard.RuleSet) (string, error) {
-	ref := "refs/heads/" + branch
-	if rules != nil {
-		if err := rules.Check(ctx, "the write", leakguard.RefRecord(ref)); err != nil {
-			return "", fmt.Errorf("create a branch of %s: %w", repo, err)
-		}
-	}
-	return ref, nil
 }
 
 // createRef creates ref on repo at commit, and reports success where GitHub has the ref already

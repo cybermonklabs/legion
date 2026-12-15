@@ -189,8 +189,8 @@ type Tokens interface {
 	// and in internal/daemon the Kubernetes runtime's provisioning token, one of the implement App
 	// for the issue's own owner, which every issue pod's workspace-init and every repository cache
 	// clone with (implementTokens), the review-object fetch (ensureReviewObjects), the role-file
-	// read (repositoryRoles.fetch), the shared repository-visibility read (projectVisibility.fetch)
-	// and the rate reading (readCounters). A workflow role's directories hold that
+	// read (repositoryRoles.fetch) and the rate reading (readCounters). A workflow role's
+	// directories hold that
 	// owner's own lease at the role's permissions instead (Token, GitHubCredential). An App on
 	// token_command gets what its command's release of the read profile holds instead, which the
 	// deployment's profiles file decides and the broker cuts to what the installation holds; the

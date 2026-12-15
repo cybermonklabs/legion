@@ -420,28 +420,16 @@ func TestProjectSaveWorkspacesUsesTheOperatorCheckWhenThePodRecordsNoDigest(t *t
 			}
 		})
 	}
-	t.Run("private rules still refuse", func(t *testing.T) {
-		f := newSaveFixture(t)
-		one := f.pod("legion-widgets-wid-1", "WID-1")
-		one.checker = ""
-		leaked := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "notes.md", "the build box is "+leakguardtest.RulesHost+"\n")
-		one.asMounted(t)
-		f.gitEnv = append(slices.Clone(f.env), leakguard.CheckVar+"=", "XDG_CONFIG_HOME="+t.TempDir())
-		code, stdout, stderr := f.run(f.daemon(true))
-		if code != 1 || !strings.Contains(stdout, leakguardtest.RulesHostClass) || f.originHas(leaked) {
-			t.Fatalf("exit %d; stdout:\n%s\nstderr:\n%s\nwant private-name refusal and no push", code, stdout, stderr)
-		}
-	})
 }
 
 // A commit the leak guard refuses is not pushed: the copy's line says the guard refused its commits
-// and the guard's own report follows it, naming the rule that matched, and the run exits 1. Every
+// and the guard's own report follows it, the shared check's refusal, and the run exits 1. Every
 // push passes the guard first, so another copy's clean commit still goes to its branch.
 func TestProjectSaveWorkspacesPushesNoCommitTheLeakGuardRefuses(t *testing.T) {
 	t.Parallel()
 	f := newSaveFixture(t)
 	one := f.pod("legion-widgets-wid-1", "WID-1")
-	leaked := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "notes.md", "the build box is "+leakguardtest.RulesHost+"\n")
+	leaked := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "notes.md", saveRefusedMarker+"\n")
 	clean := f.commit(f.copyOf(one, "wid-1.impl", "legion/WID-1"), "impl.txt", "a task's work\n")
 	one.asMounted(t)
 	clean1 := f.git(f.origin, "rev-parse", "legion/WID-1")
@@ -451,8 +439,8 @@ func TestProjectSaveWorkspacesPushesNoCommitTheLeakGuardRefuses(t *testing.T) {
 	wantLines(t, code, stdout, stderr, 1, line)
 	lines := strings.Split(stdout, "\n")
 	at := slices.Index(lines, line)
-	if at+1 >= len(lines) || !strings.HasPrefix(lines[at+1], "    ") || !strings.Contains(stdout, leakguardtest.RulesHostClass) {
-		t.Fatalf("report:\n%s\nwant the guard's report below the copy's line, naming %q", stdout, leakguardtest.RulesHostClass)
+	if at+1 >= len(lines) || !strings.HasPrefix(lines[at+1], "    ") || !strings.Contains(stdout, "the stand-in refuses its marker") {
+		t.Fatalf("report:\n%s\nwant the guard's report below the copy's line, naming the stand-in's refusal", stdout)
 	}
 	want := strings.Join([]string{
 		"legion/WID-1 " + clean1,

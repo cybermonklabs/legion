@@ -223,7 +223,7 @@ func (r *outbox) openTaskPullRequest(ctx context.Context, github githubrest.Clie
 	}
 	body := fmt.Sprintf("No step of task %s of %s implements, so Legion opened this pull request for the work its branch holds.\n\nDispatch: %s",
 		task, issue.Key, issue.Key)
-	number, err := ghbranch.OpenPullRequest(ctx, github, repo, branch, base, fmt.Sprintf("%s: %s", issue.Key, task), body, r.privateNameRules)
+	number, err := ghbranch.OpenPullRequest(ctx, github, repo, branch, base, fmt.Sprintf("%s: %s", issue.Key, task), body)
 	if err != nil {
 		return err
 	}
@@ -275,10 +275,10 @@ func (r *outbox) joinBranchAt(ctx context.Context, row record.OutboxRow, kept ma
 		onto += claim.JoinBranchSuffix
 	}
 	if len(needs) == 0 {
-		err = ghbranch.Create(ctx, github, repo, onto, issue.DefaultBranch, r.privateNameRules)
+		err = ghbranch.Create(ctx, github, repo, onto, issue.DefaultBranch)
 	} else {
 		first := needs[0].BranchOf(issue.Key)
-		err = ghbranch.CreateAt(ctx, github, repo, onto, heads[first], r.privateNameRules)
+		err = ghbranch.CreateAt(ctx, github, repo, onto, heads[first])
 		if githubAnswered(err, http.StatusNotFound) {
 			err = &needBranchMissing{need: needs[0].Task, branch: first, err: err}
 		}
@@ -289,7 +289,7 @@ func (r *outbox) joinBranchAt(ctx context.Context, row record.OutboxRow, kept ma
 	for _, need := range needs {
 		message := fmt.Sprintf("%s: join the work of task %s", issue.Key, need.Task)
 		needBranch := need.BranchOf(issue.Key)
-		joined, err := ghbranch.Merge(ctx, github, repo, onto, heads[needBranch], message, r.privateNameRules)
+		joined, err := ghbranch.Merge(ctx, github, repo, onto, heads[needBranch], message)
 		if err != nil {
 			if githubAnswered(err, http.StatusNotFound) && !mergeBaseMissing(err) {
 				return nil, false, githubrest.Client{}, ghrepo.Repository{}, &needBranchMissing{need: need.Task, branch: needBranch, err: err}
@@ -303,10 +303,10 @@ func (r *outbox) joinBranchAt(ctx context.Context, row record.OutboxRow, kept ma
 	if onto == branch {
 		return conflicts, false, github, repo, nil
 	}
-	if err := ghbranch.Create(ctx, github, repo, branch, onto, r.privateNameRules); err != nil {
+	if err := ghbranch.Create(ctx, github, repo, branch, onto); err != nil {
 		return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
 	}
-	result, err := ghbranch.Merge(ctx, github, repo, branch, onto, fmt.Sprintf("%s: merge the joined needs", issue.Key), r.privateNameRules)
+	result, err := ghbranch.Merge(ctx, github, repo, branch, onto, fmt.Sprintf("%s: merge the joined needs", issue.Key))
 	if err != nil {
 		return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
 	}

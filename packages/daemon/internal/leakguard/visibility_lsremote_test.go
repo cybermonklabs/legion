@@ -190,9 +190,8 @@ func TestLsRemoteThatHangsEndsAtItsOwnBound(t *testing.T) {
 	writeProgram(t, bin, "gh", graphQLRateLimited(filepath.Join(t.TempDir(), "graphql")))
 	writeProgram(t, bin, "git", "exec sleep 86400\n")
 	guard := New(Options{
-		Clock:     clock,
-		RoleState: t.TempDir(),
-		Env:       append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
+		Clock: clock,
+		Env:   append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
 		Visibility: func(context.Context, string) (Visibility, error) {
 			return "", &rateLimitError{reset: reset}
 		},
@@ -273,9 +272,8 @@ func TestLsRemoteStopsWithTheCallersContext(t *testing.T) {
 			writeProgram(t, bin, "gh", graphQLRateLimited(filepath.Join(t.TempDir(), "graphql")))
 			writeProgram(t, bin, "git", ": > "+shQuote(started)+"\nexec sleep 86400\n")
 			guard := New(Options{
-				Clock:     clock,
-				RoleState: t.TempDir(),
-				Env:       append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
+				Clock: clock,
+				Env:   append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
 				Visibility: func(context.Context, string) (Visibility, error) {
 					return "", &rateLimitError{reset: reset}
 				},
@@ -295,12 +293,6 @@ func TestLsRemoteStopsWithTheCallersContext(t *testing.T) {
 				}
 			}
 			tc.stop(t, err)
-			if _, err := os.Stat(guard.visibilityCachePath(theRepo)); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("a visibility was kept for the refused read (%v), want none", err)
-			}
-			if _, err := os.Stat(guard.privateVisibilityCachePath(theRepo)); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("a private visibility was kept for the refused read (%v), want none", err)
-			}
 		})
 	}
 }
@@ -421,7 +413,7 @@ func TestLsRemoteReadsWhatARealGitPrints(t *testing.T) {
 // machine's real git against the stand-in server (gitHubStandIn), which a git wrapper first on
 // PATH points https://github.com at with url.<base>.insteadOf. A public repository answers
 // public; a throttled public repository's 401 and a server's ERR packet carrying git's old line
-// refuse the call, naming the spent limit and its reset, and keep nothing.
+// refuse the call, naming the spent limit and its reset.
 func TestVisibilityNeverReadsAnUnauthenticatedRefusalAsPrivate(t *testing.T) {
 	git := realGit(t)
 	server := gitHubStandIn(t)
@@ -444,7 +436,6 @@ func TestVisibilityNeverReadsAnUnauthenticatedRefusalAsPrivate(t *testing.T) {
 			var sources []VisibilitySource
 			guard := New(Options{
 				Clock:        clock,
-				RoleState:    t.TempDir(),
 				OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
 				Env:          loopbackEnv(t.TempDir(), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
 				Visibility: func(context.Context, string) (Visibility, error) {
@@ -472,12 +463,6 @@ func TestVisibilityNeverReadsAnUnauthenticatedRefusalAsPrivate(t *testing.T) {
 			}
 			if len(sources) != 0 {
 				t.Errorf("the guard reported the sources %q for a refused call, want none", sources)
-			}
-			if _, err := os.Stat(guard.visibilityCachePath(slug)); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("a visibility was kept for the refused call (%v), want none", err)
-			}
-			if _, err := os.Stat(guard.privateVisibilityCachePath(slug)); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("a private visibility was kept for the refused call (%v), want none", err)
 			}
 		})
 	}

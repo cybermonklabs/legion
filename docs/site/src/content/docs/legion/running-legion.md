@@ -2562,7 +2562,6 @@ Where the pod records no checker digest, the guard runs any shared check the ope
 resolves, without a digest comparison, and the report says the digest was not recorded.
 The run withholds a pod's pushes if its template records no checker digest and its Sandbox's push
 record names another pod.
-The guard also reads the private-name rules of `LEGION_PRIVATE_NAME_RULES_FILE`, or of the daemon's `private_name_rules_file` where you name none.
 
 The run saves commits alone.
 Each tracked file that matches neither the copy's HEAD, nor its own bookmark's child of HEAD on

@@ -54,8 +54,6 @@ It resolves a shared check on the operator's machine (`PUBLIC_LEAK_CHECK`, a `pu
 If the named checker cannot be resolved or its digest differs, the guard refuses the push with the reason.
 If the pod records no checker digest, the report says so; the guard runs any shared check the operator's machine resolves without a digest comparison.
 If the pod's template records no checker digest and the Sandbox's push record names another pod, the run withholds that pod's pushes because it cannot determine the pod's checker.
-The guard also reads the private-name rules of the file `LEGION_PRIVATE_NAME_RULES_FILE` names or, where your environment names none, of the file the daemon's settings name (`private_name_rules_file`).
-A rule file this machine cannot read refuses every push.
 A copy whose commits the guard refuses is listed with the guard's report and not pushed.
 
 Beside the working copies, the run compares with origin each commit that a ref of a clone or jj names:

@@ -2923,16 +2923,15 @@ func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
 
 // Every launch secret's pointer is a pane variable the operator may not set
 // (runtime.PaneVariableRefusal), refused at load and at boot rather than at every launch: the
-// Envoy bearer's, the git origin's CA bundle's, the deployment's private-name rule file's and the
-// pane NATS seed's. The names are known from the configuration alone, so none of the four files is
-// read to name them. The git base URL every launch is told is such a variable too.
+// Envoy bearer's, the git origin's CA bundle's and the pane NATS seed's. The names are known from
+// the configuration alone, so none of the three files is read to name them. The git base URL every
+// launch is told is such a variable too.
 func TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{EnvoyTokenFile: "/var/run/legion/ENVOY_TOKEN", NatsNkeySeedFile: "/var/run/legion/NATS_NKEY_SEED",
-		PrivateNameRulesFile: "/etc/legion/private-names.toml", PrivateNameRulesNamedBy: "private_name_rules_file",
 		GitOrigin: workspace.GitOrigin{Base: "https://git.example.test", CAFile: "/etc/legion/git-ca.pem"}}
 	names := launchSecretNames(cfg, lookup(nil))
-	if want := []string{"ENVOY_TOKEN", workspace.GitOriginCASecret, leakguard.RulesSecret, "NATS_NKEY_SEED"}; !slices.Equal(names, want) {
+	if want := []string{"ENVOY_TOKEN", workspace.GitOriginCASecret, "NATS_NKEY_SEED"}; !slices.Equal(names, want) {
 		t.Fatalf("launchSecretNames = %v, want %v, every launch secret of a daemon configured with each, in name order", names, want)
 	}
 	for _, name := range names {
@@ -2942,5 +2941,54 @@ func TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable(t *testing.T) {
 	}
 	if runtime.PaneVariableRefusal(workspace.GitBaseURLVariable, "https://git.example.test") == "" {
 		t.Errorf("runtime.tmux.pane_env may set %s, the git base URL every launch of a daemon with git_base_url is told", workspace.GitBaseURLVariable)
+	}
+}
+
+// The daemon reads no private-name rule file. A legion.yaml that still sets
+// private_name_rules_file loads, and the key changes nothing but a warning naming it, which boot
+// logs (config.Config.Warnings), and LEGION_PRIVATE_NAME_RULES_FILE in the daemon's environment
+// names nothing it reads: a deployment that still sets either hands no launch the launch secret
+// LEGION_PRIVATE_NAME_RULES, so no role's guard runs a private-name pass.
+func TestTheDaemonReadsNoPrivateNameRuleFile(t *testing.T) {
+	t.Parallel()
+	const file = `project: DEMO
+state_dir: /var/lib/legion
+postgres_dsn: postgres://legion@127.0.0.1:5432/legion
+dispatch_url: http://127.0.0.1:8080
+dispatch_token_file: /var/run/legion/DISPATCH_TOKEN
+projects:
+  DEMO: {}
+gates:
+  design: root-issues
+github_apps:
+  implement:
+    app_id: "1"
+    private_key: implement-test-key
+  review:
+    app_id: "2"
+    private_key: review-test-key
+nats_urls: [nats://127.0.0.1:4222]
+`
+	dir := t.TempDir()
+	rules := filepath.Join(dir, "private-names.toml")
+	if err := os.WriteFile(rules, []byte("[[rules]]\nid = \"deployment-host\"\nregex = '''vm-1[.]example[.]internal'''\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"LEGION_PRIVATE_NAME_RULES_FILE": rules}
+	path := filepath.Join(dir, "legion.yaml")
+	if err := os.WriteFile(path, []byte(file+"private_name_rules_file: "+rules+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path, func(name string) string { return env[name] })
+	if err != nil {
+		t.Fatalf("load a legion.yaml that sets private_name_rules_file under LEGION_PRIVATE_NAME_RULES_FILE: %v, want it to load", err)
+	}
+	if names := launchSecretNames(cfg, lookup(env)); slices.Contains(names, "LEGION_PRIVATE_NAME_RULES") {
+		t.Errorf("launchSecretNames = %v, want no private-name rule file handed to a launch", names)
+	}
+	if !slices.ContainsFunc(cfg.Warnings, func(line string) bool {
+		return strings.HasPrefix(line, "setting private_name_rules_file changes nothing: ")
+	}) {
+		t.Errorf("Warnings = %q, want one naming private_name_rules_file", cfg.Warnings)
 	}
 }

@@ -52,11 +52,10 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 	}
 	checker := config.Role{Name: "checker", Type: "testing", GitHubApp: config.RoleAppImplement}
 	every := config.Config{
-		Roles:                []config.Role{checker},
-		EnvoyTokenFile:       "/run/legion/ENVOY_TOKEN",
-		PrivateNameRulesFile: "/run/legion/private-name-rules",
-		NatsNkeySeedFile:     "/run/legion/NATS_NKEY_SEED",
-		GitOrigin:            workspace.GitOrigin{Base: "https://git.example.test/mirror", CAFile: "/run/legion/git-origin-ca.pem"},
+		Roles:            []config.Role{checker},
+		EnvoyTokenFile:   "/run/legion/ENVOY_TOKEN",
+		NatsNkeySeedFile: "/run/legion/NATS_NKEY_SEED",
+		GitOrigin:        workspace.GitOrigin{Base: "https://git.example.test/mirror", CAFile: "/run/legion/git-origin-ca.pem"},
 	}
 	secrets := map[string]string{}
 	for _, name := range launchSecretNames(every, environLookup(nil)) {

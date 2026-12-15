@@ -2395,26 +2395,15 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "push_env's unread words join the name LEGION_PRIVATE_NAME_RULES_FILE, held in rules_var, to one of three rule-file paths; the seven case-arm writes and the plain write give no credential.",
-        refused: [
-          ...[430, 431, 432, 433, 434, 435, 436, 437, 438].map(
-            (line) =>
-              "scripts/e2e/leak-guard-image-probe.sh:" +
-              line +
-              ': "${push_env[@]}": an array whose words come at run time, from "$rules_var=$rule_file" "$rules_var=$missing_rule_file" "$rules_var=$unparseable_rule_file"'
-          ),
-        ],
-      },
-      {
         why: "jj --named receives BRANCH=@-: a bookmark name and a revision, not a credential.",
         refused: [
-          ...[434, 438].map(
+          ...[395, 399].map(
             (line) =>
               "scripts/e2e/leak-guard-image-probe.sh:" +
               line +
               ': env "$4=@-": a setting whose name is a variable, known only at run time'
           ),
-          'scripts/e2e/leak-guard-image-probe.sh:460: jj "$3=@-": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/leak-guard-image-probe.sh:421: jj "$3=@-": a setting whose name is a variable, known only at run time',
         ],
       },
       {

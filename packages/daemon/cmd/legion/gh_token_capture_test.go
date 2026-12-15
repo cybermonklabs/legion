@@ -117,10 +117,8 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
 		// `legion gh` passes every call through the leak guard, which refuses one it can run no
 		// shared check for; what this test reads is which token each call carries, so its check
-		// clears every call and the guard's own visibility read is answered by the proxy. The guard
-		// reads the visibility only where the deployment names its rule file, so the fixture's is.
+		// clears every call.
 		"PUBLIC_LEAK_CHECK=" + leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
-		leakguard.RulesFileVar + "=" + leakguardtest.WriteRules(t, t.TempDir()),
 		// The capture proxy's CA, for the gh `legion gh` runs: its environment keeps the caller's
 		// proxy, the capture proxy above, but no trust store (ghChildEnviron), so only the test
 		// binary hands it this CA, which stands in for GitHub's own. SSL_CERT_DIR names an empty
@@ -412,9 +410,10 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		t.Errorf("legion gh api repos/acme/widgets under the airlock's proxy sent it %+v, want nothing", connects)
 	}
 
-	// Under `agent-secrets GH_TOKEN -- git push`, the guard's visibility read carries the caller's
-	// own token (ghVisibilityRead), the airlock's placeholder, which only the airlock's proxy puts
-	// the real token in place of, so that read keeps the airlock's proxy; and so does a read under
+	// Under `agent-secrets GH_TOKEN -- git push`, the guard's visibility read that answers the
+	// shared check's own read carries the caller's own token (ghVisibilityRead), the airlock's
+	// placeholder, which only the airlock's proxy puts the real token in place of, so that read
+	// keeps the airlock's proxy; and so does a read under
 	// the caller's GITHUB_TOKEN, which gh sends where GH_TOKEN is empty. The capture proxy stands
 	// for an airlock whose roots the machine's store holds, where agent-secrets writes no trust
 	// bundle: its CA is the one this test hands every gh (ghChildTestEnviron). A read that left
@@ -764,13 +763,9 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 	// refuses it, that directory's token on every request, and among them a request whose target
 	// is octocat's. The proxy reads a request's target owner from a REST path or a GraphQL `owner`
 	// variable alone, so a row whose request names octocat in a search's q or in another GraphQL
-	// variable names the path that request reaches instead. The reads run under the stand-in the
-	// tests count as the shared check the read rule was proven against (testProvenCheckEnv), which
-	// the guard runs alone for a call that writes nothing: the whole guard would first read the
-	// repository's visibility, which `legion gh` refuses for an owner it holds no directory for. A
-	// GraphQL query, which ghroute.Target.WritesNothing does not count as a read, gets the whole
-	// guard, and names no repository whose visibility it would read.
-	proven := []string{"PUBLIC_LEAK_CHECK=" + ghCheckAt(t, ghCheckPasses), testProvenCheckEnv + "=" + ghProvenProgramSHA256}
+	// variable names the path that request reaches instead. The reads run under a shared check
+	// that clears them.
+	proven := []string{"PUBLIC_LEAK_CHECK=" + ghCheckAt(t, ghCheckPasses)}
 	for _, tc := range []struct {
 		dir   string
 		env   []string
@@ -845,16 +840,14 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 
 	// repo set-default --view and -v print the default repository the marker names, and gh sends
 	// nothing for them, returning before it builds an HTTP client, so each exits 0 against the
-	// proxy: the one request is the leak guard's read of acme's repository's visibility, carrying
-	// acme's token.
-	guardsRead := capturedRequest{host: "api.github.com", path: "/repos/acme/widgets", owner: "acme", auth: "token " + tokens["acme"]}
+	// proxy and sends nothing at all.
 	for _, option := range []string{"--view", "-v"} {
 		what := "legion gh repo set-default " + option
 		if code, out := runIn(marked, ghEnv, legionCopy(t), "gh", "repo", "set-default", option); code != 0 || !strings.Contains(out, "acme/widgets") {
 			t.Errorf("%s = exit %d, %q; want exit 0 naming acme/widgets", what, code, out)
 		}
-		if sent := proxy.take(); !slices.Equal(sent, []capturedRequest{guardsRead}) {
-			t.Errorf("%s sent %+v, want the leak guard's visibility read alone, %+v", what, sent, guardsRead)
+		if sent := proxy.take(); len(sent) != 0 {
+			t.Errorf("%s sent %+v, want nothing", what, sent)
 		}
 	}
 

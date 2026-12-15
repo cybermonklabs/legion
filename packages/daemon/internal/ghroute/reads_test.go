@@ -12,12 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 )
 
-// TargetOf says a call writes nothing only for a call in a read grammar (writesNothing): a leaf
-// on readLeaves typed by its canonical path with only the options its grammar names, each value
-// in the word after its option, or a `gh api` GET of a relative REST path given only the options
-// apiReadOptions names, each word read as typed. It says every other call writes: a listed leaf
-// typed in another shape, one given --web, and every gh api call of the three cross products with
-// a guarded option or a guarded endpoint, each option before and after each endpoint, among them.
+// A call writes nothing only where it is in a read grammar (writesNothing): a leaf on readLeaves
+// typed by its canonical path with only the options its grammar names, each value in the word
+// after its option, or a `gh api` GET of a relative REST path given only the options
+// apiReadOptions names, each word read as typed. Every other call writes: a listed leaf typed in
+// another shape, one given --web, and every gh api call of the three cross products with a
+// guarded option or a guarded endpoint, each option before and after each endpoint, among them.
 func TestGhWritesNothingReadsTheLeafAndTheMethod(t *testing.T) {
 	t.Parallel()
 	for _, calls := range []struct {
@@ -35,8 +35,8 @@ func TestGhWritesNothingReadsTheLeafAndTheMethod(t *testing.T) {
 				t.Errorf("TargetOf(%q) = %v", argv, err)
 				continue
 			}
-			if target.WritesNothing != calls.want {
-				t.Errorf("TargetOf(%q) writes nothing = %v, want %v", argv, target.WritesNothing, calls.want)
+			if got := writesNothing(argv, target.Command); got != calls.want {
+				t.Errorf("writesNothing(%q) = %v, want %v", argv, got, calls.want)
 			}
 		}
 	}
@@ -49,8 +49,7 @@ func TestGhWritesNothingReadsTheLeafAndTheMethod(t *testing.T) {
 // word; exactly one raw `query` field and no other field naming the query; no typed value gh
 // reads from a file; and a query whose text holds neither `mutation` nor `subscription`, in any
 // case and wherever it stands. A call it admits is one TargetOf reads, and still one that does
-// not write nothing by writesNothing's rule, which a caller's guard reads the call by. The rows
-// are ghroutetest.GraphQLQueryCalls.
+// not write nothing by writesNothing's rule. The rows are ghroutetest.GraphQLQueryCalls.
 func TestGhGraphQLQueryRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range ghroutetest.GraphQLQueryCalls {
@@ -60,7 +59,7 @@ func TestGhGraphQLQueryRead(t *testing.T) {
 		if !tc.Read {
 			continue
 		}
-		if target, err := TargetOf(tc.Argv, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories); err != nil || target.WritesNothing {
+		if target, err := TargetOf(tc.Argv, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories); err != nil || writesNothing(tc.Argv, target.Command) {
 			t.Errorf("TargetOf(%q) = %+v, %v; want a call it reads, which writes nothing by no rule of writesNothing's", tc.Argv, target, err)
 		}
 	}
@@ -69,9 +68,8 @@ func TestGhGraphQLQueryRead(t *testing.T) {
 // The read rule is proven against the check the worker image pins: the tag ReadsProvenCheckTag
 // names is worker.Dockerfile's `ARG LEAK_CHECK_TAG`, ReadsProvenCheckSHA256 is the sha256 of a
 // public_leak_check.py, and it is the sha256 of the public_leak_check.py the tests' port of the
-// check was written against (ghroutetest.PinnedCheckPortSHA256). That sha256 is the gate
-// `legion gh` hands the guard for every call, whatever checker a role is told. A bump of the pin
-// fails here until the tag, the sha256 and that port all move.
+// check was written against (ghroutetest.PinnedCheckPortSHA256). A bump of the pin fails here
+// until the tag, the sha256 and that port all move.
 func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 	t.Parallel()
 	const prove = "follow the steps in ReadsProvenCheckTag's comment (reads.go): read the definitions it lists and every definition they reach in the new check, port each change to what they read as a read into ghroutetest.PinnedCheckReads and the new sha256 into ghroutetest.PinnedCheckPortSHA256, move leakguard.ParentLookupArgs, leakguard.VisibilityReadArgs and the variables cmd/legion asks of those two calls with any change of the check's fork_parent and vis_of, read the time each gives one try of its gh call against cmd/legion's visibilityAnswerBound, move docs/deployment.md's lines that spell the lookup out with any change of its words, its variables or that time, run INFRA-3562's xcheck4069 harness (xcheck4069.tar.gz) against the check with 0 mismatching rows, then name its tag and the sha256 of its public_leak_check.py in ReadsProvenCheckTag and ReadsProvenCheckSHA256"
@@ -125,10 +123,9 @@ func TestGhReadLeafCallsCoverEveryReadLeaf(t *testing.T) {
 // Every option a read grammar names (readLeaves, apiReadOptions) is one its leaf's help lists by
 // that spelling, takes a value exactly where the grammar says it does and never only after `=`
 // (pflag's NoOptDefVal), and is neither --web, nor --help, nor an option whose help names the
-// browser, nor one whose value can name a file gh sends (sentFileOptions): so gh reads each word
-// of a call in the grammar as the grammar does, such a call opens no browser, and it sends no
-// file, which Target.WritesNothing relies on. A gh whose help moves an option a grammar names
-// fails this once its help is saved here.
+// browser, nor one whose value can name a file gh sends: so gh reads each word of a call in the
+// grammar as the grammar does, such a call opens no browser, and it sends no file. A gh whose help
+// moves an option a grammar names fails this once its help is saved here.
 func TestGhReadGrammarNamesEachOptionAsItsHelpDoes(t *testing.T) {
 	t.Parallel()
 	grammars := maps.Clone(readLeaves)
@@ -158,7 +155,7 @@ func TestGhReadGrammarNamesEachOptionAsItsHelpDoes(t *testing.T) {
 			if name == "web" || name == "help" || strings.Contains(strings.ToLower(flag.description), "browser") {
 				t.Errorf("gh %s's read grammar names %s (%q), which opens a browser or prints help", leaf, spelling, flag.description)
 			}
-			if _, sends := sentFileOptions[name]; sends {
+			if slices.Contains([]string{"body-file", "notes-file", "input", "from-file", "field"}, name) {
 				t.Errorf("gh %s's read grammar names %s, whose value can name a file gh sends", leaf, spelling)
 			}
 		}

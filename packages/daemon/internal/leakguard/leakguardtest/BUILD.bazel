@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "leakguardtest.go",
         "nocurl.go",
-        "rules.go",
         "tarball.go",
         "visibility.go",
     ],

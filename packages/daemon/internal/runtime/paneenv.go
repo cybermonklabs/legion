@@ -111,15 +111,14 @@ const PersonTradeVariable = "PERSON_SIGNIN_TRADE"
 const PersonTradeOff = "off"
 
 // LaunchSecrets are every secret the daemon hands a launch in its spec (daemon.launchSecrets: the
-// Envoy bearer, the git origin's CA bundle, the deployment's private-name rule file and the pane
-// NATS nkey seed, each when the daemon has one), which a runtime gives the agent as a file of the
-// launch's own behind a `<NAME>_FILE` pointer it sets per launch. Each is refused here whether or
-// not this daemon has it: a pane_env value would otherwise stand in for the secret of a daemon
-// that named none, and be refused at every launch the day the daemon names one.
-// LEGION_PRIVATE_NAME_RULES is leakguard.RulesSecret and LEGION_GIT_ORIGIN_CA is
-// workspace.GitOriginCASecret, written out so that this package imports neither the leak guard nor
-// the workspace package for one name; internal/daemon's
-// TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable holds the spellings together. The tmux
+// Envoy bearer, the git origin's CA bundle and the pane NATS nkey seed, each when the daemon has
+// one), which a runtime gives the agent as a file of the launch's own behind a `<NAME>_FILE`
+// pointer it sets per launch. Each is refused here whether or not this daemon has it: a pane_env
+// value would otherwise stand in for the secret of a daemon that named none, and be refused at
+// every launch the day the daemon names one. LEGION_GIT_ORIGIN_CA is workspace.GitOriginCASecret,
+// written out so that this package does not import the workspace package for one name;
+// internal/daemon's TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable holds the spellings
+// together. The tmux
 // runtime writes each a launch carries to a file of the launch's claim in SecretsDir, named for it
 // lowercased (claimFiles).
 //
@@ -127,7 +126,7 @@ const PersonTradeOff = "off"
 // one row per name of each list that refuses one (cmd/legion's
 // TestConfigCheckRefusesWhatTheBootRefuses), so that a secret added here gains its two rows
 // rather than going unchecked.
-var LaunchSecrets = []string{"ENVOY_TOKEN", "LEGION_GIT_ORIGIN_CA", "LEGION_PRIVATE_NAME_RULES", "NATS_NKEY_SEED"}
+var LaunchSecrets = []string{"ENVOY_TOKEN", "LEGION_GIT_ORIGIN_CA", "NATS_NKEY_SEED"}
 
 // urlPassword is whether value holds a URL that carries a password, anywhere in it: a database
 // URL, a NATS URL with credentials, one of a comma-separated list of either, or one inside

@@ -7,13 +7,10 @@ import (
 )
 
 // ReadsProvenCheckTag and ReadsProvenCheckSHA256 are the shared check the read rule
-// (writesNothing, which Target.WritesNothing answers) was proven against: its tag, which is the
-// tag the worker image pins (`ARG LEAK_CHECK_TAG` in packages/daemon/docker/worker.Dockerfile,
-// which TestGhReadsAreProvenAgainstThePinnedCheck holds to this one), and the sha256 of that
-// tag's leak-check/public_leak_check.py. A caller's guard lets the shared check alone read a call
-// that writes nothing only where the public_leak_check.py beside the check it resolved hashes to
-// this (leakguard.GhRequest.ProvenCheck), so a pod under another pin, a tmux pane's check of
-// another version, and a check edited under the same tag get the whole guard. A bump of the pin
+// (writesNothing) was proven against: its tag, which is the tag the worker image pins
+// (`ARG LEAK_CHECK_TAG` in packages/daemon/docker/worker.Dockerfile, which
+// TestGhReadsAreProvenAgainstThePinnedCheck holds to this one), and the sha256 of that tag's
+// leak-check/public_leak_check.py. A bump of the pin
 // fails that test until the tag, the sha256 and the tests' port of the check all move: read the
 // new check's gh_guard, is_read, READ_ALL, READ_TWO, collect and api_read, and every definition
 // they reach (graphql_endpoint, API_VALUE_OPTS and FIELD_ARGS among them), against the old tag's;
@@ -25,7 +22,7 @@ import (
 // (parentLookupUnset, GH_HOST, PUBLIC_LEAK_CHECK_VISIBILITY_READ), and move them with any change:
 // `legion gh` answers those two reads by their exact words and variables, every test builds the
 // call from those functions, and a call that differs in one word or one variable is guarded whole,
-// where a private-name rule naming the push's destination refuses the check's own read; read the
+// as the check's own call reading the check again; read the
 // time each of those two gives one try of its gh call (PARENT_LOOKUP_SECONDS, _read_visibility's
 // timeout) against cmd/legion's visibilityAnswerBound, which with procgroup's grace must end every
 // gh it starts for them before the check stops waiting, and move docs/deployment.md's lines that
@@ -196,11 +193,12 @@ func readOptions(values, switches string) map[string]bool {
 	return options
 }
 
-// writesNothing is the rule for a call that writes nothing, held here once and pointed to from
-// everywhere else (Target.WritesNothing): whether the call, argv as typed and path the leaf its
-// words resolved to, sends GitHub nothing that writes, runs no browser, and is read as a read by
-// the shared check too, so that the check spends no visibility read on it either and refuses a
-// credential in it.
+// writesNothing is the rule for a call that writes nothing, held here once: whether the call,
+// argv as typed and path the leaf its words resolved to, sends GitHub nothing that writes, runs
+// no browser, and is read as a read by the shared check too, so that the check spends no
+// visibility read on it either and refuses a credential in it. TargetOf runs such a call with
+// GH_CONFIG_DIR's directory where it names only owners the bundle holds no directory for
+// (selectors.dir).
 //
 // The shared check counts a call as a read by the words it is typed with (the gh_guard of the
 // check ReadsProvenCheckTag names): its first two, which must be a pair of its READ_TWO or a first
@@ -216,11 +214,11 @@ func readOptions(values, switches string) map[string]bool {
 // with the leaf's canonical path, with no cobra alias (`pr ls`) and no option before the command
 // (`-R o/r pr view`, which the check also reads as a read, and this does not, to keep one rule);
 // the leaf is on readLeaves or is `gh api`; and the
-// words after the path are in that leaf's grammar (readGrammar). Every other call writes, and is
-// guarded whole: a read typed in another shape costs the visibility read and nothing more, which
-// a role avoids by typing the shape admitted here. TargetOf asks this only of a command it read
-// whole, and never of a help call. The rule holds for the check it was proven against, and the
-// guard trusts it under that check alone (ReadsProvenCheckSHA256).
+// words after the path are in that leaf's grammar (readGrammar). Every other call writes: a read
+// typed in another shape costs the shared check's visibility read and nothing more, which a role
+// avoids by typing the shape admitted here. TargetOf asks this only of a command it read whole,
+// and never of a help call. The rule holds for the check it was proven against
+// (ReadsProvenCheckSHA256).
 func writesNothing(argv, path []string) bool {
 	if len(argv) < len(path) || !slices.Equal(argv[:len(path)], path) {
 		return false
@@ -239,9 +237,7 @@ var graphQLReadOptions = readOptions("-f --raw-field -F --field -H --header -q -
 
 // graphQLQueryRead says whether argv, a call as typed, is a query of GitHub's GraphQL API that
 // writes nothing. Such a query runs with GH_CONFIG_DIR's directory where it names only owners the
-// bundle holds no directory for, as a call writesNothing admits does (selectors.dir). It is no
-// rule of the guard's: writesNothing admits no `gh api graphql`, so a caller's guard reads such a
-// call whole (Target.WritesNothing).
+// bundle holds no directory for, as a call writesNothing admits does (selectors.dir).
 //
 // gh sends a call to its GraphQL API where the endpoint is exactly the word `graphql` (cli/cli
 // v2.98.0 pkg/cmd/api/api.go, `isGraphQL := opts.RequestPath == "graphql"`), as a POST of its

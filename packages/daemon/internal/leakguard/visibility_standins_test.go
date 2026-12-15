@@ -14,7 +14,32 @@ import (
 )
 
 // The stand-ins and helpers the visibility tests share: visibility_graphql_test.go's reads of
-// GraphQL and visibility_lsremote_test.go's reads with no credential, beside visibility_cache_test.go.
+// GraphQL and visibility_lsremote_test.go's reads with no credential.
+
+// visibilityTestClock is a Clock whose waits take no time: each moves now on by the wait and is
+// kept, so a test reads what the guard waited for.
+type visibilityTestClock struct {
+	now   time.Time
+	waits []time.Duration
+}
+
+func (c *visibilityTestClock) Now() time.Time { return c.now }
+
+func (c *visibilityTestClock) Sleep(ctx context.Context, wait time.Duration) error {
+	c.waits = append(c.waits, wait)
+	c.now = c.now.Add(wait)
+	return ctx.Err()
+}
+
+// boundPastAWait is a test's bound with room for the guard's wait for a near reset of at most
+// rateLimitWaitBound and the reads after it, which the guard waits only where the caller's bound
+// leaves (waitFits). The test clock's wait itself takes no time.
+func boundPastAWait(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), rateLimitWaitBound+lsRemoteBound+time.Minute)
+	t.Cleanup(cancel)
+	return ctx
+}
 
 // stopBound is the bound that a child (git or gh) was stopped by, read from the *stoppedError err
 // carries, and fails the test where err carries none or a cancel stopped the child. The bound is

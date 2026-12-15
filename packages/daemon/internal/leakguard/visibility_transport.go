@@ -352,8 +352,8 @@ func (g *Guard) curlMissing() error {
 // CurlGet is one GET of path at gitHubAPI, made through the guard's curl with token, whose source
 // is whose token it is. path is a path of GitHub's REST API without its leading slash, such as
 // `repos/<owner>/<name>`; the host is gitHubAPI, which no caller can change. The guard's visibility
-// fallback (Guard.curlVisibility), its fork-parent lookup (Guard.publicParentURL), and cmd/legion's
-// credential helper's fork read all use CurlGet, so they send the token the same way.
+// fallback (Guard.curlVisibility) and cmd/legion's credential helper's fork read both use CurlGet,
+// so they send the token the same way.
 //
 // The token goes to curl on its standard input, as the `Authorization` header that `--header @-`
 // reads, and never in its argv, which any process of the machine can read. curl keeps of the
@@ -502,8 +502,8 @@ const (
 // sets GH_TOKEN or GITHUB_TOKEN to a value, as gh reads them (each where exec would read it, the
 // last entry of its name), and the gh directory's otherwise. It decides whose token every program
 // of `legion gh` and of the guard carries but the guard's own visibility reads, which take
-// VisibilityTokenOf's answer: Guard.publicParentURL gives Guard.ghToken and CurlGet this answer,
-// and cmd/legion's ghChildKeeps decides with it what the gh of a caller's own command keeps.
+// VisibilityTokenOf's answer: cmd/legion's ghChildKeeps decides with it what the gh of a caller's
+// own command keeps.
 func TokenOf(environ []string) TokenSource {
 	if _, token := callersToken(environ); token != "" {
 		return CallersToken
@@ -531,9 +531,8 @@ func TokenOf(environ []string) TokenSource {
 //
 // The placeholder is told by the token's own text, as TokenChildKeeps tells a directory's: a token
 // that is no placeholder keeps the caller's path, and so does every token where no proxy variable
-// names the airlock. Every other reader of the caller's token takes TokenOf's answer, so the
-// guard's fork-parent lookup (Guard.publicParentURL) and the gh `legion gh` runs for a caller's
-// own command still send the placeholder.
+// names the airlock. Every other reader of the caller's token takes TokenOf's answer, so the gh
+// `legion gh` runs for a caller's own command still sends the placeholder.
 func VisibilityTokenOf(environ []string) TokenSource {
 	_, token := callersToken(environ)
 	if NamesAirlock(environ) && strings.HasPrefix(token, cipheraddr.PlaceholderPrefix) {
@@ -723,12 +722,11 @@ func curlAnswer(status int, stdout, stderr, slug string) (Visibility, error) {
 }
 
 // ghToken is the token that gh sends with its reads of slug, which a read through curl sends in
-// gh's place. source is whose token gh sends for that read: VisibilityTokenOf's answer for the
-// visibility read (Guard.curlVisibility), TokenOf's for the fork lookup (Guard.publicParentURL).
-// For CallersToken it is the caller's GH_TOKEN, else its GITHUB_TOKEN (callersToken): gh sends
-// either one first, in that order, and `legion gh` runs the guard's reads under it (cmd/legion's
-// ghVisibilityRead). Else it is the password that `gh auth git-credential get` answers for the
-// repository's URL.
+// gh's place. source is whose token gh sends for the visibility read: VisibilityTokenOf's answer
+// (Guard.curlVisibility). For CallersToken it is the caller's GH_TOKEN, else its GITHUB_TOKEN
+// (callersToken): gh sends either one first, in that order, and `legion gh` runs the guard's reads
+// under it (cmd/legion's ghVisibilityRead). Else it is the password that `gh auth git-credential
+// get` answers for the repository's URL.
 //
 // In a pod, that gh is `legion gh`. It answers this request before anything else (cmd/legion's
 // runGh) with runGitCredential: it reads the hosts.yml of the bundle's directory for the repository
@@ -736,11 +734,7 @@ func curlAnswer(status int, stdout, stderr, slug string) (Visibility, error) {
 // an owner the bundle holds a directory for, it runs no gh and makes no request, so it answers
 // while gh's TLS cannot. The guard's visibility read of any other owner's repository is one
 // `legion gh` refuses before gh runs, so that read never reaches this one
-// (Guard.readUnservedOwner). The fork lookup (Guard.publicParentURL) does reach it, for every
-// public GitHub destination. For an unserved owner's repository, `legion gh` answers the token of
-// the fork's parent's or source's owner where the bundle holds one (cmd/legion's
-// forkUpstreamDir), and otherwise no token: the lookup then fails with one line and refuses
-// nothing (Guard.readParent).
+// (Guard.readUnservedOwner).
 // A real gh answers from its own
 // configuration, which is what it authenticates the REST read with. A request through `legion gh`
 // writes an `auth git-credential` line to its call log, as every credential request through it

@@ -14,7 +14,6 @@ go_library(
     deps = [
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
-        "//packages/daemon/internal/leakguard",
     ],
 )
 
@@ -37,8 +36,6 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/githubtest",
-        "//packages/daemon/internal/leakguard",
-        "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/testport",
     ],
 )
