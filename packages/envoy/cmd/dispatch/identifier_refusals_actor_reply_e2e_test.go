@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Verification v8 ("Qualified reply controls") qualifies each admission branch of the four
+// The qualified reply controls cover each admission branch of the four
 // unbound-body actor.id reply routes separately: owner, live role holder, successor, W
 // failed/unpinned against B kept-pin, and, on the v1 message reply, the definition writer. Each
 // branch is seeded through real API and listener admission, never SQL owners. The guard-removal

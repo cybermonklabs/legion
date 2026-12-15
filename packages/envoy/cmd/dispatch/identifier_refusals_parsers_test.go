@@ -1118,7 +1118,7 @@ func TestIdentifierRefusalParsersReadCapturedOutput(t *testing.T) {
 				t.Fatalf("native-%s-register-ordinary: err=%v reg=%+v", role, err, ordReg)
 			}
 
-			// Empirical census v1 §2.3: both W and B admit notifications.dispatch.>.<CR> with 0 warnings.
+			// Both W and B admit notifications.dispatch.>.<CR> with 0 warnings.
 			dgtReg, err := parseNativeListenerRegistration(http.StatusOK, readFixture(t, "native-"+role+"-register-topic-dispatch-gt-cr.json"))
 			if err != nil || len(dgtReg.Warnings) != 0 {
 				t.Fatalf("native-%s-register-topic-dispatch-gt-cr: err=%v reg=%+v", role, err, dgtReg)
