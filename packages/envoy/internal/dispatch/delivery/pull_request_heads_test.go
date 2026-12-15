@@ -575,12 +575,55 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 		if len(heads) != 2 || !maps.Equal(got, want) {
 			t.Fatalf("heads = %+v; want both repositories, with only gadgets marked linked", heads)
 		}
+		if heads[0].Repo != "acme/gadgets" || heads[1].Repo != "acme/widgets" {
+			t.Fatalf("heads = %+v; want tied repositories in ascending order", heads)
+		}
 	}
 	assertHeads()
 	if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1 where repo = 'acme/gadgets' and number = $2`, issue, number); err != nil {
 		t.Fatal(err)
 	}
 	assertHeads()
+	// More tied repositories make the outer sort exercise a tie rather than inherit the inner
+	// DISTINCT ON sort's order by chance.
+	for i := range 48 {
+		repo := fmt.Sprintf("acme/repo%02d", i)
+		url := fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
+		if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url); err != nil {
+			t.Fatal(err)
+		}
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+			Repo: repo, Number: number, HeadSHA: sha, HeadRef: "part", BaseRef: "main", State: "open",
+			AttributionSource: string(sourceNone), URL: url,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		otherNumber := 800 + i
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+			Repo: "acme/widgets", Number: otherNumber, HeadSHA: sha, HeadRef: "whole", BaseRef: "main", State: "open",
+			IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+			URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", otherNumber),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(heads) != 98 {
+		t.Fatalf("got %d heads, want 98", len(heads))
+	}
+	var previous string
+	for _, head := range heads {
+		if head.Number != number {
+			continue
+		}
+		if previous >= head.Repo {
+			t.Fatalf("tied heads out of repository order: %s, %s", previous, head.Repo)
+		}
+		previous = head.Repo
+	}
 }
 
 // NewestPullRequestHead answers the head of an issue's open pull request of the highest number,

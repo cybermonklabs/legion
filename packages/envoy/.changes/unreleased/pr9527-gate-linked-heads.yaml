@@ -13,14 +13,17 @@ body: |-
   A check whose ordinary answer is unknown for `read_failed` fails at every head.
   The results read keeps heads from different repositories even when their pull request number,
   commit and observation times are the same; a duplicate linked and attributed row is kept once.
+  Tied heads are ordered by repository, so recording a result at their shared commit chooses the
+  same repository regardless of the database's row order.
 
   Dispatch recognizes a linked GitHub pull request URL whose scheme and host use any letter case,
   such as `HTTPS://GitHub.com/<owner>/<repo>/pull/<n>`; the path still matches as written.
   `POST /api/v1/issues/{key}/results` can record a commit held by that linked repository, and
   the results read compares checks with its pull request head. Earlier releases missed such a
-  link. Where no other repository established that it held the commit, GitHub saying the issue's
-  own repository did not hold it led to `400 RESULT_COMMIT_UNKNOWN`; a failed read of that
-  repository left the result stored as a commit of the issue's own repository.
+  link. When every other repository read answered and none established that it held the commit,
+  GitHub saying the issue's own repository did not hold it led to `400 RESULT_COMMIT_UNKNOWN`;
+  a failed read of that repository left the result stored as a commit of the issue's own
+  repository.
 time: 2026-12-15T00:59:21Z
 custom:
   Issue: pr9527
