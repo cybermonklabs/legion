@@ -370,10 +370,12 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 		return allUnread(heads), false
 	}
 	// settled holds each attempt reserved postSettled ago or more, but for a create with a receipt,
-	// which the read of its run settles; held is whether a hold lasts at the head.
+	// which the read of its run settles; received holds the runs those receipts name; held is
+	// whether a hold lasts at the head.
 	type observation struct {
 		head          string
 		receipts      []int64
+		received      []int64
 		knownReceipts []int64
 		unanswered    []int64
 		settled       []int64
@@ -381,6 +383,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 	}
 	rows, err := lease.Query(ctx, `select a.head_sha,
 		coalesce(array_agg(a.id) filter (where a.received_run_id>0 and a.creates_run),'{}'::bigint[]),
+		coalesce(array_agg(a.received_run_id) filter (where a.received_run_id>0 and a.creates_run),'{}'::bigint[]),
 		coalesce(array_agg(a.id) filter (where a.received_run_id>0),'{}'::bigint[]),
 		coalesce(array_agg(a.id) filter (where a.received_run_id=0 and a.creates_run),'{}'::bigint[]),
 		coalesce(array_agg(a.id) filter (where a.attempted_at<=$5 and not(a.creates_run and a.received_run_id>0)),'{}'::bigint[]),
@@ -396,7 +399,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 	}
 	pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (observation, error) {
 		var o observation
-		err := row.Scan(&o.head, &o.receipts, &o.knownReceipts, &o.unanswered, &o.settled, &o.held)
+		err := row.Scan(&o.head, &o.receipts, &o.received, &o.knownReceipts, &o.unanswered, &o.settled, &o.held)
 		return o, err
 	})
 	if err != nil {
@@ -463,7 +466,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 			}
 			continue
 		}
-		found, err := e.recoverLostCreates(ctx, lease, repo, head, o.unanswered, observation, posted, now)
+		found, err := e.recoverLostCreates(ctx, lease, repo, head, o.unanswered, o.received, observation, posted, now)
 		if err != nil {
 			e.log().Error("dispatch: merge window: record the runs of lost creates", "head", head, "error", err)
 			unread[head], all = true, false
@@ -530,19 +533,22 @@ func createExternalID(head string, attempt int64) string {
 // as that attempt's receipt, as the create's answer would have. Where that run is GitHub's latest
 // at the head, it becomes the head's posted run in the same transaction, posted at now, and once
 // that commits posted holds the row it wrote, so the plan patches the run the lost create made
-// rather than create a second one. It logs each run it found, since no answer logged it (post),
-// and answers the attempts it recorded a receipt for.
-func (e *Evaluator) recoverLostCreates(ctx context.Context, lease *pgxpool.Conn, repo, head string, unanswered []int64, observed publicationObservation,
-	posted map[string]verdictRow, now time.Time) ([]int64, error) {
+// rather than create a second one. A run a receipt names (received), which a session that lost its
+// lease records in place of the head's posted run, becomes the posted run the same way where it is
+// GitHub's latest and no run of the App has a higher id. It logs each run it found, since no answer
+// logged it (post), and answers the attempts it recorded a receipt for.
+func (e *Evaluator) recoverLostCreates(ctx context.Context, lease *pgxpool.Conn, repo, head string, unanswered, received []int64,
+	observed publicationObservation, posted map[string]verdictRow, now time.Time) ([]int64, error) {
 	var found []int64
-	adopt := false
+	adopt := slices.Contains(received, observed.latest.id) && observed.highestID <= observed.latest.id &&
+		posted[head].id != observed.latest.id
 	for _, attempt := range unanswered {
 		if run := observed.byExternalID[createExternalID(head, attempt)]; run != 0 {
 			found = append(found, attempt)
 			adopt = adopt || run == observed.latest.id
 		}
 	}
-	if len(found) == 0 {
+	if len(found) == 0 && !adopt {
 		return nil, nil
 	}
 	tx, err := lease.Begin(ctx)

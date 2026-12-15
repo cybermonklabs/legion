@@ -851,16 +851,13 @@ func TestAReadDueAgainHoldsNoSuccess(t *testing.T) {
 // makes, or with the loss of its lease; a successor pass runs five seconds later, inside
 // createLands, and GitHub takes the old create after it. The successor makes no success while the
 // create is in flight, and a read after the hold adopts the old create's run, so P has one success
-// run. A lost lease makes two all the same: the old session records GitHub's late answer as a
-// receipt, and the read after a receipt adopts no run, as before this hold. Negative control: a
+// run. With its lease lost, the old session records GitHub's late answer as a receipt, and the read
+// adopts the receipt's run, which is GitHub's latest at P with no higher run. Negative controls: a
 // hold written only once the answer is back lets the successor make P's success in the last two
-// rows.
+// rows; a read that adopts no receipt's run makes P's success a second time in the last row.
 func TestAPassCutOffMidCreateLeavesItsHold(t *testing.T) {
-	for _, row := range []struct {
-		name string
-		runs int
-	}{{"client timeout", 1}, {"pass cancelled", 1}, {"lease lost", 2}} {
-		t.Run(row.name, func(t *testing.T) {
+	for _, row := range []string{"client timeout", "pass cancelled", "lease lost"} {
+		t.Run(row, func(t *testing.T) {
 			x := newPair(t)
 			h, w := x.h, x.w
 			h.Approve(2, x.q)
@@ -868,7 +865,7 @@ func TestAPassCutOffMidCreateLeavesItsHold(t *testing.T) {
 			w.require(t, "P held by Q", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
 			// A client's tokens are its own, so the old pass is a replica with its own token cache.
 			old := replica(h.Evaluator)
-			if row.name == "client timeout" {
+			if row == "client timeout" {
 				old.GitHub = h.GitHubClient(githubapp.WithRequestTimeout(500 * time.Millisecond))
 			} else {
 				old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
@@ -886,7 +883,7 @@ func TestAPassCutOffMidCreateLeavesItsHold(t *testing.T) {
 			done := make(chan struct{})
 			go func() { defer close(done); old.Pass(ctx) }()
 			testwait.Receive(t, "P's success create at GitHub", arrived)
-			switch row.name {
+			switch row {
 			case "pass cancelled":
 				cancel()
 				testwait.Receive(t, "the cancelled pass's end", done)
@@ -922,8 +919,8 @@ func TestAPassCutOffMidCreateLeavesItsHold(t *testing.T) {
 			testwait.Receive(t, "the old pass's end", done)
 			h.Clock.Advance(mergewindow.CreateHeld)
 			h.Pass()
-			if n := successes(); n != row.runs {
-				t.Fatalf("P has %d success runs, want %d", n, row.runs)
+			if n := successes(); n != 1 {
+				t.Fatalf("P has %d success runs, want 1", n)
 			}
 		})
 	}
