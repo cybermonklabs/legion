@@ -199,8 +199,8 @@ func runActorReplyBranch(
 				req := actorReplyBuildReq(t, &probeCase, baseSeq+int64(fi+1), rt, probe.itemID, val, key, tokens, sources, extraTables)
 				req.UserAgent = h.nextUserAgent(strings.ToLower(stack.Role) + "-" + rt.name + "-" + branch + "-" + form)
 
-				stack.quiesce(t, stack.Role+" before "+rt.name+"/"+branch+"/"+form)
-				at = ph.since("quiesce-before", at)
+				stack.openWindow(t, stack.Role+" before "+rt.name+"/"+branch+"/"+form)
+				at = ph.since("open-window", at)
 				before := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, extraTables)
 				eventsBefore := actorReplyEventCount(t, stack)
 				at = ph.since("snapshot-before", at)

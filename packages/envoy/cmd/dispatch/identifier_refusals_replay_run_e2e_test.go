@@ -318,7 +318,7 @@ func famReplayRunRefusedRun(t *testing.T, h *identifierRefusalsHarness, upgraded
 	observe := func(stack *identifierRoleStack) (httpAnswer, identifierObservedAnswer, []string) {
 		t.Helper()
 		ctx := context.Background()
-		stack.quiesce(t, label+"/"+stack.Role)
+		stack.openWindow(t, label+"/"+stack.Role)
 		before := captureEffectSnapshot(t, ctx, stack.Pool, stack.Probes, famReplayRefusedRunTables)
 		ans, obs, logLines := famKeyedSendObserved(t, stack, c.Method, c.Path, c.Headers, c.Body, h.nextUserAgent("replay-run-"+c.Template))
 		after := captureEffectSnapshot(t, ctx, stack.Pool, stack.Probes, famReplayRefusedRunTables)

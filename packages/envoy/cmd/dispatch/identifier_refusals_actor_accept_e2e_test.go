@@ -335,7 +335,7 @@ func actorAcceptDrive(
 func actorAcceptLoneCR(t *testing.T, kind string, stack *identifierRoleStack, id, label, form, mode string, req identifierBuiltRequest, extra []string) actorAcceptOutcome {
 	t.Helper()
 	preKeys := actorReplyReadKeyRows(t, stack)
-	stack.quiesce(t, stack.Role+" before "+label)
+	stack.openWindow(t, stack.Role+" before "+label)
 	before := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, extra)
 	eventsBefore := actorReplyEventCount(t, stack)
 	ans, _, logLines := stack.sendBuilt(t, req)
@@ -413,7 +413,7 @@ func actorAcceptCompat(
 ) (actorAcceptOutcome, httpAnswer, identifierTimeWindow) {
 	t.Helper()
 	preKeys := actorReplyReadKeyRows(t, stack)
-	stack.quiesce(t, stack.Role+" before "+label)
+	stack.openWindow(t, stack.Role+" before "+label)
 	before := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, extra)
 	ans, win, logLines := stack.sendBuilt(t, req)
 	stack.quiesce(t, stack.Role+" after "+label)

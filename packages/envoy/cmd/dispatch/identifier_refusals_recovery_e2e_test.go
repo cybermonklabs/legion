@@ -1197,7 +1197,7 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 		}
 	})
 	t.Run("owed-work", func(t *testing.T) {
-		none := recoveryOwed{}
+		none := identifierOwed{}
 		for _, entry := range recoveryOwedWork {
 			none[entry.work] = 0
 		}
@@ -1219,25 +1219,25 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 			t.Errorf("every work owing a row was named as %v, not each once in name order", names)
 		}
 	})
-	// A window opens only through recoveryDrain (recoveryOpenWindow), so one opened while a
+	// A window opens only through identifierDrain (recoveryOpenWindow), so one opened while a
 	// suggestion is still owed fails there, before its capture and its request.
 	t.Run("window-opened-with-work-owed", func(t *testing.T) {
-		owed := recoveryOwed{"write_suggestions not swept": 1, "events past the suggestion outcome cursor": 0}
-		err := recoveryDrain(0, func() (recoveryOwed, error) { return owed, nil })
+		owed := identifierOwed{"write_suggestions not swept": 1, "events past the suggestion outcome cursor": 0}
+		_, _, err := identifierDrain(0, identifierRealDrainClock, func() (identifierOwed, error) { return owed, nil })
 		if err == nil || !strings.Contains(err.Error(), "write_suggestions not swept: 1") || strings.Contains(err.Error(), "events past") {
 			t.Errorf("a window opened with one suggestion owed was not refused naming it alone: %v", err)
 		}
 		reads := 0
-		if err := recoveryDrain(time.Minute, func() (recoveryOwed, error) {
+		if _, _, err := identifierDrain(time.Minute, identifierRealDrainClock, func() (identifierOwed, error) {
 			if reads++; reads == 1 {
 				return owed, nil
 			}
-			return recoveryOwed{"write_suggestions not swept": 0}, nil
+			return identifierOwed{"write_suggestions not swept": 0}, nil
 		}); err != nil || reads != 2 {
 			t.Errorf("a window whose owed suggestion was swept while it waited did not open after the sweep (reads %d): %v", reads, err)
 		}
 		failed := errors.New("control read failure")
-		if err := recoveryDrain(time.Minute, func() (recoveryOwed, error) { return nil, failed }); !errors.Is(err, failed) {
+		if _, _, err := identifierDrain(time.Minute, identifierRealDrainClock, func() (identifierOwed, error) { return nil, failed }); !errors.Is(err, failed) {
 			t.Errorf("a read that failed was not answered: %v", err)
 		}
 	})
@@ -4408,7 +4408,8 @@ const recoveryPruneInterval = time.Minute
 // the same at H:
 //   - the suggestion outcome sweep (startup_late_background.go:21, no lease) judges each event past
 //     its cursor and each suggestion not swept, once each is a minute old, in passes at least a
-//     minute apart (api/suggestion_outcomes.go:51, :245-278);
+//     minute apart (api/suggestion_outcomes.go:51, :245-278), the work the core's drain reads too
+//     (identifierSuggestionOwedWork);
 //   - the edit notices sweep (startup_store_loops.go:194) sends each notice once its document has
 //     been quiet 30 s (docs/edit_notices.go:20, :142-157), appending an event;
 //   - the registry's prune (registry.go:83) deletes each row recoveryStartupPruneAge stale, with
@@ -4425,9 +4426,7 @@ const recoveryPruneInterval = time.Minute
 //   - the BM25 counts fill (startup_store_loops.go:105-108) counts each long search text once its
 //     process serves, until it records its pass done (search_items_bm25_fill.done, migration
 //     20261213152844), which H's process does now that H's schema holds that migration.
-var recoveryOwedWork = []struct{ work, count string }{
-	{"events past the suggestion outcome cursor", `SELECT count(*) FROM events WHERE id > coalesce((SELECT event_id FROM suggestion_outcome_cursor), 0)`},
-	{"write_suggestions not swept", `SELECT count(*) FROM write_suggestions WHERE NOT swept`},
+var recoveryOwedWork = append(slices.Clone(identifierSuggestionOwedWork), []struct{ work, count string }{
 	{"document_edit_notices due", `SELECT count(*) FROM document_edit_notices WHERE due_at IS NOT NULL`},
 	{"server_processes rows the prune comes due for", fmt.Sprintf(`SELECT count(*) FROM server_processes WHERE heartbeat_at < now() - make_interval(secs => %d)`,
 		int((recoveryStartupPruneAge-recoveryWindowSpan)/time.Second))},
@@ -4447,7 +4446,7 @@ var recoveryOwedWork = []struct{ work, count string }{
 	{"refs_store_forms_owed", `SELECT count(*) FROM refs_store_forms_owed`},
 	{"delivery_changes_pending", `SELECT count(*) FROM delivery_changes_pending`},
 	{"search_items_bm25_fill not done", `SELECT count(*) FROM search_items_bm25_fill WHERE NOT done`},
-}
+}...)
 
 // recoveryDrainBound is how long the loops may take to drain recoveryOwedWork: an edit notice goes
 // once its document has been quiet 30 s, and the suggestion outcome sweep judges the event it
@@ -4457,67 +4456,12 @@ var recoveryOwedWork = []struct{ work, count string }{
 // longer, as the hourly compaction sweep does, must owe nothing at all, and a timeout names it.
 const recoveryDrainBound = 30*time.Second + identifierSuggestionSettle + identifierSuggestionPassGrace
 
-// recoveryOwed is, by the work that owes them, how many rows that work still owes.
-type recoveryOwed map[string]int64
-
-// names is each work that still owes a row, with how many, in name order; none where nothing is
-// owed.
-func (owed recoveryOwed) names() []string {
-	var names []string
-	for _, work := range slices.Sorted(maps.Keys(owed)) {
-		if count := owed[work]; count > 0 {
-			names = append(names, fmt.Sprintf("%s: %d", work, count))
-		}
-	}
-	return names
-}
-
-// recoveryReadOwedWork reads recoveryOwedWork's counts in one round trip.
-func recoveryReadOwedWork(ctx context.Context, pool *pgxpool.Pool) (recoveryOwed, error) {
-	owed := recoveryOwed{}
-	batch := &pgx.Batch{}
-	for _, entry := range recoveryOwedWork {
-		batch.Queue(entry.count).QueryRow(func(row pgx.Row) error {
-			var count int64
-			if err := row.Scan(&count); err != nil {
-				return err
-			}
-			owed[entry.work] = count
-			return nil
-		})
-	}
-	if err := pool.SendBatch(ctx, batch).Close(); err != nil {
-		return nil, fmt.Errorf("read the work the loops owe: %w", err)
-	}
-	return owed, nil
-}
-
-// recoveryDrain reads what the loops owe until it is nothing, and answers an error naming each
-// work that still owes rows once bound has passed, or the first read that fails.
-func recoveryDrain(bound time.Duration, read func() (recoveryOwed, error)) error {
-	deadline := time.Now().Add(bound)
-	for {
-		owed, err := read()
-		if err != nil {
-			return err
-		}
-		names := owed.names()
-		if len(names) == 0 {
-			return nil
-		}
-		if !time.Now().Before(deadline) {
-			return fmt.Errorf("waited %s for the timed loops to owe nothing; still owed: %s", bound, strings.Join(names, "; "))
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-}
-
 // recoveryAwaitNothingOwed waits, before label, until no timed loop owes work (recoveryOwedWork),
 // and fails the run naming what is still owed once recoveryDrainBound has passed.
 func recoveryAwaitNothingOwed(t *testing.T, pool *pgxpool.Pool, label string) {
 	t.Helper()
-	if err := recoveryDrain(recoveryDrainBound, func() (recoveryOwed, error) {
-		return recoveryReadOwedWork(context.Background(), pool)
+	if _, _, err := identifierDrain(recoveryDrainBound, identifierRealDrainClock, func() (identifierOwed, error) {
+		return identifierReadOwed(context.Background(), pool, recoveryOwedWork)
 	}); err != nil {
 		t.Fatalf("before %s: %v", label, err)
 	}

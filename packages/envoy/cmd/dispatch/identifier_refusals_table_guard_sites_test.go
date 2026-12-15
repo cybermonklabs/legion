@@ -193,10 +193,10 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 // draining its queue (identifierSearchIndexBusy, its hasSearchItemsQueue check), each live
 // document's settlement whose timer may still be armed (doc_settlements_pending marked within 5 s
 // of an artifact not deleted, and no statement on that table running, its hasSettlements check),
-// and a suggestion outcome pass due within lead (identifierSuggestionPassOwed, its
-// hasSuggestionCursor check). The rows one pass leaves younger than its settle are judged by the
-// next, a gap later, so the bound holds two passes; a pass that does not come within it fails the
-// case, named.
+// and, where the core drains the sweep instead (openWindow), a suggestion outcome pass due within
+// lead (identifierSuggestionPassOwed). The rows one pass leaves younger than its settle are judged
+// by the next, a gap later, so the bound holds two passes; a pass that does not come within it
+// fails the case, named.
 func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead time.Duration) {
 	t.Helper()
 	partitions, err := s.settlePartitions(context.Background())

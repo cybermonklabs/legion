@@ -1309,6 +1309,7 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 			{Target: sharedBase, Drop: true},
 			{Target: head, BeforeForward: retry.hook},
 		})
+		head.openWindow(t, label)
 
 		cliDone := famClientStartCLI(t, 3*time.Minute, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
 			"artifact", "--issue", issueKey, "--name", leftTok+"\r"+rightTok+".md", "--content", "Committed on warning build.\n", "--force")
