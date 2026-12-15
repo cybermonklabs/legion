@@ -345,8 +345,8 @@ func (l *RevisionLoop) applyHeadLocked(entry kvwatch.Entry, key string, source b
 	l.settleLocked(key, row)
 }
 
-// keySeries is the series a source key names: its segment after the head's and the source prefix
-// (parseHeadKey).
+// keySeries is the series a source key names. A value the row already applied is not decoded again,
+// so whether it is of the row's own series, and may mark the row read, comes from its key.
 func keySeries(key string) string {
 	parts := strings.SplitN(key, ".", 6)
 	if len(parts) < 6 {
