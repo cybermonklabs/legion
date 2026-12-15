@@ -13,6 +13,24 @@
     "fuzz": { "package": "./internal/core/workflow/leancopy", "target": "FuzzStepAgreesWithLean" }
   },
   "theorems": [
+    { "name": "Workflow.step_good", "module": "Cores.Workflow.C5", "test": "TestLean_step_good" },
+    { "name": "Workflow.Ok.enter", "module": "Cores.Workflow.C5", "test": "TestLean_Ok_enter" },
+    { "name": "Workflow.Ok.returnWork", "module": "Cores.Workflow.C5", "test": "TestLean_Ok_returnWork" },
+    { "name": "Workflow.ok_moot_owe_frame", "module": "Cores.Workflow.C5", "test": "TestLean_ok_moot_owe_frame" },
+    { "name": "Workflow.ok_moot_mergeBase", "module": "Cores.Workflow.C5", "test": "TestLean_ok_moot_mergeBase" },
+    { "name": "Workflow.ok_moot_takeMerge", "module": "Cores.Workflow.C5", "test": "TestLean_ok_moot_takeMerge" },
+    { "name": "Workflow.merge_take_cause_coverage", "module": "Cores.Workflow.C5", "test": "TestLean_merge_take_cause_coverage" },
+    { "name": "Workflow.merge_base_cause_coverage", "module": "Cores.Workflow.C5", "test": "TestLean_merge_base_cause_coverage" },
+    { "name": "Workflow.merged_with_owed_refutes_old_moot_contract", "module": "Cores.Workflow.C5", "test": "TestLean_merged_with_owed_refutes_old_moot_contract" },
+    { "name": "Workflow.C5Frames.lines_refl", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_lines_refl" },
+    { "name": "Workflow.C5Frames.linked_of_fields", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_linked_of_fields" },
+    { "name": "Workflow.C5Frames.linked_getD", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_linked_getD" },
+    { "name": "Workflow.C5Frames.lines_putTask", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_lines_putTask" },
+    { "name": "Workflow.C5Frames.linked_merging", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_linked_merging" },
+    { "name": "Workflow.C5Frames.linked_forIn", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_linked_forIn" },
+    { "name": "Workflow.C5Frames.countRound_fields", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_countRound_fields" },
+    { "name": "Workflow.C5Frames.linked_countRound", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_linked_countRound" },
+    { "name": "Workflow.Faults.OpenOnResend.refutes_open_once", "module": "Cores.Workflow.Faults.OpenOnResend", "test": "TestLean_OpenOnResend_refutes_open_once" },
     { "name": "Workflow.state_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_state_get_put" },
     { "name": "Workflow.pullRequest_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_pullRequest_get_put" },
     { "name": "Workflow.task_get_put", "module": "Cores.Workflow.Codec", "test": "TestLean_task_get_put" },
@@ -170,6 +188,14 @@
     }
   ],
   "faults": [
+    {
+      "id": "open-on-resend-open-once",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OpenOnResend",
+      "refutes": "Workflow.open_once",
+      "witness": "Workflow.Faults.OpenOnResend.refutes_open_once",
+      "test": "TestLean_OpenOnResend_refutes_open_once"
+    },
     {
       "id": "return-owe-failure-omitted",
       "kind": "lean",
