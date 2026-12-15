@@ -1311,15 +1311,18 @@ const flushAfterDropWindow = 30 * time.Second
 // is sent answers the loss of that connection (ErrRequestLostWithConnection), sent, at the drop:
 // nats.go fails only the flushes pending when it reports the drop, and a flush sent while it
 // reconnects waits for the connection, which a caller that holds a lock across the request
-// (WithLockHeld) would wait for with that lock held. Each row holds its request at its flush
-// (pausedFlushClock) until the hold has withheld the server's answer to it, so the publish reached
-// the server; it then cuts the link and refuses every redial (ReplyHold.Cut), waits for the
-// connection to read RECONNECTING, and lets the flush go. The request must answer before its own
-// window, flushAfterDropWindow, ends; every other wait is the test's own deadline (testwait).
+// (WithLockHeld) would wait for with that lock held. The loss does not match
+// nats.ErrConnectionClosed, which the listener's self-health and the KV watcher read as a
+// connection closed for good. Each row holds its request at its flush (pausedFlushClock) until the
+// hold has withheld the server's answer to it, so the publish reached the server; it then cuts the
+// link and refuses every redial (ReplyHold.Cut), waits for the connection to read RECONNECTING,
+// and lets the flush go. The request must answer before its own window, flushAfterDropWindow,
+// ends; every other wait is the test's own deadline (testwait).
 //
-// The negative control is publishConfirmedOn flushing under the caller's context alone, not under
-// the watch of its connection: each row's flush waits out its window for a reconnect the cut
-// refuses, and the row fails at its check of the answer.
+// The negative controls are publishConfirmedOn flushing under the caller's context alone, not
+// under the watch of its connection, where each row's flush waits out its window for a reconnect
+// the cut refuses, and publishConfirmedOn wrapping nats.ErrConnectionClosed into the loss of a
+// flush the watch ended; each row fails at its check of the answer.
 func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *testing.T) {
 	t.Parallel()
 	const session = "ses_flush_after_drop"
@@ -1410,8 +1413,8 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 			})
 			gate.unblock()
 			got := testwait.Receive(t, "the request's answer", answers)
-			if !errors.Is(got, ErrRequestLostWithConnection) || RequestUnsent(got) || ctx.Err() != nil {
-				t.Fatalf("a request whose flush followed the drop answered %v (its window ended: %v), want ErrRequestLostWithConnection, sent, before its window ended", got, ctx.Err())
+			if !errors.Is(got, ErrRequestLostWithConnection) || errors.Is(got, nats.ErrConnectionClosed) || RequestUnsent(got) || ctx.Err() != nil {
+				t.Fatalf("a request whose flush followed the drop answered %v (its window ended: %v), want ErrRequestLostWithConnection, sent, and not nats.ErrConnectionClosed, before its window ended", got, ctx.Err())
 			}
 		})
 	}
