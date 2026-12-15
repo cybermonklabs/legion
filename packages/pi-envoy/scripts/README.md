@@ -246,15 +246,18 @@ SMOKE_DROP_ROLE_FROM_COPY=1 bash packages/pi-envoy/scripts/smoke-role-takeover.s
   --listener-bin <scratch build that serves the drop route>   # the INFRA-2747 row's control
 ```
 
-`<dir>` holds `natsd`, `fixturebuckets` and `listener` built from this checkout. Build them in
-`packages/envoy`, as the `envoy-session-stall` job does:
+`<dir>` holds `natsd`, `fixturebuckets` and `listener` built from this checkout. The
+`envoy-session-stall` job's target gives Bazel's build of them, `//packages/envoy:stack_binaries`,
+by its runfiles path, which the smoke reads under `TEST_SRCDIR`
+(`packages/envoy/stack_binaries.bzl`). Outside Bazel, build them in `packages/envoy`:
 
 ```bash
 go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
 ```
 
 The smoke uses those binaries even if you edit `packages/envoy` after the build. It refuses with
-exit 2 if the directory is not absolute or any of the three files is missing or not executable.
+exit 2 if the directory is a relative path with no `TEST_SRCDIR`, or any of the three files is
+missing or not executable.
 
 `--base-rev <rev>` builds only the listener from that revision, leaving every client as it is in
 the working copy. Against `main@origin` at `b601d25b` (2026-11-13) none of the eighteen rows

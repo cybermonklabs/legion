@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//packages/envoy:stack_binaries.bzl", "STACK_BINARIES", "STACK_BINARIES_ENV")
 
 _PACKAGE = glob(
     ["**"],
@@ -208,22 +209,21 @@ bun_script_test(
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): `bun run test:stall`
 # (whose --timeout is the suite's one guard) on tests/envoy-channel-stall.test.ts, which runs
-# bin/envoy-channel.ts against the Envoy stack. The host go builds the stack, reading the job's Go
-# caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it
-# runs outside the sandbox; in the job it uses the natsd, fixturebuckets and listener the job links
-# before Bazel runs (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and builds
-# none of them.
+# bin/envoy-channel.ts against the Envoy stack. The stack starts the natsd, fixturebuckets and
+# listener Bazel builds once for it, //packages/envoy:stack_binaries, which the target holds in
+# its data and names by LEGION_ENVOY_STACK_BIN (packages/envoy/stack_binaries.bzl), so it runs no
+# host go. It runs outside the sandbox, as the session-stall suites of //packages/envoy-client do,
+# so the natsd of every stack on the runner claims its loopback address in the one claim directory
+# under /tmp.
 bun_test(
     name = "bun_test_stall",
     srcs = ["tests/envoy-channel-stall.test.ts"],
-    data = _TEST_DATA + [
-        "//:go_work",
-        "//packages/envoy:envoy_stack_go_srcs",
-    ],
-    env = {
-        "LEGION_E2E_DISPATCH_STACK": "1",
-        "LEGION_E2E_ENVOY_STACK": "1",
-    },
+    data = _TEST_DATA + [STACK_BINARIES],
+    env = dict(
+        STACK_BINARIES_ENV,
+        LEGION_E2E_DISPATCH_STACK = "1",
+        LEGION_E2E_ENVOY_STACK = "1",
+    ),
     script = "test:stall",
     tags = [
         "no-sandbox",

@@ -2,6 +2,7 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
+load("//packages/envoy:stack_binaries.bzl", "STACK_BINARIES", "STACK_BINARIES_ENV")
 
 # The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs.
 # Each holds this directory's files (:files) and what its lines name outside it, not the whole of
@@ -809,10 +810,11 @@ bun_script_test(
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the count-filters HTTP
 # driver against a real Dispatch (`bun packages/envoy/scripts/count-filters/run.ts` from the root),
-# c-count-filters' check. run.ts starts the Dispatch stack, which builds ./cmd/dispatch with the
-# host go and migrates a database of its own on the job's Postgres service
-# (DISPATCH_TEST_DATABASE_URL, which the macros give each external target), so it runs outside the
-# sandbox, as the live Dispatch suites of //packages/envoy-client do.
+# c-count-filters' check. run.ts starts the Dispatch stack, which starts the server Bazel builds
+# once for it, //packages/envoy:stack_binaries, which the target holds in its data and names by
+# LEGION_ENVOY_STACK_BIN (packages/envoy/stack_binaries.bzl), and migrates a database of its own
+# on the job's Postgres service (DISPATCH_TEST_DATABASE_URL, which the macros give each external
+# target), outside the sandbox, as the live Dispatch suites of //packages/envoy-client do.
 bun_script_test(
     name = "count_filters",
     before = GEN_API,
@@ -820,23 +822,13 @@ bun_script_test(
         "bun",
         "packages/envoy/scripts/count-filters/run.ts",
     ],
-    data = _COUNT_FILTERS_DATA + [
-        ":count_filters_go_srcs",
-        "//:go_work",
-    ],
+    data = _COUNT_FILTERS_DATA + [STACK_BINARIES],
     directory = "",
+    env = STACK_BINARIES_ENV,
     tags = [
         "no-sandbox",
         "requires-network",
     ],
-)
-
-# The command the count-filters driver's Dispatch stack builds
-# (packages/envoy-client/test/dispatch-stack.ts).
-# keep
-go_srcs(
-    name = "count_filters_go_srcs",
-    deps = ["//packages/envoy/cmd/dispatch"],
 )
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).

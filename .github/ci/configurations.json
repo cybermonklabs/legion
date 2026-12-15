@@ -1491,8 +1491,7 @@
       "flags": [
         "--test_timeout=900",
         "--test_env=LEGION_E2E_ENVOY_STACK",
-        "--test_env=LEGION_E2E_DISPATCH_STACK",
-        "--test_env=LEGION_ENVOY_STACK_BIN"
+        "--test_env=LEGION_E2E_DISPATCH_STACK"
       ],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-session-stall.yaml",
