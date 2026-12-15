@@ -4,7 +4,9 @@ import "testing"
 
 func TestValidOutcomeByKind(t *testing.T) {
 	t.Parallel()
-	outcomes := []Outcome{Started, Delivered, Advanced, Woken, Task, News, NewWait, Saved, "carried", "unknown", ""}
+	// "saved" is no outcome of any kind: no core in this release opens the save kind, so a Close of
+	// it is refused like any unknown kind's.
+	outcomes := []Outcome{Started, Delivered, Advanced, Woken, Task, News, NewWait, "saved", "carried", "unknown", ""}
 	for _, tc := range []struct {
 		kind string
 		want []Outcome
@@ -13,7 +15,7 @@ func TestValidOutcomeByKind(t *testing.T) {
 		{"deliver", []Outcome{Started}},
 		{"step", []Outcome{Delivered, Advanced}},
 		{"wait", []Outcome{Woken, Task, News, NewWait}},
-		{"save", []Outcome{Saved}},
+		{"save", nil},
 		{"notice", nil},
 		{"unknown", nil},
 		{"", nil},
