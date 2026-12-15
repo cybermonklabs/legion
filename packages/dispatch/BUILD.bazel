@@ -682,13 +682,15 @@ _STUB_BROWSER_TOOLS = tool_attributes([
             ) + (
                 ["e2e/run-signin-issuer.sh"] if "e2e/served-addresses.e2e.ts" in group["specs"] else []
             ) + (
-                # e2e/task-drawing/paint-probes.ts reads these sources' text to find a function's
-                # declaration line; the group's import closure may hold one of them already.
+                # e2e/task-drawing/paint-probes.ts reads the text of each source its TARGETS name,
+                # to find a function's declaration line; the group's import closure may hold one of
+                # them already.
                 [
                     source
                     for source in [
                         "web/src/features/refs/MarkdownBody.tsx",
                         "web/src/features/refs/markdown-engine.ts",
+                        "web/src/features/refs/paint-inline-markdown.ts",
                     ]
                     if source not in _BROWSER_GROUP_MODULES[group["id"]]
                 ] if "e2e/task-drawing/paint-probes.ts" in _BROWSER_GROUP_MODULES[group["id"]] else []
