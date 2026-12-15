@@ -2279,6 +2279,26 @@ func searchKindFilters(index int) []searchFilter {
 // costs no more than their average (plan_cache_mode = auto).
 const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan`
 
+// searchWithoutApproximateIndexes is the statement that drops, inside the transaction R3 reads
+// main's meaning statement in, every index whose access method can answer approximately (hnsw and
+// ivfflat), so that no read of the statement walks one and the nearest candidates are found
+// exactly; every other index, each of which answers exactly, stays usable. runSearchStatement
+// rolls the transaction back, so the next read finds every index again. DROP INDEX holds the
+// table's ACCESS EXCLUSIVE lock until then, and nothing else reads the kind's clone meanwhile: a
+// kind's subtests run one after another on a database of their own. On N2 it read main's joined
+// statement for one project in 0.21 to 0.24 s, the same rows in the same order as with every
+// index scan off, which took 5.4 to 5.6 s (run 49551947137).
+const searchWithoutApproximateIndexes = `do $$
+	declare approximate record;
+	begin
+		for approximate in
+			select c.oid::regclass as index from pg_class c join pg_am a on a.oid = c.relam
+			where c.relkind = 'i' and a.amname in ('hnsw', 'ivfflat')
+		loop
+			execute 'drop index ' || approximate.index;
+		end loop;
+	end $$`
+
 // searchWithoutUnkeptWindows is the statement that deletes, inside the transaction R3 reads main's
 // meaning statement in, every document and comment window but the windows of the items keep names
 // ("kind/id", as statementAnswer writes them): the documents and comments whose meaning this
@@ -2350,8 +2370,9 @@ func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Sto
 // to its own arguments: this build's with the bm25 read's answer (presentSearchArguments), main's
 // with main's own (mainAt4975Arguments). The live statement uses the route's settings
 // (searchScanSettings over searchKeywordScan or searchMeaningScan), including its 15-second bound
-// (D3). The meaning reference disables index scans and its SQL timeout to find candidates exactly;
-// the test harness still bounds the whole test.
+// (D3). The meaning reference drops the approximate indexes in its own transaction
+// (searchWithoutApproximateIndexes) and lifts its SQL timeout, so it finds candidates exactly; the
+// test harness still bounds the whole test.
 // The kinds are no kind named, each of the five kinds alone, and two
 // pairs of kinds, one holding the word's kind and one not (searchKindFilters). Each search runs
 // its set's statement (searchKinds.statements) against main's statement for the same set
@@ -2407,7 +2428,8 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		// text takes for its first five runs, runs for about 16 seconds on this corpus - main's
 		// text and this build's alike, with no kind named too - past the 15-second bound, and
 		// its generic plan for about a quarter of a second. The live statement keeps that
-		// generic plan; the reference still disables index scans for an exact candidate sort.
+		// generic plan; the reference reads without the approximate indexes, for an exact
+		// candidate sort.
 		generic    bool
 		selectText func(*searchStatements) string
 	}{
@@ -2482,8 +2504,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 									// windows of the items its keyword statement does not keep.
 									referenceSettings = append(slices.Clone(settings),
 										"set local statement_timeout = 0",
-										"set local enable_indexscan = off",
-										"set local enable_bitmapscan = off",
+										searchWithoutApproximateIndexes,
 										searchWithoutUnkeptWindows(searchKeptByKeywords(t, ctx, fixture.database, parameters)))
 								}
 								answer := readStatementAnswer(t, ctx, fixture.database, main, mainAt4975Arguments(bind(through), statement.meaning), referenceSettings)
