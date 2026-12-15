@@ -320,26 +320,6 @@ func (s *Store) OutcomesBetween(ctx context.Context, repo string, from, to time.
 		order by ended_at, number, head`, repo, from, to))
 }
 
-// StoredMerge answers merged_at where exactly one pull_request_heads row holds pull request number
-// of repo at head, merged with its time, and rows, how many rows hold it at head. repo is compared
-// without case, since an envelope's row carries GitHub's spelling; more than one row there means
-// two spellings disagree or repeat, and answers no time. No write un-merges a merged row
-// (delivery.UpsertPullRequestHead), and a merged pull request's head never moves, so a single such
-// row is GitHub's terminal answer. pull_request_heads_repo_head, (lower(repo), head_sha), serves it.
-func (s *Store) StoredMerge(ctx context.Context, repo string, number int, head string) (time.Time, int, error) {
-	var rows int
-	var mergedAt *time.Time
-	if err := s.pool.QueryRow(ctx, `select count(*), max(merged_at) filter (where state = 'merged')
-		from pull_request_heads where lower(repo) = lower($1) and head_sha = $2 and number = $3`,
-		repo, head, number).Scan(&rows, &mergedAt); err != nil {
-		return time.Time{}, 0, err
-	}
-	if rows != 1 || mergedAt == nil {
-		return time.Time{}, rows, nil
-	}
-	return mergedAt.UTC(), rows, nil
-}
-
 // DayQueueReads answers repo's queue reads that began in the UTC day of day, oldest first, and an
 // empty list where there are none.
 func (s *Store) DayQueueReads(ctx context.Context, repo string, day time.Time) ([]mergebot.QueueRead, error) {

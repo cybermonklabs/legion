@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
   Dispatch reuses a complete job listing for a finished run attempt and revalidates
-  pull request commit pages. The merge bot uses a recorded merge at the exact head.
-  A cancellation worker keeps the run it found when another worker resumes its work.
+  pull request commit pages. A cancellation worker keeps the run it found when another
+  worker resumes its work.
   After a push imports an architecture source at the commit it named, the periodic pass
   skips that source for up to an hour while Dispatch keeps receiving GitHub pull request
   or workflow run events; a push does not count as one. When no such event has arrived for
