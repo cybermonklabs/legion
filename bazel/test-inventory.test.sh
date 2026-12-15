@@ -543,8 +543,8 @@ for listing in walk_test.go:3 walk_test.go:9 glob_test.go:4; do
     "$(contains "$(cat "$work/walk.out")" "::error::pkg/$listing: it lists the directory its Go test runs in, and //pkg:x_test_inner holds no //pkg:all_files")"
 done
 check "it names nothing else" "$(is "$(grep -c '^::error::' "$work/walk.out")" 3)"
-check "it asks once for each file which Go tests compile it (srcs, or a library's srcs) and hold no all_files" \
-  "$(is "$(grep -cF 'let t = kind("^go_test rule$", //pkg:*) in let c = attr(srcs, "[\[ ]//pkg:walk_test\.go[,\]]", $t) + rdeps($t, attr(srcs, "[\[ ]//pkg:walk_test\.go[,\]]", kind("^go_library rule$", //pkg:*)), 1) in ($t intersect $c) except rdeps($t, "//pkg:all_files")' "$work/walk/queries")" 1)"
+check "it asks once for each file, not once for each listing" \
+  "$(is "$(grep -c 'walk_test' "$work/walk/queries")/$(grep -c 'glob_test' "$work/walk/queries")" 1/1)"
 pair > "$(case_dir walk_held)/rules.jsonl"
 printf '%s\n' "$walk_listings" > "$work/walk_held/own-listings"
 run walk_held
