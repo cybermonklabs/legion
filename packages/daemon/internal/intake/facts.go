@@ -2282,7 +2282,9 @@ type HeldPlan struct {
 // id, the task it is a part of (plan.Task.PartOf), its block's `parent` whole (plan.Task.ParentRef)
 // and its owner (plan.Task.Owner).
 type HeldBlock struct {
-	ID, PartOf, ParentRef, Owner string
+	ID, PartOf, ParentRef, Owner                   string
+	Attests, AttestsUnresolved, AttestsOutsideIssue []string
+	AttestsSpecified                               bool
 }
 
 // HeldPlanOf is read, a version of the plan in force as register_plan read it from its blocks
@@ -2290,7 +2292,9 @@ type HeldBlock struct {
 func HeldPlanOf(read plan.Plan) HeldPlan {
 	held := HeldPlan{ArtifactID: read.ArtifactID, Version: read.Version, Tasks: make([]HeldBlock, len(read.Tasks))}
 	for i, task := range read.Tasks {
-		held.Tasks[i] = HeldBlock{ID: task.ID, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.Owner}
+		held.Tasks[i] = HeldBlock{ID: task.ID, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.Owner,
+			Attests: task.Attests, AttestsSpecified: task.AttestsSpecified,
+			AttestsUnresolved: task.AttestsUnresolved, AttestsOutsideIssue: task.AttestsOutsideIssue}
 	}
 	return held
 }
