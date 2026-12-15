@@ -3,12 +3,11 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -26,37 +25,28 @@ func main() {
 	}
 }
 
+// run stores the notification stream with the configuration the environment names until ctx
+// ends.
 func run(ctx context.Context) error {
 	natsURLs := splitList(os.Getenv("NATS_URLS"))
 	replicas := splitList(os.Getenv("CLICKHOUSE_URLS"))
 	if len(natsURLs) == 0 || len(replicas) == 0 {
 		return errors.New("NATS_URLS and CLICKHOUSE_URLS are required")
 	}
-	client, w, err := newWriter(natsURLs, replicas)
+	client, err := bus.Connect(natsURLs, bus.WithName("event-store"), bus.WithInboxPrefix(natsgrant.EventStoreInbox))
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	for ctx.Err() == nil {
-		if err := w.serve(ctx); err != nil && ctx.Err() == nil {
-			if errors.As(err, new(configError)) {
-				return err
-			}
-			slog.Error("event store", "error", err)
-			pause(ctx, time.Second)
-		}
-	}
-	return nil
+	t := defaultTiming()
+	ch := newClickhouse(replicas, os.Getenv("CLICKHOUSE_USER"), os.Getenv("CLICKHOUSE_PASSWORD"), t)
+	return newWriter(clientStream(client), captureFilters, ch, t).serve(ctx)
 }
 
-// newWriter connects to NATS as the event store and builds the writer over replicas, with the
-// ClickHouse login the environment names. The caller closes the client.
-func newWriter(natsURLs, replicas []string) (*bus.Client, writer, error) {
-	client, err := bus.Connect(natsURLs, bus.WithName("event-store"), bus.WithInboxPrefix(natsgrant.EventStoreInbox))
-	if err != nil {
-		return nil, writer{}, err
-	}
-	return client, writer{js: client.JS(), stored: client.NextStoredMessage, clickhouse: clickhouse{urls: replicas, user: os.Getenv("CLICKHOUSE_USER"), password: os.Getenv("CLICKHOUSE_PASSWORD"), client: &http.Client{Timeout: 30 * time.Second}}}, nil
+// clientStream reads streamName through client, whose JetStream context it takes anew for each
+// read, since the client replaces its connection after a close.
+func clientStream(client *bus.Client) natsStream {
+	return natsStream{name: streamName, js: func() nats.JetStreamContext { return client.JS() }, get: client.NextStoredMessage}
 }
 
 func splitList(value string) []string {
@@ -69,49 +59,95 @@ func splitList(value string) []string {
 	return items
 }
 
-// readBackWait is how long a fetch waits for delivered messages between two batches of a
-// read-back, which then goes on.
-const readBackWait = 100 * time.Millisecond
-
-// serve runs setup and then consumes until any failure, which sends the writer back to setup: a
-// durable found gone, a restored or recreated stream, and a ClickHouse failure among them. A
-// read-back setup started runs a batch at a time between fetches, so messages published meanwhile
-// are stored as they arrive; the coverage check waits until it ends.
+// serve runs p's loop here and the tail's in its own goroutine, so neither waits on the other,
+// until ctx ends.
 func (w *writer) serve(ctx context.Context) error {
-	if err := w.setup(ctx); err != nil {
-		return fmt.Errorf("set up: %w", err)
-	}
-	sub, err := w.js.PullSubscribe("", "", nats.Bind(streamName, natsgrant.EventStoreDurable))
-	if err != nil {
-		return fmt.Errorf("bind consumer: %w", err)
-	}
-	defer func() { _ = sub.Unsubscribe() }()
-	nextCheck := time.Now()
-	for ctx.Err() == nil {
-		wait := time.Second
-		if w.readBack != nil {
-			if err := w.readBackStep(ctx); err != nil {
-				return fmt.Errorf("read back: %w", err)
-			}
-			wait = readBackWait
-		} else if !time.Now().Before(nextCheck) {
-			if err := w.checkCoverage(ctx); err != nil {
-				return fmt.Errorf("check stream coverage: %w", err)
-			}
-			nextCheck = time.Now().Add(time.Minute)
-		}
-		batch, err := sub.Fetch(fetchBatch, nats.MaxWait(wait))
-		if err != nil && !errors.Is(err, nats.ErrTimeout) {
-			return fmt.Errorf("pull messages: %w", err)
-		}
-		if err := w.insertAndAck(ctx, batch); err != nil {
-			return fmt.Errorf("insert batch: %w", err)
-		}
-	}
+	var wg sync.WaitGroup
+	wg.Go(func() { w.tailLoop(ctx) })
+	defer wg.Wait()
+	w.roundLoop(ctx)
 	return nil
 }
 
+// roundLoop runs setup, then p's steps until any error, which sends it back to setup. While rule
+// 1 has stopped the writer it stores nothing and runs rule 1's checks again every stopRecheck.
+func (w *writer) roundLoop(ctx context.Context) {
+	ready := false
+	for ctx.Err() == nil {
+		if stop := w.ch.stopped(); stop != nil {
+			if !pause(ctx, w.timing.stopRecheck) {
+				return
+			}
+			if err := w.ch.recheck(ctx); err != nil {
+				slog.Error("the writer stays stopped", "error", err)
+				continue
+			}
+			slog.Info("rule 1's checks pass again; the writer resumes")
+			ready = false
+			continue
+		}
+		if !ready {
+			if err := w.setup(ctx); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				slog.Error("event store setup", "error", err)
+				if !errors.As(err, new(stopError)) {
+					pause(ctx, w.timing.setupRetry)
+				}
+				continue
+			}
+			ready = true
+		}
+		wait, err := w.step(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			slog.Error("event store round; back to setup", "error", err)
+			ready = false
+			continue
+		}
+		pause(ctx, wait)
+	}
+}
+
+// step runs what p's loop runs next: one window of a newest-first re-read while one waits,
+// otherwise one round of p and, when it is due, the refresh of the keys the stream no longer
+// carries. It returns how long the loop waits before the next step.
+func (w *writer) step(ctx context.Context) (time.Duration, error) {
+	if w.rereading() {
+		out, err := w.rereadWindow(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if out.stalled {
+			return w.timing.catchUpRetry, nil
+		}
+		return 0, nil
+	}
+	out, err := w.round(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if !time.Now().Before(w.refreshAt) {
+		if _, err := w.refresh(ctx); err != nil {
+			slog.Warn("refresh of the keys the stream no longer carries", "error", err)
+		}
+	}
+	switch {
+	case out.missed:
+		return w.timing.catchUpRetry, nil
+	case out.more:
+		return 0, nil
+	}
+	return w.timing.roundPace, nil
+}
+
 func pause(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {

@@ -254,7 +254,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 		case NATSOSSVFindConsumers:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the Job that makes the OSS Verify find-index runner's durable to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
 		case NATSEventStore:
-			return NATSService{}, fmt.Errorf("%s entry %q holds the event store to its exchange projects, which its grant cannot be held to: it reads a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
+			return NATSService{}, fmt.Errorf("%s entry %q holds the event store to its exchange projects, which its grant cannot be held to: it reads every message of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
 		case NATSTopology:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the topology service to its exchange projects, which its grant cannot be held to: it creates and updates streams, and no project scope can hold a stream create, so write *", NATSServicesVariable, text)
 		case NATSOperator, NATSProbe:

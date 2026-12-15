@@ -8,38 +8,27 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
+	"maps"
 	"net/http"
 	"net/url"
-	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// replicaWait bounds each request to a replica the writer does not serve, so a replica that hangs
-// delays the writer by that much and no more.
-const replicaWait = 5 * time.Second
-
-// syncWait is each SYNC's receive_timeout, in whole seconds. It is a variable only so that the
-// package's fake replicas, each of whose SYNCs that cannot complete waits it out, can shorten it.
-var syncWait = replicaWait
-
 // displayHeader names the server that answered; ClickHouse sets it on every HTTP answer.
 const displayHeader = "X-ClickHouse-Server-Display-Name"
 
-// codeTimeoutExceeded is TIMEOUT_EXCEEDED (ClickHouse's ErrorCodes.cpp): a SYNC that ran out of
-// receive_timeout.
-const codeTimeoutExceeded = 159
+// replicatedTables are the events tables whose replicas rule 1 counts. events.bus_items is among
+// them because events.bus_items_mv fills it inside each insert into events.bus, under its quorum.
+var replicatedTables = []string{"bus", "gaps", "writer_marks", "bus_items"}
 
-// configError is a fault of the writer's configuration, which no retry mends: it stops the writer.
-type configError struct{ err error }
+const replicasQuery = "SELECT table, is_session_expired, replica_is_active FROM system.replicas WHERE database = 'events' AND table IN ('bus', 'gaps', 'writer_marks', 'bus_items') FORMAT JSONEachRow"
 
-func (e configError) Error() string { return e.err.Error() }
-func (e configError) Unwrap() error { return e.err }
-
-// clickhouseError is a refused request, with the exception code ClickHouse gave, or 0.
+// clickhouseError is a refused request: its HTTP status, the exception code ClickHouse gave in
+// X-ClickHouse-Exception-Code (0 for none), and the start of the answer.
 type clickhouseError struct {
 	status string
 	code   int
@@ -48,16 +37,19 @@ type clickhouseError struct {
 
 func (e *clickhouseError) Error() string { return e.status + ": " + e.detail }
 
-var codePattern = regexp.MustCompile(`Code: (\d+)`)
+// stopError is a fault of the replica configuration that rule 1 stops the writer's rounds for:
+// two addresses on one replica, or an address whose replica is not registered for the events
+// tables. Only an operator mends it, so the writer stores nothing until a check finds it gone.
+type stopError struct{ reason string }
 
-// exceptionCode is the ClickHouse exception code of err, or 0.
-func exceptionCode(err error) int {
-	var refused *clickhouseError
-	if errors.As(err, &refused) {
-		return refused.code
-	}
-	return 0
-}
+func (e stopError) Error() string { return "the writer stopped: " + e.reason }
+
+// errReplicasUnread is a replica read that no answering address served. Rule 1 counts it as a
+// quorum failure: no insert carries a quorum count until a read succeeds.
+var errReplicasUnread = errors.New("no clickhouse address answered the replica read")
+
+// errNoAnswer is an address that did not answer its identification.
+var errNoAnswer = errors.New("the address did not answer")
 
 // replicaIdentity is what an address answered the first time: its replica's {replica} macro and
 // the display name of the server. An empty macro is an address that has not answered yet.
@@ -74,61 +66,66 @@ func (e errAnsweredAs) Error() string {
 	return fmt.Sprintf("clickhouse address %s answered as %q, which it first answered as %q", e.address, e.display, e.want)
 }
 
-// clickhouse sends each request to the replica it serves, one address per replica, and moves to
-// the next address, in order, after any failure. Coverage rows are kept per replica, so each
-// address must reach one replica only: the writer reads each address's replica macro when it
-// first answers and refuses a second answer from another server.
+// clickhouse reaches one address per replica. Every request goes to an address whose identity
+// the writer holds, identifying it first, and an answer under another display name fails.
 type clickhouse struct {
 	urls           []string
-	ids            []replicaIdentity
-	current        int
 	user, password string
 	client         *http.Client
-	// lookupHost resolves an address's host; nil is the system resolver.
-	lookupHost func(ctx context.Context, host string) ([]string, error)
+	replicaWait    time.Duration
+	quorumTimeout  time.Duration
+
+	mu  sync.Mutex
+	ids []replicaIdentity
+	// current is the address a request tries first: the last one that answered.
+	current int
+	// stop is the rule 1 fault the writer is stopped for, or nil.
+	stop error
 }
 
-// identity is the identity address i answered with, or none yet.
+func newClickhouse(urls []string, user, password string, t timing) *clickhouse {
+	return &clickhouse{urls: urls, user: user, password: password, client: &http.Client{Timeout: t.requestWait}, replicaWait: t.replicaWait, quorumTimeout: t.quorumTimeout, ids: make([]replicaIdentity, len(urls))}
+}
+
 func (c *clickhouse) identity(i int) replicaIdentity {
-	if i < len(c.ids) {
-		return c.ids[i]
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ids[i]
+}
+
+// stopped is the rule 1 fault the writer is stopped for, or nil.
+func (c *clickhouse) stopped() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stop
+}
+
+func (c *clickhouse) halt(err stopError) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stop = err
+	return err
+}
+
+// macros maps the macro of each address that answered to that address.
+func (c *clickhouse) macros() map[string]int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	known := map[string]int{}
+	for i, id := range c.ids {
+		if id.macro != "" {
+			known[id.macro] = i
+		}
 	}
-	return replicaIdentity{}
+	return known
 }
 
-func (c *clickhouse) setIdentity(i int, id replicaIdentity) {
-	for len(c.ids) < len(c.urls) {
-		c.ids = append(c.ids, replicaIdentity{})
-	}
-	c.ids[i] = id
-}
-
-// serving is the macro of the replica the writer serves.
-func (c *clickhouse) serving() string {
-	return c.identity(c.current).macro
-}
-
-// identify reads address i's replica macro and display name, refusing an address whose host
-// resolves to more than one address and two addresses that reach one replica.
+// identify reads address i's replica macro and the display name of its answer, and stops the
+// writer when another address already reached that replica.
 func (c *clickhouse) identify(ctx context.Context, i int) error {
-	endpoint, err := url.Parse(c.urls[i])
-	if err != nil {
-		return configError{fmt.Errorf("clickhouse address %s: %w", c.urls[i], err)}
-	}
-	if host := endpoint.Hostname(); net.ParseIP(host) == nil {
-		lookup := c.lookupHost
-		if lookup == nil {
-			lookup = net.DefaultResolver.LookupHost
-		}
-		addresses, err := lookup(ctx, host)
-		if err != nil {
-			return err
-		}
-		if len(addresses) != 1 {
-			return configError{fmt.Errorf("clickhouse address %s resolves to %d addresses (%s): list each replica by a name of its own", c.urls[i], len(addresses), strings.Join(addresses, ", "))}
-		}
-	}
-	body, header, err := c.do(ctx, i, nil, []byte("SELECT getMacro('replica')"))
+	idCtx, cancel := context.WithTimeout(ctx, c.replicaWait)
+	defer cancel()
+	body, header, err := c.do(idCtx, i, nil, []byte("SELECT getMacro('replica')"))
 	if err != nil {
 		return err
 	}
@@ -136,107 +133,264 @@ func (c *clickhouse) identify(ctx context.Context, i int) error {
 	if macro == "" {
 		return fmt.Errorf("clickhouse address %s named no replica macro", c.urls[i])
 	}
-	for j := range c.urls {
-		if j != i && c.identity(j).macro == macro {
-			return configError{fmt.Errorf("clickhouse addresses %s and %s both reach replica %q", c.urls[j], c.urls[i], macro)}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for j, id := range c.ids {
+		if j != i && id.macro == macro {
+			c.stop = stopError{fmt.Sprintf("clickhouse addresses %s and %s both reach replica %q", c.urls[j], c.urls[i], macro)}
+			return c.stop
 		}
 	}
-	c.setIdentity(i, replicaIdentity{macro: macro, display: header.Get(displayHeader)})
+	c.ids[i] = replicaIdentity{macro: macro, display: header.Get(displayHeader)}
 	return nil
 }
 
-// identifyAll reads the identity of each address that has not answered yet, each within
-// replicaWait. An address that does not answer is skipped, so the writer runs with a replica down.
+// ready identifies address i unless the writer holds its identity.
+func (c *clickhouse) ready(ctx context.Context, i int) error {
+	if c.identity(i).macro != "" {
+		return nil
+	}
+	if err := c.identify(ctx, i); err != nil {
+		if !errors.As(err, new(stopError)) {
+			slog.Warn("clickhouse address did not answer; going on without it", "address", c.urls[i], "error", err)
+		}
+		return err
+	}
+	return nil
+}
+
+// identifyAll identifies every address that has not answered yet and answers now, so a second
+// address on one replica stops the writer before any request goes through either.
 func (c *clickhouse) identifyAll(ctx context.Context) error {
 	for i := range c.urls {
-		if c.identity(i).macro != "" {
-			continue
-		}
-		idCtx, cancel := context.WithTimeout(ctx, replicaWait)
-		err := c.identify(idCtx, i)
-		cancel()
-		var fatal configError
-		if errors.As(err, &fatal) {
+		if err := c.ready(ctx, i); errors.As(err, new(stopError)) {
 			return err
 		}
-		if err != nil {
-			slog.Warn("clickhouse replica did not answer; going on without it", "address", c.urls[i], "error", err)
-		}
 	}
 	return nil
 }
 
-// choose moves the writer to the first address, from the one it serves on, that has answered.
-func (c *clickhouse) choose() error {
-	for range c.urls {
-		if c.identity(c.current).macro != "" {
-			return nil
-		}
-		c.current = (c.current + 1) % len(c.urls)
-	}
-	return errors.New("no clickhouse replica answered")
-}
-
-// insert sends body to events.table with deduplication off. Every table's ReplacingMergeTree key
-// collapses a repeated row: bus by message_key, gaps by range and reason, coverage by stream and
-// replica. Deduplication adds nothing to that, and after a rollback Keeper can still hold the block
-// of an insert the writer must make again, which it would then drop. On ClickHouse 26.8
-// deduplicate_insert supersedes insert_deduplicate, which alone leaves deduplication on.
-func (c *clickhouse) insert(ctx context.Context, table string, body []byte) error {
-	params := url.Values{"query": {"INSERT INTO events." + table + " FORMAT JSONEachRow"}, "wait_end_of_query": {"1"}, "deduplicate_insert": {"disable"}}
-	if _, err := c.post(ctx, params, body); err != nil {
-		return fmt.Errorf("clickhouse insert %s: %w", table, err)
-	}
-	return nil
-}
-
-func (c *clickhouse) query(ctx context.Context, sql string) ([]byte, error) {
-	body, err := c.post(ctx, nil, []byte(sql))
-	if err != nil {
-		return nil, fmt.Errorf("clickhouse query: %w", err)
-	}
-	return body, nil
-}
-
-// post sends to the replica the writer serves; a failure moves it to the next address.
-func (c *clickhouse) post(ctx context.Context, params url.Values, body []byte) ([]byte, error) {
-	answer, err := c.send(ctx, c.current, params, body)
-	if err != nil {
-		c.failed(err)
-	}
-	return answer, err
-}
-
-// failed takes a failed request of the replica the writer serves and moves to the next address.
-func (c *clickhouse) failed(err error) {
-	c.forget(c.current, err)
-	if len(c.urls) > 1 {
-		failed := c.current
-		c.current = (c.current + 1) % len(c.urls)
-		slog.Warn("clickhouse replica failed; moving to the next", "failed_replica", failed, "next_replica", c.current, "error", err)
-	}
-}
-
-// forget sends address i's identity to be read again when err is an answer from another server.
-func (c *clickhouse) forget(i int, err error) {
-	if errors.As(err, new(errAnsweredAs)) {
-		c.setIdentity(i, replicaIdentity{})
-	}
-}
-
-// send sends to address i and refuses an answer from another server than the one it first
-// reached there.
+// send sends to address i and fails an answer from another server than the one the address first
+// reached, whose identity it then reads again.
 func (c *clickhouse) send(ctx context.Context, i int, params url.Values, body []byte) ([]byte, error) {
+	if err := c.ready(ctx, i); err != nil {
+		return nil, err
+	}
 	answer, header, err := c.do(ctx, i, params, body)
 	if err != nil {
 		return nil, err
 	}
-	if id := c.identity(i); id.macro != "" {
-		if display := header.Get(displayHeader); display != id.display {
-			return nil, errAnsweredAs{address: c.urls[i], display: display, want: id.display}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if want := c.ids[i].display; header.Get(displayHeader) != want {
+		c.ids[i] = replicaIdentity{}
+		return nil, errAnsweredAs{address: c.urls[i], display: header.Get(displayHeader), want: want}
+	}
+	c.current = i
+	return answer, nil
+}
+
+// order is every address, from the one that last answered.
+func (c *clickhouse) order() []int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	order := make([]int, len(c.urls))
+	for k := range order {
+		order[k] = (c.current + k) % len(c.urls)
+	}
+	return order
+}
+
+// query runs sql on the first address that answers it.
+func (c *clickhouse) query(ctx context.Context, sql string) ([]byte, error) {
+	var errs []error
+	for _, i := range c.order() {
+		answer, err := c.send(ctx, i, nil, []byte(sql))
+		if err == nil {
+			return answer, nil
+		}
+		if errors.As(err, new(stopError)) {
+			return nil, err
+		}
+		errs = append(errs, fmt.Errorf("%s: %w", c.urls[i], err))
+	}
+	return nil, fmt.Errorf("clickhouse query: %w", errors.Join(errs...))
+}
+
+// replicaRead is one read of system.replicas: for each events table, every replica Keeper
+// registers for it and whether that replica is active.
+type replicaRead map[string]map[string]bool
+
+// readReplicas is rule 1's replica read, on the first address that answers it with a live Keeper
+// session, after it identifies every address that answers for the first time. Keeper's answer
+// names every replica of each table, so one address's answer is the whole read.
+func (c *clickhouse) readReplicas(ctx context.Context) (replicaRead, error) {
+	if err := c.identifyAll(ctx); err != nil {
+		return nil, err
+	}
+	for _, i := range c.order() {
+		if c.identity(i).macro == "" {
+			continue
+		}
+		readCtx, cancel := context.WithTimeout(ctx, c.replicaWait)
+		answer, err := c.send(readCtx, i, nil, []byte(replicasQuery))
+		cancel()
+		if errors.As(err, new(stopError)) {
+			return nil, err
+		}
+		if err != nil {
+			slog.Warn("clickhouse address did not answer the replica read", "address", c.urls[i], "error", err)
+			continue
+		}
+		read, expired, err := decodeReplicas(answer)
+		if err != nil || expired {
+			slog.Warn("clickhouse address gave no replica read", "address", c.urls[i], "session_expired", expired, "error", err)
+			continue
+		}
+		return read, nil
+	}
+	return nil, errReplicasUnread
+}
+
+func decodeReplicas(answer []byte) (replicaRead, bool, error) {
+	read := replicaRead{}
+	expired := false
+	err := eachLine(answer, func(line []byte) error {
+		var row struct {
+			Table   string           `json:"table"`
+			Expired uint8            `json:"is_session_expired"`
+			Active  map[string]uint8 `json:"replica_is_active"`
+		}
+		if err := json.Unmarshal(line, &row); err != nil {
+			return fmt.Errorf("decode system.replicas: %w", err)
+		}
+		expired = expired || row.Expired != 0
+		read[row.Table] = map[string]bool{}
+		for name, active := range row.Active {
+			read[row.Table][name] = active != 0
+		}
+		return nil
+	})
+	return read, expired, err
+}
+
+// quorum is rule 1's insert_quorum for read: every address, whether it answers or not, plus each
+// active replica that is not the known macro of an address, so an unlisted replica cannot complete
+// a quorum in place of a listed one.
+func (c *clickhouse) quorum(read replicaRead) int {
+	known := c.macros()
+	unlisted := map[string]bool{}
+	for _, replicas := range read {
+		for name, active := range replicas {
+			if _, ok := known[name]; active && !ok {
+				unlisted[name] = true
+			}
 		}
 	}
-	return answer, nil
+	return len(c.urls) + len(unlisted)
+}
+
+// checkMembership stops the writer when an address's macro is not a replica Keeper registers for
+// every events table of rule 1.
+func (c *clickhouse) checkMembership(read replicaRead) error {
+	known := c.macros()
+	for _, macro := range slices.Sorted(maps.Keys(known)) {
+		for _, table := range replicatedTables {
+			if _, ok := read[table][macro]; !ok {
+				return c.halt(stopError{fmt.Sprintf("clickhouse address %s reaches replica %q, which is not a replica of events.%s", c.urls[known[macro]], macro, table)})
+			}
+		}
+	}
+	return nil
+}
+
+// recheck runs rule 1's checks again for a stopped writer: it reads every address's identity
+// anew, then the replicas, and clears the stop only when the read succeeds and neither finds a
+// fault. The stop holds while it runs.
+func (c *clickhouse) recheck(ctx context.Context) error {
+	c.mu.Lock()
+	c.ids = make([]replicaIdentity, len(c.urls))
+	c.mu.Unlock()
+	read, err := c.readReplicas(ctx)
+	if err != nil {
+		return err
+	}
+	if err := c.checkMembership(read); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stop = nil
+	return nil
+}
+
+// insertParams are the settings every insert carries (rule 1): one synchronous part, no
+// deduplication, and no view error ignored. Each table's key collapses a repeated row, and after
+// a store rollback Keeper can still hold the block of an insert the writer must make again, which
+// deduplication would drop. On ClickHouse 26.8 deduplicate_insert supersedes insert_deduplicate.
+func insertParams(table string) url.Values {
+	return url.Values{
+		"query":                            {"INSERT INTO events." + table + " FORMAT JSONEachRow"},
+		"wait_end_of_query":                {"1"},
+		"async_insert":                     {"0"},
+		"deduplicate_insert":               {"disable"},
+		"materialized_views_ignore_errors": {"0"},
+	}
+}
+
+// insertQuorum inserts body into events.table on the first address that answers, returning only
+// once quorum replicas hold its part. An address that does not answer passes the insert to the
+// next; an answer that refuses it, Codes 285 and 319 among them, is the quorum's failure.
+func (c *clickhouse) insertQuorum(ctx context.Context, table string, body []byte, quorum int) error {
+	params := insertParams(table)
+	params.Set("insert_quorum", strconv.Itoa(quorum))
+	params.Set("insert_quorum_parallel", "1")
+	params.Set("insert_quorum_timeout", strconv.FormatInt(c.quorumTimeout.Milliseconds(), 10))
+	var errs []error
+	for _, i := range c.order() {
+		_, err := c.send(ctx, i, params, body)
+		if err == nil {
+			return nil
+		}
+		if errors.As(err, new(stopError)) || errors.As(err, new(*clickhouseError)) {
+			return fmt.Errorf("clickhouse quorum insert %s: %w", table, err)
+		}
+		errs = append(errs, fmt.Errorf("%s: %w", c.urls[i], err))
+	}
+	return fmt.Errorf("clickhouse quorum insert %s: %w", table, errors.Join(errs...))
+}
+
+// insertEach sends body to events.table with no quorum on every address that answers (rule 7's
+// fallback), and returns how many stored it.
+func (c *clickhouse) insertEach(ctx context.Context, table string, body []byte) (int, error) {
+	if err := c.identifyAll(ctx); err != nil {
+		return 0, err
+	}
+	params := insertParams(table)
+	errs := make([]error, len(c.urls))
+	var wg sync.WaitGroup
+	for i := range c.urls {
+		wg.Go(func() {
+			if c.identity(i).macro == "" {
+				errs[i] = fmt.Errorf("%s: %w", c.urls[i], errNoAnswer)
+				return
+			}
+			if _, err := c.send(ctx, i, params, body); err != nil {
+				errs[i] = fmt.Errorf("%s: %w", c.urls[i], err)
+			}
+		})
+	}
+	wg.Wait()
+	stored := 0
+	for _, err := range errs {
+		if err == nil {
+			stored++
+		}
+	}
+	if stored == 0 {
+		return 0, fmt.Errorf("clickhouse insert %s on every address: %w", table, errors.Join(errs...))
+	}
+	return stored, nil
 }
 
 func (c *clickhouse) do(ctx context.Context, i int, params url.Values, body []byte) ([]byte, http.Header, error) {
@@ -246,9 +400,7 @@ func (c *clickhouse) do(ctx context.Context, i int, params url.Values, body []by
 	}
 	if params != nil {
 		query := endpoint.Query()
-		for name, values := range params {
-			query[name] = values
-		}
+		maps.Copy(query, params)
 		endpoint.RawQuery = query.Encode()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
@@ -265,106 +417,11 @@ func (c *clickhouse) do(ctx context.Context, i int, params url.Values, body []by
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		refused := &clickhouseError{status: resp.Status, detail: string(detail)}
-		code := resp.Header.Get("X-ClickHouse-Exception-Code")
-		if code == "" {
-			if match := codePattern.FindSubmatch(detail); match != nil {
-				code = string(match[1])
-			}
-		}
-		refused.code, _ = strconv.Atoi(code)
-		return nil, resp.Header, refused
+		code, _ := strconv.Atoi(resp.Header.Get("X-ClickHouse-Exception-Code"))
+		return nil, resp.Header, &clickhouseError{status: resp.Status, code: code, detail: string(detail)}
 	}
 	answer, err := io.ReadAll(resp.Body)
 	return answer, resp.Header, err
-}
-
-// syncTable sends SYSTEM SYNC REPLICA events.<table> LIGHTWEIGHT to address i, bounded by
-// receive_timeout. It returns nil once that replica holds every part its queue held to fetch when
-// the SYNC arrived. The HTTP client waits longer than receive_timeout (30 s), so a SYNC that runs
-// out of time answers Code 159, not a client timeout.
-func (c *clickhouse) syncTable(ctx context.Context, i int, table string) error {
-	params := url.Values{"receive_timeout": {strconv.Itoa(int(syncWait / time.Second))}, "wait_end_of_query": {"1"}}
-	_, err := c.send(ctx, i, params, []byte("SYSTEM SYNC REPLICA events."+table+" LIGHTWEIGHT"))
-	return err
-}
-
-// syncReplica syncs events.bus and events.gaps on address i in parallel.
-func (c *clickhouse) syncReplica(ctx context.Context, i int) (busErr, gapsErr error) {
-	var wg sync.WaitGroup
-	wg.Go(func() { busErr = c.syncTable(ctx, i, "bus") })
-	wg.Go(func() { gapsErr = c.syncTable(ctx, i, "gaps") })
-	wg.Wait()
-	return busErr, gapsErr
-}
-
-// blocks reads, for events.bus and events.gaps, one past the highest block number of an active
-// part that address i holds: the bound below which every part it held has its blocks. A table with
-// no part reads 0. ClickHouse numbers a table's first part from block 0, so the highest block alone
-// would not tell an empty table from one holding that part.
-func (c *clickhouse) blocks(ctx context.Context, i int) (bus, gaps uint64, err error) {
-	sql := []byte("SELECT table, toString(max(max_block_number) + 1) AS bound FROM system.parts WHERE database = 'events' AND table IN ('bus', 'gaps') AND active GROUP BY table FORMAT JSONEachRow")
-	var answer []byte
-	if i == c.current {
-		answer, err = c.post(ctx, nil, sql)
-	} else {
-		answer, err = c.send(ctx, i, nil, sql)
-	}
-	if err != nil {
-		return 0, 0, fmt.Errorf("read blocks: %w", err)
-	}
-	err = eachLine(answer, func(line []byte) error {
-		var part struct {
-			Table string `json:"table"`
-			Bound uint64 `json:"bound,string"`
-		}
-		if err := json.Unmarshal(line, &part); err != nil {
-			return fmt.Errorf("decode blocks: %w", err)
-		}
-		switch part.Table {
-		case "bus":
-			bus = part.Bound
-		case "gaps":
-			gaps = part.Bound
-		}
-		return nil
-	})
-	return bus, gaps, err
-}
-
-// queuedPart is a part the replica the writer serves is still to fetch or attach.
-type queuedPart struct {
-	Table string `json:"table"`
-	Name  string `json:"new_part_name"`
-}
-
-// firstBlock is the lowest block number the part covers: the second field of its name,
-// all_<min>_<max>_<level>.
-func (p queuedPart) firstBlock() (uint64, error) {
-	fields := strings.Split(p.Name, "_")
-	if len(fields) < 4 {
-		return 0, fmt.Errorf("part name %q", p.Name)
-	}
-	return strconv.ParseUint(fields[1], 10, 64)
-}
-
-// fetchQueue reads the parts of events.bus and events.gaps the replica the writer serves is still
-// to fetch or attach.
-func (c *clickhouse) fetchQueue(ctx context.Context) ([]queuedPart, error) {
-	answer, err := c.query(ctx, "SELECT table, new_part_name FROM system.replication_queue WHERE database = 'events' AND table IN ('bus', 'gaps') AND type IN ('GET_PART', 'ATTACH_PART') FORMAT JSONEachRow")
-	if err != nil {
-		return nil, err
-	}
-	var parts []queuedPart
-	err = eachLine(answer, func(line []byte) error {
-		var part queuedPart
-		if err := json.Unmarshal(line, &part); err != nil {
-			return fmt.Errorf("decode replication queue: %w", err)
-		}
-		parts = append(parts, part)
-		return nil
-	})
-	return parts, err
 }
 
 // eachLine calls f with each line of a JSONEachRow answer.

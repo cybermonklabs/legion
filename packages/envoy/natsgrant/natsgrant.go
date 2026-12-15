@@ -1071,28 +1071,17 @@ func OSSVFind() Permissions {
 // subscribe of its grant (EventStore). It sits under ReplyRoot.
 const EventStoreInbox = ReplyRoot + "._event_store"
 
-// EventStoreDurable names the writer's only consumer.
-const EventStoreDurable = "event-store"
-
 // EventStore is the grant of the event store's writer, a BROKER_NATS_SERVICES entry of kind
-// event-store: its durable's create, info, pull and acknowledgements, the stream's info, the
-// stream's stored-message get and its reply inbox. The writer reads stored messages to read back
-// what its durable acknowledged past a restored store, and to compare the message at its last
-// seen sequence with the one it saw; the get reads every subject of the stream. The create carries
-// any filter in its body, so a holder can read every message of the stream, and, while the durable
-// is absent, can create it as a push consumer whose deliver subject it chooses: OSSVFindConsumers'
-// comment says what such a delivery reaches. It holds no consumer delete and publishes nothing
-// outside the JetStream API. It holds no DIRECT.GET: Edge explains how a direct-get reply on
-// nats-server 2.15.1 can reach the JetStream API.
+// event-store: the stream's info, the stream's stored-message get and its reply inbox. The writer
+// reads the stream itself in sequence order with the get, which reads every subject of the
+// stream, and acknowledges nothing, so it holds no consumer entry: no create, info, pull or
+// acknowledgement. It publishes nothing outside the JetStream API, and holds no DIRECT.GET: Edge
+// explains how a direct-get reply on nats-server 2.15.1 can reach the JetStream API.
 func EventStore() Permissions {
 	return Permissions{
 		Publish: []string{
 			jsAPI + "STREAM.MSG.GET." + bus.Stream,
 			jsAPI + "STREAM.INFO." + bus.Stream,
-			jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + EventStoreDurable,
-			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + EventStoreDurable,
-			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + "." + EventStoreDurable,
-			jsAck + bus.Stream + "." + EventStoreDurable + ".>",
 		},
 		Subscribe: []string{EventStoreInbox + ".>"},
 	}
@@ -1292,9 +1281,7 @@ func otherDeclaredStreams() []string {
 // (OSSVFind's comment). OSSVFindConsumers, while its durable is absent, can create it as a push
 // consumer that hands each notification the durable's filters admit to a deliver subject it
 // chooses (OSSVFindConsumers' comment; Edge's comment, "What the lists do not hold back", says
-// which deliver subjects each nats-server version takes and what such a delivery reaches).
-// EventStore can do what OSSVFind and OSSVFindConsumers each can, through its durable's pull and,
-// while the durable is absent, its create (EventStore's comment). Edge
+// which deliver subjects each nats-server version takes and what such a delivery reaches). Edge
 // holds no DIRECT.GET of the buckets it writes, but can publish a notification and have it stored
 // elsewhere through its pull of any consumer, as Daemon can, and hand a record or a notification
 // on through a push consumer it creates (Edge's comment). A push consumer delivers only while some

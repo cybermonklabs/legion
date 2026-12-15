@@ -10,6 +10,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+// storedSubjects is each subject of the replica's events.bus FINAL, sorted.
+func storedSubjects(replica *fakeReplica) []string {
+	var subjects []string
+	for _, row := range replica.busFinal() {
+		subjects = append(subjects, row.Subject)
+	}
+	slices.Sort(subjects)
+	return subjects
+}
+
 func TestWriterStoresEveryLegionDispatchAndGitHubMessage(t *testing.T) {
 	url := testnats.URL(t)
 	nc := testnats.Connect(t, url)
@@ -36,34 +46,8 @@ func TestWriterStoresEveryLegionDispatchAndGitHubMessage(t *testing.T) {
 	for _, subject := range captured {
 		publishAll(t, js, subject, "captured "+subject)
 	}
-	waitUntil(t, "every captured subject stored", 15*time.Second, func() bool { return len(replica.subjects()) >= len(captured) })
-	if got := replica.subjects(); !slices.Equal(got, captured) {
+	waitUntil(t, "every captured subject stored", 15*time.Second, func() bool { return len(storedSubjects(replica)) >= len(captured) })
+	if got := storedSubjects(replica); !slices.Equal(got, captured) {
 		t.Fatalf("stored subjects = %v, want %v", got, captured)
-	}
-}
-
-func TestRunningWriterRecreatesItsDeletedDurable(t *testing.T) {
-	url := testnats.URL(t)
-	nc := testnats.Connect(t, url)
-	defer nc.Close()
-	js, err := nc.JetStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	notificationStream(t, js, "durable")
-	replica := newFakeCluster(t).replica("first")
-	startWriter(t, url, replica)
-	publishAll(t, js, "notifications.legion.p.state", "before-delete")
-	waitUntil(t, "the first message stored", 15*time.Second, func() bool { return replica.raws()["before-delete"] == 1 && settled(js) })
-	if err := js.DeleteConsumer(streamName, "event-store"); err != nil {
-		t.Fatal(err)
-	}
-	publishAll(t, js, "notifications.legion.p.state", "after-delete")
-	waitUntil(t, "the message published after the delete stored", 15*time.Second, func() bool { return replica.raws()["after-delete"] == 1 })
-	if got := replica.raws(); got["before-delete"] != 1 || len(got) != 2 {
-		t.Fatalf("stored rows = %v, want each message once", got)
-	}
-	if gaps := replica.gapList(); len(gaps) != 0 {
-		t.Fatalf("gaps = %v, want none: nothing expired", gaps)
 	}
 }
