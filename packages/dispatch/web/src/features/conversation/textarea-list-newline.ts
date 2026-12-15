@@ -1343,6 +1343,11 @@ function newlinePlan(
   const box = markerLineBox(text, head, opening !== undefined);
   // Where the item's words start, after a task's box.
   const boxEnd = words + (box?.length ?? 0);
+  // Where GFM and the editor start those words, at which the caret of a split at their start
+  // ends: right after the one blank that ends a task's box, so blanks after that one stay in the
+  // words, after what is typed there.
+  const startOfWords =
+    box === undefined ? boxEnd : Math.min(boxEnd, words + box.trimEnd().length + 1);
   // A task's box alone on its marker line stays with its item where the split is at the item's
   // start: before later content of the item (difference (3)), and before the item's words that
   // open on the next line, at their start.
@@ -1498,7 +1503,7 @@ function newlinePlan(
       const marker = tokenEnd + above.length - `${token}${written}`.length;
       intent = { ...intent, lead: marker - (lineStart(text, place) + above.length - kept.length) };
     } else {
-      lineCaret = afterOpeners(text, nodes, boxEnd) + moved;
+      lineCaret = afterOpeners(text, nodes, startOfWords) + moved;
     }
   } else if (atEnd) {
     let closed = 0;
@@ -1658,7 +1663,7 @@ function newlinePlan(
     const from = spaced ? tokenEnd + 1 : tokenEnd;
     const line = `${spaced ? "" : " "}${emptyBox}${newMarker}`;
     edits.push({ end: words, start: from, text: line });
-    lineCaret = line.length + afterOpeners(text, nodes, boxEnd) - (words - from);
+    lineCaret = line.length + afterOpeners(text, nodes, startOfWords) - (words - from);
   } else if (laterStart) {
     // The new marker takes the place of the quotes and indent before the paragraph's first line,
     // so the paragraph and every block after it go to the new item, and the item keeps everything

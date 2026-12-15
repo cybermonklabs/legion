@@ -2503,7 +2503,9 @@ for (const [before, after, items, runs, typed] of [
 // all its words, a task's box among them, as it was, tabs included, but for a number that counts
 // on. An item with nothing after its marker cannot interrupt a paragraph, so where the new empty
 // item opens its list right after one, a blank line goes before it. The caret ends at the start
-// of the words.
+// of the words, where GFM and the editor start them: after a task's box that two or more blanks
+// follow, right after the one blank that ends the box, so the other blanks stay in the words,
+// after what is typed there.
 for (const [before, at, after, caret, items, typed] of [
   [
     "- [x] Bravo",
@@ -2593,14 +2595,28 @@ for (const [before, at, after, caret, items, typed] of [
     "- [ ]   a b",
     8,
     "- [ ] \n- [ ]   a b",
-    15,
+    13,
     [
       ["[ ]", null, 1, null],
       ["  a b", null, 1, false],
     ],
     [
       ["[ ]", null, 1, null],
-      ["  Zeda b", null, 1, false],
+      ["Zed  a b", null, 1, false],
+    ],
+  ],
+  [
+    "- [ ]  b",
+    0,
+    "- [ ] \n- [ ]  b",
+    13,
+    [
+      ["[ ]", null, 1, null],
+      [" b", null, 1, false],
+    ],
+    [
+      ["[ ]", null, 1, null],
+      ["Zed b", null, 1, false],
     ],
   ],
   [
