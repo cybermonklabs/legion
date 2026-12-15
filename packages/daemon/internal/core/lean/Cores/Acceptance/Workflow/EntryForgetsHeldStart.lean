@@ -58,9 +58,9 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   rw [hb] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, c13, -⟩ := hc
   obtain ⟨-, hA⟩ := (c13 case_facts.1 case_facts.2.1).1 case_facts.2.2.1
-  unfold Advances AdvancesFrom EntersFrom Entry at hA
+  unfold Advances AdvancesFrom MovesOnFrom EntersFrom Entry at hA
   dsimp only at hA
-  have hE := (hA.2.2 (by decide +kernel) (by decide +kernel)).2.2.2.2.2.2
+  have hE := (hA.2 (by decide +kernel)).2.2.2.2.2.2
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
   exact absurd hE.2.2 (by decide +kernel)

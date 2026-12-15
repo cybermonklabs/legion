@@ -48,3 +48,10 @@ func ScriptedRunner(pool store.TxPool, c Core, script func(workflow.State, workf
 	}}
 	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, adapter, adapter)
 }
+
+// ComposedCore is the adapter Runner drives. A control of TestRunnerKeepsObligations embeds it and
+// changes one method, so its runner is the production one but for that change.
+type ComposedCore = composedCore
+
+// Composed is the adapter Runner drives over c.
+func Composed(c Core) ComposedCore { return composedCore{Core: c, step: stepWorkflow} }

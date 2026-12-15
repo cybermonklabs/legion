@@ -306,6 +306,9 @@ type stepGen struct {
 	inTree bool
 	merger bool
 	shape  string
+	// closed holds each step obligation an earlier event of the run closed, so a later delivery or
+	// work point can name it again: R9's reports and results late or repeated.
+	closed []core.Close
 }
 
 // genShapes are the shapes stepGen.start draws a seed's start state in.
@@ -338,7 +341,9 @@ func generateSteps(seed uint64) (workflow.State, []workflow.Event) {
 	for most, idle, drawn := 24+g.r.IntN(41), 0, 0; drawn < most && idle < 8; drawn++ {
 		e := g.event()
 		events = append(events, e)
-		g.s, _ = workflow.Step(g.s, e)
+		var effects []workflow.Effect
+		g.s, effects = workflow.Step(g.s, e)
+		g.noteClosed(effects)
 		idle++
 		if slices.ContainsFunc(g.s.Tasks, g.moves) {
 			idle = 0
@@ -576,7 +581,37 @@ func generateAwaitAgent(seed uint64) (workflow.State, []workflow.Event) {
 	if r.IntN(2) == 0 {
 		events = append(events, workflow.NewAgentAvailable(220, 3))
 	}
+	// A plan change between the hold and the agent's word, as the loader reads it: the held start's
+	// task left the plan, or its step's claim changed while the task still waits for its agent there,
+	// so the agent's word alone withdraws the wait as task_withdrawn or no_longer_wanted
+	// (invalidAgentWait). R9: a wait withdrawn because a plan change left its agent unwanted or its
+	// task gone.
+	if len(s.AgentWaiters) == 1 && s.AgentWaiters[0].Episode != 0 && s.AgentWaiters[0].Generation == s.Generation {
+		w := &s.AgentWaiters[0]
+		switch r.IntN(3) {
+		case 0:
+			w.Task, w.Start.Task = "gone", "gone"
+			events = []workflow.Event{workflow.NewAgentAvailable(230, 3)}
+		case 1:
+			if w.Place == s.Tasks[0].At {
+				s.Tasks = slices.Clone(s.Tasks)
+				s.Tasks[0].Wait = workflow.WaitAgent
+				s.Tasks[0].Line = slices.Clone(s.Tasks[0].Line)
+				s.Tasks[0].Line[w.Place-1].Claim = "LEG-7/replanned"
+				events = []workflow.Event{workflow.NewAgentAvailable(230, 3)}
+			}
+		}
+	}
 	return s, events
+}
+
+// noteClosed keeps each step obligation effects close.
+func (g *stepGen) noteClosed(effects []workflow.Effect) {
+	for _, f := range effects {
+		if f.Kind == workflow.EffectClose && f.Close.Kind == workflow.ObligationStep {
+			g.closed = append(g.closed, f.Close)
+		}
+	}
 }
 
 // generateAttestationWait draws, on a stream of its own, an attesting issue whose task a waits for
@@ -1711,6 +1746,10 @@ func (g *stepGen) event() workflow.Event {
 
 func (g *stepGen) effect() core.EffectID {
 	r := g.r
+	// Now and then the delivery of a task already delivered (R9: a result repeated).
+	if len(g.closed) > 0 && r.IntN(4) == 0 {
+		return core.EffectID(g.closed[r.IntN(len(g.closed))].Episode)
+	}
 	if len(g.s.Owed) > 0 && r.IntN(2) == 0 {
 		return g.s.Owed[r.IntN(len(g.s.Owed))].Effect
 	}
@@ -1723,9 +1762,14 @@ func (g *stepGen) effect() core.EffectID {
 	return 0
 }
 
-// workPoint names the wait of a task still owed, a stop's notice, or a wait this core never opened.
+// workPoint names the wait of a task still owed, one an earlier event closed (R9: a result late), a
+// kind this core no longer opens, or a wait this core never opened.
 func (g *stepGen) workPoint() workflow.Event {
 	r, s := g.r, g.s
+	if len(g.closed) > 0 && r.IntN(4) == 0 {
+		c := g.closed[r.IntN(len(g.closed))]
+		return workflow.NewWorkPoint(g.at, workflow.ObligationStep, c.Subject, c.Episode)
+	}
 	switch k := r.IntN(4); {
 	case k < 2 && len(s.Owed) > 0:
 		o := s.Owed[r.IntN(len(s.Owed))]

@@ -117,6 +117,10 @@ var (
 	errNotOnce         = errors.New("the event did not apply exactly once")
 	errPointMissed     = errors.New("a point that passed while the runner was down was not delivered at the restart")
 	errNotOwned        = errors.New("the restarted runner does not hold the obligation's issue")
+	errResultLate      = errors.New("the result applied at another runner time than the end of its stage")
+	errRepeatActed     = errors.New("the receiver acted on a repeated effect")
+	errSourceTime      = errors.New("the store does not keep the event's own source time")
+	errActDropped      = errors.New("the queued act of a point is gone or changed across the restart")
 )
 
 // rigProject is the project of the rig's issue (rig_test.go: the issue and the engine's Project).
@@ -133,6 +137,14 @@ type runnerFault struct {
 	resume func(*rig) corerun.Clock
 	// project is the project whose issues the runner started again owns, "" for the rig's.
 	project string
+	// change, if set, changes the production adapter of each runner the case builds (built), from
+	// its first on.
+	change func(*rig, *changedCore)
+	// resultLate: the runner holds a result that came back until r after the obligation's
+	// controller point, and applies it then.
+	resultLate bool
+	// sweepClock, if set, is the clock the boot's sweep reads in place of the runner's.
+	sweepClock func(*rig) corerun.Clock
 }
 
 // owning is runner owning the issues of project, as the daemon's runner owns its own project's
@@ -148,18 +160,33 @@ type runnerControl struct {
 	caught error
 }
 
-// TestRunnerKeepsObligations shows v-live-compare's three runner cases of R8's contract on the
-// production composed runner (workflowcore.Runner over a new store and engine) at the largest
-// delays the default allowances permit: each point event r after its point, and a result n after
-// its send. A refused commit, a restart between an effect and its result, and downtime across a
-// point each keep the obligation the planner's report opens, the implementer's owed task, and the
-// late point event comes at the restart. Each case is a check that answers an error; each control
-// is a runner changed to lose what the real one keeps, which the same check must catch. Each runner
-// owns the rig project's issues, as the daemon's runner owns its own project's (Owning), and the
-// test calls Runner.Sweep at each boot and after each point, as the daemon's sweep does
-// (internal/daemon/workflow.go, sweepCore); it runs no daemon. Nor does it show a receiver ignoring
-// a repeated effect (the repeat is the outbox row claimed again, not sent), an event's source time
-// kept, or a start at the end of its stage: these cases start no session.
+// TestRunnerKeepsObligations shows each clause of R8's runner contract (dispatch://INFRA-6532/spec,
+// R8 and R10) on the production composed runner (workflowcore.Runner over a new store and engine)
+// at the largest delays the default allowances permit: each point event r after its point, a
+// result n after its send, and a start's result at the end of its stage, s/2 after its send. The
+// obligation is the one the planner's report opens, the implementer's owed task.
+//
+//   - Accepted event: a point event keeps its source time, its point, beside its runner time, the
+//     nearest path of this runner to "stores each input event with its source time"
+//     (sourceTimeKept says what it does not show); and each event below applies once.
+//   - Commit: a refused commit of the work point's event, of a report and of the controller and
+//     outage points' events each changes nothing and applies once on retry, and so does a store
+//     that refuses commits for a time.
+//   - Effect result: a restart between an effect and its result, for the owed task's start and for
+//     each act of the table, keeps the effect, repeats it under its identity and applies its result
+//     once; the receiver of a repeated start's result ignores it; and a start's result at the end
+//     of its stage keeps the obligation until it comes and ends it once.
+//   - Recovery and downtime: downtime across each point, across all three before one boot, and
+//     across a point whose boot's restart the store refuses each deliver the late point events at
+//     the restart's runner time.
+//
+// Each case is a check that answers an error; each control is a runner changed to lose what the
+// real one keeps, which the same check must catch for the reason it names. Each runner owns the
+// rig project's issues, as the daemon's runner owns its own project's (Owning), and the test calls
+// Runner.Sweep at each boot and after each point, as the daemon's sweep does
+// (internal/daemon/workflow.go, sweepCore). It runs no daemon and starts no session, so it shows no
+// turn n after its send, and a repeated start reaches the composed core's apply of its result, not
+// the outbox's start or the supervisor (internal/daemon).
 func TestRunnerKeepsObligations(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -181,6 +208,37 @@ func TestRunnerKeepsObligations(t *testing.T) {
 			{"the restart loses the points", runnerFault{lose: losing(`delete from core_obligation_points where core = 'workflow'`)}, errPointMissed},
 			{"the restart does not count the downtime", runnerFault{resume: resumeAtLastApply}, errPointMissed},
 			{"the restarted runner owns another project's issues", runnerFault{project: "OTHER"}, errNotOwned},
+		}},
+		{"a start at the end of its stage keeps the obligation", startAtTheEndOfItsStage, []runnerControl{
+			{"the runner drops the start's result", runnerFault{change: dropsResults}, errNotOnce},
+			{"the runner applies the start's result past its controller point", runnerFault{resultLate: true}, errResultLate},
+		}},
+		{"a receiver ignores a repeated effect", repeatIgnoredByItsReceiver, []runnerControl{
+			{"the receiver acts on the repeat", runnerFault{change: actsOnRepeats}, errRepeatActed},
+		}},
+		{"a point event keeps its source time beside its runner time", sourceTimeKept, []runnerControl{
+			{"the runner stores the runner time as the source time", runnerFault{change: asksPointsAtRunnerTime}, errSourceTime},
+		}},
+		{"a store that refuses commits for a time keeps the obligation", refusedForATime, []runnerControl{
+			{"the runner's retry takes the point outside the refused commit", runnerFault{change: takesPointsOutside(1)}, errObligationMoved},
+		}},
+		{"a refused commit of a report keeps the obligation", refusedReport, []runnerControl{
+			{"the report's settle of the owed task is taken outside the refused commit", runnerFault{change: settlesReportsOutside}, errEffectDropped},
+		}},
+		{"a refused commit of the controller point's event keeps the obligation", refusedPoint(composed.PointController), []runnerControl{
+			{"the point is taken outside the refused commit", runnerFault{change: takesPointsOutside(0)}, errObligationMoved},
+		}},
+		{"a refused commit of the outage point's event keeps the obligation", refusedPoint(composed.PointOutage), []runnerControl{
+			{"the point is taken outside the refused commit", runnerFault{change: takesPointsOutside(0)}, errObligationMoved},
+		}},
+		{"a restart between a table effect and its result keeps the obligation", restartBetweenActAndResult, []runnerControl{
+			{"the restart drops the queued table effect", runnerFault{change: dropsActsAtRestart}, errActDropped},
+		}},
+		{"one downtime across every point keeps the obligation", downtimeAcrossEveryPoint, []runnerControl{
+			{"the boot delivers only the first due point", runnerFault{change: deliversOnlyTheFirstPoint}, errPointMissed},
+		}},
+		{"downtime counts as time when the boot's restart is refused", downtimeCountsWhenTheRestartIsRefused, []runnerControl{
+			{"the sweep reads only the project's stored time", runnerFault{sweepClock: resumeAtLastApply}, errPointMissed},
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -218,7 +276,7 @@ func refusedCommitKeeps(r *rig, report workflow.Report, f *runnerFault) error {
 	work := before.point(r.t, composed.PointWork)
 	at := work.Due + limits.Runner
 	r.clock.Set(wall(at))
-	accept := r.refuseCommits()
+	accept := r.refuseCommits("%")
 	n, err := runner.Sweep(r.t.Context())
 	accept()
 	if n != 0 || err == nil || !strings.Contains(err.Error(), "the store refuses this commit") {
@@ -275,14 +333,7 @@ func restartKeepsUnknownEffect(r *rig, report workflow.Report, f *runnerFault) e
 	if sent.OwedEffect != id.Episode || sent.Obligation == nil || *sent.Obligation != refOf(id) {
 		r.t.Fatalf("the start names owed effect %d and obligation %+v; want %d and %+v", sent.OwedEffect, sent.Obligation, owed, refOf(id))
 	}
-	// The start waits for the issue's admission slot (SuperviseRequest.NeedsSlot): admitted, the
-	// issue's worker runs, as R7's row of a task owed to a running worker has it.
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutSlot(ctx, tx, record.Slot{Issue: issueKey, AdmittedAt: wall(at)})
-	})
-	if _, claimed := r.claim(start.ID, wall(at)); !claimed {
-		r.t.Fatalf("the outbox's lane could not claim start %d at the report's commit", start.ID)
-	}
+	r.sent(start, wall(at))
 
 	r.clock.Set(wall(at + limits.Runner))
 	runner := r.started(f)
@@ -363,11 +414,7 @@ func downtimeKeeps(r *rig, report workflow.Report, f *runnerFault) error {
 		if n != 1 {
 			return fmt.Errorf("%w: the boot r after the %s point delivered %d events; want that point's", errPointMissed, p.Point, n)
 		}
-		act := map[string]composed.TableEffectKind{
-			string(composed.PointWork): composed.OwnerNotice, string(composed.PointController): composed.ControllerNotice,
-			string(composed.PointOutage): composed.OutageJoin,
-		}[p.Point]
-		if err := r.pointApplied(p, restart, act); err != nil {
+		if err := r.pointApplied(p, restart, pointActs[p.Point]); err != nil {
 			return fmt.Errorf("%w: %w", errPointMissed, err)
 		}
 		now := r.holding(id)
@@ -396,12 +443,29 @@ func downtimeKeeps(r *rig, report workflow.Report, f *runnerFault) error {
 	return nil
 }
 
+// pointActs is the act of the table at each point's event: the owner told at the work point (after
+// the core's step), the controller told, the outage item joined.
+var pointActs = map[string]composed.TableEffectKind{
+	string(composed.PointWork):       composed.OwnerNotice,
+	string(composed.PointController): composed.ControllerNotice,
+	string(composed.PointOutage):     composed.OutageJoin,
+}
+
 // opened applies the planner's report at the rig clock's now and answers the obligation it opens,
 // the implementer's owed task, whose episode is its owe effect's id, and the runner time of the
 // apply.
 func opened(r *rig, report workflow.Report) (composed.ID, core.Time) {
 	r.t.Helper()
-	result := r.apply(report.Key, workflow.NewReport(0, report))
+	return openedBy(r, r.runner(), report)
+}
+
+// openedBy is opened, the report applied by runner.
+func openedBy(r *rig, runner *workflowRunner, report workflow.Report) (composed.ID, core.Time) {
+	r.t.Helper()
+	result, err := runner.Apply(r.t.Context(), issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report)))
+	if err != nil {
+		r.t.Fatalf("apply %s: %v", report.Key, err)
+	}
 	for _, f := range workflowEffects(result.Effects) {
 		if f.Kind != workflow.EffectOweTask {
 			continue
@@ -417,8 +481,8 @@ func opened(r *rig, report workflow.Report) (composed.ID, core.Time) {
 }
 
 // started is the daemon started again at the rig clock's now: a new store, engine and adapter
-// (rig.adapter) and a new runner of them, owning the rig project's issues. f, if set, is a runner
-// that loses at its restart what the real one keeps.
+// (rig.adapter) and a new runner of them (built), owning the rig project's issues. f, if set, is a
+// runner that loses at its restart what the real one keeps.
 func (r *rig) started(f *runnerFault) *workflowRunner {
 	r.t.Helper()
 	var clock corerun.Clock = r.clock
@@ -432,7 +496,7 @@ func (r *rig) started(f *runnerFault) *workflowRunner {
 	if f != nil && f.project != "" {
 		project = f.project
 	}
-	return owning(workflowcore.Runner(r.pool, r.adapter()).WithClock(clock), project)
+	return r.built(f, clock, project)
 }
 
 // boot is the boot of a daemon started again: the core's restart applied to each subject the runner
@@ -469,10 +533,11 @@ func (r *rig) claim(id int64, now time.Time) (record.OutboxRow, bool) {
 	return row, claimed
 }
 
-// refuseCommits has the store refuse at COMMIT each transaction that spends a key: a deferred
-// constraint trigger on core_events, whose insert is an apply's last write, so the whole apply runs
-// and the server then answers its commit with an error. accept drops the trigger.
-func (r *rig) refuseCommits() (accept func()) {
+// refuseCommits has the store refuse at COMMIT each transaction that spends a key matching keys (a
+// LIKE pattern): a deferred constraint trigger on core_events, whose insert is an apply's last
+// write, so the whole apply runs and the server then answers its commit with an error. accept drops
+// the trigger.
+func (r *rig) refuseCommits(keys string) (accept func()) {
 	r.t.Helper()
 	exec := func(statement string) {
 		r.t.Helper()
@@ -480,10 +545,11 @@ func (r *rig) refuseCommits() (accept func()) {
 			r.t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	exec(`create function refuse_commit() returns trigger language plpgsql as $$
+	exec(`create or replace function refuse_commit() returns trigger language plpgsql as $$
 		begin raise exception 'the store refuses this commit'; end $$`)
 	exec(`create constraint trigger refuse_commit after insert on core_events
-		deferrable initially deferred for each row execute function refuse_commit()`)
+		deferrable initially deferred for each row when (new.key like '` + strings.ReplaceAll(keys, "'", "''") + `')
+		execute function refuse_commit()`)
 	return func() { exec(`drop trigger refuse_commit on core_events`) }
 }
 
@@ -621,11 +687,16 @@ func (h holding) same(was holding) error {
 	return nil
 }
 
-// acted answers an error unless h is was after p's act alone: p's row gone and its act marked on the
-// entry, whose identity, owner, creation, points and deadline stay, and all else unchanged.
+// acted answers an error unless h is was after p's act alone (after).
 func (h holding) acted(was holding, p composed.Point) error {
-	want := was
-	want.points = slices.DeleteFunc(slices.Clone(was.points), func(q obligationPoint) bool { return q.Point == string(p) })
+	return h.same(was.after(p))
+}
+
+// after is h after p's act alone: p's row gone and its act marked on the entry, whose identity,
+// owner, creation, points and deadline stay, and all else unchanged.
+func (h holding) after(p composed.Point) holding {
+	want := h
+	want.points = slices.DeleteFunc(slices.Clone(h.points), func(q obligationPoint) bool { return q.Point == string(p) })
 	switch p {
 	case composed.PointWork:
 		want.entry.WorkDue, want.entry.OwnerTold = true, true
@@ -634,7 +705,7 @@ func (h holding) acted(was holding, p composed.Point) error {
 	case composed.PointOutage:
 		want.entry.Outage = 1
 	}
-	return h.same(want)
+	return want
 }
 
 func collect[T any](r *rig, query string, args ...any) []T {

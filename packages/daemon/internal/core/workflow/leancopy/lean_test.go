@@ -91,7 +91,7 @@ var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.valid_report_advances_coverage_5b", "Workflow.valid_report_advances_coverage_6",
 	"Workflow.valid_report_advances_coverage_6b", "Workflow.valid_report_advances_coverage_7",
 	"Workflow.valid_report_advances_coverage_7_holds", "Workflow.valid_report_advances_coverage_8",
-	"Workflow.n3_failed_report_stops_and_opens_notice", "Workflow.n3_applied_retry_changes_nothing",
+	"Workflow.n3_failed_report_runs_its_step_again", "Workflow.n3_applied_retry_changes_nothing",
 	"Workflow.valid_report_advances_coverage_9", "Workflow.valid_report_advances_coverage_9b",
 	"Workflow.valid_report_advances_coverage_10", "Workflow.attesting_pass_waits",
 	"Workflow.valid_report_advances_coverage_11", "Workflow.valid_report_advances_coverage_12",
@@ -201,8 +201,8 @@ func TestLean_valid_report_advances_coverage_7_holds(t *testing.T) {
 func TestLean_valid_report_advances_coverage_8(t *testing.T) {
 	proofs.Check(t, "Workflow.valid_report_advances_coverage_8")
 }
-func TestLean_n3_failed_report_stops_and_opens_notice(t *testing.T) {
-	proofs.Check(t, "Workflow.n3_failed_report_stops_and_opens_notice")
+func TestLean_n3_failed_report_runs_its_step_again(t *testing.T) {
+	proofs.Check(t, "Workflow.n3_failed_report_runs_its_step_again")
 }
 func TestLean_n3_applied_retry_changes_nothing(t *testing.T) {
 	proofs.Check(t, "Workflow.n3_applied_retry_changes_nothing")
@@ -273,7 +273,7 @@ func TestLean_Faults_L15_other_events_kept(t *testing.T) {
 
 var c5Answers = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Answers",
 	"Workflow.await_agent_holds_start", "Workflow.delivered_closes", "Workflow.await_agent_holds_coverage",
-	"Workflow.delivered_closes_coverage")
+	"Workflow.delivered_closes_coverage", "Workflow.withdrawal_moots_starts", "Workflow.stale_agent_available_is_quiet")
 
 func TestLean_await_agent_holds_start(t *testing.T) {
 	c5Answers.Check(t, "Workflow.await_agent_holds_start")
@@ -284,6 +284,26 @@ func TestLean_await_agent_holds_coverage(t *testing.T) {
 }
 func TestLean_delivered_closes_coverage(t *testing.T) {
 	c5Answers.Check(t, "Workflow.delivered_closes_coverage")
+}
+func TestLean_withdrawal_moots_starts(t *testing.T) {
+	c5Answers.Check(t, "Workflow.withdrawal_moots_starts")
+}
+func TestLean_stale_agent_available_is_quiet(t *testing.T) {
+	c5Answers.Check(t, "Workflow.stale_agent_available_is_quiet")
+}
+
+var withdrawalSilent = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.WithdrawalSilent",
+	"Workflow.Faults.WithdrawalSilent.refutes_withdrawal", "Workflow.Faults.WithdrawalSilent.refutes_stale",
+	"Workflow.Faults.WithdrawalSilent.unchanged")
+
+func TestLean_Faults_WithdrawalSilent_refutes_withdrawal(t *testing.T) {
+	withdrawalSilent.Check(t, "Workflow.Faults.WithdrawalSilent.refutes_withdrawal")
+}
+func TestLean_Faults_WithdrawalSilent_refutes_stale(t *testing.T) {
+	withdrawalSilent.Check(t, "Workflow.Faults.WithdrawalSilent.refutes_stale")
+}
+func TestLean_Faults_WithdrawalSilent_unchanged(t *testing.T) {
+	withdrawalSilent.Check(t, "Workflow.Faults.WithdrawalSilent.unchanged")
 }
 
 var silentAnswers = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SilentAnswers",
@@ -298,6 +318,16 @@ func TestLean_Faults_SilentAnswers_refutes_delivered(t *testing.T) {
 }
 func TestLean_Faults_SilentAnswers_unchanged(t *testing.T) {
 	silentAnswers.Check(t, "Workflow.Faults.SilentAnswers.unchanged")
+}
+
+var deliveredDiscards = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.DeliveredDiscards",
+	"Workflow.Faults.DeliveredDiscards.refutes", "Workflow.Faults.DeliveredDiscards.unchanged")
+
+func TestLean_Faults_DeliveredDiscards_refutes(t *testing.T) {
+	deliveredDiscards.Check(t, "Workflow.Faults.DeliveredDiscards.refutes")
+}
+func TestLean_Faults_DeliveredDiscards_unchanged(t *testing.T) {
+	deliveredDiscards.Check(t, "Workflow.Faults.DeliveredDiscards.unchanged")
 }
 
 var awaitDropsOwed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AwaitDropsOwed",
@@ -510,10 +540,13 @@ func TestLean_Faults_CloseEarly_refutes(t *testing.T) {
 }
 
 var mootAnyBy = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Faults.MootAnyBy",
-	Names: []string{"Workflow.Faults.MootAnyBy.refutes"}}
+	Names: []string{"Workflow.Faults.MootAnyBy.refutes", "Workflow.Faults.MootAnyBy.unchanged"}}
 
 func TestLean_Faults_MootAnyBy_refutes(t *testing.T) {
 	mootAnyBy.Check(t, "Workflow.Faults.MootAnyBy.refutes")
+}
+func TestLean_Faults_MootAnyBy_unchanged(t *testing.T) {
+	mootAnyBy.Check(t, "Workflow.Faults.MootAnyBy.unchanged")
 }
 
 var workPointCloses = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Faults.WorkPointCloses",

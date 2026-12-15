@@ -51,6 +51,7 @@ import Cores.Workflow.Faults.SettleReleaseFirst
 import Cores.Workflow.Faults.SettleLeavesComplete
 import Cores.Workflow.Faults.Compare
 import Cores.Workflow.Faults.SettleGateFaults
+import Cores.Workflow.Faults.FailReturns
 import Cores.Workflow.Witnesses.StationaryMove
 import Cores.Workflow.Faults.RoundStuckOpened
 import Cores.Workflow.Faults.AttestNamesOnly
