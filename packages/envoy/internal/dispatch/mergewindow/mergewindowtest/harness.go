@@ -298,10 +298,13 @@ func (g *GitHub) Attempts() int {
 // CheckCreateFault interrupts one matching create at the HTTP boundary. Before runs after the
 // request arrives but before GitHub accepts it; After runs after acceptance but before its answer.
 // Neither holds the fake's mutex. LoseResponse accepts the run but returns an unreadable answer.
+// Status, where it is not zero, accepts the run and answers that status in place of 201, as a hop
+// in front of GitHub can answer a request GitHub took.
 type CheckCreateFault struct {
 	Head, Conclusion string
 	Before, After    func()
 	LoseResponse     bool
+	Status           int
 }
 
 func (g *GitHub) FaultNextCheckCreate(fault CheckCreateFault) {
@@ -1168,6 +1171,10 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			if fault.LoseResponse {
 				w.WriteHeader(http.StatusCreated)
 				_, _ = w.Write([]byte(`{"id":`))
+				return
+			}
+			if fault.Status != 0 {
+				g.encode(w, fault.Status, map[string]any{"message": "injected answer to a create GitHub took"})
 				return
 			}
 		}

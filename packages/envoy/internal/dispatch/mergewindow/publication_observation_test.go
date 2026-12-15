@@ -422,37 +422,50 @@ func TestALatePublicationReceiptReassertsFailureOnce(t *testing.T) {
 // external_id (<head>:<attempt id>), and the read of a head whose create went unanswered looks for
 // that id before anything is created again. A create whose answer is lost and the next pass make
 // one run: the pass takes the lost create's run as the head's posted run, confirmed, retires its
-// attempt and writes nothing to GitHub, neither a second run of the same verdict nor a patch.
+// attempt and writes nothing to GitHub, neither a second run of the same verdict nor a patch. The
+// answer is lost where it cannot be read, and where it is a 408, which says GitHub could not answer
+// in time and so whether it took the create is not known.
 func TestALostCreateAndTheNextPassMakeOneRun(t *testing.T) {
-	x := newPair(t)
-	h := x.h
-	h.Approve(2, x.q)
-	h.Pass()
-	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", LoseResponse: true})
-	h.Settle(2, x.q, "ci-ok")
-	h.Pass()
-	lost := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
-	h.Clock.Advance(time.Minute)
-	writes, posted := h.GitHub.Attempts(), len(h.Posted())
-	logged := logJSON(h.Evaluator)
+	for _, row := range []struct {
+		name  string
+		fault mergewindowtest.CheckCreateFault
+	}{
+		{"an unreadable 201", mergewindowtest.CheckCreateFault{LoseResponse: true}},
+		{"a 408", mergewindowtest.CheckCreateFault{Status: http.StatusRequestTimeout}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			x := newPair(t)
+			h := x.h
+			h.Approve(2, x.q)
+			h.Pass()
+			fault := row.fault
+			fault.Head, fault.Conclusion = x.p, "success"
+			h.GitHub.FaultNextCheckCreate(fault)
+			h.Settle(2, x.q, "ci-ok")
+			h.Pass()
+			lost := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
+			h.Clock.Advance(time.Minute)
+			writes, posted := h.GitHub.Attempts(), len(h.Posted())
+			logged := logJSON(h.Evaluator)
 
-	h.Pass()
+			h.Pass()
 
-	requireFoundLines(t, logged, foundLine(lost, true))
-
-	if got := h.GitHub.Attempts(); got != writes {
-		t.Fatalf("the pass after the lost create made %d writes, want none: %+v", got-writes, h.Posted()[posted:])
-	}
-	var id int64
-	var conclusion, title string
-	var confirmed bool
-	if err := h.Store.Pool.QueryRow(t.Context(), `select check_run_id, conclusion, title, confirmed from merge_window_verdicts where repo = $1 and head_sha = $2`,
-		mergewindowtest.Repo, x.p).Scan(&id, &conclusion, &title, &confirmed); err != nil || id != lost.ID || conclusion != "success" || title != freeTitle(1) || !confirmed {
-		t.Fatalf("P's posted run = %d %s %q confirmed %t (%v), want the lost create's run %d, confirmed", id, conclusion, title, confirmed, err, lost.ID)
-	}
-	var unresolved int
-	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha = $1 and unresolved`, x.p).Scan(&unresolved); err != nil || unresolved != 0 {
-		t.Fatalf("P's unresolved check writes = %d (%v), want the lost create's attempt retired", unresolved, err)
+			requireFoundLines(t, logged, foundLine(lost, true))
+			if got := h.GitHub.Attempts(); got != writes {
+				t.Fatalf("the pass after the lost create made %d writes, want none: %+v", got-writes, h.Posted()[posted:])
+			}
+			var id int64
+			var conclusion, title string
+			var confirmed bool
+			if err := h.Store.Pool.QueryRow(t.Context(), `select check_run_id, conclusion, title, confirmed from merge_window_verdicts where repo = $1 and head_sha = $2`,
+				mergewindowtest.Repo, x.p).Scan(&id, &conclusion, &title, &confirmed); err != nil || id != lost.ID || conclusion != "success" || title != freeTitle(1) || !confirmed {
+				t.Fatalf("P's posted run = %d %s %q confirmed %t (%v), want the lost create's run %d, confirmed", id, conclusion, title, confirmed, err, lost.ID)
+			}
+			var unresolved int
+			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha = $1 and unresolved`, x.p).Scan(&unresolved); err != nil || unresolved != 0 {
+				t.Fatalf("P's unresolved check writes = %d (%v), want the lost create's attempt retired", unresolved, err)
+			}
+		})
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -1480,7 +1481,10 @@ func (e *Evaluator) post(p *publication, c change) {
 	}
 	var status *githubapp.StatusError
 	hasStatus := !isLimited && errors.As(err, &status)
-	refused := isLimited || (hasStatus && status.Status < 500)
+	// A 5xx, or a 408 that says GitHub could not answer in time, leaves it unknown whether the write
+	// reached GitHub, as no answer does, so its attempt stays unresolved for the next read of the
+	// head (observePublications); any other status is GitHub's refusal.
+	refused := isLimited || (hasStatus && status.Status < 500 && status.Status != http.StatusRequestTimeout)
 	if err != nil && refused {
 		if restoreErr := refusePublication(ctx, lease, reservation, repo, c.verdict.Head, c.create, c.row.confirmed); restoreErr != nil {
 			log.Error("dispatch: merge window: record a refused check write", "error", restoreErr)
