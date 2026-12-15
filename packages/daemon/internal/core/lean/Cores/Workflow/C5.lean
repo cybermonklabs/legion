@@ -30,18 +30,19 @@ and every event:
 - (c) `moot_only_at_withdrawal`: a `Moot` comes only at a withdrawing event (a report, a pull request
   event, an agent-available fact, a withdrawal of held starts, a held start's work point, an `AwaitAgent`,
   a `Settle`, a `SettleStart` or a `head_failed`). A `Moot` of kind `step` names a task owed before the step or
-  by an owe effect in it, by `Core.EntrySuperseded` where the
-  step owes the task's place and role again or holds its start (`await_agent`, where the event entered
-  that task at that place), asks it to rejoin, takes its merge, or enters a merge place after the pull
-  request merged into the issue base, a merge cause too only where the event entered that task at that
-  place (`MergeEntered`), or where the event is a `head_failed` at that task's current head (`HeadFailedAt`);
+  by an owe effect in it, by `Core.EntrySuperseded` where the step owes the task's place and role again or holds
+  its start (`await_agent`), each only where the event enters that task at that place (`MergeEntered`); asks it
+  to rejoin, only where the event rejoins it (`C5Frames.JoinedByEvent`); takes its merge at a merging step of
+  that role, or enters a merge place after the pull request merged into the issue base, each only where the
+  event enters that task at that place; or where the event is a `head_failed` at that task's current head
+  (`HeadFailedAt`);
   or by `Core.RunEnd` where a `Settle` or `SettleStart` ends its run, a
   `stopped` `end_step` of its task, role and entry above 0 (`RunEnded`; by the input rule
   `C5Frames.RunEntryNamesRun` they name that run alone). A `Moot` of kind `start` names an open start
   (`NamesStart`) that the event withdraws (`StartWithdrawn`): a withdrawal of the start's generation by
   its word, an agent-available fact of the state's generation that finds the start stale by that word
-  (`staleWait`, the rule `AgentWaitRules` shares with `Proofs.lean`), or a new entry of its task (`NoStop`: no
-  step stops a task), by `RunEnd` where the start is of a prior generation.
+  (`staleWait`, the rule `AgentWaitRules` shares with `Proofs.lean`), or a new entry of its task where the event
+  enters it (`EnteredAgain`; `NoStop`: no step stops a task), by `RunEnd` where the start is of a prior generation.
 - (d) `work_point_closes_nothing`: a work point of any kind but a held start's (a step's delivery) changes
   nothing and emits nothing; the work point of a held start closes only that start, `started`.
 - At a run's end: the run-end pass of a `Settle` and of a `SettleStart` (`endOverRuns_pass`) appends only
@@ -137,9 +138,11 @@ def StartCloseOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Pro
 def CloseOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop :=
   StepCloseOK s e f ∨ StartCloseOK s e effs f
 
-def MergeTakeCause (effs : List Effect) (o : Owed) : Prop :=
-  ∃ g ∈ effs, g.kind = EffectTakeMerge ∧ g.step.task = o.task ∧
-    g.step.place = o.place ∧ g.step.role = o.role
+/-- The step takes the merge of `o`'s task, place and role, and that place is a merging step of that role in the
+input. -/
+def MergeTakeCause (s : State) (effs : List Effect) (o : Owed) : Prop :=
+  (∃ g ∈ effs, g.kind = EffectTakeMerge ∧ g.step.task = o.task ∧ g.step.place = o.place ∧ g.step.role = o.role) ∧
+    ∃ t ∈ s.tasks, t.id = o.task ∧ (stepAt t o.place).1.phase = Merging ∧ (stepAt t o.place).1.role = o.role
 
 def EventPull (s : State) (e : Event) : PullRequest :=
   if e.kind == EventPullRequest && e.pullRequest.own then e.pullRequest.pullRequest else s.pullRequest
@@ -171,21 +174,21 @@ superseded. -/
 def HeadFailedAt (s : State) (e : Event) (task : String) : Prop :=
   e.kind = EventHeadFailed ∧ e.headFailed.task = task ∧ C5Frames.HeadFailedCurrent s e.headFailed
 
-/-- A step moot names a task owed before the step or by an owe effect in it, by the cause of its word: an owe, a held
-start (where the event entered that task at that place), a join, a taken merge or a merge into the issue base of it
-(each merge where the event entered it), or a `head_failed` at that task's current head; or the end of its run at a
-settle. No step stops a task (`NoStop`): a failure no return can take back records its defect and moves on
-(`defectOf`, `Step.lean`). -/
+/-- A step moot names a task owed before the step or by an owe effect in it, by the cause of its word: an owe or a
+held start of its place and role where the event enters that task at that place (`MergeEntered`); a join of it where
+the event rejoins it (`C5Frames.JoinedByEvent`); a taken merge of its place and role, a merging step of that role,
+or a merge into the issue base of it, each where the event enters it there; or a `head_failed` at that task's current
+head; or the end of its run at a settle. No step stops a task (`NoStop`): a failure no return can take back records
+its defect and moves on (`defectOf`, `Step.lean`). -/
 def StepMootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop :=
   ∃ o, (o ∈ s.owed ∨ OwedBy effs o) ∧
     f.moot = { kind := ObligationStep, subject := subjectOf s.issue o.task o.place o.role o.entry,
                episode := o.effect, by_ := f.moot.by_ } ∧
     (f.moot.by_ = Core.EntrySuperseded ∧
        ((∃ g ∈ effs, (g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = o.task ∧
-           g.owe.place = o.place ∧ g.owe.role = o.role ∧
-           (g.kind = EffectAwaitAgent → MergeEntered s e o.task o.place) ∨
-         g.kind = EffectJoin ∧ g.join.task = o.task) ∨
-        MergeTakeCause effs o ∧ MergeEntered s e o.task o.place ∨
+           g.owe.place = o.place ∧ g.owe.role = o.role ∧ MergeEntered s e o.task o.place ∨
+         g.kind = EffectJoin ∧ g.join.task = o.task ∧ C5Frames.JoinedByEvent s e o.task) ∨
+        MergeTakeCause s effs o ∧ MergeEntered s e o.task o.place ∨
         MergeBaseCause s e o ∧ MergeEntered s e o.task o.place ∨
         HeadFailedAt s e o.task) ∨
      f.moot.by_ = Core.RunEnd ∧ RunEnded e effs o)
@@ -197,7 +200,8 @@ def StartWithdrawalWord (w : Core.Withdrawal) : Prop :=
 /-- The step enters task `task` again: it owes or holds a step of it, or takes its merge or enters its
 merge place after the pull request merged into the issue base, where the event enters it there. -/
 def EnteredAgain (s : State) (e : Event) (effs : List Effect) (task : String) : Prop :=
-  (∃ g ∈ effs, (g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = task) ∨
+  (∃ g ∈ effs, (g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = task ∧
+    MergeEntered s e task g.owe.place) ∨
   (∃ g ∈ effs, g.kind = EffectTakeMerge ∧ g.step.task = task ∧ MergeEntered s e task g.step.place) ∨
   (EventPull s e).state = PullRequestMerged ∧ (EventPull s e).mergedIntoIssueBase = true ∧
     ∃ t ∈ s.tasks, t.id = task ∧ ∃ place, (stepAt t place).1.phase = Merging ∧ MergeEntered s e task place
@@ -495,9 +499,9 @@ theorem MootOK.mono {s : State} {e : Event} {l l' : List Effect} {f : Effect} (h
     refine ⟨o, ho.imp id fun ⟨g, hg, r⟩ => ⟨g, hs g hg, r⟩, hf, ?_⟩
     rcases h with ⟨hb, h⟩ | ⟨hb, hev, hent, g, hg, hk⟩
     · refine Or.inl ⟨hb, ?_⟩
-      rcases h with ⟨g, hg, hk⟩ | ⟨⟨g, hg, hk⟩, hen⟩ | h
+      rcases h with ⟨g, hg, hk⟩ | ⟨⟨⟨g, hg, hk⟩, hmg⟩, hen⟩ | h
       · exact Or.inl ⟨g, hs g hg, hk⟩
-      · exact Or.inr (Or.inl ⟨⟨g, hs g hg, hk⟩, hen⟩)
+      · exact Or.inr (Or.inl ⟨⟨⟨g, hs g hg, hk⟩, hmg⟩, hen⟩)
       · exact Or.inr (Or.inr h)
     · exact Or.inr ⟨hb, hev, hent, g, hs g hg, hk⟩
   · exact Or.inr ⟨hk, w, hn.mono hs, hw.mono hs⟩
@@ -1312,7 +1316,7 @@ elab "ok_step2" : tactic => withMainContext do
           evalTactic (← `(tactic| refine (ok_moot_owe_frame (st := $source) (m := $predicate) ?_
             (fun o hmo => by
               simp only [Bool.and_eq_true, beq_iff_eq] at hmo
-              exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩) rfl
+              exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩) rfl (by assumption)
             rfl rfl rfl rfl rfl rfl
             (by simp only [mootOwed_eq]) (by simp only [mootOwed_eq]) (by simp only [mootOwed_eq])
             (by simp only [mootOwed_eq]) (by simp only [mootOwed_eq, and_self]))))
@@ -1320,12 +1324,14 @@ elab "ok_step2" : tactic => withMainContext do
   if x.isAppOfArity ``Workflow.owe 3 && (x.getArg! 0).isAppOf ``Workflow.mootOwed then
     evalTactic (← `(tactic| (refine ok_moot_owe ?_ (fun o hmo => by
       simp only [Bool.and_eq_true, beq_iff_eq] at hmo
-      exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩) rfl)))
+      exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩) rfl (by assumption))))
     return
   if x.isAppOfArity ``Workflow.takeMerge 5 && (x.getArg! 0).isAppOf ``Workflow.mootOwed then
-    evalTactic (← `(tactic| (refine ok_moot_takeMerge ?_ ?_ (fun o hmo => by
-      simp only [Bool.and_eq_true, beq_iff_eq] at hmo
-      exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩) (by assumption))))
+    evalTactic (← `(tactic| (refine (ok_moot_takeMerge ?_ ?_ rfl
+      (by simp_all only [Bool.and_eq_true, beq_iff_eq, mootOwed_eq])
+      (fun o hmo => by
+        simp only [Bool.and_eq_true, beq_iff_eq] at hmo
+        exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩) (by assumption)))))
     return
   if x.isAppOfArity ``Workflow.waitAgent 5 && (x.getArg! 0).isAppOf ``Workflow.mootOwed then
     evalTactic (← `(tactic| (refine ok_moot_waitAgent ?_ ?_ (fun o hmo => by
@@ -1589,9 +1595,9 @@ task's current head). -/
 def Answered (s : State) (e : Event) (by_ : Core.Withdrawal) (tail : List Effect) (o : Owed) : Prop :=
   by_ = Core.EntrySuperseded ∧
       ((∃ g ∈ tail, (g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = o.task ∧
-          g.owe.place = o.place ∧ g.owe.role = o.role ∧
-          (g.kind = EffectAwaitAgent → MergeEntered s e o.task o.place) ∨
-        g.kind = EffectJoin ∧ g.join.task = o.task) ∨ MergeTakeCause tail o ∧ MergeEntered s e o.task o.place ∨
+          g.owe.place = o.place ∧ g.owe.role = o.role ∧ MergeEntered s e o.task o.place ∨
+        g.kind = EffectJoin ∧ g.join.task = o.task ∧ C5Frames.JoinedByEvent s e o.task) ∨
+        MergeTakeCause s tail o ∧ MergeEntered s e o.task o.place ∨
         MergeBaseCause s e o ∧ MergeEntered s e o.task o.place ∨ HeadFailedAt s e o.task) ∨
     by_ = Core.RunEnd ∧ RunEnded e tail o
 
@@ -1650,9 +1656,9 @@ theorem ok_of_block_in {st st' : Stepping} {m : Owed → Bool} {by_ : Core.Withd
         rw [hby]
         rcases hw o hol hmo with ⟨h1, hcauses⟩ | ⟨h1, hev, hent, g, hg, hr⟩
         · refine Or.inl ⟨h1, ?_⟩
-          rcases hcauses with ⟨g, hg, hr⟩ | ⟨⟨g, hg, hr⟩, hen⟩ | hb
+          rcases hcauses with ⟨g, hg, hr⟩ | ⟨⟨⟨g, hg, hr⟩, hmg⟩, hen⟩ | hb
           · exact Or.inl ⟨g, hT g hg, hr⟩
-          · exact Or.inr (Or.inl ⟨⟨g, hT g hg, hr⟩, hen⟩)
+          · exact Or.inr (Or.inl ⟨⟨⟨g, hT g hg, hr⟩, hmg⟩, hen⟩)
           · exact Or.inr (Or.inr hb)
         · exact Or.inr ⟨h1, hev, hent, g, hT g hg, hr⟩
     · exact hmt hE hT f hf' hk
@@ -1763,7 +1769,7 @@ theorem ok_moot_waitAgent {st q : Stepping} {m : Owed → Bool} {t : Task} {step
     · refine taskMoot_ok (a := q) (E := st.effects ++ []) (by rw [hq.issue, mootOwed_eq]; exact h.issue)
         (by rw [hq.generation, mootOwed_eq]; exact h.generation) hqw
         (fun g hg => hE g (by simpa only [List.append_nil] using hg)) ?_ (hlk f hf).2
-      exact ⟨rfl, Or.inl ⟨held, hT held (List.mem_append_right _ List.mem_cons_self), Or.inr rfl, rfl⟩⟩
+      exact ⟨rfl, Or.inl ⟨held, hT held (List.mem_append_right _ List.mem_cons_self), Or.inr rfl, rfl, hent⟩⟩
     · simp only [List.mem_cons, List.mem_nil_iff, or_false] at hf
       rcases hf with rfl | rfl
       · exact absurd hk (show EffectAwaitAgent ≠ EffectMoot by decide)
@@ -1771,7 +1777,7 @@ theorem ok_moot_waitAgent {st q : Stepping} {m : Owed → Bool} {t : Task} {step
   · intro x _ hmx
     obtain ⟨h1, h2, h3⟩ := hm x hmx
     exact Or.inl ⟨rfl, Or.inl ⟨held, List.mem_append_right _ List.mem_cons_self,
-      Or.inl ⟨Or.inr rfl, h1.symm, h2.symm, h3.symm, fun _ => by rw [h1, h2]; exact hent⟩⟩⟩
+      Or.inl ⟨Or.inr rfl, h1.symm, h2.symm, h3.symm, by rw [h1, h2]; exact hent⟩⟩⟩
   · simp only [emit_eq]
     rw [hsm.tasks, hq.tasks, mootOwed_eq]
     exact C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields ht rfl rfl)
@@ -1795,8 +1801,11 @@ theorem ok_moot_waitAgent {st q : Stepping} {m : Owed → Bool} {t : Task} {step
     rw [hsm.settings.1, hsm.settings.2, hq.settings.1, hq.settings.2, mootOwed_eq]
     exact h.settings
 
+/-- An owe of a task's place and role withdraws what that task owes there, where the event enters it there
+(`hent`). -/
 theorem ok_moot_owe {st : Stepping} {m : Owed → Bool} {ow : Owe} (h : Pending s e A ow.task Core.EntrySuperseded st)
-    (hm : ∀ o, m o = true → o.task = ow.task ∧ o.place = ow.place ∧ o.role = ow.role) (hr : ow.resent = false) :
+    (hm : ∀ o, m o = true → o.task = ow.task ∧ o.place = ow.place ∧ o.role = ow.role) (hr : ow.resent = false)
+    (hent : MergeEntered s e ow.task ow.place) :
     Ok s e A (owe (mootOwed st m Core.EntrySuperseded) EffectOweTask ow) := by
   have hpair : Paired s (owedEffects (mootOwed st m Core.EntrySuperseded).s EffectOweTask
       ((mootOwed st m Core.EntrySuperseded).s.lastEffect + 1) ow) := by
@@ -1808,7 +1817,7 @@ theorem ok_moot_owe {st : Stepping} {m : Owed → Bool} {ow : Owe} (h : Pending 
     · simp only [owedEffects, mootOwed_eq, h.issue, h.owner]
   refine ok_of_pending (m := m) (by_ := Core.EntrySuperseded) (tail := owedEffects (mootOwed st m Core.EntrySuperseded).s
       EffectOweTask ((mootOwed st m Core.EntrySuperseded).s.lastEffect + 1) ow) h
-    ⟨rfl, Or.inl ⟨_, List.mem_cons_self, Or.inl rfl, rfl⟩⟩ ?_ ?_ ?_ ?_ ?_ hpair ?_ ?_ ?_
+    ⟨rfl, Or.inl ⟨_, List.mem_cons_self, Or.inl rfl, rfl, hent⟩⟩ ?_ ?_ ?_ ?_ ?_ hpair ?_ ?_ ?_
     (by simpa only [owe_eq, mootOwed_eq] using h.pull) (WaitersFrom.of_eq (by simp only [owe_eq, mootOwed_eq]))
     (by simpa only [owe_eq, mootOwed_eq] using h.generation) (by simpa only [owe_eq, mootOwed_eq] using h.settings)
   · simp only [owe_eq, mootOwed_eq, h.issue]
@@ -1829,13 +1838,13 @@ theorem ok_moot_owe {st : Stepping} {m : Owed → Bool} {ow : Owe} (h : Pending 
   · intro o _ hmo
     obtain ⟨h1, h2, h3⟩ := hm o hmo
     exact Or.inl ⟨rfl, Or.inl ⟨_, List.mem_cons_self,
-      Or.inl ⟨Or.inl rfl, h1.symm, h2.symm, h3.symm, fun hk => by simp [EffectOweTask, EffectAwaitAgent] at hk⟩⟩⟩
+      Or.inl ⟨Or.inl rfl, h1.symm, h2.symm, h3.symm, by rw [h1, h2]; exact hent⟩⟩⟩
   · simpa only [owe_eq, mootOwed_eq] using h.lines
 
 theorem ok_moot_owe_frame {st mid : Stepping} {m : Owed → Bool} {ow : Owe}
     (h : Pending s e A ow.task Core.EntrySuperseded st)
     (hm : ∀ o, m o = true → o.task = ow.task ∧ o.place = ow.place ∧ o.role = ow.role)
-    (hr : ow.resent = false)
+    (hr : ow.resent = false) (hent : MergeEntered s e ow.task ow.place)
     (hi : mid.s.issue = (mootOwed st m Core.EntrySuperseded).s.issue)
     (ho : mid.s.owner = (mootOwed st m Core.EntrySuperseded).s.owner)
     (ha : mid.s.applied = (mootOwed st m Core.EntrySuperseded).s.applied)
@@ -1846,7 +1855,7 @@ theorem ok_moot_owe_frame {st mid : Stepping} {m : Owed → Bool} {ow : Owe}
     (hwt : mid.s.agentWaiters = st.s.agentWaiters) (hg : mid.s.generation = st.s.generation)
     (hset : mid.s.attests = st.s.attests ∧ mid.s.lingers = st.s.lingers) :
     Ok s e A (owe mid EffectOweTask ow) := by
-  have base := ok_moot_owe h hm hr
+  have base := ok_moot_owe h hm hr hent
   have heff : (owe mid EffectOweTask ow).effects =
       (owe (mootOwed st m Core.EntrySuperseded) EffectOweTask ow).effects := by
     simp only [owe_eq, owedEffects, he, hi, ho, hl]
@@ -1907,8 +1916,11 @@ theorem ok_moot_mergeBase {st : Stepping} {t : Task} {m : Owed → Bool}
   · simpa only [mootOwed_eq] using h.lines
   · simpa only [mootOwed_eq] using h.pull
 
+/-- A take-merge at a merging step `line` of `t`'s place withdraws what `t` owes there for that step's role, where the
+event enters `t` there (`hent`). -/
 theorem ok_moot_takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String}
     {ended : Notice} {m : Owed → Bool} (h : Pending s e A t.id Core.EntrySuperseded st) (ht : C5Frames.Linked s t)
+    (hline : (stepAt t t.«at»).1 = line) (hphase : line.phase = Merging)
     (hm : ∀ o, m o = true → o.task = t.id ∧ o.place = t.«at» ∧ o.role = line.role)
     (hent : MergeEntered s e t.id t.«at») :
     Ok s e A (takeMerge (mootOwed st m Core.EntrySuperseded) t line claim ended) := by
@@ -1948,7 +1960,9 @@ theorem ok_moot_takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : 
       simp [EffectNotice, EffectTakeMerge, EffectClose, EffectMoot]
   · intro o _ hmo
     obtain ⟨hid, hp, hr⟩ := hm o hmo
-    refine Or.inl ⟨rfl, Or.inr (Or.inl ⟨?_, by rw [hid, hp]; exact hent⟩)⟩
+    obtain ⟨original, horig, hid', hphase', hrole'⟩ := C5Frames.linked_merging ht (by rw [hline]; exact hphase)
+    refine Or.inl ⟨rfl, Or.inr (Or.inl ⟨⟨?_, original, horig, hid'.trans hid.symm, by rw [hp]; exact hphase',
+      by rw [hp, hr, hrole', hline]⟩, by rw [hid, hp]; exact hent⟩)⟩
     by_cases hn : ended.kind = ""
     · refine ⟨{ merge with id := pre.s.lastEffect + 1 }, ?_, ?_, ?_, ?_, ?_⟩ <;>
         simp [tail, hn, merge, ← hid, ← hp, ← hr]
@@ -1964,12 +1978,31 @@ theorem id_pure {α : Type} (x : α) : (pure x : Id α) = x := rfl
 
 theorem id_run {α : Type} (x : Id α) : Id.run x = x := rfl
 
-theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A (rejoinAttester st ti) := by
+/-- The settle pass's rejoin of a task that implements nothing, at an event that runs that pass with attestation on
+(`hev`, `ha`, `hl`): its join answers for the task's withdrawn owed work. -/
+theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} (h : Ok s e A st)
+    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) (ha : s.attests = true)
+    (hl : s.lingers = false) : Ok s e A (rejoinAttester st ti) := by
   unfold Workflow.rejoinAttester
   simp only [Id.run_pure, Id.run_bind, id_pure, id_run]
   split
   · exact h
-  · refine ok_of_block (m := fun o => o.task == (st.s.tasks.getD ti default).id) (by_ := Core.EntrySuperseded)
+  · rename_i hg
+    have hg' : implements (st.s.tasks.getD ti default) = false ∧
+        (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true := by
+      simpa using hg
+    have hj : C5Frames.JoinedByEvent s e (st.s.tasks.getD ti default).id := by
+      refine ⟨hev, ha, hl, ?_⟩
+      rcases C5Frames.linked_getD h.lines ti with hnil | ⟨original, ho, hid, hline⟩
+      · exfalso
+        have h2 := hg'.2
+        generalize st.s.tasks.getD ti default = T at hnil h2
+        unfold stepAt firstAttesting at h2
+        simp [hnil] at h2
+      · refine ⟨original, ho, hid, ?_, ?_⟩
+        · unfold implements; rw [hline]; exact hg'.1
+        · unfold stepAt firstAttesting; rw [hline]; exact hg'.2
+    refine ok_of_block (m := fun o => o.task == (st.s.tasks.getD ti default).id) (by_ := Core.EntrySuperseded)
       (tail := [?j]) h ?hi ?ho ?ha ?heff ?howed ?hp ?hk ?hw ?hlines
         (by simpa only [emit_eq, mootOwed_eq] using h.pull) (WaitersFrom.of_eq (by simp only [emit_eq, mootOwed_eq]))
     case heff =>
@@ -1993,7 +2026,8 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e 
       exact ⟨show EffectJoin ≠ EffectClose by decide, show EffectJoin ≠ EffectMoot by decide⟩
     case hw =>
       intro o _ hmo
-      exact Or.inl ⟨rfl, Or.inl ⟨_, List.mem_singleton_self _, Or.inr ⟨rfl, (beq_iff_eq.mp hmo).symm⟩⟩⟩
+      exact Or.inl ⟨rfl, Or.inl ⟨_, List.mem_singleton_self _,
+        Or.inr ⟨rfl, (beq_iff_eq.mp hmo).symm, by rw [beq_iff_eq.mp hmo]; exact hj⟩⟩⟩
     case hlines =>
       simp only [emit_eq, mootOwed_eq]
       exact C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl)
@@ -2042,10 +2076,11 @@ theorem NamesStart.strip {l l' : List Effect} (hm : l.map strip = l'.map strip) 
 
 theorem EnteredAgain.strip {l l' : List Effect} (hm : l.map strip = l'.map strip) {task : String}
     (h : EnteredAgain s e l task) : EnteredAgain s e l' task := by
-  rcases h with ⟨g, hg, hk, ht⟩ | ⟨g, hg, hk, ht, hen⟩ | h
+  rcases h with ⟨g, hg, hk, ht, hent⟩ | ⟨g, hg, hk, ht, hen⟩ | h
   · obtain ⟨g', hg', he⟩ := mem_strip hm hg
     have hk' : g'.kind = g.kind := congrArg (fun x => x.kind) he
-    exact Or.inl ⟨g', hg', hk' ▸ hk, (congrArg (fun x => x.owe.task) he).trans ht⟩
+    exact Or.inl ⟨g', hg', hk' ▸ hk, (congrArg (fun x => x.owe.task) he).trans ht,
+      (congrArg (fun x => x.owe.place) he) ▸ hent⟩
   · obtain ⟨g', hg', he⟩ := mem_strip hm hg
     exact Or.inr (Or.inl ⟨g', hg', (congrArg (fun x => x.kind) he).trans hk,
       (congrArg (fun x => x.step.task) he).trans ht, (congrArg (fun x => x.step.place) he) ▸ hen⟩)
@@ -2079,17 +2114,16 @@ theorem MootOK.strip {l l' : List Effect} (hm : l.map strip = l'.map strip) {f :
       rcases hw with ⟨g, hg, hr⟩ | hmt | h
       · obtain ⟨g', hg', he⟩ := mem_strip hm hg
         refine Or.inl ⟨g', hg', ?_⟩
-        rcases hr with ⟨h1, h2, h3, h4, h5⟩ | ⟨h1, h2⟩
+        rcases hr with ⟨h1, h2, h3, h4, h5⟩ | ⟨h1, h2, h6⟩
         · have hk : g'.kind = g.kind := congrArg (fun x => x.kind) he
           exact Or.inl ⟨hk ▸ h1, (congrArg (fun x => x.owe.task) he).trans h2,
-            (congrArg (fun x => x.owe.place) he).trans h3, (congrArg (fun x => x.owe.role) he).trans h4,
-            fun hg' => h5 (hk ▸ hg')⟩
-        · exact Or.inr ⟨(congrArg (fun x => x.kind) he).trans h1, (congrArg (fun x => x.join.task) he).trans h2⟩
-      · obtain ⟨⟨g, hg, h1, h2, h3, h4⟩, hen⟩ := hmt
+            (congrArg (fun x => x.owe.place) he).trans h3, (congrArg (fun x => x.owe.role) he).trans h4, h5⟩
+        · exact Or.inr ⟨(congrArg (fun x => x.kind) he).trans h1, (congrArg (fun x => x.join.task) he).trans h2, h6⟩
+      · obtain ⟨⟨⟨g, hg, h1, h2, h3, h4⟩, hmg⟩, hen⟩ := hmt
         obtain ⟨g', hg', he⟩ := mem_strip hm hg
-        exact Or.inr (Or.inl ⟨⟨g', hg', (congrArg (fun x => x.kind) he).trans h1,
+        exact Or.inr (Or.inl ⟨⟨⟨g', hg', (congrArg (fun x => x.kind) he).trans h1,
           (congrArg (fun x => x.step.task) he).trans h2, (congrArg (fun x => x.step.place) he).trans h3,
-          (congrArg (fun x => x.step.role) he).trans h4⟩, hen⟩)
+          (congrArg (fun x => x.step.role) he).trans h4⟩, hmg⟩, hen⟩)
       · exact Or.inr (Or.inr h)
     · obtain ⟨g', hg', he⟩ := mem_strip hm hg
       exact Or.inr ⟨hb, hev, hent, g', hg', (congrArg (fun x => x.kind) he).trans h1,
@@ -2538,7 +2572,8 @@ def SettleOK (s : State) (e : Event) (st : Stepping) : Prop :=
       T.wait = WaitAttestation → C5Frames.EnteredByEvent s e T.id (T.«at» + 1))
 
 set_option maxHeartbeats 1000000 in
-theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st) :
+theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
+    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) :
     Ok s e A (settleAttestations st) := by
   unfold Workflow.settleAttestations
   dsimp only [Id.run, pure, bind]
@@ -2547,6 +2582,8 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
   rename_i hg
   have hg' : st.s.attests = true ∧ st.s.lingers = false := by
     cases ha : st.s.attests <;> cases hl : st.s.lingers <;> simp_all
+  have hsa : s.attests = true := h.settings.1.symm.trans hg'.1
+  have hsl : s.lingers = false := h.settings.2.symm.trans hg'.2
   have hW := SettleFrame.whole_finishAttested st
   have h0 : SettleFrame.Inv st (Workflow.finishAttested st).s.tasks 0 (Workflow.finishAttested st) := by
     obtain ⟨⟨ha, hm, hid, l, hl⟩, hd⟩ := hW
@@ -2572,7 +2609,7 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
     rw [hti]
     try dsimp only
     split
-    · exact ⟨_, rfl, Ok.rejoinAttester hx, fun _ => SettleFrame.rejoin_step hxi'⟩
+    · exact ⟨_, rfl, Ok.rejoinAttester hx hev hsa hsl, fun _ => SettleFrame.rejoin_step hxi'⟩
     split
     · exact ⟨_, rfl, hx, fun _ => hxi'.skip⟩
     rename_i hB
@@ -2595,7 +2632,7 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
     all_goals refine ⟨_, rfl, ?_, fun _ => ?_⟩
     all_goals first
       | exact hx
-      | exact Ok.rejoinAttester hx
+      | exact Ok.rejoinAttester hx hev hsa hsl
       | exact Ok.moveOn hx hmv
       | exact hxi'.skip
       | exact SettleFrame.rejoin_step hxi'
@@ -2605,7 +2642,7 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
     all_goals refine ⟨_, rfl, ?_, fun hd' => absurd hd' hd⟩
     all_goals first
       | exact hx
-      | exact Ok.rejoinAttester hx
+      | exact Ok.rejoinAttester hx hev hsa hsl
       | exact Ok.moveOn hx fun hd' => absurd hd' hd
 
 /-! ## The reports and their outputs -/
@@ -2829,7 +2866,7 @@ theorem taken_ok (hT : Taken s e.report) (he : e.kind = EventReport) :
       Ok s e (putApplied s.applied { key := e.report.key, report := e.report.body }) (settleAttestations st) := by
   obtain ⟨st, hR, hout⟩ := C5Reach.report_takenAt (t := e.«at») hT
   have hok := ReachAt.ok hT he hR
-  refine ⟨st, hout, Ok.settleAttestations hok fun hd => ?_⟩
+  refine ⟨st, hout, Ok.settleAttestations hok (fun hd => ?_) (Or.inl ⟨he, hT⟩)⟩
   obtain ⟨hw, hids⟩ := C5Reach.ReachAt.reached (s := s) (r := e.report) hT hR
   have hid := hids hd
   simp only [C5Reach.ids] at hid
@@ -3512,7 +3549,7 @@ made again (`doc.go`, "A Settle at time t"). -/
 theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (settle s t).2 := by
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
   have h1 := Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
-    Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩))))⟩)
+    Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩))))⟩) (Or.inr he)
   have h2 := Ok.endOverRuns (starting := none) h1 (Or.inl he)
   have h3 := Ok.releaseHeldRetro h2 he fun hd => by
     rw [endOverRuns_tasks]
@@ -4731,8 +4768,9 @@ theorem merged_with_owed_counterexample :
   decide
 
 theorem merge_take_cause_coverage :
-    MergeTakeCause (step mergedWithOwed (NewReport 200 planner)).2 (owedAt 2 Merger "m") := by
-  refine ⟨((step mergedWithOwed (NewReport 200 planner)).2.getD 2 default), ?_, ?_, ?_, ?_, ?_⟩ <;> decide
+    MergeTakeCause mergedWithOwed (step mergedWithOwed (NewReport 200 planner)).2 (owedAt 2 Merger "m") := by
+  refine ⟨⟨((step mergedWithOwed (NewReport 200 planner)).2.getD 2 default), ?_, ?_, ?_, ?_, ?_⟩,
+    mergedWithOwed.tasks.getD 0 default, ?_, ?_, ?_, ?_⟩ <;> decide
 
 theorem merge_base_cause_coverage :
     MergeBaseCause PullRequestMergeWitness.mergedIntoBase PullRequestMergeWitness.plannerReport

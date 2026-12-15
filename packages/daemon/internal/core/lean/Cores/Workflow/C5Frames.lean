@@ -179,6 +179,13 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place) ∨
     e.kind = EventHeadFailed ∧ HeadFailedEntry s e.headFailed task place
 
+/-- The event rejoins task `task` (doc.go:325-327; the copy's `rejoinAttester`, which only `settleAttestations`
+calls): the settle pass runs at a taken report and at a `Settle`, where the plan attests and does not linger, and
+rejoins a task that implements nothing, at its first attesting step. -/
+def JoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
+  (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true ∧ s.lingers = false ∧
+    ∃ t ∈ s.tasks, t.id = task ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
+
 /-! ## The task of an id -/
 
 theorem taskIndex_loop (id : String) : ∀ (l : List Task) (k : Nat),

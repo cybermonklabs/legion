@@ -104,17 +104,9 @@ theorem no_cause {s : State} {e : Event} {effs : List Effect} {f : Effect} {o : 
     (hown : ∀ g ∈ effs, ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectJoin ∨
       g.kind = EffectTakeMerge))
     (hpull : (EventPull s e).state ≠ PullRequestMerged) (hhf : ¬ HeadFailedAt s e o.task)
-    (hby : f.moot.by_ = Core.EntrySuperseded)
-    (hc : f.moot.by_ = Core.EntrySuperseded ∧
-       ((∃ g ∈ effs, (g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = o.task ∧
-           g.owe.place = o.place ∧ g.owe.role = o.role ∧
-           (g.kind = EffectAwaitAgent → MergeEntered s e o.task o.place) ∨
-         g.kind = EffectJoin ∧ g.join.task = o.task) ∨
-        MergeTakeCause effs o ∧ MergeEntered s e o.task o.place ∨
-        MergeBaseCause s e o ∧ MergeEntered s e o.task o.place ∨
-        HeadFailedAt s e o.task) ∨
-     f.moot.by_ = Core.RunEnd ∧ RunEnded e effs o) : False := by
-  rcases hc with ⟨-, ⟨g, hg, hk⟩ | ⟨⟨g, hg, hk, -, -, -⟩, -⟩ | ⟨hbase, -⟩ | h⟩ | ⟨h1, -⟩
+    (hby : f.moot.by_ = Core.EntrySuperseded) (hc : Answered s e f.moot.by_ effs o) : False := by
+  unfold Answered at hc
+  rcases hc with ⟨-, ⟨g, hg, hk⟩ | ⟨⟨⟨g, hg, hk, -, -, -⟩, -⟩, -⟩ | ⟨hbase, -⟩ | h⟩ | ⟨h1, -⟩
   · exact hown g hg ((hk.imp (fun h => h.1) (fun h => h.1)).imp id Or.inl)
   · exact hown g hg (Or.inr (Or.inr hk))
   · exact hpull hbase.1
@@ -179,16 +171,8 @@ theorem no_merge_cause {s : State} {e : Event} {effs : List Effect} {f : Effect}
     (hown : ∀ g ∈ effs, ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectJoin))
     (hd : C5Frames.DistinctTasks s) (hent : ¬ C5Frames.EnteredByEvent s e o.task o.place)
     (hpull : (EventPull s e).state ≠ PullRequestMerged) (hhf : ¬ HeadFailedAt s e o.task)
-    (hby : f.moot.by_ = Core.EntrySuperseded)
-    (hc : f.moot.by_ = Core.EntrySuperseded ∧
-       ((∃ g ∈ effs, (g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = o.task ∧
-           g.owe.place = o.place ∧ g.owe.role = o.role ∧
-           (g.kind = EffectAwaitAgent → MergeEntered s e o.task o.place) ∨
-         g.kind = EffectJoin ∧ g.join.task = o.task) ∨
-        MergeTakeCause effs o ∧ MergeEntered s e o.task o.place ∨
-        MergeBaseCause s e o ∧ MergeEntered s e o.task o.place ∨
-        HeadFailedAt s e o.task) ∨
-     f.moot.by_ = Core.RunEnd ∧ RunEnded e effs o) : False := by
+    (hby : f.moot.by_ = Core.EntrySuperseded) (hc : Answered s e f.moot.by_ effs o) : False := by
+  unfold Answered at hc
   rcases hc with ⟨-, ⟨g, hg, hk⟩ | ⟨-, hme⟩ | ⟨hbase, -⟩ | h⟩ | ⟨h1, -⟩
   · exact hown g hg (hk.imp (fun h => h.1) (fun h => h.1))
   · exact hent (hme hd)

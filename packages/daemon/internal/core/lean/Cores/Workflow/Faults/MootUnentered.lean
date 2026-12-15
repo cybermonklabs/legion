@@ -140,9 +140,10 @@ theorem take_mutant_appends :
       (Workflow.step auditStateTake auditEvent).2 ++ [auditMootTake, auditTake] := by
   decide
 
-/-- The take-merge cause the statement accepted alone before it asked the event to enter the task. -/
-theorem old_accepts_take : MergeTakeCause (stepWithTake auditStateTake auditEvent).2 auditOwed :=
-  ⟨auditTake, by decide, by decide, by decide, by decide, by decide⟩
+/-- The take-merge cause the statement accepted alone before it asked the event to enter the task: a take-merge of
+`a`'s merging step, of that step's role. -/
+theorem old_accepts_take : MergeTakeCause auditStateTake (stepWithTake auditStateTake auditEvent).2 auditOwed := by
+  refine ⟨⟨auditTake, ?_, ?_, ?_, ?_, ?_⟩, auditTask, ?_, ?_, ?_, ?_⟩ <;> decide
 
 theorem unchanged_emits_no_moot :
     (Workflow.step auditState auditEvent).2.all (fun f => f.kind != EffectMoot) = true := by
@@ -186,7 +187,7 @@ theorem fabricated_not_ok (st : State) (effs : List Effect) (f : Effect) (hs : s
       · exact absurd (hid.trans hoe) (hown g hg hk)
     subst ho'
     rcases hc with ⟨-, ⟨g, hg, hr⟩ | ⟨-, hen⟩ | ⟨-, hen⟩ | hhf⟩ | ⟨h1, -⟩
-    · exact hnone g hg (hr.imp (fun h => ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩) id)
+    · exact hnone g hg (hr.imp (fun h => ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩) (fun h => ⟨h.1, h.2.1⟩))
     · exact not_entered st ha hb (hen hd)
     · exact not_entered st ha hb (hen hd)
     · unfold HeadFailedAt at hhf
