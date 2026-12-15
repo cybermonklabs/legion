@@ -2240,3 +2240,126 @@ func TestARewriteDuringAStopsWaitKeepsTheSendItGivesBack(t *testing.T) {
 		t.Fatalf("the restart handed G over %d times, want once:\n%s", restarted.writes(q.gUUID), claudeRead(restarted.recorded()))
 	}
 }
+
+// decided waits for the restarted bridge r to decide the attempt uuid an earlier bridge handed over.
+func decided(t *testing.T, r *rig, uuid string) {
+	t.Helper()
+	within(t, r, "the restart to decide attempt "+uuid, func() bool {
+		l := r.log.String()
+		return slices.ContainsFunc([]string{"leaves", "hands", "takes", "withdraws"}, func(verb string) bool {
+			return strings.Contains(l, "the restart "+verb+" attempt "+uuid)
+		})
+	})
+}
+
+// A crash before a stop's outcome leaves its withdrawals standing, and the restart confirms them,
+// so the journal stays bounded. The stop has taken G, the current claude-envoy's Send saved behind
+// an undecided input, out of the queue, and the bridge crashes before the stop's bound. The restart
+// finds G's withdrawal standing: it never hands G over, records G's refusal once, so G's client
+// hears of the withdrawal, and records the withdrawal that confirms it. A second restart finds it
+// confirmed and records neither again. A restart that leaves the withdrawal unconfirmed keeps G's
+// records for good, never settled by any rewrite.
+func TestARestartAfterACrashDuringAStopsWaitConfirmsItsWithdrawals(t *testing.T) {
+	files := &journalFiles{}
+	q := queueBehindFrozen(t, files, nil)
+	count := func(r *rig, kind JournalKind, provisional bool) int {
+		n := 0
+		for _, record := range r.journal() {
+			if record.Kind == kind && record.UUID == q.gUUID && record.Provisional == provisional {
+				n++
+			}
+		}
+		return n
+	}
+	restarted := q.r.crashed(files, nil, func(cfg *Config) { cfg.Held = &fakeHeld{} })
+	decided(t, restarted, dispatchUUID)
+	within(t, restarted, "the restart to confirm G's withdrawal", func() bool { return count(restarted, JournalWithdrawn, false) == 1 })
+	if n := count(restarted, JournalRefused, false); n != 1 {
+		t.Fatalf("the restart recorded %d refusals of G, want one:\n%+v", n, restarted.journal())
+	}
+	again := restarted.crashed(files, nil, func(cfg *Config) { cfg.Held = &fakeHeld{} })
+	decided(t, again, dispatchUUID)
+	again.quiet()
+	if w, p, f := count(again, JournalWithdrawn, false), count(again, JournalWithdrawn, true), count(again, JournalRefused, false); w != 1 || p != 1 || f != 1 {
+		t.Fatalf("after a second restart the journal holds %d confirmed and %d provisional withdrawals and %d refusals of G, want one each:\n%+v", w, p, f, again.journal())
+	}
+	if n := restarted.writes(q.gUUID) + again.writes(q.gUUID); n != 0 {
+		t.Fatalf("a restart handed G over %d times, though a stop withdrew it before the crash", n)
+	}
+}
+
+// A line of a claude-envoy 7.3.0 card offered again while a stop holds the card gets the held
+// card's answer where the stop takes: the turn ends interrupted, so the stop is answered stopped
+// naming the card's Send, and the card and the line offered again are both answered withdrawn, and
+// neither runs. A head whose withdrawal answers only the line it held leaves the line offered
+// again with no answer.
+func TestALineOfASendAStopHoldsIsWithdrawnWithItWhereTheStopTakes(t *testing.T) {
+	held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}
+	r := cancelRig(t, &stopClock{}, func(cfg *Config) { cfg.Held = held })
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "e-result"), nil, 0o600) })
+	w := r.idleWatch()
+	e := r.dialInbox()
+	e.writeLine(marked("e", cancelE, "cancelscript queued,started,init,echo,line:E-started,waitinterrupt,gate:e-result,aborted:self"))
+	turn := w.turnState("watch", true)
+	r.logged(notJSONLogged("E-started"))
+	card := releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card must not run"))
+	cards := r.dialInbox()
+	cards.writeLine(card)
+	r.logged("Envoy delivery " + releasedCardEvent + " waits for the next step")
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.waitFor("the card's withdrawn record", func() bool { return r.journalHolds(JournalWithdrawn, heldTag(releasedCardEvent)) != nil })
+	again := r.dialInbox()
+	again.writeLine(card)
+	again.noAnswer()
+	r.waitFor("the card offered again to wait on the card the stop holds", func() bool {
+		return strings.Count(r.log.String(), "Envoy delivery "+releasedCardEvent+" is a card of Dispatch message "+releasedCardMessage+", which Dispatch records no stop withdrew") == 2
+	})
+	r.release("e-result")
+	stop.stopAnswer("stop", "stopped", releasedCardMessage)
+	cards.withdrawnAnswer(releasedCardEvent)
+	if got, answered := again.answerWithin(5 * time.Second); !answered || got.ID != releasedCardEvent || got.Code != "withdrawn" {
+		t.Fatalf("the card offered again got %+v (answered %t), want withdrawn with the card the stop held", got, answered)
+	}
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return strings.Contains(claudeRead(r.recorded()), "must not run") }) {
+		t.Fatalf("Claude Code read the withdrawn card's Send:\n%s", claudeRead(r.recorded()))
+	}
+}
+
+// A line of a claude-envoy 7.3.0 card offered again while a stop holds the card, which the stop
+// took off Dispatch's read, waits on that card. The stop has no result by its bound and gives the
+// card back to Dispatch's read, which now shows the Send withdrawn, by Dispatch itself: the card
+// and the line offered again are both answered withdrawn, and neither runs. A head that refuses
+// only the cards that waited on that read leaves the line offered again with no answer.
+func TestALineOfACardAStopGaveBackGetsTheWithdrawalDispatchRecords(t *testing.T) {
+	held, files, clock := &pendingReads{reads: make(chan chan<- WithdrawalRead, 4)}, &journalFiles{}, &stopClock{}
+	r := cancelRig(t, clock, func(cfg *Config) { cfg.Held, cfg.journalFile = held, files.open })
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "no-result"), nil, 0o600) })
+	w := r.idleWatch()
+	fc := r.dialInbox()
+	fc.writeLine(marked("f", cancelF, "cancelscript queued,started,init,echo,line:F-started,waitinterrupt,gate:no-result,aborted:self"))
+	turn := w.turnState("watch", true)
+	r.logged(notJSONLogged("F-started"))
+	card := releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card must not run"))
+	cards := r.dialInbox()
+	cards.writeLine(card)
+	testwait.Receive(t, "the first read of Dispatch's record of the card's Send", held.reads)
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.waitFor("the card's withdrawn record", func() bool { return r.journalHolds(JournalWithdrawn, heldTag(releasedCardEvent)) != nil })
+	again := r.dialInbox()
+	again.writeLine(card)
+	testwait.Receive(t, "the read of Dispatch's record for the card offered again", held.reads) <- WithdrawalRead{}
+	r.logged("Envoy delivery " + releasedCardEvent + " is a card of Dispatch message " + releasedCardMessage + ", which Dispatch records no stop withdrew")
+	again.noAnswer()
+	clock.raise(stopBound)
+	stop.stopAnswer("stop", "not_taken")
+	testwait.Receive(t, "Dispatch's record read again for the card given back", held.reads) <- WithdrawalRead{Withdrawn: true}
+	cards.withdrawnAnswer(releasedCardEvent)
+	if got, answered := again.answerWithin(5 * time.Second); !answered || got.ID != releasedCardEvent || got.Code != "withdrawn" {
+		t.Fatalf("the card offered again got %+v (answered %t), want withdrawn with the card Dispatch records withdrawn", got, answered)
+	}
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return strings.Contains(claudeRead(r.recorded()), "must not run") }) {
+		t.Fatalf("Claude Code read the withdrawn card's Send:\n%s", claudeRead(r.recorded()))
+	}
+}
