@@ -2099,6 +2099,7 @@ var stepRules = []string{
 	"merger receipt kept", "merger repeat recorded by its receipt", "no run, the completion recorded in an earlier generation",
 	"pull request event moves a held completion on", "pull request event tells another head",
 	"pull request event of another pull request", "pull request event changes nothing more",
+	"pull request event at the held completion's commit moves nothing in a lingering tree",
 	"task held before its retro", "retro hold told already", "owner's retro owed to its own architect",
 	"retro held under a resting root with no steps", "review round counted on an input", "conflict round counted on an input",
 	"report of a run whose start recorded another phase", "report of a role its task gives no place",
@@ -2389,6 +2390,20 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			}
 			return
 		case workflow.EventPullRequest:
+			// pullRequestEvent's linger test (held.go:27): in a lingering tree, an own pull request at
+			// the held completion's commit that would let the implementation move moves nothing.
+			if p, pr := e.PullRequest, e.PullRequest.PullRequest; p.Own && before.Lingers && (pr.State == workflow.PullRequestOpen ||
+				pr.State == workflow.PullRequestMerged) && !pr.MergedIntoIssueBase {
+				t, ok := genTask(before.Tasks, p.Task)
+				if ok && (t.State == workflow.TaskRunning || t.State == workflow.TaskPassed) && t.At >= 1 &&
+					t.At <= int64(len(t.Line)) && t.Line[t.At-1].Phase == workflow.Implementing {
+					row, _ := genRowOf(before.Rows, workflow.Row{Task: t.ID, Place: genRolePlace(t, workflow.Implementer), Role: workflow.Implementer})
+					if u, _ := genTask(after.Tasks, t.ID); row.Commit != "" && row.Commit == pr.Head && len(effects) == 0 &&
+						after.MovedAt == before.MovedAt && u.At == t.At {
+						seen["pull request event at the held completion's commit moves nothing in a lingering tree"] = true
+					}
+				}
+			}
 			switch {
 			case !e.PullRequest.Own:
 				seen["pull request event of another pull request"] = true
@@ -2515,6 +2530,15 @@ func genRowOf(rows []workflow.Row, row workflow.Row) (workflow.Row, bool) {
 		}
 	}
 	return workflow.Row{}, false
+}
+
+// genRolePlace is the place of role on t's line as the step reads it (rolePlace): the place t stands
+// at where its step is role's, else role's first place, 0 for none.
+func genRolePlace(t workflow.Task, role string) int64 {
+	if t.At >= 1 && t.At <= int64(len(t.Line)) && t.Line[t.At-1].Role == role {
+		return t.At
+	}
+	return int64(slices.IndexFunc(t.Line, func(l workflow.LineStep) bool { return l.Role == role }) + 1)
 }
 
 func genHolds(d workflow.ReviewDecision, hold string) int {
