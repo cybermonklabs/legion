@@ -635,7 +635,7 @@ func TestASinceAboveTheHeadStartsAtTheRelaysPublishedCursor(t *testing.T) {
 }
 
 // TestTheEventFeedResumesAfterTheEventLogIsResetBeneathTheReader: the browser suite empties the event
-// log between its scenarios (e2e/seed.ts deletes its rows and restarts its ids; this test truncates
+// log between its scenarios (e2e/reset.ts deletes its rows and restarts its ids; this test truncates
 // it with `restart identity`, which does the same), so the next row's id is 1 again. The relay
 // notices, ends every open subscription (ended, behind), and the page
 // subscribes again -- and a page only ever raises its cursor, never lowers it, so it comes back

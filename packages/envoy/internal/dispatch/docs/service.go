@@ -3044,7 +3044,7 @@ func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 // close does. The settlement a browser's departure runs, which takes it, runs on that browser's
 // goroutine once ygo has let the close go on (settleLastPeer). Nor does the close take a
 // connection of the shared pool on this goroutine: under a ctx the pool tracks, as the delete's
-// request and the removal lane are, that would be refused (store.ErrNestedAcquire).
+// request and the removal lane are, that would be refused (poolguard.ErrNestedAcquire).
 //
 // The delete took the room's lock (LockDocumentRoom) before it wrote its mark, so every append the
 // room made before then committed before the mark or waited behind it. What a closed room can

@@ -17,9 +17,9 @@ exports_files(
     ],
 )
 
-# The module files go.work names, for the tests that run go list (textcheck_go_list_test,
-# textcheck_claims_walk_test, claimwalk_go_list_test and pg_source_walk_test) and
-# for //:go_work, the go.mod the model manifest's test validates, the two a cache key of the
+# The module files go.work names, for the tests that run go list (textcheck_go_list_test and
+# pg_source_walk_test) and for //:go_work, the go.mod the model manifest's test validates, the two
+# a cache key of the
 # envoy-infra jobs' steps hashes, for their step targets (//.github/ci/jobs), and the two the
 # worker image's go-modules stage copies, for its image target (//packages/daemon:worker_image).
 # keep
@@ -34,7 +34,6 @@ exports_files(
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/platform/pg:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
-        "//packages/daemon/internal/textcheck/claimwalk:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
@@ -115,6 +114,8 @@ filegroup(
         "//tools/quality/internal/testgit:all_files",
         "//tools/quality/internal/textout:all_files",
         "//tools/quality/internal/tools:all_files",
+        "//tools/testservices/sandboxcanary:all_files",
+        "//tools/testservices/seaweedready:all_files",
     ],
     visibility = ["//visibility:public"],
 )

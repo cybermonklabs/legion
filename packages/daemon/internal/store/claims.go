@@ -1127,10 +1127,8 @@ func ClaimTx(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim
 	return claims[0], nil
 }
 
-// readClaims reads the claims filter selects — a where clause over claims c that names what it
-// reads, binding args — with their pending deliveries, in token order. Every filter names a key
-// an index of claims holds (TestEveryStatementThatReadsClaimsIsInTheInventory): no read of claims
-// reads every row of the table.
+// readClaims reads the claims filter selects, with their pending deliveries, in
+// token order. The store's plan tests exercise its indexed filters.
 func readClaims(ctx context.Context, tx pgx.Tx, filter string, args ...any) ([]supervise.Claim, error) {
 	return queryClaims(ctx, tx, claimSelect+filter+" order by c.token", args...)
 }

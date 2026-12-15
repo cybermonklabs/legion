@@ -53,7 +53,7 @@ func TestHealthzReportsARecreatedDurableUnhealthy(t *testing.T) {
 // the wait gives up.
 func bindBoundDurable(t *testing.T, client *bus.Client, consumer string, handler natsgo.MsgHandler) *natsgo.Subscription {
 	t.Helper()
-	sub, err := startListenerSubscription(client, consumer, handler)
+	sub, err := startListenerSubscription(t.Context(), client, consumer, handler)
 	if err != nil {
 		t.Fatalf("bind the durable: %v", err)
 	}

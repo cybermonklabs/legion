@@ -4217,7 +4217,7 @@ func (s *supervision) parkedWakes() (map[claim.Token]bool, int) {
 // call that asks, so each reader asks this only of a claim the cheap terms of the stale-plugin rule
 // find stale (supervise.StaleRefusesCalls, staleForTheLane). A caller that holds a transaction of
 // the store hands in backends that read through it (stateNoPluginInstall): the pool refuses such a
-// caller a second connection (store.ErrNestedAcquire).
+// caller a second connection (poolguard.ErrNestedAcquire).
 //
 // A read of the issue's plan that fails is the error, and the answer beside it says nothing of
 // the claim: no reader takes it as a claim an install moves or as one no install moves. Each logs
