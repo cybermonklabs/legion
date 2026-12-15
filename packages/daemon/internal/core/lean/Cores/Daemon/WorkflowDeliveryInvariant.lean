@@ -405,6 +405,31 @@ theorem NoticeFrame.applyRestart (st : Delivery.St) (e : Delivery.Event)
   rw [h]
   exact NoticeFrame.restart _
 
+theorem tick_notice_frame (dl : Delivery.Limits) (s : Delivery.State) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventTick) :
+    (Delivery.step dl s e).1.notices.map noticeKey = s.notices.map noticeKey :=
+  NoticeFrame.step dl s e (fun st => NoticeFrame.applyTick st e hk)
+
+theorem up_notice_frame (dl : Delivery.Limits) (s : Delivery.State) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventUp) :
+    (Delivery.step dl s e).1.notices.map noticeKey = s.notices.map noticeKey :=
+  NoticeFrame.step dl s e (fun st => NoticeFrame.applyUp st e hk)
+
+theorem facts_notice_frame (dl : Delivery.Limits) (s : Delivery.State) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventFacts) :
+    (Delivery.step dl s e).1.notices.map noticeKey = s.notices.map noticeKey :=
+  NoticeFrame.step dl s e (fun st => NoticeFrame.applyFacts st e hk)
+
+theorem published_notice_frame (dl : Delivery.Limits) (s : Delivery.State) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventPublished) :
+    (Delivery.step dl s e).1.notices.map noticeKey = s.notices.map noticeKey :=
+  NoticeFrame.step dl s e (fun st => NoticeFrame.applyPublished st e hk)
+
+theorem restart_notice_frame (dl : Delivery.Limits) (s : Delivery.State) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventRestart) :
+    (Delivery.step dl s e).1.notices.map noticeKey = s.notices.map noticeKey :=
+  NoticeFrame.step dl s e (fun st => NoticeFrame.applyRestart st e hk)
+
 theorem bindInv_of_notice_frame (s t : WorkflowDeliveryState) (hinv : BindInv s)
     (hn : t.delivery.notices.map noticeKey = s.delivery.notices.map noticeKey)
     (hb : t.notices = s.notices) (ht : t.workflow.table.entries = s.workflow.table.entries) :
@@ -547,6 +572,16 @@ theorem external_notice_ready_preserves (l : Limits) (dl : Delivery.Limits) (s :
 #guard_msgs in #print axioms NoticeFrame.restart
 /-- info: 'Daemon.NoticeFrame.applyRestart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms NoticeFrame.applyRestart
+/-- info: 'Daemon.tick_notice_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms tick_notice_frame
+/-- info: 'Daemon.up_notice_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms up_notice_frame
+/-- info: 'Daemon.facts_notice_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms facts_notice_frame
+/-- info: 'Daemon.published_notice_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms published_notice_frame
+/-- info: 'Daemon.restart_notice_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms restart_notice_frame
 /-- info: 'Daemon.bindInv_of_notice_frame' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms bindInv_of_notice_frame
 /-- info: 'Daemon.external_notice_ready_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
