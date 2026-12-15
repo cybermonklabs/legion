@@ -525,12 +525,13 @@ func refusedInstallLeavesTheDirectoryAsItWas(t *testing.T, name string, body []b
 // An install that names no directory is refused before anything is written: the caller names
 // where the check goes.
 func TestAnInstallNamingNoDirectoryIsRefused(t *testing.T) {
-	t.Chdir(t.TempDir())
+	working := t.TempDir()
+	t.Chdir(working)
 	_, err := install(t, "", theTag, served(t, wholeCheck(t, answersItsHelp)))
 	if want := "the pod's launcher named no directory to install the check into"; err == nil || err.Error() != want {
 		t.Fatalf("install = %v, want %q", err, want)
 	}
-	if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
+	if entries, err := os.ReadDir(working); err != nil || len(entries) != 0 {
 		t.Fatalf("the refused install left %v (%v) in the working directory, want nothing", entries, err)
 	}
 }

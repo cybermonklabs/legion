@@ -67,6 +67,18 @@
 # one query for each list of files (rdeps of every file at once, intersected), and one more for
 # each file only where a target misses one, to name it.
 #
+# Last, it holds each Go test that lists its own directory to its package's all_files. A Go test's
+# data holds its package's test_files (bazel/go/defs.bzl): every file but the BUILD file and the
+# top-level documents, so a test that lists the directory it runs in would see fewer files than the
+# package holds and could pass having read less. A listing is a call, outside a comment line, of
+# os.ReadDir, ioutil.ReadDir, filepath.Walk or filepath.WalkDir of "." (or "./" or ""), of
+# fs.WalkDir or fs.ReadDir of it in os.DirFS of it, or a glob there (filepath.Glob, or fs.Glob in
+# os.DirFS of it) whose pattern can name the BUILD file or a .md file; "*.go" cannot. It reads every
+# Go file the go command builds, outside testdata; a root computed at run time it cannot see. For
+# each file with a listing, one query names the go_tests that compile it (its srcs, or their
+# embedded library's) and reach no //<package>:all_files, directly or through a tree; each fails,
+# naming the file, the line and the test. It fails as UNKNOWN where git tracks no Go file to read.
+#
 # Usage: bazel/test-inventory.sh
 # BAZEL names the Bazel command to run (default: bazel).
 set -euo pipefail
@@ -488,7 +500,11 @@ if not files:
     problems.append("UNKNOWN: git tracks no Go file outside testdata, so no Go test's listing of its own directory was checked")
 listings = {}
 for path in files:
-    for number, line in enumerate(Path(path).read_text(errors="replace").splitlines(), 1):
+    source = Path(path).read_text(errors="replace")
+    # Only a file that names one of the calls holds a listing; the rest are read once, not by line.
+    if "ReadDir(" not in source and "Walk" not in source and "Glob(" not in source:
+        continue
+    for number, line in enumerate(source.splitlines(), 1):
         if line.lstrip().startswith("//"):
             continue
         if LISTING.search(line) or any(names_left_out(m.group(1)) for m in GLOB.finditer(line)):

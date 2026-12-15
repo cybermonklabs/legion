@@ -46,7 +46,10 @@ go_test(
         "turnoutcome_tls_timeout_test.go",
         "wallhold_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        # clockwaits_test.go lists this package's directory for the sources it checks.
+        ":all_files",  # keep
+    ],
     deadline = 900,  # keep
     embed = [":claudebridge"],
     env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
