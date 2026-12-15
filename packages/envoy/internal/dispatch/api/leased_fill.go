@@ -148,7 +148,10 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 // package would have to match for itself: the row gone (no row), its table gone (undefined_table),
 // or a function the fill's migration made gone (undefined_function), which the BM25 counts fill's
 // statements (search_items_bm25_fingerprint and the functions beside it, 20261213152844) and the
-// meaning vector fill's batch (meaning_vectors_fill_batch, 20261212052520) call.
+// meaning vector fill's batch (meaning_vectors_fill_batch, 20261212052520) call, the functions
+// those call in their bodies included: meaning_vectors_fill_batch reads each source's owner
+// through meaning_vectors_owner, from the same migration, and a missing one fails the batch with
+// the same undefined_function.
 //
 // It is a reason to stop rather than to try again. Nothing in this release deletes these
 // records: migrations create each table and insert its one row -
