@@ -24,10 +24,9 @@ import (
 // project it does not see follows either. Once HIDDEN is no longer private the outsider reads
 // what the control reads.
 //
-// The Inbox itself (GET /api/v1/inbox) is no read of this test: its row is sightUntilPrivate
-// (route_api_v1_inbox+get.go:13), so the gate refuses every caller while HIDDEN is private. The
-// issue's ask list drives the same followers read (loadAskThreads), and the Inbox binds the same
-// rule once E2a moves its row.
+// The Inbox itself (GET /api/v1/inbox) is no read of this test: it is E2a's row, which E2a's own
+// tests read. The issue's ask list drives the same followers read (loadAskThreads), so the rule the
+// Inbox binds is held here.
 //
 // Controls, each a scratch change that fails the test:
 //   - in listCommentThreadFollowers, drop the followersSeenBy call: the outsider reads the
