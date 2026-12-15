@@ -434,8 +434,8 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 }
 
 // issueLaunchSpecs builds a launch the Sandbox runtime accepts for any workflow claim: a role prompt
-// on disk and the issue's repository; the machine fills in the claim, its generation, its boot token
-// and the session it resumes.
+// on disk and the issue's repository; the machine fills in the claim, its generation, its boot
+// token, the session it resumes and whether its role commits in its phase.
 type issueLaunchSpecs struct{ prompt string }
 
 func (s issueLaunchSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec, error) {
@@ -541,6 +541,9 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	// again: a new Sandbox whose workspace-init expects no volume, resuming the planner's own
 	// recorded session. The controller acknowledges suspension but creates no pod, so the
 	// launch ends at its wait for a pod. The assertions read what it asked of the API.
+	// The child closed with no merge in its record: a person's confirmation that its work never
+	// merged (D17) is what lets its todo take today's re-entry.
+	confirmOutboxNeverMerged(t, pool, done.Key)
 	applyFact(t, pool, "dispatch", "child-todo", intake.DispatchIssue{Key: done.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: done.Title, Parent: root.Key, Rank: "V"}, engine, admission)
 	stopController := api.runSuspensionOnly(t)
 	run("the re-entered child's branch and status")
@@ -1165,8 +1168,12 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		taskless := map[claim.Role]bool{}
 		var owed *record.SuperviseRequest
 		for _, row := range startRequestsOf(t, pool, member.Key) {
-			if row.Generation != carried.Generation || row.Phase != carried.Phase || row.Tree != root.Tree {
-				t.Fatalf("the re-admission queued %+v for the member, want every start to serve its own run and the phase it stands in", row)
+			wantPhase := phase.Phase("")
+			if row.Role == claim.RoleImplementer {
+				wantPhase = carried.Phase
+			}
+			if row.Generation != carried.Generation || row.Phase != wantPhase || row.Tree != root.Tree {
+				t.Fatalf("the re-admission queued %+v for the member, want its own run, tree and phase %q: only the step's worker starts phase work", row, wantPhase)
 			}
 			if row.Role != claim.RoleImplementer {
 				taskless[row.Role] = row.Task == "" && !row.NeedsSlot && !row.ResumeTask

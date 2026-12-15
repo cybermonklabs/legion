@@ -43,6 +43,11 @@ on:
         required: false
       LEGION_CACHE_R2_SECRET_ACCESS_KEY:
         required: false
+      dispatch_results:
+        description: >-
+          ci.yaml's DISPATCH_RESULTS, the config of .github/actions/dispatch-results (its README.md),
+          which reports this job's results of the spec checks to Dispatch.
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -114,6 +119,18 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: listener
           leg: ${{ matrix.leg }}
+      # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
+      - name: Report the results of this job's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          report: |
+            ${{ runner.temp }}/go-test-events/*.jsonl
+            ${{ runner.temp }}/go-test-reused/*.jsonl
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -144,7 +161,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1038 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -212,6 +229,19 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
+
+      # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
+      - name: Report the results of this job's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          report: |
+            ${{ runner.temp }}/go-test-events/*.jsonl
+            ${{ runner.temp }}/go-test-reused/*.jsonl
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -240,7 +270,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1038 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -340,6 +370,19 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
+
+      # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
+      - name: Report the results of this job's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          report: |
+            ${{ runner.temp }}/go-test-events/*.jsonl
+            ${{ runner.temp }}/go-test-reused/*.jsonl
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -368,7 +411,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1038 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -419,6 +462,19 @@ jobs:
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: forced-order
+      # The forced-order harnesses write their go test -json events under RUNNER_TEMP, which each of
+      # their targets inherits (env_inherit in packages/envoy/scripts/BUILD.bazel).
+      - name: Report the results of this job's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          report: |
+            ${{ runner.temp }}/go-test-events/*.jsonl
+            ${{ runner.temp }}/go-test-reused/*.jsonl
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

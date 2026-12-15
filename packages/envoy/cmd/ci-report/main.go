@@ -1,44 +1,84 @@
 // Command ci-report is the last step of a CI job: it writes one result to Dispatch for each check
-// of the spec files whose test part names the job and whose test ran in the job's go test report.
-// A check whose test did not run gets no result (R12: nobody writes a result for work that it did
-// not do). The composite action .github/actions/dispatch-results runs it.
+// of the spec files whose test part names the job and whose test ran in the job's go test reports,
+// or whose outcome the job lists in an outcomes file. A check whose test did not run, or whose
+// outcome the file does not list, gets no result (R12: nobody writes a result for work that it
+// did not do). The composite action .github/actions/dispatch-results runs it.
 //
 // Usage:
 //
-//	ci-report --dir <dir> --job <job> --report <file> --project <key> [--dispatch-cli <argv>]
+//	ci-report --dir <dir> --job <job> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
+//	ci-report --dir <dir> --check-run-name <name> --workflow <file> [--caller-workflow <file>] (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
 //
-// It reads the commit with `git rev-parse HEAD` in its working directory, the checkout, and never
-// from GITHUB_SHA, which it prints beside it. It reads the check nodes of the spec files in the
+// The job is --job, or the job of the job's check run, named --check-run-name, which
+// checkrunjob.JobOf maps with the jobs of --workflow, the workflow file that the job ran, read from
+// the file system at that path and not through git as the spec files are (R5). With
+// --caller-workflow, the workflow file the run entered through, a caller of ci.yaml
+// (large-pr-lanes.yaml on a pull_request_review run), read the same way, checkrunjob.JobOfCalled
+// maps it: the name with the name of that file's job that calls ci.yaml removed from its start,
+// then as JobOf maps it. A name that maps to no job makes no call and prints no line, with a line
+// on standard error that says why, and exits 0.
+//
+// The commit is --commit, 40 lowercase hex characters, which the checkout must hold, else the one
+// `git rev-parse HEAD` names in its working directory, the checkout; it is never read from
+// GITHUB_SHA, which it prints beside it. The action gives --commit the head_sha of the job's check
+// run, the commit Dispatch's results route takes a result of a job's own GitHub Actions token
+// for: on a pull request's run that is the pull request's head, and the checkout holds the merge
+// commit. It reads the check nodes of the spec files in the
 // directory at that commit, through git from the commit's tree (filesAt), and never the files of
 // the working tree, so a step before it that changes a spec file and commits nothing changes no
-// check (R12). It reads them as Dispatch's results route reads the files at the run's commit: an
+// check (R12), and the route judges each result by the same files. It reads them as Dispatch's
+// results route reads the files at the run's commit: an
 // entry is a spec file as specgraph.IsFile decides of the tree's entry (a regular file directly in
 // the directory whose name ends in specgraph.FileSuffix, ".yaml"), a directory that the commit
 // does not hold is the empty tree, and then specgraph.Judge with no retired list, so a tree has
-// one answer in both places. It reads the report with specgraph.ReadGoTestJSON.
-// specreport.PlanReports decides the outcome of each check of the job. For each pass, fail and
-// could_not_run it runs
+// one answer in both places.
+//
+// It takes the outcomes of the job's tests one of two ways. With --report, given once for each
+// go test -json file of the job, it reads each file on its own with specgraph.ReadGoTestJSON and
+// joins their outcomes in the order given, and specreport.PlanReports decides the outcome of each
+// check of the job: a test that ran twice gets no result. A test that two of the files hold gets
+// no result, and its line has exit -1, stored false and a why that names the test and each file
+// that holds it, since Dispatch keys a result by job and leg and not by the target, run, shard or
+// attempt a file holds, so the run exits 1; two runs in one file get no result and do not fail
+// the run. An empty --report names no file, so a flag given empty reads as one
+// left out. A test's verdict is the Action of its own end event, pass, fail or skip, and never a
+// line of its output, so a test that prints go test's pass line of its own name, PASS and ok and
+// then fails gets fail, and a test that did not run gets no result whatever another test prints
+// of it. A report made with -v lets a test print go test's own lines with no marker, as
+// ReadGoTestJSON's doc says, which is the reader's stated limit. With --outcomes-file, it reads
+// one line for each check,
+// `<check id>=<step outcome>`, the outcome GitHub gives the job's step that ran the check (white
+// space around either part and empty lines are passed over), and planOutcomes decides by the one
+// table of conclusions: success gives pass, failure and an outcome GitHub does not document give
+// fail, and cancelled and skipped give could_not_run (R4). A check of the job that
+// the file does not list gets no result, and a listed id that is no check of the job gets a line
+// that says why and no call. For each pass, fail and could_not_run it runs
 //
 //	<dispatch-cli> result --project <key> --check <id> --verdict <outcome> --commit <sha> --observed-file -
 //
-// with what the test wrote, as specgraph.TestOutcome.Output holds it, whole on the command's
+// with what the test wrote, as specgraph.TestOutcome.Output holds it, or, for an outcomes file,
+// the check's line of it, whole on the command's
 // standard input, so no text of a test reaches the argument list, where one that starts with "-"
 // would read as a flag. The reporter cuts nothing: the dispatch command is the one cut, which
 // keeps the start and the end of a text longer than a result keeps, with a note between them, and
 // sends a NUL as U+FFFD. <dispatch-cli> is split at white space, with no quoting, and is
 // "dispatch" when the flag is left out. A skip, a test the report does not hold and a test that
-// ran twice get no call. A test of a package that go test replayed from its test cache gets the
-// call of the outcome go test replayed, since that reuse counts as a run at the commit (The Spec
-// R48). Each run writes its results again: a second run of the step at one
+// ran twice, in one file or in two, get no call. A test of a package that go test replayed from
+// its test cache gets the call of the outcome go test replayed, since that reuse counts as a run
+// at the commit (The Spec R48). Each run writes its results again: a second run of the step at one
 // commit stores a second result of each check, and Dispatch keeps each and decides the state from
 // all of them. At one commit, a pass and a failure of one check make its state unknown, and a
 // later pass does not end the report of the failure (R7).
 //
-// It prints one JSON line on standard output for each check of the job, in the tree's order:
-// {"check","test","outcome","exit","result_id","why"}. exit is the command's exit status, -1 when
-// it could not start or a signal ended it, and null for a check with no call. result_id is the id
-// of the stored result, the one part of a stored call's output that it reads and prints, since
-// Dispatch answers the row itself (`dispatch results --project`). A write that landed with its
+// It prints one JSON line on standard output for each check of the job, in the tree's order, and
+// then, for an outcomes file, one for each listed id that is no check of the job, in the file's:
+// {"check","test","outcome","exit","result_id","why"}, and "stored" on the line of each check due
+// a call and of each test that two of the files hold. exit is the command's exit status, -1 when
+// it could not start, a signal ended it or the call was not made for want of a new token (below),
+// or when two of the files hold the test, and null for a check due no call. stored says
+// whether the call stored the result. result_id is
+// the id of the stored result, the one part of a stored call's output that it reads and prints,
+// since Dispatch answers the row itself (`dispatch results --project`). A write that landed with its
 // answer lost, which the command prints as {"landed_without_answer":"<code>"} with exit 0, is a
 // stored result whose id is unknown: its result_id is empty and why says so. why says why a check
 // got no call, and holds what the command printed on both streams when a call failed: the command
@@ -50,17 +90,30 @@
 // whatever it holds), is a failed call whose why names the code, and it is never read as a stored
 // result: it may be stored, and a second run of the step is safe, since Dispatch keeps each
 // result. Each why holds "[redacted]", the dispatch command's own mark for a token it took out of a
-// text, in place of each copy of the value of DISPATCH_RESULTS_TOKEN, the result grant's
-// placeholder, that the command printed (withoutToken): the runner masks the placeholder in the
-// log alone, and the action keeps each line in a file too.
+// text, in place of each copy that the command printed of each value DISPATCH_RESULTS_TOKEN held in
+// the run, the job's own GitHub Actions token, each new one (below), or the result grant's
+// placeholder (jobToken.redact): the runner masks a token in the log alone, and the action keeps
+// each line in a file too.
 //
-// The action runs it under `agent-secrets result-grant`, which trades the job's own GitHub token
-// for the placeholder of a result grant and gives it to the reporter's environment, and so to
-// each dispatch command it runs, in DISPATCH_RESULTS_TOKEN, with the settings of the broker's
-// airlock proxy; the airlock puts the run's results token in its place. The reporter reads no
-// broker setting and makes no exchange: it hands its environment to the command as it is, less
-// ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN (oidcRequest), which the command
-// does not read. The grant lasts at most 15 minutes from
+// The action gives the reporter's environment, and so each dispatch command it runs, the job's
+// own GitHub Actions OIDC token in DISPATCH_RESULTS_TOKEN, which the command presents as its
+// bearer, and DISPATCH_URL. That token lives five minutes, and a run of many calls, or of calls that
+// wait out the retries of their bound, outlasts it: so before each call that the token held, read
+// as a JWT, would not outlast by callBound and renewMargin, the reporter asks GitHub's token
+// endpoint of the job, ACTIONS_ID_TOKEN_REQUEST_URL with ACTIONS_ID_TOKEN_REQUEST_TOKEN as its
+// bearer, for a new
+// token of the audience the action gives it in DISPATCH_RESULTS_AUDIENCE, the config's, writes
+// `::add-mask::<token>` on standard error, and hands the new token to that call and every later one
+// (jobToken.forCall). Where that request fails, the check gets no call, its line has exit -1,
+// stored false and a why that names the token endpoint and the cause, and a later check's call asks
+// again. Run under `agent-secrets result-grant` instead, which trades the
+// job's own GitHub token for the placeholder of a result grant, the variable holds that
+// placeholder, which reads as no JWT and is never renewed, with the settings of the broker's
+// airlock proxy, and the airlock puts the run's results token in its place. The reporter reads no
+// broker setting and makes no exchange: it hands its environment to the command as it is but for
+// a new token, less ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN (oidcRequest),
+// which the command does not read. Under the airlock,
+// the grant lasts at most 15 minutes from
 // the step's start, and the airlock refuses each write after its end with its code GRANT_NOT_LIVE,
 // at the CONNECT and inside an open tunnel, which the command prints as the airlock_refused
 // line's code; so does a broker of another results entry than the one that made the grant. The
@@ -80,15 +133,18 @@
 // the line starts no workflow command of a runner's log. Every other line goes to standard error
 // through runnerlog.Say with the prefix
 // "ci-report: ", ending with "<n> checks of <dir> at <sha> name job <job>; <n> results written,
-// <n> calls failed".
+// <n> calls failed", then "; <n> tests ran in two reports" where two of the files hold a test of a
+// check, or, for a check run that maps to no job, with the line that says why.
 //
-// It exits as help names: 0 when each call stored its result, 1 when a call failed or a line could
+// It exits as help names: 0 when each call stored its result, 1 when a call failed or was not made
+// for want of a new token, two of the files hold a test of a check, or a line could
 // not be written, and 2, with no call, for arguments it does not take, a commit it cannot read, a
-// spec directory or a report it cannot read, and a tree that Judge refuses or that is over
-// notes.CheckSet's or notes.MaxFileSize's bound, which never reaches Judge. A line that cannot be
-// written ends the run: each result stored before it stays stored, and no later check gets a call.
-// For a refused tree it writes each problem with its file and line, the first one first, as
-// Dispatch names that first one when it refuses a result of the tree.
+// spec directory, a report, an outcomes file or a workflow file it cannot read, and a tree that
+// Judge refuses or that
+// is over notes.CheckSet's or notes.MaxFileSize's bound, which never reaches Judge. A line that
+// cannot be written ends the run: each result stored before it stays stored, and no later check
+// gets a call. For a refused tree it writes each problem with its file and line, the first one
+// first, as Dispatch names that first one when it refuses a result of the tree.
 package main
 
 import (
@@ -99,6 +155,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -111,31 +168,43 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/checkrunjob"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 	"github.com/sjawhar/envoy/internal/dispatch/specreport"
 	"github.com/sjawhar/envoy/internal/runnerlog"
 )
 
-const usage = `usage: ci-report --dir <dir> --job <job> --report <file> --project <key> [--dispatch-cli <argv>]`
+const usage = `usage: ci-report --dir <dir> --job <job> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
+       ci-report --dir <dir> --check-run-name <name> --workflow <file> [--caller-workflow <file>] (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]`
 
 // help is what -h prints after the usage, from a blank line on.
 const help = `
 
 ci-report writes one result to Dispatch, with <argv> result --project, for each check of the
-spec files in <dir> whose job is <job> and whose test ran in the go test -json report <file>.
-It reads the spec files at the commit of the checkout (git rev-parse HEAD), through git, and
-never the files of the working tree. A second run writes each result again, and Dispatch keeps
-each result and decides the state from all of them.
+spec files in <dir> whose job is <job>, or the job of the check run <name> by the jobs of the
+workflow file <file> that the job ran, after the name of the caller workflow file's job that
+calls ci.yaml where --caller-workflow names that file, and whose test ran in the go test -json reports <file>,
+one --report for each file, read each on its own and joined in the order given (a test that
+two of them hold gets no result, and its line has stored false and names both files, so the
+run exits 1; two runs in one file get no result), or whose outcome the outcomes file <file>
+lists, one line <check id>=<step outcome> each: success gives pass, failure and an outcome
+GitHub does not document give fail, and cancelled and skipped give could_not_run.
+It reads the spec files at the commit <sha>, or at the commit of the checkout (git rev-parse
+HEAD), through git, and never the files of the working tree. A second run writes each result
+again, and Dispatch keeps each result and decides the state from all of them.
 At one commit, a pass and a failure of one check make its state unknown,
 and a later pass does not end the report of the failure (R7).
 
 Exit status:
-  0  each call stored its result, or no check of the job had a test that ran
+  0  each call stored its result, or no check of the job had a test that ran or a listed
+     outcome, or the check run maps to no job
   1  a call of the dispatch command failed, or a line could not be written on standard
-     output: each result stored before it stays stored, and no later check gets a call
-  2  no call was made: an argument it does not take, or a commit, a spec directory, a report
-     or a tree of spec files that it cannot read, that is over a bound of the spec set, or
-     that the graph logic refuses`
+     output: each result stored before it stays stored, and no later check gets a call;
+     a call not made for want of a new token of the job is a failed call, and a test that
+     two of the reports hold fails the run
+  2  no call was made: an argument it does not take, a workflow file it cannot read, or a
+     commit, a spec directory, a report, an outcomes file or a tree of spec files that it
+     cannot read, that is over a bound of the spec set, or that the graph logic refuses`
 
 // prefix is the fixed text that starts every line the command prints but the usage and the JSON
 // lines.
@@ -144,7 +213,9 @@ const prefix = "ci-report: "
 // commitSHA is the form of the commit a result is for, as Dispatch takes it: 40 lowercase hex.
 var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// checkLine is the JSON line printed for one check.
+// checkLine is the JSON line printed for one check. Stored is set on the line of each check due a
+// call, so a reader tells a failed call that exited 0 from a write that landed with its id
+// unknown without reading Why, and on the line of a test that two of the files hold.
 type checkLine struct {
 	Check    string `json:"check"`
 	Test     string `json:"test"`
@@ -152,6 +223,7 @@ type checkLine struct {
 	Exit     *int   `json:"exit"`
 	ResultID string `json:"result_id"`
 	Why      string `json:"why"`
+	Stored   *bool  `json:"stored,omitempty"`
 }
 
 func main() {
@@ -163,11 +235,31 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("ci-report", flag.ContinueOnError)
 	dirFlag := flags.String("dir", "", "the directory of spec files")
 	job := flags.String("job", "", "the job whose checks to report")
-	reportFlag := flags.String("report", "", "the job's go test -json report")
+	checkRun := flags.String("check-run-name", "", "the name of the job's check run, whose job's checks to report, in place of --job")
+	workflowFlag := flags.String("workflow", "", "the workflow file that the job ran, with --check-run-name")
+	callerFlag := flags.String("caller-workflow", "", "the workflow file the run entered through, whose job that calls ci.yaml starts the check run's name, with --check-run-name")
+	var reports reportFiles
+	flags.Var(&reports, "report", "a go test -json file of the job, given once for each file")
+	outcomesFlag := flags.String("outcomes-file", "", "a file of one line <check id>=<step outcome> for each check, in place of --report")
+	commitFlag := flags.String("commit", "", "the commit the results are for, whose spec files it reads; the checkout's HEAD when left out")
 	project := flags.String("project", "", "the key of the Dispatch project the results are for")
 	cliFlag := flags.String("dispatch-cli", "dispatch", "the dispatch command, split at white space")
-	if code, ok := parse(flags, args, stderr, "dir", "job", "report", "project"); !ok {
+	if code, ok := parse(flags, args, stderr, "dir", "project"); !ok {
 		return code
+	}
+	if problem := checkrunjob.JobFlagsProblem(*job, *checkRun, *workflowFlag, *callerFlag); problem != "" {
+		say(stderr, "%s", problem)
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	if !oneSource(stderr, reports, *outcomesFlag) {
+		return 2
+	}
+	fromOutcomes := *outcomesFlag != ""
+	if *commitFlag != "" && !commitSHA.MatchString(*commitFlag) {
+		say(stderr, "--commit is a commit of 40 lowercase hex characters, not %q", *commitFlag)
+		fmt.Fprintln(stderr, usage)
+		return 2
 	}
 	cli := strings.Fields(*cliFlag)
 	if len(cli) == 0 {
@@ -180,7 +272,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		say(stderr, "%s: cannot be read: %s", *dirFlag, err)
 		return 2
 	}
-	commit, err := headCommit()
+	commit, from, err := resultCommit(*commitFlag)
 	if err != nil {
 		say(stderr, "%s", err)
 		return 2
@@ -189,25 +281,69 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if !set {
 		githubSHA = "not set"
 	}
-	say(stderr, "the commit is %s, which git rev-parse HEAD names; GITHUB_SHA is %s", commit, githubSHA)
+	say(stderr, "the commit is %s, which %s names; GITHUB_SHA is %s", commit, from, githubSHA)
 	tree, ok := readTree(stderr, dir, commit)
 	if !ok {
 		return 2
 	}
-	ran, err := loadReport(*reportFlag)
+	var ran []specgraph.TestOutcome
+	var files []reportFile
+	var listed []listedOutcome
+	if fromOutcomes {
+		listed, err = loadOutcomes(*outcomesFlag)
+	} else {
+		ran, files, err = loadReports(reports)
+	}
 	if err != nil {
 		say(stderr, "%s", err)
 		return 2
 	}
 
-	planned := specreport.PlanReports(tree, *job, ran)
+	if *checkRun != "" {
+		content, workflow, err := checkrunjob.ReadWorkflowFile(*workflowFlag)
+		if err != nil {
+			say(stderr, "%s", err)
+			return 2
+		}
+		jobs := checkrunjob.ReadJobs(content)
+		if *callerFlag != "" {
+			callerContent, _, readErr := checkrunjob.ReadWorkflowFile(*callerFlag)
+			if readErr != nil {
+				say(stderr, "%s", readErr)
+				return 2
+			}
+			*job, err = checkrunjob.JobOfCalled(*checkRun, checkrunjob.ReadCaller(callerContent), jobs)
+		} else {
+			*job, err = checkrunjob.JobOf(*checkRun, jobs)
+		}
+		if err != nil {
+			say(stderr, "%s: the check run %q is a run of no job of this file: %s; so no check of %s at %s is its job's, and no result is written", workflow, *checkRun, err, dir, commit)
+			return 0
+		}
+		say(stderr, "the check run %q is a run of the job %q, as %s says", *checkRun, *job, workflow)
+	}
+	var planned []specreport.Planned
+	var named int
+	if fromOutcomes {
+		planned, named = planOutcomes(tree, *job, listed)
+	} else {
+		planned = specreport.PlanReports(tree, *job, ran)
+		named = len(planned)
+	}
 	calls := caller{cli: cli, project: *project, commit: commit, env: callEnv(os.Environ()), bound: callBound, waitDelay: callWaitDelay}
-	written, failed, token := 0, 0, os.Getenv(resultsToken)
+	token := newJobToken(os.Getenv, http.DefaultClient)
+	written, failed, twice := 0, 0, 0
 	for _, p := range planned {
 		l := checkLine{Check: p.Check, Test: p.Test, Outcome: p.Outcome, Why: p.Why}
 		if specreport.Recorded(p.Outcome) {
-			code, id, why, stored := calls.record(p)
-			l.Exit, l.ResultID = &code, id
+			code, id, why, stored := -1, "", "", false
+			if env, err := token.forCall(calls.env, time.Now(), stderr); err != nil {
+				why = err.Error()
+			} else {
+				calls.env = env
+				code, id, why, stored = calls.record(p)
+			}
+			l.Exit, l.ResultID, l.Stored = &code, id, &stored
 			if why != "" {
 				l.Why = why
 			}
@@ -216,15 +352,26 @@ func run(args []string, stdout, stderr io.Writer) int {
 			} else {
 				failed++
 			}
+		} else if p.Outcome == "two_tests" {
+			if held := holders(tree, p.Check, files); len(held) > 1 {
+				code, stored := -1, false
+				l.Exit, l.Stored = &code, &stored
+				l.Why = fmt.Sprintf("the test %s ran in %d reports of this job's leg, %s; Dispatch keys a result by job and leg and not by the target, run, shard or attempt a file holds, so no result is written", p.Test, len(held), strings.Join(held, ", "))
+				twice++
+			}
 		}
-		l.Why = withoutToken(l.Why, token)
+		l.Why = token.redact(l.Why)
 		if err := writeLine(stdout, l); err != nil {
 			say(stderr, "%s: the line cannot be written: %s; no later check gets a call; %d results written, %d calls failed", p.Check, err, written, failed)
 			return 1
 		}
 	}
-	say(stderr, "%d checks of %s at %s name job %s; %d results written, %d calls failed", len(planned), dir, commit, *job, written, failed)
-	if failed > 0 {
+	inTwo := ""
+	if twice > 0 {
+		inTwo = fmt.Sprintf("; %d tests ran in two reports", twice)
+	}
+	say(stderr, "%d checks of %s at %s name job %s; %d results written, %d calls failed%s", named, dir, commit, *job, written, failed, inTwo)
+	if failed > 0 || twice > 0 {
 		return 1
 	}
 	return 0
@@ -260,6 +407,51 @@ func parse(flags *flag.FlagSet, args []string, stderr io.Writer, required ...str
 	}
 	fmt.Fprintln(stderr, usage)
 	return 2, false
+}
+
+// oneSource reports whether the flags give the job's outcomes one way: --report, once or more, or
+// --outcomes-file. Where they do not, it writes the line that says why and the usage, as run does
+// for a problem of the job's flags (checkrunjob.JobFlagsProblem); a run that gives neither reads
+// as one with no --report.
+func oneSource(stderr io.Writer, reports []string, outcomes string) bool {
+	switch {
+	case len(reports) > 0 && outcomes != "":
+		say(stderr, "takes --report or --outcomes-file, and not both")
+	case len(reports) == 0 && outcomes == "":
+		say(stderr, "--report is required")
+	default:
+		return true
+	}
+	fmt.Fprintln(stderr, usage)
+	return false
+}
+
+// reportFiles is the value of --report: the job's go test -json files, in the order the flags give
+// them. A value that is empty names no file and adds none, so a step that passes the flag from an
+// empty variable gives no --report, as parse reads a required flag given empty.
+type reportFiles []string
+
+func (r *reportFiles) String() string { return strings.Join(*r, " ") }
+
+func (r *reportFiles) Set(path string) error {
+	if path != "" {
+		*r = append(*r, path)
+	}
+	return nil
+}
+
+// resultCommit is the commit the results are for and what names it: given, --commit's value,
+// which the checkout must hold, since the spec files are read from it through git; else the
+// checkout's own (headCommit).
+func resultCommit(given string) (commit, from string, err error) {
+	if given == "" {
+		commit, err = headCommit()
+		return commit, "git rev-parse HEAD", err
+	}
+	if _, err := runGit(nil, "cat-file", "-e", given+"^{commit}"); err != nil {
+		return "", "", fmt.Errorf("--commit %s is no commit the checkout holds, so its spec files cannot be read: %w", given, err)
+	}
+	return given, "--commit", nil
 }
 
 // headCommit is the commit `git rev-parse HEAD` names in the working directory.
@@ -314,6 +506,53 @@ func readTree(stderr io.Writer, dir, commit string) (specgraph.Tree, bool) {
 	return specgraph.Tree{}, false
 }
 
+// reportFile is one --report file: its base name and its outcomes, as loadReport reads them.
+type reportFile struct {
+	name     string
+	outcomes []specgraph.TestOutcome
+}
+
+// loadReports is the outcomes of the go test -json files at paths, each read on its own by
+// loadReport, joined in the order of paths, and each file with its own outcomes, in the order of
+// paths and each path once. A test that ran in two of the files is two entries, which
+// specreport.PlanReports reads as two runs of one test, as it reads two in one file.
+func loadReports(paths []string) ([]specgraph.TestOutcome, []reportFile, error) {
+	var ran []specgraph.TestOutcome
+	var files []reportFile
+	for i, path := range paths {
+		outcomes, err := loadReport(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		ran = append(ran, outcomes...)
+		if !slices.Contains(paths[:i], path) {
+			files = append(files, reportFile{name: filepath.Base(path), outcomes: outcomes})
+		}
+	}
+	return ran, files, nil
+}
+
+// holders is the base name of each of files that holds a run of the test of the check id of
+// tree, in the order of files, as specgraph.MatchTests matches a check's test, the rule
+// specreport.PlanReports reads the joined outcomes by: a go check's test by its package and name,
+// a models check's property by its package models:<model id> and its name.
+func holders(tree specgraph.Tree, id string, files []reportFile) []string {
+	for i := range tree.Checks {
+		check := &tree.Checks[i]
+		if check.ID != id || check.Test == nil {
+			continue
+		}
+		var names []string
+		for _, f := range files {
+			if matched, err := specgraph.MatchTests(*check.Test, f.outcomes); err == nil && len(matched) > 0 {
+				names = append(names, f.name)
+			}
+		}
+		return names
+	}
+	return nil
+}
+
 // loadReport is the go test -json report at path, as specgraph.ReadGoTestJSON reads it. A report
 // that holds anything but events is an error, so an unreadable report never reads as a run of no
 // tests.
@@ -345,12 +584,12 @@ const callBound = contracts.SpecCheckResultBound + 15*time.Second
 // (exec.Cmd.WaitDelay).
 const callWaitDelay = 5 * time.Second
 
-// oidcRequest names the variables of GitHub's OIDC token request. `agent-secrets result-grant`
-// gives its command neither (oidcRequestVars in packages/envoy/cmd/cipher), so under the action
-// the reporter gets neither; the reporter drops them too, so the dispatch command gets neither
-// whatever runs the reporter. The command writes with DISPATCH_URL and DISPATCH_RESULTS_TOKEN and
-// reads neither of these (packages/envoy-client/src/dispatch-config.ts), and without them it
-// cannot ask GitHub for the job's token.
+// oidcRequest names the variables of GitHub's OIDC token request, which the action's step holds
+// in a job with `id-token: write`, and which `agent-secrets result-grant` gives its command
+// neither of (oidcRequestVars in packages/envoy/cmd/cipher). The reporter reads them alone, to ask
+// for a new token of the job (jobToken), and drops them, so the dispatch command gets neither
+// whatever runs the reporter: the command writes with DISPATCH_URL and DISPATCH_RESULTS_TOKEN and
+// reads neither of these (packages/envoy-client/src/dispatch-config.ts).
 var oidcRequest = []string{"ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"}
 
 // callEnv is environ, the reporter's environment, without the variables oidcRequest names.
@@ -458,15 +697,17 @@ func printed(stderr, stdout string) string {
 	return strings.TrimSpace(strings.TrimSpace(stderr) + "\n" + strings.TrimSpace(stdout))
 }
 
-// resultsToken names the variable that holds the result grant's placeholder, which the reporter
-// hands to each dispatch command in its environment, and with which the command writes.
+// resultsToken names the variable that holds the job's results credential, its own GitHub Actions
+// token or the result grant's placeholder, which the reporter hands to each dispatch command in
+// its environment, with a new token of the job in place of one that would not outlast a call
+// (jobToken), and with which the command writes.
 const resultsToken = "DISPATCH_RESULTS_TOKEN"
 
-// redacted is what a why holds in place of the value of resultsToken: the dispatch command's own
+// redacted is what a why holds in place of a value of resultsToken: the dispatch command's own
 // mark for a token it took out of a text (REDACTED in packages/envoy-client/src/excerpt.ts).
 const redacted = "[redacted]"
 
-// withoutToken is why with redacted in place of each copy of token, the value of resultsToken.
+// withoutToken is why with redacted in place of each copy of token, a value of resultsToken.
 // An empty token is why as it is: an empty text is no credential, and strings.ReplaceAll would
 // put redacted between every two characters.
 func withoutToken(why, token string) string {

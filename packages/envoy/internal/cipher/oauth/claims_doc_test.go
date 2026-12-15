@@ -203,7 +203,7 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 		},
 	}, {
 		tokenType: oauthwire.SubjectTokenTypeGitHub,
-		session:   github.ResultSession(claimsRepository, claimsResultsWorkflow),
+		session:   oauthwire.ResultSession(claimsRepository, claimsResultsWorkflow),
 		requested: oauthwire.TokenTypeProxyPlaceholder,
 		token: map[string]any{
 			"aud":                claimsGitHubAudience,

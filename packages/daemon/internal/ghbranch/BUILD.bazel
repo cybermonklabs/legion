@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "ghbranch.go",
         "merge.go",
+        "pull.go",
         "refusal.go",
         "reset.go",
     ],
@@ -23,6 +24,7 @@ go_test(
         "ghbranch_test.go",
         "main_test.go",
         "merge_test.go",
+        "pull_test.go",
         "refusal_test.go",
         "reset_test.go",
     ],

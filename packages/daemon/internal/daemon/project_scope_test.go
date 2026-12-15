@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -68,7 +69,7 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 			base = max(base, slot.Index+1)
 		}
 		for _, issue := range []record.Issue{root(running, "in_progress", "a"), root(stale, "backlog", "b"), root(waiting, "todo", "0")} {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 				return err
 			}
 		}
@@ -235,7 +236,7 @@ func TestTheProjectsRecordsReadNoRecordOfAnotherProjectsIssue(t *testing.T) {
 			of("OTHERPROJECT", "OTHERPROJECT-2", "OTHERPROJECT-1", "in_progress", phase.Implementing),
 			queued("OTHERPROJECT", "OTHERPROJECT-3"),
 		} {
-			if err := raw.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, raw, issue, issue.Phase); err != nil {
 				return err
 			}
 		}
@@ -557,7 +558,7 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 	gated := func(t *testing.T, project, key string) {
 		t.Helper()
 		write(t, func(tx pgx.Tx) error {
-			if err := raw.PutIssue(ctx, tx, record.Issue{Key: key, Tree: key, Project: project, Title: key, Phase: phase.Admitted, Generation: 1,
+			if err := recordtest.WriteIssue(ctx, tx, raw, record.Issue{Key: key, Tree: key, Project: project, Title: key, Phase: phase.Admitted, Generation: 1,
 				Status: "todo", DispatchStatus: "todo", Rank: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}); err != nil {
 				return err
 			}
@@ -643,7 +644,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 			issue record.Issue
 			pr    record.PullRequest
 		}{{ownIssue, ownPR}, {theirIssue, theirPR}} {
-			if err := raw.PutIssue(ctx, tx, seed.issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, raw, seed.issue, phase.Merging); err != nil {
 				return err
 			}
 			if err := raw.PutPullRequest(ctx, tx, seed.pr); err != nil {
@@ -726,8 +727,11 @@ func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 		t.Helper()
 		var refusal *intake.Refusal
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			refusal, _, err = engine.SignOffRefusal(ctx, tx, intake.SignOff{Issue: "LEGION-1", By: architectTopicToken(t, "LEGION-1"), Generation: 1})
+			entry, err := openStepNow(ctx, tx, raw, "LEGION-1")
+			if err != nil {
+				return err
+			}
+			refusal, _, err = engine.SignOffRefusal(ctx, tx, intake.SignOff{Issue: "LEGION-1", By: architectTopicToken(t, "LEGION-1"), Generation: 1, Entry: entry})
 			return err
 		}); err != nil {
 			t.Fatalf("judge the sign-off of LEGION-1: %v", err)
@@ -737,7 +741,16 @@ func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 	if refusal := judged(); refusal == nil || refusal.Code != "SIGNOFF_RESTING_ROOT_IN_WORKFLOW" || !strings.Contains(refusal.Message, "OTHR-2") {
 		t.Fatalf("the sign-off of LEGION-1 while OTHR-2 rests on it = %+v, want SIGNOFF_RESTING_ROOT_IN_WORKFLOW naming OTHR-2", refusal)
 	}
-	if _, err := pool.Exec(ctx, "update issues set phase = $2, status = 'done', dispatch_status = 'done' where key = $1", "OTHR-2", string(phase.Done)); err != nil {
+	// OTHR-2 closes as its own daemon's merge leaves it: done, on the rows its run wrote (seedIssueAt).
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		resting, err := raw.Issue(ctx, tx, "OTHR-2")
+		if err != nil || resting == nil {
+			return fmt.Errorf("read OTHR-2: %v (recorded %t)", err, resting != nil)
+		}
+		resting.Status, resting.DispatchStatus = "done", "done"
+		_, err = seedIssueAt(ctx, tx, raw, *resting, phase.Done)
+		return err
+	}); err != nil {
 		t.Fatalf("close OTHR-2: %v", err)
 	}
 	if refusal := judged(); refusal != nil {

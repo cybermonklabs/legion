@@ -27,7 +27,7 @@ only through data. Bazel reads the pin as no label, so this is how a change to i
 test, and its runfile is where a test that runs in the checkout finds the checkout
 (packages/envoy/testcheckout).
 
-go_test with `services` and no `tools` starts its servers in the target (rules_itest). It writes three targets:
+go_test with `services` starts its servers in the target (rules_itest). It writes three targets:
 `<name>_inner`, rules_go's go_test, tagged manual; `<name>_run`, an sh_test tagged manual that runs
 the inner binary (service-test-run.sh); and `<name>`, the service_test that starts the services,
 waits for their health checks and runs `<name>_run` with each server's URL in its environment.
@@ -37,15 +37,18 @@ the path of a pinned program a test starts itself, names a file of its runfiles.
 go_test and go_test_part take `tools`, the names of the tools (bazel/tools/defs.bzl) the test runs.
 Without services, a target that names tools is a with_tools_test of that name, which runs the
 go_test `<name>_inner` with them: the wrapper holds the tools' data and env and the target's tags,
-and runs as the target (its args, env, env_inherit, flaky, shard_count, size, timeout).
-`<name>_inner` holds everything else and keeps those run attributes too, so it reads as the
-go_test the target is without tools; its one tag is manual, so no wildcard runs it on its own.
+and runs as the target (its args, env, env_inherit, flaky, shard_count, size, timeout). It is
+tagged wraps-go-test, by which .github/actions/bazel-test reads its sh_test result as a Go test's:
+the wrapped binary writes the wrapper's own test.log. `<name>_inner` holds everything else and
+keeps those run attributes too, so it reads as the go_test the target is without tools; its one
+tag is manual, so no wildcard runs it on its own.
 With services, `<name>_run` holds the tools' data and env too, and service-test-run.sh runs the
 inner binary through bazel/tools/with-tools.sh, so the service_test still runs `<name>_run` and
 bazel/go/srcs.bzl still finds `<name>_inner` there. A go_test_part reads its base from
-`<of>_inner` when `of` names tools or services, and its tags from `of`. When data is omitted, a
-part takes the data of its base; an explicit data list replaces it, with all_files and bazel_pins
-added. Tool activation is per target: a part runs only the tools it names.
+`<of>_inner` when `of` names tools or services, and its tags from `of` except wraps-go-test,
+which belongs to the target. When data is omitted, a part takes the data of its base; an explicit
+data list replaces it, with all_files and bazel_pins added. Tool activation is per target: a part
+runs only the tools it names.
 
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 """
@@ -229,6 +232,11 @@ def _wrapped(name):
 # executable only, so the wrapped binary runs with the wrapper's args, given once.
 _RUN_ATTRS = ["args", "env", "env_inherit", "flaky", "shard_count", "size", "timeout", "visibility"]
 
+# The tag of the with_tools_test of a Go test. .github/actions/bazel-test converts the test.log of an
+# sh_test's result into Go test events only where its target carries this tag, since any other
+# sh_test may run anything.
+_WRAPS_GO_TEST = "wraps-go-test"
+
 # go test passes -test.paniconexit0 to each test binary and rules_go's go_test does not, so a test
 # that calls os.Exit(0) before its tests end would pass. It comes first, as go test puts it, since
 # Go stops reading flags at the first argument that is not one.
@@ -236,7 +244,8 @@ _PANIC_ON_EXIT0 = ["-test.paniconexit0"]
 
 def _go_test_with_tools(name, data, tags, tools, cacheable, kwargs):
     """Declares the go_test _wrapped(name), tagged manual alone, and the test name: the
-    with_tools_test that runs it with tools, the tags and the run attributes of kwargs."""
+    with_tools_test that runs it with tools, the tags, _WRAPS_GO_TEST and the run attributes of
+    kwargs."""
     _go_test(name = _wrapped(name), data = data, tags = ["manual"], **kwargs)
     run = {attr: kwargs[attr] for attr in _RUN_ATTRS if attr in kwargs}
 
@@ -248,7 +257,7 @@ def _go_test_with_tools(name, data, tags, tools, cacheable, kwargs):
         name = name,
         test = ":" + _wrapped(name),
         tools = tools,
-        tags = tags,
+        tags = [tag for tag in tags if tag != _WRAPS_GO_TEST] + [_WRAPS_GO_TEST],
         cacheable = cacheable,
         **run
     )
@@ -373,9 +382,13 @@ def anchored(names):
 
 # The attributes a part takes from `of` unless the part gives its own: what its tests read and
 # need from the runner (env, the variables it inherits, x_defs stamps) and how long and where they
-# may run (size, timeout, and tags). A part's tests are some of `of`'s, so each holds for them as
-# it holds for `of`.
+# may run (size, timeout, and tags but _OWN_TAGS). A part's tests are some of `of`'s, so each holds
+# for them as it holds for `of`.
 _PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout"]
+
+# The tags a part never takes from `of`: _WRAPS_GO_TEST, which a tools wrapper adds to its own
+# target.
+_OWN_TAGS = [_WRAPS_GO_TEST]
 
 def _part_base(name, of):
     """The go_test of `of`, its public tags, its services and its job_services. A tools or
@@ -401,11 +414,11 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, ser
     A test group of a package: `of` passes the complementary `-test.skip`, so a test added later
     lands in `of`. Gazelle writes `of`, and the part follows each change of it with no edit.
 
-    The part inherits `of`'s env, env_inherit, x_defs, gc_goopts, size, timeout and tags unless it
-    gives its own. When data is omitted, it takes the data of `of`'s go_test; explicit data
-    replaces it, with all_files and //:bazel_pins added. Where `of` names tools or services, these
-    are its `<of>_inner`'s but for its tags, which are `of`'s. Tools are per target: a part runs
-    only the tools it names.
+    The part inherits `of`'s env, env_inherit, x_defs, gc_goopts, size, timeout and tags (but
+    wraps-go-test) unless it gives its own. When data is omitted, it takes the data of `of`'s
+    go_test; explicit data replaces it, with all_files and //:bazel_pins added. Where `of` names
+    tools or services, these are its `<of>_inner`'s but for its tags, which are `of`'s. Tools are
+    per target: a part runs only the tools it names.
 
     The part starts the services part_services gives it: its own (`services`, as go_test takes
     them) where it names them, none where it is tagged NO_TEST_SERVICES, else `of`'s. A part whose
@@ -420,7 +433,7 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, ser
         # of a go_test `of`, whose sandbox exits it takes as well, so test_tags gives external back
         # where they still call for it. An owner's service_test keeps no sandbox exit to read it
         # from, so a part of an owner keeps its external. An external supplied on the part stays.
-        tags = [tag for tag in base_tags if not (cacheable and tag == "external" and not of_services)]
+        tags = [tag for tag in base_tags if tag not in _OWN_TAGS and not (cacheable and tag == "external" and not of_services)]
     inherited = []
     for attr in _PART_INHERITS:
         if attr not in kwargs and base.get(attr):

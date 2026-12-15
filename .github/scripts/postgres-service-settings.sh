@@ -34,9 +34,8 @@
 # script: postgres exits, and the job fails in "Initialize containers".
 #
 # Why the workflow revision: a service's `command:` line is in the workflow file that defines its
-# job, and that file need not be at the commit the job checked out. A push run of a branch runs
-# ci-results-push.yaml, which calls cybermonklabs/legion/.github/workflows/ci-results.yaml@main, so
-# ci-results' go-checks job starts its service on main's command line while its checkout, and this
+# job, and that file need not be at the commit the job checked out. A job of main's workflow file
+# that checks out a branch starts its service on main's command line while its checkout, and this
 # file in it, is the branch's: a branch that changes this list would fail that job against main's
 # server. So each read-back step sets, in its own `env:`, WORKFLOW_REPOSITORY to
 # `${{ job.workflow_repository }}` and WORKFLOW_SHA to `${{ job.workflow_sha }}`, the repository
@@ -49,8 +48,8 @@
 # job already runs that revision's workflow file. The /dev/shm size stays this copy's own
 # constant, since --command prints only the server's settings.
 #
-# Why variables and not arguments: that same push run runs main's step on the branch's copy of
-# this file, and a branch that has not merged main since the variables came holds a copy that
+# Why variables and not arguments: such a job runs main's step on the branch's copy of this
+# file, and a branch that has not merged main since the variables came holds a copy that
 # takes exactly two arguments and exits 1 on more. Such a copy ignores both variables and holds
 # the server to its own list, as it did before them. A value in `env:` also reaches the script as
 # data rather than as text of the step's shell line (docs.github.com, "Secure use reference", "Use
@@ -72,8 +71,8 @@
 #     the copy and another at the drop, and with fsync on each checkpoint waits for the disk.
 #     daemon-go-race's command at 2b43effb in one 4-CPU pod with this image beside it
 #     (dispatch://INFRA-1075): internal/daemon 586.6 s with them on, 261.7 s and 281.3 s off.
-#   max_connections = 1038. The Dispatch lanes need testlimits.FullSizeServerConnections plus the
-#     superuser reserve of 3 (1028 + 3 = 1031 at this writing), which
+#   max_connections = 1039. The Dispatch lanes need testlimits.FullSizeServerConnections plus the
+#     superuser reserve of 3 (1036 + 3 = 1039 at this writing), which
 #     .github/scripts/pg-connection-ceiling.sh checks against the server in each such job. That
 #     sum bounds what eight Dispatch processes may open; they open far fewer: cmd/dispatch with
 #     eight at once peaked at 182 and 184 client backends in one pod (and 109 and 133 with four).
@@ -147,7 +146,7 @@ shopt -s inherit_errexit
 
 # The server's command line, setting by setting, as `show` reports each one. A step that names
 # another workflow revision has the server held to that revision's list in its place.
-settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1038 max_prepared_transactions=10 pg_textsearch.compress_segments=off)
+settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1039 max_prepared_transactions=10 pg_textsearch.compress_segments=off)
 # The service's --shm-size=1g, as docker inspect reports HostConfig.ShmSize.
 shm_size=1073741824
 

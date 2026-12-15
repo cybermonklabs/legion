@@ -5,6 +5,7 @@ go_test(
     srcs = [
         "base_hashes_test.go",
         "plan_test.go",
+        "plan_whole_once_test.go",
         "run_test.go",
     ],
     # base_hashes_test.go reads the checkout's rc and setup-bazel's scripts.

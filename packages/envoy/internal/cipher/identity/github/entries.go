@@ -33,9 +33,9 @@ type WorkflowEntry struct {
 // issue that CI proves and whose ci_check names the run's check run (POST
 // /api/v1/issues/{key}/results). Every field is required. The token a run is minted holds the
 // OAuth scope oauthwire.ScopeResults and the project scope exchange.ProjectScopeResults, acts for
-// Person, writes under ResultSession(Repository, Workflow), and carries the run (exchange.Claims.CI).
-// A resource server accepts such a token only where it asks to, and Dispatch serves it on the
-// routes its results list names and nowhere else.
+// Person, writes under oauthwire.ResultSession(Repository, Workflow), and carries the run
+// (exchange.Claims.CI). A resource server accepts such a token only where it asks to, and Dispatch
+// serves it on the routes its results list names and nowhere else.
 //
 // It is a list of its own, BROKER_EXCHANGE_RESULT_WORKFLOWS, for the reason the kubernetes
 // provider's read entries are one: a broker of a build that predates it reads none of its entries

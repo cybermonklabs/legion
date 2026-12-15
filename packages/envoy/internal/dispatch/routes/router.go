@@ -189,6 +189,11 @@ type AppContextOptions struct {
 	App                      *auth.AppConfig
 	GitHubAPIBase            string
 	OIDC                     api.ServiceTokenVerifier
+	// ActionsTokens verifies a CI job's own GitHub Actions OIDC token, nil where the deployment has
+	// no audience for one: its audiences are the canonical server URL and the served origins
+	// (resultsAudiences), not a setting of their own. cmd/dispatch builds it (actionsTokenVerifier).
+	// See api.DepsInput.
+	ActionsTokens *oidc.LazyVerifier
 	// GitHubRate is the process's one count of its calls to GitHub (cmd/dispatch makes it once,
 	// for the rate reading); see api.DepsInput.
 	GitHubRate *githubrate.Counter
@@ -249,6 +254,13 @@ type AppContextOptions struct {
 	// OutboxPublishes is that an outbox publishes this deployment's events (cmd/dispatch: every
 	// deployment but DISPATCH_NATS_DISABLED=1's); see api.Deps.OutboxPublishes.
 	OutboxPublishes bool
+	// CIRecords is the check states settler's reader of the listener's CI record bucket
+	// (cmd/dispatch: ciRecordReaders' settler reader), nil where the process has no NATS; see
+	// api.Deps.CIRecords.
+	CIRecords api.CIRecords
+	// CheckStatesCurrentHeadExpiry is on where NATS is on and no CI reconcile pass runs
+	// (cmd/dispatch: no GitHub App private key); see api.Deps.CheckStatesCurrentHeadExpiry.
+	CheckStatesCurrentHeadExpiry bool
 	// Metrics is the process's metrics registry (cmd/dispatch's /metrics); see api.Deps.Metrics.
 	Metrics *metrics.Registry
 	// AnswersLatency times the answers reads this process serves for the keyword fill's pause,
@@ -353,6 +365,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		GitHubAPIBase:            opts.GitHubAPIBase,
 		GitHubRate:               opts.GitHubRate,
 		OIDC:                     opts.OIDC,
+		ActionsTokens:            opts.ActionsTokens,
 		BrokerTokens:             opts.BrokerTokens,
 		AgentStream:              opts.AgentStream,
 		AgentPublisher:           opts.AgentPublisher,
@@ -370,6 +383,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
 		ListenerRosterUncached:   opts.ListenerRosterUncached,
 		OutboxPublishes:          opts.OutboxPublishes,
+		CIRecords:                opts.CIRecords,
 		Metrics:                  opts.Metrics,
 		AnswersLatency:           opts.AnswersLatency,
 		DashboardEntry:           opts.DashboardEntry,
@@ -377,6 +391,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		QuestionMapETagKeys:      opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
 		DashboardAssets:          dashboardAssets,
 		ParentStatusRule:         opts.ParentStatusRule,
+
+		CheckStatesCurrentHeadExpiry: opts.CheckStatesCurrentHeadExpiry,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)

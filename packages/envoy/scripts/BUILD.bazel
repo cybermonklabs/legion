@@ -287,6 +287,7 @@ harness_test(
 # every package they import, test-only helpers among them (database_skips_go_srcs), and each
 # package's own files, its testdata among them; and bazel_patterns.py, which
 # database-skips-targets.py, run by control 7, imports.
+# The Envoy tree also supplies the counter's wildcard ./internal/cipher/... listing/test sources.
 harness_test(
     name = "database_skips_test",
     timeout = "long",
@@ -297,6 +298,7 @@ harness_test(
         ":files",
         "//:go_work",
         "//bazel:bazel_patterns.py",
+        "//packages/envoy:tree",
         "//packages/envoy/cmd/cipherd:all_files",
         "//packages/envoy/internal/cipher/api:all_files",
         "//packages/envoy/internal/dispatch/api:all_files",
@@ -560,6 +562,9 @@ exports_files(
 # yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing), so the rows
 # of both packages would all skip there, and forced-order.sh fails a package whose every
 # forced-order test skipped.
+# The forced-order targets inherit RUNNER_TEMP: forced-order.sh keeps its go test -json events
+# under it, where the job's results step reads them (.bazelrc's rule for a target that runs
+# outside the sandbox).
 # keep
 harness_test(
     name = "forced_order_daemon_test",
@@ -578,6 +583,7 @@ harness_test(
         "//packages/daemon/internal/testnats:all_files",
         "//packages/envoy/internal/testnats:all_files",
     ],
+    env_inherit = ["RUNNER_TEMP"],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -605,6 +611,7 @@ harness_test(
         "//packages/daemon/internal/testnats:all_files",
         "//packages/envoy/internal/testnats:all_files",
     ],
+    env_inherit = ["RUNNER_TEMP"],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -641,6 +648,7 @@ harness_test(
         "//packages/envoy/internal/testnats/hooktest:all_files",
         "//packages/envoy/internal/topology:all_files",
     ],
+    env_inherit = ["RUNNER_TEMP"],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -673,6 +681,7 @@ harness_test(
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
+    env_inherit = ["RUNNER_TEMP"],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -706,6 +715,7 @@ harness_test(
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
+    env_inherit = ["RUNNER_TEMP"],
     tags = [
         "no-sandbox",
         "requires-network",

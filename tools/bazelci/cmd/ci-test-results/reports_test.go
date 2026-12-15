@@ -220,7 +220,8 @@ func TestWrapperResultWithEventsOfAnotherPackageIsRefused(t *testing.T) {
 	})
 }
 
-// No producer keeps go-json events for an sh_test result: its Go test events are its own log.
+// An sh_test result binds only through its own log, which this reader converts itself, whatever
+// events a producer kept for it: the sh_test kind alone proves no Go test.
 func TestWrapperResultBindsOnlyThroughItsOwnLog(t *testing.T) {
 	t.Parallel()
 	requireRefused(t, bindingCase{kind: "sh_test rule", log: goTestLog, events: goTestEvents(apiPackage)},
