@@ -49,16 +49,16 @@
 #                          .bun-version pins), node, PostgreSQL, weed and Playwright's browsers
 #   install, contracts,    bun install --frozen-lockfile --ignore-scripts, build:dispatch in
 #   dashboard              packages/contracts and build:web in packages/dispatch, as CI's jobs
-#   verified-binaries      listener, fixturebuckets where the script builds it, and
-#                          dispatch-iap-e2e, by
-#                          .github/scripts/dispatch-browser-verified-github-binaries.sh where the
-#                          commit holds it, and by that script's lines where it does not; then
-#                          dispatch, dev-oidc-issuer and natsd, each built with CGO_ENABLED=0 as
-#                          //packages/envoy:dispatch_e2e_binaries builds them
-#   listener               the listener commit's envoy listener, which the cache profile runs, and,
-#                          where the Dispatch commit's e2e/run-github-listener.sh provisions the
-#                          stack's bus, the fixturebuckets beside it: the listener commit's own,
-#                          else the Dispatch commit's
+#   verified-binaries      dispatch, dev-oidc-issuer and natsd, cmd/dispatch's test binary as
+#                          dispatch-iap-e2e, and fixturebuckets where the commit holds its
+#                          command, each built with CGO_ENABLED=0 as
+#                          //packages/envoy:dispatch_e2e_binaries and
+#                          :dispatch_e2e_verified_github_binaries build them
+#   listener               the listener commit's envoy listener, which the cache profile runs,
+#                          built with CGO_ENABLED=0 as :dispatch_e2e_verified_github_binaries
+#                          builds it, and, where the Dispatch commit's e2e/run-github-listener.sh
+#                          provisions the stack's bus, the fixturebuckets beside it: the listener
+#                          commit's own, else the Dispatch commit's
 #   static-binaries        the ordinary profile's dispatch, dev-oidc-issuer, requestseed, natsd and
 #                          broker, each built with CGO_ENABLED=0 as
 #                          //packages/envoy:dispatch_e2e_binaries builds them
@@ -629,51 +629,45 @@ static_build() {
   CGO_ENABLED=0 go build -ldflags='-s -w' -o "$1" "${@:2}"
 }
 
-# verified_binaries builds, from packages/envoy, the binaries of the verified GitHub rows. The
-# listener, its fixturebuckets and dispatch-iap-e2e come from
-# .github/scripts/dispatch-browser-verified-github-binaries.sh, where this commit holds it, and from
-# that script's lines where it does not. A commit without the script
-# predates e2e/run-github-listener.sh's provisioning of the stack's bus, so its lines build no
-# fixturebuckets. The script gets every variable one of its versions reads, and an earlier version
-# also builds dispatch, dev-oidc-issuer and natsd into DISPATCH_E2E_BROKER_BIN_DIR with cgo on; so
-# those three are built after it, with static_build, and the rows run on them as Bazel builds them.
+# verified_binaries builds, from packages/envoy, the binaries of the verified GitHub rows with
+# CGO_ENABLED=0, as //packages/envoy:dispatch_e2e_binaries and
+# :dispatch_e2e_verified_github_binaries build them: dispatch, dev-oidc-issuer and natsd,
+# cmd/dispatch's test binary as dispatch-iap-e2e (its test-only entry is the signed-IAP server),
+# and fixturebuckets. A commit without ./internal/testnats/cmd/fixturebuckets predates
+# e2e/run-github-listener.sh's provisioning of the stack's bus, so none is built there.
 verified_binaries() {
   set -euo pipefail
-  local script=../../.github/scripts/dispatch-browser-verified-github-binaries.sh
   mkdir -p "$dgv_verified_dir"
-  if [ -f "$script" ]; then
-    echo "listener, fixturebuckets and dispatch-iap-e2e built by ${script#../../}"
-    DISPATCH_E2E_BROKER_BIN_DIR=$dgv_verified_dir DISPATCH_E2E_LISTENER_BIN=$dgv_verified_dir/listener \
-      DISPATCH_E2E_IAP_SERVER_BIN=$dgv_verified_dir/dispatch-iap-e2e bash "$script"
-  else
-    echo "this commit holds no ${script#../../}: listener and dispatch-iap-e2e built by its lines"
-    go build -o "$dgv_verified_dir/" ./cmd/listener
-    go test -c -o "$dgv_verified_dir/dispatch-iap-e2e" ./cmd/dispatch
-  fi
-  echo "dispatch, dev-oidc-issuer and natsd built with CGO_ENABLED=0"
   static_build "$dgv_verified_dir/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/testnats/cmd/natsd
+  CGO_ENABLED=0 go test -c -ldflags='-s -w' -o "$dgv_verified_dir/dispatch-iap-e2e" ./cmd/dispatch
+  if [ -d ./internal/testnats/cmd/fixturebuckets ]; then
+    static_build "$dgv_verified_dir/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+  else
+    echo "this commit holds no ./internal/testnats/cmd/fixturebuckets: none is built"
+  fi
   (cd "$dgv_verified_dir" && sha256sum ./*)
 }
 
 # listener_build DISPATCH_TREE DISPATCH_COMMIT builds, from the listener commit's packages/envoy, the
-# listener the cache profile runs (DISPATCH_E2E_LISTENER_BIN), with the plain go build the verified
-# binaries' script uses. Where the Dispatch commit's e2e/run-github-listener.sh provisions the
-# stack's bus, it puts the fixturebuckets that script runs beside the listener: built from the
-# listener commit where that commit holds the command, else copied from the Dispatch commit's
-# verified binaries (a listener of such a commit creates the buckets it copies itself), and refused
-# by name where neither holds one. Where that script provisions nothing, no fixturebuckets is placed.
+# listener the cache profile runs (DISPATCH_E2E_LISTENER_BIN), with CGO_ENABLED=0 as
+# :dispatch_e2e_verified_github_binaries builds it. Where the Dispatch commit's
+# e2e/run-github-listener.sh provisions the stack's bus, it puts the fixturebuckets that script runs
+# beside the listener: built from the listener commit where that commit holds the command, else
+# copied from the Dispatch commit's verified binaries (a listener of such a commit creates the
+# buckets it copies itself), and refused by name where neither holds one. Where that script
+# provisions nothing, no fixturebuckets is placed.
 listener_build() {
   set -euo pipefail
   local dispatch_tree=$1 dispatch_commit=$2 dir=${dgv_listener_bin%/*}
   mkdir -p "$dir"
-  go build -o "$dgv_listener_bin" ./cmd/listener
+  static_build "$dgv_listener_bin" ./cmd/listener
   sha256sum "$dgv_listener_bin"
   if ! grep -qs fixturebuckets "$dispatch_tree/packages/dispatch/e2e/run-github-listener.sh"; then
     echo "the Dispatch commit's e2e/run-github-listener.sh provisions no bus: no fixturebuckets is placed"
     return 0
   fi
   if [ -d ./internal/testnats/cmd/fixturebuckets ]; then
-    go build -o "$dir/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+    static_build "$dir/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
     echo "fixturebuckets: built from the listener commit"
   elif [ -x "$dgv_verified_dir/fixturebuckets" ]; then
     cp "$dgv_verified_dir/fixturebuckets" "$dir/fixturebuckets"

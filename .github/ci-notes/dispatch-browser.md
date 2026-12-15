@@ -124,7 +124,7 @@ The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multi
 The multiprocess, verified GitHub and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
 Its bound is 10 minutes, under the 11 those sections derive, and the embedder job's is 3 minutes, under the 4 its section derives: a change that only lowers a job's sum leaves its bound as it leaves its ceiling, and each bound is above its step's longest run plus 15 per cent.
 The multiprocess job's sum counts the fetch, the retention and the install steps at their budgets (2 + 3 + 4 min) and the steps without a budget at 279 s, as its section counts them.
-The verified GitHub job has no measured run yet: its budgets are estimates, which [its section](#verified-github-budget) derives.
+The verified GitHub job's budgets are estimates, which [its section](#verified-github-budget) derives and reads against the job's green runs.
 Every job's sum fits its ceiling; the shard job's leaves room for two steps no census has read yet ([its section](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)).
 The shard job's browser step has 34 minutes, the hang guard its own section derives, under the 42 its ceiling leaves beside the steps the job counts (3,360 - 792 = 2,568 s), and 31 minutes (the longest plus 15 per cent) is under the guard.
 The alone and visual jobs carry no bound beside the browser step's, and the rest of each sum is the measured maxima its section counts.
@@ -1653,8 +1653,7 @@ it starts the server with `-test.v=test2json`, which the server refuses as an un
 each signed-IAP row then fails. e2e/run-server.sh starts the IAP server with GO_TEST_WRAP=0, so the
 server is the process it starts, as with `go test -c`'s binary.
 
-A run outside Bazel builds the three with .github/scripts/dispatch-browser-verified-github-binaries.sh,
-which scripts/e2e/dispatch-github-verified.sh runs at each commit that holds it.
+A run outside Bazel, scripts/e2e/dispatch-github-verified.sh, builds the three itself with cgo off.
 
 ## Embedder
 
