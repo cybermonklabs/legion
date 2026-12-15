@@ -60,7 +60,7 @@ var sharedFiles = []string{
 	"internal/cistore/evidence_written.go", "internal/cistore/evidence_late_record_test.go", "internal/cistore/evidence_telemetry_test.go",
 	"internal/cistore/evidence_recovery_regression_test.go", "internal/cistore/evidence_shared_name_regression_test.go",
 	"internal/cistore/evidence_head.go", "internal/cistore/evidence_value.go", "internal/cistore/head_fence_test.go",
-	"internal/cistore/evidence_settings.go", "internal/cistore/evidence_expiry.go",
+	"internal/cistore/evidence_settings.go", "internal/cistore/evidence_settings_test.go", "internal/cistore/evidence_expiry.go",
 	"internal/cistore/revision_loop.go", "internal/cistore/revision_loop_test.go", "internal/cistore/revision_test.go",
 	"internal/cistore/revision_guard_test.go",
 	"internal/cistore/revision_setting.go", "internal/cistore/revision_setting_test.go", "internal/cistore/revision_join_test.go",
