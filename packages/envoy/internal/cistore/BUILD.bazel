@@ -17,6 +17,7 @@ go_library(
         "evidence_fold.go",
         "evidence_guard.go",
         "evidence_head.go",
+        "evidence_projection.go",
         "evidence_settings.go",
         "evidence_value.go",
         "evidence_written.go",
