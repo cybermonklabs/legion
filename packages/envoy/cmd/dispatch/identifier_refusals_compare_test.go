@@ -13286,17 +13286,18 @@ func identifierRunsListingCreated(call map[string]any) (string, bool) {
 	return created, ok
 }
 
-// bindRunsListing binds two paired listings of a workflow's runs whose created ranges differ: the
-// created=<since>..<until> member fetchWorkflowRunsPage formats from the two ends it is handed
-// (delivery/github_runs.go:264 at W 6cece6d2, :314 at B d4ead431, :352 at H), and the raw query
-// and request URI that carry it, each byte of which outside the range compares exactly. Each side's
-// range binds to its own side's code, window and the time its GitHub front received the call
-// (received_at), both sides' to one form of that code (identifierRunsListingOwn). It binds only
-// where both windows carry their stacks' settings.
+// bindRunsListing binds two paired listings of a workflow's runs: the created=<since>..<until>
+// member fetchWorkflowRunsPage formats from the two ends it is handed (delivery/github_runs.go:264
+// at W 6cece6d2, :314 at B d4ead431, :352 at H), the raw query and request URI that carry it, each
+// byte of which outside the range compares exactly, and the time its GitHub front received the
+// call (received_at). Each side's range and receive time bind to its own side's code and window,
+// both sides' to one form of that code (identifierRunsListingOwn), whether or not the two sides'
+// values are equal: two equal ranges are not both their own. It binds only where both windows
+// carry their stacks' settings.
 func (c *identifierEffectContext) bindRunsListing(at string, l, r map[string]any, times map[string]identifierTimestampBinding) {
 	lCreated, lok := identifierRunsListingCreated(l)
 	rCreated, rok := identifierRunsListingCreated(r)
-	if !lok || !rok || lCreated == rCreated || c.left.Settings == nil || c.right.Settings == nil {
+	if !lok || !rok || c.left.Settings == nil || c.right.Settings == nil {
 		return
 	}
 	lWin, rWin, _ := c.windows()
@@ -13318,13 +13319,15 @@ func (c *identifierEffectContext) bindRunsListing(at string, l, r map[string]any
 		return nil
 	}
 	const source = "each end of each side's range from its own CI reconcile's code and clock, before its front received the call"
-	times[at+".query.created[0]"] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
-		if err := own(); err != nil {
-			res.differ(fmt.Sprintf("%s created range is not its own side's: %v", path, err), identifierGeneratedFact("runs-listing", path, "created range is not its own side's", left, right))
-			return
-		}
-		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "runs-listing", Source: source})
-	}}
+	for _, member := range []string{"query.created[0]", "received_at"} {
+		times[at+"."+member] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+			if err := own(); err != nil {
+				res.differ(fmt.Sprintf("%s created range is not its own side's: %v", path, err), identifierGeneratedFact("runs-listing", path, "created range is not its own side's", left, right))
+				return
+			}
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "runs-listing", Source: source})
+		}}
+	}
 	lEscaped, rEscaped := url.QueryEscape(lCreated), url.QueryEscape(rCreated)
 	for _, member := range []string{"raw_query", "request_uri"} {
 		times[at+"."+member] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
