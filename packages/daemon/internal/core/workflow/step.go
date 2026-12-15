@@ -346,6 +346,10 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		return
 	}
 	t := st.s.Tasks[ti]
+	// A return leaves its step's wait behind, as passAttested does for a move on; otherwise the
+	// settle pass would see WaitAttestation still set and move the returned task on a second time,
+	// owing it at the place it just left.
+	t.Wait = ""
 	target := returnTo
 	if target == 0 {
 		target = returnTarget(t)
