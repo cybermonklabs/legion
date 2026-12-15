@@ -295,7 +295,7 @@ harness_test(
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the launch and cleanup test for
 # test-postgres.sh (a fake docker; no Postgres). It reads the workflow file and the settings list
-# the script reads: the API race job's and CI's own.
+# the script reads: the envoy-go job's and CI's own.
 harness_test(
     name = "test_postgres_test",
     # The harness takes about 150 s on an idle box, and more than Bazel's 300 s default on a
@@ -304,7 +304,7 @@ harness_test(
     src = "test-postgres.test.sh",
     data = [
         ":files",
-        "//:.github/workflows/ci-job-envoy-go-race-api.yaml",
+        "//:.github/workflows/ci-job-envoy-go.yaml",
         "//.github/scripts:postgres-service-settings.sh",
     ],
     tags = ["x86_64"],

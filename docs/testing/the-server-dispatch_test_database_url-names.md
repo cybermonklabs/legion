@@ -10,12 +10,12 @@ cd packages/envoy
 scripts/test-postgres.sh -- go test ./internal/dispatch/api -run '^TestName$' -count=1
 ```
 
-The launcher takes the image, service environment, options and both URLs from the API race workflow, the settings from CI's list, and the `DATA_TMPFS` of the job's read-back step.
+The launcher takes the image, service environment, options and both URLs from the envoy-go workflow, whose legs run the API's tests, the settings from CI's list, and the `DATA_TMPFS` of the job's read-back step, which that job does not set.
 It refuses unsupported service fields, options and environment names instead of silently ignoring changes.
 It sets CPU and memory limits on the local server, checks the settings with CI's read-back, and passes the command's exit status through unless cleanup fails.
-The CI password is a public throwaway value passed on Docker's command line, and the workflow's `POSTGRES_HOST_AUTH_METHOD: trust` lets any client that reaches the server in without it, as a superuser: a local user through the published loopback port, or a container on the same Docker network through the server's own port 5432.
-Such a client can run programs inside the container through `COPY … TO PROGRAM` and change settings after the read-back, as it can on the durable database of `packages/envoy/scripts/dev-postgres.sh`, which publishes a loopback port with a public password.
-The limit is 4 CPUs, matching the API race runner, and 7 GiB of memory plus the size of each `--tmpfs` of the service, which must give a size above 0: the data directory's 4 GiB in the API race workflow, since what a tmpfs holds counts against the container's memory.
+The CI password is a public throwaway value passed on Docker's command line, and a `POSTGRES_HOST_AUTH_METHOD: trust`, which that service does not set today, would let any client that reaches the server in without it, as a superuser: a local user through the published loopback port, or a container on the same Docker network through the server's own port 5432.
+Such a client could run programs inside the container through `COPY … TO PROGRAM` and change settings after the read-back, as it can on the durable database of `packages/envoy/scripts/dev-postgres.sh`, which publishes a loopback port with a public password.
+The limit is 4 CPUs, matching the envoy-go runner, and 7 GiB of memory plus the size of each `--tmpfs` of the service, which must give a size above 0: the service mounts none today, so 7 GiB, and a tmpfs would add its size, since what a tmpfs holds counts against the container's memory.
 `docker stats --no-stream` sampled a complete API package run at 2.76 GiB over 824 samples and a 20-minute timed-out run at 3.23 GiB over 412 samples, both with the data directory on the image's volume.
 The 7 GiB part is 2.17 times the higher sampled peak; the completed run had test failures and one skip, not a passing suite.
 

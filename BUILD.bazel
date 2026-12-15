@@ -388,7 +388,8 @@ exports_files(
 )
 
 # Files the harnesses of .github/scripts read, each named in the data of the harness that reads it;
-# the envoy-go step target (//.github/ci/jobs:envoy-go_steps), which reads ci-job-envoy-go.yaml; and
+# the envoy-go step target (//.github/ci/jobs:envoy-go_steps) and test-postgres.sh's harness
+# (//packages/envoy/scripts:test_postgres_test), which read ci-job-envoy-go.yaml; and
 # //packages/envoy:squawk_migrations, which reads Squawk's image from .github/ci-images.yaml.
 # keep
 exports_files(
@@ -411,6 +412,7 @@ exports_files(
         "//packages/envoy:__pkg__",
         # TestMergeBotStagingRuntime's GitHub stand-in admits only the dispatch inputs ci.yaml declares.
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
     ],
 )
 
@@ -578,46 +580,6 @@ filegroup(
     visibility = [
         "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/spec-check:__pkg__",
-    ],
-)
-
-# Each Bazel test caller hashes its own workflow, not the full github_workflows filegroup.
-# keep
-exports_files(
-    [
-        ".github/workflows/ci-job-broker-client.yaml",
-        ".github/workflows/ci-job-broker-multiprocess.yaml",
-        ".github/workflows/ci-job-ci-filters.yaml",
-        ".github/workflows/ci-job-ci-images.yaml",
-        ".github/workflows/ci-job-claude-envoy.yaml",
-        ".github/workflows/ci-job-conflicts-script.yaml",
-        ".github/workflows/ci-job-contracts.yaml",
-        ".github/workflows/ci-job-dispatch-memory.yaml",
-        ".github/workflows/ci-job-dispatch-multiprocess.yaml",
-        ".github/workflows/ci-job-dispatch-ui.yaml",
-        ".github/workflows/ci-job-envoy-client.yaml",
-        ".github/workflows/ci-job-envoy-e2e-local.yaml",
-        ".github/workflows/ci-job-envoy-go-build.yaml",
-        ".github/workflows/ci-job-envoy-go-checks.yaml",
-        ".github/workflows/ci-job-envoy-go-claim-model.yaml",
-        ".github/workflows/ci-job-envoy-go-race-api.yaml",
-        ".github/workflows/ci-job-envoy-infra-go.yaml",
-        ".github/workflows/ci-job-envoy-session-stall.yaml",
-        ".github/workflows/ci-job-listener-server-change.yaml",
-        ".github/workflows/ci-job-merge-window-image.yaml",
-        ".github/workflows/ci-job-pi-envoy.yaml",
-        ".github/workflows/ci-job-pi-legion.yaml",
-        ".github/workflows/ci-job-pi-shared.yaml",
-        ".github/workflows/ci-job-plugin-pack.yaml",
-        ".github/workflows/ci-job-private-names-port.yaml",
-        ".github/workflows/ci-job-sessions-script.yaml",
-        ".github/workflows/ci-job-test-fixtures.yaml",
-        ".github/workflows/ci-job-typecheck.yaml",
-        ".github/workflows/docs-site.yaml",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-        "//packages/envoy/scripts:__pkg__",
     ],
 )
 

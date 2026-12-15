@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/test-postgres.sh
 #
-# Runs one command against a private PostgreSQL configured from CI's API race service:
+# Runs one command against a private PostgreSQL configured from CI's envoy-go service:
 #
 #   packages/envoy/scripts/test-postgres.sh -- <command> [<argument>...]
 #
@@ -49,8 +49,8 @@ done
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 readonly root
-readonly workflow=.github/workflows/ci-job-envoy-go-race-api.yaml
-readonly job=envoy-go-race-api-legs
+readonly workflow=.github/workflows/ci-job-envoy-go.yaml
+readonly job=envoy-go-legs
 readonly settings_script=.github/scripts/postgres-service-settings.sh
 readonly health_seconds=180
 # Each Docker call of cleanup has docker_call_seconds to answer, and timeout kills it
@@ -63,7 +63,8 @@ readonly relist_seconds=10
 # cleanup's Docker calls can hold a file there for docker_call_seconds plus kill_grace_seconds,
 # and the rest is margin.
 readonly scratch_removal_seconds=$((docker_call_seconds + kill_grace_seconds + 3))
-# The API race job shares a four-vCPU runner (internal/dispatch/api/server_test.go).
+# The envoy-go legs run on a four-vCPU runner (internal/dispatch/api/server_test.go,
+# .github/ci-notes/ci-job-envoy-go-race-api.md).
 readonly cpu_limit=4
 # The 7 GiB bound is 2.17 times the higher sampled peak, measured with the data directory on the
 # image's volume; the testing page records both runs. It covers the service's /dev/shm, which

@@ -9,7 +9,7 @@ set -euo pipefail
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 readonly script="${project_root}/packages/envoy/scripts/test-postgres.sh"
 readonly settings="${project_root}/.github/scripts/postgres-service-settings.sh"
-readonly workflow="${project_root}/.github/workflows/ci-job-envoy-go-race-api.yaml"
+readonly workflow="${project_root}/.github/workflows/ci-job-envoy-go.yaml"
 temporary_dir="$(mktemp -d)"
 readonly temporary_dir
 trap 'rm -rf "$temporary_dir"' EXIT
@@ -351,14 +351,14 @@ mkdir -p "$tree/packages/envoy/scripts" "$tree/.github/scripts" "$tree/.github/w
 cp "$script" "$tree/packages/envoy/scripts/test-postgres.sh"
 cp "${project_root}/packages/envoy/scripts/test-postgres-reaper.py" "$tree/packages/envoy/scripts/"
 cp "$settings" "$tree/.github/scripts/postgres-service-settings.sh"
-readonly tree_workflow="$tree/.github/workflows/ci-job-envoy-go-race-api.yaml"
+readonly tree_workflow="$tree/.github/workflows/ci-job-envoy-go.yaml"
 fixture_image="example.invalid/fixture@sha256:$(printf '0123456789abcdef%.0s' 1 2 3 4)"
 readonly fixture_image
 sed -i 's/max_connections=[0-9]*/max_connections=400/' "$tree/.github/scripts/postgres-service-settings.sh"
 fixture_command=$(bash "$tree/.github/scripts/postgres-service-settings.sh" --command)
 cat >"$tree_workflow" <<EOF
 jobs:
-  envoy-go-race-api-legs:
+  envoy-go-legs:
     services:
       postgres:
         image: $fixture_image
@@ -422,7 +422,7 @@ import yaml
 path = sys.argv[1]
 with open(path, encoding="utf-8") as f:
     workflow = yaml.safe_load(f)
-workflow["jobs"]["envoy-go-race-api-legs"]["env"]["DISPATCH_TEST_DATABASE_URL"] += chr(0) + "fixture"
+workflow["jobs"]["envoy-go-legs"]["env"]["DISPATCH_TEST_DATABASE_URL"] += chr(0) + "fixture"
 with open(path, "w", encoding="utf-8") as f:
     yaml.safe_dump(workflow, f)
 PY
@@ -454,7 +454,7 @@ import yaml
 path, drift = sys.argv[1:]
 with open(path, encoding="utf-8") as f:
     workflow = yaml.safe_load(f)
-job = workflow["jobs"]["envoy-go-race-api-legs"]
+job = workflow["jobs"]["envoy-go-legs"]
 service = job["services"]["postgres"]
 if drift in ("name", "volume", "privileged", "port"):
     service["options"] += {
@@ -486,7 +486,7 @@ elif drift == "tmpfs_blocks":
 elif drift == "tmpfs_octal":
     service["options"] += " --tmpfs /var/run/postgresql:rw,size=010g"
 elif drift == "tmpfs_twice":
-    service["options"] += " --tmpfs /var/lib/postgresql:rw,size=1g"
+    service["options"] += " --tmpfs /var/lib/postgresql:rw,size=4g --tmpfs /var/lib/postgresql/:rw,size=1g"
 elif drift == "step_env":
     step = next(s for s in job["steps"] if "postgres-service-settings.sh" in s.get("run", ""))
     step["env"]["PGHOST"] = "/fixture"
@@ -530,7 +530,7 @@ import yaml
 source, path = sys.argv[1:]
 with open(source, encoding="utf-8") as f:
     workflow = yaml.safe_load(f)
-service = workflow["jobs"]["envoy-go-race-api-legs"]["services"]["postgres"]
+service = workflow["jobs"]["envoy-go-legs"]["services"]["postgres"]
 service["command"] = "  ".join(service["command"].split())
 with open(path, "w", encoding="utf-8") as f:
     yaml.safe_dump(workflow, f)
@@ -552,8 +552,8 @@ import yaml
 source, path, options = sys.argv[1:]
 with open(source, encoding="utf-8") as f:
     workflow = yaml.safe_load(f)
-service = workflow["jobs"]["envoy-go-race-api-legs"]["services"]["postgres"]
-service["options"] = service["options"].replace("/var/lib/postgresql:rw,size=4g", "/var/lib/postgresql:" + options)
+service = workflow["jobs"]["envoy-go-legs"]["services"]["postgres"]
+service["options"] += " --tmpfs /var/lib/postgresql:" + options
 with open(path, "w", encoding="utf-8") as f:
     yaml.safe_dump(workflow, f)
 PY
@@ -584,7 +584,7 @@ run = {
     "echo": "echo " + read_back,
     "trailing": "true # " + read_back,
 }[extra]
-workflow["jobs"]["envoy-go-race-api-legs"]["steps"].append({"run": run, "env": {"PGHOST": "/fixture"}})
+workflow["jobs"]["envoy-go-legs"]["steps"].append({"run": run, "env": {"PGHOST": "/fixture"}})
 with open(path, "w", encoding="utf-8") as f:
     yaml.safe_dump(workflow, f)
 PY
