@@ -372,9 +372,11 @@ func TestAKeptCommentListsUpdateWithinItsBoundsReadsInOneSnapshot(t *testing.T) 
 // read, but keeps neither the list nor its bytes and sends no validator: the item's blocks may show
 // parts of different writes, which no stamp of the list names, so no later read may be served from
 // them. Here the update reads the blocks three replies name, of a parent of five blocks, in slices
-// of two with a limit of three blocks for a read by key, while each statement of its slices is
-// followed by a write of the parent's blocks that moves no counter of the list; once the writes
-// stop, the next read with no change of the list's counters reads the parent's blocks again.
+// with two replies a statement and a limit of three blocks for a read by key - by key in ranges of
+// three, since the parent holds fewer than replyBlockKeyRange blocks for each named one - while
+// each statement of its slices is followed by a write of the parent's blocks that moves no counter
+// of the list; once the writes stop, the next read with no change of the list's counters reads the
+// parent's blocks again.
 func TestAnUnsettledCommentListIsNeitherKeptNorValidated(t *testing.T) {
 	t.Parallel()
 	statements := &listStatements{}
@@ -393,7 +395,7 @@ func TestAnUnsettledCommentListIsNeitherKeptNorValidated(t *testing.T) {
 	var writing atomic.Bool
 	writing.Store(true)
 	statements.afterRead = func(statement listStatement) {
-		if len(statement.nodes) == 0 || !writing.Load() {
+		if statement.blocks == 0 || !writing.Load() {
 			return
 		}
 		if _, err := world.served.deps.Store.Pool.Exec(context.Background(), `
@@ -417,7 +419,7 @@ func TestAnUnsettledCommentListIsNeitherKeptNorValidated(t *testing.T) {
 	commentListBody(t, again, "GET "+target+" once the writes stopped")
 	read := 0
 	for _, statement := range statements.take() {
-		read += len(statement.nodes)
+		read += statement.blocks
 	}
 	if read == 0 {
 		t.Fatalf("GET %s after an unsettled read read no block: it was served what the unsettled read kept", target)

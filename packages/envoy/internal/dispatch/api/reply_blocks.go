@@ -317,6 +317,17 @@ const replyBlockSlice = 250
 // Job linux2878-cl7-limit-xrpv2).
 const replyBlockItemLimit = 640
 
+// replyBlockKeyRange is the most blocks an item read in slices may hold for each block its replies
+// name for its slices to be read by its key, in ranges of replyBlockItemLimit blocks
+// (refs.ReplyBlockBounds.KeyRange), rather than replyBlockSlice named blocks a statement by their
+// node ids. A range reads every block the item holds and a slice by node only the named ones, at a
+// higher cost each, so the factor is where the two costs meet. Among 400,000 other comments and
+// blocks, analyzed, with every buffer emptied first and excerpts of 480 four-byte characters, an
+// item of 8,192 blocks took 26,509 pages in key ranges, 3.24 a block, and 2,048 or 4,096 of its
+// blocks named took 19,713 and 39,224 by node, 9.6 a block, the same on custom and generic plans:
+// the two meet at 2,768 named blocks, 2.96 held for each (Job linux2878-cl10-m-head2-nln5r).
+const replyBlockKeyRange = 2.96
+
 // hydrateCommentReplyBlocks sets each comment's ReplyBlock, the block of its parent it answers
 // (null when it names none, or names one who may not see), in one query per kind of item the
 // named blocks belong to while they number replyBlockSlice or fewer, and otherwise in the
@@ -343,7 +354,7 @@ func hydrateCommentReplyBlocksWithin(ctx context.Context, q queryer, who model.A
 	blocks := make(map[string]*model.ReplyBlock, len(ids))
 	for owner, owned := range ids {
 		found, stable, err := refs.ReplyBlocksWithin(ctx, q, who, owner, owned,
-			refs.ReplyBlockBounds{Slice: slice, ItemBlocks: itemBlocks, Attempts: commentListUpdateAttempts})
+			refs.ReplyBlockBounds{Slice: slice, ItemBlocks: itemBlocks, Attempts: commentListUpdateAttempts, KeyRange: replyBlockKeyRange})
 		if err != nil {
 			return err
 		}

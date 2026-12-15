@@ -439,13 +439,22 @@ func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 
 // ───── the read mark of the previous build's own writes ─────────────────────
 
+// heldWrite is what heldPreviousWrite saw of one write of the previous build: its answer, the
+// database's time just before the test sent it, the created_at of bob's reply, which committed
+// while it waited, and whether it waited for the lock before its transaction began
+// (ownerHoldStatement).
+type heldWrite struct {
+	answer        httpAnswer
+	sent, replyAt time.Time
+	heldBefore    bool
+}
+
 // heldPreviousWrite holds, on the test's own connection, the lock on issue that the previous
 // build's writes take inside their transaction in pairing (the issue's owner lock beside a build
 // at this tree's protocol, the issue's row beside a build before the owner lock), sends write,
 // waits for it to queue behind that lock, commits the reply that insertReply writes with args while
-// the write waits, and lets the lock go. It answers the write's answer, the reply's created_at and
-// whether the write waited for the lock before its transaction began (ownerHoldStatement).
-func heldPreviousWrite(t *testing.T, builds *twoBuilds, pairing ownerLockPairing, issue string, write crossBuildWrite, insertReply string, args ...any) (httpAnswer, time.Time, bool) {
+// the write waits, and lets the lock go.
+func heldPreviousWrite(t *testing.T, builds *twoBuilds, pairing ownerLockPairing, issue string, write crossBuildWrite, insertReply string, args ...any) heldWrite {
 	t.Helper()
 	ctx := context.Background()
 	holder, err := builds.database.Pool.Begin(ctx)
@@ -464,20 +473,24 @@ func heldPreviousWrite(t *testing.T, builds *twoBuilds, pairing ownerLockPairing
 		}
 		waitsIn = currentIssueStatement
 	}
+	var held heldWrite
+	if err := builds.database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&held.sent); err != nil {
+		t.Fatalf("read the database's time before the %s's write: %v", builds.previousName(), err)
+	}
 	answered := write.send()
 	_, waited := queuedBackend(t, builds.database, holder, previousWriters, waitsIn, 20*time.Second)
 	t.Logf("the %s's write waited in %q", builds.previousName(), waited)
 	replying, cancel := context.WithTimeout(ctx, answerBound)
 	defer cancel()
-	var replyAt time.Time
-	if err := builds.database.Pool.QueryRow(replying, insertReply, args...).Scan(&replyAt); err != nil {
+	if err := builds.database.Pool.QueryRow(replying, insertReply, args...).Scan(&held.replyAt); err != nil {
 		t.Fatalf("commit bob's reply while the %s's write waits: %v", builds.previousName(), err)
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	answer := awaitAnswer(t, answered, "the "+builds.previousName()+"'s write, once the lock on the issue was let go,")
-	return answer, replyAt, ownerHoldStatement.MatchString(waited)
+	held.answer = awaitAnswer(t, answered, "the "+builds.previousName()+"'s write, once the lock on the issue was let go,")
+	held.heldBefore = ownerHoldStatement.MatchString(waited)
+	return held
 }
 
 // ownerHoldStatement matches the wait of a build that holds its owners before its transaction
@@ -487,15 +500,17 @@ var ownerHoldStatement = regexp.MustCompile(`as owner_lock_hold`)
 // Each of the previous build's answer and issue message waits behind the lock on the issue the
 // test holds while a reply of bob's commits in its thread, and runs once the lock is let go. In
 // every pairing the write's time is its event's created_at, and bob's reply, which committed while
-// the write waited, stays unread for the writer. The writer's read mark of the thread follows from
-// where the write waited, which the statement it queued in tells:
-//   - A build that waits for the lock inside its transaction, as a build before this one does,
-//     names no time from before its wait, so on a database this tree migrated the asks and messages
-//     triggers (migration 20261211002449) move the mark to the row's own time, which is still the
-//     time before its wait: the mark is that time.
-//   - A build that holds its owners before its transaction begins, as this tree does
-//     (dispatch-two-builds-same's pairing), names the time it read before its wait, since the
-//     row's own time comes after the wait: the mark is no later than the row's own time.
+// the write waited, stays unread for the writer. What the writer's read mark of the thread is
+// depends on the previous build, and the row tells apart the builds CI pairs this tree with by
+// where the write waited, the statement it queued in; it tests no other build:
+//   - The newest release and the first-rollout build wait for the lock inside their transaction
+//     and name no time from before the wait, so on a database this tree migrated the asks and
+//     messages triggers (migration 20261211002449) move the mark to the row's own time, which is
+//     still the time before the wait: the mark is that time.
+//   - This tree, dispatch-two-builds-same's previous build, holds its owners before its
+//     transaction begins and names the time it read before the wait: the mark is that time, no
+//     earlier than the database's time just before the test sent the write, and no later than the
+//     row's own time.
 //
 // This tree's process serves beside it throughout.
 func TestThePreviousBuildsAnswerAndMessageThatWaitedMarkTheirWriterReadAtTheirOwnTime(t *testing.T) {
@@ -511,7 +526,7 @@ func TestThePreviousBuildsAnswerAndMessageThatWaitedMarkTheirWriterReadAtTheirOw
 	current.createProject(t, project, "Read marks of the previous build")
 	issue, _ := current.createIssueIn(t, project, "Answered and replied to on the previous build", "A spec.\n")
 
-	requireOwnTime := func(t *testing.T, what, eventType, id, thread string, at, replyAt time.Time, heldBefore bool) {
+	requireOwnTime := func(t *testing.T, what, eventType, id, thread string, at time.Time, held heldWrite) {
 		t.Helper()
 		ctx := context.Background()
 		var created time.Time
@@ -532,16 +547,16 @@ func TestThePreviousBuildsAnswerAndMessageThatWaitedMarkTheirWriterReadAtTheirOw
 			t.Fatalf("read the writer's row of the thread of %s: %v", what, err)
 		}
 		switch {
-		case heldBefore && through.After(at):
-			t.Errorf("%s of the %s: the writer's read mark %s, after its own time %s, where a write that holds its owners before its transaction names the time before its wait",
-				what, builds.previousName(), through.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
-		case !heldBefore && !through.Equal(at):
+		case held.heldBefore && (through.Before(held.sent) || through.After(at)):
+			t.Errorf("%s of the %s: the writer's read mark %s, want the time before its wait, from %s, just before the test sent it, to its own time %s",
+				what, builds.previousName(), through.Format(time.RFC3339Nano), held.sent.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
+		case !held.heldBefore && !through.Equal(at):
 			t.Errorf("%s of the %s: the writer's read mark %s, want its own time %s, which a write that waits inside its transaction and names no time from before its wait leaves",
 				what, builds.previousName(), through.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
 		}
-		if !unread || !replyAt.After(through) {
+		if !unread || !held.replyAt.After(through) {
 			t.Errorf("%s of the %s: bob's reply at %s, which committed while it waited, reads as read for the writer (unread %t, read mark %s)",
-				what, builds.previousName(), replyAt.Format(time.RFC3339Nano), unread, through.Format(time.RFC3339Nano))
+				what, builds.previousName(), held.replyAt.Format(time.RFC3339Nano), unread, through.Format(time.RFC3339Nano))
 		}
 	}
 
@@ -554,24 +569,24 @@ func TestThePreviousBuildsAnswerAndMessageThatWaitedMarkTheirWriterReadAtTheirOw
 		if err := json.Unmarshal(opened, &ask); err != nil || ask.ID == "" {
 			t.Fatalf("decode the ask this build opened: %v: %s", err, opened)
 		}
-		answer, replyAt, heldBefore := heldPreviousWrite(t, builds, pairing, issue,
+		held := heldPreviousWrite(t, builds, pairing, issue,
 			crossBuildWrite{process: previous, method: http.MethodPost, path: "/api/v1/asks/" + ask.ID + "/answer",
 				body: `{"selected":["Ship"],"expected_edited_at":null}`},
 			`insert into comments (issue_key, author, body, ask_id)
 			values ($1, '{"kind":"user","id":"bob"}', 'The smoke test passed.', $2)
 			returning created_at`, issue, ask.ID)
-		if answer.status != http.StatusOK {
-			t.Fatalf("the %s's answer answered %s", builds.previousName(), answer)
+		if held.answer.status != http.StatusOK {
+			t.Fatalf("the %s's answer answered %s", builds.previousName(), held.answer)
 		}
 		var answered struct {
 			Answer *struct {
 				At time.Time `json:"at"`
 			} `json:"answer"`
 		}
-		if err := json.Unmarshal(answer.body, &answered); err != nil || answered.Answer == nil {
-			t.Fatalf("decode the %s's answer: %v: %s", builds.previousName(), err, answer.body)
+		if err := json.Unmarshal(held.answer.body, &answered); err != nil || answered.Answer == nil {
+			t.Fatalf("decode the %s's answer: %v: %s", builds.previousName(), err, held.answer.body)
 		}
-		requireOwnTime(t, "the answer", "ask.answered", ask.ID, ask.ID, answered.Answer.At, replyAt, heldBefore)
+		requireOwnTime(t, "the answer", "ask.answered", ask.ID, ask.ID, answered.Answer.At, held)
 	})
 
 	t.Run("an issue message", func(t *testing.T) {
@@ -583,23 +598,23 @@ func TestThePreviousBuildsAnswerAndMessageThatWaitedMarkTheirWriterReadAtTheirOw
 		if err := json.Unmarshal(posted, &root); err != nil || root.ID == "" {
 			t.Fatalf("decode the message this build posted: %v: %s", err, posted)
 		}
-		reply, replyAt, heldBefore := heldPreviousWrite(t, builds, pairing, issue,
+		held := heldPreviousWrite(t, builds, pairing, issue,
 			crossBuildWrite{process: previous, method: http.MethodPost, path: path,
 				body: `{"body":"I am checking.","in_reply_to":"` + root.ID + `"}`},
 			`insert into messages (issue_key, author, body, in_reply_to)
 			values ($1, '{"kind":"user","id":"bob"}', 'It closes at six.', $2)
 			returning created_at`, issue, root.ID)
-		if reply.status != http.StatusCreated {
-			t.Fatalf("the %s's message answered %s", builds.previousName(), reply)
+		if held.answer.status != http.StatusCreated {
+			t.Fatalf("the %s's message answered %s", builds.previousName(), held.answer)
 		}
 		var message struct {
 			ID        string    `json:"id"`
 			CreatedAt time.Time `json:"created_at"`
 		}
-		if err := json.Unmarshal(reply.body, &message); err != nil || message.ID == "" {
-			t.Fatalf("decode the %s's message: %v: %s", builds.previousName(), err, reply.body)
+		if err := json.Unmarshal(held.answer.body, &message); err != nil || message.ID == "" {
+			t.Fatalf("decode the %s's message: %v: %s", builds.previousName(), err, held.answer.body)
 		}
-		requireOwnTime(t, "the message", "message.answered", message.ID, root.ID, message.CreatedAt, replyAt, heldBefore)
+		requireOwnTime(t, "the message", "message.answered", message.ID, root.ID, message.CreatedAt, held)
 	})
 }
 

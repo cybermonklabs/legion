@@ -91,10 +91,10 @@ func TestBlockNumberReadsAMintedID(t *testing.T) {
 }
 
 // readStatements records, in order, the statements of ReplyBlocksWithin a read sends through it:
-// which read each is - versionRead (itemVersions), nodeRead (blocksByNode) or keyRead
-// (itemBlocksByKey) - and the nodes a statement by node names, its first argument. beforeBlocks,
-// where set, runs before each block statement is sent, with the number of block statements sent
-// before it.
+// which read each is - versionRead (itemVersions), nodeRead (blocksByNode), keyRead
+// (itemBlocksByKey) or rangeRead (itemBlocksInKeyRanges) - and the nodes a statement by node names,
+// its first argument. beforeBlocks, where set, runs before each block statement is sent, with the
+// number of block statements sent before it.
 type readStatements struct {
 	inner        store.Queryer
 	sent         []readStatement
@@ -104,14 +104,17 @@ type readStatements struct {
 type readStatement struct {
 	read  string
 	nodes []string
-	// limit is the most rows a statement by key reads, its third argument.
+	// limit is the most rows a statement by key or by key range reads, and after the block id a
+	// range starts after.
 	limit int
+	after string
 }
 
 const (
 	versionRead = "version"
 	nodeRead    = "by node"
 	keyRead     = "by key"
+	rangeRead   = "by key range"
 )
 
 func (r *readStatements) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -119,6 +122,10 @@ func (r *readStatements) Query(ctx context.Context, sql string, args ...any) (pg
 	switch {
 	case strings.Contains(sql, "from unnest($1::uuid[]) as i(id)"):
 		statement.read = versionRead
+	case strings.Contains(sql, "b.block_id > $3"):
+		statement.read = rangeRead
+		statement.after, _ = args[2].(string)
+		statement.limit, _ = args[3].(int)
 	case strings.Contains(sql, "where post.id = $2::uuid"):
 		statement.read = keyRead
 		statement.limit, _ = args[2].(int)
@@ -127,7 +134,7 @@ func (r *readStatements) Query(ctx context.Context, sql string, args ...any) (pg
 		named, _ := args[0].([]string)
 		statement.nodes = slices.Clone(named)
 	}
-	if (statement.read == nodeRead || statement.read == keyRead) && r.beforeBlocks != nil {
+	if statement.read != "" && statement.read != versionRead && r.beforeBlocks != nil {
 		r.beforeBlocks(len(r.nodes()))
 	}
 	if statement.read != "" {
@@ -339,8 +346,13 @@ func TestAnItemsBlocksReadByItsKeyAreTheBlocksReadByTheirNodeIDs(t *testing.T) {
 }
 
 // overTheLimit holds a test's item of five blocks over ReplyBlocksWithin's limit: two named
-// blocks a statement, and three blocks at most for an item read by its key.
-var overTheLimit = ReplyBlockBounds{Slice: 2, ItemBlocks: 3, Attempts: 3}
+// blocks a statement, three blocks at most for an item read by its key, and slices by node ids,
+// since the item holds one block for each named one, past KeyRange's half.
+var overTheLimit = ReplyBlockBounds{Slice: 2, ItemBlocks: 3, Attempts: 3, KeyRange: 0.5}
+
+// inKeyRanges reads the same item in slices by its key: one block for each named one is within
+// KeyRange.
+var inKeyRanges = ReplyBlockBounds{Slice: 2, ItemBlocks: 3, Attempts: 3, KeyRange: 1}
 
 // seedItemOverTheLimit writes, committed on a database of its own, a comment of five blocks with
 // its state row as the index leaves it, and a reply to each block, and answers the database, the
@@ -411,8 +423,9 @@ func textsOf(blocks map[string]*model.ReplyBlock) map[string]string {
 	return texts
 }
 
-// An item that holds more blocks than the limit is read in statements of the slice's named blocks
-// by their node ids, never by its key: here five blocks in statements of two, two and one.
+// An item that holds more blocks than the limit, and more than KeyRange for each named one, is read
+// in statements of the slice's named blocks by their node ids, never by its key: here five blocks
+// in statements of two, two and one.
 func TestAnItemOverTheLimitIsReadInSlices(t *testing.T) {
 	t.Parallel()
 	database, _, replies := seedItemOverTheLimit(t)
@@ -557,6 +570,123 @@ func TestAnItemWrittenDuringEveryReadIsAnsweredAsReadAndWarned(t *testing.T) {
 	}
 	if len(blocks) != len(replies) {
 		t.Fatalf("answered %d blocks, want one for each of the %d replies", len(blocks), len(replies))
+	}
+	var warned []map[string]any
+	for _, record := range logged.Records() {
+		if record.Level != slog.LevelWarn {
+			continue
+		}
+		attrs := map[string]any{}
+		record.Attrs(func(attr slog.Attr) bool {
+			attrs[attr.Key] = attr.Value.Any()
+			return true
+		})
+		warned = append(warned, attrs)
+	}
+	if len(warned) != 1 || warned[0]["item"] != item || warned[0]["blocks"] != int64(5) || warned[0]["attempts"] != int64(3) {
+		t.Fatalf("warned %v, want one warning naming item %s, its 5 blocks and 3 attempts (edits %d)", warned, item, edits)
+	}
+}
+
+// rangesOf is the key range statements r recorded: the block id each starts after and the most
+// rows it reads.
+func rangesOf(r *readStatements) []readStatement {
+	var ranges []readStatement
+	for _, statement := range r.sent {
+		if statement.read == rangeRead {
+			ranges = append(ranges, statement)
+		}
+	}
+	return ranges
+}
+
+// An item over the limit that holds at most KeyRange blocks for each named one is read in slices
+// by its key, in ranges of the limit's count, each after the last block id the range before it
+// read, between two reads of its version: here five blocks in ranges of three and two, b1 to b3
+// and b4 to b5. Just past KeyRange, it is read by node ids instead.
+func TestAnItemNamedDenselyIsReadInKeyRanges(t *testing.T) {
+	t.Parallel()
+	database, _, replies := seedItemOverTheLimit(t)
+	for _, read := range []struct {
+		name     string
+		keyRange float64
+		reads    []string
+		ranges   []readStatement
+	}{
+		{"at one block for each named one", 1, []string{versionRead, rangeRead, rangeRead, versionRead},
+			[]readStatement{{read: rangeRead, limit: 3}, {read: rangeRead, limit: 3, after: "b3"}}},
+		{"just past it", 0.99, []string{versionRead, nodeRead, nodeRead, nodeRead, versionRead}, nil},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			recorder := &readStatements{inner: database.Pool}
+			bounds := inKeyRanges
+			bounds.KeyRange = read.keyRange
+			blocks, stable, err := ReplyBlocksWithin(context.Background(), recorder, privateAuthor, ItemComment, replies, bounds)
+			if err != nil {
+				t.Fatalf("read the blocks: %v", err)
+			}
+			texts := textsOf(blocks)
+			if len(blocks) != len(replies) || !stable || texts["b1"] != "Block 1" || texts["b5"] != "Block 5" {
+				t.Fatalf("answered %v (stable %t), want each of the five blocks as written", texts, stable)
+			}
+			if !slices.Equal(recorder.reads(), read.reads) || !reflect.DeepEqual(rangesOf(recorder), read.ranges) {
+				t.Fatalf("sent %v with key ranges %+v, want %v with %+v", recorder.reads(), rangesOf(recorder), read.reads, read.ranges)
+			}
+		})
+	}
+}
+
+// A write of an item that lands between two of its key ranges moves its version, and every range
+// is read again: here an edit of the first and fourth blocks, which fall in different ranges,
+// lands after the first range of the first read, and the answer shows both as the edit left them.
+func TestAnItemWrittenBetweenItsKeyRangesIsReadAgain(t *testing.T) {
+	t.Parallel()
+	database, item, replies := seedItemOverTheLimit(t)
+	recorder := &readStatements{inner: database.Pool, beforeBlocks: func(sent int) {
+		if sent == 1 {
+			editItemOverTheLimit(t, database, item, 1)
+		}
+	}}
+	blocks, stable, err := ReplyBlocksWithin(context.Background(), recorder, privateAuthor, ItemComment, replies, inKeyRanges)
+	if err != nil {
+		t.Fatalf("read the blocks: %v", err)
+	}
+	if !stable {
+		t.Errorf("the read answered unsettled, though its second read of the item saw no write")
+	}
+	texts := textsOf(blocks)
+	if texts["b1"] != "Edit 1 of b1" || texts["b4"] != "Edit 1 of b4" {
+		t.Fatalf("the answer shows %q and %q, want both blocks as the edit left them (statements %v)", texts["b1"], texts["b4"], recorder.reads())
+	}
+	if want := []string{versionRead, rangeRead, rangeRead, versionRead, rangeRead, rangeRead, versionRead}; !slices.Equal(recorder.reads(), want) {
+		t.Fatalf("sent %v, want %v: two key ranges, the version, and both ranges again", recorder.reads(), want)
+	}
+}
+
+// An item read in key ranges and written during every one of the read's attempts is answered as
+// the last attempt read it, and a warning names the item, the blocks it holds and the attempts.
+func TestAnItemWrittenDuringEveryKeyRangeReadIsAnsweredAsReadAndWarned(t *testing.T) {
+	// Not parallel: it replaces the process's default logger (logtest.Swap).
+	database, item, replies := seedItemOverTheLimit(t)
+	edits := 0
+	recorder := &readStatements{inner: database.Pool, beforeBlocks: func(sent int) {
+		if sent%2 == 1 {
+			edits++
+			editItemOverTheLimit(t, database, item, edits)
+		}
+	}}
+	logged := &logtest.Recorder{}
+	restore := logtest.Swap(t, logged)
+	blocks, stable, err := ReplyBlocksWithin(context.Background(), recorder, privateAuthor, ItemComment, replies, inKeyRanges)
+	restore()
+	if err != nil {
+		t.Fatalf("read the blocks: %v", err)
+	}
+	if stable {
+		t.Errorf("the read answered settled, though the item was written during every read of it")
+	}
+	if len(blocks) != len(replies) || slices.Contains(recorder.reads(), nodeRead) || len(rangesOf(recorder)) != 6 {
+		t.Fatalf("answered %d blocks in %v, want one for each of the %d replies, read in two key ranges an attempt", len(blocks), recorder.reads(), len(replies))
 	}
 	var warned []map[string]any
 	for _, record := range logged.Records() {

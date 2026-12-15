@@ -690,6 +690,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string, repli
 			{"of two replies of one block past its slice", oneBlock, ReplyBlockBounds{Slice: 1, ItemBlocks: 2, Attempts: 3}},
 			{"of two blocks of one item past its slice", twoBlocks, ReplyBlockBounds{Slice: 1, ItemBlocks: 2, Attempts: 3}},
 			{"of two blocks of one item past its slice and its limit", twoBlocks, ReplyBlockBounds{Slice: 1, ItemBlocks: 1, Attempts: 3}},
+			{"of two blocks of one item past its slice and its limit, in key ranges", twoBlocks, ReplyBlockBounds{Slice: 1, ItemBlocks: 1, Attempts: 3, KeyRange: 2}},
 		} {
 			record("ReplyBlocksWithin", "ReplyBlocksWithin "+call.name, func() error {
 				_, _, err := ReplyBlocksWithin(ctx, recorder, who, ItemComment, call.replies, call.bounds)
