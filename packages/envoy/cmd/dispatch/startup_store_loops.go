@@ -2,8 +2,10 @@ package main
 
 import (
 	"log/slog"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
@@ -192,9 +194,19 @@ func (startup *startupState) startStoreLoops() {
 	// asks that left their specs and the conversion of every decisions document.
 	// kept for one release: decisions-step
 	if !boot.HoldDecisionsStep {
-		go decisionStep.Run(ctx)
+		go decisionStep.Run(ctx, decisionsStepInterval(boot))
 	}
 	// The asks a process older than the withdrawal leaves on an issue it closes or
 	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
 	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
+}
+
+// decisionsStepInterval is the pause startStoreLoops gives the decisions step between ticks:
+// BlockIndexReconcileInterval in production, overridden only by a positive test setting.
+// kept for one release: decisions-step
+func decisionsStepInterval(boot bootConfig) time.Duration {
+	if boot.DecisionsStepInterval > 0 {
+		return boot.DecisionsStepInterval
+	}
+	return docs.BlockIndexReconcileInterval
 }

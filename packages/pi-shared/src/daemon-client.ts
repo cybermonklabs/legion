@@ -56,6 +56,7 @@ import {
   type LegionRegistration,
   LegionReleaseRecordsRequest,
   LegionReleaseRecordsResponse,
+  LegionReviewAssignRequest,
   LegionRootCloseRequest,
   LegionSignOffRequest,
   LegionStallStoppedRequest,
@@ -397,6 +398,16 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly childRerun: (
     input: z.input<typeof LegionChildRequest>
+  ) => Promise<z.output<typeof LegionEmptyResponse>>;
+  /** The architect's `assign_review` (`POST /legion/v1/reviews/assign`, entry 20261213110235,
+   * review-assignment): the reviewer of an issue of its tree reviews one pull request of the
+   * issue's repository at one head, while the issue's own pull request is not open. The daemon
+   * records it in place of the issue's last assignment and retries the issue's reviewer where its
+   * claim failed under cause `assigned_head_moved`, a moved head of an earlier assignment, answering
+   * 503 `DAEMON_STOPPING` with the assignment recorded where the daemon's stop refused that retry;
+   * a push to that pull request needs another assignment. */
+  readonly reviewAssign: (
+    input: z.input<typeof LegionReviewAssignRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   /** The owner's `register_plan` (contract 219): the plan in one version of a document of the
    * issue, which the daemon reads from Dispatch at that version. The answer is the plan it took;
@@ -1154,6 +1165,8 @@ export function createLegionDaemonClient(
       post("/legion/v1/roots/close", LegionRootCloseRequest, LegionEmptyResponse, input),
     childRerun: (input) =>
       post("/legion/v1/children/rerun", LegionChildRequest, LegionEmptyResponse, input),
+    reviewAssign: (input) =>
+      post("/legion/v1/reviews/assign", LegionReviewAssignRequest, LegionEmptyResponse, input),
     planRegister: (input) =>
       post(
         "/legion/v1/plans/register",
