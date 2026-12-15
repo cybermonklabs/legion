@@ -4,7 +4,7 @@
 // one of its Apps, and the two App-JWT routes a key-configured App is proved through — GET
 // /app/installations and POST /app/installations/<id>/access_tokens — to a request signed with
 // that App's own key; it refuses every other request, the rest of /app (GET /app among them)
-// included. Its implement App lacks pull request write, to test the review role's permission check.
+// included. A separate App without pull request write tests the review role's permission check.
 import { afterAll, expect } from "bun:test";
 import { createVerify, generateKeyPairSync } from "node:crypto";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -18,7 +18,7 @@ interface StandInApp {
   login?: string;
   permissions: Record<string, string>;
 }
-const implementPermissions = { contents: "write", checks: "read", pull_requests: "read" };
+const implementPermissions = { contents: "write", checks: "read", pull_requests: "write" };
 const reviewPermissions = { contents: "write", checks: "write", pull_requests: "write" };
 /** Each stand-in App by its installation token. */
 const tokens: Record<string, StandInApp> = {
@@ -28,6 +28,11 @@ const tokens: Record<string, StandInApp> = {
     permissions: implementPermissions,
   },
   ghs_review_202_secret: { id: 202, slug: "example-review", permissions: reviewPermissions },
+  ghs_insufficient_505_secret: {
+    id: 505,
+    slug: "example-insufficient",
+    permissions: { contents: "write", checks: "read", pull_requests: "read" },
+  },
   ghs_other_404_secret: {
     id: 404,
     slug: "example-other",

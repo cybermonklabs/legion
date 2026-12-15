@@ -25,9 +25,9 @@ const script = join(import.meta.dir, "app-logins.ts");
 // The home every child of this file runs under, so none of them reads the caller's.
 const home = join(dir, "home");
 
-const releaseIDs = [101, 202, 303, 404];
+const releaseIDs = [101, 202, 303, 404, 505];
 // The stand-in Apps whose own key a row puts behind a private_key_command.
-const keyIDs = [101, 202, 404];
+const keyIDs = [101, 202, 404, 505];
 // The home, the releases and the keys this file's children read, staged before the first row:
 // `dir` is reserved where `standInGitHub` was called and made by the hook that reservation
 // registered, so a run that selects no row of this file stages nothing and leaves nothing behind.
@@ -109,15 +109,22 @@ describe("app-logins.ts", () => {
     holdsNoToken(stderr);
   });
 
-  test("an App without its role's write permission is refused, the two Apps swapped whole too", async () => {
+  test("the implement App can serve the review role when it has pull request write", async () => {
+    const source: AppCredentialSource = {
+      appId: "101",
+      kind: "token_command",
+      command: `cat ${shellQuote(join(dir, "release-101.json"))}`,
+    };
+    expect(await appLogin("review", source, standIn)).toBe("example-implement[bot]");
+  });
+
+  test("a review App without pull request write is refused", async () => {
     const { code, stdout, stderr } = await run(
-      config(app("202", `cat ${shellQuote(join(dir, "release-202.json"))}`), app("101"))
+      config(app("202", `cat ${shellQuote(join(dir, "release-202.json"))}`), app("505"))
     );
     expect(code).toBe(1);
     expect(stdout).toBe("");
-    // The implement role on the review App passes (contents: write); the review role on the
-    // implement App lacks pull request write.
-    expect(stderr).toMatch(namesApp("review", "101"));
+    expect(stderr).toMatch(namesApp("review", "505"));
     expect(stderr).toContain('answered permissions.pull_requests "read", want write');
     holdsNoToken(stderr);
   });
@@ -304,10 +311,10 @@ describe("app-logins.ts", () => {
 
   test("an App without its role's write permission is refused from its key", async () => {
     // The review role uses an App without pull request write.
-    const { code, stdout, stderr } = await run(config(app("202"), keyApp("101")));
+    const { code, stdout, stderr } = await run(config(app("202"), keyApp("505")));
     expect(code).toBe(1);
     expect(stdout).toBe("");
-    expect(stderr).toMatch(namesApp("review", "101"));
+    expect(stderr).toMatch(namesApp("review", "505"));
     expect(stderr).toContain('answered permissions.pull_requests "read", want write');
     holdsNoToken(stderr);
     holdsNoKey(stderr, keyIDs);
