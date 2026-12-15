@@ -152,8 +152,8 @@ func TestARestartDecidesFromTheRestoredTranscript(t *testing.T) {
 			if n := r.writes(dispatchUUID); n != 0 {
 				t.Fatalf("a frame the transcript holds was handed over %d times", n)
 			}
-			if record := r.journalHolds(JournalDecided, dispatchUUID); record == nil || record.Outcome != JournalOutcomeTaken || !record.RowFound {
-				t.Fatalf("no taken decision with its row found recorded: %+v", record)
+			if record := r.journalHolds(JournalDecided, dispatchUUID); record == nil || record.Outcome != JournalOutcomeTaken {
+				t.Fatalf("no taken decision recorded: %+v", record)
 			}
 		})
 	}
@@ -204,6 +204,19 @@ func (r *rig) journalAll(kind JournalKind, uuid string) []JournalRecord {
 	return records
 }
 
+// syncedAnswer checks got, the answer to the marked person's Send "send" a restart decided taken:
+// taken where a row of its own reaches the transcript, which a sync then covers, and
+// transcript_unread where none does, since no sync can cover a row no read found (answerSynced).
+func syncedAnswer(t *testing.T, r *rig, got InboxAnswer, ownRow bool) {
+	t.Helper()
+	switch {
+	case ownRow && got != (InboxAnswer{ID: "send", OK: true}):
+		t.Fatalf("answer = %+v, want taken; the bridge logged:\n%s", got, r.log)
+	case !ownRow && (got.ID != "send" || got.OK || got.Code != codeTranscriptUnread):
+		t.Fatalf("answer = %+v, want %s: no row of its own reaches the transcript; the bridge logged:\n%s", got, codeTranscriptUnread, r.log)
+	}
+}
+
 // B and C1: a take the journal holds keeps its attempt taken, never undecided, and does not bar
 // the replay by itself (spec v21, "C1: complete context loss": "A durable record of the dead
 // process's take does not prohibit this route"). Where the turn's rows are lost with every trace
@@ -213,7 +226,8 @@ func (r *rig) journalAll(kind JournalKind, uuid string) []JournalRecord {
 // it, no capture's witness, or a UserPromptSubmit hook Legion does not own each keep it taken and
 // never handed over, its turn incomplete where the transcript holds no row of it. Only the hook
 // can be taken out again, so only its taken answer is recorded nowhere, and the next restart
-// judges the attempt again. A failed read keeps it owed
+// judges the attempt again. A redelivery is answered taken once a sync covers a row of its own,
+// and transcript_unread where no row of its own survives. A failed read keeps it owed
 // (TestARestartAfterAFailedReadJudgesTheTakeAgain).
 func TestARestartTakesAnAttemptWhoseTakeTheJournalHolds(t *testing.T) {
 	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
@@ -225,13 +239,14 @@ func TestARestartTakesAnAttemptWhoseTakeTheJournalHolds(t *testing.T) {
 		after      []JournalRecord
 		prepare    func(config string)
 		replay     bool
+		ownRow     bool
 		incomplete bool
 		unrecorded bool
 		why        string
 	}{
-		{name: "its rows lost under the capture's witness", before: start, replay: true},
+		{name: "its rows lost under the capture's witness", before: start, replay: true, ownRow: true},
 		{name: "no witness", incomplete: true, why: "the journal holds no start of capture capture before its handover"},
-		{name: "its row in the transcript", before: start, why: "the restored transcript holds it or a turn it began",
+		{name: "its row in the transcript", before: start, ownRow: true, why: "the restored transcript holds it or a turn it began",
 			prepare: func(config string) {
 				writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(dispatchUUID))
 			}},
@@ -255,9 +270,7 @@ func TestARestartTakesAnAttemptWhoseTakeTheJournalHolds(t *testing.T) {
 			r := restartRig(t, &journalFiles{}, nil, readAhead, seed, row.prepare, "-p", "--resume", sessionID)
 			inbox := r.dialInbox()
 			inbox.writeLine(marked("send", dispatchUUID, sendScript))
-			if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-				t.Fatalf("answer = %+v, want taken; the bridge logged:\n%s", got, r.log)
-			}
+			syncedAnswer(t, r, inbox.answer(), row.ownRow)
 			if row.replay {
 				r.stepEnds()
 				if n := r.writes(dispatchUUID); n != 1 || !strings.Contains(r.recorded(), "in "+string(bytes.TrimRight(line, "\n"))) {
@@ -286,9 +299,9 @@ func TestARestartTakesAnAttemptWhoseTakeTheJournalHolds(t *testing.T) {
 				t.Fatalf("the restart recorded a decision a later restart could not overturn: %+v", record)
 			case !row.unrecorded && (record == nil || record.Outcome != JournalOutcomeTaken):
 				t.Fatalf("the restart recorded no taken decision: %+v", record)
-			case !row.unrecorded && record.RowFound == row.incomplete:
-				// Only a take whose row the read found, its turn whole, settles in a rewrite.
-				t.Fatalf("the decided take says row_found %v, want %v", record.RowFound, !row.incomplete)
+			case !row.unrecorded && row.incomplete && record.RowFound:
+				// Only a take whose row the read found, its turn whole, may settle in a rewrite.
+				t.Fatalf("the decided take of a turn left incomplete says row_found: %+v", record)
 			}
 			for _, kind := range []JournalKind{JournalUndecided, JournalOwed} {
 				if record := r.journalHolds(kind, dispatchUUID); record != nil {
@@ -362,9 +375,11 @@ func ownRows(t *testing.T, path, uuid string) int {
 
 // C1 on a replay's own handover: each restart judges the newest handover of an attempt by its own
 // capture and the restored transcript, a replay's among them. A crash during the replay before
-// any model request leaves C1 holding, so the frame goes to Claude Code once more, and the
-// transcript ends with one row of it. A replay whose row the restore keeps is taken, and one whose
-// turn reached a model, a response of its capture after its handover, is not handed over again.
+// its row and any model request leaves C1 holding, so the frame goes to Claude Code once more, and
+// the transcript ends with one row of it. A replay whose row the restore keeps is taken, and one
+// whose turn reached a model, a response of its capture after its handover, is not handed over
+// again. The Send's redelivery is answered taken once a sync covers the replay's row, waits while
+// no row of it is written, and is answered transcript_unread where the restart finds none.
 func TestARestartJudgesAReplayByItsOwnHandover(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -373,18 +388,20 @@ func TestARestartJudgesAReplayByItsOwnHandover(t *testing.T) {
 	defer upstream.Close()
 	takes := func(r *rig) int { return len(r.journalAll(JournalTake, dispatchUUID)) }
 	for _, row := range []struct {
-		name   string
-		script string
-		killed func(r *rig) bool
-		replay bool
-		why    string
+		name          string
+		script        string
+		killed        func(r *rig) bool
+		replay        bool
+		rowBeforeKill bool
+		ownRow        bool
+		why           string
 	}{
-		{name: "a crash before any model request", script: "script queued,started,init,echo,gate:go,row,assistant,completed,result:self:1",
-			killed: func(r *rig) bool { return takes(r) == 2 }, replay: true},
+		{name: "a crash before its row and any model request", script: "script queued,started,init,echo:lost,gate:go,row,assistant,completed,result:self:1",
+			killed: func(r *rig) bool { return takes(r) == 2 }, replay: true, ownRow: true},
 		{name: "its row in the restored transcript", script: "script queued,started,init,echo,row,gate:go",
-			killed: func(r *rig) bool { return takes(r) == 2 && ownRows(r.t, rigTranscript(r), dispatchUUID) == 1 },
-			why:    "the restored transcript holds it or a turn it began"},
-		{name: "a response of its capture after it", script: "script queued,started,init,echo,model,gate:go",
+			killed:        func(r *rig) bool { return takes(r) == 2 && ownRows(r.t, rigTranscript(r), dispatchUUID) == 1 },
+			rowBeforeKill: true, ownRow: true, why: "the restored transcript holds it or a turn it began"},
+		{name: "a response of its capture after it", script: "script queued,started,init,echo:lost,model,gate:go",
 			killed: func(r *rig) bool { return strings.Contains(r.recorded(), `model 200 {"ok":true}`) },
 			why:    "the journal holds a model response of capture "},
 	} {
@@ -400,10 +417,12 @@ func TestARestartJudgesAReplayByItsOwnHandover(t *testing.T) {
 			}, "-p", "--resume", sessionID)
 			inbox := first.dialInbox()
 			inbox.writeLine(marked("send", dispatchUUID, row.script))
-			if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-				t.Fatalf("answer = %+v, want taken", got)
-			}
 			first.waitFor("the replay to reach the kill", func() bool { return first.writes(dispatchUUID) == 1 && row.killed(first) })
+			if row.rowBeforeKill {
+				syncedAnswer(t, first, inbox.answer(), true)
+			} else {
+				inbox.noAnswer()
+			}
 			restored := rigTranscript(first)
 			second := first.restartedWith(func(config string) {
 				if rows, err := os.ReadFile(restored); err == nil {
@@ -412,13 +431,11 @@ func TestARestartJudgesAReplayByItsOwnHandover(t *testing.T) {
 			})
 			again := second.dialInbox()
 			again.writeLine(marked("send", dispatchUUID, row.script))
-			if got := again.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-				t.Fatalf("after the second restart the Send was answered %+v, want taken; the bridge logged:\n%s", got, second.log)
-			}
 			if row.replay {
 				second.waitFor("the replay's own handover handed over once more", func() bool { return second.writes(dispatchUUID) == 1 })
 				second.release("go")
 				second.stepEnds()
+				syncedAnswer(t, second, again.answer(), true)
 				if n := second.writes(dispatchUUID); n != 1 || !strings.Contains(second.recorded(), "in "+string(bytes.TrimRight(line, "\n"))) {
 					t.Fatalf("Claude Code read %d frames of the Send, want the exact recorded line once:\n%s", n, second.recorded())
 				}
@@ -427,6 +444,7 @@ func TestARestartJudgesAReplayByItsOwnHandover(t *testing.T) {
 				}
 				return
 			}
+			syncedAnswer(t, second, again.answer(), row.ownRow)
 			second.logged(row.why)
 			second.quiet()
 			if n := second.writes(dispatchUUID); n != 0 {
@@ -497,6 +515,7 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 		captureOff bool
 		outcome    string
 		incomplete bool
+		rowsLost   bool
 		why        string
 	}{
 		{name: "no take, the transcript without it", before: []JournalRecord{start}, after: []JournalRecord{target}, outcome: recoveredWithdrawn},
@@ -524,9 +543,9 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 			outcome: recoveredUndecided, why: "the journal holds output, a failed write or a model response of its capture after its handover"},
 		{name: "no take, its row in the transcript", before: []JournalRecord{start}, after: []JournalRecord{target}, prepare: kept, outcome: recoveredTaken},
 		{name: "its take and its rows", before: []JournalRecord{start}, after: []JournalRecord{take, target}, prepare: kept, outcome: recoveredTaken, incomplete: true},
-		{name: "its take, its rows lost", before: []JournalRecord{start}, after: []JournalRecord{take, target}, outcome: recoveredTaken, incomplete: true},
+		{name: "its take, its rows lost", before: []JournalRecord{start}, after: []JournalRecord{take, target}, outcome: recoveredTaken, incomplete: true, rowsLost: true},
 		{name: "its take and a tool_use of its turn before the stop, its rows lost", before: []JournalRecord{start}, after: []JournalRecord{take, toolUse, target},
-			outcome: recoveredTaken, incomplete: true},
+			outcome: recoveredTaken, incomplete: true, rowsLost: true},
 		{name: "an unreadable transcript", before: []JournalRecord{start}, after: []JournalRecord{target}, prepare: unreadable, outcome: recoveredOwed},
 		{name: "an agent's message", before: []JournalRecord{start}, agent: true, outcome: recoveredReplayed,
 			after: []JournalRecord{{Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, Reason: reason}}},
@@ -570,9 +589,7 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 			case recoveredTaken:
 				inbox := r.dialInbox()
 				inbox.writeLine(marked("send", dispatchUUID, sendScript))
-				if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-					t.Fatalf("answer = %+v, want taken; the bridge logged:\n%s", got, r.log)
-				}
+				syncedAnswer(t, r, inbox.answer(), !row.rowsLost)
 				if row.incomplete {
 					r.logged("with its turn incomplete")
 					r.logged("a stop targeted it")
@@ -882,16 +899,16 @@ func TestARestartReadsTheSessionsSidechainFiles(t *testing.T) {
 		return func(config string) { writeRestored(t, sidechainFile(config), rows) }
 	}
 	for _, row := range []struct {
-		name     string
-		prepare  func(config string)
-		outcome  string
-		rowFound bool
+		name    string
+		prepare func(config string)
+		outcome string
+		ownRow  bool
 	}{
 		{name: "a main-file row whose parent chain reaches it", outcome: recoveredTaken,
 			prepare: mainFile(`{"type":"assistant","uuid":"reply","parentUuid":"` + dispatchUUID + `","message":{"role":"assistant"}}` + "\n")},
 		{name: "a subagent row whose parent chain reaches it", outcome: recoveredTaken,
 			prepare: sidechain(`{"type":"user","uuid":"sidechain-prompt","parentUuid":"` + dispatchUUID + `","isSidechain":true,"timestamp":"` + earlier + `","message":{"role":"user","content":"Look around."}}` + "\n")},
-		{name: "a fold attachment in a subagent file", outcome: recoveredTaken, rowFound: true,
+		{name: "a fold attachment in a subagent file", outcome: recoveredTaken, ownRow: true,
 			prepare: sidechain(`{"type":"attachment","uuid":"fold","parentUuid":null,"isSidechain":true,"timestamp":"` + earlier + `","attachment":{"type":"queued_command","source_uuid":"` + dispatchUUID + `"}}` + "\n")},
 		{name: "a subagent file written after the handover", outcome: recoveredUndecided,
 			prepare: sidechain(sidechainRows(time.Now().Add(time.Minute)))},
@@ -923,11 +940,9 @@ func TestARestartReadsTheSessionsSidechainFiles(t *testing.T) {
 				}
 				return
 			case recoveredTaken:
-				if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-					t.Fatalf("answer = %+v, want taken; the bridge logged:\n%s", got, r.log)
-				}
-				if record := r.journalHolds(JournalDecided, dispatchUUID); record == nil || record.Outcome != JournalOutcomeTaken || record.RowFound != row.rowFound {
-					t.Fatalf("no taken decision with row_found %v recorded: %+v", row.rowFound, record)
+				syncedAnswer(t, r, inbox.answer(), row.ownRow)
+				if record := r.journalHolds(JournalDecided, dispatchUUID); record == nil || record.Outcome != JournalOutcomeTaken || record.RowFound && !row.ownRow {
+					t.Fatalf("no taken decision recorded, or one with row_found though the read held no row of the take's own: %+v", record)
 				}
 			case recoveredUndecided:
 				inbox.undecidedAnswer("send")

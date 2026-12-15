@@ -582,7 +582,7 @@ func (b *bridge) answerTaken(d delivery, evidence string) {
 			b.record(&journalOp{records: []JournalRecord{markRecord(JournalOwed, d)}, durable: func() {}, unwritable: keepTrying})
 			return
 		}
-		d.respond(nil)
+		b.answerSynced(d)
 	}
 	op.unwritable = func(err error) bool {
 		b.log.Printf("the take of Envoy delivery %s waits for the journal: %v", d.id, err)

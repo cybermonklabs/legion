@@ -35,16 +35,19 @@ package claudebridge
 // handover of an unsettled delivery, the first one of the capture that handover names after it,
 // and drops the rest; it keeps each capture_start that the handover of an unsettled delivery
 // names, and the newest capture_start, whose capture may still be running and hand over later. A
-// delivery is settled for good when a read of the transcript that succeeded found its row (the
-// predicate answers true), a decided record says not_taken, a decided record says taken with
-// row_found (the restart's read found the take's own row), or a withdrawn record names its
-// message. A take settles nothing, even in a sealed turn, since Claude Code can drop a transcript
-// append that fails: the journal keeps it taken but not yet saved until its row is found. Nor does
-// a decided take without row_found, which a restart recorded with the turn incomplete or with only
-// a descendant of the take found: its handover and output records stay for the next restart to
-// judge. An owed record settles nothing.
+// delivery is settled for good when a read of the transcript that succeeded found its row and a
+// sync of the transcript has made that row durable (the predicate answers true), a decided record
+// says not_taken, a decided record says taken with row_found (the take's own row, which the
+// restart's read found, was durable by then), or a withdrawn record names its message. A take
+// settles nothing, even in a sealed turn, since Claude Code can drop a transcript append that
+// fails: the journal keeps it taken but not yet saved until its row is found. Nor does a decided
+// take without row_found, which a restart recorded with the turn incomplete, with only a
+// descendant of the take found, or before a sync covered its row: its handover and output records
+// stay until a read finds and a sync covers that row, or for the next restart to judge. An owed
+// record settles nothing.
 // A withdrawn record stays. A held record goes with its settled delivery, and once a withdrawn
-// record names its message.
+// record names its message. Of the sync_failed records of each transcript file, the one that bars
+// the most stays.
 // A delivery handed over with receipt_required that an owed or undecided record marks stays
 // even once settled: while no take or refused record has answered the mark, and while a settled
 // or refused line it owes (Receipts) has no later ack. The mark may come before or after its
@@ -104,8 +107,8 @@ const (
 	JournalSealed JournalKind = "sealed"
 	// JournalFailedWrite marks the hand-overs of a turn during which an append failed: Handovers.
 	JournalFailedWrite JournalKind = "failed_write"
-	// JournalDecided is a recorded decision: ID, UUID, Outcome, and RowFound where the restart's
-	// read found the take's own row or a fold naming it.
+	// JournalDecided is a recorded decision: ID, UUID, Outcome, and RowFound where a sync had made
+	// the take's own row, or a fold naming it, which the restart's read found, durable.
 	JournalDecided JournalKind = "decided"
 	// JournalOwed and JournalUndecided keep an obligation: ID and UUID. Where the delivery's
 	// handover has ReceiptRequired, each also marks that its take or refusal, recorded before or
@@ -157,6 +160,12 @@ const (
 	// handover of its attempt and no withdrawn record of its message follows. A rewrite drops it
 	// with its settled attempt, and once a withdrawn record names its message.
 	JournalHeld JournalKind = "held"
+	// JournalSyncFailed is a failed fsync of a file of Claude Code's transcript or of its
+	// directory (transcriptRows): Dev and Ino, the file's; Size, the file's size once its fsync
+	// failed; and DirectoryFailed where it was the directory's. No row of that file that starts
+	// below Size, and where DirectoryFailed no row of it, settles a take in this bridge or a later
+	// one, also where another file comes to have that device and inode.
+	JournalSyncFailed JournalKind = "sync_failed"
 )
 
 const (
@@ -211,6 +220,10 @@ type JournalRecord struct {
 	Data            []byte           `json:"data,omitempty"`
 	CaptureID       string           `json:"capture_id,omitempty"`
 	Reason          string           `json:"reason,omitempty"`
+	Dev             uint64           `json:"dev,omitempty"`
+	Ino             uint64           `json:"ino,omitempty"`
+	Size            int64            `json:"size,omitempty"`
+	DirectoryFailed bool             `json:"directory_failed,omitempty"`
 }
 
 // attempts are the deliveries the record belongs to.
@@ -218,7 +231,7 @@ func (r JournalRecord) attempts() []JournalAttempt {
 	switch r.Kind {
 	case JournalOutput, JournalSealed, JournalFailedWrite:
 		return r.Handovers
-	case JournalCheckpoint, JournalResponse, JournalCaptureStart:
+	case JournalCheckpoint, JournalResponse, JournalCaptureStart, JournalSyncFailed:
 		return nil
 	}
 	return []JournalAttempt{{ID: r.ID, UUID: r.UUID}}
@@ -236,6 +249,11 @@ func checkJournalRecord(r JournalRecord) error {
 	case JournalCaptureStart:
 		if r.CaptureID == "" {
 			return errors.New("a capture_start record needs its capture id")
+		}
+		return nil
+	case JournalSyncFailed:
+		if r.Ino == 0 || r.Size < 0 {
+			return errors.New("a sync_failed record needs its file's inode and a size of zero or more")
 		}
 		return nil
 	case JournalOutput, JournalSealed, JournalFailedWrite:
@@ -594,7 +612,8 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // withdrawn record itself stays. Of the response records, each unsettled handover keeps the first
 // one of the capture it names after it, which is all that recovery reads of them
 // (ResponseSince); the start of each capture an unsettled handover names, and the newest start,
-// stay.
+// stay. Of the sync_failed records of each transcript file, the one that bars the most stays, the
+// newest of those that bar as much.
 func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, error) {
 	if holds == nil {
 		return entries, nil
@@ -637,6 +656,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 	}
 	captures := make(map[string]bool)
 	newestCapture := -1
+	barring := make(map[transcriptInode]int)
 	for i, entry := range entries {
 		r := entry.record
 		switch {
@@ -644,6 +664,11 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			newestCapture = i
 		case r.Kind == JournalHandover && r.CaptureID != "" && !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}]:
 			captures[r.CaptureID] = true
+		case r.Kind == JournalSyncFailed:
+			inode := transcriptInode{dev: r.Dev, ino: r.Ino}
+			if before, ok := barring[inode]; !ok || syncFailureOf(r).covers(syncFailureOf(entries[before].record)) {
+				barring[inode] = i
+			}
 		}
 	}
 	// awaiting is whether an unsettled handover that names the capture has no response of it kept
@@ -668,6 +693,10 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			}
 		case JournalWithdrawn:
 			kept = append(kept, entry)
+		case JournalSyncFailed:
+			if barring[transcriptInode{dev: r.Dev, ino: r.Ino}] == i {
+				kept = append(kept, entry)
+			}
 		default:
 			if slices.ContainsFunc(r.attempts(), func(a JournalAttempt) bool { return !settled[a] }) {
 				kept = append(kept, entry)

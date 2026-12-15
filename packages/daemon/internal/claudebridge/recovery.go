@@ -143,10 +143,12 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 
 // recoveryRead is a whole read of the restored transcript for the restart's decisions: the
 // UUIDs that the session's transcript and its sidechain files hold as user rows or fold sources,
-// and the parent of each row. sidechainLast is the latest time a row of a sidechain file carries,
-// and sidechainUndated whether one of them carries a uuid and no time the read can parse.
+// where those rows lie in each file (found), and the parent of each row. sidechainLast is the
+// latest time a row of a sidechain file carries, and sidechainUndated whether one of them carries
+// a uuid and no time the read can parse.
 type recoveryRead struct {
 	taken            map[string]struct{}
+	found            []transcriptFile
 	parents          map[string]string
 	sidechainLast    time.Time
 	sidechainUndated bool
@@ -239,15 +241,28 @@ func (r *recoveryRead) file(path string, sidechain bool) error {
 		return err
 	}
 	defer file.Close()
+	spans := make(map[string]rowSpan)
+	inputs := make(map[string]struct{})
+	var offset int64
 	reader := bufio.NewReader(file)
 	for {
 		line, err := reader.ReadBytes('\n')
 		if errors.Is(err, io.EOF) {
+			if len(spans) == 0 {
+				return nil
+			}
+			if info, err := file.Stat(); err == nil {
+				if f, ok := foundIn(path, filepath.Dir(path), info, 0, spans); ok {
+					r.found = append(r.found, f)
+				}
+			}
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("read %s: %w", path, err)
 		}
+		lineStart := offset
+		offset += int64(len(line))
 		start, ok := rowStart(line)
 		if !ok {
 			continue
@@ -269,9 +284,16 @@ func (r *recoveryRead) file(path string, sidechain bool) error {
 				r.sidechainUndated = true
 			}
 		}
-		row.addUserInputs(r.taken)
+		clear(inputs)
+		row.addUserInputs(inputs)
 		if row.Type == "attachment" && row.Attachment.Type == "queued_command" && row.Attachment.SourceUUID != "" {
-			r.taken[row.Attachment.SourceUUID] = struct{}{}
+			inputs[row.Attachment.SourceUUID] = struct{}{}
+		}
+		for uuid := range inputs {
+			r.taken[uuid] = struct{}{}
+			if _, seen := spans[uuid]; !seen {
+				spans[uuid] = rowSpan{start: lineStart, end: offset}
+			}
 		}
 		if row.UUID != "" && row.ParentUUID != "" {
 			r.parents[row.UUID] = row.ParentUUID
@@ -317,6 +339,9 @@ func (b *bridge) recoverJournal() {
 	restored := b.restoreHeld()
 	if len(open) > 0 {
 		read, err := b.cfg.readForRecovery()
+		if err == nil {
+			b.rows.found(read.found)
+		}
 		for _, a := range open {
 			b.recoverAttempt(a, read, err)
 		}
@@ -352,6 +377,7 @@ func (b *bridge) decideOwed() {
 		if err != nil {
 			b.log.Printf("the read of the restored transcript failed again: %v", err)
 		} else {
+			b.rows.found(read.found)
 			b.log.Printf("a read of the restored transcript succeeded: the restart decides the %d attempts its failed read left owed", len(owed))
 			for _, a := range owed {
 				b.attempts[a].outcome = ""
@@ -362,8 +388,8 @@ func (b *bridge) decideOwed() {
 			b.startQueued()
 		}
 	}
-	if b.reading == nil && b.lateOwedWaits() {
-		b.log.Printf("the native transcript is read again for a Send an owed mark keeps")
+	if b.reading == nil && (b.lateOwedWaits() || b.syncedTakeWaits()) {
+		b.log.Printf("the native transcript is read again for a Send an owed mark keeps, or a settled line whose row waits for its sync")
 		b.readNative()
 	}
 	b.rereadOwed()
@@ -393,15 +419,15 @@ func (b *bridge) lateOwedWaits() bool {
 	})
 }
 
-// rereadOwed has the transcript read again (decideOwed) while an owed mark waits, so a session
-// that reads it for nothing else still decides it: after a wait on the clock that backs off with
-// each read in a row (readBackoff), from 1 s to 30 s. Once no owed mark waits, the next one waits
-// 1 s again.
+// rereadOwed has the transcript read again (decideOwed) while an owed mark waits, or a settled line
+// waits for its row to be found and synced (syncedTakeWaits), so a session that reads it for
+// nothing else still decides it: after a wait on the clock that backs off with each read in a row
+// (readBackoff), from 1 s to 30 s. Once nothing waits, the next one waits 1 s again.
 func (b *bridge) rereadOwed() {
 	if !b.recovered || b.recoverRetry != nil {
 		return
 	}
-	if len(b.owedAttempts()) == 0 && !b.lateOwedWaits() {
+	if len(b.owedAttempts()) == 0 && !b.lateOwedWaits() && !b.syncedTakeWaits() {
 		b.owedReads = 0
 		return
 	}
@@ -473,7 +499,7 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 		s.outcome = recoveredTaken
 		// The take owes a settled line to a client answered undecided or owed before the
 		// restart (Journal.Receipts); the decided record keeps the restart's decision.
-		found := read.holds(a.UUID)
+		found := read.holds(a.UUID) && b.rows.durable(a.UUID)
 		b.recordDecided(s, d, found, JournalRecord{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: JournalEvidenceRow, RowFound: found})
 	case s.output || forwarded:
 		b.leaveUndecided(s, d, "the journal holds output, a failed write or a model response of its capture after its handover, and no take of it")
@@ -526,7 +552,7 @@ func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 		s.decided = true
 		return
 	}
-	b.recordDecided(s, d, whole && read.holds(d.uuid))
+	b.recordDecided(s, d, whole && read.holds(d.uuid) && b.rows.durable(d.uuid))
 }
 
 // withdrawStopped gives attempt s's Send, d, the withdrawal the stop that targeted it meant
@@ -669,10 +695,11 @@ func (b *bridge) replay(s *attemptState, d delivery) {
 func keepTrying(error) bool { return true }
 
 // recordDecided records a restart's taking of d, whose attempt is s, after records, saying
-// whether the restart's read found the take's own row (rowFound): only such a decision settles
-// the delivery when the journal rewrites itself (keptJournal). A delivery of it that arrives
-// before the decision is durable waits for it (answeredFromJournal), and is answered taken once
-// it is.
+// whether a sync has made the take's own row, which the restart's read found, durable (rowFound):
+// only such a decision settles the delivery when the journal rewrites itself (keptJournal). A
+// row the read found but no sync has covered yet settles the take later, once a sync covers it
+// (transcriptRows). A delivery of it that arrives before the decision is durable waits for it
+// (answeredFromJournal), and is answered taken once it is.
 func (b *bridge) recordDecided(s *attemptState, d delivery, rowFound bool, records ...JournalRecord) {
 	records = append(records, JournalRecord{Kind: JournalDecided, ID: d.id, UUID: d.uuid, Outcome: JournalOutcomeTaken, RowFound: rowFound})
 	b.record(&journalOp{records: records,
@@ -681,7 +708,7 @@ func (b *bridge) recordDecided(s *attemptState, d delivery, rowFound bool, recor
 			b.unhold(d)
 			for _, waiting := range b.takeEach(d.uuid) {
 				b.log.Printf("Envoy delivery %s is taken: the restart's decision of its attempt is durable", waiting.id)
-				waiting.respond(nil)
+				b.answerSynced(waiting)
 			}
 		},
 		unwritable: keepTrying})
@@ -711,7 +738,7 @@ func (b *bridge) answeredFromJournal(d *delivery) bool {
 		b.retireHeld(*d)
 		d.respond(errGivenUp)
 	case s.outcome == recoveredTaken && s.decided:
-		d.respond(nil)
+		b.answerSynced(*d)
 	case s.outcome == recoveredTaken:
 		b.pending = append(b.pending, *d)
 	case s.outcome == recoveredOwed:
@@ -719,7 +746,7 @@ func (b *bridge) answeredFromJournal(d *delivery) bool {
 	case s.outcome == recoveredUndecided:
 		b.holdUndecided(*d)
 	case s.outcome == recoveredReplayed && s.taken:
-		d.respond(nil)
+		b.answerSynced(*d)
 	case s.outcome == recoveredReplayed:
 		return b.answeredReplayed(d)
 	case s.outcome == recoveredWithdrawn:

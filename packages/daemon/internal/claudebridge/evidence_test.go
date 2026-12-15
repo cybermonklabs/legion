@@ -28,10 +28,13 @@ const commandUUID = "c3df2f14-5c07-4dea-a67d-286e836370ac"
 
 // playScript plays a turn of the fake's as spec orders it, a comma-separated list of steps about
 // msg, the frame it read: queued, started, completed and cancelled are its command_lifecycle
-// states; init a system init; echo its re-emission; row its user row in the transcript; fold a
-// queued_command attachment whose source_uuid is its UUID, and foldid one whose delivery_id alone
-// is; removed:<reason>[:other] the transcript's queue-operation that removes it, or with :other
-// another input, from Claude Code's queue with reason, or with none where reason is empty;
+// states; init a system init; echo its re-emission, after its user row in the transcript where no
+// step wrote that row yet, as Claude Code writes the row of each input it takes, and echo:lost the
+// re-emission alone, as where Claude Code's append of that row failed; row its user row in the
+// transcript, written once a turn; fold a queued_command attachment whose source_uuid is its
+// UUID, and foldid one whose delivery_id alone is; removed:<reason>[:other] the transcript's
+// queue-operation that removes it, or with :other another input, from Claude Code's queue with
+// reason, or with none where reason is empty;
 // assistant an assistant line; tool:<id> an assistant line of response msg_<id> whose one block is
 // a tool_use with id and name <id>; gate:<name> waits for the test's release of name; model a model
 // call to ANTHROPIC_BASE_URL (modelCall), model:hold one whose answer it leaves unread until
@@ -46,6 +49,7 @@ const commandUUID = "c3df2f14-5c07-4dea-a67d-286e836370ac"
 // recorded.
 func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(string), read func() (fakeClaudeInput, error)) bool {
 	self := msg.UUID
+	wroteRow := false
 	for _, step := range strings.Split(spec, ",") {
 		name, arg, _ := strings.Cut(step, ":")
 		switch name {
@@ -65,8 +69,16 @@ func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(
 		case "init":
 			emit(map[string]any{"type": "system", "subtype": "init", "session_id": "s"})
 		case "echo":
+			if !wroteRow && arg != "lost" {
+				appendTakenRow(self, msg.Message)
+				wroteRow = true
+			}
 			emit(map[string]any{"type": "user", "message": msg.Message, "uuid": self, "isReplay": true})
 		case "row":
+			if wroteRow {
+				continue
+			}
+			wroteRow = true
 			if appendTranscriptRow(self, msg.Message) != nil {
 				return false
 			}
@@ -388,7 +400,8 @@ func TestEachKindOfTakeEvidenceAnswersTaken(t *testing.T) {
 	}{
 		{name: "its own row", script: "queued,started,init,row,assistant,result:none:1,completed", taken: true},
 		{name: "a fold attachment naming its attempt", script: "queued,started,init,fold,assistant,result:none:1,completed", taken: true},
-		{name: "a result naming it alone", script: "queued,started,init,assistant,result:self:1,completed", taken: true},
+		// Claude Code writes the row of each input it takes; no read finds it before the result.
+		{name: "a result naming it alone", script: "queued,started,init,assistant,row,result:self:1,completed", taken: true},
 		{name: "a fold attachment whose delivery_id alone is its uuid", script: "queued,started,init,foldid,assistant,result:none:1,completed"},
 		{name: "a result naming it beside another input", script: "queued,started,init,assistant,result:both:1,completed"},
 	} {
@@ -452,7 +465,7 @@ func TestAFoldAttachmentTakesTheAttemptItsSourceUUIDNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	const attempt, internal = "8721e9eb-e8fe-4319-86f4-64847a395353", "ed9fb8ee-848d-4e7b-a1ca-c8d459f32e75"
-	rows, _, _, _, err := nativeFixture(t, string(recorded)).nativeWrites(nil, nil)
+	rows, _, _, _, err := nativeFixture(t, string(recorded)).nativeWrites(nil)
 	written := rows.written
 	if err != nil {
 		t.Fatal(err)
@@ -473,7 +486,7 @@ func TestNoQueueOperationLastPromptOrDropLineIsATake(t *testing.T) {
 		`{"type":"last-prompt","lastPrompt":"the Send's words","leafUuid":"` + dispatchUUID + `"}`,
 		`{"type":"system","subtype":"informational","uuid":"` + dispatchUUID + `","content":"Original prompt: the Send's words","prompt_submit_outcome":{"kind":"blocked_by_hook","prompt_kept":false}}`,
 	} {
-		rows, _, _, _, err := nativeFixture(t, row+"\n").nativeWrites(nil, nil)
+		rows, _, _, _, err := nativeFixture(t, row+"\n").nativeWrites(nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -553,15 +566,18 @@ func TestALaterDeliveryWaitsForAFrameStillInClaudeCodesQueue(t *testing.T) {
 	inbox := r.dialInbox()
 	inbox.writeLine(marked("send", dispatchUUID, "script queued,init,assistant,result:none:1,gate:start,started,init,echo,gate:end,result:self:1,completed"))
 	r.anotherTurnsResult()
+	// The later delivery is another message's, of a UUID outside the Send's family, which the Send's
+	// row would otherwise supersede.
+	const laterUUID = "e1111111-1111-4111-8111-111111111111"
 	later := r.dialInbox()
-	later.writeLine(InboxDelivery{ID: "later", UUID: exactUUID, Content: "say the later one"})
+	later.writeLine(InboxDelivery{ID: "later", UUID: laterUUID, Content: "say the later one"})
 	r.logged("Envoy delivery later waits")
 	r.release("start")
 	if answer := inbox.answer(); answer != (InboxAnswer{ID: "send", OK: true}) {
 		t.Fatalf("answer = %+v, want taken by its echo", answer)
 	}
 	r.quiet()
-	if n := r.writes(exactUUID); n != 0 {
+	if n := r.writes(laterUUID); n != 0 {
 		t.Fatalf("the later delivery was written while the first ran:\n%s\nthe bridge logged:\n%s", r.recorded(), r.log)
 	}
 	r.release("end")
