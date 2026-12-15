@@ -139,16 +139,17 @@ func seedWordAsked(t *testing.T, database *store.Store, person, project, word st
 
 // sessionQueries are the calls the reads of a session by id take, HIDDEN's own session at HIDDEN's
 // values and a session nothing records at another project's, and the call the words read takes,
-// sightControl's words.
+// sightControl's words. A row served at both versions is walked at each version's path, so each
+// version's path is named.
 func (f *sightFixture) sessionQueries(route apiRoute, of projectFixture) []url.Values {
 	switch route.Pattern {
-	case "/api/v2/agents/states", "/api/v1/agents/known", "/api/v2/known-sessions":
+	case "/api/v1/agents/states", "/api/v2/agents/states", "/api/v1/agents/known", "/api/v2/known-sessions":
 		session := sightNobodysSession
 		if of.key == sightHidden {
 			session = f.hiddenSession
 		}
 		return []url.Values{{"id": {session}}}
-	case "/api/v2/words":
+	case "/api/v1/words", "/api/v2/words":
 		return []url.Values{{"reader": {sightControl}}}
 	case "/api/v1/deploys", "/api/v2/deploys":
 		return []url.Values{{"repo": {sightDeployRepo}}}
@@ -286,11 +287,16 @@ func TestARestrictedViewerSeesOnlyPeopleOfItsProjects(t *testing.T) {
 	}
 }
 
+// sightNobodysProject is a project key no project holds.
+const sightNobodysProject = "NOBODYS"
+
 // TestTheRecordReadsOfAHiddenProjectAnswerAsOnesNobodyHolds: to a viewer that does not see HIDDEN,
-// HIDDEN's related checks count as none, its handoff and its near-copy record by id answer the 404
-// an id nobody holds answers, its near-copy records list as a project's that holds none, its
-// architecture source and its Legion admission block are not listed, and SEEN's near-copy record of
-// a create under HIDDEN's issue names no parent; sightControl reads each of them.
+// a project filter naming HIDDEN - the related checks' count of one project, the related check
+// stats' of several, and the near-copy records' list, with or without ?after= - answers what a
+// filter naming a project nobody holds answers, 404 PROJECT_NOT_FOUND with no key in its body;
+// HIDDEN's handoff and its near-copy record by id answer the 404 an id nobody holds answers; its
+// architecture source and its Legion admission block are not listed; and SEEN's near-copy record
+// of a create under HIDDEN's issue names no parent. sightControl reads each of them.
 func TestTheRecordReadsOfAHiddenProjectAnswerAsOnesNobodyHolds(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -309,20 +315,39 @@ func TestTheRecordReadsOfAHiddenProjectAnswerAsOnesNobodyHolds(t *testing.T) {
 			Total int `json:"total"`
 		}](t, response).Total
 	}
+	// requireAsNobodys fails t unless a filter naming HIDDEN, read as login, answers the 404
+	// PROJECT_NOT_FOUND a filter naming a project nobody holds answers, the same bytes, and names
+	// no HIDDEN in them.
+	requireAsNobodys := func(t *testing.T, path, login string) {
+		t.Helper()
+		hidden := get(t, strings.ReplaceAll(path, "{project}", sightHidden), login)
+		nobodys := get(t, strings.ReplaceAll(path, "{project}", sightNobodysProject), login)
+		if hidden.Code != http.StatusNotFound || gateRefusalOf(hidden).Code != "PROJECT_NOT_FOUND" ||
+			hidden.Code != nobodys.Code || hidden.Body.String() != nobodys.Body.String() || strings.Contains(hidden.Body.String(), sightHidden) {
+			t.Errorf("%s as %s: %d %s, want the 404 PROJECT_NOT_FOUND a project nobody holds answers: %d %s", path, login,
+				hidden.Code, hidden.Body.String(), nobodys.Code, nobodys.Body.String())
+		}
+	}
 	hiddenRecord := f.lookup(`select id::text from near_copy_checks where project_key = $1 order by created_at, id limit 1`, sightHidden)
 	seenUnderHidden := f.lookup(`select id::text from near_copy_checks where project_key = '`+sightSeen+`' and parent_key = $1`, f.hidden.issue)
 	for _, viewer := range sightViewers {
 		t.Run(viewer.login, func(t *testing.T) {
 			for _, path := range []string{"/api/v1/related-checks", "/api/v2/related-check-stats"} {
-				hidden, every := total(t, path+"?project="+sightHidden, viewer.login), total(t, path, viewer.login)
 				control := total(t, path+"?project="+sightHidden, sightControl)
-				switch {
-				case control == 0:
+				if control == 0 {
 					t.Fatalf("%s?project=%s as %s counts no check, so it cannot show one hidden", path, sightHidden, sightControl)
-				case viewer.seesHidden && hidden != control, !viewer.seesHidden && hidden != 0:
-					t.Errorf("%s?project=%s as %s counts %d checks, want %d", path, sightHidden, viewer.login, hidden,
-						map[bool]int{true: control, false: 0}[viewer.seesHidden])
-				case viewer.login == sightOutsider && every != total(t, path, sightControl)-control:
+				}
+				if viewer.seesHidden {
+					if hidden := total(t, path+"?project="+sightHidden, viewer.login); hidden != control {
+						t.Errorf("%s?project=%s as %s counts %d checks, want %d", path, sightHidden, viewer.login, hidden, control)
+					}
+					continue
+				}
+				requireAsNobodys(t, path+"?project={project}", viewer.login)
+				if path == "/api/v2/related-check-stats" {
+					requireAsNobodys(t, path+"?project="+sightSeen+"&project={project}", viewer.login)
+				}
+				if every := total(t, path, viewer.login); viewer.login == sightOutsider && every != total(t, path, sightControl)-control {
 					t.Errorf("%s as %s counts %d checks, want every check but HIDDEN's %d", path, viewer.login, every, control)
 				}
 			}
@@ -345,15 +370,19 @@ func TestTheRecordReadsOfAHiddenProjectAnswerAsOnesNobodyHolds(t *testing.T) {
 						response.Code, response.Body.String(), missing.Code, missing.Body.String())
 				}
 			}
-			listed := get(t, "/api/v1/near-copy-checks?project="+sightHidden, viewer.login)
-			if listed.Code != http.StatusOK || strings.Contains(listed.Body.String(), hiddenRecord) != viewer.seesHidden {
-				t.Errorf("near-copy checks of %s as %s: %d %s, want HIDDEN's record listed: %t", sightHidden, viewer.login,
-					listed.Code, listed.Body.String(), viewer.seesHidden)
-			}
-			after := get(t, "/api/v1/near-copy-checks?project="+sightHidden+"&after="+hiddenRecord, viewer.login)
-			if (after.Code == http.StatusOK) != viewer.seesHidden {
-				t.Errorf("near-copy checks of %s after its record as %s: %d %s, want the 400 of a record of no project unless it sees %s",
-					sightHidden, viewer.login, after.Code, after.Body.String(), sightHidden)
+			if viewer.seesHidden {
+				listed := get(t, "/api/v1/near-copy-checks?project="+sightHidden, viewer.login)
+				if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), hiddenRecord) {
+					t.Errorf("near-copy checks of %s as %s: %d %s, want HIDDEN's record listed", sightHidden, viewer.login,
+						listed.Code, listed.Body.String())
+				}
+				if after := get(t, "/api/v1/near-copy-checks?project="+sightHidden+"&after="+hiddenRecord, viewer.login); after.Code != http.StatusOK {
+					t.Errorf("near-copy checks of %s after its record as %s: %d %s, want 200", sightHidden, viewer.login,
+						after.Code, after.Body.String())
+				}
+			} else {
+				requireAsNobodys(t, "/api/v1/near-copy-checks?project={project}", viewer.login)
+				requireAsNobodys(t, "/api/v1/near-copy-checks?project={project}&after="+hiddenRecord, viewer.login)
 			}
 			for _, path := range []string{
 				"/api/v1/near-copy-checks?project=" + sightSeen, "/api/v2/projects/" + sightSeen + "/near-copy-checks?limit=200",
