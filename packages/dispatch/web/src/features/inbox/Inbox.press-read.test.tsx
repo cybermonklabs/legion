@@ -350,6 +350,43 @@ for (const state of ["cached", "in flight"] as const) {
   });
 }
 
+for (const row of cases.filter(
+  (row) => row.method === "getComment" || row.method === "getMessage"
+)) {
+  test(`a cached ${row.kind} that a live event made stale is read again, timed, at its press, and the open draws only that read`, async () => {
+    serve(row.row);
+    const { lastPress } = timedVisit();
+    const read = threadRead(row);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    });
+    const staleWords = "The words before the event";
+    client.setQueryData(
+      row.key,
+      "comment" in row.answer
+        ? { ...row.answer, comment: { ...row.answer.comment, body: staleWords } }
+        : { ...row.answer, message: { ...row.answer.message, body: staleWords } }
+    );
+    await client.invalidateQueries({ queryKey: row.key, refetchType: "none" });
+    const { unmount } = renderInbox("/", { client });
+    try {
+      await waitFor(() => expect(rowIds()).toContain(`reply:${root}`));
+      press(shortRow(`reply:${root}`));
+      expect(read.sent.map((request) => request.beforeCommit)).toEqual([true]);
+      expect(read.sent[0]?.headers.get(DISPATCH_TIMING_HEADER)).toBe("1");
+      expect(lastPress()?.requestStartedAt).toBeDefined();
+      await waitFor(() => expect(selectedIds()).toEqual([`reply:${root}`]));
+      expect(screen.queryByText(staleWords)).toBeNull();
+      await read.answer();
+      expect(screen.queryByText(staleWords)).toBeNull();
+      expect(read.sent).toHaveLength(1);
+    } finally {
+      unmount();
+      client.clear();
+    }
+  });
+}
+
 test("merely visible, hovered and keyboard-skipped rows start no thread reads", async () => {
   serve(cases[0].row);
   const read = threadRead(cases[0]);
