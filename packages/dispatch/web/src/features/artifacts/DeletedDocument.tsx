@@ -65,11 +65,12 @@ export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): 
  * the document `slug` names among its owner's documents, deleted ones included
  * (`include_deleted`), and `missing` where none answers to it. A read of a deleted document by its
  * address answers `410 ARTIFACT_DELETED`, which names no version and no text, so the mark is read
- * from this list. The keys sit under the owner's list's own (`["artifacts", issue]`,
- * `["project", project, "artifacts"]`), so every refresh of that list - a delete, a restore, the
- * live stream's `artifact.removed` and `artifact.restored` (`api/event-refresh.ts`) - reads this
- * one again too. A document that the list answers live is one a restore brought back before the
- * owner's own read answered it, which the page draws once it does: until then it is loading.
+ * from this list. This Dispatch writes no mark and restores no document; a database an earlier
+ * Dispatch served can hold marks. The keys sit under the owner's list's own (`["artifacts", issue]`,
+ * `["project", project, "artifacts"]`), so every refresh of that list - a delete, and the live
+ * stream's `artifact.removed` and an earlier Dispatch's `artifact.restored` (`api/event-refresh.ts`)
+ * - reads this one again too. A document the list answers live is one the owner's own read has not
+ * caught up with yet: the page draws it once that read does, and until then it is loading.
  */
 export function DeletedDocumentRoute({
   missing,
