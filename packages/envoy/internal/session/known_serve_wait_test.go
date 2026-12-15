@@ -85,16 +85,22 @@ func openForLateAnswer(t *testing.T) (*testnats.Server, *natsgo.Conn, *KnownSess
 	return srv, conn, openKnownOn(t, conn, time.Now, WithKnownSessionServeWait(lateAnswerServeWait))
 }
 
-// A store opened with no serve wait of its own, as every deployment's is, gives its handle
-// knownBucketServeWait (bus.KeyValue.DefaultWait), and its watcher's move keeps it: the wait the
-// rows below hold their answers inside, read with no clock.
+// A store opened with no serve wait of its own, as every deployment's is, takes
+// knownBucketServeWait (knownSessionsDefaults), and its handle waits the store's serve wait
+// (bus.KeyValue.DefaultWait), before and after its watcher moves: the wait the rows below hold
+// their answers inside, read with no clock. The store here is openKnownOn's, whose serve wait is
+// the test's give-up, so the handle is read against the store's own serve wait.
 func TestAKnownSessionStoreOpenedWithNoServeWaitGivesItsHandleKnownBucketServeWait(t *testing.T) {
 	t.Parallel()
+	if got := knownSessionsDefaults().serveWait; got != knownBucketServeWait {
+		t.Fatalf("a store opened with no serve wait of its own waits %s, want knownBucketServeWait, %s", got, knownBucketServeWait)
+	}
 	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
 	conn := bustest.Fixture(bustest.Client(t, uri).Connection())
 	known := openKnownOn(t, conn, time.Now)
-	if got := known.watch().KV().DefaultWait(); got != knownBucketServeWait {
-		t.Fatalf("the store's handle waits %s, want knownBucketServeWait, %s", got, knownBucketServeWait)
+	requireKnownBucket(t, known)
+	if got := known.watch().KV().DefaultWait(); got != known.serveWait {
+		t.Fatalf("the store's handle waits %s, want the store's serve wait, %s", got, known.serveWait)
 	}
 	if err := known.watch().Rewatch(testwait.Context(t), conn); err != nil {
 		t.Fatalf("move the store's watcher: %v", err)
@@ -102,8 +108,8 @@ func TestAKnownSessionStoreOpenedWithNoServeWaitGivesItsHandleKnownBucketServeWa
 	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the moved watcher's first read: %v", err)
 	}
-	if got := known.watch().KV().DefaultWait(); got != knownBucketServeWait {
-		t.Fatalf("after the watcher's move the store's handle waits %s, want knownBucketServeWait, %s", got, knownBucketServeWait)
+	if got := known.watch().KV().DefaultWait(); got != known.serveWait {
+		t.Fatalf("after the watcher's move the store's handle waits %s, want the store's serve wait, %s", got, known.serveWait)
 	}
 }
 

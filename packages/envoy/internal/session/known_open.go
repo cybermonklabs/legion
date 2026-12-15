@@ -27,14 +27,7 @@ import (
 // the error and a nil *KnownSessions, which answers and writes nothing. ctx bounds the first
 // attempt, the one the start waits on (openKnownBucket).
 func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSessionsOption) (*KnownSessions, error) {
-	opts := knownSessionsOpts{
-		replicas:   1,
-		now:        time.Now,
-		retryFirst: knownBucketRetryFirst,
-		retryMax:   knownBucketRetryMax,
-		openWait:   knownBucketOpenWait,
-		serveWait:  knownBucketServeWait,
-	}
+	opts := knownSessionsDefaults()
 	for _, o := range options {
 		o(&opts)
 	}
@@ -59,6 +52,20 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 	}
 	go s.sweepUntilStopped()
 	return s, nil
+}
+
+// knownSessionsDefaults is the options a store opened with no option of its own takes: one
+// replica, the wall clock, and the production waits, among them knownBucketServeWait as the wait
+// its bucket handle gives each call (openKnownBucket).
+func knownSessionsDefaults() knownSessionsOpts {
+	return knownSessionsOpts{
+		replicas:   1,
+		now:        time.Now,
+		retryFirst: knownBucketRetryFirst,
+		retryMax:   knownBucketRetryMax,
+		openWait:   knownBucketOpenWait,
+		serveWait:  knownBucketServeWait,
+	}
 }
 
 // knownGrantWait reads the shared wait. A permission error not recorded there, for example a
