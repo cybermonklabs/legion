@@ -326,7 +326,8 @@ export async function openPendingEdits(
   // changed by this store's own records and clears as each is asked for, the order IndexedDB runs
   // their transactions in. Undefined where the next tally reads the document again: before the
   // first, and once something this store does not follow changed the rows - a drop or a park, a
-  // write the store refused, another store's write (`announce`), or an admission (`refresh`).
+  // write the store refused, another store's write (`announce`), or an admission (`refresh`) -
+  // and for as long as the last read held a row of v36.7.0's form, whose tabs announce nothing.
   let count: PendingCount | undefined;
   let reading: Promise<PendingCount> | undefined;
   // A change met while a read is in flight: the read's answer is stale, and it reads again.
@@ -334,11 +335,14 @@ export async function openPendingEdits(
   // This store's own changes asked for after an in-flight read's transaction was created, which
   // that read does not see: each is made on the read's answer.
   let sinceRead: ((counted: PendingCount) => void)[] | undefined;
-  // The lowest sequence number of this client a row of the count may still hold.
+  // The lowest sequence number of this client a row of the count may still hold. A read can bring
+  // back rows below it - those of a clearThrough whose delete failed - so forgetting the count
+  // starts it again from this client's first row.
   let lowestOwn = 1;
   const changedElsewhere = new Set<() => void>();
   const forget = (): void => {
     count = undefined;
+    lowestOwn = 1;
     if (reading !== undefined) readStale = true;
   };
   const change = (apply: (counted: PendingCount) => void): void => {
@@ -368,16 +372,21 @@ export async function openPendingEdits(
         // this line is one the read does not see, and goes to `sinceRead`.
         const rows = readable();
         const fresh = new PendingCount();
+        // A row of v36.7.0's form, which a tab of that build or of v37.0.0 writes and deletes
+        // telling no tab: while the document holds one, no count of it holds for longer than the
+        // read it came from.
+        let heldOldForm = false;
         for (const row of await rows) {
           fresh.add(keyText([row.artifactId, row.clientId, row.seq]), {
             at: row.at,
             kept: keptUnsent(row, deleteCount),
           });
+          if (!row.artifactId.startsWith(NEW_FORM)) heldOldForm = true;
         }
         for (const apply of sinceRead) apply(fresh);
         sinceRead = undefined;
         if (!readStale) {
-          count = fresh;
+          if (!heldOldForm) count = fresh;
           return fresh;
         }
       }

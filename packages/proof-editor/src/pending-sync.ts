@@ -215,19 +215,18 @@ export function startPendingSync({
         if (destroyed) {
           return;
         }
-        // Read before the tally is asked for, so what the tally answers for is what the store
-        // had been asked to hold when its transaction was created.
+        // Read before the tally is asked for: the tally holds every row this tab had asked the
+        // store to hold by then, its write through or not (`PendingEdits.tally`).
         const countedThrough = recordedThrough;
         const tally =
           edits === undefined ? { count: 0, kept: 0, oldestAt: undefined } : await edits.tally();
-        // A row this tab wrote while the tally was in flight is a row the tally did not hold:
-        // IndexedDB runs transactions whose scopes overlap in the order they were created, so
-        // this tally reads a document that has yet to hold that row, and on a document with
-        // nothing else pending it reads none pending. Whoever waits for this browser's edits to
-        // reach the server (Dispatch's `features/doc/pending-waiter.ts`) would be answered by it
-        // while the row it waits for is still being written, so there is no report to give here:
-        // the row's own write asks for a fresh one as soon as it settles, whether the store takes
-        // the row or refuses it (`record`).
+        // A row this tab asked the store to hold while the tally was in flight is one the tally
+        // may not hold, and on a document with nothing else pending it would answer none pending.
+        // Whoever waits for this browser's edits to reach the server (Dispatch's
+        // `features/doc/pending-waiter.ts`) would be answered by it while the row it waits for is
+        // still to be counted, so there is no report to give here: the row's own write asks for a
+        // fresh one as soon as it settles, whether the store takes the row or refuses it
+        // (`record`).
         if (countedThrough !== recordedThrough) continue;
         const state: PendingState = {
           count: tally.count,

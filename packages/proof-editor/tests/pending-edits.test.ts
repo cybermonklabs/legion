@@ -526,3 +526,99 @@ test("a store does not count a row whose write failed", async () => {
   await expect(refused.written).rejects.toBeDefined();
   expect((await store.tally()).count).toBe(1);
 });
+
+// A clearThrough whose delete fails leaves its rows stored, and the store reads them back. A later
+// clearThrough deletes from this client's first row, so its count must drop the rows the failed
+// one left too, or the count keeps rows the store no longer holds.
+test("a clearThrough after one whose delete failed drops every row it deletes from the count", async () => {
+  const artifact = artifactId();
+  const store = await open(artifact, 141);
+  for (const update of edits(141, ["a", "b", "c", "d", "e", "f"])) {
+    await store.record(update).written;
+  }
+  expect((await store.tally()).count).toBe(6);
+  const original = IDBObjectStore.prototype.delete;
+  const deleting = spyOn(IDBObjectStore.prototype, "delete").mockImplementationOnce(function (
+    this: IDBObjectStore,
+    ...args: Parameters<IDBObjectStore["delete"]>
+  ) {
+    const request = original.apply(this, args);
+    // The delete's transaction aborts, as a refused write's does.
+    this.transaction.abort();
+    return request;
+  });
+  try {
+    await expect(store.clearThrough(3)).rejects.toBeDefined();
+  } finally {
+    deleting.mockRestore();
+  }
+  expect((await store.tally()).count).toBe(6);
+  await store.clearThrough(5);
+  expect(await store.tally()).toEqual(await (await open(artifact, 142)).tally());
+  expect((await store.tally()).count).toBe(1);
+});
+
+// A tally whose read is in flight answers for the rows that read sees and for every change asked
+// for after its transaction was created: this store's own record and clear are made on its answer,
+// and another store's write makes it read again.
+test("a record asked for while a tally reads is counted in its answer", async () => {
+  const artifact = artifactId();
+  const store = await open(artifact, 151);
+  const [first, second] = edits(151, ["a", "b"]);
+  await store.record(first ?? new Uint8Array()).written;
+  store.refresh();
+  const reading = store.tally();
+  const recorded = store.record(second ?? new Uint8Array());
+  const answered = await reading;
+  await recorded.written;
+  expect(answered).toEqual(await (await open(artifact, 152)).tally());
+  expect(answered.count).toBe(2);
+});
+
+test("a clear asked for while a tally reads is made in its answer", async () => {
+  const artifact = artifactId();
+  const store = await open(artifact, 153);
+  for (const update of edits(153, ["a", "b"])) {
+    await store.record(update).written;
+  }
+  store.refresh();
+  const reading = store.tally();
+  const cleared = store.clear(1);
+  const answered = await reading;
+  await cleared;
+  expect(answered).toEqual(await (await open(artifact, 154)).tally());
+  expect(answered.count).toBe(1);
+});
+
+test("another store's write while a tally reads makes the tally read again", async () => {
+  const artifact = artifactId();
+  const store = await open(artifact, 161);
+  const other = await open(artifact, 162);
+  await store.record(edit(161, "a")).written;
+  store.refresh();
+  const reading = store.tally();
+  await other.record(edit(162, "b")).written;
+  const answered = await reading;
+  expect(answered).toEqual(await (await open(artifact, 163)).tally());
+  expect(answered.count).toBe(2);
+});
+
+// A tab of v36.7.0 or v37.0.0 tells no tab of its writes: once the server acknowledges one of its
+// rows, it deletes the row unannounced. A store whose last read counted any row of that form
+// reads the document again at every tally, so such a delete lowers its count at the next one.
+test("a row of v36.7.0's form deleted by its tab, which announces nothing, leaves the count at the next tally", async () => {
+  const artifact = artifactId();
+  await putOldFormRow({
+    artifactId: artifact,
+    at: 1,
+    clientId: 171,
+    seq: 1,
+    update: edit(171, "o"),
+  });
+  const store = await open(artifact, 172);
+  await store.record(edit(172, "n")).written;
+  expect((await store.tally()).count).toBe(2);
+  await deleteAsV36(artifact);
+  expect(await store.tally()).toEqual(await (await open(artifact, 173)).tally());
+  expect((await store.tally()).count).toBe(1);
+});

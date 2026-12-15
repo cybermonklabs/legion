@@ -50,7 +50,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   A row records the count of the document's deletes and the signed-in login, and a row of another login is neither restored nor counted.
   A store keeps the count it reports after every stored and acknowledged row in memory (`src/pending-count.ts`), from one read of the document's rows, and changes it with its own records and clears, so a keystroke reads no row.
   It reads the rows again where it cannot follow a change: its drop or park, a write it refused, an admission, and a write another store makes, which tells this tab's other stores at once and other tabs on the `dispatch-pending-edits` broadcast channel.
-  A build before this one tells no tab of its writes, so its rows are counted from the next admission.
+  A tab of an earlier build (v36.7.0, v37.0.0) tells no tab of its writes: while the last read held a row of its form, every tally reads the rows again, and a row such a tab adds to a document that held none is counted from the next admission.
 
 ## Build and deploy
 
