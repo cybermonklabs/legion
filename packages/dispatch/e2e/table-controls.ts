@@ -1346,13 +1346,16 @@ const PRIORITY_FAULTS = [
   },
 ] as const;
 
+/** The fault tab `fault` of the priorities page, which every caller holds open: chosen by its
+ *  address in the page that is open, as a press on the tab chooses it, which draws the chosen
+ *  tab's table afresh and no other (`PrioritiesPage`), with no narrowing on. */
 async function openPriorityFault(
   page: Page,
   fault: (typeof PRIORITY_FAULTS)[number],
   spot: CoverageSpot | undefined
 ): Promise<Surface> {
   const address = `/priorities?tab=${fault.tab}`;
-  await page.goto(address);
+  await navigateInApp(page, address);
   const main = page.getByTestId("main-content");
   const root = main.getByRole("region", { exact: true, name: fault.label });
   const firstRow = root.locator("[data-issue-row]").first();
@@ -1742,81 +1745,85 @@ interface BarReading extends PlaceholderRoom {
 }
 
 /** The bar read: its box and every control of its line that a reader sees, in one pass, and its
- *  search box's room (`placeholderRoom`). */
+ *  search box's room (`placeholderRoom`), read beside it: neither read changes what the other
+ *  reads. */
 export async function readBar(bar: Locator, readTouch = false): Promise<BarReading> {
   // Some pages have enough content above the bar to put it below the phone's viewport.
   if (readTouch) await bar.scrollIntoViewIfNeeded();
-  const line = await bar.evaluate((node, touch) => {
-    const trigger = node.querySelector('[data-control="panel-trigger"]');
-    const controls = [...node.querySelectorAll<HTMLElement>("input, button, a[href]")]
-      .filter((element) =>
-        element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-      )
-      .map((element) => {
-        const drawn = element.matches(".bar-search-input")
-          ? (element.parentElement ?? element)
-          : element;
-        const style = getComputedStyle(drawn);
-        const box = drawn.getBoundingClientRect();
-        // Probe a centred 44×44 px target just inside its edges, including the corners.
-        // A glyph or label inside a button is also a hit on that button.
-        const missedTouchPoints: string[] = [];
-        if (touch) {
-          const x = box.left + box.width / 2;
-          const y = box.top + box.height / 2;
-          for (const dx of [-21.75, 0, 21.75]) {
-            for (const dy of [-21.75, 0, 21.75]) {
-              const hit = document.elementFromPoint(x + dx, y + dy);
-              if (!element.contains(hit)) {
-                missedTouchPoints.push(
-                  `(${x + dx}, ${y + dy}): ${hit?.getAttribute("aria-label") ?? hit?.tagName ?? "outside viewport"}`
-                );
+  const [line, room] = await Promise.all([
+    bar.evaluate((node, touch) => {
+      const trigger = node.querySelector('[data-control="panel-trigger"]');
+      const controls = [...node.querySelectorAll<HTMLElement>("input, button, a[href]")]
+        .filter((element) =>
+          element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+        )
+        .map((element) => {
+          const drawn = element.matches(".bar-search-input")
+            ? (element.parentElement ?? element)
+            : element;
+          const style = getComputedStyle(drawn);
+          const box = drawn.getBoundingClientRect();
+          // Probe a centred 44×44 px target just inside its edges, including the corners.
+          // A glyph or label inside a button is also a hit on that button.
+          const missedTouchPoints: string[] = [];
+          if (touch) {
+            const x = box.left + box.width / 2;
+            const y = box.top + box.height / 2;
+            for (const dx of [-21.75, 0, 21.75]) {
+              for (const dy of [-21.75, 0, 21.75]) {
+                const hit = document.elementFromPoint(x + dx, y + dy);
+                if (!element.contains(hit)) {
+                  missedTouchPoints.push(
+                    `(${x + dx}, ${y + dy}): ${hit?.getAttribute("aria-label") ?? hit?.tagName ?? "outside viewport"}`
+                  );
+                }
               }
             }
           }
-        }
-        // The name a screen reader hears: its label, else its words without what it hides.
-        const spoken = element.cloneNode(true) as HTMLElement;
-        for (const hidden of spoken.querySelectorAll('[aria-hidden="true"]')) hidden.remove();
-        const name = (
-          element.getAttribute("aria-label") ??
-          element.getAttribute("title") ??
-          spoken.textContent ??
-          ""
-        ).trim();
-        return {
-          background: style.backgroundColor,
-          border:
-            Number.parseFloat(style.borderTopWidth) +
-            Number.parseFloat(style.borderRightWidth) +
-            Number.parseFloat(style.borderBottomWidth) +
-            Number.parseFloat(style.borderLeftWidth),
-          besideTrigger:
-            trigger !== null &&
-            trigger !== element &&
-            trigger.parentElement === element.parentElement,
-          button: element.tagName === "BUTTON",
-          // A part of the switch is read as the switch: its parts carry no name of their own.
-          control:
-            element.getAttribute("data-control") ??
-            element.closest('[data-control="segmented-control"]')?.getAttribute("data-control") ??
-            (name === "Clear filters" ? "clear" : element.tagName.toLowerCase()),
-          height: box.height,
-          left: box.left,
-          missedTouchPoints,
-          name,
-          pressed: element.getAttribute("aria-pressed") === "true",
-          right: box.right,
-          shown: (spoken.textContent ?? "").trim(),
-          weight: style.fontWeight,
-          width: box.width,
-          words: (element.textContent ?? "").trim(),
-        };
-      });
-    const box = node.getBoundingClientRect();
-    return { controls, height: box.height, width: box.width };
-  }, readTouch);
-  return { ...line, ...(await placeholderRoom(bar)) };
+          // The name a screen reader hears: its label, else its words without what it hides.
+          const spoken = element.cloneNode(true) as HTMLElement;
+          for (const hidden of spoken.querySelectorAll('[aria-hidden="true"]')) hidden.remove();
+          const name = (
+            element.getAttribute("aria-label") ??
+            element.getAttribute("title") ??
+            spoken.textContent ??
+            ""
+          ).trim();
+          return {
+            background: style.backgroundColor,
+            border:
+              Number.parseFloat(style.borderTopWidth) +
+              Number.parseFloat(style.borderRightWidth) +
+              Number.parseFloat(style.borderBottomWidth) +
+              Number.parseFloat(style.borderLeftWidth),
+            besideTrigger:
+              trigger !== null &&
+              trigger !== element &&
+              trigger.parentElement === element.parentElement,
+            button: element.tagName === "BUTTON",
+            // A part of the switch is read as the switch: its parts carry no name of their own.
+            control:
+              element.getAttribute("data-control") ??
+              element.closest('[data-control="segmented-control"]')?.getAttribute("data-control") ??
+              (name === "Clear filters" ? "clear" : element.tagName.toLowerCase()),
+            height: box.height,
+            left: box.left,
+            missedTouchPoints,
+            name,
+            pressed: element.getAttribute("aria-pressed") === "true",
+            right: box.right,
+            shown: (spoken.textContent ?? "").trim(),
+            weight: style.fontWeight,
+            width: box.width,
+            words: (element.textContent ?? "").trim(),
+          };
+        });
+      const box = node.getBoundingClientRect();
+      return { controls, height: box.height, width: box.width };
+    }, readTouch),
+    placeholderRoom(bar),
+  ]);
+  return { ...line, ...room };
 }
 
 export function expectControlSizes(
@@ -2010,15 +2017,13 @@ export async function expectOneBarOn(
   // The Inbox and its drawer draw their search box in the header line, beside the title (R8), so
   // there the strays are read from under that line, which holds the page's one search box.
   const headed = INBOXES.includes(name);
-  const strays = await straysBetween(
-    surface.root,
+  const [top, bottom] = await Promise.all([
     headed
-      ? await surface.root
-          .locator(HEADER_LINE)
-          .evaluate((node) => node.getBoundingClientRect().bottom)
-      : await topOf(surface.head),
-    await topOf(surface.firstRow)
-  );
+      ? surface.root.locator(HEADER_LINE).evaluate((node) => node.getBoundingClientRect().bottom)
+      : topOf(surface.head),
+    topOf(surface.firstRow),
+  ]);
+  const strays = await straysBetween(surface.root, top, bottom);
   expect(
     strays,
     `${where}: ${strays.join("; ")} is drawn between the title and the first row, outside the bar${headed ? " and the header line" : ""}`
