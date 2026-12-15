@@ -1712,7 +1712,8 @@ func rawAppID(value json.RawMessage) (app int64, defect string) {
 	if value == nil || string(value) == "null" {
 		return 0, ""
 	}
-	if err := json.Unmarshal(value, &app); err != nil {
+	app, ok := rawInt64Value(value)
+	if !ok {
 		return 0, fmt.Sprintf("is %d bytes that are no whole number", len(value))
 	}
 	if app <= 0 {

@@ -643,7 +643,7 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil {
 		return nil, err
 	}
-	listed := checksListed(settled, fact.StatusesUnread)
+	var listed string
 	var woke, asked []claim.Token
 	for _, role := range roles {
 		worker, err := workers.of(role)
@@ -666,6 +666,9 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 		// The role is the settlement's to tell only when this call is what woke it: a wake another
 		// pass took is already bringing the pod back with a task of its own, and a claim this
 		// settlement did not wake is told as any live role is (tellChecks).
+		if listed == "" {
+			listed = checksListed(settled, fact.StatusesUnread)
+		}
 		detail := settlementDetail(fact) + listed
 		if role == claim.RoleArchitect {
 			detail = acceptanceSettled(fact, pr.Number, issue.Key) + listed
@@ -922,8 +925,13 @@ func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses stri
 	for _, run := range pr.CheckRuns {
 		runs[run.Name] = run
 	}
+	redNames := make(map[string]struct{}, len(pr.Failing)+len(pr.Cancelled))
+	for _, name := range slices.Concat(pr.Failing, pr.Cancelled) {
+		redNames[name] = struct{}{}
+	}
 	red := func(name string) bool {
-		return slices.Contains(pr.Failing, name) || slices.Contains(pr.Cancelled, name)
+		_, isRed := redNames[name]
+		return isRed
 	}
 	names := slices.Sorted(maps.Keys(view.shown))
 	slices.SortStableFunc(names, func(a, b string) int {
@@ -950,12 +958,12 @@ func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses stri
 		// A red check whose newest run GitHub skipped is red by an older run of it (its verdict,
 		// record.AttemptRun.Verdict), and that run's log holds the failure: the skipped one ran
 		// nothing.
-		id := run.ID
+		logRunID := run.ID
 		if run.RanNothing() && run.Verdict.ID != 0 {
-			id = run.Verdict.ID
+			logRunID = run.Verdict.ID
 		}
-		if id > 0 && red(name) {
-			about = append(about, listedRun+strconv.FormatInt(id, 10))
+		if logRunID > 0 && red(name) {
+			about = append(about, listedRun+strconv.FormatInt(logRunID, 10))
 		}
 		if run.AppID > 0 {
 			about = append(about, listedApp+strconv.FormatInt(run.AppID, 10))
@@ -968,22 +976,36 @@ func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses stri
 	for reds < len(names) && red(names[reds]) {
 		reds++
 	}
+	// Once an entry does not fit, fits has spent the budget and no later entry fits, so each loop
+	// stops there rather than write entries the bound would drop.
 	var listedChecks, listedStatuses []string
 	for _, name := range names[:reds] {
-		if listed := entry(name); fits(listed) {
-			listedChecks = append(listedChecks, listed)
+		listed := entry(name)
+		if !fits(listed) {
+			break
 		}
+		listedChecks = append(listedChecks, listed)
 	}
 	kept := keptStatuses(pr, pr.CheckedHead)
 	for _, status := range kept {
-		if listed := strconv.Quote(status.Context) + " " + string(status.State); fits(listed) {
-			listedStatuses = append(listedStatuses, listed)
+		if budget == 0 {
+			break
 		}
+		listed := strconv.Quote(status.Context) + " " + string(status.State)
+		if !fits(listed) {
+			break
+		}
+		listedStatuses = append(listedStatuses, listed)
 	}
 	for _, name := range names[reds:] {
-		if listed := entry(name); fits(listed) {
-			listedChecks = append(listedChecks, listed)
+		if budget == 0 {
+			break
 		}
+		listed := entry(name)
+		if !fits(listed) {
+			break
+		}
+		listedChecks = append(listedChecks, listed)
 	}
 	checks = listedChecksLead + strings.Join(listedChecks, ", ")
 	if len(listedChecks) == 0 {
