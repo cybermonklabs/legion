@@ -71,7 +71,8 @@ go_library(
         "wrapper.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
-    visibility = ["//visibility:private"],
+    # .github/scripts embeds it in the release-flagged legion its notices check cross-builds.
+    visibility = ["//.github/scripts:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
@@ -290,7 +291,9 @@ go_test(
         # leakguard/testdata/fork-read/*.http (forkReadFixture).
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":legion_lib"],
+    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

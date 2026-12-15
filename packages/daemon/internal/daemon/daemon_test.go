@@ -1783,7 +1783,55 @@ func (d *daemon) claims() []api.OperatorClaim {
 // claim is the operator's view of one claim.
 func (d *daemon) claim(token claim.Token) api.OperatorClaim {
 	d.t.Helper()
-	return listedClaim(d.t, d.claims(), token)
+	status, body := d.request(http.MethodGet, "/legion/v1/operator/claims?token="+url.QueryEscape(string(token)), nil, true)
+	if status != http.StatusOK {
+		d.t.Fatalf("read claim %s = %d; body %s", token, status, body)
+	}
+	var list api.OperatorClaims
+	if err := json.Unmarshal(body, &list); err != nil {
+		d.t.Fatalf("decode claim %s: %v; body %s", token, err, body)
+	}
+	return listedClaim(d.t, list.Claims, token)
+}
+
+func TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll(t *testing.T) {
+	t.Parallel()
+	const token claim.Token = "legion-legion-legion-3-reviewer"
+	claims := []api.OperatorClaim{
+		{Token: token, State: string(supervise.StateWorking), Session: "kept-session"},
+		{Token: "legion-legion-legion-4-planner", State: string(supervise.StateRetired)},
+	}
+	for _, single := range []bool{true, false} {
+		t.Run(strconv.FormatBool(single), func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				wantQuery := ""
+				listed := claims
+				if single {
+					wantQuery = "token=" + string(token)
+					listed = claims[:1]
+				}
+				if r.Method != http.MethodGet || r.URL.Path != "/legion/v1/operator/claims" ||
+					r.URL.RawQuery != wantQuery || r.Header.Get("Authorization") != "Bearer "+testOperatorToken {
+					t.Errorf("claims request = %s %s, want GET /legion/v1/operator/claims?%s with operator authorization", r.Method, r.URL, wantQuery)
+					http.Error(w, "unexpected claims request", http.StatusBadRequest)
+					return
+				}
+				if err := json.NewEncoder(w).Encode(api.OperatorClaims{Claims: listed}); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+			d := &daemon{t: t, client: server.Client(), base: server.URL}
+			if single {
+				if got := d.claim(token); got.Token != token || got.State != "working" || got.Session != "kept-session" {
+					t.Fatalf("single claim = %+v, want the requested working claim on its kept session", got)
+				}
+			} else if got := d.claims(); len(got) != 2 || got[0].Token != token || got[1].State != "retired" {
+				t.Fatalf("inventory = %+v, want both working and retired claims", got)
+			}
+		})
+	}
 }
 
 // listedClaim is one token's claim in a listing already read. A token the daemon does not list is

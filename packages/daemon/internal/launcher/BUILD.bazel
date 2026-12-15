@@ -133,8 +133,10 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/daemon:docker/legion-testpg",  # keep
+        "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":launcher"],
     # The role layouts of namespaceScratch (rolenamespace_test.go) sit outside /tmp, which a role
     # mounts over, under HOME, with a unix socket under them that holds at most 107 bytes. The HOME
@@ -142,10 +144,12 @@ go_test(
     # the socket's own; the runner's HOME is short (and outside the sandbox, which this target
     # runs without, it is writable).
     env_inherit = ["HOME"],  # keep
+    race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
+        "requires-userns",
         "x86_64",
     ],  # keep
     deps = [
@@ -196,7 +200,7 @@ go_test(
     }),
 )
 
-# The one test the race build cannot run (//go:build !race), for daemon-go's plain legs.
+# The one test the race build cannot run (//go:build !race), in a build without the race detector.
 # keep
 go_test_part(
     name = "launcher_norace_test",
@@ -204,5 +208,11 @@ go_test_part(
     args = [
         "-test.run",
         anchored(["TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt"]),
+    ],
+    deadline = 900,
+    # Given here, env_inherit replaces launcher_test's, so it names launcher_test's HOME again.
+    env_inherit = [
+        "HOME",
+        "LEGION_E2E_PG_DSN",
     ],
 )

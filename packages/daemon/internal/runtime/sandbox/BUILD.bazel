@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
 go_library(
     name = "sandbox",
@@ -227,6 +228,8 @@ go_test(
         "workspace_read_claim_test.go",
         "workspace_work_test.go",
     ],
+    # After its tests pass, the memory-guard-kill-retry proof over this run's test.xml (check).
+    check = ":memory_guard_kill_retry_check",  # keep
     data = glob(["testdata/**"]) + [
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
         "//packages/contracts:fixtures/dispatch-public-url.json",  # keep
@@ -234,7 +237,9 @@ go_test(
         "//packages/daemon:files_docker_claude_code_all",  # keep
         "//packages/daemon:legion_go_srcs",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":sandbox"],
+    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -320,4 +325,15 @@ go_test(
         "@io_k8s_client_go//tools/clientcmd",
         "@io_k8s_client_go//util/flowcontrol",
     ],
+)
+
+# The check sandbox_test runs after its tests pass (its `check`, bazel/go/defs.bzl): the
+# memory-guard-kill-retry proof, over the test's own test.xml. memory-guard-kill-retry.json
+# declares its required cases, which cover a memory guard's kill that its receiver refuses: tried
+# again in order while the launcher's other frames are served, dropped when no receiver can take
+# it, and logged lost after 24 hours or at a daemon stop.
+# keep
+required_cases_check(
+    name = "memory_guard_kill_retry_check",
+    cases = "memory-guard-kill-retry.json",
 )
