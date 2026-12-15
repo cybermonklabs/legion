@@ -87,6 +87,7 @@ const tree: ArchitectureTree = {
       last_error: null,
       last_sync_at: "2026-09-17T00:00:00Z",
       repo: "legion/legion",
+      trusted_at: "2026-09-17T00:00:00Z",
     },
     {
       branch: "main",
@@ -94,6 +95,7 @@ const tree: ArchitectureTree = {
       last_error: null,
       last_sync_at: "2026-09-17T00:00:00Z",
       repo: "acme/infra",
+      trusted_at: "2026-09-17T00:00:00Z",
     },
   ],
   totals: {

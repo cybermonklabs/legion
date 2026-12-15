@@ -417,7 +417,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				return *at
 			}
 			before := synced()
-			if err := importer.Pushed(t.Context(), "acme/arch", "main"); err != nil {
+			if err := importer.Pushed(t.Context(), "acme/arch", "main", ""); err != nil {
 				t.Fatalf("hand the push to the importer: %v", err)
 			}
 			testwait.Eventually(t, "the push's import to record its sync", func() bool { return synced().After(before) })

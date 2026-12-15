@@ -78,11 +78,15 @@ var transactionStatement = regexp.MustCompile(`(?is)^\s*(begin|commit|rollback)\
 // touchStatement is the unchanged-head short-circuit's one write (Importer.touch).
 var touchStatement = regexp.MustCompile(`(?is)^\s*update\s+architecture_sources\s+set\s+last_sync_at\s*=\s*now\(\),\s*last_commit\s*=\s*\$5\b`)
 
+// listStatement is the pass's work list, which stamps each source a push's import covers with the
+// moment it found the cover standing (Importer.ListEnabled).
+var listStatement = regexp.MustCompile(`(?is)^\s*with\s+covered\s+as\s*\(.*\bupdate\s+architecture_sources\s+s\s+set\s+cover_checked_at\s*=\s*\$1\b`)
+
 // The import timer stays, because it repairs a push that never arrived, and most of its passes
 // find heads that have not moved, so such a pass must stay cheap: it fetches no tree and no blob,
-// appends no event, and writes each source's freshness stamp once (touch) and nothing else - here
-// over three sources of two projects, read through a pool of its own whose every statement is
-// recorded.
+// appends no event, and writes each source's freshness stamp once (touch), reads its work list once
+// (ListEnabled), each in a transaction of its own, and writes nothing else - here over three
+// sources of two projects, read through a pool of its own whose every statement is recorded.
 func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -124,11 +128,13 @@ func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t 
 	if err := database.Pool.QueryRow(ctx, `select count(*) from architecture_sources where last_sync_at > $1`, lastSync).Scan(&fresh); err != nil || fresh != 3 {
 		t.Fatalf("%d of 3 sources carry a freshness stamp from the pass over unchanged heads (err %v); want every one", fresh, err)
 	}
-	touches, framing := 0, 0
+	touches, lists, framing := 0, 0, 0
 	for _, sql := range recorder.Statements() {
 		switch {
 		case touchStatement.MatchString(sql):
 			touches++
+		case listStatement.MatchString(sql):
+			lists++
 		case transactionStatement.MatchString(sql):
 			framing++
 		case writeStatement.MatchString(sql):
@@ -138,8 +144,11 @@ func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t 
 	if touches != 3 {
 		t.Fatalf("the pass over unchanged heads stamped freshness %d times over 3 sources; want one each", touches)
 	}
-	if framing != 2*touches {
-		t.Fatalf("the pass over unchanged heads ran %d transaction statements around %d freshness stamps; want each stamp's own begin and commit and no other transaction", framing, touches)
+	if lists != 1 {
+		t.Fatalf("the pass over unchanged heads read its work list %d times; want once", lists)
+	}
+	if framing != 2*(touches+lists) {
+		t.Fatalf("the pass over unchanged heads ran %d transaction statements around %d freshness stamps and %d work lists; want each one's own begin and commit and no other transaction", framing, touches, lists)
 	}
 }
 
