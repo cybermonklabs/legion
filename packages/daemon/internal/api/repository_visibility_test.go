@@ -2,7 +2,10 @@ package api
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,12 +18,17 @@ func TestRepositoryVisibilityRequiresCurrentLaunch(t *testing.T) {
 	token, first := h.launch("LEGION-209", claim.RoleImplementer)
 	current := h.relaunch(token)
 	reads := 0
+	failRead := false
 	h.serveWith(Options{
 		Supervisor: h.supervisor,
 		BootTokens: h.tokens,
+		Log:        slog.New(slog.NewTextHandler(h.serverLog, nil)),
 		Served:     func(repo ghrepo.Repository) bool { return repo.String() == "acme/widgets" },
 		RepositoryVisibility: func(_ context.Context, repo ghrepo.Repository) (string, time.Time, error) {
 			reads++
+			if failRead {
+				return "", time.Time{}, errors.New("visibility upstream failed")
+			}
 			if repo.String() != "acme/widgets" {
 				t.Errorf("repository = %q", repo.String())
 			}
@@ -38,6 +46,9 @@ func TestRepositoryVisibilityRequiresCurrentLaunch(t *testing.T) {
 			t.Fatal("unauthorized request succeeded")
 		}
 	}
+	if logged := h.serverLog.String(); !strings.Contains(logged, "repository visibility") || strings.Contains(logged, "turn outcome") {
+		t.Errorf("stale generation log = %q; want repository visibility, not turn outcome", logged)
+	}
 	unserved := h.requestUnsettled(http.MethodPost, route, RepositoryVisibilityRequest{BootToken: current, Generation: 2, Repository: "other/private"}, nil)
 	if unserved.Code == http.StatusOK {
 		t.Fatal("unserved repository was disclosed")
@@ -54,5 +65,10 @@ func TestRepositoryVisibilityRequiresCurrentLaunch(t *testing.T) {
 	golden(t, "repository-visibility.json", answer)
 	if answer.Visibility != "private" || reads != 1 {
 		t.Fatalf("answer = %+v, reads = %d; want private and one read", answer, reads)
+	}
+	failRead = true
+	res = h.requestUnsettled(http.MethodPost, route, RepositoryVisibilityRequest{BootToken: current, Generation: 2, Repository: "acme/widgets"}, nil)
+	if res.Code != http.StatusServiceUnavailable || !strings.Contains(h.serverLog.String(), "visibility upstream failed") {
+		t.Errorf("failed read: status %d, log %q; want 503 and logged cause", res.Code, h.serverLog.String())
 	}
 }

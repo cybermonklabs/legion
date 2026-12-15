@@ -31,7 +31,7 @@ func (s *server) repositoryVisibility(w http.ResponseWriter, r *http.Request) {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return
 	}
-	if _, _, ok := s.turnOutcomeByBootToken(w, r, claim.BootCaller{BootToken: req.BootToken}, req.Generation); !ok {
+	if _, _, ok := s.claimByBootToken(w, r, claim.BootCaller{BootToken: req.BootToken}, req.Generation, "repository visibility"); !ok {
 		return
 	}
 	repo, err := ghrepo.Parse("repository", req.Repository)
@@ -50,6 +50,7 @@ func (s *server) repositoryVisibility(w http.ResponseWriter, r *http.Request) {
 	}
 	visibility, readAt, err := s.repositoryVisibilityRead(r.Context(), repo)
 	if err != nil {
+		s.log.Warn("api: repository visibility read failed", "repository", repo.String(), "error", err)
 		s.refuse(w, r, http.StatusServiceUnavailable, "repository visibility could not be read")
 		return
 	}

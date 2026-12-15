@@ -74,6 +74,7 @@ type VisibilitySource string
 const (
 	VisibilityFromGitHub   VisibilitySource = "github"
 	VisibilityFromCache    VisibilitySource = "kept"
+	VisibilityFromDaemon   VisibilitySource = "daemon"
 	VisibilityFromGraphQL  VisibilitySource = "graphql"
 	VisibilityFromLsRemote VisibilitySource = "ls-remote"
 	VisibilityFromCurl     VisibilitySource = "rest-curl"
@@ -132,7 +133,7 @@ func (g *Guard) visibility(ctx context.Context, slug string, kept bool) (Visibil
 			return visibility, nil
 		}
 		if visibility, ok := g.daemonVisibility(ctx, slug); ok {
-			g.reportVisibility(VisibilityFromCache)
+			g.reportVisibility(VisibilityFromDaemon)
 			return visibility, nil
 		}
 	}

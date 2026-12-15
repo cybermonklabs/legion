@@ -1181,8 +1181,10 @@ func TestVisibilityUsesProjectDaemonAndFallsBack(t *testing.T) {
 		}))
 		defer server.Close()
 		for range 2 {
+			var sources []VisibilitySource
 			guard := New(Options{
-				RoleState: t.TempDir(),
+				OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
+				RoleState:    t.TempDir(),
 				Env: append(fixtureenv.Isolated(t.TempDir()),
 					"LEGION_DAEMON_URL="+server.URL,
 					"LEGION_BOOT_TOKEN_FILE="+tokenPath,
@@ -1196,6 +1198,9 @@ func TestVisibilityUsesProjectDaemonAndFallsBack(t *testing.T) {
 			got, err := guard.Visibility(bound(t), theRepo)
 			if err != nil || got != Private {
 				t.Errorf("Visibility = %q, %v; want daemon's private answer", got, err)
+			}
+			if !slices.Equal(sources, []VisibilitySource{"daemon"}) {
+				t.Errorf("visibility sources = %v; want daemon", sources)
 			}
 			if _, err := os.Lstat(guard.privateVisibilityCachePath(theRepo)); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("daemon answer was copied to the local keep: stat error %v", err)

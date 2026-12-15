@@ -420,7 +420,7 @@ func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req c
 	if caller, named := req.Caller(); named {
 		switch caller := caller.(type) {
 		case claim.BootCaller:
-			return s.turnOutcomeByBootToken(w, r, caller, req.Generation)
+			return s.claimByBootToken(w, r, caller, req.Generation, "turn outcome")
 		case claim.AgentCaller:
 			return s.turnOutcomeBySecret(w, r, caller)
 		}
@@ -431,19 +431,12 @@ func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req c
 	return "", nil, false
 }
 
-// turnOutcomeByBootToken is the claim of the launch a boot token was minted for, held to the same
-// two rules the shim's hello on that token is held to (stream's Listener.hello): a token of a
-// launch the claim has moved past is refused, and so is a report for any generation but that
-// launch's. A pane left running from a replaced launch — one the daemon could not stop, one whose
-// container outlived its stop — would otherwise add its provider's refusals to the run the daemon
-// counts for the pane that replaced it, and its unprompted refusals to that claim's run of
-// provider-error turns, which a refusal that cannot clear fails the claim on (supervise's
-// turnOutcome).
-func (s *server) turnOutcomeByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation uint64) (claim.Token, *supervise.Machine, bool) {
+// claimByBootToken checks that the token belongs to the current supervised launch.
+func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation uint64, operation string) (claim.Token, *supervise.Machine, bool) {
 	launch, known, err := s.bootTokens.Resolve(r.Context(), caller.BootToken)
 	if err != nil {
-		s.log.Error("api: resolve a turn outcome's boot token", "error", err)
-		s.refuse(w, r, http.StatusInternalServerError, "turn outcome failed: the daemon could not resolve the boot token")
+		s.log.Error("api: resolve a "+operation+"'s boot token", "error", err)
+		s.refuse(w, r, http.StatusInternalServerError, operation+" failed: the daemon could not resolve the boot token")
 		return "", nil, false
 	}
 	m, supervised := s.supervisor.Machine(launch.Claim)
@@ -452,7 +445,7 @@ func (s *server) turnOutcomeByBootToken(w http.ResponseWriter, r *http.Request, 
 		return "", nil, false
 	}
 	if generation != launch.Generation {
-		s.log.Warn("api: refused a turn outcome reported for another generation", "claim", launch.Claim,
+		s.log.Warn("api: refused a "+operation+" reported for another generation", "claim", launch.Claim,
 			"launch", launch.Generation, "reported", generation)
 		s.writeAnswer(w, r, AnswerRefusal, claim.StaleGeneration.Status, claim.StaleGeneration)
 		return "", nil, false
