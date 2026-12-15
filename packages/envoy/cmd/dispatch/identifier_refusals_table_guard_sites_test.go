@@ -2549,7 +2549,7 @@ func TestIdentifierR4StackRunsNoBackgroundPassInAWindow(t *testing.T) {
 			}
 		}
 	}
-	want := []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index"}
+	want := []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index", "search-term-stats"}
 	if held, err := identifierIdleDutiesBut(nil); err != nil || !slices.Equal(held, want) {
 		t.Errorf("a stack whose case drives no pass holds %v (%v), want %v", held, err, want)
 	}
