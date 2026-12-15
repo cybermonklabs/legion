@@ -106,6 +106,29 @@ func TestTheDocumentSocketAnswersAHiddenRoomAsMissing(t *testing.T) {
 	}
 
 	onList := admitSocketAs(t, server.URL, hidden, listed, "the listed person's second socket, opened while the project is private")
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'public' where key = 'DOC'`); err != nil {
+		t.Fatalf("make the document's project public again: %v", err)
+	}
+	publicFrom := len(recorder.Statements())
+	watch.Moved()
+	service.AccessChanged()
+	for range 2 {
+		testwait.Receive(t, "the recheck of each of the listed person's 2 sockets once no project is private", rechecked)
+	}
+	if resolved := countHolding(recorder.Statements()[publicFrom:], resolve); resolved != 0 {
+		t.Fatalf("an access change once the last private project turned public resolved what a full member sees %d times for their 2 sockets admitted while it was private, want none", resolved)
+	}
+	if asked := service.recheckSocketsHeldToRows(); asked != 0 {
+		t.Fatalf("a live window's re-check once no project is private asked %d sockets to read their room again, want none", asked)
+	}
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'DOC'`); err != nil {
+		t.Fatalf("make the document's project private again: %v", err)
+	}
+	watch.Moved()
+	service.AccessChanged()
+	for range 2 {
+		testwait.Receive(t, "the recheck of each of the listed person's 2 sockets once the project is private again", rechecked)
+	}
 	tickFrom := len(recorder.Statements())
 	if _, err := database.Pool.Exec(ctx, `delete from project_access where project_key = 'DOC' and principal = $1`, listed); err != nil {
 		t.Fatalf("take %s off the document's project's list: %v", listed, err)
@@ -174,6 +197,50 @@ func TestASocketWhoseRoomTurnsHiddenDuringItsAdmissionIsAnsweredAsMissing(t *tes
 					hiddenStatus, hiddenBody, missingStatus, missingBody)
 			}
 		})
+	}
+}
+
+// An access change that takes a room from its person while the admission's last read before ygo -
+// the retirement's, once the socket is held - runs is read again after that read, whatever it
+// answered: the socket is answered 404, as a room nobody holds, and is never handed to ygo. The
+// change is made at the start of that read (storetest.StatementGate), armed in the admission's
+// hook just before the socket is held (afterSocketAdmitted), so the read it stops at is that one.
+func TestASocketWhoseRoomTurnsHiddenAsItsLastRetirementReadRunsIsAnsweredAsMissing(t *testing.T) {
+	t.Parallel()
+	const outsider = "outsider@example.com"
+	database := storetest.Open(t)
+	gate := storetest.NewStatementGate()
+	hidden := createDocuments(t, database, 1)[0]
+	service, server := newTestServiceInstance(t, storetest.TracedStore(t, database, gate))
+	var hid atomic.Bool
+	service.afterSocketAdmitted = func(room string) {
+		if room != hidden {
+			return
+		}
+		gate.Arm(func(data pgx.TraceQueryStartData) bool {
+			return strings.Contains(data.SQL, "from artifact_retirements r where r.artifact_id = a.id) from artifacts a where a.id = $1") &&
+				len(data.Args) == 1 && data.Args[0] == hidden
+		}, func(context.Context, *pgx.Conn) {
+			hid.Store(true)
+			if _, err := database.Pool.Exec(context.Background(), `update projects set visibility = 'private' where key = 'DOC'`); err != nil {
+				t.Errorf("make the document's project private as the last retirement read runs: %v", err)
+				return
+			}
+			service.AccessChanged()
+		})
+	}
+
+	hiddenStatus, hiddenBody := refusalAs(t, server.URL, hidden, outsider, "the outsider's socket whose room turned hidden at its last retirement read")
+	if !hid.Load() {
+		t.Fatalf("the admission never ran its last retirement read (refused %d %q before it), so nothing here is tested", hiddenStatus, hiddenBody)
+	}
+	missingStatus, missingBody := refusalAs(t, server.URL, uuid.NewString(), outsider, "the outsider's socket to a room no document holds")
+	if missingStatus != http.StatusNotFound {
+		t.Fatalf("a room no document holds was refused %d %q, want 404", missingStatus, missingBody)
+	}
+	if hiddenStatus != missingStatus || hiddenBody != missingBody {
+		t.Fatalf("the socket whose room turned hidden at its last retirement read was refused %d %q, want %d %q, as a room no document holds is",
+			hiddenStatus, hiddenBody, missingStatus, missingBody)
 	}
 }
 

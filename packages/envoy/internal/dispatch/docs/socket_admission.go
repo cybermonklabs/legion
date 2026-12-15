@@ -312,8 +312,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sight := admissionSight{changes: s.accessChanges.Load()}
-	var refused bool
-	if sight.seesEveryRow, refused = s.refuseUnseen(w, r, actor.ID, room); refused {
+	if s.refuseUnseen(w, r, actor.ID, room, &sight) {
 		return
 	}
 	// A document its delete marked reads as one whose row has gone (issueOpen), so no room of it
@@ -425,12 +424,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// (recheckOnAccessChange). ygo closes the peer when this context ends, with the close code the
 	// cause names.
 	socket := &documentSocket{room: room, person: actor.ID, close: cancel, recheck: make(chan struct{}, 1)}
-	socket.seesEveryRow.Store(sight.seesEveryRow)
+	socket.judged(sight.seesEveryRow, sight.open)
 	defer s.holdDocumentSocket(socket)()
 	if s.refuseLost(w, r, actor.ID, room, &sight) {
 		return
 	}
-	socket.seesEveryRow.Store(sight.seesEveryRow)
 	// A switch counted since the admission read the document was decided against a schema this
 	// process may no longer serve, and its close ran before this socket was held, or ran while
 	// it was being held: either way this socket is closed here, before ygo sends any of it.
@@ -448,6 +446,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.refuseRetired(w, r, actor.ID, room, &sight) {
 		return
 	}
+	// Whatever the retirement read answered, it is the last read before ygo, so what the person
+	// sees is read again after it, here, if an access change was heard meanwhile.
+	if s.refuseLost(w, r, actor.ID, room, &sight) {
+		return
+	}
+	socket.judged(sight.seesEveryRow, sight.open)
 	rechecked := make(chan struct{})
 	go func() {
 		defer close(rechecked)
@@ -464,44 +468,43 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // refuseUnseen answers a socket whose person does not see room (personSeesDocument) exactly as a
-// room nobody holds, 404, and one whose read fails 503, and answers whether it refused it and
-// whether the person's viewer sees every row.
-func (s *Service) refuseUnseen(w http.ResponseWriter, r *http.Request, person, room string) (seesEveryRow, refused bool) {
-	seen, seesEveryRow, err := s.personSeesDocument(r.Context(), person, room)
+// room nobody holds, 404, and one whose read fails 503, and answers whether it refused it. It
+// records on sight what the viewer it read is.
+func (s *Service) refuseUnseen(w http.ResponseWriter, r *http.Request, person, room string, sight *admissionSight) bool {
+	viewer, seen, err := s.personSeesDocument(r.Context(), person, room)
 	if err != nil {
 		s.log().Warn("dispatch: refuse a document socket: read whether its person sees the document", "room", room, "error", err)
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
-		return false, true
+		return true
 	}
 	if !seen {
 		http.Error(w, "document not found", http.StatusNotFound)
-		return false, true
+		return true
 	}
-	return seesEveryRow, false
+	sight.seesEveryRow, sight.open = viewer.SeesEveryRow(), viewer.Open
+	return false
 }
 
 // admissionSight is what a socket's admission last read of what its person sees: the count of
 // access changes (accessChanges) it read just before that read, and whether the viewer it read sees
-// every row.
+// every row and is open, which the socket records once held (documentSocket.judged).
 type admissionSight struct {
-	changes      uint64
-	seesEveryRow bool
+	changes            uint64
+	seesEveryRow, open bool
 }
 
 // refuseLost reads what person sees again once an access change has been heard since sight was
 // read, and answers a person who no longer sees room 404, as a room nobody holds (refuseUnseen);
 // with no change heard it reads nothing. Every answer the admission gives after its first read of
 // sight asks it first, from after the last read or wait that answer depends on, since any answer
-// but that 404 tells a document from a room nobody holds.
+// but that 404 tells a document from a room nobody holds, and so does the hand-over to ygo.
 func (s *Service) refuseLost(w http.ResponseWriter, r *http.Request, person, room string, sight *admissionSight) bool {
 	changes := s.accessChanges.Load()
 	if changes == sight.changes {
 		return false
 	}
 	sight.changes = changes
-	var refused bool
-	sight.seesEveryRow, refused = s.refuseUnseen(w, r, person, room)
-	return refused
+	return s.refuseUnseen(w, r, person, room, sight)
 }
 
 // refuseRetired refuses a socket to room 409 DOCUMENT_RETIRED while the document is retired

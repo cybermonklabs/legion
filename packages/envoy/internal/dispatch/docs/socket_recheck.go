@@ -30,12 +30,20 @@ import (
 // admitted as, and the cancel of the context ygo serves it on, which the schema switch
 // (CloseDocumentSockets) and a recheck (recheckOnAccessChange) close it by, with a cause whose close
 // code ygo sends. recheck holds at most one ask that the socket read its room again (ask), and
-// seesEveryRow whether the viewer it was last admitted or rechecked under sees every row.
+// seesEveryRow and open what the viewer it was last admitted or rechecked under is (judged).
 type documentSocket struct {
 	room, person string
 	close        context.CancelCauseFunc
 	recheck      chan struct{}
 	seesEveryRow atomic.Bool
+	open         atomic.Bool
+}
+
+// judged records on socket whether the viewer it was last admitted or rechecked under sees every
+// row, and whether it is open (a full member's, model.Viewer.Open).
+func (socket *documentSocket) judged(seesEveryRow, open bool) {
+	socket.seesEveryRow.Store(seesEveryRow)
+	socket.open.Store(open)
 }
 
 // ask leaves socket one ask to read its room again, unless one waits there already, which reads
@@ -114,16 +122,17 @@ func (s *Service) recheckOnAccessChange(ctx context.Context, socket *documentSoc
 
 // stillReads answers nil while socket's person still sees its room under the viewer a recheck of
 // round resolves for them (recheckViewer), errAccessRevoked once they do not, and the read's error
-// when that cannot be read. It records on socket whether that viewer sees every row. A socket whose
-// last viewer saw every row still does while no project is private, which the private watch
-// answers with one read for every recheck of the same announcement, so it resolves nothing then.
+// when that cannot be read, and records on socket what that viewer is (judged). An open viewer sees
+// every row while no project is private, whatever it saw before, which the private watch answers
+// with one read for every recheck of the same announcement: such a socket resolves nothing then.
 func (s *Service) stillReads(ctx context.Context, round uint64, socket *documentSocket) error {
-	if socket.seesEveryRow.Load() {
+	if socket.open.Load() {
 		private, err := s.privateWatch.AnyPrivate(ctx)
 		if err != nil {
 			return err
 		}
 		if !private {
+			socket.seesEveryRow.Store(true)
 			return nil
 		}
 	}
@@ -131,7 +140,7 @@ func (s *Service) stillReads(ctx context.Context, round uint64, socket *document
 	if err != nil {
 		return err
 	}
-	socket.seesEveryRow.Store(viewer.SeesEveryRow())
+	socket.judged(viewer.SeesEveryRow(), viewer.Open)
 	seen, err := s.viewerSeesDocument(ctx, viewer, socket.room)
 	if err != nil {
 		return err
@@ -205,18 +214,17 @@ func (s *Service) recheckViewer(ctx context.Context, round uint64, person string
 }
 
 // personSeesDocument answers whether person, a browser at its sign-in (model.BrowserActor), sees the
-// document room, under a viewer resolved for this call alone, and whether that viewer sees every
-// row. The admission asks it rather than recheckViewer: a viewer resolved before a change whose
-// notification has not arrived yet would hand the person the document's first sync, where a
-// recheck under such a viewer only keeps open a socket that holds the document already, until that
-// notification asks again.
-func (s *Service) personSeesDocument(ctx context.Context, person, room string) (seen, seesEveryRow bool, err error) {
+// document room, under a viewer resolved for this call alone, which it answers too. The admission
+// asks it rather than recheckViewer: a viewer resolved before a change whose notification has not
+// arrived yet would hand the person the document's first sync, where a recheck under such a viewer
+// only keeps open a socket that holds the document already, until that notification asks again.
+func (s *Service) personSeesDocument(ctx context.Context, person, room string) (model.Viewer, bool, error) {
 	viewer, err := access.Resolve(ctx, s.store.Pool, model.BrowserActor(person))
 	if err != nil {
-		return false, false, err
+		return model.Viewer{}, false, err
 	}
-	seen, err = s.viewerSeesDocument(ctx, viewer, room)
-	return seen, viewer.SeesEveryRow(), err
+	seen, err := s.viewerSeesDocument(ctx, viewer, room)
+	return viewer, seen, err
 }
 
 // viewerSeesDocument answers whether viewer sees the document room. A viewer that sees every row is
