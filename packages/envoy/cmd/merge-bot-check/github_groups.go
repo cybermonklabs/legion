@@ -169,12 +169,18 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 	}
 	bounded, cancel := context.WithTimeout(ctx, githubGroupsWait)
 	defer cancel()
+	measurementError := func(err error) error {
+		if errors.Is(bounded.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+			return fmt.Errorf("merge queue measurement did not finish: %w", errors.Join(bounded.Err(), err))
+		}
+		return err
+	}
 	posted := map[string]bool{}
 	finalBuilt := false
 	for {
 		groups, queued, err := c.queuedMeasurementGroups(bounded, o.repo)
 		if err != nil {
-			return err
+			return measurementError(err)
 		}
 		r.FinalQueue = append([]int{}, queued...)
 		for _, number := range queued {
@@ -207,7 +213,7 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 			}
 			group.Tree, err = c.tree(bounded, o.repo, group.HeadSHA)
 			if err != nil {
-				return err
+				return measurementError(err)
 			}
 			group.CheckConclusion = "failure"
 			if !o.lastGroupDiffers && group.Tree == r.TestedTree {
@@ -215,12 +221,12 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 			}
 			check, err := c.postMeasurementCheck(bounded, o.repo, group.HeadSHA, "merge-bot", group.CheckConclusion)
 			if err != nil {
-				return err
+				return measurementError(err)
 			}
 			group.CheckAt = check.CompletedAt
 			group.Checks, err = c.checks(bounded, o.repo, group.HeadSHA)
 			if err != nil {
-				return err
+				return measurementError(err)
 			}
 			r.Groups = append(r.Groups, group)
 			posted[group.HeadSHA] = true
@@ -229,7 +235,7 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 		for i, pr := range r.PullRequests {
 			updated, err := c.pullRequest(bounded, o.repo, pr.Number)
 			if err != nil {
-				return err
+				return measurementError(err)
 			}
 			updated.EnqueueCheck = pr.EnqueueCheck
 			r.PullRequests[i] = updated

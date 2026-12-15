@@ -112,6 +112,8 @@ needs every pull request to merge together after the final group's check. The
 different-tree control keeps failing every newly formed merge group, including rebuilt groups,
 until every entry has left the queue, and passes only when none merged. Its recording includes
 the final queue; an unreadable or missing final queue gives UNKNOWN.
+If the measurement deadline expires, the command reports UNKNOWN with the timeout, including when
+an in-flight GitHub request is interrupted.
 On every exit the command dequeues its own entries still queued, including after a timeout or
 partial enqueue; it does not dequeue unrelated entries. It retains the scratch refs and pull
 requests as evidence and does not alter a repository's rulesets.

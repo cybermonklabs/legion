@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http/httptest"
 	"path/filepath"
@@ -15,6 +16,11 @@ import (
 // live exit, its output and the replay's exit.
 func runGroupsAgainst(t *testing.T, s *groupsStandIn) (int, string, int) {
 	t.Helper()
+	return runGroupsAgainstContext(t, t.Context(), s)
+}
+
+func runGroupsAgainstContext(t *testing.T, ctx context.Context, s *groupsStandIn) (int, string, int) {
+	t.Helper()
 	server := httptest.NewServer(s.handler())
 	defer server.Close()
 	t.Setenv("GH_TOKEN", "test-installation-token")
@@ -24,7 +30,7 @@ func runGroupsAgainst(t *testing.T, s *groupsStandIn) (int, string, int) {
 		args = append(args, "--last-group-differs")
 	}
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), args, &stdout, &stderr)
+	code := run(ctx, args, &stdout, &stderr)
 	out := stdout.String() + stderr.String()
 	stdout.Reset()
 	stderr.Reset()
@@ -32,7 +38,7 @@ func runGroupsAgainst(t *testing.T, s *groupsStandIn) (int, string, int) {
 	if s.different {
 		args = append(args, "--last-group-differs")
 	}
-	replay := run(t.Context(), args, &stdout, &stderr)
+	replay := run(ctx, args, &stdout, &stderr)
 	return code, out, replay
 }
 
@@ -115,9 +121,11 @@ func TestGithubGroupsLiveEntersOnlyAfterRequiredChecksSucceed(t *testing.T) {
 // A failed head leaves and GitHub rebuilds the merge groups for the remaining entries. The
 // different-tree control must keep posting failure until every entered pull request leaves.
 func TestGithubGroupsLiveControlOutlastsRebuiltGroups(t *testing.T) {
-	fastGroupsBounds(t, 600*time.Millisecond)
+	fastGroupsBounds(t, time.Hour)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
 	s := newGroupsStandIn(t, true)
-	code, out, replay := runGroupsAgainst(t, s)
+	code, out, replay := runGroupsAgainstContext(t, ctx, s)
 	if code != 0 || replay != 0 || len(s.queue) != 0 || !s.mergeTime.IsZero() {
 		t.Fatalf("exit %d replay %d queued=%v merged=%v: %s", code, replay, s.queue, !s.mergeTime.IsZero(), out)
 	}
@@ -142,6 +150,28 @@ func TestGithubGroupsLiveDequeuesWhatItEnteredOnExit(t *testing.T) {
 	code, out, _ := runGroupsAgainst(t, s)
 	slices.Sort(s.dequeued)
 	if code != 3 || len(s.queue) != 0 || !slices.Equal(s.dequeued, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}) || !strings.Contains(out, "did not finish") {
+		t.Fatalf("exit %d queued=%v dequeued=%v: %s", code, s.queue, s.dequeued, out)
+	}
+}
+
+func TestGithubGroupsLiveReportsDeadlineDuringQueueRead(t *testing.T) {
+	fastGroupsBounds(t, 600*time.Millisecond)
+	s := newGroupsStandIn(t, true)
+	s.blockQueueOnce = true
+	code, out, _ := runGroupsAgainst(t, s)
+	slices.Sort(s.dequeued)
+	if code != 3 || len(s.queue) != 0 || !slices.Equal(s.dequeued, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}) || !strings.Contains(out, "merge queue measurement did not finish") {
+		t.Fatalf("exit %d queued=%v dequeued=%v: %s", code, s.queue, s.dequeued, out)
+	}
+}
+
+func TestGithubGroupsLivePreservesQueueReadFailureBeforeDeadline(t *testing.T) {
+	fastGroupsBounds(t, 30*time.Second)
+	s := newGroupsStandIn(t, true)
+	s.failQueueOnce = true
+	code, out, _ := runGroupsAgainst(t, s)
+	slices.Sort(s.dequeued)
+	if code != 3 || len(s.queue) != 0 || !slices.Equal(s.dequeued, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}) || !strings.Contains(out, "HTTP 503") || strings.Contains(out, "did not finish") {
 		t.Fatalf("exit %d queued=%v dequeued=%v: %s", code, s.queue, s.dequeued, out)
 	}
 }

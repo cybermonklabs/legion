@@ -38,6 +38,8 @@ type groupsStandIn struct {
 	// not do.
 	emptyAfterAll  bool
 	nullEmptyQueue bool // return unreadable null nodes where an empty queue should be an array
+	blockQueueOnce bool // let one queue read outlive the measurement deadline
+	failQueueOnce  bool // refuse one queue read before the deadline
 	failEnqueueAt  int  // simulate a refused enqueue after earlier entries succeeded
 
 	opened, snapshots int
@@ -236,6 +238,16 @@ func (s *groupsStandIn) graphql(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(body.Query, "timelineItems"):
 		_, _ = fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"AddedToMergeQueueEvent","createdAt":%q}]}}}}}`, time.Now().UTC().Format(time.RFC3339Nano))
 	default:
+		if s.blockQueueOnce {
+			s.blockQueueOnce = false
+			<-r.Context().Done()
+			return
+		}
+		if s.failQueueOnce {
+			s.failQueueOnce = false
+			http.Error(w, "queue unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		s.snapshots++
 		nodes := []map[string]any{}
 		if len(s.queue) == 0 && s.nullEmptyQueue {
