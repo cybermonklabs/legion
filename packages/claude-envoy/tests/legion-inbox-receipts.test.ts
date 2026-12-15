@@ -102,8 +102,9 @@ function held(outcome: ChannelNotificationOutcome): ChannelHold {
 }
 
 /** A receipts host that records each list of holds the notifier saves, each hold whose take it is
- *  asked to save, and each hold no frame holds that it reports settled or refused. `saveTake` and
- *  `save` answer when a take and a list of holds are saved. */
+ *  asked to save, each hold no frame holds that it reports settled or refused, and each hold a
+ *  `transcript_unread` line names. `saveTake` and `save` answer when a take and a list of holds
+ *  are saved. */
 function recordingHost(
   saved: readonly InboxHold[] = [],
   {
@@ -118,6 +119,7 @@ function recordingHost(
   const takes: InboxHold[] = []
   const settles: InboxHold[] = []
   const refusals: [InboxHold, string, boolean][] = []
+  const unreads: [InboxHold, string][] = []
   const host: InboxReceiptsHost = {
     saved,
     save: (holds) => {
@@ -132,8 +134,11 @@ function recordingHost(
     refused: async (hold, reason, withdrawn) => {
       refusals.push([hold, reason, withdrawn])
     },
+    unread: async (hold, reason) => {
+      unreads.push([hold, reason])
+    },
   }
-  return { host, saves, takes, settles, refusals }
+  return { host, saves, takes, settles, refusals, unreads }
 }
 
 const SEND = { messageId: "33333333-3333-4333-8333-333333333333", attempt: 1 }
@@ -178,6 +183,7 @@ for (const code of ["undecided", "take_unrecorded", "frame_unrecorded"] as const
     expect(inbox.lines.find((line) => line.kind === "receipts")).toEqual({
       kind: "receipts",
       id: expect.any(String),
+      reads: ["transcript_unread"],
     })
     // The bridge answers in input order on a connection; this stand-in answers at once, so the
     // held frame's own resubmission is answered before the later line is written.
