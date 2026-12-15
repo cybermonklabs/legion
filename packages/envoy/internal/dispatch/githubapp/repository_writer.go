@@ -14,8 +14,9 @@ var errRepositoryTokensOnly = errors.New("this App's client mints only tokens th
 // names one repository by its name and holds only what its mint asks for: the repository-scoped
 // mints (RepositoryChecksToken, RepositoryActionsWriteToken, RepositoryContentsWriteToken and
 // RepositoryQueueToken) never mint the installation-wide token first to read the repository's ID,
-// so a mint sends only calls under the App's JWT and spends nothing of the installation's budget,
-// and the installation-wide token (Token, RepositoryToken) is refused. Its App JWT calls are held
+// and refuse a mint answer that lists no repository rather than read the list with the new token,
+// so a mint sends only calls under the App's JWT and spends nothing of the installation's budget;
+// the installation-wide token (Token, RepositoryToken) is refused. Its App JWT calls are held
 // and recorded under AppIDScope, as a cancel client's are. base and options are New's. It needs the
 // App's client ID, which names the App in its JWT, its private key, and its numeric ID.
 func NewRepositoryWriter(app *auth.AppConfig, base string, options ...Option) (*Client, error) {

@@ -120,6 +120,34 @@ func TestARepositoryWriterMintsEachTokenForOneRepositoryByName(t *testing.T) {
 	})
 }
 
+// A repository writer's mint names its repository, and GitHub's answer to such a mint lists it, so
+// a writer refuses an answer that lists none rather than read the list with the new token: every
+// call of its mints is the App's JWT's. The control is the cancel App's client, which reads such a
+// list with the token (TestCancelTokensAreRepositoryScoped's "an answer that omits the
+// repositories is read under the new token").
+func TestARepositoryWriterRefusesAMintAnswerThatListsNoRepository(t *testing.T) {
+	t.Parallel()
+	fake := startCancelGitHub(t)
+	fake.addWriterApp()
+	fake.change(func(f *cancelGitHub) {
+		f.mintAnswer = func(answer map[string]any) { delete(answer, "repositories") }
+	})
+	_, pemText := testKeyPEM(t)
+	writer, err := NewRepositoryWriter(&auth.AppConfig{ID: writerTestAppID, ClientID: writerTestClientID, PEM: pemText}, fake.server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := writer.RepositoryChecksToken(t.Context(), "acme", "web")
+	if err == nil || token != "" {
+		t.Errorf("a mint answer with no repository list gave %q, %v; want a refusal", token, err)
+	}
+	for _, line := range fake.sent() {
+		if !strings.HasSuffix(line, " jwt "+writerTestClientID) {
+			t.Errorf("the writer sent %q, a call not under the App's JWT", line)
+		}
+	}
+}
+
 // A repository writer needs the App's client ID, private key and numeric ID; it refuses an App
 // short of any of them.
 func TestARepositoryWriterNeedsTheWholeApp(t *testing.T) {

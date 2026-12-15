@@ -164,8 +164,10 @@ func (c *Client) installationScopedPermissionsToken(ctx context.Context, id int6
 // GitHub's implicit metadata: read beside it and nothing else, a selection other than all of the
 // installation's repositories, and that one repository, intended. An answer that lists the
 // token's repositories is read for it; one that omits the list has the token read its own,
-// bounded to two rows, under the installation's scope. intended's ID of zero matches by name
-// alone, for a mint that named the repository by its name and so read no ID. repository is the
+// bounded to two rows, under the installation's scope, but on a repository writer, whose every
+// mint names its repository and so is answered with the list, it is refused, sending nothing more
+// (NewRepositoryWriter). intended's ID of zero matches by name alone, for a mint that named the
+// repository by its name and so read no ID. repository is the
 // "owner/repo" the installation was resolved for: a mint GitHub refuses forgets that and the
 // installation's grant, so the next mint reads both again. A token is registered with its
 // installation (rememberTokenLocked) before its first use, the read of its repositories where the
@@ -228,6 +230,9 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 		c.mu.Unlock()
 	}
 	if repositories == nil {
+		if c.repositoryTokensOnly {
+			return scopedToken{}, errors.New("GitHub's answer to a mint that named its repository listed no repository")
+		}
 		// The repository check itself must count under the token's installation.
 		remember()
 		repositories, err = c.scopedTokenRepositories(ctx, id, answer.Token)
