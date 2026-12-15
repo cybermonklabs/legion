@@ -344,10 +344,11 @@ type StallBackstop struct {
 	Step     StepRecord
 }
 
-// ReviewHeadMoved is a reviewer's process launched for a head other than the one its record holds
-// for the issue's pull request now (Deps.ReviewHead). Its launch's spec records that head
+// ReviewHeadMoved is a review role's process launched for a head other than the one Deps.ReviewHead
+// answers now: the task pull request head of the step its agent runs, or the issue pull request's
+// head where its agent runs no step. Its launch's spec records that head
 // (runtime.SpawnSpec.ReviewHead), which stays unchanged while the process runs. The machine posts
-// it to itself (raiseReviewRelaunch) where a send to the reviewer,
+// it to itself (raiseReviewRelaunch) where a send to the review role,
 // a message the daemon holds for it (ReviewHeadHolds) or the end of its turn (reviewTurnEnded)
 // finds the two heads apart, and the row replaces the process at that head as a stale plugin's is
 // replaced, on the same session: the launch's spec is built again, reading the record's head.
@@ -542,6 +543,13 @@ type PodUpdateEnded struct {
 	Round string
 }
 
+// RoundHoldReleased follows an acknowledged durable release. A delayed event cannot release
+// another operation's preparation, including one on the same incarnation.
+type RoundHoldReleased struct {
+	Claim claim.Token
+	Hold  PodReplacementHold
+}
+
 // PodUpdateSignalled is the worker's answer to the round's ask (api's claims/ready-for-update):
 // it has pushed everything it wants kept, and the process holding this claim may now be replaced.
 // Round is the round the worker answers for, which the ask it read named (UpdateTask): an answer
@@ -667,10 +675,8 @@ type RequestSuspend struct {
 	NeverHold bool
 	Pause     int64
 	Asked     bool
-	// StepSuspend marks the suspension as the daemon's taking over a claim so its session can be
-	// left behind for the agent of the step, or of the retro after a close, that the start the
-	// suspension serves is for (the daemon's prepareClaimForStep). The claim records it, the rule
-	// Claim.StepSuspended owns.
+	// StepSuspend leaves the previous session behind for the agent of the step or retro that
+	// this start serves. Claim.StepSuspended records that ownership.
 	StepSuspend bool
 }
 
@@ -927,8 +933,15 @@ type RequestDeliver struct {
 	// task of no entry — an operator's own, and every start of no entry
 	// (record.SuperviseRequest.Entry, which lists them) — names none, and leaves the entry the
 	// claim is serving alone. It is also what decides a repeat: a request whose entry the claim
-	// has already been queued a task of (Claim.GivenEntry) queues nothing (queue).
+	// has already been queued a task of (Claim.GivenEntryOf, of Role below) queues nothing
+	// (queue).
 	Entry int64
+	// Role is the role of the step the task is of (record.SuperviseRequest.Role), whose entries
+	// Entry is numbered among. The claim weighs Entry against what it was given of that role
+	// alone (Claim.GivenEntryOf), since a claim whose agent works steps of two roles holds the
+	// entries of each apart (Claim.RoleEntries). "" names none, and is read as the claim's own
+	// role, as an operator's own task and the daemon's own are.
+	Role claim.Role
 	// PhaseAssignment identifies a workflow phase task independently of Entry, which is zero
 	// for a level-entry resume. PhaseAssignmentEntry is the entry that task belongs to.
 	PhaseAssignment      bool
@@ -963,6 +976,8 @@ type RequestDeliver struct {
 	// onto the delivery (Delivery.PlanTask). A start of a run with no plan rows, a retro after a
 	// close, an operator's own task and every other task name none.
 	PlanTask string
+	// WaitID identifies a wait-time task and survives queueing and relaunch.
+	WaitID string
 	// Row is the outbox row the task comes from (a workflow start), 0 for a task of no row (an
 	// operator's own, the controller's start message). It decides a repeat of a request that
 	// carries no entry: such a row the claim already queued a task from (Claim.DeliveredRows)
@@ -1085,6 +1100,7 @@ func (ReviewHeadMoved) isEvent()      {}
 func (TurnPastBound) isEvent()        {}
 func (PodUpdateOpen) isEvent()        {}
 func (PodUpdateEnded) isEvent()       {}
+func (RoundHoldReleased) isEvent()    {}
 func (PodUpdateSignalled) isEvent()   {}
 func (RequestSpawn) isEvent()         {}
 func (RequestRegister) isEvent()      {}
@@ -1180,6 +1196,7 @@ const (
 
 	onPodUpdateOpen      eventKind = "pod_update_open"
 	onPodUpdateEnded     eventKind = "pod_update_ended"
+	onRoundHoldReleased  eventKind = "round_hold_released"
 	onPodUpdateSignalled eventKind = "pod_update_signalled"
 
 	onResumePause eventKind = "resume_pause"
@@ -1233,6 +1250,8 @@ func kindOf(ev Event) eventKind {
 		return onPodUpdateOpen
 	case PodUpdateEnded:
 		return onPodUpdateEnded
+	case RoundHoldReleased:
+		return onRoundHoldReleased
 	case PodUpdateSignalled:
 		return onPodUpdateSignalled
 	case RequestSpawn:
@@ -1684,6 +1703,10 @@ func fillTable(t *builder) {
 	t.row(onPodUpdateEnded, "the update round is over: clear it, and relaunch the process or release the task it held", endPodUpdate,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, append(slices.Clone(inRound), StateFailed)...)
 	t.ignore(onPodUpdateEnded, "the claim is retired; its update round ended with it", StateRetired)
+	// Release may arrive after the claim leaves the prepared process, so every state accepts it;
+	// its operation/incarnation/pod fence decides whether anything is still held.
+	t.row(onRoundHoldReleased, "the update round's replacement took nothing: release its hold, retire a task whose turn ended under it, and send the task that waits", roundHoldReleased,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, slices.Concat(live, processless)...)
 
 	// The worker's answer to the round's ask: its work is pushed and its process may be
 	// replaced. Answering is every state a claim whose agent is registered can give an answer
@@ -2121,12 +2144,17 @@ func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded
 }
 
 // takeAck is what every acknowledgement of a prompt of the pending task does, whatever the claim's
-// state: it ends the send's own marks (helloDuringSend, heldSend), and records the prompt
-// outstanding with the news it carried (awaitResult). It answers the pending delivery.
+// state: it ends the send's own marks (helloDuringSend, heldSend), records the prompt outstanding
+// with the news it carried (awaitResult), and, for a phase task, records the agent working in
+// that task's working copy (agentCopy), since the agent took the prompt that puts it there. It
+// answers the pending delivery.
 func (m *Machine) takeAck(_ Event) *Delivery {
 	m.helloDuringSend, m.heldSend = false, ""
 	p := m.claim.Pending
 	m.awaitResult(p.ID, p.News)
+	if at, phase := p.phaseCopy(m.claim.Issue); phase {
+		m.agentCopy = at
+	}
 	return p
 }
 
@@ -2649,7 +2677,7 @@ func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 // delivery is that prompt's turn, and is in no doubt.
 func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStart func(delivery string)) error {
 	p := m.claim.Pending
-	news, basis := m.turnAnswers()
+	news, basis := m.turnAnswers(ctx)
 	own := p != nil && p.ConfirmedAt.IsZero() && (start.DeliveryID == p.ID || (start.DeliveryID == "" && basis != turnNone))
 	// The write is the confirmation where this start is the pending delivery's turn, and the
 	// claim alone where it is a foreign one; the delivery is named in the start's line for the
@@ -3617,12 +3645,8 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 func noTurn(m *Machine, ctx context.Context, _ Event) error {
 	if id, held := m.heldPrompt(); held {
 		m.answeredBusy = ""
-		if p := m.claim.Pending; p != nil && m.adopts(*p) {
-			if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
-				if streaming, _ := m.streaming(ctx, conn); streaming {
-					return m.recordAgentTurn(ctx, adoptionOutstandingTurnLog)
-				}
-			}
+		if m.adoptingPromptStreams(ctx) {
+			return m.recordAgentTurn(ctx, adoptionOutstandingTurnLog)
 		}
 		m.answered(id)
 		m.log.Warn("supervise: the prompt the handoff held started no turn; its task goes again under its id once nothing holds it, charged nothing",
@@ -3636,6 +3660,33 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 	m.log.Warn("supervise: acknowledged, and no turn started within the wait", "wait", m.deps.Timeouts.RPC,
 		"delivery", pendingID(m.claim.Pending), "outcome", string(outcome))
 	return m.promptFailed(ctx, outcome, read)
+}
+
+// adoptingPromptStreams is whether the agent of a claim whose held prompt started no turn says it
+// is streaming (noTurn): asked only for a pending phase task that adopts the working copy (adopts,
+// by the claim's role's answer the send that held the prompt read for this launch and the task's
+// entry, roleCommits), and only where the claim has a connection to ask on. Where the store does
+// not answer, the agent is not asked: the send noTurn makes next holds the task on that same read,
+// and the next decision asks again.
+func (m *Machine) adoptingPromptStreams(ctx context.Context) bool {
+	p := m.claim.Pending
+	if p == nil {
+		return false
+	}
+	commits, err := m.roleCommits(ctx)
+	if err != nil {
+		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the agent is not asked whether it is in a turn of its own", "delivery", p.ID, "error", err)
+		return false
+	}
+	if !m.adopts(*p, commits) {
+		return false
+	}
+	conn, ok := m.deps.Conns.Conn(m.claim.Token)
+	if !ok {
+		return false
+	}
+	streaming, _ := m.streaming(ctx, conn)
+	return streaming
 }
 
 // spawn launches a queued claim, in the place its caller took for it when it carries one

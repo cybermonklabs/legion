@@ -112,6 +112,11 @@ var ghFormattedValues = map[string]string{
 	"refuseLegionGhAsRealGh: %s gh":                                 "LEGION_GH_PATH, a configured path, no argument of the call",
 	"ghUnsetRefusal: %s name":                                       "the name of an environment variable",
 	"ghRunError: %s gh":                                             "LEGION_GH_PATH, a configured path",
+	"ghKeyedWrites.prepare: %v err":                                 "an error of the session's write journal, a file under the state home, or of the random source of an attempt's id",
+	"ghKeyedWrites.update: %v err (2 places)":                       "an error of removing the journal of a session that has ended, or the lock file of an attempt no call holds, files under the state home",
+	"ghKeyedWrite.answered: %v err":                                 "an error of the session's write journal, a file under the state home",
+	"ghKeyedWrite.resending: %v err":                                "an error of the session's write journal, a file under the state home",
+	"ghKeyedWrite.recover: %v err":                                  "errGhKeyedRead, errGhKeyedRefused or the HTTP status GitHub answered a keyed write's read with, which name no path, subject or body",
 }
 
 // No refusal of legion gh formats a person's value itself: every place in this package's gh*.go

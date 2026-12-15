@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A pod update retains an interrupted role's task through shutdown results, daemon restarts and deletion of the replacement's notice record, then resumes it in the same session. Each claim's replacement preparation is stored before suspension and released only after the actual act is known not to have happened or the claim durably leaves the old process.
+  Before rollback, resolve these preparations with the current daemon still running; an older daemon cannot honor them. The migration and rollback procedure add and remove only three internal claim fields and their constraint, leaving stored runs and pending tasks unchanged.
+  Review ranges retain explicit historical ownership. Legacy range metadata without provable ownership uses a full-change review without blocking valid lifecycle work. Plan registration checks the physical slots selected for cross-role and retained agents before a launch can encounter a path collision.
+  A re-admitted orphan keeps the review history that its earlier runs prove before its generation advances, so a carried task keeps its reviewed commit and an unprovable or ambiguous legacy row gets no credit.
+time: 2026-12-13T17:28:34Z
+custom:
+    Issue: INFRA-4113

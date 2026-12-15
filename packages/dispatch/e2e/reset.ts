@@ -52,6 +52,10 @@ const tables = [
   // pull_request_heads and check_results are reached by the cascade below (both carry a
   // foreign key into issues); branch_commits carries none, so it is named here.
   "branch_commits",
+  // The issues whose check states are due to settle (migration 20261206090012_check_states). No
+  // foreign key reaches it, since a mark takes no lock on its issue's row, so the closure below
+  // does not find it: a mark a row left would settle the next row's issue that takes the same key.
+  "check_states_owed",
   "user_issue_state",
   "user_agent_state",
   // The agents a person pinned (migration 20261106215223), a table of its own that no foreign
@@ -281,6 +285,16 @@ const tablesIfPresent = [
   "merge_bot_outcomes",
   "merge_bot_queue_reads",
   "merge_bot_run_causes",
+  // Staging state is optional for older schemas; list dependent rows before stagings.
+  "merge_bot_staging_prefixes",
+  "merge_bot_staging_pushes",
+  "merge_bot_staging_cancels",
+  "merge_bot_staging_left",
+  "merge_bot_tells",
+  "merge_bot_staging_claims",
+  "merge_bot_tree_claims",
+  "merge_bot_tree_checks",
+  "merge_bot_stagings",
 ];
 
 // `tables`, `rowLocked` and `kept` also cover older server builds. A version in
@@ -422,6 +436,7 @@ const kept: Readonly<Record<string, string>> = {
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
   embeddings_project_key_backfill: keptFillRecord,
   search_items_fill: keptFillRecord,
+  search_items_bm25_fill: keptFillRecord,
   priority_members_fill: keptFillRecord,
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,
