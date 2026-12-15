@@ -60,7 +60,7 @@ def stopOut : Stepping :=
 
 /-- Along any chain from `enterCase`, `x` moves on to place 2. -/
 theorem chain_enters (A : Stepping) (h : SettleChain enterCase A) : (A.s.tasks.getD 0 default).«at» = 2 := by
-  obtain ⟨X, -, hAF, ht, hend, hs⟩ := h
+  obtain ⟨X, -, hAF, ht, hend, hs, -⟩ := h
   have hlen : (finishedTasks enterCase.s).length = 1 := by decide +kernel
   rw [hlen] at hend hs
   have h0 := hs 0 (by decide)
@@ -120,7 +120,7 @@ theorem firstOnly_facts :
 
 /-- Along any chain from `twoCase`, `y` moves past its last place and waits for nothing. -/
 theorem chain_moves_second (A : Stepping) (h : SettleChain twoCase A) : (A.s.tasks.getD 1 default).wait = "" := by
-  obtain ⟨X, -, -, ht, hend, hs⟩ := h
+  obtain ⟨X, -, -, ht, hend, hs, -⟩ := h
   have hlen : (finishedTasks twoCase.s).length = 2 := by decide +kernel
   rw [hlen] at hend hs
   have h1 := hs 1 (by decide)

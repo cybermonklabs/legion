@@ -1059,6 +1059,220 @@ theorem roundsOf_keeps {s a : State} (h : Keeps3 s a) : ∀ (n : Nat) (ts : List
       rw [finished_rest hk]
     simp only [roundsOf, hr, roundsOf_keeps h n]
 
+/-! ## What the rounds and the reads write -/
+
+/-- `b` is `a` but for its tasks, its told messages, its last effect id and the running agents' cache. -/
+def Keeps4 (a b : State) : Prop :=
+  b = { a with tasks := b.tasks, told := b.told, lastEffect := b.lastEffect, runningAgents := b.runningAgents }
+
+theorem Keeps4.trans {a b c : State} (h1 : Keeps4 a b) (h2 : Keeps4 b c) : Keeps4 a c := by
+  unfold Keeps4 at *
+  generalize c.tasks = ts at h2 ⊢
+  generalize c.told = T at h2 ⊢
+  generalize c.lastEffect = L at h2 ⊢
+  generalize c.runningAgents = ra at h2 ⊢
+  subst h2
+  rw [h1]
+
+theorem Keeps3.keeps4 {a b : State} (h : Keeps3 a b) : Keeps4 a b := by
+  unfold Keeps3 Keeps4 at *
+  rw [h]
+
+/-- doc.go:47, 300-303 and 573-574: what the rounds that make done the tasks whose attestation is complete, and the
+ancestry reads they ask, write from `X` to `Y`: nothing but the tasks, the told messages, the last effect id and the
+running agents' cache; every told message kept; and effects numbered one after another from `X`'s last, each the read
+of a task's ancestry, or the head at which an input of a task's work passed its attestation, told to that task's worker
+once (a told message of an input's head that `Y` holds and `X` did not). -/
+def RoundsWrite (X Y : Stepping) : Prop :=
+  Keeps4 X.s Y.s ∧ Y.«at» = X.«at» ∧ (∀ T ∈ X.s.told, T ∈ Y.s.told) ∧
+  ∃ l, Y.effects = X.effects ++ l ∧ Y.s.lastEffect = X.s.lastEffect + Int64.ofNat l.length ∧
+    ∀ f ∈ l, f.kind = EffectReadInputs ∨
+      f.kind = EffectTell ∧
+        (∃ input source head, f.tell.why = inputHeadWords input X.s.issue "passed" head source f.tell.task) ∧
+        ∃ T ∈ Y.s.told, T.kind = ToldInputHead ∧ T ∉ X.s.told
+
+theorem RoundsWrite.refl (X : Stepping) : RoundsWrite X X :=
+  ⟨by unfold Keeps4; rfl, rfl, fun _ h => h, [], by simp, by simp, by simp⟩
+
+theorem keeps4_issue {a b : State} (h : Keeps4 a b) : b.issue = a.issue := by rw [h]
+
+theorem RoundsWrite.trans {X Y Z : Stepping} (h1 : RoundsWrite X Y) (h2 : RoundsWrite Y Z) : RoundsWrite X Z := by
+  obtain ⟨s1, a1, t1, l1, e1, n1, f1⟩ := h1
+  obtain ⟨s2, a2, t2, l2, e2, n2, f2⟩ := h2
+  refine ⟨s1.trans s2, a2.trans a1, fun T h => t2 T (t1 T h), l1 ++ l2, by rw [e2, e1, List.append_assoc], ?_, ?_⟩
+  · rw [n2, n1, List.length_append, Int64.ofNat_add, Int64.add_assoc]
+  · intro f hf
+    rcases List.mem_append.mp hf with hf | hf
+    · rcases f1 f hf with h | ⟨hk, hw, T, hT, hT1, hT2⟩
+      · exact Or.inl h
+      · exact Or.inr ⟨hk, hw, T, t2 T hT, hT1, hT2⟩
+    · rcases f2 f hf with h | ⟨hk, ⟨i, so, hd, hw⟩, T, hT, hT1, hT2⟩
+      · exact Or.inl h
+      · exact Or.inr ⟨hk, ⟨i, so, hd, by rw [hw, keeps4_issue s1]⟩, T, hT, hT1, fun h => hT2 (t1 T h)⟩
+
+theorem roundsWrite_emit_read (x : Stepping) (e : Effect) (hk : e.kind = EffectReadInputs) :
+    RoundsWrite x (emit x e).2 :=
+  ⟨by unfold Keeps4; rfl, rfl, fun _ h => h, [{ e with id := x.s.lastEffect + 1 }], rfl, by simp [emit],
+    fun f hf => by simp only [List.mem_singleton] at hf; subst hf; exact Or.inl hk⟩
+
+theorem roundsWrite_tasks (x : Stepping) (ts : List Task) : RoundsWrite x { x with s.tasks := ts } :=
+  ⟨by unfold Keeps4; rfl, rfl, fun _ h => h, [], by simp, by simp, by simp⟩
+
+theorem roundsWrite_queue (x : Stepping) (s : State) (T : Task) : RoundsWrite x (queueAttestationRead x s T) := by
+  unfold queueAttestationRead
+  dsimp only
+  repeat' split
+  all_goals first | exact RoundsWrite.refl _ | exact roundsWrite_emit_read _ _ rfl
+
+theorem toldOrder_eq {x y : Told} (h : ((compare x.kind y.kind).then (compare x.key y.key)) = .eq) : x = y := by
+  simp only [Ordering.then_eq_eq] at h
+  cases x
+  cases y
+  simp only [Told.mk.injEq]
+  exact ⟨Std.LawfulEqOrd.eq_of_compare h.1, Std.LawfulEqOrd.eq_of_compare h.2⟩
+
+theorem mem_putTold_of_mem {l : List Told} {v x : Told} (hx : x ∈ l) : x ∈ putTold l v := by
+  by_cases h : ((compare x.kind v.kind).then (compare x.key v.key)) = .eq
+  · rw [toldOrder_eq h]
+    exact mem_put_self _ _ _
+  · exact mem_put_of_mem hx h
+
+/-- One told message of an input's head, then its tell: what `tellInputHead` adds for one task. -/
+theorem roundsWrite_tell_emit {x p : Stepping} (hp : RoundsWrite x p) (told : Told) (hk : told.kind = ToldInputHead)
+    (hc : told ∉ p.s.told) (e : Effect) (hek : e.kind = EffectTell)
+    (hw : ∃ input source head, e.tell.why = inputHeadWords input p.s.issue "passed" head source e.tell.task) :
+    RoundsWrite x (emit { p with s.told := putTold p.s.told told } e).2 := by
+  obtain ⟨s1, a1, t1, l1, e1, n1, f1⟩ := hp
+  refine ⟨s1.trans (by unfold Keeps4; rfl), a1, fun T h => mem_putTold_of_mem (t1 T h),
+    l1 ++ [{ e with id := p.s.lastEffect + 1 }], by simp only [emit, e1, List.append_assoc], ?_, ?_⟩
+  · simp only [emit, n1, List.length_append, List.length_singleton, Int64.ofNat_add, Int64.add_assoc]
+    rfl
+  · intro f hf
+    rcases List.mem_append.mp hf with hf | hf
+    · rcases f1 f hf with h | ⟨hk', hw', T, hT, hT1, hT2⟩
+      · exact Or.inl h
+      · exact Or.inr ⟨hk', hw', T, mem_putTold_of_mem hT, hT1, hT2⟩
+    · simp only [List.mem_singleton] at hf
+      subst hf
+      obtain ⟨i, so, hd, hw⟩ := hw
+      have hiss : p.s.issue = x.s.issue := keeps4_issue s1
+      refine Or.inr ⟨hek, ⟨i, so, hd, ?_⟩, told, ?_, hk, fun h => hc (t1 _ h)⟩
+      · show e.tell.why = _
+        rw [hw, hiss]
+      · show told ∈ putTold p.s.told told
+        exact mem_put_self _ _ _
+
+theorem not_mem_of_contains {l : List Told} {a : Told} (h : l.contains a = false) : a ∉ l := fun hm => by
+  have h2 := List.elem_eq_true_of_mem hm
+  unfold List.contains at h
+  rw [h] at h2
+  exact Bool.noConfusion h2
+
+theorem roundsWrite_tellInputHead (x : Stepping) (input source head : String) :
+    RoundsWrite x (tellInputHead x input source "passed" head) := by
+  unfold tellInputHead
+  simp only [Id.run_pure, Id.run_bind]
+  refine forIn_invariant _ x _ (fun p => RoundsWrite x p) (RoundsWrite.refl _) ?_
+  intro id p hp
+  repeat' split
+  all_goals first
+    | exact hp
+    | (rename_i hc
+       exact roundsWrite_tell_emit hp _ rfl (not_mem_of_contains (Bool.eq_false_iff.mpr hc)) _ rfl ⟨_, _, _, rfl⟩)
+
+theorem roundsWrite_finishPass (X : Stepping) : RoundsWrite X (finishPass X) := by
+  unfold finishPass
+  refine forIn_pos (P := fun _ (p : Stepping × Nat) => RoundsWrite X p.1) _ _ _ ?_ ?_
+  · refine forIn_invariant _ X _ (fun y => RoundsWrite X y) (RoundsWrite.refl _) ?_
+    intro _ y hy
+    dsimp only
+    split
+    · exact hy
+    · refine forIn_invariant _ y _ (fun z => RoundsWrite X z) hy ?_
+      intro _ z hz
+      split
+      · exact hz.trans (roundsWrite_tellInputHead _ _ _ _)
+      · exact hz
+  · rintro n hn ⟨y, i⟩ hy
+    dsimp only at hy ⊢
+    split
+    · exact ⟨_, rfl, hy⟩
+    · split
+      · exact ⟨_, rfl, hy.trans (roundsWrite_queue _ _ _)⟩
+      · exact ⟨_, rfl, (hy.trans (roundsWrite_queue _ _ _)).trans (roundsWrite_tasks _ _)⟩
+
+theorem roundsWrite_finishAttested (X : Stepping) : RoundsWrite X (finishAttested X) :=
+  finishRounds_inv (fun y => RoundsWrite X y) (fun y hy => hy.trans (roundsWrite_finishPass y)) _ _
+    (RoundsWrite.refl _)
+
+theorem roundsWrite_mergeAttested (x : Stepping) (j : Nat) :
+    RoundsWrite x (mergeAttested x j).2 ∧ (mergeAttested x j).2.s.tasks = finishedTasks x.s := by
+  have hF : RoundsWrite x (finishAttested x) ∧ (finishAttested x).s.tasks = finishedTasks x.s :=
+    ⟨roundsWrite_finishAttested x, finishAttested_tasks x⟩
+  unfold mergeAttested
+  simp only [Id.run_bind]
+  split
+  · rename_i r heq
+    revert heq
+    refine forIn_inv' (fun y : Option (Bool × Stepping) × Unit => y.1 = some r →
+      RoundsWrite x r.2 ∧ r.2.s.tasks = finishedTasks x.s) _ ?_ _ _ ?_
+    · intro _ y _
+      split
+      · refine ⟨_, Or.inr rfl, fun h => ?_⟩
+        cases h
+        exact hF
+      · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
+    · intro h
+      cases h
+  · refine ⟨hF.1.trans (roundsWrite_queue _ _ _), ?_⟩
+    show (queueAttestationRead (finishAttested x) (finishAttested x).s
+      ((finishAttested x).s.tasks.getD j default)).s.tasks = _
+    rcases queue_state (finishAttested x) (finishAttested x).s ((finishAttested x).s.tasks.getD j default) with h | h
+    · rw [h]
+      exact hF.2
+    · rw [h]
+      exact hF.2
+
+theorem roundsWrite_waitAttestation (M : Stepping) (j : Nat) :
+    RoundsWrite M (waitAttestation M j) ∧
+      (waitAttestation M j).s.tasks = M.s.tasks.set j { M.s.tasks.getD j default with wait := WaitAttestation } := by
+  rw [waitAttestation_eq]
+  split
+  · exact ⟨⟨by unfold Keeps4; rfl, rfl, fun _ h => h, [], by simp, by simp, by simp⟩, rfl⟩
+  · rename_i h
+    refine ⟨RoundsWrite.refl _, ?_⟩
+    have hw : (M.s.tasks.getD j default).wait = WaitAttestation := by simpa using h
+    rw [← hw]
+    exact (set_getD_self _ _).symm
+
+theorem passAttested_held_eq (x : Stepping) (j : Nat) (hw : (x.s.tasks.getD j default).wait = WaitAttestation)
+    (hb : (passAttested x j).1 = true) : (passAttested x j).2 = waitAttestation (mergeAttested x j).2 j := by
+  revert hb
+  rw [passAttested_eq, recordThen_eq, passRecorded_waiting x j hw]
+  dsimp only
+  rw [passGate_eq, put_self]
+  split
+  · split
+    · intro _
+      rfl
+    · split <;> intro h <;> simp at h
+  · split <;> intro h <;> simp at h
+
+/-- doc.go:553 and 562-574, the move of a task at index `k` that the merge's gate holds, from `X` to `Y`: the rounds
+make done each task whose attestation is complete and ask the ancestry reads (`RoundsWrite`), the task waits for
+attestation, and nothing else moves and nothing else is told. -/
+def HeldMove (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
+  RoundsWrite X Y ∧
+    Y.s.tasks = (finishedTasks X.s).set k { (finishedTasks X.s).getD k default with wait := WaitAttestation }
+
+/-- The copy's held pass of a task that waits for attestation is a `HeldMove`. -/
+theorem held_writes (x : Stepping) (j : Nat) (hw : (x.s.tasks.getD j default).wait = WaitAttestation)
+    (hb : (passAttested x j).1 = true) : HeldMove x j (passAttested x j).2 := by
+  rw [passAttested_held_eq x j hw hb]
+  obtain ⟨h1, h2⟩ := roundsWrite_mergeAttested x j
+  obtain ⟨h3, h4⟩ := roundsWrite_waitAttestation (mergeAttested x j).2 j
+  exact ⟨h1.trans h3, by rw [h4, h2]⟩
+
 /-- The gate read on a stepping `X` that is the input `st` but for its tasks, told messages and effect ids: the rounds
 on `X`'s tasks, the rest `st`'s. -/
 theorem gateOpensAt_iff {st X : Stepping} (h : Keeps3 st.s X.s) (k : Nat) :
@@ -1471,7 +1685,8 @@ theorem moveOn_held (x : Stepping) (n : Nat) (c : Handoff) (e : Notice) (w : Ste
 /-- doc.go lines 551-569 for the task `T` at index `k` of the settle's input `st` that waits at a step whose work stands,
 from the stepping `X` to `Y`: where the merge's gate is not read, or opens on `X`, its pass is recorded (`B`, its wait
 left) and it moves on from there carrying its row's report, the step it left ended; where the gate is read and shut on
-`X`, the pass is held and `T` still waits for attestation. -/
+`X`, the pass is held: the rounds make done the tasks whose attestation is complete and ask the ancestry reads, `T`
+still waits for attestation, and nothing else moves and nothing else is told (`HeldMove`). -/
 def MovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let T := st.s.tasks.getD k default
   let step := (stepAt T T.«at»).1
@@ -1481,7 +1696,7 @@ def MovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
       MovesFrom B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 Y.s Y.effects) ∧
   (GateRead T → ¬ GateOpensAt X k →
     AttestFrame X Y ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
-      (Y.s.tasks.getD k default).state ≠ TaskPassed)
+      (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ HeldMove X k Y)
 
 /-- doc.go lines 651-660, one task's settle, the task at index `k` of the settle's input `st`, from the stepping `X`
 the settle reached it with to `Y`: a task that implements nothing and goes back by the rule rejoins (`rejoinedFrom`,
@@ -2133,9 +2348,11 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
                 refine movesFrom_congr hmv ?_ ?_ <;> congr 2 <;> simp only [rowHandoff, bne_iff_ne, ne_eq, ite_not]
               · have hb : (passAttested x n).1 = true := hHeld.mpr ⟨by rw [hxU]; exact g1, g2⟩
                 rcases moveOn_ends x n _ _ _ hxl hwx with ⟨-, h1, -, h3⟩ | ⟨hb', -⟩
-                · refine ⟨?_, h1, h3 hsx⟩
-                  rw [moveOn_held x n _ _ _ hb hwx]
-                  exact (passAttested_held hxl hb).1
+                · refine ⟨?_, h1, h3 hsx, ?_⟩
+                  · rw [moveOn_held x n _ _ _ hb hwx]
+                    exact (passAttested_held hxl hb).1
+                  · rw [moveOn_held x n _ _ _ hb hwx]
+                    exact held_writes x n hwx hb
                 · rw [hb] at hb'; exact Bool.noConfusion hb'
 
 /-! ## The ancestry read the rounds ask -/
@@ -2317,19 +2534,20 @@ def AttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Prop 
 
 /-- The settle of the attestations from `st` to `A` as a chain of steppings: it starts from the input with the tasks
 the rounds of doc.go lines 651-652 leave, the rest kept but for told messages and effect ids, having emitted only the
-tells and reads the rounds emit (`AttestFrame`); each task of that list, in order, is settled by its step
+tells and reads the rounds emit (`AttestFrame`, `RoundsWrite`); each task of that list, in order, is settled by its step
 (`SettleStep`); and it ends at `A`. -/
 def SettleChain (st A : Stepping) : Prop :=
   ∃ X : Nat → Stepping, Keeps3 st.s (X 0).s ∧ AttestFrame st (X 0) ∧ (X 0).s.tasks = finishedTasks st.s ∧
     X (finishedTasks st.s).length = A ∧
-    ∀ k, k < (finishedTasks st.s).length → SettleStep st k (X k) (X (k + 1))
+    (∀ k, k < (finishedTasks st.s).length → SettleStep st k (X k) (X (k + 1))) ∧ RoundsWrite st (X 0)
 
 /-- The copy's settle of the attestations is such a chain. -/
 theorem settle_chain (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) : SettleChain st (settleAttestations st) := by
   have hL := settle_loop st hN ha hlin
   rw [finishAttested_tasks] at hL
-  refine ⟨settleAt st, ?_, finishAttested_frame st, ?_, hL.2.2.2.2.1.symm, hL.2.2.2.2.2.1⟩
+  refine ⟨settleAt st, ?_, finishAttested_frame st, ?_, hL.2.2.2.2.1.symm, hL.2.2.2.2.2.1,
+    roundsWrite_finishAttested st⟩
   · exact finishRounds_inv (fun x => Keeps3 st.s x.s) (fun x hx => hx.trans (keeps3_finishPass x)) _ _
       (Keeps3.refl _)
   · exact finishAttested_tasks st
@@ -2341,7 +2559,7 @@ theorem chain_left {st A : Stepping} (hC : SettleChain st A)
       ¬ (RejoinsIdle st.s (st.s.tasks.getD k default) ∨ RejoinsWaiting st.s (st.s.tasks.getD k default)) ∧
         ¬ MovesOn st.s (st.s.tasks.getD k default)) :
     A.s.tasks = finishedTasks st.s ∧ AttestFrame st A := by
-  obtain ⟨X, -, hAF, ht, hend, hs⟩ := hC
+  obtain ⟨X, -, hAF, ht, hend, hs, -⟩ := hC
   have hX : ∀ k, k ≤ (finishedTasks st.s).length → X k = X 0 := by
     intro k
     induction k with
