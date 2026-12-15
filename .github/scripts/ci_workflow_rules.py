@@ -207,9 +207,9 @@ PUSH_EVENT = re.compile(comparison(r"github\.event_name", "'push'"))
 PUSH_CONDITION = re.compile("|".join((PUSH_EVENT.pattern, comparison(r"github\.ref", r"'refs/heads/[^']*'"))))
 # Where the work such a condition would gate belongs.
 PUSH_INSTEAD = (f"a cache that must be filled on a push to main belongs in {CACHE_WORKFLOW}; "
-                f"a job that must run at main's tip runs in the workflow_dispatch "
-                f".github/workflows/main-bypass-check.yaml sends and in the daily scheduled run, "
-                f"which both select every job")
+                f"a job that must run at main's tip runs in the daily scheduled run, which selects "
+                f"every job, as does the workflow_dispatch .github/workflows/main-bypass-check.yaml "
+                f"sends for a push to main that no passing run tested")
 # The one `on:` a workflow this rule reads beyond ci.yaml may declare, and the directory and the
 # two suffixes GitHub reads it in, which this rule and the merge-group rule at the foot of this
 # module both walk.
