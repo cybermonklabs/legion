@@ -330,10 +330,12 @@ func (a *Attributor) readMerge(ctx context.Context, waits pageClock, pool *store
 }
 
 // readDeliveryRun reads run runID of repoFull (owner/repo) from GitHub and stores it as a run of
-// kind, and, once GitHub reports it concluded, its jobs under production's rule, recording the final
-// listing of its attempt where the listing is one (finalListingAttempt). Every stored field comes
-// from GitHub's answer, never from an envelope, which any Envoy /v1 bearer can publish. need is what
-// the envelopes reported of the run, the attempt they named and whether they reported it completed.
+// kind, and, once GitHub reports it concluded, its jobs under production's rule (readEndedRunJobs),
+// unless a final listing of the attempt GitHub reports still stands under that rule
+// (runJobsProved), as it does for a redelivery or a repair of a read that listed them already.
+// Every stored field comes from GitHub's answer, never from an envelope, which any Envoy /v1
+// bearer can publish. need is what the envelopes reported of the run, the attempt they named and
+// whether they reported it completed.
 // An answer behind it (runObligation.metBy) leaves the read owed (OwedReadBehind), since that fact
 // is what those envelopes brought: an earlier attempt than need names is stored not at all, since it
 // would move the run's row back an attempt, and the attempt need names, still running, is stored as
@@ -363,15 +365,31 @@ func readDeliveryRun(ctx context.Context, waits pageClock, pool *store.Pool, git
 	if fetched.CompletedAt == nil {
 		return true, "", nil
 	}
-	fetchedJobs, whole, err := listWorkflowRunJobs(ctx, waits, github, owner, repo, runID)
+	proved, err := runJobsProved(ctx, pool, repoFull, fetched, production)
 	if err != nil {
-		return true, owedReasonOf(err), fmt.Errorf("fetch jobs of run %d: %w", runID, err)
+		return true, OwedReadFailure, fmt.Errorf("read whether a final listing of run %d's jobs stands: %w", runID, err)
 	}
-	jobs := RunJobs(repoFull, runID, fetchedJobs, production)
-	if err := upsertRunJobs(ctx, pool, repoFull, runID, jobs, JobsComplete(jobs), finalListingAttempt(fetched, fetchedJobs, whole), jobsRule(production)); err != nil {
-		return true, OwedReadFailure, fmt.Errorf("upsert jobs of run %d: %w", runID, err)
+	if proved {
+		return true, "", nil
 	}
-	return true, "", nil
+	reason, err := readEndedRunJobs(ctx, waits, pool, github, owner, repo, repoFull, production, fetched)
+	return true, reason, err
+}
+
+// readEndedRunJobs lists the jobs of run, which has ended, of repoFull (owner/repo) from GitHub and
+// stores them under production's rule, recording the final listing of the run's attempt where the
+// listing is one (finalListingAttempt). It answers, where the read did not finish, the reason it
+// stays owed, with the read's error.
+func readEndedRunJobs(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, production Production, run FetchedRun) (OwedReadReason, error) {
+	fetchedJobs, whole, err := listWorkflowRunJobs(ctx, waits, github, owner, repo, run.RunID)
+	if err != nil {
+		return owedReasonOf(err), fmt.Errorf("fetch jobs of run %d: %w", run.RunID, err)
+	}
+	jobs := RunJobs(repoFull, run.RunID, fetchedJobs, production)
+	if err := upsertRunJobs(ctx, pool, repoFull, run.RunID, jobs, JobsComplete(jobs), finalListingAttempt(run, fetchedJobs, whole), jobsRule(production)); err != nil {
+		return OwedReadFailure, fmt.Errorf("upsert jobs of run %d: %w", run.RunID, err)
+	}
+	return "", nil
 }
 
 // attemptText is attempt for a log line or an error, "none" where it is nil.

@@ -6,6 +6,7 @@ package delivery
 // log lines.
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -13,18 +14,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // edgeRun is what edgeRunGitHub's GitHub answers of deploy run 78 of acme/widgets when asked: a 500
-// while failing, and otherwise its attempt, completed and successful or still in progress.
+// while failing, and otherwise its attempt, completed and successful or still in progress. Where
+// rerun, the listing of a later attempt's jobs also holds a job the attempt before it ran, as a
+// re-run of some jobs makes. listings counts the listings of its jobs GitHub answered.
 type edgeRun struct {
 	mu        sync.Mutex
 	attempt   int
 	completed bool
 	failing   bool
+	rerun     bool
+	listings  int
 }
 
 // answer sets what GitHub answers of the run from now on.
@@ -32,6 +39,20 @@ func (r *edgeRun) answer(attempt int, completed, failing bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.attempt, r.completed, r.failing = attempt, completed, failing
+}
+
+// rerunSome has a later attempt's listing hold a job the attempt before it ran, from now on.
+func (r *edgeRun) rerunSome() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.rerun = true
+}
+
+// listed is how many listings of the run's jobs GitHub has answered.
+func (r *edgeRun) listed() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.listings
 }
 
 // edgeRunGitHub is a GitHub answering run 78 and its one production job as run holds them when
@@ -63,11 +84,21 @@ func edgeRunGitHub(t *testing.T, run *edgeRun) *fakeGitHub {
 		mustEncode(t, w, answer)
 	})
 	fake.handle("GET /repos/acme/widgets/actions/runs/78/jobs", func(w http.ResponseWriter, _ *http.Request) {
-		attempt, _, _ := read()
-		mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []any{map[string]any{
+		run.mu.Lock()
+		run.listings++
+		attempt, rerun := run.attempt, run.rerun
+		run.mu.Unlock()
+		jobs := []any{map[string]any{
 			"name": "widgets-release / widgets-release", "status": "completed", "conclusion": "success", "run_attempt": attempt,
 			"started_at": started, "completed_at": finished,
-		}}})
+		}}
+		if rerun && attempt > 1 {
+			jobs = append(jobs, map[string]any{
+				"name": "build", "status": "completed", "conclusion": "success", "run_attempt": attempt - 1,
+				"started_at": started, "completed_at": started,
+			})
+		}
+		mustEncode(t, w, map[string]any{"total_count": len(jobs), "jobs": jobs})
 	})
 	answerGitHub(t, fake, nil)
 	return fake
@@ -183,6 +214,114 @@ func TestAnOwedRunCompletionOutlivesALateRunningEventAndAnEarlierAttempt(t *test
 	}
 	if got := count(t, ctx, pool, edgeOwedRuns); got != 0 {
 		t.Errorf("run 78's read is owed %d times once attempt 2's completion was stored, want none", got)
+	}
+}
+
+// TestAnEndedRunsReadListsItsJobsOnlyWhereNoFinalListingOfItsAttemptStands: readDeliveryRun, the
+// read the GitHub intake and the repair of an owed read both make, reads run 78 ended at attempt 1
+// and lists its jobs once, a final listing of that attempt. A repeated read of the attempt, as a
+// redelivered `completed` delivery or the repair makes, asks GitHub for the run again and lists no
+// jobs. Each other row changes one fact that listing proves before the counted read, which lists
+// the jobs again: the production rule, the job rows, and the attempt GitHub reports ended, while the
+// read still names attempt 1. A later attempt that ran some jobs again proves nothing by its
+// listing, so the read after it lists them once more and stores the job the attempt before it ran.
+// A run marked unfetchable while it ran is listed once it has ended: the mark is no listing.
+// Negative control: a read that lists the jobs of every ended run lists them at the repeated reads.
+func TestAnEndedRunsReadListsItsJobsOnlyWhereNoFinalListingOfItsAttemptStands(t *testing.T) {
+	t.Parallel()
+	const (
+		releaseJob = `select count(*) from delivery_run_jobs where repo = 'acme/widgets' and run_id = 78 and name = 'widgets-release / widgets-release' and conclusion = 'success'`
+		buildJobs  = `select count(*) from delivery_run_jobs where repo = 'acme/widgets' and run_id = 78 and name = 'build'`
+	)
+	for _, row := range []struct {
+		name     string
+		delivery string
+		// running is whether GitHub reports attempt 1 still running at the first read.
+		running bool
+		// change runs between the first read and the counted one, and answers the rule the counted
+		// read is made under.
+		change func(t *testing.T, ctx context.Context, pool *store.Pool, run *edgeRun, production Production) Production
+		// lists is how many listings of the jobs the counted read makes, and again how many the
+		// read after it makes.
+		lists, again int
+		// holds counts what the reads must have stored, once.
+		holds string
+	}{
+		{name: "the same delivery again", delivery: "delivery-completed", holds: releaseJob},
+		{name: "the repair's read", holds: releaseJob},
+		{name: "a changed production rule", lists: 1, holds: releaseJob,
+			change: func(_ *testing.T, _ context.Context, _ *store.Pool, _ *edgeRun, production Production) Production {
+				production.ApplyStep = new("Run ./.github/actions/apply")
+				return production
+			}},
+		{name: "job rows a write changed", lists: 1, holds: releaseJob,
+			change: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *edgeRun, production Production) Production {
+				ended := time.Date(2024, 1, 1, 8, 30, 0, 0, time.UTC)
+				if err := UpsertRunJobs(ctx, pool, "acme/widgets", 78, []DeliveryRunJob{{
+					Repo: "acme/widgets", RunID: 78, Name: "post-release", StartedAt: &ended, CompletedAt: &ended, Conclusion: new(DeliveryJobConclusionSuccess),
+				}}, true); err != nil {
+					t.Fatalf("write a job of run 78: %v", err)
+				}
+				return production
+			}},
+		{name: "a later attempt GitHub reports ended", lists: 1, holds: `select count(*) from delivery_runs where repo = 'acme/widgets' and run_id = 78 and jobs_final_attempt = 2`,
+			change: func(_ *testing.T, _ context.Context, _ *store.Pool, run *edgeRun, production Production) Production {
+				run.answer(2, true, false)
+				return production
+			}},
+		{name: "a later attempt that ran some jobs again", lists: 1, again: 1, holds: buildJobs,
+			change: func(_ *testing.T, _ context.Context, _ *store.Pool, run *edgeRun, production Production) Production {
+				run.answer(2, true, false)
+				run.rerunSome()
+				return production
+			}},
+		{name: "a run marked unfetchable while it ran", running: true, lists: 1,
+			holds: `select count(*) from delivery_runs where repo = 'acme/widgets' and run_id = 78 and jobs_unfetchable_at is null and jobs_final_attempt = 1`,
+			change: func(t *testing.T, ctx context.Context, pool *store.Pool, run *edgeRun, production Production) Production {
+				if err := MarkRunJobsUnfetchable(ctx, pool, "acme/widgets", 78, "not found"); err != nil {
+					t.Fatalf("mark run 78's jobs unfetchable: %v", err)
+				}
+				run.answer(1, true, false)
+				return production
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			production := seedDeliverySettings(t, ctx, pool).Production()
+			run := &edgeRun{}
+			run.answer(1, !row.running, false)
+			client := edgeRunGitHub(t, run).newTestClient()
+			ctx = withDeliveryID(ctx, row.delivery)
+			read := func(what string, production Production, need runObligation) int {
+				t.Helper()
+				before := run.listed()
+				if _, reason, err := readDeliveryRun(ctx, clock.Real(), pool, client, "acme", "widgets", "acme/widgets", DeliveryRunKindDeploy, production, 78, need); err != nil || reason != "" {
+					t.Fatalf("%s of run 78: %q, %v; want it finished", what, reason, err)
+				}
+				return run.listed() - before
+			}
+			first := 1
+			if row.running {
+				first = 0
+			}
+			if got := read("the first read", production, runObligation{attempt: new(int64(1)), completed: !row.running}); got != first {
+				t.Fatalf("control: the first read of run 78 listed its jobs %d times, want %d", got, first)
+			}
+			if row.change != nil {
+				production = row.change(t, ctx, pool, run, production)
+			}
+			owed := runObligation{attempt: new(int64(1)), completed: true}
+			if got := read("the counted read", production, owed); got != row.lists {
+				t.Errorf("the counted read of run 78 listed its jobs %d times, want %d", got, row.lists)
+			}
+			if got := read("the read after it", production, owed); got != row.again {
+				t.Errorf("the read after the counted one listed run 78's jobs %d times, want %d", got, row.again)
+			}
+			if got := count(t, ctx, pool, row.holds); got != 1 {
+				t.Errorf("%s counts %d after the reads, want 1", row.holds, got)
+			}
+		})
 	}
 }
 
