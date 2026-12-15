@@ -83,7 +83,7 @@ def MergeBaseCause (s : State) (e : Event) (o : Owed) : Prop :=
     ∃ t ∈ s.tasks, t.id = o.task ∧ (stepAt t o.place).1.phase = Merging ∧
       (stepAt t o.place).1.role = o.role
 
-def MootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop :=
+def StepMootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop :=
   ∃ o, (o ∈ s.owed ∨ OwedBy effs o) ∧
     f.moot = { kind := ObligationStep, subject := subjectOf s.issue o.task o.place o.role o.entry,
                episode := o.effect, by_ := f.moot.by_ } ∧
@@ -93,6 +93,16 @@ def MootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop :=
        ((∃ g ∈ effs, g.kind = EffectOweTask ∧ g.owe.task = o.task ∧ g.owe.place = o.place ∧ g.owe.role = o.role ∨
          g.kind = EffectJoin ∧ g.join.task = o.task) ∨
         MergeTakeCause effs o ∨ MergeBaseCause s e o))
+
+def StartWithdrawalWord (w : Core.Withdrawal) : Prop :=
+  w = Core.TaskStopped ∨ w = Core.EntrySuperseded ∨ w = Core.RunEnd ∨
+  w = Core.TaskWithdrawn ∨ w = Core.NoLongerWanted
+
+def StartMootOK (f : Effect) : Prop :=
+  f.moot.kind = "start" ∧ StartWithdrawalWord f.moot.by_
+
+def MootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop :=
+  StepMootOK s e effs f ∨ StartMootOK f
 
 def Paired (s : State) : List Effect → Prop
   | [] => True
@@ -240,15 +250,28 @@ theorem OwedBy.mono {effs l : List Effect} {o : Owed} (h : OwedBy effs o) : Owed
 
 theorem MootOK.mono {s : State} {e : Event} {l l' : List Effect} {f : Effect} (hs : ∀ g ∈ l, g ∈ l') (h : MootOK s e l f) :
     MootOK s e l' f := by
-  obtain ⟨o, ho, hf, h⟩ := h
-  refine ⟨o, ho.imp id fun ⟨g, hg, r⟩ => ⟨g, hs g hg, r⟩, hf, ?_⟩
-  rcases h with ⟨hb, g, hg, hk⟩ | ⟨hb, h⟩
-  · exact Or.inl ⟨hb, g, hs g hg, hk⟩
-  · refine Or.inr ⟨hb, ?_⟩
-    rcases h with ⟨g, hg, hk⟩ | ⟨g, hg, hk⟩ | h
-    · exact Or.inl ⟨g, hs g hg, hk⟩
-    · exact Or.inr (Or.inl ⟨g, hs g hg, hk⟩)
-    · exact Or.inr (Or.inr h)
+  rcases h with ⟨o, ho, hf, h⟩ | hk
+  · left
+    refine ⟨o, ho.imp id fun ⟨g, hg, r⟩ => ⟨g, hs g hg, r⟩, hf, ?_⟩
+    rcases h with ⟨hb, g, hg, hk⟩ | ⟨hb, h⟩
+    · exact Or.inl ⟨hb, g, hs g hg, hk⟩
+    · refine Or.inr ⟨hb, ?_⟩
+      rcases h with ⟨g, hg, hk⟩ | ⟨g, hg, hk⟩ | h
+      · exact Or.inl ⟨g, hs g hg, hk⟩
+      · exact Or.inr (Or.inl ⟨g, hs g hg, hk⟩)
+      · exact Or.inr (Or.inr h)
+  · exact Or.inr hk
+
+theorem MootOK.kind {s : State} {e : Event} {effs : List Effect} {f : Effect} (h : MootOK s e effs f) :
+    f.moot.kind = ObligationStep ∨ f.moot.kind = "start" := by
+  rcases h with ⟨_, _, hm, _⟩ | hk
+  · exact Or.inl (by rw [hm])
+  · exact Or.inr hk
+
+theorem MootOK.not_notice {s : State} {e : Event} {effs : List Effect} {f : Effect} (h : MootOK s e effs f) :
+    f.moot.kind ≠ ObligationNotice := by
+  rcases h.kind with hk | hk <;> rw [hk] <;> decide
+
 
 theorem good_nil {s : State} {e : Event} : Good s e [] := ⟨trivial, by simp, by simp⟩
 
@@ -636,6 +659,86 @@ theorem Ok.tellInputHead {s : State} {e : Event} {A : List Applied} {st : Steppi
   ok_unfold [Workflow.tellInputHead]
   repeat' ok_step
 
+theorem Ok.forgetRunningAgent {st : Stepping} {task : String} (h : Ok s e A st) :
+    Ok s e A (forgetRunningAgent st task) := by
+  ok_unfold [Workflow.forgetRunningAgent]
+  repeat' ok_step
+
+theorem Ok.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep} {claim : String} (h : Ok s e A st) :
+    Ok s e A (rememberRunningAgent st t step claim) := by
+  ok_unfold [Workflow.rememberRunningAgent]
+  repeat' ok_step
+
+theorem Ok.rememberHeldRetroAgent {st : Stepping} {task : String} (h : Ok s e A st) :
+    Ok s e A (rememberHeldRetroAgent st task) := by
+  ok_unfold [Workflow.rememberHeldRetroAgent, Workflow.rememberRunningAgent, Workflow.forgetRunningAgent]
+  repeat' ok_step
+
+theorem Ok.removeAgentWait {st : Stepping} {i : Nat} (h : Ok s e A st) :
+    Ok s e A (removeAgentWait st i) := by
+  ok_unfold [Workflow.removeAgentWait]
+  repeat' ok_step
+
+theorem Ok.setAgentWaitFailure {st : Stepping} {episode : Core.EffectID} {failed : FailedInput} (h : Ok s e A st) :
+    Ok s e A (setAgentWaitFailure st episode failed) := by
+  simp only [Workflow.setAgentWaitFailure, Id.run, pure, Id.pure]
+  suffices ∀ n (st' : Stepping), Ok s e A st' → Ok s e A (Id.run (forIn (st'.s.agentWaiters.drop n) (n, st') fun w ⟨i, st⟩ =>
+    if w.episode == episode then pure (ForInStep.done (i, { st with s.agentWaiters := st.s.agentWaiters.set i { w with start.failed := failed } }))
+    else pure (ForInStep.yield (i + 1, st))).2) from this 0 st h
+  intro n st' h'
+  induction st'.s.agentWaiters.drop n generalizing n st' with
+  | nil => exact h'
+  | cons w rest ih =>
+    simp only [List.forIn_cons, Id.run_bind, Id.run_pure, id_pure, id_run]
+    split
+    · exact ⟨h'.issue, h'.owner, h'.applied, h'.good, h'.owed, h'.lines, h'.pull⟩
+    · exact ih (n + 1) st' h'
+
+theorem Ok.mootAgentWait {st : Stepping} {i : Nat} {by_ : Core.Withdrawal} (h : Ok s e A st)
+    (hw : StartWithdrawalWord by_) :
+    Ok s e A (mootAgentWait st i by_) := by
+  simp only [Workflow.mootAgentWait, Workflow.removeAgentWait, emit]
+  have hq : (emit st { (default : Effect) with kind := EffectMoot,
+    moot := { kind := "start", subject := agentWaitSubject st.s.issue (st.s.agentWaiters.getD i default),
+              episode := (st.s.agentWaiters.getD i default).episode, by_ } }).2.s.issue = st.s.issue := by
+    simp [emit]
+  refine ⟨by simp [emit, h.issue], by simp [emit, h.owner], by simp [emit, h.applied], ?_, ?_,
+    by simpa [emit] using h.lines, by simpa [emit] using h.pull⟩
+  · refine good_append h.good (paired_cons_plain (by decide) ?_ trivial) ?_ ?_
+    · simp only [expects]; split <;> simp
+    · intro f hf hk; simp only [List.mem_singleton] at hf; subst hf; decide
+    · intro f hf hk; simp only [List.mem_singleton] at hf; subst hf
+      exact Or.inr ⟨rfl, hw⟩
+  · intro o ho
+    simp only [emit] at ho
+    exact Or.inl ho
+
+theorem Ok.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal} (h : Ok s e A st)
+    (hw : StartWithdrawalWord by_) :
+    Ok s e A (mootAgentTask st task by_) := by
+  simp only [Workflow.mootAgentTask, Id.run, pure, Id.pure]
+  suffices ∀ n (st' : Stepping), Ok s e A st' → Ok s e A (Id.run (forIn (st'.s.agentWaiters.drop n) (n, st') fun _ ⟨i, st⟩ =>
+    let w := st.s.agentWaiters.getD i default
+    if w.task != task then pure (ForInStep.yield (i + 1, st))
+    else if w.episode == 0 then pure (ForInStep.yield (i, removeAgentWait st i))
+    else pure (ForInStep.yield (i, mootAgentWait st i (if w.generation != st.s.generation then Core.RunEnd else by_)))).2) from
+    this 0 st h
+  intro n st' h'
+  induction st'.s.agentWaiters.drop n generalizing n st' with
+  | nil => exact h'
+  | cons w rest ih =>
+    simp only [List.forIn_cons, Id.run_bind, Id.run_pure, id_pure, id_run]
+    split
+    · exact ih (n + 1) st' h'
+    · split
+      · exact ih n (removeAgentWait st' n) (Ok.removeAgentWait h')
+      · have hwi : StartWithdrawalWord (if (st'.s.agentWaiters.getD n default).generation != st'.s.generation
+            then Core.RunEnd else by_) := by
+          split
+          · exact Or.inr (Or.inr (Or.inl rfl))
+          · exact hw
+        exact ih n (mootAgentWait st' n _) (Ok.mootAgentWait h' hwi)
+
 theorem Ok.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Ok s e A st) :
     Ok s e A (queueAttestationRead st s' t) := by
   ok_unfold [Workflow.queueAttestationRead]
@@ -771,7 +874,7 @@ theorem ok_of_block {st st' : Stepping} {m : Owed → Bool} {by_ : Core.Withdraw
       · obtain ⟨o, ho', hfo⟩ := mem_emitted hf
         obtain ⟨hol, hmo⟩ := List.mem_filter.mp ho'
         have hfm : f.moot = (mootOf st.s.issue by_ o).moot := by rw [hfo]
-        refine ⟨o, (h.owed o hol).imp id fun hb => hb.mono, ?_, ?_⟩
+        refine Or.inl ⟨o, (h.owed o hol).imp id fun hb => hb.mono, ?_, ?_⟩
         · rw [hfm]
           simp only [mootOf, h.issue]
         · have hby : f.moot.by_ = by_ := by rw [hfm]; rfl
@@ -1036,25 +1139,27 @@ theorem OwedBy.strip {l l' : List Effect} (hm : l.map strip = l'.map strip) {o :
 
 theorem MootOK.strip {l l' : List Effect} (hm : l.map strip = l'.map strip) {f : Effect} (h : MootOK s e l f) :
     MootOK s e l' f := by
-  obtain ⟨o, ho, hf, hw⟩ := h
-  refine ⟨o, ho.imp id (OwedBy.strip hm), hf, ?_⟩
-  rcases hw with ⟨hb, g, hg, h1, h2, h3⟩ | ⟨hb, hw⟩
-  · obtain ⟨g', hg', he⟩ := mem_strip hm hg
-    exact Or.inl ⟨hb, g', hg', (congrArg (fun x => x.kind) he).trans h1,
-      (congrArg (fun x => x.notice.kind) he).trans h2, (congrArg (fun x => x.notice.task) he).trans h3⟩
-  · refine Or.inr ⟨hb, ?_⟩
-    rcases hw with ⟨g, hg, hr⟩ | ⟨g, hg, h1, h2, h3, h4⟩ | h
+  rcases h with ⟨o, ho, hf, hw⟩ | ⟨hk, w, hw, hsubj⟩
+  · left
+    refine ⟨o, ho.imp id (OwedBy.strip hm), hf, ?_⟩
+    rcases hw with ⟨hb, g, hg, h1, h2, h3⟩ | ⟨hb, hw⟩
     · obtain ⟨g', hg', he⟩ := mem_strip hm hg
-      refine Or.inl ⟨g', hg', ?_⟩
-      rcases hr with ⟨h1, h2, h3, h4⟩ | ⟨h1, h2⟩
-      · exact Or.inl ⟨(congrArg (fun x => x.kind) he).trans h1, (congrArg (fun x => x.owe.task) he).trans h2,
-          (congrArg (fun x => x.owe.place) he).trans h3, (congrArg (fun x => x.owe.role) he).trans h4⟩
-      · exact Or.inr ⟨(congrArg (fun x => x.kind) he).trans h1, (congrArg (fun x => x.join.task) he).trans h2⟩
-    · obtain ⟨g', hg', he⟩ := mem_strip hm hg
-      exact Or.inr (Or.inl ⟨g', hg', (congrArg (fun x => x.kind) he).trans h1,
-        (congrArg (fun x => x.step.task) he).trans h2, (congrArg (fun x => x.step.place) he).trans h3,
-        (congrArg (fun x => x.step.role) he).trans h4⟩)
-    · exact Or.inr (Or.inr h)
+      exact Or.inl ⟨hb, g', hg', (congrArg (fun x => x.kind) he).trans h1,
+        (congrArg (fun x => x.notice.kind) he).trans h2, (congrArg (fun x => x.notice.task) he).trans h3⟩
+    · refine Or.inr ⟨hb, ?_⟩
+      rcases hw with ⟨g, hg, hr⟩ | ⟨g, hg, h1, h2, h3, h4⟩ | h
+      · obtain ⟨g', hg', he⟩ := mem_strip hm hg
+        refine Or.inl ⟨g', hg', ?_⟩
+        rcases hr with ⟨h1, h2, h3, h4⟩ | ⟨h1, h2⟩
+        · exact Or.inl ⟨(congrArg (fun x => x.kind) he).trans h1, (congrArg (fun x => x.owe.task) he).trans h2,
+            (congrArg (fun x => x.owe.place) he).trans h3, (congrArg (fun x => x.owe.role) he).trans h4⟩
+        · exact Or.inr ⟨(congrArg (fun x => x.kind) he).trans h1, (congrArg (fun x => x.join.task) he).trans h2⟩
+      · obtain ⟨g', hg', he⟩ := mem_strip hm hg
+        exact Or.inr (Or.inl ⟨g', hg', (congrArg (fun x => x.kind) he).trans h1,
+          (congrArg (fun x => x.step.task) he).trans h2, (congrArg (fun x => x.step.place) he).trans h3,
+          (congrArg (fun x => x.step.role) he).trans h4⟩)
+      · exact Or.inr (Or.inr h)
+  · exact Or.inr hk
 
 theorem map_set_getD_idem {α : Type} [Inhabited α] (f : α → α) (hf : ∀ x, f (f x) = f x) :
     ∀ (l : List α) (i : Nat), (l.map f).set i (f (l.getD i default)) = l.map f
