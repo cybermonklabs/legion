@@ -140,6 +140,7 @@ go_test(
         "//packages/envoy/cmd/dispatch:dispatch_test_plain",  # keep
         "//packages/envoy/cmd/listener:listener_test_plain",  # keep
         "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",  # keep
+        "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",  # keep
         "//scripts:e2e/consumer-lag-judge.sh",  # keep
     ],
     embed = [":intake"],
@@ -148,6 +149,7 @@ go_test(
         "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
         "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
         "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
+        "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
     },  # keep
     # Tests reach the runner's Docker daemon and Postgres; sandbox compatibility is not established.
     tags = [
