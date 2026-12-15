@@ -13,7 +13,8 @@ body: |-
   every reader verifies it with `contracts.VerifyCIMessage` against the key ids it lists and logs
   each refusal as `ci lane message refused`, since other clients of the hub can still have bytes
   stored on the stream. Without the key the route stores no `workflow_job` and answers each one
-  503. The route answers a `workflow_job` 200 only once the stream holds it at a sequence, as an
+  503; `envoy-infra:aws:WebhookListener` injects the key from its `ciSigningKeySecretArn`. The
+  route answers a `workflow_job` 200 only once the stream holds it at a sequence, as an
   acknowledgement naming `ENVOY_CI_EVENTS` shows; it answers a full stream 503 with
   `Retry-After: 1`, a refusal 422, and a storage error, a timeout, an acknowledgement from another
   stream or a route with no CI lane 503, and logs each such delivery's id. A publish that draws

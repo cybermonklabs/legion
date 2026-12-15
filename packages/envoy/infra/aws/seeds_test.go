@@ -443,6 +443,11 @@ func listenerSeedRows() []seedRow[envoyaws.WebhookListenerArgs] {
 			a.SlackSigningSecretArn = pulumi.String(v)
 			return v
 		}},
+		{input: "ciSigningKeySecretArn", set: func(a *A, s bool) string {
+			v := listenerSecretArn + pick(s, testSeed, "ci-signing-other")
+			a.CiSigningKeySecretArn = pulumi.String(v)
+			return v
+		}},
 		{input: "clusterArn", set: func(a *A, s bool) string {
 			v := "example-cluster-" + pick(s, testSeed, "other")
 			a.ClusterArn = pulumi.String(v)

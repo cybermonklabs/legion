@@ -651,6 +651,14 @@ func TestWebhookListenerValidate(t *testing.T) {
 			},
 			err: `slackSigningSecretArn is given for webhook "slack", which webhooks does not list`,
 		},
+		{
+			name: "a CI signing key with github unlisted",
+			mutate: func(a *envoyaws.WebhookListenerArgs) {
+				a.Webhooks, a.GitHubWebhookSecretArn, a.ReviewerAppId, a.MentionTrigger = []string{"slack"}, nil, nil, nil
+				a.CiSigningKeySecretArn = pulumi.String(listenerSecretArn + "ci-signing-key")
+			},
+			err: `ciSigningKeySecretArn is given for webhook "github", which webhooks does not list`,
+		},
 		// The environment, through rendering.ListenerEnv.Check.
 		{
 			name: "a webhooks list this version does not take",
@@ -812,6 +820,15 @@ func TestListenerContainerDefinitionsWriteEachWebhookOnlyWhenListed(t *testing.T
 	t.Run("a listed webhook with no secret ARN", func(t *testing.T) {
 		_, err := rendering.ListenerContainerDefinitions(container([]string{"github", "slack"}, map[string]string{"github": both["github"]}))
 		require.EqualError(t, err, `webhook "slack" is listed with no secret ARN`)
+	})
+	t.Run("the CI signing key, after github's secret", func(t *testing.T) {
+		c := container([]string{"github", "slack"}, both)
+		key := listenerSecretArn + "ci-signing-key"
+		c.CiSigningKeySecretArn = &key
+		definitions, err := rendering.ListenerContainerDefinitions(c)
+		require.NoError(t, err)
+		ciSecret := `{"name": "ENVOY_CI_SIGNING_KEY", "valueFrom": "` + key + `"}, `
+		require.Equal(t, strings.Replace(golden, gitHubSecret, gitHubSecret+ciSecret, 1), definitions)
 	})
 }
 

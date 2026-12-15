@@ -3948,8 +3948,8 @@ environment, in this order:
 | `ENVOY_VERDICT_APP_ID` | `verdictAppId`, with `github`, only when given |
 
 ECS injects its secrets from their ARNs: `ENVOY_GITHUB_WEBHOOK_SECRET` with `github`,
-`ENVOY_SLACK_SIGNING_SECRET` with `slack`, `ENVOY_API_TOKEN`, and `NATS_NKEY_SEED` with
-`seedSecretArn`.
+`ENVOY_CI_SIGNING_KEY` with `ciSigningKeySecretArn`, `ENVOY_SLACK_SIGNING_SECRET` with `slack`,
+`ENVOY_API_TOKEN`, and `NATS_NKEY_SEED` with `seedSecretArn`.
 
 Each alarm pages the alarm topic (`alarmTopicArn`, or `<N>-alarms`) on one matching line in five minutes (`Sum` over 300 s at least 1,
 missing data not breaching) and sends the OK transition there too, so the channel sees the signal
@@ -4004,6 +4004,7 @@ it made, and `alarmTopicArn`, the topic its alarms page, yours or the one it mad
 | `githubWebhookSecretArn`, `reviewerAppId`, `mentionTrigger` | with `github` | Required while `webhooks` lists `github`, refused while it does not. `reviewerAppId` stays required beside `verdictAppId`: an earlier listener requires `ENVOY_REVIEWER_APP_ID` whatever `ENVOY_VERDICT_APP_ID` holds, so a rollback to one needs it. |
 | `verdictAppId` | optional, with `github` | The verdict App: the listener records a `tester` or `architect` check run only from it and no `legion-verdict` run from any App, and leaves its own check suites out of the CI record. Not given, the listener reads `reviewerAppId`'s `ENVOY_REVIEWER_APP_ID` in its place. Written only when given; refused blank, refused when it is not a GitHub App id (a whole number above 0 with no leading zero), and refused while `webhooks` does not list `github`. Give Dispatch the listener's verdict App id, this input or `reviewerAppId` where this is not given (`envoy-infra:gcp:Dispatch`'s `verdictAppId`, or `DISPATCH_VERDICT_APP_ID`), so Dispatch's CI reconcile pass accepts the same App's `tester` and `architect` check runs as the listener. |
 | `slackSigningSecretArn` | with `slack` | Required while `webhooks` lists `slack`, refused while it does not. |
+| `ciSigningKeySecretArn` | none | The secret holding `ENVOY_CI_SIGNING_KEY`, the key the listener signs each CI-lane message with (`packages/envoy/deploy/README.md`). With `github` only, and refused while `webhooks` does not list it; left out, the listener stores no `workflow_job` and answers each one `503`. A made execution role reads it through `<N>-execution-ci-signing-key-read`. |
 | `clusterArn` | `<N>-cluster` | The ECS cluster. |
 | `executionRoleArn`, `executionRoleName` | `<N>-execution-role` | The execution role's ARN and name, which the read policies attach to: both or neither. |
 | `taskRoleArn` | `<N>-task-role` | The task role. |

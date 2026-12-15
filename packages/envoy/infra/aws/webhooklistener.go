@@ -42,6 +42,10 @@ type WebhookListenerArgs struct {
 	GitHubWebhookSecretArn pulumi.StringPtrInput `pulumi:"githubWebhookSecretArn,optional"`
 	SlackSigningSecretArn  pulumi.StringPtrInput `pulumi:"slackSigningSecretArn,optional"`
 	ReviewerAppId          *string               `pulumi:"reviewerAppId,optional"` // ENVOY_REVIEWER_APP_ID, with github
+	// The secret holding ENVOY_CI_SIGNING_KEY, the key the listener signs each CI-lane message with,
+	// with github and never required: without it the listener stores no workflow_job and answers
+	// each one 503, since every reader of the CI lane refuses an unsigned message.
+	CiSigningKeySecretArn pulumi.StringPtrInput `pulumi:"ciSigningKeySecretArn,optional"`
 	// ENVOY_VERDICT_APP_ID, with github and never required: the verdict App, whose tester and
 	// architect check runs alone the listener records, with no legion-verdict run from any App,
 	// and whose own check suites it leaves out of the CI record. Not given, the listener reads
@@ -292,6 +296,15 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 			}
 		}
 	}
+	ciKeyArn := pulumi.String("").ToStringOutput() // unset: the container injects no CI signing key
+	if args.CiSigningKeySecretArn != nil {
+		ciKeyArn = given("ciSigningKeySecretArn", args.CiSigningKeySecretArn)
+		if args.ExecutionRoleArn == nil {
+			if err := readPolicy("-execution-ci-signing-key-read", ciKeyArn); err != nil {
+				return nil, err
+			}
+		}
+	}
 
 	var taskRole pulumi.StringOutput
 	if args.TaskRoleArn != nil {
@@ -319,9 +332,10 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		webhookArns.ToStringMapOutput(),
 		seedArn,
 		region,
+		ciKeyArn,
 	).ApplyT(func(v []any) (string, error) {
-		natsUrls, logGroupName, tokenArn, webhookSecretArns, seed, region := v[0].([]string), v[1].(string), v[2].(string),
-			v[3].(map[string]string), v[4].(string), v[5].(string)
+		natsUrls, logGroupName, tokenArn, webhookSecretArns, seed, region, ciKey := v[0].([]string), v[1].(string), v[2].(string),
+			v[3].(map[string]string), v[4].(string), v[5].(string), v[6].(string)
 		c := rendering.ListenerContainer{
 			Image:             args.Image,
 			Env:               args.environment(natsUrls),
@@ -333,6 +347,9 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		}
 		if args.SeedSecretArn != nil {
 			c.SeedSecretArn = &seed
+		}
+		if args.CiSigningKeySecretArn != nil {
+			c.CiSigningKeySecretArn = &ciKey
 		}
 		definitions, err := rendering.ListenerContainerDefinitions(c)
 		if err != nil {
@@ -539,6 +556,9 @@ func (args *WebhookListenerArgs) validate() (bool, error) {
 	}
 	if err := rendering.CheckOwnedInputs(inputs); err != nil {
 		return false, err
+	}
+	if args.CiSigningKeySecretArn != nil && !slices.Contains(args.Webhooks, "github") {
+		return false, core.InputErrorf("ciSigningKeySecretArn", `ciSigningKeySecretArn is given for webhook "github", which webhooks does not list`)
 	}
 	// natsUrls may be known only later; the container definitions' apply refuses a bad one.
 	if err := args.environment(nil).Check(); err != nil {

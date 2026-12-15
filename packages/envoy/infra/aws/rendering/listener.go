@@ -196,9 +196,10 @@ type ListenerContainer struct {
 	Image string
 	Env   ListenerEnv
 
-	WebhookSecretArns map[string]string // each listed webhook's secret ARN, by its name
-	ApiTokenSecretArn string
-	SeedSecretArn     *string // nil injects no seed
+	WebhookSecretArns     map[string]string // each listed webhook's secret ARN, by its name
+	CiSigningKeySecretArn *string           // ENVOY_CI_SIGNING_KEY's secret, written after github's; nil injects none
+	ApiTokenSecretArn     string
+	SeedSecretArn         *string // nil injects no seed
 
 	LogGroup string
 	Region   string
@@ -208,7 +209,8 @@ type ListenerContainer struct {
 // ListenerContainerDefinitions returns a WebhookListener task's container definitions, written as
 // json.dumps writes the reference's list: its dict order, ensure_ascii on. The environment is the
 // Env's Variables, and each webhook's secret is written only with its webhook, from
-// WebhookSecretArns; a listed webhook with no ARN there is refused.
+// WebhookSecretArns, github's followed by the CI signing key's when one is given; a listed webhook
+// with no ARN there is refused.
 func ListenerContainerDefinitions(c ListenerContainer) (string, error) {
 	env, err := c.Env.Variables()
 	if err != nil {
@@ -230,6 +232,9 @@ func ListenerContainerDefinitions(c ListenerContainer) (string, error) {
 			return "", fmt.Errorf("webhook %q is listed with no secret ARN", w.Name)
 		}
 		secrets = append(secrets, secret(w.SecretEnv, arn))
+		if w.Name == "github" && c.CiSigningKeySecretArn != nil {
+			secrets = append(secrets, secret("ENVOY_CI_SIGNING_KEY", *c.CiSigningKeySecretArn))
+		}
 	}
 	secrets = append(secrets, secret("ENVOY_API_TOKEN", c.ApiTokenSecretArn))
 	if c.SeedSecretArn != nil {
