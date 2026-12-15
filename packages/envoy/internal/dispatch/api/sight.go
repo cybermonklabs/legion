@@ -511,56 +511,50 @@ func (s *server) browserViewer(r *http.Request) (*http.Request, model.Viewer, bo
 // for a row nobody holds and for a path value Postgres reads as no id.
 type sightResolver func(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (found, sees bool, err error)
 
+// The statements sightOf runs (sightStatements), one for each kind of row a path names: each reads
+// the one row its path value ($1) names and answers whether the viewer bound at $2 sees it, by the
+// access package's clause of that kind of row. Each is a name of its own so the module's static
+// guards read its text (literalText), as they read every statement a keyed path sends.
+var (
+	// An issue, by its project (IssueProjectClause).
+	sightIssueStatement = `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`
+	// A project (ProjectClause), its key trimmed as the Legion routes trim the key they read
+	// (legionProject), so no spelling a handler reads as a project the caller sees is refused, and
+	// none reads a hidden one.
+	sightProjectStatement = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
+	// A document or a conversation's file (DocumentClause).
+	sightArtifactStatement = `select ` + access.DocumentClause("a", "$2") + ` from artifacts a where a.id = $1`
+	// An ask by its issue or its document, or by the conversation of the file it is on
+	// (ItemOwnerClause).
+	sightAskStatement = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from asks a where a.id = $1`
+	// A comment, as an ask is.
+	sightCommentStatement = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
+	// A message on an issue by its project, and a direct message by its parties (MessageClause).
+	sightMessageStatement = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
+	// The session whose conversation the path writes into, by the rule that reads that
+	// conversation's files (access.PartyClause over the session, as DocumentClause binds it:
+	// SessionClause and the content rule, SessionContentClause), since an upload answers the file
+	// it writes over; no row is read, so the answer is the clause's alone, and a session id nobody
+	// has used passes no viewer but its own session's.
+	sightSessionStatement = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
+	// A check result, by its issue's project and by the project of the issue its check belongs
+	// to, since a retraction is appended there.
+	sightResultStatement = `select ` + access.IssueProjectClause("c.issue_key", "$2") +
+		` and (c.check_issue_key is null or ` + access.IssueProjectClause("c.check_issue_key", "$2") + `)
+			from check_results c where c.id = $1`
+)
+
 // sightStatements is each kind of row a path names (sightRow), with the statement sightOf runs to
-// read the one row its path value ($1) names and answer whether the viewer bound at $2 sees it, by
-// the access package's clause of that kind of row: an issue's project (IssueProjectClause), a
-// project (ProjectClause), a document or a conversation's file (DocumentClause), an ask or a
-// comment by its issue or its document, or by the conversation of the file it is on
-// (ItemOwnerClause), a message on an issue by its project and a direct message by its parties
-// (MessageClause), and a check result by its issue's project and by the project of the issue its
-// check belongs to, since a retraction is appended there.
+// read it.
 var sightStatements = map[projectPath]sightRow{
-	projectPathIssue: {
-		value: "key", code: apicode.IssueNotFound, noun: "issue",
-		statement: `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`,
-	},
-	projectPathProject: {
-		// Trimmed as the Legion routes trim the key they read (legionProject), so no spelling a
-		// handler reads as a project the caller sees is refused, and none reads a hidden one.
-		value: "key", code: apicode.ProjectNotFound, noun: "project",
-		statement: `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`,
-	},
-	projectPathArtifact: {
-		value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document",
-		statement: `select ` + access.DocumentClause("a", "$2") + ` from artifacts a where a.id = $1`,
-	},
-	projectPathAsk: {
-		value: "id", kind: "ask", code: apicode.NotFound, noun: "ask",
-		statement: `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from asks a where a.id = $1`,
-	},
-	projectPathComment: {
-		value: "id", kind: "comment", code: apicode.CommentNotFound, noun: "comment",
-		statement: `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`,
-	},
-	projectPathMessage: {
-		value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message",
-		statement: `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`,
-	},
-	projectPathSession: {
-		// The session whose conversation the path writes into, by the rule that reads that
-		// conversation's files (access.PartyClause over the session, as DocumentClause binds it:
-		// SessionClause and the content rule, SessionContentClause), since an upload answers the
-		// file it writes over; no row is read, so the answer is the clause's alone, and a session
-		// id nobody has used passes no viewer but its own session's.
-		value: "session_id", code: apicode.NotFound, noun: "session",
-		statement: `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2"),
-	},
-	projectPathResult: {
-		value: "id", code: apicode.ResultNotFound, noun: "result",
-		statement: `select ` + access.IssueProjectClause("c.issue_key", "$2") +
-			` and (c.check_issue_key is null or ` + access.IssueProjectClause("c.check_issue_key", "$2") + `)
-			from check_results c where c.id = $1`,
-	},
+	projectPathIssue:    {value: "key", code: apicode.IssueNotFound, noun: "issue", statement: sightIssueStatement},
+	projectPathProject:  {value: "key", code: apicode.ProjectNotFound, noun: "project", statement: sightProjectStatement},
+	projectPathArtifact: {value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document", statement: sightArtifactStatement},
+	projectPathAsk:      {value: "id", kind: "ask", code: apicode.NotFound, noun: "ask", statement: sightAskStatement},
+	projectPathComment:  {value: "id", kind: "comment", code: apicode.CommentNotFound, noun: "comment", statement: sightCommentStatement},
+	projectPathMessage:  {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message", statement: sightMessageStatement},
+	projectPathSession:  {value: "session_id", code: apicode.NotFound, noun: "session", statement: sightSessionStatement},
+	projectPathResult:   {value: "id", code: apicode.ResultNotFound, noun: "result", statement: sightResultStatement},
 }
 
 // sightRow is one kind of row a path names: the path value that names it, the kind the prefix
