@@ -4704,7 +4704,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "turn-start", turned, "check-turn-start", *fence)
 			return nil
 		}
-		if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, Reason: payload.Reason, By: supervise.SuspendedByDaemon}); err != nil {
+		// The stop of a claim of an issue whose backlog save is made does not wait for a launch's
+		// agent to come ready: the issue's slot returns once its claims stop, and an agent that is
+		// not ready has run no turn of its work (supervise.RequestSuspend.StopsALaunch).
+		if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, Reason: payload.Reason, By: supervise.SuspendedByDaemon,
+			StopsALaunch: issue.StoppedForBacklog()}); err != nil {
 			return fmt.Errorf("suspend claim %s: %w", token, err)
 		}
 		return nil

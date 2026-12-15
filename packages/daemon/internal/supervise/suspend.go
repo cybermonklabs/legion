@@ -206,6 +206,13 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 // cancelled, the wake parked over no process or over the process it would replace, and the launch
 // the hold waits on until ready (Machine.heldLaunch).
 //
+// A suspension that stops a launch (RequestSuspend.StopsALaunch), the backlog's stop of a paused
+// issue's claims, does not wait either: the launched process is stopped now (suspendNow), and a
+// claim whose launch has made no process is suspended where the request arrives (suspendedFor).
+// The agent has not come ready, so it has run no turn of the issue's work, and the issue's slot
+// returns only once its claims stop: held until a ready that may never come, the stop would hold
+// the slot with it.
+//
 // A hold already standing is replaced by the newest request, as it always was, with one exception
 // that keeps a hold's own words: a pause's request leaves a held suspension that is no pause's its
 // source and reason (a plain daemon hold the switch below keeps, a held step suspension
@@ -218,6 +225,14 @@ func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 	if m.stoppedAStart() && m.launchRecordsNoProcess() {
 		m.log.Info("supervise: the suspension stopped the claim's start, so it suspends the claim now", "reason", request.Reason, "by", request.By)
 		return m.suspendedFor(ctx, request, true, stopOwed)
+	}
+	if ev.(RequestSuspend).StopsALaunch {
+		m.log.Info("supervise: the suspension stops the launch whose agent has not come ready; it waits for no ready",
+			"reason", request.Reason, "by", request.By, "process", m.claim.Locator != nil)
+		if m.claim.Locator == nil {
+			return m.suspendedFor(ctx, request, true, stopOwed)
+		}
+		return m.suspendNow(ctx, request, true)
 	}
 	if ev.(RequestSuspend).NeverHold {
 		return &RefusedError{State: m.claim.State, Request: "suspend",

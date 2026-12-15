@@ -657,6 +657,14 @@ type RequestSuspend struct {
 	// (keepsWakePlace), since the fresh session's start is the launch the asker wanted at that
 	// place. Every other suspension, the daemon's own, leaves it false and keeps none.
 	KeepsWakePlace bool
+	// StopsALaunch is a suspension that does not wait for a launch's agent to come ready
+	// (holdSuspendUntilReady): it stops the launched process now, or suspends at once a claim whose
+	// launch has made none. The daemon sets it on the stop of a claim whose issue a move to backlog
+	// paused and whose work it saved (record.Issue.StoppedForBacklog): that issue's slot returns
+	// only once its claims stop (record.SlotRule.KeepsSlot), and an agent that has not come ready has
+	// run no turn of the issue's work, so held until a ready that may never come, the stop would hold
+	// the slot with it. Every other suspension leaves it false and is held as above.
+	StopsALaunch bool
 }
 
 // Asker is who asks for a resume, a stop, a retry or a forget of the session through the daemon's
