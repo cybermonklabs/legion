@@ -624,7 +624,8 @@ const (
 // search names (delivery/github_prs.go searchScopeLabel of the one installation's repositories),
 // how a diagnostic names a workflow path (delivery/github_runs.go shownWorkflowPath), and whether
 // the case observes the runs backfills, whose rows are then read before and after the pass. A
-// case that observes them starts no process on the database after the pass's.
+// case that observes them reads the pass's witness (identifierPassRecord.settle) once its process
+// has exited and before another process on the database runs a pass.
 type identifierPassScopes struct {
 	SearchRepo string
 	Shown      func(workflowPath string) string
@@ -2823,15 +2824,16 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		})
 	}
 
-	// A reconcile pass's window prints that pass's times in its rows and calls; each binds through
-	// the window's own pass on each side, as the observed rows' texts do.
+	// A reconcile pass's window prints that pass's times in its calls and its rows' images after it,
+	// and the earlier pass's in their images before it; each binds through that pass on each side,
+	// as the observed rows' texts do.
 	t.Run("a-window's-rows-and-calls-bind-their-times-through-its-own-pass", func(t *testing.T) {
 		const workflow = ".github/workflows/deploy.yml"
 		runsScope, progressScope := workflow+" workflow runs for acme/deploy", "acme/deploy "+workflow
 		listingPath := "/repos/acme/deploy/actions/workflows/" + url.PathEscape(workflow) + "/runs"
 		type side struct {
-			pass         *identifierReconcilePass
-			sample, from time.Time
+			pass, prior               *identifierReconcilePass
+			sample, from, priorSample time.Time
 		}
 		sideOf := func(pid int, sample time.Time) side {
 			began := sample.Add(-time.Hour).Truncate(time.Microsecond)
@@ -2842,13 +2844,17 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 				{Scope: runsScope, Step: "backfill/runs/deploy", ProgressScope: progressScope, WorkflowPath: workflow, Backfill: &identifierBackfillRows{
 					Before: &identifierBackfillRow{Through: from, BeganAt: began}, After: &identifierBackfillRow{Through: from.Add(24 * time.Hour), BeganAt: began}}},
 			}
-			return side{pass(pid, sample.Add(-100*time.Millisecond), firstPass(sample), steps), sample, from}
+			priorSample := sample.Add(-10 * time.Minute)
+			return side{pass(pid, sample.Add(-100*time.Millisecond), firstPass(sample), steps), pass(pid, priorSample.Add(-100*time.Millisecond), firstPass(priorSample), resumed),
+				sample, from, priorSample}
 		}
 		// printed is the times one window prints: the stored diagnostic's, the runs listing's and
-		// the merged search's window ends, the backfill listing's window start and the progress
-		// row's through.
-		type printed struct{ text, created, merged, backfill, through time.Time }
-		own := func(s side) printed { return printed{s.sample, s.sample, s.sample, s.from, s.from.Add(24 * time.Hour)} }
+		// the merged search's window ends, the backfill listing's window start, the progress row's
+		// through and the window end of the diagnostic the row held before the window.
+		type printed struct{ text, created, merged, backfill, through, prior time.Time }
+		own := func(s side) printed {
+			return printed{s.sample, s.sample, s.sample, s.from, s.from.Add(24 * time.Hour), s.priorSample}
+		}
 		bound := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 		since := through.Add(-identifierReconcileOverlap)
 		listing := func(window string) map[string]any {
@@ -2862,7 +2868,8 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 				Header: map[string]any{}, Body: []byte(body)})
 			return &identifierRequestEffectDelta{
 				Tables: map[string][]r4TableRow{
-					"delivery_settings": {{Key: "singleton=true", Columns: map[string]any{"operation": "added", "after": map[string]any{"last_error": text(since, p.text, "x")}}}},
+					"delivery_settings": {{Key: "singleton=true", Columns: map[string]any{"operation": "updated",
+						"before": map[string]any{"last_error": text(since, p.prior, "x")}, "after": map[string]any{"last_error": text(since, p.text, "x")}}}},
 					"delivery_reconcile_progress": {{Key: "step=backfill/runs/deploy", Columns: map[string]any{"operation": "added", "after": map[string]any{
 						"step": "backfill/runs/deploy", "scope": progressScope, "through": p.through.Format(time.RFC3339Nano)}}}},
 				},
@@ -2872,37 +2879,75 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 				}},
 			}
 		}
-		compare := func(l, r side, lp, rp printed) identifierComparisonResult {
+		compareNamed := func(l, r side, lp, rp printed, priors func(side) map[string]*identifierReconcilePass) identifierComparisonResult {
 			answer := func(p printed) identifierObservedAnswer {
 				return identifierObservedAnswer{Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), RequestEffects: window(p)}
 			}
-			return compareIdentifierAnswersUnrecorded(answer(lp), answer(rp), identifierComparisonConfig{Mode: compareBToH, EffectPasses: [2]*identifierReconcilePass{l.pass, r.pass}})
+			return compareIdentifierAnswersUnrecorded(answer(lp), answer(rp), identifierComparisonConfig{Mode: compareBToH,
+				EffectPasses: [2]*identifierReconcilePass{l.pass, r.pass}, EffectPriorPasses: [2]map[string]*identifierReconcilePass{priors(l), priors(r)}})
+		}
+		compare := func(l, r side, lp, rp printed) identifierComparisonResult {
+			return compareNamed(l, r, lp, rp, func(s side) map[string]*identifierReconcilePass {
+				return map[string]*identifierReconcilePass{"": s.prior}
+			})
 		}
 		left, right := sideOf(leftPID, leftSample), sideOf(rightPID, rightSample)
 		result := compare(left, right, own(left), own(right))
 		if !result.Equal {
 			t.Fatalf("a window's own pass times did not bind: %v", result.Differences)
 		}
-		if got := count(result, "pass-window"); got != 5 {
-			t.Fatalf("bound %d call members through the window's pass, want the search's 2 and the listings' 3", got)
+		members := map[string]int{}
+		for _, binding := range result.Bindings {
+			if binding.Kind == "pass-window" {
+				members[binding.Path]++
+			}
 		}
-		previous, shifted := leftSample.Add(-time.Hour), leftSample.Add(time.Second)
+		if len(members) != 8 {
+			t.Fatalf("bound %d call members through the window's pass, want the search's 2 and each of the two listings' 3: %v", len(members), members)
+		}
+		for path, times := range members {
+			if times != 1 {
+				t.Errorf("%s bound %d times through the window's pass, want once", path, times)
+			}
+		}
+		for _, image := range []string{"before", "after"} {
+			if !slices.ContainsFunc(result.Bindings, func(b identifierBindingRecord) bool {
+				return b.Kind == "reconcile-fragment" && strings.HasSuffix(b.Path, "."+image+".last_error")
+			}) {
+				t.Errorf("the diagnostic the row holds %s the window did not bind through its pass: %v", image, result.Bindings)
+			}
+		}
+		previous, shifted, prior := leftSample.Add(-time.Hour), leftSample.Add(time.Second), left.priorSample
 		after := left.from.Add(24 * time.Hour)
 		for name, p := range map[string]printed{
-			"a-diagnostic-of-the-previous-pass":       {previous, leftSample, leftSample, left.from, after},
-			"a-diagnostic-shifted-by-a-second":        {shifted, leftSample, leftSample, left.from, after},
-			"a-listing-window-of-the-previous-pass":   {leftSample, previous, leftSample, left.from, after},
-			"a-listing-window-shifted-by-a-second":    {leftSample, shifted, leftSample, left.from, after},
-			"a-search-window-of-the-previous-pass":    {leftSample, leftSample, previous, left.from, after},
-			"a-search-window-shifted-by-a-second":     {leftSample, leftSample, shifted, left.from, after},
-			"a-backfill-window-of-the-previous-pass":  {leftSample, leftSample, leftSample, left.from.Add(-time.Hour), after},
-			"a-backfill-window-shifted-by-a-second":   {leftSample, leftSample, leftSample, left.from.Add(time.Second), after},
-			"a-progress-through-of-the-previous-pass": {leftSample, leftSample, leftSample, left.from, left.from},
-			"a-progress-through-shifted-by-a-second":  {leftSample, leftSample, leftSample, left.from, after.Add(time.Second)},
+			"a-diagnostic-of-the-previous-pass":       {previous, leftSample, leftSample, left.from, after, prior},
+			"a-diagnostic-shifted-by-a-second":        {shifted, leftSample, leftSample, left.from, after, prior},
+			"a-listing-window-of-the-previous-pass":   {leftSample, previous, leftSample, left.from, after, prior},
+			"a-listing-window-shifted-by-a-second":    {leftSample, shifted, leftSample, left.from, after, prior},
+			"a-search-window-of-the-previous-pass":    {leftSample, leftSample, previous, left.from, after, prior},
+			"a-search-window-shifted-by-a-second":     {leftSample, leftSample, shifted, left.from, after, prior},
+			"a-backfill-window-of-the-previous-pass":  {leftSample, leftSample, leftSample, left.from.Add(-time.Hour), after, prior},
+			"a-backfill-window-shifted-by-a-second":   {leftSample, leftSample, leftSample, left.from.Add(time.Second), after, prior},
+			"a-progress-through-of-the-previous-pass": {leftSample, leftSample, leftSample, left.from, left.from, prior},
+			"a-progress-through-shifted-by-a-second":  {leftSample, leftSample, leftSample, left.from, after.Add(time.Second), prior},
+			"a-before-image-of-the-window's-own-pass": {leftSample, leftSample, leftSample, left.from, after, leftSample},
+			"a-before-image-shifted-by-a-second":      {leftSample, leftSample, leftSample, left.from, after, prior.Add(time.Second)},
 		} {
 			if compare(left, right, p, own(right)).Equal {
 				t.Errorf("%s: compared equal", name)
 			}
+		}
+		// A table the case names an earlier pass of its own for, as where the window's pass's write
+		// of it was refused, binds its before image through that pass in place of the one "" names.
+		if result := compareNamed(left, right, own(left), own(right), func(s side) map[string]*identifierReconcilePass {
+			return map[string]*identifierReconcilePass{"": s.pass, "delivery_settings": s.prior}
+		}); !result.Equal {
+			t.Errorf("a table's own earlier pass did not take the place of the one every other table takes: %v", result.Differences)
+		}
+		if compareNamed(left, right, own(left), own(right), func(s side) map[string]*identifierReconcilePass {
+			return map[string]*identifierReconcilePass{"": s.prior, "delivery_settings": s.pass}
+		}).Equal {
+			t.Error("a before image compared equal through the pass its table was named for, which did not write it")
 		}
 	})
 }

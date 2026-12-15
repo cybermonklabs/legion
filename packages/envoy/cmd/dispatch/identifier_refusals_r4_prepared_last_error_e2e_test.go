@@ -341,15 +341,20 @@ func r4PreparedRestartReconcile(t *testing.T, s *r4PreparedStack, gh *r4Prepared
 }
 
 // r4PreparedRestartReconcileWindowed is r4PreparedRestartReconcile with the pass's R4 window opened
-// once the served period is forgotten, for the case to close once it has waited for the pass.
+// once the served period is forgotten, for the case to close once it has waited for the pass. The
+// pass observes its runs backfills, whose windows and throughs its window's calls and rows print
+// (identifierEffectContext.bindPassCall, bindPassRow), and is read once its process exits
+// (r4PreparedForgetReconcile, or the stack's stop).
 func r4PreparedRestartReconcileWindowed(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub) (*identifierPassRecord, *identifierR4Window) {
 	t.Helper()
 	r4PreparedForgetReconcile(t, s)
 	window := beginR4Window(t, s.Pool, s.Role+" delivery reconcile pass")
-	return r4PreparedLaunchReconcile(t, s, gh, r4PreparedPassScopes), window
+	return r4PreparedLaunchReconcile(t, s, gh, r4PreparedBackfillPassScopes), window
 }
 
 // r4PreparedForgetReconcile stops s's process and forgets the delivery reconcile's served period.
+// The stopped process's passes are read now, before the next process runs a pass on the database
+// and moves the runs backfill rows they left (identifierPassScopes.Backfills).
 func r4PreparedForgetReconcile(t *testing.T, s *r4PreparedStack) {
 	t.Helper()
 	select {
@@ -357,6 +362,11 @@ func r4PreparedForgetReconcile(t *testing.T, s *r4PreparedStack) {
 	default:
 		s.Process.Terminate(t)
 		s.Process.WaitExit(t, "restart "+s.Role)
+	}
+	for _, record := range s.passes {
+		if record.process == s.Process {
+			record.settle()
+		}
 	}
 	if _, err := s.Pool.Exec(context.Background(), `delete from duty_passes where lease like 'delivery-reconcile%'`); err != nil {
 		t.Fatalf("%s forget the served delivery-reconcile period: %v", s.Role, err)
@@ -378,8 +388,8 @@ func r4PreparedLaunchReconcile(t *testing.T, s *r4PreparedStack, gh *r4PreparedR
 // as it is.
 var r4PreparedPassScopes = identifierPassScopes{SearchRepo: r4PreparedDeployRepo, Shown: func(path string) string { return path }}
 
-// r4PreparedBackfillPassScopes is r4PreparedPassScopes with the runs backfills observed, for a case
-// that starts no process on the database after its pass's (identifierPassScopes.Backfills).
+// r4PreparedBackfillPassScopes is r4PreparedPassScopes with the runs backfills observed
+// (identifierPassScopes.Backfills).
 var r4PreparedBackfillPassScopes = identifierPassScopes{SearchRepo: r4PreparedDeployRepo, Shown: r4PreparedPassScopes.Shown, Backfills: true}
 
 func r4PreparedReadDeliveryCause(t *testing.T, s *r4PreparedStack) (at *time.Time, succeeded bool, cause string, found bool) {
@@ -641,7 +651,7 @@ func r4PreparedRunContributorCase(t *testing.T, h *identifierRefusalsHarness, la
 		gh.clearOverrides()
 		stack := r4PreparedStartDeliveryStack(t, h, role, gh, label, "1h")
 		defer stack.stop(t)
-		r4PreparedRestartReconcile(t, stack, gh)
+		prior := r4PreparedRestartReconcile(t, stack, gh)
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
 		passes := map[string]r4PreparedContributorPass{}
 		for index, v := range variants {
@@ -654,6 +664,8 @@ func r4PreparedRunContributorCase(t *testing.T, h *identifierRefusalsHarness, la
 			prefix := v.name + "|"
 			r4ObserveWindow(obs, prefix+"pass", window.end(t))
 			identifierObservePass(t, obs, prefix, pass)
+			identifierObservePassWindow(t, obs, "window:"+prefix+"pass", pass, map[string]*identifierPassRecord{"": prior})
+			prior = pass
 			r4PreparedObserveDelivery(t, obs, prefix, stack)
 			gh.observeServed(obs, prefix)
 			if r4PreparedObserveLog(obs, prefix+"error-log", stack.Process.logLines("level=ERROR", "dispatch delivery: ", marker)) == 0 {
@@ -769,21 +781,22 @@ func r4PreparedLastErrorGraphQL(t *testing.T, h *identifierRefusalsHarness) {
 // r4PreparedCalibrateGraphQL measures where a GraphQL error message lands inside the joined
 // last_error on this stack, from the pass a restart runs: the bytes before it and after it. The
 // window bounds in that text are RFC 3339 seconds, so both lengths hold across passes and a
-// cut-boundary case places its byte at 4,000 from them.
-func r4PreparedCalibrateGraphQL(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub) (prefixLen, tailLen int) {
+// cut-boundary case places its byte at 4,000 from them. It answers that pass's record too, whose
+// last_error the next pass's window finds.
+func r4PreparedCalibrateGraphQL(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub) (prefixLen, tailLen int, pass *identifierPassRecord) {
 	t.Helper()
 	const probe = "R4P10CALIBPROBE"
 	gh.setOverride("graphql", &r4PreparedReconcileOverride{
 		Status: http.StatusOK,
 		Body:   r4PreparedGraphQLErrorBody(probe),
 	})
-	r4PreparedRestartReconcile(t, s, gh)
+	pass = r4PreparedRestartReconcile(t, s, gh)
 	lastErr := r4PreparedAwaitLastErrorContaining(t, s, probe)
 	idx := strings.Index(lastErr, probe)
 	if idx < 0 || strings.Count(lastErr, probe) != 1 {
 		t.Fatalf("%s calibration probe appears %d times in last_error", s.Role, strings.Count(lastErr, probe))
 	}
-	return idx, len(lastErr) - idx - len(probe)
+	return idx, len(lastErr) - idx - len(probe), pass
 }
 
 // r4PreparedLegacyLastError is the reconcile failure text B writes for raw (delivery/reconcile.go,
@@ -1002,7 +1015,7 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 		gh.clearOverrides()
 		stack := r4PreparedStartDeliveryStack(t, h, role, gh, label, "1h")
 		defer stack.stop(t)
-		r4PreparedRestartReconcile(t, stack, gh)
+		prior := map[string]*identifierPassRecord{"": r4PreparedRestartReconcile(t, stack, gh)}
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
 		cleanAt, _, _, _ := r4PreparedReadDeliveryCause(t, stack)
 		previous := *cleanAt
@@ -1018,6 +1031,7 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 			var calibrationEffects *identifierRequestEffectDelta
 			previous, _, calibration, calibrationEffects = r4PreparedReconcilePass(t, stack, gh, previous, nil)
 			r4ObserveWindow(obs, prefix+"calibration pass", calibrationEffects)
+			identifierObservePassWindow(t, obs, "window:"+prefix+"calibration pass", calibration, prior)
 			_, calibrated := r4PreparedReadDeliveryFreshness(t, stack)
 			if calibrated == nil {
 				t.Fatalf("%s %s/%s: the calibration pass recorded no last_error", role.Name, label, sub.name)
@@ -1074,12 +1088,15 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 			})
 			previous = at
 			identifierObservePass(t, obs, prefix, pass)
+			identifierObservePassWindow(t, obs, "window:"+prefix+"pass", pass, map[string]*identifierPassRecord{"": calibration})
+			prior = map[string]*identifierPassRecord{"": pass}
 			r4ObserveWindow(obs, prefix+"pass", passEffects)
 			if !prepared && !stores {
 				// The pass's write of last_error is refused, so the stored value and its copies
 				// stay the calibration pass's; its cause, health and log are its own.
 				identifierObservePass(t, obs, prefix+"delivery_settings", calibration)
 				identifierObservePass(t, obs, prefix+"copy|", calibration)
+				prior["delivery_settings"] = calibration
 			}
 			watch.require(t, role.Name+" "+label+"/"+sub.name)
 			rejected := len(process.logLines("dispatch delivery: record reconcile error"))
@@ -1195,13 +1212,14 @@ func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
 		// is known (identifierPassRecord).
 		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "sql-fail", "1h")
 		defer stack.stop(t)
-		r4PreparedRestartReconcile(t, stack, gh)
+		clean := r4PreparedRestartReconcile(t, stack, gh)
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
 
 		const priorMarker = "R4P10PRIOR"
 		gh.setOverride("graphql", &r4PreparedReconcileOverride{Status: http.StatusOK, Body: r4PreparedGraphQLErrorBody(priorMarker)})
 		priorPass, priorWindow := r4PreparedRestartReconcileWindowed(t, stack, gh)
 		identifierObservePass(t, obs, "", priorPass)
+		identifierObservePassWindow(t, obs, "window:prior pass", priorPass, map[string]*identifierPassRecord{"": clean})
 		prior := r4PreparedAwaitLastErrorContaining(t, stack, priorMarker)
 		r4ObserveWindow(obs, "prior pass", priorWindow.end(t))
 
@@ -1222,7 +1240,8 @@ func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
 
 		watch := r4PreparedWatchFreshnessOnly(t, stack)
 		gh.setOverride("graphql", &r4PreparedReconcileOverride{Status: http.StatusOK, Body: r4PreparedGraphQLErrorBody("R4P10SQLFAIL:A\rB")})
-		_, failingWindow := r4PreparedRestartReconcileWindowed(t, stack, gh)
+		failingPass, failingWindow := r4PreparedRestartReconcileWindowed(t, stack, gh)
+		identifierObservePassWindow(t, obs, "window:failing pass", failingPass, map[string]*identifierPassRecord{"": priorPass})
 		_, rejected := r4PreparedAwaitLastErrorOrReject(t, stack, "R4P10SQLFAIL", 0)
 		r4ObserveWindow(obs, "failing pass", failingWindow.end(t))
 		if !rejected {
