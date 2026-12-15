@@ -365,17 +365,21 @@ type taskProgressIssue struct {
 // taskProgressSnapshot reads at most $2 drifted issues after the key $1, in key order, each with
 // the latest version of its primary document and the markdown of its newest version that holds
 // markdown, or the empty text, with that version's renderer stamp. The drift predicate filters the
-// issues before the lateral read of the version, so an issue whose count is current costs the
-// predicate's index reads and no markdown.
+// issues before the select list is read, so an issue whose count is current costs the predicate's
+// index reads and no markdown.
 const taskProgressSnapshot = `
-	select i.key, ` + latestPrimaryVersion + `, coalesce(latest.markdown, ''), latest.renderer_version
+	select i.key, ` + latestPrimaryVersion + `,
+	       coalesce((
+	         select v.markdown from artifacts a join artifact_versions v on v.artifact_id = a.id
+	         where a.issue_key = i.key and a.is_primary and v.markdown is not null
+	         order by v.number desc limit 1
+	       ), ''),
+	       (
+	         select v.renderer_version from artifacts a join artifact_versions v on v.artifact_id = a.id
+	         where a.issue_key = i.key and a.is_primary and v.markdown is not null
+	         order by v.number desc limit 1
+	       )
 	from issues i
-	left join lateral (
-		select v.markdown, v.renderer_version
-		from artifacts a join artifact_versions v on v.artifact_id = a.id
-		where a.issue_key = i.key and a.is_primary and v.markdown is not null
-		order by v.number desc limit 1
-	) latest on true
 	where ` + TaskProgressDrift + ` and i.key > $1
 	order by i.key
 	limit $2`
