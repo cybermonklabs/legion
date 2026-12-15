@@ -600,6 +600,7 @@ func (b *bridge) cancelAnswered(id, subtype string, body json.RawMessage) {
 	}
 	h.cancel = ""
 	if cancelled {
+		b.leftQueue(cmp.Or(h.row, c.uuid), dropCancelAnswered)
 		b.withdrawCancelled(c.p, c.uuid)
 		return
 	}

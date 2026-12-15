@@ -753,37 +753,88 @@ type rehandWait struct {
 	bound   <-chan time.Time
 }
 
-// seen is whether this Claude Code has read a line of d's uuid: the bridge wrote it one (wrote).
-// Claude Code skips such a line if it comes again, answering it with its echo alone, so d goes to it
-// again only under a row id of the bridge's own (announceRehand).
+// seen is whether the bridge wrote this Claude Code a line of d's uuid (wrote). Claude Code skips
+// such a line if it comes again, answering it with its echo alone, and runs the first one unless it
+// dropped it, so nothing of d is written under that uuid again (announceRehand).
 func (b *bridge) seen(d delivery) bool {
-	_, read := b.wrote[d.uuid]
-	return d.uuid != "" && read
+	_, wrote := b.wrote[d.uuid]
+	return d.uuid != "" && wrote
+}
+
+// dropSigns is what Claude Code showed of a line the bridge wrote it leaving its queue unrun, a bit
+// for each kind of sign.
+type dropSigns uint8
+
+const (
+	// dropCancelAnswered is a cancel of the line Claude Code answered cancelled.
+	dropCancelAnswered dropSigns = 1 << iota
+	// dropCancelledState is a cancelled state of the line before any started one.
+	dropCancelledState
+	// dropByHook is the transcript's removal of the line from Claude Code's queue by a
+	// UserPromptSubmit hook (queue-operation remove, dropped_by_hook).
+	dropByHook
+)
+
+// lastingDrops is the signs after which Claude Code never runs the line in this process, so a
+// row id of the bridge's own cannot make its delivery run twice (gone). A cancel answered
+// cancelled and a cancelled state before any start are Claude Code's dequeue drop and cancel,
+// which leave the line nowhere to run from (Claude Code 2.1.310's and 2.1.311's code, and their
+// runs 20261215T102821Z-c953b4228f0f-02df). A hook's drop is not among them: one recording showed
+// no later run of such a line (cg/fold-withheld-310), and no reading of the code says none comes.
+const lastingDrops = dropCancelAnswered | dropCancelledState
+
+// leftQueue keeps sign, that the line of uuid, a uuid the bridge wrote this Claude Code as the line
+// carried it, left Claude Code's queue unrun.
+func (b *bridge) leftQueue(uuid string, sign dropSigns) {
+	if _, wrote := b.wrote[uuid]; !wrote {
+		return
+	}
+	if b.left == nil {
+		b.left = make(map[string]dropSigns)
+	}
+	b.left[uuid] |= sign
+}
+
+// gone is whether the newest line the bridge wrote this Claude Code of d's attempt, under d's own
+// uuid or the row id that line carried, left Claude Code's queue for good (lastingDrops).
+func (b *bridge) gone(d delivery) bool {
+	return b.left[cmp.Or(b.rowUUIDs[JournalAttempt{ID: d.id, UUID: d.uuid}], d.uuid)]&lastingDrops != 0
 }
 
 // announceRehand takes the seen deliveries at the queue's head (seen): a frame Claude Code dropped
 // unrun at the cancel of a stop that did not take (giveBack), Envoy's redelivery of a line answered
 // not taken (answerNotTaken, answerUnechoed, unstopped), a claude-envoy 7.3.0 line the bridge
 // hands over once more (offerAgain), or a line refused at its bound that it writes once more
-// (answerUnechoed). One whose line is not marked rehand_uuid has a client that knows no row id of
-// the bridge's own: it is held undecided (holdUndecided), never written to this Claude Code again,
-// and the queue behind it waits until the next start, whose Claude Code has read no uuid
-// (seenHeld, framesHold). For a marked one, the bridge picks the row, a new id where the frame has
-// none or Claude Code read a line under the one it has, and writes the rehand line on each receipts
-// connection that reads rehand and has not had it, until a client acknowledges it (rehandAcked).
-// Until then the frame, and so the queue behind it, waits (sendable). The wait is bounded
-// (expireRehand), and a connection that opens after the bound gets the line all the same
-// (addReceipts): the frame goes on its ack, in its order.
+// (answerUnechoed). A new row id is safe only where Claude Code can no longer take the line it has:
+// once a line is in its stdin it reads it, unless it dies, and runs it, unless it drops it; a turn
+// an interrupt ended may even put its input back to run again.
+//
+//   - Where that line did not leave Claude Code's queue unrun (gone), it may still run: nothing
+//     more of d is written, and d waits for that line's evidence, held undecided (awaitRead).
+//   - Where it left it and d's line is not marked rehand_uuid, d's client knows no row id of the
+//     bridge's own: d is held undecided (holdUndecided) until the next start, whose Claude Code has
+//     read no uuid, and the queue behind it waits as long (seenHeld, framesHold).
+//   - Where it left it and d's line is marked, d goes to Claude Code again under a row id of the
+//     bridge's own: a new id where it has none or Claude Code read a line under the one it has. The
+//     bridge writes the rehand line on each receipts connection that reads rehand and has not had
+//     it, until a client acknowledges it (rehandAcked). Until then the frame, and so the queue
+//     behind it, waits (sendable). The wait is bounded (expireRehand), and a connection that opens
+//     after the bound gets the line all the same (addReceipts): the frame goes on its ack, in its
+//     order.
 func (b *bridge) announceRehand() {
 	held := false
-	for len(b.queue) > 0 && b.seen(b.queue[0]) && !b.queue[0].mark {
+	for len(b.queue) > 0 && b.seen(b.queue[0]) && !(b.gone(b.queue[0]) && b.queue[0].mark) {
 		d := b.queue[0]
 		b.queue[0] = delivery{}
 		b.queue = b.queue[1:]
-		b.log.Printf("Envoy delivery %s is held undecided: Claude Code read a line of its uuid, which it skips, and its line is not marked rehand_uuid, so nothing more of it goes to this Claude Code, and the queue behind it waits for the next start", d.id)
+		held = true
+		if !b.gone(d) {
+			b.awaitRead(d)
+			continue
+		}
+		b.log.Printf("Envoy delivery %s is held undecided: Claude Code dropped a line of its uuid, which it skips if it comes again, and its line is not marked rehand_uuid, so nothing more of it goes to this Claude Code, and the queue behind it waits for the next start", d.id)
 		b.seenHeld = append(b.seenHeld, d)
 		b.holdUndecided(d)
-		held = true
 	}
 	if held {
 		b.holdBehind()
@@ -792,7 +843,7 @@ func (b *bridge) announceRehand() {
 		return
 	}
 	d := &b.queue[0]
-	if _, read := b.wrote[d.row]; d.row == "" || read {
+	if _, wrote := b.wrote[d.row]; d.row == "" || wrote {
 		d.row = uuid.NewString()
 	}
 	a := JournalAttempt{ID: d.id, UUID: d.uuid}
@@ -811,6 +862,27 @@ func (b *bridge) announceRehand() {
 			w.sent[c] = true
 		}
 	}
+}
+
+// awaitRead holds d, a seen delivery whose newest line did not leave Claude Code's queue unrun
+// (gone), undecided: that line may still be in Claude Code's stdin, or queued there, and run, so
+// nothing more of d is written. d is that line's delivery again, its frame undecided, with no final
+// state, so the evidence rule decides it as it decides any undecided frame, by an echo after a
+// started state, the line's row or a result naming it alone, and every later frame waits for that
+// (framesHold), or for the next start, which decides it from the restored transcript.
+func (b *bridge) awaitRead(d delivery) {
+	b.log.Printf("Envoy delivery %s is held undecided: the bridge wrote Claude Code a line of it that did not leave Claude Code's queue unrun and may still run, so nothing more of it is written until its evidence or the next start decides it", d.id)
+	if b.handed == nil {
+		b.handed = make(map[string]*handedFrame)
+	}
+	h := b.handed[d.uuid]
+	if h == nil {
+		h = &handedFrame{row: b.rowUUIDs[JournalAttempt{ID: d.id, UUID: d.uuid}], mark: d.mark}
+		b.handed[d.uuid] = h
+	}
+	h.stepEnded, h.undecided, h.bound = true, true, nil
+	b.holdUndecided(d)
+	b.readFromNow()
 }
 
 // awaitsRehand is whether the delivery at the queue's head is a seen one whose row no client has

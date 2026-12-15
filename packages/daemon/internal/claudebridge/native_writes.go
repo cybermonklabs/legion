@@ -145,6 +145,9 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 				b.log.Printf("skipped %d bytes at offset %d of %s: a complete line of the native transcript that is not a transcript row proves no write", text.bytes, text.offset, text.path)
 			}
 		}
+		for row := range snapshot.dropped {
+			b.leftQueue(row, dropByHook)
+		}
 		b.asLines(snapshot.written)
 		b.asLines(snapshot.dropped)
 		if b.native == nil {

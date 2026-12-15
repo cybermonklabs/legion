@@ -450,6 +450,7 @@ type bridge struct {
 	// wrote is each uuid a line the bridge wrote to this Claude Code carried, its own or a row id
 	// of the bridge's own: Claude Code keeps the uuid of each stdin line it reads for its life and
 	// skips a later line of it with its echo alone, so the bridge writes no such uuid again (seen).
+	// left is the signs that the line of each of those left Claude Code's queue unrun (leftQueue).
 	// rowAttempts is the attempt UUID of each row id of the bridge's own that a frame went to
 	// Claude Code under, and rowUUIDs the newest such row id of each attempt (rehand): each UUID
 	// Claude Code reports, in an echo, a lifecycle row, an init, a result or the transcript, is read
@@ -459,6 +460,7 @@ type bridge struct {
 	// seen line held undecided for want of the rehand_uuid mark, which the queue waits behind until
 	// the next start (framesHold).
 	wrote       map[string]struct{}
+	left        map[string]dropSigns
 	rowAttempts map[string]string
 	rowUUIDs    map[JournalAttempt]string
 	rehanding   *rehandWait

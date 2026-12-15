@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // otherUUID is an input of Claude Code's that no delivery of a test names: a result that lists it
@@ -427,25 +428,72 @@ func TestEachKindOfTakeEvidenceAnswersTaken(t *testing.T) {
 }
 
 // A2: a result that names the delivery with num_turns 0 and a prompt_check error is answered not
-// taken at once, with no read of the transcript to wait for. Claude Code read the line, and skips a
-// line whose uuid it has read, answering it with its echo alone, so Envoy's redelivery of it, a
-// line of the current claude-envoy marked rehand_uuid, goes to Claude Code under a row id of the
-// bridge's own, announced to the plugin and acknowledged before the write: it runs once, under that
-// id, its transcript holds that one row, and it is answered taken naming the row. A head that
-// writes the redelivery under its own uuid leaves it unrun behind its echo.
-func TestAPromptCheckResultAnswersNotTakenAndTheRedeliveryRunsUnderARowOfItsOwn(t *testing.T) {
+// taken at once, with no read of the transcript to wait for. That result shows Claude Code read the
+// line, not that the line left its queue for good: a turn an interrupt ended may put its input back
+// to run again. So Envoy's redelivery of it, though marked rehand_uuid, goes to Claude Code under
+// no uuid: it is held undecided, answered so, and the Send N behind it waits, saved and answered
+// undecided too. When Claude Code then runs the line it held, its echo after a started state takes
+// the redelivery, whose settled line follows, and only then does N run; the Send ran once, under its
+// own uuid. A head that writes the redelivery again under its own uuid writes it twice; one that
+// writes it under a new row id of the bridge's own has it run twice.
+func TestAPromptCheckResultAnswersNotTakenAndTheRedeliveryWaitsForTheLinesOwnEvidence(t *testing.T) {
 	r := cancelRig(t, &stopClock{}, nil)
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "late"), nil, 0o600) })
 	receipts := r.rehandReceipts("receipts")
 	inbox := r.dialInbox()
-	inbox.writeLine(rehanded("send", dispatchUUID, "script queued,started,init,result:self:0:pc,cancelled"))
+	inbox.writeLine(rehanded("send", dispatchUUID, "script queued,started,init,result:self:0:pc,gate:late,queued,started,init,echo,assistant,result:self:1,completed"))
 	if got := inbox.lineFor("the answer of send"); got.ID != "send" || got.OK || got.Error != errNotTaken.Error() {
 		t.Fatalf("answer = %+v, want not taken", got)
 	}
-	inbox.writeLine(rehanded("send", dispatchUUID, "say taken the second time"))
-	row := handedAgain(t, r, receipts, "send", dispatchUUID)
-	takenUnder(t, r, inbox, receipts, "send", row)
-	writtenInOrder(t, r, dispatchUUID, row)
-	ranOnceUnder(t, r, dispatchUUID, row)
+	inbox.writeLine(rehanded("send", dispatchUUID, "say the redelivery must not be written"))
+	if got := inbox.lineFor("the redelivery's answer"); got.ID != "send" || got.OK || got.Code != codeUndecided {
+		t.Fatalf("the redelivery got %+v, want undecided; the bridge logged:\n%s", got, r.log)
+	}
+	n := r.dialInbox()
+	n.writeLine(rehanded("n", cancelN, sendScript))
+	if got := n.lineFor("N's answer"); got.ID != "n" || got.OK || got.Code != codeUndecided {
+		t.Fatalf("N got %+v, want undecided behind the redelivery; the bridge logged:\n%s", got, r.log)
+	}
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(r.recorded()) != 1 }) {
+		t.Fatalf("the bridge wrote a frame while the line Claude Code held may still run:\n%s", claudeRead(r.recorded()))
+	}
+	r.release("late")
+	settledUnder(t, r, receipts, "send", "")
+	within(t, r, "N to run after the Send", func() bool { return r.writes(cancelN) == 1 })
+	settledUnder(t, r, receipts, "n", "")
+	writtenInOrder(t, r, dispatchUUID, cancelN)
+	if n := ownRows(t, rigTranscript(r), dispatchUUID); n != 1 || strings.Contains(claudeRead(r.recorded()), "must not be written") {
+		t.Fatalf("the Send ran %d times, or its redelivery's words reached Claude Code:\n%s", n, claudeRead(r.recorded()))
+	}
+}
+
+// A UserPromptSubmit hook drops a person's Send, marked rehand_uuid, from Claude Code's queue, as
+// the transcript records it, so the Send is answered not taken. One recording showed no later run
+// of a line dropped so, but no reading of Claude Code says none can come, so the drop does not
+// count as the line leaving the queue for good (lastingDrops): Envoy's redelivery is held
+// undecided, answered so, under no new uuid, and the Send N behind it waits, answered undecided,
+// with nothing more written. A head that writes the redelivery under the Send's own uuid writes a
+// line Claude Code skips; one that writes it under a new row id may have the Send run twice.
+func TestARedeliveryOfALineAHookDroppedIsHeldUndecided(t *testing.T) {
+	r := cancelRig(t, &stopClock{}, nil)
+	r.rehandReceipts("receipts")
+	inbox := r.dialInbox()
+	inbox.writeLine(rehanded("fold", dispatchUUID, "script queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1"))
+	if got := inbox.lineFor("the answer of fold"); got.ID != "fold" || got.OK || got.Error != errNotTaken.Error() {
+		t.Fatalf("the dropped Send got %+v, want not taken; the bridge logged:\n%s", got, r.log)
+	}
+	inbox.writeLine(rehanded("fold", dispatchUUID, "say the redelivery must not be written"))
+	if got := inbox.lineFor("the redelivery's answer"); got.ID != "fold" || got.OK || got.Code != codeUndecided {
+		t.Fatalf("the redelivery got %+v, want undecided; the bridge logged:\n%s", got, r.log)
+	}
+	n := r.dialInbox()
+	n.writeLine(rehanded("n", cancelN, sendScript))
+	if got := n.lineFor("N's answer"); got.ID != "n" || got.OK || got.Code != codeUndecided {
+		t.Fatalf("N got %+v, want undecided behind the redelivery; the bridge logged:\n%s", got, r.log)
+	}
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(r.recorded()) > 1 }) {
+		t.Fatalf("the bridge wrote Claude Code more than the dropped Send's first line:\n%s", claudeRead(r.recorded()))
+	}
 }
 
 // A1(b) on the recorded fold (Claude Code 2.1.310's transcript, fold-310 line 28): its

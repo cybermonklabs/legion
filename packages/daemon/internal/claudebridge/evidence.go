@@ -1,6 +1,7 @@
 package claudebridge
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"time"
@@ -114,13 +115,17 @@ func (b *bridge) handOver(d delivery) {
 	b.armFrame(d.uuid, h)
 }
 
-// frameLifecycle reads a command_lifecycle state of a frame the bridge wrote.
+// frameLifecycle reads a command_lifecycle state of a frame the bridge wrote. A cancelled state
+// before any started one is Claude Code's drop of the line from its queue, unrun (leftQueue).
 func (b *bridge) frameLifecycle(uuid, state string) {
 	h := b.handed[uuid]
 	if h == nil || state == "" {
 		return
 	}
 	b.lifecycleSeen = true
+	if state == "cancelled" && !h.started {
+		b.leftQueue(cmp.Or(h.row, uuid), dropCancelledState)
+	}
 	if p := h.stop; p != nil {
 		switch state {
 		case "cancelled":

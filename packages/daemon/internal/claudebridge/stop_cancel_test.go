@@ -2040,30 +2040,43 @@ func TestAStartedRowOfAFrameHandedOverAgainOpensNoCommandBlock(t *testing.T) {
 // A person's Send F of a claude-envoy that does not mark its line rehand_uuid, which Claude Code
 // dropped unrun at the cancel of a stop that did not take: that client knows no row id of the
 // bridge's own, and Claude Code skips F's own uuid, so F is held undecided, its line answered
-// undecided, and goes to Claude Code under no uuid at all; G and N run after the stop, and the next
-// start, whose Claude Code has read no uuid, decides F. A head that hands F over again under its own
-// uuid leaves F unanswered behind its echo, with G behind it; one that hands it over under a new
-// uuid writes F's words a second time, under a row its client cannot map.
+// undecided and reported held as the undecided input, and nothing more of it goes to Claude Code.
+// The queue behind F waits until the next start, as behind any undecided input: G, which the stop
+// gave back, and N, which comes after it, are each saved behind F and answered undecided, and
+// neither is written. The next start, whose Claude Code has read no uuid, decides F. A head that
+// hands F over again under its own uuid leaves F unanswered behind its echo; one that hands it over
+// under a new uuid writes F's words a second time, under a row its client cannot map; one that lets
+// the queue go on writes G.
 func TestAFrameGivenBackOfAPluginThatTakesNoRowIsHeldUndecided(t *testing.T) {
-	files, clock := &journalFiles{}, &stopClock{}
-	r := cancelRig(t, clock, func(cfg *Config) { cfg.journalFile = files.open })
+	files, clock, held := &journalFiles{}, &stopClock{}, &fakeHeld{}
+	r := cancelRig(t, clock, func(cfg *Config) { cfg.journalFile, cfg.Held = files.open, held })
 	dropped := droppedAtCancel[0]
 	_, turn, fc := queueBehindOwnTurn(t, r, marked("f", cancelF, dropped.script))
 	g := r.dialInbox()
-	g.writeLine(marked("g", cancelG, "say G ran"))
+	g.writeLine(marked("g", cancelG, "say G must wait"))
 	r.logged("Envoy delivery g waits for the next step")
 	stopGivesBack(t, r, clock, turn, dropped.after)
 	if got := fc.lineFor("F's answer"); got.ID != "f" || got.OK || got.Code != codeUndecided {
 		t.Fatalf("F got %+v, want undecided; the bridge logged:\n%s", got, r.log)
 	}
-	within(t, r, "G to run after the stop", func() bool { return r.writes(cancelG) == 1 })
-	r.takenOnceSynced(g, "g")
+	if got := g.lineFor("G's answer"); got.ID != "g" || got.OK || got.Code != codeUndecided {
+		t.Fatalf("G got %+v, want undecided behind F; the bridge logged:\n%s", got, r.log)
+	}
 	n := r.dialInbox()
-	n.writeLine(marked("n", cancelN, sendScript))
-	r.takenOnceSynced(n, "n")
-	writtenInOrder(t, r, cancelF, cancelG, cancelN)
+	n.writeLine(marked("n", cancelN, "say N must wait"))
+	if got := n.lineFor("N's answer"); got.ID != "n" || got.OK || got.Code != codeUndecided {
+		t.Fatalf("N got %+v, want undecided behind F; the bridge logged:\n%s", got, r.log)
+	}
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(cancelG)+r.writes(cancelN) != 0 }) {
+		t.Fatalf("the bridge wrote a frame queued behind F, which it holds undecided:\n%s", claudeRead(r.recorded()))
+	}
 	if n := strings.Count(claudeRead(r.recorded()), "line:F-queued"); n != 1 {
 		t.Fatalf("Claude Code read F's words %d times, want once:\n%s", n, claudeRead(r.recorded()))
+	}
+	if calls := held.taken(); !slices.ContainsFunc(calls, func(c heldCall) bool {
+		return c.reason == HeldUndecidedInput && (c.method == "Message" && c.message == "dispatch-f" || c.method == "Attempt")
+	}) {
+		t.Fatalf("F's hold is not reported as the undecided input:\n%s", heldCallsString(calls))
 	}
 	decided(t, r.crashed(files, nil, restoredFrom(t, r)), cancelF)
 }

@@ -883,9 +883,13 @@ func TestADeliveryWhoseRowCompletesAnInterruptedRowIsTakenAndWrittenOnce(t *test
 // A Claude Code that reports no lifecycle state of its inputs (A3b(ii-b)) leaves a delivery it
 // ended its step without writing or echoing to the read of the transcript after that step: its
 // answer waits for that read, and once the read finds no row of it, it is errNotTaken, so Envoy
-// delivers it again, and that redelivery reaches Claude Code. Where Claude Code reports states,
-// the same delivery is undecided instead (TestAReadWithoutTheRowLeavesAFrameUndecided).
-func TestADeliveryClaudeCodeNeitherWroteNorEchoedIsNotTaken(t *testing.T) {
+// delivers it again. Nothing shows that the line the bridge wrote left Claude Code's queue, so it
+// may still run, and Claude Code skips its uuid if it comes again: the redelivery is held
+// undecided, its request pending, and never written, and a later delivery waits behind it. Where
+// Claude Code reports states, the same delivery is undecided instead
+// (TestAReadWithoutTheRowLeavesAFrameUndecided). A head that writes the redelivery writes a line
+// Claude Code skips; one that writes it under a new uuid may have it run twice.
+func TestADeliveryClaudeCodeNeitherWroteNorEchoedIsNotTakenAndItsRedeliveryIsHeld(t *testing.T) {
 	r := startRig(t, noLifecycle, nil, "-p", "--resume", sessionID)
 	held := r.holdTranscriptIn("held")
 	inbox := r.dialInbox()
@@ -898,14 +902,54 @@ func TestADeliveryClaudeCodeNeitherWroteNorEchoedIsNotTaken(t *testing.T) {
 	if answer := inbox.answer(); answer != notTaken("dropped") {
 		t.Fatalf("the delivery Claude Code neither wrote nor echoed was answered %+v, want %+v", answer, notTaken("dropped"))
 	}
+	redeliveredAndHeld(t, r, inbox, delivery)
+}
+
+// redeliveredAndHeld writes delivery, a line answered not taken, on inbox again, as Envoy's
+// redelivery, and fails t unless the bridge holds it undecided, unwritten and unanswered, with a
+// later delivery waiting behind it.
+func redeliveredAndHeld(t *testing.T, r *rig, inbox *inboxClient, delivery InboxDelivery) {
+	t.Helper()
 	inbox.writeLine(delivery)
-	r.stepEnds()
-	finishTranscript(t, r.transcriptRead(held), "")
-	if answer := inbox.answer(); answer != notTaken("dropped") {
-		t.Fatalf("the redelivery Claude Code dropped again was answered %+v, want %+v", answer, notTaken("dropped"))
+	within(t, r, "the redelivery to be held", func() bool {
+		return strings.Contains(r.log.String(), "Envoy delivery "+delivery.ID+" is held undecided: the bridge wrote Claude Code a line of it that did not leave Claude Code's queue unrun")
+	})
+	inbox.noAnswer()
+	later := r.dialInbox()
+	later.writeLine(InboxDelivery{ID: "later", UUID: "44444444-4444-4444-8444-444444444444", Message: "dispatch-later", Content: "say later"})
+	r.logged("Envoy delivery later waits behind an input Claude Code has not decided")
+	if n := userWritesIn(r.recorded()); n != 1 {
+		t.Fatalf("the bridge wrote Claude Code %d lines, want the first line of %s alone:\n%s", n, delivery.ID, claudeRead(r.recorded()))
 	}
-	if n := r.writes(dispatchUUID); n != 2 {
-		t.Fatalf("the bridge wrote the delivery and its redelivery to Claude Code %d times, want twice:\n%s", n, r.recorded())
+}
+
+// A person's Send of the current claude-envoy, marked rehand_uuid, that a Claude Code reporting no
+// lifecycle state ended its step without writing or echoing, and whose read after that step finds
+// no row, is answered not taken. Nothing shows the line left Claude Code's queue, so Envoy's
+// redelivery goes to Claude Code under no uuid, though its client would take a row id of the
+// bridge's own: it is held undecided, answered so. Claude Code then runs the line it still held,
+// whose echo takes the redelivery, and its settled line follows: the Send ran once, under its own
+// uuid. A bridge that hands the redelivery over under a new row id has it run twice, once under
+// each id. A Send E taken first gives the read a transcript to find no row in.
+func TestARedeliveryOfALineAReadFoundNoRowOfWaitsForThatLinesOwnEvidence(t *testing.T) {
+	r := startRig(t, append(slices.Clone(readAhead), noLifecycle...), &stopClock{}, "-p", "--resume", sessionID)
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "late"), nil, 0o600) })
+	receipts := r.rehandReceipts("receipts")
+	inbox := r.dialInbox()
+	inbox.writeLine(rehanded("e", cancelE, "say e"))
+	takenUnder(t, r, inbox, receipts, "e", "")
+	inbox.writeLine(rehanded("send", dispatchUUID, "script init,result:self:0,gate:late,init,echo,assistant,result:self:1"))
+	if got := inbox.lineFor("the answer of send"); got.ID != "send" || got.OK || got.Error != errNotTaken.Error() {
+		t.Fatalf("answer = %+v, want not taken; the bridge logged:\n%s", got, r.log)
+	}
+	inbox.writeLine(rehanded("send", dispatchUUID, "say the redelivery must not be written"))
+	if got := inbox.lineFor("the redelivery's answer"); got.ID != "send" || got.OK || got.Code != codeUndecided {
+		t.Fatalf("the redelivery got %+v, want undecided; the bridge logged:\n%s", got, r.log)
+	}
+	r.release("late")
+	settledUnder(t, r, receipts, "send", "")
+	if n, words := ownRows(t, rigTranscript(r), dispatchUUID), strings.Contains(claudeRead(r.recorded()), "must not be written"); n != 1 || words {
+		t.Fatalf("Claude Code's transcript holds %d rows of the Send, want one, and the redelivery's words reached it: %t\n%s", n, words, claudeRead(r.recorded()))
 	}
 }
 
@@ -1093,9 +1137,10 @@ func TestAFailedReadLeavesTheDeliveryToTheNextReadThatFindsItsRow(t *testing.T) 
 }
 
 // A delivery Claude Code neither wrote nor echoed is not answered at a failed read either: its
-// answer waits for the next read, which succeeds and finds no row of it, so it is errNotTaken, and
-// Envoy's redelivery is written once more.
-func TestAFailedReadThenAReadWithoutTheRowAnswersTheDeliveryNotTaken(t *testing.T) {
+// answer waits for the next read, which succeeds and finds no row of it, so it is errNotTaken.
+// Nothing shows that the line left Claude Code's queue, so Envoy's redelivery is held undecided and
+// never written (redeliveredAndHeld).
+func TestAFailedReadThenAReadWithoutTheRowAnswersTheDeliveryNotTakenAndHoldsItsRedelivery(t *testing.T) {
 	clock := &stopClock{}
 	r := startRig(t, noLifecycle, clock, "-p", "--resume", sessionID)
 	held := r.holdTranscriptIn("held")
@@ -1111,15 +1156,7 @@ func TestAFailedReadThenAReadWithoutTheRowAnswersTheDeliveryNotTaken(t *testing.
 	if answer := inbox.answer(); answer != notTaken("dropped") {
 		t.Fatalf("the delivery a read after a failed one did not find was answered %+v, want %+v", answer, notTaken("dropped"))
 	}
-	inbox.writeLine(delivery)
-	r.stepEnds()
-	r.readSucceeds(held, "", 3)
-	if answer := inbox.answer(); answer != notTaken("dropped") {
-		t.Fatalf("the redelivery Claude Code dropped again was answered %+v, want %+v", answer, notTaken("dropped"))
-	}
-	if n := r.writes(dispatchUUID); n != 2 {
-		t.Fatalf("the bridge wrote the delivery and its redelivery to Claude Code %d times, want twice:\n%s", n, r.recorded())
-	}
+	redeliveredAndHeld(t, r, inbox, delivery)
 }
 
 // Reads of the transcript that keep failing hold a person's Send whose step ended without its
@@ -1170,20 +1207,22 @@ func TestReadsThatKeepFailingRefuseAPersonsSendTranscriptUnreadAtTheBound(t *tes
 // apart. Each redelivery that comes while no read has decided it is refused so too, unwritten,
 // and starts a read, until claude-envoy gives the frame up at its third refusal and delivers it no
 // more. The first read that then starts and succeeds decides the kept message, owed no answer:
-// where Claude Code wrote it, it is taken and never written again; where Claude Code did not, the
-// bridge writes it once, which Claude Code drops again here, and the read after that step answers
-// nobody.
+// where Claude Code wrote it, it is taken and never written again. Where Claude Code did not,
+// nothing shows that the line the bridge wrote left Claude Code's queue, so it may still run, and
+// Claude Code skips its uuid if it comes again: the bridge writes it no more, and holds it
+// undecided until its row or the next start decides it. A head that writes it once more writes a
+// line Claude Code skips, and one that writes it under a new uuid may have it run twice.
 //
 // The clock runs the bridge's timers as in the person's Send's row above: the bound passes at
 // rereadDelay + 3*unreadBound, and the third read's timer, which a failed read set before it,
 // comes rereadDelay after.
-func TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItToWrite(t *testing.T) {
+func TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItUntilItsRowDecidesIt(t *testing.T) {
 	for _, row := range []struct {
 		name, content string
-		writes        int
+		held          bool
 	}{
-		{name: "Claude Code wrote it", content: "<bash-stdout>an agent's message</bash-stdout>", writes: 1},
-		{name: "Claude Code dropped it", content: "dropped say an agent's message", writes: 2},
+		{name: "Claude Code wrote it", content: "<bash-stdout>an agent's message</bash-stdout>"},
+		{name: "Claude Code dropped it", content: "dropped say an agent's message", held: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			clock := &stopClock{}
@@ -1208,14 +1247,13 @@ func TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItToWrite(t *testing.T)
 			}
 			clock.raise(2*rereadDelay + 3*unreadBound)
 			r.readSucceeds(held, "", 2)
-			if row.writes == 2 {
-				r.stepEnds()
-				r.readSucceeds(held, "", 3)
+			if row.held {
+				r.logged("Envoy delivery agent is held undecided: the bridge wrote Claude Code a line of it that did not leave Claude Code's queue unrun")
 			}
 			inbox.noAnswer()
 			r.quiet()
-			if n := r.writes(dispatchUUID); n != row.writes {
-				t.Fatalf("the bridge wrote the agent's message to Claude Code %d times, want %d:\n%s", n, row.writes, r.recorded())
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge wrote the agent's message to Claude Code %d times, want once:\n%s", n, r.recorded())
 			}
 		})
 	}
