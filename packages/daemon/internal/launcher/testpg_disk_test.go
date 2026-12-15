@@ -650,7 +650,7 @@ func TestPGDiskAResetSendsNoStopToAProcessOfAnotherMountNamespace(t *testing.T) 
 func requireUserNamespaces(t *testing.T) {
 	t.Helper()
 	if out, err := exec.Command("unshare", "-Urm", "true").CombinedOutput(); err != nil {
-		skipOutsideCI(t, "TestPGDisk's process of another mount namespace needs unprivileged user namespaces, which CI's race leg 4 allows (its sysctl step): unshare -Urm true: %v: %s",
+		skipOutsideCI(t, "TestPGDisk's process of another mount namespace needs unprivileged user namespaces, which every CI test leg allows (setup-bazel's sysctl step): unshare -Urm true: %v: %s",
 			err, strings.TrimSpace(string(out)))
 	}
 }
