@@ -1232,6 +1232,10 @@ type identifierExternalProbes struct {
 	NATSConn         *natsgo.Conn
 	NATSJetStream    natsgo.JetStreamContext
 	ListenerDurable  string
+
+	agentStreamMu     sync.Mutex
+	agentStreamFrames []map[string]any
+	AgentRelay        *identifierAgentRelay
 }
 
 func (p *identifierExternalProbes) GitHubCalls() []githubProxyCall {
@@ -1244,6 +1248,19 @@ func (p *identifierExternalProbes) recordGitHubCall(c githubProxyCall) {
 	p.githubMu.Lock()
 	defer p.githubMu.Unlock()
 	p.githubCalls = append(p.githubCalls, c)
+}
+
+// recordAgentStreamFrame keeps msg, a frame Dispatch sent on an agent's control subject that one
+// of the stack's responders took, in the agent-stream call log, and counts it among the stack's
+// stops. A responder records the frame before it answers, so the frame is kept by the time
+// Dispatch's answer to the request that sent it comes.
+func (p *identifierExternalProbes) recordAgentStreamFrame(msg *natsgo.Msg) {
+	p.agentStreamMu.Lock()
+	defer p.agentStreamMu.Unlock()
+	p.agentStreamFrames = append(p.agentStreamFrames, map[string]any{
+		"subject": msg.Subject, "headers": identifierEffectHeaders(msg.Header), "data": identifierEffectPayload(msg.Data),
+	})
+	p.AgentStreamStops.Add(1)
 }
 
 func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string) identifierEffectSnapshot {
@@ -1281,6 +1298,11 @@ func captureEffectSnapshotResult(ctx context.Context, pool *pgxpool.Pool, probes
 		}
 		if probes.AgentStreamStops != nil {
 			snap.Probes["agent_stream_stops"] = probes.AgentStreamStops.Load()
+		}
+		if probes.AgentRelay != nil {
+			if err := probes.AgentRelay.probe(ctx, snap.Probes); err != nil {
+				return identifierEffectSnapshot{}, err
+			}
 		}
 		if probes.BlobStore != nil {
 			snap.Probes["blob_writes"] = int64(len(probes.BlobStore.Requests()))
@@ -1674,6 +1696,10 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 	stack.ensureSeedProject(t, idRefProjectKey)
 	stack.ensureListenerSession(t, idRefSharedAgentSess)
 	stack.ensureListenerSession(t, idRefBrokerSession)
+	if opts.DisableNATS {
+		// Every test-hook entry's builder publishes to idRefBrokerSession (actRowBuildWrite).
+		probes.AgentRelay = stack.watchAgentRelay(t, idRefBrokerSession)
+	}
 
 	t.Logf("role %s ready in %s: dispatch_commit=%s dispatch_exe_sha256=%s listener_exe_sha256=%s schema_version=%d",
 		role, stack.startupDur.Round(time.Millisecond), stack.Health.Commit, stack.BinarySHA[:12], stack.Listener.binarySHA[:12], stack.Health.SchemaVersion)
@@ -2622,9 +2648,9 @@ func TestIdentifierFixtureSessionsRefreshEachCase(t *testing.T) {
 // the workers a request's writes start whose tables a case compares: the search index
 // (identifierSearchIndexBusy), the keyword fill (identifierKeywordFillBusy) and the term
 // statistics refresh (identifierTermStatsRefreshBusy). It also waits for a listener_ready report,
-// a document compaction (identifierCompactionOwed) and a suggestion outcome pass
-// (identifierSuggestionPassOwed) due within readyLead; a readyLead of 0 waits for none of these
-// three.
+// a document compaction (identifierCompactionOwed), a suggestion outcome pass
+// (identifierSuggestionPassOwed) and a hook stack's relay viewer's renewal (renewAgentRelay) due
+// within readyLead; a readyLead of 0 waits for none of these four.
 func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration) error {
 	if s == nil || s.Pool == nil || s.stopped {
 		return fmt.Errorf("quiesce unavailable stack")
@@ -2813,6 +2839,18 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 					}
 					busy = append(busy, fmt.Sprintf("listener_ready heartbeat due in %s (count=%d)", until.Round(time.Millisecond), readyCount))
 				}
+			}
+		}
+		if readyLead > 0 {
+			lapse, err := s.renewAgentRelay(ctx, readyLead)
+			if err != nil {
+				return fmt.Errorf("%s quiesce (%s) renew the agent relay viewer: %w", s.Role, label, err)
+			}
+			if lapse > 0 {
+				if lapseDeadline := time.Now().Add(lapse + identifierAgentRelayRenewGrace); lapseDeadline.After(deadline) {
+					deadline = lapseDeadline
+				}
+				busy = append(busy, fmt.Sprintf("the agent relay viewer's sign-in confirmation lapses in %s", lapse.Round(time.Millisecond)))
 			}
 		}
 		if readyLead > 0 {
@@ -5153,6 +5191,14 @@ func captureIdentifierProbeCalls(probes *identifierExternalProbes) map[string][]
 		for _, request := range probes.BlobStore.Requests() {
 			out["blob"] = append(out["blob"], map[string]any{"request": fmt.Sprint(request)})
 		}
+	}
+	if probes.AgentStreamStops != nil {
+		probes.agentStreamMu.Lock()
+		out["agent-stream"] = append([]map[string]any{}, probes.agentStreamFrames...)
+		probes.agentStreamMu.Unlock()
+	}
+	if probes.AgentRelay != nil {
+		out["agent-relay"] = probes.AgentRelay.calls()
 	}
 	return out
 }

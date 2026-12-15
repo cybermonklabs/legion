@@ -6536,6 +6536,95 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				t.Fatal("a failed notification read cannot become an observed empty set")
 			}
 		})
+		t.Run("agent-frames-are-compared-through-bound-pairs", func(t *testing.T) {
+			const wSession, bSession, otherSession = "0195d1a0-3242-7000-8000-0000000000e1", "0195d1a0-3242-7000-8000-0000000000e2", "0195d1a0-3242-7000-8000-0000000000e3"
+			const frame = `{"v":1,"type":"actrow"}`
+			calls := func(session, turn, relayed string) map[string][]map[string]any {
+				return map[string][]map[string]any{
+					"listener": {}, "broker": {}, "broker-introspection": {}, "github": {}, "blob": {}, "nats": {},
+					"agent-stream": {{"subject": "agentstream." + session + ".control", "headers": map[string]any{},
+						"data": identifierEffectPayload([]byte(`{"v":1,"type":"interrupt","turnId":"` + turn + `"}`))}},
+					"agent-relay": {{"session": session, "event": "frame", "data": identifierEffectPayload([]byte(relayed))}},
+				}
+			}
+			observe := func(ts time.Time, c map[string][]map[string]any) identifierObservedAnswer {
+				obs := answer(ts, `{"code":"OK"}`+"\n", nil)
+				obs.RequestEffects = &identifierRequestEffectDelta{
+					Tables: map[string][]r4TableRow{}, Probes: map[string]int64{"agent_stream_stops": 1, "agent_relay_frames": 1}, Calls: c,
+				}
+				return obs
+			}
+			w := observe(leftTime, calls(wSession, "turn-w", frame))
+			res := compareIdentifierAnswersUnrecorded(w, observe(rightTime, calls(wSession, "turn-w", frame)), identifierComparisonConfig{Mode: compareWToB})
+			if !res.Equal || slices.ContainsFunc(res.uncomparedAreas, func(area string) bool { return strings.HasPrefix(area, "agent-") }) {
+				t.Fatalf("frames both sides kept whole must compare equal, with no agent dimension left uncompared: %v %v", res.Differences, res.uncomparedAreas)
+			}
+			binder := newIdentifierIDBinder()
+			for _, pair := range [][3]string{{wSession, bSession, "agent_sessions.session_id"}, {"turn-w", "turn-b", "messages.turn_id"}} {
+				if err := binder.BindPair(pair[0], pair[1], pair[2]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			bound := identifierComparisonConfig{Mode: compareWToB, IDBinder: binder}
+			if res := compareIdentifierAnswersUnrecorded(w, observe(rightTime, calls(bSession, "turn-b", frame)), bound); !res.Equal {
+				t.Fatalf("session and turn ids each side's frames carry bind through the pairs the binder holds: %v", res.Differences)
+			}
+			twoSubjects := func(sessions ...string) map[string][]map[string]any {
+				c := calls(wSession, "turn-w", frame)
+				c["agent-stream"] = nil
+				for _, session := range sessions {
+					c["agent-stream"] = append(c["agent-stream"], map[string]any{"subject": "agentstream." + session + ".control", "headers": map[string]any{},
+						"data": identifierEffectPayload([]byte(`{"v":1,"type":"interrupt","turnId":"turn-w"}`))})
+				}
+				return c
+			}
+			if res := compareIdentifierAnswersUnrecorded(observe(leftTime, twoSubjects(wSession, otherSession)), observe(rightTime, twoSubjects(otherSession, wSession)), identifierComparisonConfig{Mode: compareWToB}); !res.Equal {
+				t.Fatalf("stop frames on two control subjects pair by subject, in whatever order two responders took them: %v", res.Differences)
+			}
+			for _, tc := range []struct {
+				name  string
+				right map[string][]map[string]any
+				cfg   identifierComparisonConfig
+			}{
+				{"another-session", calls(otherSession, "turn-b", frame), bound},
+				{"unbound-session", calls(bSession, "turn-w", frame), identifierComparisonConfig{Mode: compareWToB}},
+				{"unbound-turn", calls(bSession, "turn-x", frame), bound},
+				{"relayed-frame", calls(bSession, "turn-b", `{"v":1,"type":"changed"}`), bound},
+				{"relayed-frame-missing", func() map[string][]map[string]any {
+					c := calls(bSession, "turn-b", frame)
+					c["agent-relay"] = []map[string]any{}
+					return c
+				}(), bound},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					if res := compareIdentifierAnswersUnrecorded(w, observe(rightTime, tc.right), tc.cfg); res.Equal {
+						t.Fatal("a frame that differs outside the pairs the binder holds must differ")
+					}
+				})
+			}
+			for _, tc := range []struct {
+				name   string
+				change func(*identifierRequestEffectDelta)
+				want   []string
+			}{
+				{"all-collected", func(*identifierRequestEffectDelta) {}, nil},
+				{"stops-counted-without-their-log", func(d *identifierRequestEffectDelta) { delete(d.Calls, "agent-stream") }, []string{"agent-stream.data", "agent-stream.headers", "agent-stream.subject"}},
+				{"relayed-frame-without-event", func(d *identifierRequestEffectDelta) { delete(d.Calls["agent-relay"][0], "event") }, []string{"agent-relay.event"}},
+				{"relay-counted-without-its-log", func(d *identifierRequestEffectDelta) { delete(d.Calls, "agent-relay") }, []string{"agent-relay.data", "agent-relay.event", "agent-relay.session"}},
+				{"no-relay-viewer", func(d *identifierRequestEffectDelta) {
+					delete(d.Calls, "agent-relay")
+					delete(d.Probes, "agent_relay_frames")
+				}, nil},
+			} {
+				t.Run("dimensions/"+tc.name, func(t *testing.T) {
+					d := observe(leftTime, calls(wSession, "turn-w", frame)).RequestEffects
+					tc.change(d)
+					if got := identifierUnexaminedEffectDimensions(d); !slices.Equal(got, tc.want) {
+						t.Fatalf("unexamined dimensions = %v, want %v", got, tc.want)
+					}
+				})
+			}
+		})
 	})
 }
 
@@ -10216,8 +10305,8 @@ type identifierEffectCaptureFailure struct {
 	right bool
 }
 
-// identifierNotCollected is the stage of a dimension the harness never collects, such as an
-// agent-stream frame or the calls of a stand-in a stack runs without: no capture of it failed.
+// identifierNotCollected is the stage of a dimension the harness never collects, such as the
+// calls of a stand-in a stack runs without: no capture of it failed.
 const identifierNotCollected = "not-collected"
 
 type identifierRequestEffectDelta struct {
@@ -12208,14 +12297,16 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 	return out
 }
 
-// identifierPairCalls pairs the calls of one log one to one: a notification with the other side's
-// notification of the same subject, the left subject's tokens written through the pairs the
-// binder holds, in each side's stream order within that subject; a call of any other log with the
-// other side's call at its place in the log. It answers the pairs, by their indexes, and each side's
-// calls left unpaired, each of which differs: a call past the other side's last call, a wake past
-// W's last call among them, is a call the other side never made.
+// identifierPairCalls pairs the calls of one log one to one: a notification, or an agent-stream
+// frame, with the other side's of the same subject, the left subject's tokens written through the
+// pairs the binder holds, in each side's order within that subject; a call of any other log with
+// the other side's call at its place in the log. A stack's responders on two control subjects take
+// their frames on goroutines of their own, so only the order within one subject is the order
+// Dispatch sent them in. It answers the pairs, by their indexes, and each side's calls left
+// unpaired, each of which differs: a call past the other side's last call, a wake past W's last
+// call among them, is a call the other side never made.
 func identifierPairCalls(log string, l, r []map[string]any, binder *identifierIDBinder) (pairs [][2]int, lFree, rFree []int) {
-	if log != "nats" {
+	if log != "nats" && log != "agent-stream" {
 		for i := range max(len(l), len(r)) {
 			switch {
 			case i < len(l) && i < len(r):
@@ -12505,26 +12596,37 @@ func compareIdentifierRawJSON(path string, left, right []byte, lObs, rObs identi
 	}
 }
 
+// identifierUnexaminedEffectDimensions names each field of d's call logs that d does not hold for
+// every call. An agent log is held to its fields only where d has the log or the counter its stack
+// keeps beside it: only a stack whose responders keep stop frames counts them, and only a hook
+// stack, whose relay is the in-memory one the publish hook feeds, watches its relay
+// (identifierAgentRelay).
 func identifierUnexaminedEffectDimensions(d *identifierRequestEffectDelta) []string {
 	missing := map[string]bool{}
-	for _, name := range []string{"listener", "broker", "broker-introspection", "github", "blob", "nats"} {
-		calls, observed := d.Calls[name]
-		fields := []string{"method", "path", "status", "escaped_path", "request_uri", "raw_query", "query", "headers", "host", "payload"}
-		if name == "nats" {
-			fields = []string{"subject", "headers", "data"}
+	request := []string{"method", "path", "status", "escaped_path", "request_uri", "raw_query", "query", "headers", "host", "payload"}
+	message := []string{"subject", "headers", "data"}
+	for _, log := range []struct {
+		name    string
+		fields  []string
+		counter string
+	}{
+		{"listener", request, ""}, {"broker", request, ""}, {"broker-introspection", request, ""},
+		{"github", request, ""}, {"blob", request, ""}, {"nats", message, ""},
+		{"agent-stream", message, "agent_stream_stops"}, {"agent-relay", []string{"session", "event", "data"}, "agent_relay_frames"},
+	} {
+		calls, observed := d.Calls[log.name]
+		if _, counted := d.Probes[log.counter]; !observed && log.counter != "" && !counted {
+			continue
 		}
-		for _, field := range fields {
+		for _, field := range log.fields {
 			if !observed || slices.ContainsFunc(calls, func(call map[string]any) bool {
 				_, has := call[field]
 				return !has || (field == "payload" && call["body_error_sha256"] != nil) ||
 					(field == "query" && call["query_error_sha256"] != nil)
 			}) {
-				missing[name+"."+field] = true
+				missing[log.name+"."+field] = true
 			}
 		}
-	}
-	if _, has := d.Probes["agent_stream_stops"]; has {
-		missing["agent-stream.frames"] = true
 	}
 	return slices.Sorted(maps.Keys(missing))
 }

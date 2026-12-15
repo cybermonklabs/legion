@@ -491,8 +491,8 @@ func fieldRowRegisterLiveSession(t *testing.T, stack *identifierRoleStack, sessi
 }
 
 // fieldRowEnsureInterruptResponder subscribes to the agent stream control subject on the
-// stack's NATS server so interrupt requests complete deterministically and increment the
-// AgentStreamStops probe.
+// stack's NATS server so interrupt requests complete deterministically, and keeps each frame
+// Dispatch sends there in the agent-stream call log (recordAgentStreamFrame).
 func fieldRowEnsureInterruptResponder(t *testing.T, stack *identifierRoleStack, sessionID string) {
 	t.Helper()
 	c := fieldRowCacheOf(stack)
@@ -502,14 +502,12 @@ func fieldRowEnsureInterruptResponder(t *testing.T, stack *identifierRoleStack, 
 		return
 	}
 	if _, err := stack.Probes.NATSConn.Subscribe(contracts.AgentStreamControlSubject(sessionID), func(msg *natsgo.Msg) {
+		stack.Probes.recordAgentStreamFrame(msg)
 		var frame struct {
 			Type string `json:"type"`
 		}
-		if json.Unmarshal(msg.Data, &frame) == nil && frame.Type == "interrupt" {
-			stack.Probes.AgentStreamStops.Add(1)
-			if msg.Reply != "" {
-				_ = msg.Respond([]byte(`{"v":1,"outcome":"stopped","withdrawn":[]}`))
-			}
+		if json.Unmarshal(msg.Data, &frame) == nil && frame.Type == "interrupt" && msg.Reply != "" {
+			_ = msg.Respond([]byte(`{"v":1,"outcome":"stopped","withdrawn":[]}`))
 		}
 	}); err != nil {
 		t.Fatalf("%s subscribe agent stream control for %s: %v", stack.Role, sessionID, err)
