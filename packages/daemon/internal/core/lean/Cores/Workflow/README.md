@@ -43,6 +43,8 @@ An entry whose agent is busy holds its start: `await_agent` keeps the start and 
 
 The workflow core has no `Limits`: its step reads none, so no theorem takes one.
 
+The review round cap is copied but not stated. `RoundCap` is an input field (doc.go:118, `review_round_cap`, 0 meaning no cap), and doc.go:751-760 gives the rule: with `counted = Rounds - ConflictRounds` at or above `RoundCap`, `CapTold` becomes `RoundCap`, the cap's message is posted, a `pr-blocked` notice goes to Owner at every such round, and where `CapTold` changed each agent of the task's planning, implementation, testing and review steps is told. [Review.lean](Review.lean) copies that branch for branch and the Go comparison runs it, so a divergence from Go would be caught; what is missing is a theorem of the rule itself, so no proof here says the cap is told once, or that `CapTold` only rises. A reader must not take the statements below as covering it.
+
 ## The input's contracts
 
 The producer supplies an issue key without `/`. This makes the workflow notice subject injective across issue and task pairs, even if a task id contains `/`. Without that contract, `Core.workflowNoticeSubject_slash_collision` gives two different pairs with the same subject. Dispatch's issue creation checks the project key and constructs the issue key as `PROJECT-number` (`packages/envoy/internal/dispatch/api/issue_create.go:231-232,435`); the project and issue key patterns exclude `/` (`packages/contracts/src/dispatch-tools-constants.ts:130`, `packages/envoy/internal/dispatch/api/server.go:65-69`).
