@@ -15,17 +15,22 @@
 -- it refuses to decode. The way back drops the tables and takes the key off every queued start,
 -- with every daemon sharing the database stopped: what the tables held is the runner's alone, and
 -- release before has no runner.
+-- No earlier release knows the obligation and obligationGeneration keys of a queued start either,
+-- which name the episode the start the core owes belongs to, and it refuses them too, so the way
+-- back takes them off every queued start as well.
 --
 -- core_subjects holds the minted id each open obligation's episode names (migration
 -- 20261214221811, core_obligation_tables and core_obligation_points). Dropping core_subjects
 -- restarts minted at 0, so this way back must run only once that migration's way back has dropped
 -- those tables: never drop core_subjects while an open obligation remains, or a new effect would
 -- mint an id the obligation still names.
+--
 -- begin;
 -- drop table if exists core_effects;
 -- drop table if exists core_events;
 -- drop table if exists core_subjects;
 -- update outbox set payload = payload - 'owedEffect' where kind = 'supervise' and payload ? 'owedEffect';
+-- update outbox set payload = payload - 'obligation' - 'obligationGeneration' where kind = 'supervise' and (payload ? 'obligation' or payload ? 'obligationGeneration');
 -- delete from schema_version where version = 20261214120540;
 -- commit;
 create table core_subjects (

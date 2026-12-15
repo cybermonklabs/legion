@@ -5,6 +5,7 @@
 -- Way back, with all daemons sharing this database stopped: first drain or
 -- explicitly withdraw every core-owned agent wait. A previous release would
 -- otherwise give those waits to its legacy hand-on a second time.
+--
 -- begin;
 -- do $$ begin
 --   if exists (select 1 from plan_tasks where agent_wait_effect <> 0) then

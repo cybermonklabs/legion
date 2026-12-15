@@ -852,6 +852,16 @@ func applyVersion(t *testing.T, store *Store, version int) {
 	}
 }
 
+// claimStartObligationVersion is the version of 20261215013400_claim_start_obligation, which adds
+// claims.start_obligation: the store's read and write of a claim name it, so a fixture below it
+// that reads or writes a claim through the store applies it first (applyVersion).
+const claimStartObligationVersion = 20261215013400
+
+// coreAgentWaitVersion is the version of 20261215022807_core_agent_wait, which adds
+// plan_tasks.agent_wait_effect: record's reads of a plan's tasks and of an issue's running steps
+// name it, so a fixture below it that reads through record applies it first (applyVersion).
+const coreAgentWaitVersion = 20261215022807
+
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
 // now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,
 // which the releases these migrations meet raised on the row, of rows level on it the later step),
