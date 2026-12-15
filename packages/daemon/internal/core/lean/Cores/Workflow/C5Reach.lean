@@ -698,6 +698,9 @@ theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {
   have hr := waits_returnAttested (c := c) (round := round) h hs
   unfold returnWork
   dsimp only [Id.run, pure, bind]
+  -- `NoStop`: a failure no return can take back records its defect and moves on.
+  split
+  · exact waits_moveOn (by simp only [emit_tasks]; exact h) (hs.same (by simp only [emit_tasks]))
   generalize hra : returnAttested st ti c round = p at hr ⊢
   obtain ⟨returned, P⟩ := p
   dsimp only at hr ⊢
@@ -859,6 +862,11 @@ theorem ids_enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason :
     ids (enter st t mb c reason n).s.tasks = ids st.s.tasks :=
   (SettleFrame.frame_enter st t mb c reason n hf hN).1.2.2.1
 
+theorem ids_moveOn (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hN : (ids st.s.tasks).Nodup) (hti : ti < st.s.tasks.length) :
+    ids (moveOn st ti c n w).s.tasks = ids st.s.tasks :=
+  (SettleFrame.moveOn_frame st ti c n w hti hN).1.1.2.2.1
+
 set_option backward.split false in
 theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (round : Bool)
     (n : Notice) (w : StepRecord) (hN : (ids st.s.tasks).Nodup) (hti : ti < st.s.tasks.length) :
@@ -866,6 +874,12 @@ theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (re
   have hr := ids_returnAttested st ti c round hN
   unfold returnWork
   dsimp only [Id.run, pure, bind]
+  -- `NoStop`: a failure no return can take back records its defect and moves on.
+  split
+  · refine Eq.trans (ids_moveOn _ _ _ _ _ ?_ ?_) ?_
+    · simp only [emit_tasks]; exact hN
+    · simp only [emit_tasks]; exact hti
+    · simp only [emit_tasks]
   generalize hra : returnAttested st ti c round = p at hr ⊢
   obtain ⟨returned, P⟩ := p
   dsimp only at hr ⊢
@@ -888,11 +902,6 @@ theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (re
       | simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, forget_tasks, mootAgentTask_tasks'])
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr
-
-theorem ids_moveOn (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
-    (hN : (ids st.s.tasks).Nodup) (hti : ti < st.s.tasks.length) :
-    ids (moveOn st ti c n w).s.tasks = ids st.s.tasks :=
-  (SettleFrame.moveOn_frame st ti c n w hti hN).1.1.2.2.1
 
 theorem tellStuckMergeState_tasks (st : Stepping) (t : Task) (row : Row) (rd : Round) :
     (tellStuckMergeState st t row rd).s.tasks = st.s.tasks := by

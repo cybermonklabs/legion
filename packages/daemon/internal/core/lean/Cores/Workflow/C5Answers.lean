@@ -262,14 +262,17 @@ theorem await_agent_holds_start : AwaitAgentHoldsStart step := by
     · exact (hmem x hx).imp id fun h => by rw [← hwaiters]; exact h
 
 /-- C5 at a `Delivered` (`doc.go:372-373`, and "close", `doc.go:308-310`): where an owed task holds the delivered
-`Effect`, the step closes, as delivered, that task's step obligation (its subject, its episode the `Effect`) and drops
-it from `Owed`; where none holds it, the step changes nothing. -/
+`Effect`, the step closes, as delivered, that task's step obligation (its subject, its episode the `Effect`); where
+none holds it, the step changes nothing. `Owed` is the input's with exactly the tasks of that `Effect` dropped, in
+order, and no other field of the state changes but the effect counter, so a `Delivered` of one obligation discards
+no other. -/
 def DeliveredCloses (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventDelivered →
+    (stepFn s e).1.owed = s.owed.filter (·.effect != e.effect) ∧
+    (stepFn s e).1 = { s with owed := (stepFn s e).1.owed, lastEffect := (stepFn s e).1.lastEffect } ∧
     (∀ o ∈ s.owed, o.effect = e.effect →
-      (∃ f ∈ (stepFn s e).2, f.kind = EffectClose ∧ f.close.kind = ObligationStep ∧ f.close.episode = o.effect ∧
+      ∃ f ∈ (stepFn s e).2, f.kind = EffectClose ∧ f.close.kind = ObligationStep ∧ f.close.episode = o.effect ∧
         f.close.outcome = Core.Delivered ∧ f.close.subject = subjectOf s.issue o.task o.place o.role o.entry) ∧
-      ∀ o' ∈ (stepFn s e).1.owed, o'.effect ≠ e.effect) ∧
     ((∀ o ∈ s.owed, o.effect ≠ e.effect) → stepFn s e = (s, []))
 
 theorem step_delivered_eq {s : State} {e : Event} (he : e.kind = EventDelivered) :
@@ -281,14 +284,14 @@ theorem delivered_closes : DeliveredCloses step := by
   intro s e he
   rw [step_delivered_eq he, closeOwed_eq]
   dsimp only
-  refine ⟨fun o ho hoe => ⟨?_, fun o' ho' => ?_⟩, fun hno => ?_⟩
+  refine ⟨rfl, ?_, fun o ho hoe => ?_, fun hno => ?_⟩
+  · cases s
+    rfl
   · have hm : o ∈ s.owed.filter (fun o => o.effect == e.effect) := List.mem_filter.mpr ⟨ho, by simp [hoe]⟩
     obtain ⟨f, hf, hfe⟩ := emitted_mem (mk := closeOf s.issue Core.Delivered) (last := s.lastEffect) hm
     refine ⟨f, by simpa using hf, ?_⟩
     rw [hfe]
     exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-  · have := (List.mem_filter.mp ho').2
-    simpa using this
   · have hf : s.owed.filter (fun o => o.effect == e.effect) = [] :=
       List.filter_eq_nil_iff.mpr fun o ho => by simp [hno o ho]
     have hf' : s.owed.filter (fun o => !(o.effect == e.effect)) = s.owed :=
