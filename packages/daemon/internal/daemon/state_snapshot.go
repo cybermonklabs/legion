@@ -282,9 +282,13 @@ func (s *stateSnapshots) transfer(ctx context.Context, answer snapshotAnswer) {
 		return
 	}
 	body := read.Body
+	waited := false
 	if err := s.lane(ctx, seq, func(unpublished int64) {
-		s.log.Info("legion state snapshot: the body waits for the state lane to publish its rows through the body's sequence",
-			"project", s.project, "request", answer.request.ID, "seq", seq, "unpublished", unpublished)
+		if !waited {
+			waited = true
+			s.log.Info("legion state snapshot: the body waits for the state lane to publish its rows through the body's sequence",
+				"project", s.project, "request", answer.request.ID, "seq", seq, "unpublished", unpublished)
+		}
 	}); err != nil {
 		s.fail(ctx, answer, 0, err)
 		return

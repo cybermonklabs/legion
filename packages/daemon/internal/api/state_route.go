@@ -258,8 +258,8 @@ func (rs stateReads) snapshot(reading context.Context, failed string, read func(
 const observedLaneBound = (subjectforms.LegionStateRequestMaxAge - subjectforms.LegionStateSnapshotAccept) / 2
 
 // laneReadFloor is the least time the observed view gives its wait for the state lane, so a body
-// whose own read outlasted observedLaneBound is still served where the lane has settled, after one
-// read of the lane, and refused at once where it has not.
+// whose own read outlasted observedLaneBound is still served where the lane settles within it, and
+// refused within it where the lane does not.
 const laneReadFloor = time.Second
 
 // observedLaneSettled waits, where the daemon has a state lane (Options.StateLane), until the lane
@@ -285,9 +285,11 @@ func (s *server) observedLaneSettled(w http.ResponseWriter, r *http.Request, arr
 	defer cancel()
 	var lowest int64
 	err := s.stateLane(settling, seq, func(unpublished int64) {
+		if lowest == 0 {
+			s.log.Info("api: the observed view waits for the state lane to publish its rows through the body's sequence",
+				"seq", seq, "unpublished", unpublished, "bound", s.laneBound.String(), "caller", r.RemoteAddr)
+		}
 		lowest = unpublished
-		s.log.Info("api: the observed view waits for the state lane to publish its rows through the body's sequence",
-			"seq", seq, "unpublished", unpublished, "bound", s.laneBound.String(), "caller", r.RemoteAddr)
 	})
 	if err == nil {
 		return true

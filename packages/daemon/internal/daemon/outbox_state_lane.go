@@ -25,12 +25,14 @@ type stateLaneWake struct {
 
 // awaitStateLane returns once the project's state lane has published, or dropped as refused, every
 // state row at or below seq (record.Store.StateUnpublished), telling waits the lowest row still
-// unpublished once, where it has to wait at all. It reads the outbox again each time a state row's
-// run settles (stateLaneRan), not on a timer: only a settle moves the lane, and it takes the
-// channel before each read, so a settle that commits after the read still wakes it. A ctx that
-// ends first is an error naming the lowest row still unpublished.
+// unpublished each time that row changes, where it has to wait at all, so a caller that gives up
+// names the row the lane holds then. It reads the outbox again each time a state row's run settles
+// (stateLaneRan), not on a timer: only a settle moves the lane, and it takes the channel before
+// each read, so a settle that commits after the read still wakes it. A ctx that ends first is an
+// error naming the lowest row still unpublished.
 func (r *outbox) awaitStateLane(ctx context.Context, seq int64, waits func(unpublished int64)) error {
-	for first := true; ; first = false {
+	var told int64
+	for {
 		ran := r.stateLaneRuns()
 		var lowest int64
 		var unpublished bool
@@ -44,7 +46,8 @@ func (r *outbox) awaitStateLane(ctx context.Context, seq int64, waits func(unpub
 		if !unpublished || lowest > seq {
 			return nil
 		}
-		if first {
+		if lowest != told {
+			told = lowest
 			waits(lowest)
 		}
 		select {
