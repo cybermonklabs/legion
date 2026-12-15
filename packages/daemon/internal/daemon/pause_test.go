@@ -294,9 +294,8 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 		{name: "a held hook prompt due before the pause", hook: true, dueBefore: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Each case boots a daemon of its own over a database, a clock and a runtime of its own,
-			// so the cases run side by side.
-			t.Parallel()
+			// The cases run one at a time: each boots a daemon over 85 pods, and side by side four
+			// such rigs slowed each other and the target's other tests more than they overlapped.
 			const others = 84
 			r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = others + 10 })
 			// The update rounds' sweep runs beside the machines (overrides.orphanSweep), reading the

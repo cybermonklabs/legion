@@ -378,7 +378,7 @@ func (r *idleWakeRig) awaitListenerReady() {
 
 // daemonReadsWakes is whether the daemon's durable consumer of the listener's wake reports
 // (intake's wakeConsumerName) is on the listener's stream, so a report published from now on
-// reaches it.
+// reaches it. A read that fails is logged and answers false, so the caller's wait bound decides.
 func (r *idleWakeRig) daemonReadsWakes() bool {
 	r.t.Helper()
 	_, err := r.js.Consumer(context.Background(), "ENVOY_NOTIFICATIONS", "legion-go-"+r.cfg.Project+"-wake")
@@ -388,7 +388,7 @@ func (r *idleWakeRig) daemonReadsWakes() bool {
 	case errors.Is(err, jetstream.ErrConsumerNotFound):
 		return false
 	}
-	r.t.Fatalf("read the daemon's consumer of the listener's wake reports: %v", err)
+	r.t.Logf("read the daemon's consumer of the listener's wake reports: %v", err)
 	return false
 }
 
