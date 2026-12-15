@@ -5,80 +5,140 @@
   "description": "Written by ci-jobs summarize; read by ci-jobs verify, ci-jobs reread and the profile builder. Repositories, installations, runs and environments are opaque ids.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "status", "supports_enablement", "statement", "causes", "window", "percentile_rule", "delivery_basis", "command", "population", "axes", "combined_busiest_hour", "repositories", "sizes", "distinct_subjects", "retained_72h", "sweep", "evidence"],
+  "required": [
+    "schema",
+    "status",
+    "supports_enablement",
+    "statement",
+    "causes",
+    "window",
+    "percentile_rule",
+    "delivery_basis",
+    "command",
+    "population",
+    "axes",
+    "combined_busiest_hour",
+    "repositories",
+    "sizes",
+    "distinct_subjects",
+    "retained_72h",
+    "sweep",
+    "evidence"
+  ],
   "properties": {
-    "schema": {"const": "ci-inventory-v1"},
-    "status": {"enum": ["COMPLETE", "INCOMPLETE"]},
-    "supports_enablement": {"type": "boolean"},
-    "statement": {"type": "string", "minLength": 1},
-    "causes": {"type": "array", "items": {"$ref": "#/$defs/cause"}},
+    "schema": { "const": "ci-inventory-v1" },
+    "status": { "enum": ["COMPLETE", "INCOMPLETE"] },
+    "supports_enablement": { "type": "boolean" },
+    "statement": { "type": "string", "minLength": 1 },
+    "causes": { "type": "array", "items": { "$ref": "#/$defs/cause" } },
     "window": {
       "type": "object",
       "additionalProperties": false,
       "required": ["start", "end", "discovery_start", "seconds", "basis"],
       "properties": {
-        "start": {"$ref": "#/$defs/time"},
-        "end": {"$ref": "#/$defs/time"},
-        "discovery_start": {"$ref": "#/$defs/time"},
-        "seconds": {"const": 604800},
-        "basis": {"type": "string", "minLength": 1}
+        "start": { "$ref": "#/$defs/time" },
+        "end": { "$ref": "#/$defs/time" },
+        "discovery_start": { "$ref": "#/$defs/time" },
+        "seconds": { "const": 604800 },
+        "basis": { "type": "string", "minLength": 1 }
       }
     },
-    "percentile_rule": {"const": "nearest rank: sorted value at rank ceil(p*n/100)"},
-    "delivery_basis": {"type": "string", "minLength": 1},
-    "command": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+    "percentile_rule": { "const": "nearest rank: sorted value at rank ceil(p*n/100)" },
+    "delivery_basis": { "type": "string", "minLength": 1 },
+    "command": { "type": "array", "minItems": 1, "items": { "type": "string" } },
     "population": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["app_id", "source_kind", "source", "snapshot_at", "complete", "proof", "producer_proof", "snapshot_installations", "installations"],
+      "required": [
+        "app_id",
+        "source_kind",
+        "source",
+        "snapshot_at",
+        "complete",
+        "proof",
+        "producer_proof",
+        "snapshot_installations",
+        "installations"
+      ],
       "properties": {
-        "app_id": {"type": "string"},
-        "source_kind": {"enum": ["github_installation_list", "github_rate_reading"]},
-        "source": {"type": "string"},
-        "snapshot_at": {"anyOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]},
-        "complete": {"type": "boolean"},
-        "proof": {"type": "string"},
+        "app_id": { "type": "string" },
+        "source_kind": { "enum": ["github_installation_list", "github_rate_reading"] },
+        "source": { "type": "string" },
+        "snapshot_at": { "anyOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }] },
+        "complete": { "type": "boolean" },
+        "proof": { "type": "string" },
         "producer_proof": {
           "anyOf": [
-            {"type": "null"},
+            { "type": "null" },
             {
               "type": "object",
               "additionalProperties": false,
-              "required": ["producer_check", "merge_commit", "pass_head", "image_ref", "image_source", "image_revision", "compare_status", "read_at"],
+              "required": [
+                "producer_check",
+                "merge_commit",
+                "pass_head",
+                "image_ref",
+                "image_source",
+                "image_revision",
+                "compare_status",
+                "read_at"
+              ],
               "properties": {
-                "producer_check": {"type": "string"},
-                "merge_commit": {"type": "string"},
-                "pass_head": {"type": "string"},
-                "image_ref": {"type": "string"},
-                "image_source": {"type": "string"},
-                "image_revision": {"type": "string"},
-                "compare_status": {"type": "string"},
-                "read_at": {"$ref": "#/$defs/time"}
+                "producer_check": { "type": "string" },
+                "merge_commit": { "type": "string" },
+                "pass_head": { "type": "string" },
+                "image_ref": { "type": "string" },
+                "image_source": { "type": "string" },
+                "image_revision": { "type": "string" },
+                "compare_status": { "type": "string" },
+                "read_at": { "$ref": "#/$defs/time" }
               }
             }
           ]
         },
-        "snapshot_installations": {"type": "array", "items": {"$ref": "#/$defs/installation_id"}},
+        "snapshot_installations": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/installation_id" }
+        },
         "installations": {
           "type": "array",
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["id", "repositories", "excluded", "done", "uploaded_through_seq", "request_counts", "x_ratelimit_limit", "x_ratelimit_remaining", "first_answer_at", "last_answer_at", "recovery_resumed_at", "recovery_wait_until"],
+            "required": [
+              "id",
+              "repositories",
+              "excluded",
+              "done",
+              "uploaded_through_seq",
+              "request_counts",
+              "x_ratelimit_limit",
+              "x_ratelimit_remaining",
+              "first_answer_at",
+              "last_answer_at",
+              "recovery_resumed_at",
+              "recovery_wait_until"
+            ],
             "properties": {
-              "id": {"$ref": "#/$defs/installation_id"},
-              "repositories": {"type": "integer", "minimum": 0},
-              "excluded": {"type": "integer", "minimum": 0},
-              "done": {"type": "boolean"},
-              "uploaded_through_seq": {"type": "integer", "minimum": 0},
-              "request_counts": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
-              "actions_state_answers": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}},
-              "x_ratelimit_limit": {"type": "integer", "minimum": 0},
-              "x_ratelimit_remaining": {"type": "integer", "minimum": 0},
-              "first_answer_at": {"$ref": "#/$defs/optional_time"},
-              "last_answer_at": {"$ref": "#/$defs/optional_time"},
-              "recovery_resumed_at": {"$ref": "#/$defs/optional_time"},
-              "recovery_wait_until": {"$ref": "#/$defs/optional_time"}
+              "id": { "$ref": "#/$defs/installation_id" },
+              "repositories": { "type": "integer", "minimum": 0 },
+              "excluded": { "type": "integer", "minimum": 0 },
+              "done": { "type": "boolean" },
+              "uploaded_through_seq": { "type": "integer", "minimum": 0 },
+              "request_counts": {
+                "type": "object",
+                "additionalProperties": { "type": "integer", "minimum": 0 }
+              },
+              "actions_state_answers": {
+                "type": "object",
+                "additionalProperties": { "type": "integer", "minimum": 1 }
+              },
+              "x_ratelimit_limit": { "type": "integer", "minimum": 0 },
+              "x_ratelimit_remaining": { "type": "integer", "minimum": 0 },
+              "first_answer_at": { "$ref": "#/$defs/optional_time" },
+              "last_answer_at": { "$ref": "#/$defs/optional_time" },
+              "recovery_resumed_at": { "$ref": "#/$defs/optional_time" },
+              "recovery_wait_until": { "$ref": "#/$defs/optional_time" }
             }
           }
         }
@@ -87,40 +147,69 @@
     "axes": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["workflow_job.queued", "workflow_job.waiting", "workflow_job.in_progress", "workflow_job.completed", "check_run.created", "check_run.completed", "workflow_run.requested", "workflow_run.in_progress", "workflow_run.completed"],
+      "required": [
+        "workflow_job.queued",
+        "workflow_job.waiting",
+        "workflow_job.in_progress",
+        "workflow_job.completed",
+        "check_run.created",
+        "check_run.completed",
+        "workflow_run.requested",
+        "workflow_run.in_progress",
+        "workflow_run.completed"
+      ],
       "properties": {
-        "workflow_job.queued": {"$ref": "#/$defs/axis"},
-        "workflow_job.waiting": {"$ref": "#/$defs/axis"},
-        "workflow_job.in_progress": {"$ref": "#/$defs/axis"},
-        "workflow_job.completed": {"$ref": "#/$defs/axis"},
-        "check_run.created": {"$ref": "#/$defs/axis"},
-        "check_run.completed": {"$ref": "#/$defs/axis"},
-        "workflow_run.requested": {"$ref": "#/$defs/axis"},
-        "workflow_run.in_progress": {"$ref": "#/$defs/axis"},
-        "workflow_run.completed": {"$ref": "#/$defs/axis"}
+        "workflow_job.queued": { "$ref": "#/$defs/axis" },
+        "workflow_job.waiting": { "$ref": "#/$defs/axis" },
+        "workflow_job.in_progress": { "$ref": "#/$defs/axis" },
+        "workflow_job.completed": { "$ref": "#/$defs/axis" },
+        "check_run.created": { "$ref": "#/$defs/axis" },
+        "check_run.completed": { "$ref": "#/$defs/axis" },
+        "workflow_run.requested": { "$ref": "#/$defs/axis" },
+        "workflow_run.in_progress": { "$ref": "#/$defs/axis" },
+        "workflow_run.completed": { "$ref": "#/$defs/axis" }
       }
     },
-    "combined_busiest_hour": {"$ref": "#/$defs/optional_period"},
-    "repositories": {"type": "array", "items": {"$ref": "#/$defs/repository"}},
-    "sizes": {"type": "array", "minItems": 9, "maxItems": 9, "items": {"$ref": "#/$defs/size"}},
+    "combined_busiest_hour": { "$ref": "#/$defs/optional_period" },
+    "repositories": { "type": "array", "items": { "$ref": "#/$defs/repository" } },
+    "sizes": { "type": "array", "minItems": 9, "maxItems": 9, "items": { "$ref": "#/$defs/size" } },
     "stored_size_distributions": {
-      "type": "object", "additionalProperties": false,
-      "required": ["workflow_job.queued", "workflow_job.waiting", "workflow_job.in_progress", "workflow_job.completed", "check_run.created", "check_run.completed", "workflow_run.requested", "workflow_run.in_progress", "workflow_run.completed", "workflow_job", "check_run", "workflow_run"],
-      "patternProperties": {"^(workflow_job(\\.(queued|waiting|in_progress|completed))?|check_run(\\.(created|completed))?|workflow_run(\\.(requested|in_progress|completed))?)$": {"$ref": "#/$defs/distribution"}}
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workflow_job.queued",
+        "workflow_job.waiting",
+        "workflow_job.in_progress",
+        "workflow_job.completed",
+        "check_run.created",
+        "check_run.completed",
+        "workflow_run.requested",
+        "workflow_run.in_progress",
+        "workflow_run.completed",
+        "workflow_job",
+        "check_run",
+        "workflow_run"
+      ],
+      "patternProperties": {
+        "^(workflow_job(\\.(queued|waiting|in_progress|completed))?|check_run(\\.(created|completed))?|workflow_run(\\.(requested|in_progress|completed))?)$": {
+          "$ref": "#/$defs/distribution"
+        }
+      }
     },
     "framing": {
-      "type": "object", "additionalProperties": false,
+      "type": "object",
+      "additionalProperties": false,
       "required": ["version", "mark", "guid_characters", "header_fixed_bytes", "basis"],
       "properties": {
-        "version": {"const": "ci-full-topic-forward-msg-id-v1"},
-        "mark": {"const": "MODEL"},
-        "guid_characters": {"const": 36},
-        "header_fixed_bytes": {"const": 71},
-        "basis": {"type": "string", "minLength": 1},
-        "used_inputs": {"$ref": "#/$defs/used_inputs"}
+        "version": { "const": "ci-full-topic-forward-msg-id-v1" },
+        "mark": { "const": "MODEL" },
+        "guid_characters": { "const": 36 },
+        "header_fixed_bytes": { "const": 71 },
+        "basis": { "type": "string", "minLength": 1 },
+        "used_inputs": { "$ref": "#/$defs/used_inputs" }
       }
     },
-    "distinct_subjects": {"$ref": "#/$defs/statement"},
+    "distinct_subjects": { "$ref": "#/$defs/statement" },
     "retained_72h": {
       "type": "array",
       "minItems": 3,
@@ -130,23 +219,23 @@
         "additionalProperties": false,
         "required": ["kind", "messages", "bytes"],
         "properties": {
-          "kind": {"enum": ["workflow_job", "check_run", "workflow_run"]},
-          "messages": {"$ref": "#/$defs/statement"},
-          "bytes": {"$ref": "#/$defs/statement"}
+          "kind": { "enum": ["workflow_job", "check_run", "workflow_run"] },
+          "messages": { "$ref": "#/$defs/statement" },
+          "bytes": { "$ref": "#/$defs/statement" }
         }
       }
     },
-    "sweep": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/sweep"}]},
+    "sweep": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/sweep" }] },
     "evidence": {
       "type": "object",
       "additionalProperties": false,
       "required": ["population_sha256", "sweep_readings_sha256", "producer_proof_sha256", "states"],
       "properties": {
-        "used_inputs": {"$ref": "#/$defs/input_definitions"},
-        "input_sources": {"$ref": "#/$defs/data_parts"},
-        "population_sha256": {"$ref": "#/$defs/sha256"},
-        "sweep_readings_sha256": {"$ref": "#/$defs/optional_sha256"},
-        "producer_proof_sha256": {"$ref": "#/$defs/optional_sha256"},
+        "used_inputs": { "$ref": "#/$defs/input_definitions" },
+        "input_sources": { "$ref": "#/$defs/data_parts" },
+        "population_sha256": { "$ref": "#/$defs/sha256" },
+        "sweep_readings_sha256": { "$ref": "#/$defs/optional_sha256" },
+        "producer_proof_sha256": { "$ref": "#/$defs/optional_sha256" },
         "states": {
           "type": "array",
           "items": {
@@ -154,9 +243,9 @@
             "additionalProperties": false,
             "required": ["installation", "sha256", "local_seq", "parts"],
             "properties": {
-              "installation": {"$ref": "#/$defs/installation_id"},
-              "sha256": {"$ref": "#/$defs/sha256"},
-              "local_seq": {"type": "integer", "minimum": 0},
+              "installation": { "$ref": "#/$defs/installation_id" },
+              "sha256": { "$ref": "#/$defs/sha256" },
+              "local_seq": { "type": "integer", "minimum": 0 },
               "parts": {
                 "type": "array",
                 "items": {
@@ -164,10 +253,10 @@
                   "additionalProperties": false,
                   "required": ["size", "sha256", "seq_from", "seq_to"],
                   "properties": {
-                    "size": {"type": "integer", "minimum": 1, "maximum": 26214400},
-                    "sha256": {"$ref": "#/$defs/sha256"},
-                    "seq_from": {"type": "integer", "minimum": 1},
-                    "seq_to": {"type": "integer", "minimum": 1}
+                    "size": { "type": "integer", "minimum": 1, "maximum": 26214400 },
+                    "sha256": { "$ref": "#/$defs/sha256" },
+                    "seq_from": { "type": "integer", "minimum": 1 },
+                    "seq_to": { "type": "integer", "minimum": 1 }
                   }
                 }
               }
@@ -179,118 +268,165 @@
   },
   "allOf": [
     {
-      "if": {"properties": {"status": {"const": "COMPLETE"}}},
-      "then": {"properties": {"causes": {"maxItems": 0}, "supports_enablement": {"const": true}}},
-      "else": {"properties": {"causes": {"minItems": 1}, "supports_enablement": {"const": false}, "statement": {"const": "This inventory is INCOMPLETE and supports no enablement of the workflow_job subscription."}}}
+      "if": { "properties": { "status": { "const": "COMPLETE" } } },
+      "then": {
+        "properties": { "causes": { "maxItems": 0 }, "supports_enablement": { "const": true } }
+      },
+      "else": {
+        "properties": {
+          "causes": { "minItems": 1 },
+          "supports_enablement": { "const": false },
+          "statement": {
+            "const": "This inventory is INCOMPLETE and supports no enablement of the workflow_job subscription."
+          }
+        }
+      }
     }
   ],
   "$defs": {
     "used_inputs": {
       "description": "Stable references to authoritative evidence.used_inputs definitions. Archival omission is missing information, never unused.",
-      "type": "array", "uniqueItems": true,
+      "type": "array",
+      "uniqueItems": true,
       "items": {
-        "type": "object", "additionalProperties": false, "required": ["id"],
-        "properties": {"id": {"$ref": "#/$defs/input_id"}}
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": { "id": { "$ref": "#/$defs/input_id" } }
       }
     },
-    "input_id": {"type": "string", "pattern": "^input-[0-9a-f]{12}$"},
+    "input_id": { "type": "string", "pattern": "^input-[0-9a-f]{12}$" },
     "input_definitions": {
       "type": "array",
       "items": {
-        "type": "object", "additionalProperties": false,
+        "type": "object",
+        "additionalProperties": false,
         "required": ["id", "purpose", "mark", "reason"],
         "properties": {
-          "id": {"$ref": "#/$defs/input_id"},
-          "purpose": {"type": "string", "minLength": 1},
-          "mark": {"$ref": "#/$defs/mark"},
-          "reason": {"type": "string", "minLength": 1},
-          "count_use": {"type": "boolean"},
-          "timing_use": {"type": "boolean"},
-          "size_or_weight_use": {"type": "boolean"},
-          "inputs": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/input_id"}},
-          "source_count": {"type": "integer", "minimum": 0}
+          "id": { "$ref": "#/$defs/input_id" },
+          "purpose": { "type": "string", "minLength": 1 },
+          "mark": { "$ref": "#/$defs/mark" },
+          "reason": { "type": "string", "minLength": 1 },
+          "count_use": { "type": "boolean" },
+          "timing_use": { "type": "boolean" },
+          "size_or_weight_use": { "type": "boolean" },
+          "inputs": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "$ref": "#/$defs/input_id" }
+          },
+          "source_count": { "type": "integer", "minimum": 0 }
         },
         "anyOf": [
-          {"required": ["count_use"], "properties": {"count_use": {"const": true}}},
-          {"required": ["timing_use"], "properties": {"timing_use": {"const": true}}},
-          {"required": ["size_or_weight_use"], "properties": {"size_or_weight_use": {"const": true}}}
+          { "required": ["count_use"], "properties": { "count_use": { "const": true } } },
+          { "required": ["timing_use"], "properties": { "timing_use": { "const": true } } },
+          {
+            "required": ["size_or_weight_use"],
+            "properties": { "size_or_weight_use": { "const": true } }
+          }
         ]
       }
     },
     "data_parts": {
       "type": "array",
       "items": {
-        "type": "object", "additionalProperties": false,
+        "type": "object",
+        "additionalProperties": false,
         "required": ["path", "bytes", "rows", "sha256"],
         "properties": {
-          "path": {"type": "string", "pattern": "^[a-zA-Z0-9_.-]+\\.jsonl\\.gz$"},
-          "bytes": {"type": "integer", "minimum": 1, "maximum": 26214400},
-          "rows": {"type": "integer", "minimum": 1},
-          "sha256": {"$ref": "#/$defs/sha256"}
+          "path": { "type": "string", "pattern": "^[a-zA-Z0-9_.-]+\\.jsonl\\.gz$" },
+          "bytes": { "type": "integer", "minimum": 1, "maximum": 26214400 },
+          "rows": { "type": "integer", "minimum": 1 },
+          "sha256": { "$ref": "#/$defs/sha256" }
         }
       }
     },
     "weighted_statistics": {
-      "type": "object", "additionalProperties": false, "required": ["mean", "p50", "max"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mean", "p50", "max"],
       "properties": {
-        "mean": {"type": ["number", "null"], "exclusiveMinimum": 0},
-        "p50": {"type": ["integer", "null"], "minimum": 1},
-        "max": {"type": ["integer", "null"], "minimum": 1}
+        "mean": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "p50": { "type": ["integer", "null"], "minimum": 1 },
+        "max": { "type": ["integer", "null"], "minimum": 1 }
       }
     },
     "size_population": {
-      "type": "object", "additionalProperties": false,
-      "required": ["repository", "component", "action", "messages", "source_records", "sampled_messages", "template_messages", "mark", "basis"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "component",
+        "action",
+        "messages",
+        "source_records",
+        "sampled_messages",
+        "template_messages",
+        "mark",
+        "basis"
+      ],
       "properties": {
-        "repository": {"$ref": "#/$defs/repository_id"},
-        "component": {"type": "string", "minLength": 1},
-        "action": {"type": "string", "minLength": 1},
-        "messages": {"$ref": "#/$defs/count"},
-        "source_records": {"type": "integer", "minimum": 0},
-        "sampled_messages": {"$ref": "#/$defs/count"},
-        "template_messages": {"$ref": "#/$defs/count"},
-        "mark": {"$ref": "#/$defs/mark"},
-        "basis": {"type": "string", "minLength": 1},
-        "used_inputs": {"$ref": "#/$defs/used_inputs"}
+        "repository": { "$ref": "#/$defs/repository_id" },
+        "component": { "type": "string", "minLength": 1 },
+        "action": { "type": "string", "minLength": 1 },
+        "messages": { "$ref": "#/$defs/count" },
+        "source_records": { "type": "integer", "minimum": 0 },
+        "sampled_messages": { "$ref": "#/$defs/count" },
+        "template_messages": { "$ref": "#/$defs/count" },
+        "mark": { "$ref": "#/$defs/mark" },
+        "basis": { "type": "string", "minLength": 1 },
+        "used_inputs": { "$ref": "#/$defs/used_inputs" }
       }
     },
     "distribution": {
-      "type": "object", "additionalProperties": false,
-      "required": ["kind", "action", "messages", "source_records", "statistics", "mark", "basis", "populations", "omissions", "parts"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "action",
+        "messages",
+        "source_records",
+        "statistics",
+        "mark",
+        "basis",
+        "populations",
+        "omissions",
+        "parts"
+      ],
       "properties": {
-        "kind": {"enum": ["workflow_job", "check_run", "workflow_run"]},
-        "action": {"type": "string"},
-        "messages": {"$ref": "#/$defs/count"},
-        "source_records": {"type": "integer", "minimum": 0},
-        "statistics": {"$ref": "#/$defs/weighted_statistics"},
-        "mark": {"$ref": "#/$defs/mark"},
-        "basis": {"type": "string", "minLength": 1},
-        "used_inputs": {"$ref": "#/$defs/used_inputs"},
-        "populations": {"type": "array", "items": {"$ref": "#/$defs/size_population"}},
-        "omissions": {"type": "array", "items": {"type": "string", "minLength": 1}},
-        "parts": {"$ref": "#/$defs/data_parts"}
+        "kind": { "enum": ["workflow_job", "check_run", "workflow_run"] },
+        "action": { "type": "string" },
+        "messages": { "$ref": "#/$defs/count" },
+        "source_records": { "type": "integer", "minimum": 0 },
+        "statistics": { "$ref": "#/$defs/weighted_statistics" },
+        "mark": { "$ref": "#/$defs/mark" },
+        "basis": { "type": "string", "minLength": 1 },
+        "used_inputs": { "$ref": "#/$defs/used_inputs" },
+        "populations": { "type": "array", "items": { "$ref": "#/$defs/size_population" } },
+        "omissions": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "parts": { "$ref": "#/$defs/data_parts" }
       }
     },
-    "time": {"type": "string", "format": "date-time", "minLength": 20},
-    "optional_time": {"anyOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]},
-    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-    "optional_sha256": {"type": "string", "pattern": "^([0-9a-f]{64})?$"},
-    "mark": {"enum": ["MEASURED", "MODEL"]},
-    "count": {"type": "number", "minimum": 0},
-    "installation_id": {"type": "string", "pattern": "^installation-[0-9a-f]{12}$"},
-    "repository_id": {"type": "string", "pattern": "^repository-[0-9a-f]{12}$"},
-    "run_id": {"type": "string", "pattern": "^run-[0-9a-f]{12}$"},
-    "environment_id": {"type": "string", "pattern": "^environment-[0-9a-f]{12}$"},
+    "time": { "type": "string", "format": "date-time", "minLength": 20 },
+    "optional_time": { "anyOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }] },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "optional_sha256": { "type": "string", "pattern": "^([0-9a-f]{64})?$" },
+    "mark": { "enum": ["MEASURED", "MODEL"] },
+    "count": { "type": "number", "minimum": 0 },
+    "installation_id": { "type": "string", "pattern": "^installation-[0-9a-f]{12}$" },
+    "repository_id": { "type": "string", "pattern": "^repository-[0-9a-f]{12}$" },
+    "run_id": { "type": "string", "pattern": "^run-[0-9a-f]{12}$" },
+    "environment_id": { "type": "string", "pattern": "^environment-[0-9a-f]{12}$" },
     "cause": {
       "type": "object",
       "additionalProperties": false,
       "required": ["code", "detail"],
       "properties": {
-        "code": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
-        "detail": {"type": "string", "minLength": 1},
-        "installation": {"$ref": "#/$defs/installation_id"},
-        "repository": {"$ref": "#/$defs/repository_id"},
-        "seq": {"type": "integer", "minimum": 1}
+        "code": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+        "detail": { "type": "string", "minLength": 1 },
+        "installation": { "$ref": "#/$defs/installation_id" },
+        "repository": { "$ref": "#/$defs/repository_id" },
+        "seq": { "type": "integer", "minimum": 1 }
       }
     },
     "period": {
@@ -298,82 +434,127 @@
       "additionalProperties": false,
       "required": ["start", "count", "per_second"],
       "properties": {
-        "start": {"$ref": "#/$defs/time"},
-        "count": {"type": "number", "exclusiveMinimum": 0},
-        "per_second": {"type": "number", "exclusiveMinimum": 0}
+        "start": { "$ref": "#/$defs/time" },
+        "count": { "type": "number", "exclusiveMinimum": 0 },
+        "per_second": { "type": "number", "exclusiveMinimum": 0 }
       }
     },
-    "optional_period": {"anyOf": [{"$ref": "#/$defs/period"}, {"type": "null"}]},
+    "optional_period": { "anyOf": [{ "$ref": "#/$defs/period" }, { "type": "null" }] },
     "window": {
       "type": "object",
       "additionalProperties": false,
       "required": ["from", "to"],
-      "properties": {"from": {"$ref": "#/$defs/time"}, "to": {"$ref": "#/$defs/time"}}
+      "properties": { "from": { "$ref": "#/$defs/time" }, "to": { "$ref": "#/$defs/time" } }
     },
-    "daily": {"type": "array", "minItems": 7, "maxItems": 7, "items": {"$ref": "#/$defs/count"}},
+    "daily": {
+      "type": "array",
+      "minItems": 7,
+      "maxItems": 7,
+      "items": { "$ref": "#/$defs/count" }
+    },
     "component": {
       "type": "object",
       "additionalProperties": false,
       "required": ["name", "count", "records", "count_mark", "timing_mark", "basis", "source"],
       "properties": {
-        "used_inputs": {"$ref": "#/$defs/used_inputs"},
-        "name": {"type": "string", "minLength": 1},
-        "count": {"$ref": "#/$defs/count"},
-        "records": {"type": "integer", "minimum": 0},
-        "count_mark": {"$ref": "#/$defs/mark"},
-        "timing_mark": {"$ref": "#/$defs/mark"},
-        "basis": {"type": "string", "minLength": 1},
-        "source": {"type": "string", "minLength": 1}
+        "used_inputs": { "$ref": "#/$defs/used_inputs" },
+        "name": { "type": "string", "minLength": 1 },
+        "count": { "$ref": "#/$defs/count" },
+        "records": { "type": "integer", "minimum": 0 },
+        "count_mark": { "$ref": "#/$defs/mark" },
+        "timing_mark": { "$ref": "#/$defs/mark" },
+        "basis": { "type": "string", "minLength": 1 },
+        "source": { "type": "string", "minLength": 1 }
       }
     },
     "axis": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "action", "total", "mark", "window", "source", "command", "mean_per_second", "peak_hour", "busiest_minute", "one_times_per_second", "one_times_basis", "daily", "hourly", "components"],
+      "required": [
+        "kind",
+        "action",
+        "total",
+        "mark",
+        "window",
+        "source",
+        "command",
+        "mean_per_second",
+        "peak_hour",
+        "busiest_minute",
+        "one_times_per_second",
+        "one_times_basis",
+        "daily",
+        "hourly",
+        "components"
+      ],
       "properties": {
-        "used_inputs": {"$ref": "#/$defs/used_inputs"},
-        "kind": {"enum": ["workflow_job", "check_run", "workflow_run"]},
-        "action": {"type": "string", "minLength": 1},
-        "total": {"$ref": "#/$defs/count"},
-        "mark": {"$ref": "#/$defs/mark"},
-        "window": {"$ref": "#/$defs/window"},
-        "source": {"type": "string", "minLength": 1},
-        "command": {"type": "string", "minLength": 1},
-        "mean_per_second": {"$ref": "#/$defs/count"},
-        "peak_hour": {"$ref": "#/$defs/optional_period"},
-        "busiest_minute": {"$ref": "#/$defs/optional_period"},
-        "one_times_per_second": {"anyOf": [{"$ref": "#/$defs/count"}, {"type": "null"}]},
-        "one_times_basis": {"type": "string", "minLength": 1},
-        "daily": {"$ref": "#/$defs/daily"},
-        "hourly": {"type": "array", "minItems": 168, "maxItems": 168, "items": {"$ref": "#/$defs/count"}},
-        "components": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/component"}}
+        "used_inputs": { "$ref": "#/$defs/used_inputs" },
+        "kind": { "enum": ["workflow_job", "check_run", "workflow_run"] },
+        "action": { "type": "string", "minLength": 1 },
+        "total": { "$ref": "#/$defs/count" },
+        "mark": { "$ref": "#/$defs/mark" },
+        "window": { "$ref": "#/$defs/window" },
+        "source": { "type": "string", "minLength": 1 },
+        "command": { "type": "string", "minLength": 1 },
+        "mean_per_second": { "$ref": "#/$defs/count" },
+        "peak_hour": { "$ref": "#/$defs/optional_period" },
+        "busiest_minute": { "$ref": "#/$defs/optional_period" },
+        "one_times_per_second": { "anyOf": [{ "$ref": "#/$defs/count" }, { "type": "null" }] },
+        "one_times_basis": { "type": "string", "minLength": 1 },
+        "daily": { "$ref": "#/$defs/daily" },
+        "hourly": {
+          "type": "array",
+          "minItems": 168,
+          "maxItems": 168,
+          "items": { "$ref": "#/$defs/count" }
+        },
+        "components": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/component" } }
       }
     },
     "repository": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "installation", "excluded", "read", "runs", "run_attempts", "approval_entries", "axes", "copies", "deployment_refusals", "waiting_models"],
+      "required": [
+        "id",
+        "installation",
+        "excluded",
+        "read",
+        "runs",
+        "run_attempts",
+        "approval_entries",
+        "axes",
+        "copies",
+        "deployment_refusals",
+        "waiting_models"
+      ],
       "properties": {
-        "id": {"$ref": "#/$defs/repository_id"},
-        "installation": {"$ref": "#/$defs/installation_id"},
-        "excluded": {"type": "boolean"},
-        "read": {"enum": ["read", "incomplete", "unreadable", "excluded"]},
-        "runs": {"type": "integer", "minimum": 0},
-        "run_attempts": {"type": "integer", "minimum": 0},
-        "approval_entries": {"type": "integer", "minimum": 0},
+        "id": { "$ref": "#/$defs/repository_id" },
+        "installation": { "$ref": "#/$defs/installation_id" },
+        "excluded": { "type": "boolean" },
+        "read": { "enum": ["read", "incomplete", "unreadable", "excluded"] },
+        "runs": { "type": "integer", "minimum": 0 },
+        "run_attempts": { "type": "integer", "minimum": 0 },
+        "approval_entries": { "type": "integer", "minimum": 0 },
         "axes": {
           "type": "object",
           "additionalProperties": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["total", "daily", "mean_per_second", "peak_hour", "busiest_minute", "components"],
+            "required": [
+              "total",
+              "daily",
+              "mean_per_second",
+              "peak_hour",
+              "busiest_minute",
+              "components"
+            ],
             "properties": {
-              "used_inputs": {"$ref": "#/$defs/used_inputs"},
-              "total": {"$ref": "#/$defs/count"},
-              "daily": {"$ref": "#/$defs/daily"},
-              "mean_per_second": {"$ref": "#/$defs/count"},
-              "peak_hour": {"$ref": "#/$defs/optional_period"},
-              "busiest_minute": {"$ref": "#/$defs/optional_period"},
+              "used_inputs": { "$ref": "#/$defs/used_inputs" },
+              "total": { "$ref": "#/$defs/count" },
+              "daily": { "$ref": "#/$defs/daily" },
+              "mean_per_second": { "$ref": "#/$defs/count" },
+              "peak_hour": { "$ref": "#/$defs/optional_period" },
+              "busiest_minute": { "$ref": "#/$defs/optional_period" },
               "components": {
                 "type": "object",
                 "additionalProperties": {
@@ -381,11 +562,11 @@
                   "additionalProperties": false,
                   "required": ["total", "daily", "records", "count_mark"],
                   "properties": {
-                    "used_inputs": {"$ref": "#/$defs/used_inputs"},
-                    "total": {"$ref": "#/$defs/count"},
-                    "daily": {"$ref": "#/$defs/daily"},
-                    "records": {"type": "integer", "minimum": 0},
-                    "count_mark": {"$ref": "#/$defs/mark"}
+                    "used_inputs": { "$ref": "#/$defs/used_inputs" },
+                    "total": { "$ref": "#/$defs/count" },
+                    "daily": { "$ref": "#/$defs/daily" },
+                    "records": { "type": "integer", "minimum": 0 },
+                    "count_mark": { "$ref": "#/$defs/mark" }
                   }
                 }
               }
@@ -394,18 +575,25 @@
         },
         "copies": {
           "anyOf": [
-            {"type": "null"},
+            { "type": "null" },
             {
               "type": "object",
               "additionalProperties": false,
-              "required": ["frame_heads", "sampled_heads", "weight", "other_app_records", "model", "known_losses"],
+              "required": [
+                "frame_heads",
+                "sampled_heads",
+                "weight",
+                "other_app_records",
+                "model",
+                "known_losses"
+              ],
               "properties": {
-                "frame_heads": {"type": "integer", "minimum": 0},
-                "sampled_heads": {"type": "integer", "minimum": 0, "maximum": 200},
-                "weight": {"anyOf": [{"type": "number", "minimum": 1}, {"type": "null"}]},
-                "other_app_records": {"type": "integer", "minimum": 0},
-                "model": {"type": "string", "minLength": 1},
-                "known_losses": {"type": "integer", "minimum": 0}
+                "frame_heads": { "type": "integer", "minimum": 0 },
+                "sampled_heads": { "type": "integer", "minimum": 0, "maximum": 200 },
+                "weight": { "anyOf": [{ "type": "number", "minimum": 1 }, { "type": "null" }] },
+                "other_app_records": { "type": "integer", "minimum": 0 },
+                "model": { "type": "string", "minLength": 1 },
+                "known_losses": { "type": "integer", "minimum": 0 }
               }
             }
           ]
@@ -415,15 +603,23 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["purpose", "environment", "seq", "status", "cause", "message", "accepted_permissions"],
+            "required": [
+              "purpose",
+              "environment",
+              "seq",
+              "status",
+              "cause",
+              "message",
+              "accepted_permissions"
+            ],
             "properties": {
-              "purpose": {"enum": ["deployments", "deployment-statuses"]},
-              "environment": {"$ref": "#/$defs/environment_id"},
-              "seq": {"type": "integer", "minimum": 1},
-              "status": {"type": "integer"},
-              "cause": {"type": "string", "minLength": 1},
-              "message": {"type": "string"},
-              "accepted_permissions": {"type": "string"}
+              "purpose": { "enum": ["deployments", "deployment-statuses"] },
+              "environment": { "$ref": "#/$defs/environment_id" },
+              "seq": { "type": "integer", "minimum": 1 },
+              "status": { "type": "integer" },
+              "cause": { "type": "string", "minLength": 1 },
+              "message": { "type": "string" },
+              "accepted_permissions": { "type": "string" }
             }
           }
         },
@@ -432,16 +628,27 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["run", "environment", "field", "at", "in_window", "reason", "count_mark", "timing_mark"],
+            "required": [
+              "run",
+              "environment",
+              "field",
+              "at",
+              "in_window",
+              "reason",
+              "count_mark",
+              "timing_mark"
+            ],
             "properties": {
-              "run": {"$ref": "#/$defs/run_id"},
-              "environment": {"$ref": "#/$defs/environment_id"},
-              "field": {"enum": ["deployment.created_at", "run.run_started_at", "run.created_at"]},
-              "at": {"$ref": "#/$defs/time"},
-              "in_window": {"type": "boolean"},
-              "reason": {"type": "string", "minLength": 1},
-              "count_mark": {"const": "MODEL"},
-              "timing_mark": {"const": "MODEL"}
+              "run": { "$ref": "#/$defs/run_id" },
+              "environment": { "$ref": "#/$defs/environment_id" },
+              "field": {
+                "enum": ["deployment.created_at", "run.run_started_at", "run.created_at"]
+              },
+              "at": { "$ref": "#/$defs/time" },
+              "in_window": { "type": "boolean" },
+              "reason": { "type": "string", "minLength": 1 },
+              "count_mark": { "const": "MODEL" },
+              "timing_mark": { "const": "MODEL" }
             }
           }
         }
@@ -452,28 +659,41 @@
       "additionalProperties": false,
       "required": ["n", "mean", "p50", "p99", "max"],
       "properties": {
-        "n": {"type": "integer", "minimum": 0},
-        "mean": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
-        "p50": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
-        "p99": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
-        "max": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]}
+        "n": { "type": "integer", "minimum": 0 },
+        "mean": { "anyOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }] },
+        "p50": { "anyOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }] },
+        "p99": { "anyOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }] },
+        "max": { "anyOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }] }
       }
     },
     "size": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "action", "mark", "template", "basis", "body", "stored", "stored_mark", "stored_basis"],
+      "required": [
+        "kind",
+        "action",
+        "mark",
+        "template",
+        "basis",
+        "body",
+        "stored",
+        "stored_mark",
+        "stored_basis"
+      ],
       "properties": {
-        "used_inputs": {"$ref": "#/$defs/used_inputs"},
-        "kind": {"enum": ["workflow_job", "check_run", "workflow_run"]},
-        "action": {"type": "string", "minLength": 1},
-        "mark": {"const": "MODEL"},
-        "template": {"type": "string", "pattern": "^octokit/webhooks@[0-9a-f]{40}:payload-examples/"},
-        "basis": {"type": "string", "minLength": 1},
-        "body": {"$ref": "#/$defs/triple"},
-        "stored": {"$ref": "#/$defs/triple"},
-        "stored_mark": {"const": "MODEL"},
-        "stored_basis": {"type": "string", "minLength": 1}
+        "used_inputs": { "$ref": "#/$defs/used_inputs" },
+        "kind": { "enum": ["workflow_job", "check_run", "workflow_run"] },
+        "action": { "type": "string", "minLength": 1 },
+        "mark": { "const": "MODEL" },
+        "template": {
+          "type": "string",
+          "pattern": "^octokit/webhooks@[0-9a-f]{40}:payload-examples/"
+        },
+        "basis": { "type": "string", "minLength": 1 },
+        "body": { "$ref": "#/$defs/triple" },
+        "stored": { "$ref": "#/$defs/triple" },
+        "stored_mark": { "const": "MODEL" },
+        "stored_basis": { "type": "string", "minLength": 1 }
       }
     },
     "statement": {
@@ -481,10 +701,10 @@
       "additionalProperties": false,
       "required": ["value", "mark", "basis"],
       "properties": {
-        "used_inputs": {"$ref": "#/$defs/used_inputs"},
-        "value": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
-        "mark": {"$ref": "#/$defs/mark"},
-        "basis": {"type": "string", "minLength": 1}
+        "used_inputs": { "$ref": "#/$defs/used_inputs" },
+        "value": { "anyOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }] },
+        "mark": { "$ref": "#/$defs/mark" },
+        "basis": { "type": "string", "minLength": 1 }
       }
     },
     "reading": {
@@ -492,12 +712,12 @@
       "additionalProperties": false,
       "required": ["value", "mark", "window", "source", "command", "basis"],
       "properties": {
-        "value": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
-        "mark": {"$ref": "#/$defs/mark"},
-        "window": {"$ref": "#/$defs/window"},
-        "source": {"type": "string", "minLength": 1},
-        "command": {"type": "string"},
-        "basis": {"type": "string", "minLength": 1}
+        "value": { "anyOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }] },
+        "mark": { "$ref": "#/$defs/mark" },
+        "window": { "$ref": "#/$defs/window" },
+        "source": { "type": "string", "minLength": 1 },
+        "command": { "type": "string" },
+        "basis": { "type": "string", "minLength": 1 }
       }
     },
     "rates": {
@@ -505,51 +725,79 @@
       "additionalProperties": false,
       "required": ["writes", "list_requests", "redelivery_requests"],
       "properties": {
-        "writes": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
-        "list_requests": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
-        "redelivery_requests": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]}
+        "writes": { "anyOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }] },
+        "list_requests": { "anyOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }] },
+        "redelivery_requests": { "anyOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }] }
       }
     },
     "sweep": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["readings_sha256", "complete", "summary_sweeps", "failed_sweeps", "summary_request_lower", "summary_request_upper", "summary_range", "busiest_summary_request_upper", "sweep_request_cap", "failed_requests", "failed_model_share_percent", "redelivery_requests", "profile_redelivery_basis", "failure_share", "relay_deliveries", "writes", "list_requests", "mean_gap_seconds", "mean_per_second", "busiest_hour", "one_times_basis"],
+      "required": [
+        "readings_sha256",
+        "complete",
+        "summary_sweeps",
+        "failed_sweeps",
+        "summary_request_lower",
+        "summary_request_upper",
+        "summary_range",
+        "busiest_summary_request_upper",
+        "sweep_request_cap",
+        "failed_requests",
+        "failed_model_share_percent",
+        "redelivery_requests",
+        "profile_redelivery_basis",
+        "failure_share",
+        "relay_deliveries",
+        "writes",
+        "list_requests",
+        "mean_gap_seconds",
+        "mean_per_second",
+        "busiest_hour",
+        "one_times_basis"
+      ],
       "properties": {
-        "readings_sha256": {"$ref": "#/$defs/sha256"},
-        "complete": {"type": "boolean"},
-        "summary_sweeps": {"type": "integer", "minimum": 0},
-        "failed_sweeps": {"type": "integer", "minimum": 0},
-        "summary_request_lower": {"$ref": "#/$defs/count"},
-        "summary_request_upper": {"$ref": "#/$defs/count"},
-        "summary_range": {"$ref": "#/$defs/reading"},
-        "busiest_summary_request_upper": {"anyOf": [{"$ref": "#/$defs/count"}, {"type": "null"}]},
-        "sweep_request_cap": {"type": "integer", "minimum": 0},
-        "failed_requests": {"$ref": "#/$defs/reading"},
-        "failed_model_share_percent": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 100}, {"type": "null"}]},
-        "redelivery_requests": {"$ref": "#/$defs/reading"},
-        "profile_redelivery_basis": {"type": "string", "minLength": 1},
-        "failure_share": {"$ref": "#/$defs/reading"},
-        "relay_deliveries": {"$ref": "#/$defs/reading"},
-        "writes": {"$ref": "#/$defs/reading"},
-        "list_requests": {"$ref": "#/$defs/reading"},
-        "mean_gap_seconds": {"anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"type": "null"}]},
-        "mean_per_second": {"$ref": "#/$defs/rates"},
+        "readings_sha256": { "$ref": "#/$defs/sha256" },
+        "complete": { "type": "boolean" },
+        "summary_sweeps": { "type": "integer", "minimum": 0 },
+        "failed_sweeps": { "type": "integer", "minimum": 0 },
+        "summary_request_lower": { "$ref": "#/$defs/count" },
+        "summary_request_upper": { "$ref": "#/$defs/count" },
+        "summary_range": { "$ref": "#/$defs/reading" },
+        "busiest_summary_request_upper": {
+          "anyOf": [{ "$ref": "#/$defs/count" }, { "type": "null" }]
+        },
+        "sweep_request_cap": { "type": "integer", "minimum": 0 },
+        "failed_requests": { "$ref": "#/$defs/reading" },
+        "failed_model_share_percent": {
+          "anyOf": [{ "type": "number", "minimum": 0, "maximum": 100 }, { "type": "null" }]
+        },
+        "redelivery_requests": { "$ref": "#/$defs/reading" },
+        "profile_redelivery_basis": { "type": "string", "minLength": 1 },
+        "failure_share": { "$ref": "#/$defs/reading" },
+        "relay_deliveries": { "$ref": "#/$defs/reading" },
+        "writes": { "$ref": "#/$defs/reading" },
+        "list_requests": { "$ref": "#/$defs/reading" },
+        "mean_gap_seconds": {
+          "anyOf": [{ "type": "number", "exclusiveMinimum": 0 }, { "type": "null" }]
+        },
+        "mean_per_second": { "$ref": "#/$defs/rates" },
         "busiest_hour": {
           "anyOf": [
-            {"type": "null"},
+            { "type": "null" },
             {
               "type": "object",
               "additionalProperties": false,
               "required": ["readings_sha256", "window", "per_second"],
               "properties": {
-                "readings_sha256": {"$ref": "#/$defs/sha256"},
-                "window": {"$ref": "#/$defs/window"},
-                "per_second": {"$ref": "#/$defs/rates"}
+                "readings_sha256": { "$ref": "#/$defs/sha256" },
+                "window": { "$ref": "#/$defs/window" },
+                "per_second": { "$ref": "#/$defs/rates" }
               }
             }
           ]
         },
-        "one_times_basis": {"type": "string", "minLength": 1}
+        "one_times_basis": { "type": "string", "minLength": 1 }
       }
     }
   }
