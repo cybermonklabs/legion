@@ -1755,6 +1755,9 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "The daemon keeps the pod of LEGION-209 (pod pod-uid). No path of the pod can read its workspace, so the idle release cannot show that it holds no work. The daemon does not read this pod again on a timer."},
 		{Kind: HookPromptUndeliveredNotice, Role: claim.RoleArchitect,
 			Reason: "Legion hook back-to-implementing's prompt to the implementer of LEGION-208 was not delivered, because the implementer's claim is failed."},
+		{Kind: BacklogSaveFailedNotice, Role: claim.RoleArchitect,
+			Reason: "LEGION-208 is backlog, and its work is not safe on origin: the pod holds a commit no branch on origin holds. Its pod stays, and the daemon tries again. " +
+				"Push the work it names, or ask a person to move LEGION-208 to todo"},
 		{Kind: BranchRefusedNotice, Role: claim.RoleArchitect,
 			Reason: "Legion could not create branch legion/LEGION-208 on GitHub, and this create is not retried. The refusal is forbidden. " +
 				"The error of the write, in quotes, is: \"GitHub answered POST /git/refs with 403\". The issue's next branch row — its first " +
