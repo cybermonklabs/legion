@@ -108,7 +108,7 @@ func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce
 				now := clk.Now()
 				passed := max(armed, int64(now.Sub(start)/tick))
 				armed = 0
-				count, next, ok := z.pass(pub, logger, now.UnixMilli())
+				count, next, ok := z.pass(ctx, pub, logger, now.UnixMilli())
 				backlog.observe(count, logger)
 				if ok {
 					arm(max(passed+1, gridIndexAtOrAfter(clk.Now(), start, tick, next)))
@@ -465,10 +465,11 @@ func newSummarizer(store *Store, debounce time.Duration) *summarizer {
 // attempted record at now so the next pass looks at it again. A row whose record the bucket's MaxAge
 // has expired reads as no row (Store.cached). Filing a record it holds past heldAfter logs what
 // holds it, once (oweHeldLocked), after the pass's verify waits and settlements (logOwed), since
-// each line reads its record from the bucket. It returns how many records it holds
-// back (verdictHeld) and, when the queue or a verify wait is not empty, the earliest millisecond it
-// has to run again.
-func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (held int, next int64, ok bool) {
+// each line reads its record from the bucket. Each request it writes or deletes is sent within ctx,
+// the summary loop's (askOwedReads, ask, dropWait), so the loop's end ends a write in flight. It
+// returns how many records it holds back (verdictHeld) and, when the queue or a verify wait is not
+// empty, the earliest millisecond it has to run again.
+func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Logger, now int64) (held int, next int64, ok bool) {
 	z.mu.Lock()
 	keys, reset := z.store.takeChanges()
 	if reset {
@@ -498,7 +499,7 @@ func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (hel
 	sort.Strings(waits)
 	for _, key := range waits {
 		if wait, waiting := z.waitOf(key); waiting {
-			z.checkVerify(pub, logger, key, wait, now)
+			z.checkVerify(ctx, pub, logger, key, wait, now)
 		}
 	}
 
@@ -510,7 +511,7 @@ func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (hel
 		if !attempt {
 			continue
 		}
-		z.settle(pub, logger, key, st, now)
+		z.settle(ctx, pub, logger, key, st, now)
 		z.mu.Lock()
 		delete(z.held, key)
 		z.queue.set(key, now)
@@ -518,7 +519,7 @@ func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (hel
 	}
 
 	z.logOwed(logger)
-	z.askOwedReads(logger, now)
+	z.askOwedReads(ctx, logger, now)
 	z.mu.Lock()
 	defer z.mu.Unlock()
 	if z.queue.Len() > 0 {
@@ -699,7 +700,7 @@ func logHeld(logger *logging.Logger, line owedLine, st State) {
 // identity through renewal (RenewSettlement); a reclaimed claim moves to a new generation.
 // New verify claims wait for Dispatch's answer (ask, checkVerify), except that an already-verified
 // snapshot can settle again without a request after a marked merge-window run (resettles).
-func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, cached cachedRecord, now int64) {
+func (z *summarizer) settle(ctx context.Context, pub Publisher, logger *logging.Logger, key string, cached cachedRecord, now int64) {
 	store, debounce := z.store, z.debounce
 	hash := cached.Hash()
 	if cached.Claim != nil {
@@ -711,7 +712,7 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 				return
 			}
 			if taken {
-				z.ask(logger, key, state.head(), now, waitFor(state, now))
+				z.ask(ctx, logger, key, state.head(), now, waitFor(state, now))
 			}
 			return
 		}
@@ -723,7 +724,7 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 				return
 			}
 			if renewed {
-				z.publishClaim(pub, logger, key, state, now)
+				z.publishClaim(ctx, pub, logger, key, state, now)
 				return
 			}
 		}
@@ -745,14 +746,14 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 	if !claimed {
 		return
 	}
-	z.publishClaim(pub, logger, key, state, now)
+	z.publishClaim(ctx, pub, logger, key, state, now)
 }
 
 // publishClaim waits only where the claim's durable Verify field requires it. ClaimSettlement
 // leaves it false when the snapshot is already verified and only the merge-window run changed.
-func (z *summarizer) publishClaim(pub Publisher, logger *logging.Logger, key string, state State, now int64) {
+func (z *summarizer) publishClaim(ctx context.Context, pub Publisher, logger *logging.Logger, key string, state State, now int64) {
 	if state.Claim.Verify {
-		z.ask(logger, key, state.head(), now, waitFor(state, now))
+		z.ask(ctx, logger, key, state.head(), now, waitFor(state, now))
 		return
 	}
 	z.publish(pub, logger, key, state.SHA, state.Generation, state.Hash(), state.Claim.ClaimedAt, 0, now)

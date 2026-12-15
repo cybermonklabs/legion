@@ -3,23 +3,22 @@
 # stack's Postgres log, in the job's own log where a reader of a failed row looks first, and copied
 # into the one record directory the upload after it takes. A stack's Postgres log
 # (`worker-<n>/postgres.log` of the run directory, e2e/harness-postgres.ts) holds every reset's own
-# lines, `reset: <phase> …` with each phase's time and the rows each table held (e2e/seed.ts), and
+# lines, `reset: <phase> …` with each phase's time and the rows each table held (e2e/reset.ts), and
 # the plan auto_explain wrote of any statement of a reset that ran slow; the shard leg keeps its
 # run's logs whether it passed or not (DISPATCH_E2E_KEEP_LOGS, dispatch-browser-shard-suite.sh), so
 # the record holds them for a green leg too.
 #
-# Who runs it: the step "What the run left behind" of .github/workflows/dispatch-browser.yaml's
-# shard job; .github/ci-notes/dispatch-browser.md#what-the-shard-job-collects-after-a-run says why
-# it runs on every leg and not on a failed one alone. It takes
-# no argument: $RUNNER_TEMP is where the browser step before it wrote the run directory, the
-# sampler's two files and the store's log.
-# The runner sets $RUNNER_TEMP for every step.
+# dispatch-browser-shard-suite.sh runs this during target cleanup, after stopping its own
+# file store. $RUNNER_TEMP is that target's private runtime directory, holding the stacks,
+# sampler files, weed.log and weed.pid (PID and start ticks, diagnostic only after the run).
+# The wrapper then moves the record into Bazel's cached test outputs; workflow upload steps
+# restore that record rather than collecting live job files.
 #
 # The alone job's step of this name is .github/scripts/dispatch-browser-alone-record.sh, a
 # script of its own: no file store runs on that job's machine, so it collects no store log.
 #
 # Run from anywhere, with $RUNNER_TEMP set: .github/scripts/dispatch-browser-shard-record.sh
-# CI runs it in dispatch-browser.yaml's shard job, at the step "What the run left behind".
+# The wrapper calls it after a failed run as well as after a successful run.
 set -euo pipefail
 
 echo "=== $RUNNER_TEMP ==="
@@ -34,7 +33,7 @@ for log in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/log/*.log; do
 done
 echo "=== each stack's Postgres log: the five slowest resets ==="
 # A reset's last line is the server's own `LOG:  reset: people and sessions …; the block <ms> ms`
-# (e2e/seed.ts, at the RAISE of that line). The pattern is the server's line and not the words
+# (e2e/reset.ts, at the RAISE of that line). The pattern is the server's line and not the words
 # alone: a login that may not stop them has the server write the whole reset block after each
 # LOG line as its `STATEMENT:`, and that copy holds the RAISE's source, `RAISE LOG 'reset: people
 # and sessions % ms; …`, which is no reset.
@@ -49,6 +48,10 @@ done
 record="$RUNNER_TEMP/dispatch-e2e-record"
 mkdir -p "$record/workers"
 [ ! -f "$RUNNER_TEMP/weed.log" ] || cp "$RUNNER_TEMP/weed.log" "$record/"
+[ ! -f "$RUNNER_TEMP/weed.pid" ] || cp "$RUNNER_TEMP/weed.pid" "$record/"
+if [ -f "$RUNNER_TEMP/file-store-prepared" ]; then
+  cp "$RUNNER_TEMP/file-store-prepared" "$record/file-store-prepared.txt"
+fi
 for stack in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/; do
   [ -d "$stack" ] || continue
   worker=$(basename "$stack")

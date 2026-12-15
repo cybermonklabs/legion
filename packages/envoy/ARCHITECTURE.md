@@ -72,6 +72,13 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - Two processes serve one database, and while a release rolls they are of two builds (`cmd/dispatch/README.md`, "Running more than one process" and "Two builds at once").
   So state that a later request needs lives in Postgres or in a signed cookie, never in one process's memory.
 
+- The display trees, the list answers and the comment lists a process builds are each held to a share of the process's memory limit (`internal/dispatch/memorybudget`), and the process can build each of them again from Postgres.
+  The next build of a kept comment list reads the comments marked since (`comment_list_marks`, `internal/dispatch/api/comment_list_rows.go`) and reads again the block each kept reply to a block shows.
+  A kept list and a list's validator name the list's watermark, the transaction that last raised it, the start of the database server and the identity of the comment tables and their triggers (oids, relfilenodes, trigger and function rows).
+  Two triggers let a watermark only rise and keep every mark, so a kept list is built from only while that stamp stands, and a database restored, truncated or rewritten under a running process, or a restarted one, gets each list built again.
+  The marking triggers and the two guards fire in every session, `session_replication_role = replica` included, and while any of them fires in ordinary sessions only, as a data-only restore with `--disable-triggers` leaves them, no process keeps a list.
+  A process that starts builds, one at a time and paced, the comment lists of the issues with a recent event and the most comments, so their first reads build from a kept list (`internal/dispatch/api/comment_list_warm.go`).
+
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - `internal/dispatch/text` is a leaf: it imports no other package of the server.
@@ -106,7 +113,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - A topic is compared only through `contracts.TopicForms`, never as one string: issue, agent and role subjects have an old and a project form.
 
 - The Legion daemon (`packages/daemon`) is a Go module of its own, and Go's internal rule bars it from `internal/`.
-  A package it needs sits at this module's root instead, as `listenerwire`, `steprecord`, `subjectforms` and `cipherclient` do; `cipherclient` re-exports the token client of `internal/cipherclient` for that reason alone.
+  A package it needs sits at this module's root instead, as `listenerwire`, `steprecord`, `subjectforms` and `cipherclient` do; `cipherclient` re-exports, for that reason alone, the token client of `internal/cipherclient` and its readers of the broker's secret-request refusals (`LifetimeBound`, `GrantNeverEnds` and `SuccessorNotLater`, with their error types and codes).
 
 ## Component notes
 

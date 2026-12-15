@@ -15,7 +15,7 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 # send before it calls the listener.
 #
 # DATABASE_URL is the one required caller input. The harness has no fake
-# Postgres and e2e/seed.ts truncates the named database before every scenario,
+# Postgres and e2e/reset.ts truncates the named database before every scenario,
 # so silently selecting a shared default would make the destructive write
 # target ambiguous. FAKE_ENVOY_PORT and FAKE_GITHUB_PORT (and FAKE_BROKER_PORT
 # for the default broker switch below) name the fakes the caller started, whose
@@ -107,8 +107,8 @@ else
   port_env=()
 fi
 
-# This process's own web dist, sign-in and embedder, read before the sweep below: web/dist and
-# dev sign-in with a cookie key of its own unless two-process mode or DISPATCH_E2E_SIGNIN gave
+# This process's own web dist, sign-in and embedder, read before the sweep below: this tree's dist
+# and dev sign-in with a cookie key of its own unless two-process mode or DISPATCH_E2E_SIGNIN gave
 # it others (above). The dev embedder is the development embedder of the server, which hashes a
 # text's words into a vector in the process, so meaning search answers with no AWS or Azure
 # account. It is off unless DISPATCH_E2E_EMBEDDER=1 asks for it, and it goes only with dev
@@ -116,14 +116,15 @@ fi
 # counts the keyword answers Dispatch gives a deployment with no embedder, which is what every
 # spec but the ones that drive meaning search is written against. The acceptance driver and the
 # two-process run ask for it (packages/dispatch/e2e/acceptance/README.md, "Acceptance drivers", and
-# the package script e2e:multiprocess:run). No row of the two-process run reads a vector since
-# INFRA-1554 moved its rollout row to a Go test, so that run's request is for the work ahead of it
-# rather than for a row it has: dispatch://INFRA-558's plan builds on an embedder there, and the
-# dev embedder calls no model service, so leaving it on costs that run nothing.
+# the package script e2e:multiprocess:run). No row of the two-process run reads a vector, so that
+# run asks for it for the work ahead of it rather than for a row it has, and the dev embedder
+# calls no model service, so leaving it on costs that run nothing.
 # DISPATCH_E2E_EMBEDDER=fake is the other embedder a harness can have, the fake below, which this
 # block leaves alone: the server reads it as Bedrock, not as a dev-only setting, so it goes with
 # either sign-in.
-web_dist="${DISPATCH_E2E_SERVER_WEB_DIST:-../dispatch/web/dist}"
+# This tree's web dist is DISPATCH_E2E_WEB_DIST where a Bazel browser target names the dist it
+# built, and the web/dist a local run builds otherwise.
+web_dist="${DISPATCH_E2E_SERVER_WEB_DIST:-${DISPATCH_E2E_WEB_DIST:-../dispatch/web/dist}}"
 dev_embedder=0
 # signin_secret_env holds the sign-in settings that are secrets (the shared cookie key, the
 # client's secret, the signing key); the exec below exports them rather than naming them to env.

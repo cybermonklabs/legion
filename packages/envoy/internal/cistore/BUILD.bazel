@@ -97,6 +97,7 @@ go_test(
         "summary_bench_test.go",
         "summary_helpers_test.go",
         "summary_loop_test.go",
+        "summary_request_context_test.go",
         "verdict_app_suite_test.go",
         "verify_retire_test.go",
         "verify_stop_label_test.go",

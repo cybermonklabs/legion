@@ -1400,7 +1400,7 @@ func newVerifyOnRow(t *testing.T, logger *logging.Logger) *verifyOnRow {
 	readyHead(t, v.a, v.b)
 	v.za, v.zb = testSummarizer(v.a, 0), testSummarizer(v.b, 0)
 	v.now = r.fake.Now().UnixMilli()
-	v.za.pass(v.pubA, logger, v.now)
+	v.za.pass(t.Context(), v.pubA, logger, v.now)
 	v.old = asked(t, v.za)
 	answer(t, r.writer, v.old, v.a, v.b)
 	if v.claimed, _ = recordRunsStored(t, v.a); v.claimed.Claim == nil {
@@ -1420,7 +1420,7 @@ func (v *verifyOnRow) renewedBy(t *testing.T, logger *logging.Logger, s *Store, 
 	_, revision := recordRunsStored(t, s)
 	cachedAt(t, s, verifyRecordKey, revision)
 	v.r.fake.Set(at)
-	z.pass(pub, logger, at.UnixMilli())
+	z.pass(t.Context(), pub, logger, at.UnixMilli())
 	renewed, _ := recordRunsStored(t, s)
 	if renewed.Generation != v.claimed.Generation || renewed.Claim == nil || renewed.Claim.Generation != v.claimed.Generation ||
 		renewed.Claim.ClaimedAt != at.UnixMilli() || !renewed.publishingMarked() || pub.count() != 0 {
@@ -1446,7 +1446,7 @@ func (v *verifyOnRow) takenOverBy(t *testing.T, logger *logging.Logger, s *Store
 	_, revision := recordRunsStored(t, s)
 	cachedAt(t, s, verifyRecordKey, revision)
 	v.r.fake.Set(at)
-	z.pass(pub, logger, at.UnixMilli())
+	z.pass(t.Context(), pub, logger, at.UnixMilli())
 	taken, _ := recordRunsStored(t, s)
 	if taken.Generation != v.claimed.Generation || taken.Claim == nil || taken.Claim.Generation != v.claimed.Generation ||
 		taken.Claim.ID != v.claimed.Claim.ID || taken.Claim.ClaimedAt != at.UnixMilli() || taken.publishingMarked() != marked || pub.count() != 0 {
@@ -1468,9 +1468,9 @@ func (v *verifyOnRow) takesOverOnTheStoredAnswer(t *testing.T, logger *logging.L
 	t.Helper()
 	v.takenOverBy(t, logger, v.b, v.zb, v.pubB, v.later, v.old, true)
 	if aResumes {
-		v.za.pass(v.pubA, logger, v.later.UnixMilli())
+		v.za.pass(t.Context(), v.pubA, logger, v.later.UnixMilli())
 	}
-	v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+	v.zb.pass(t.Context(), v.pubB, logger, v.later.UnixMilli())
 	if want := settlementKey(v.claimed.Generation); v.pubA.count() != 0 || v.pubB.count() != 1 || v.pubB.last().DedupeKey != want {
 		t.Fatalf("the stored answer to A's request published %d settlements from A and %d from B; want one from B, with the dedupe key %s",
 			v.pubA.count(), v.pubB.count(), want)
@@ -1487,7 +1487,7 @@ func (v *verifyOnRow) renewedByVerifyOff(t *testing.T, logger *logging.Logger, c
 	_, revision := recordRunsStored(t, off)
 	cachedAt(t, off, verifyRecordKey, revision)
 	pub := &recPub{}
-	testSummarizer(off, 0).pass(pub, logger, v.r.fake.Now().UnixMilli())
+	testSummarizer(off, 0).pass(t.Context(), pub, logger, v.r.fake.Now().UnixMilli())
 	st, _ := recordRunsStored(t, off)
 	if pub.count() != 1 || st.Generation != v.claimed.Generation || !st.SettledEmitted || st.Claim != nil {
 		t.Fatalf("the verify-off listener published %d settlements and left generation %d, settled %v, claim %+v; want one renewed settlement at generation %d",
@@ -1627,13 +1627,13 @@ func TestTheSettlementStateTable(t *testing.T) {
 		za, pubA := testSummarizer(a, 0), &recPub{}
 		zb, pubB := testSummarizer(b, 0), &recPub{}
 
-		za.pass(pubA, logger, fake.Now().UnixMilli())
+		za.pass(t.Context(), pubA, logger, fake.Now().UnixMilli())
 		old := asked(t, za)
 		waitHeadCached(t, func(st State) bool { return st.Claim != nil }, b)
 		claimed, _ := recordRunsStored(t, a)
 		later := time.UnixMilli(claimed.Claim.ClaimedAt).Add(verifyClaimWindow + time.Minute)
 		fake.Set(later)
-		zb.pass(pubB, logger, later.UnixMilli())
+		zb.pass(t.Context(), pubB, logger, later.UnixMilli())
 		if st, _ := recordRunsStored(t, b); st.Claim == nil || st.Generation != claimed.Generation || st.Claim.ID != claimed.Claim.ID ||
 			st.Claim.ClaimedAt != later.UnixMilli() {
 			t.Errorf("B's pass past the claim's window left the record at generation %d with claim %+v; want claim %s taken over at generation %d",
@@ -1645,8 +1645,8 @@ func TestTheSettlementStateTable(t *testing.T) {
 
 		// The answer to the claim's request lands, and A resumes with the wait it kept.
 		answer(t, writer, old, a, b)
-		za.pass(pubA, logger, later.UnixMilli())
-		zb.pass(pubB, logger, later.UnixMilli())
+		za.pass(t.Context(), pubA, logger, later.UnixMilli())
+		zb.pass(t.Context(), pubB, logger, later.UnixMilli())
 		if want := settlementKey(claimed.Generation); pubA.count() != 0 || pubB.count() != 1 || pubB.last().DedupeKey != want {
 			t.Fatalf("the answer to the claim's request %d published %d settlements from A and %d from B; want one from B, with the dedupe key %s",
 				old, pubA.count(), pubB.count(), want)
@@ -1669,7 +1669,7 @@ func TestTheSettlementStateTable(t *testing.T) {
 		za, pubA := testSummarizer(a, 0), &recPub{}
 		zb, pubB := testSummarizer(b, 0), &recPub{}
 
-		za.pass(pubA, logger, fake.Now().UnixMilli())
+		za.pass(t.Context(), pubA, logger, fake.Now().UnixMilli())
 		old := asked(t, za)
 		if _, dropped, err := a.casState(verifyRecordKey, func(st *State) (bool, error) {
 			st.Claim.ID = ""
@@ -1681,7 +1681,7 @@ func TestTheSettlementStateTable(t *testing.T) {
 		claimed, _ := recordRunsStored(t, a)
 		later := time.UnixMilli(claimed.Claim.ClaimedAt).Add(verifyClaimWindow + time.Minute)
 		fake.Set(later)
-		zb.pass(pubB, logger, later.UnixMilli())
+		zb.pass(t.Context(), pubB, logger, later.UnixMilli())
 		if st, _ := recordRunsStored(t, b); st.Claim != nil || st.Generation != claimed.Generation+1 {
 			t.Errorf("B's pass past the claim's window left the record at generation %d with claim %+v; want it reclaimed at generation %d with no claim",
 				st.Generation, st.Claim, claimed.Generation+1)
@@ -1689,8 +1689,8 @@ func TestTheSettlementStateTable(t *testing.T) {
 
 		// The answer to A's old request lands, and A resumes with the wait it kept.
 		answer(t, writer, old, a, b)
-		za.pass(pubA, logger, later.UnixMilli())
-		zb.pass(pubB, logger, later.UnixMilli())
+		za.pass(t.Context(), pubA, logger, later.UnixMilli())
+		zb.pass(t.Context(), pubB, logger, later.UnixMilli())
 		if pubA.count() != 0 || pubB.count() != 0 {
 			t.Fatalf("the answer to the stale claim's old request %d published %d settlements from A and %d from B, want none", old, pubA.count(), pubB.count())
 		}
@@ -1704,8 +1704,8 @@ func TestTheSettlementStateTable(t *testing.T) {
 			t.Fatalf("the next claim's request is at %d, not past the old one at %d", request, old)
 		}
 		answer(t, writer, request, a, b)
-		za.pass(pubA, logger, later.UnixMilli())
-		zb.pass(pubB, logger, later.UnixMilli())
+		za.pass(t.Context(), pubA, logger, later.UnixMilli())
+		zb.pass(t.Context(), pubB, logger, later.UnixMilli())
 		published := append(pubA.all(), pubB.all()...)
 		want := fmt.Sprintf("github.checks.%s/%s.pr.%s.%s.g%d", verifyHead.Owner, verifyHead.Repo, verifyHead.Number, verifyHead.SHA, claimed.Generation+1)
 		if len(published) != 1 || published[0].DedupeKey != want {
@@ -1733,7 +1733,7 @@ func TestTheSettlementStateTable(t *testing.T) {
 					v.r.fake.Set(v.expired)
 				}
 			}
-			v.za.pass(v.pubA, logger, v.now)
+			v.za.pass(t.Context(), v.pubA, logger, v.now)
 			v.a.markHook = nil
 			if v.pubA.count() != 0 {
 				t.Fatalf("A published %d settlements on the answer to its old request after its claim ran out", v.pubA.count())
@@ -1757,13 +1757,13 @@ func TestTheSettlementStateTable(t *testing.T) {
 				v.takenOverBy(t, logger, v.b, v.zb, v.pubB, v.later, v.old, true)
 			}
 		}
-		v.za.pass(v.pubA, logger, v.now)
+		v.za.pass(t.Context(), v.pubA, logger, v.now)
 		v.a.markHook = nil
 		if v.pubA.count() != 0 {
 			t.Fatalf("A published %d settlements on its old answer under the claim B took over", v.pubA.count())
 		}
-		v.za.pass(v.pubA, logger, v.later.UnixMilli())
-		v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+		v.za.pass(t.Context(), v.pubA, logger, v.later.UnixMilli())
+		v.zb.pass(t.Context(), v.pubB, logger, v.later.UnixMilli())
 		if want := settlementKey(v.claimed.Generation); v.pubA.count() != 0 || v.pubB.count() != 1 || v.pubB.last().DedupeKey != want {
 			t.Fatalf("the stored answer to the claim's request published %d settlements from A and %d from B; want one from B, with the dedupe key %s",
 				v.pubA.count(), v.pubB.count(), want)
@@ -1797,7 +1797,7 @@ func TestTheSettlementStateTable(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			v.za.pass(v.pubA, logger, v.now)
+			v.za.pass(t.Context(), v.pubA, logger, v.now)
 			v.a.markHook = nil
 			if reclaimed == row.committed || v.pubA.count() != 0 {
 				t.Fatalf("B's reclaim racing A's mark reclaimed %v and A published %d settlements; want the reclaim %v and none",
@@ -1809,10 +1809,10 @@ func TestTheSettlementStateTable(t *testing.T) {
 			}
 			_, revision := recordRunsStored(t, v.b)
 			cachedAt(t, v.b, verifyRecordKey, revision)
-			v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+			v.zb.pass(t.Context(), v.pubB, logger, v.later.UnixMilli())
 			answer(t, v.r.writer, asked(t, v.zb), v.a, v.b)
-			v.za.pass(v.pubA, logger, v.later.UnixMilli())
-			v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+			v.za.pass(t.Context(), v.pubA, logger, v.later.UnixMilli())
+			v.zb.pass(t.Context(), v.pubB, logger, v.later.UnixMilli())
 			published := append(v.pubA.all(), v.pubB.all()...)
 			if want := settlementKey(v.claimed.Generation + 1); len(published) != 1 || published[0].DedupeKey != want {
 				t.Fatalf("after the reclaim A published %d settlements and B %d; want one, with the dedupe key %s", v.pubA.count(), v.pubB.count(), want)
@@ -1826,7 +1826,7 @@ func TestTheSettlementStateTable(t *testing.T) {
 	// its generation, and no next generation follows.
 	t.Run("verify on, a write that re-arms nothing between the publish and the crash", func(t *testing.T) {
 		v := newVerifyOnRow(t, logger)
-		crashed := runStuck(t, func(pub Publisher) { v.za.pass(pub, logger, v.now) })
+		crashed := runStuck(t, func(pub Publisher) { v.za.pass(t.Context(), pub, logger, v.now) })
 		before, revision := recordRunsStored(t, v.b)
 		run := recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")
 		if changed, err := v.r.writer.RecordRuns(t.Context(), []contracts.CIObservation{run}); err != nil || !changed {
@@ -1847,12 +1847,12 @@ func TestTheSettlementStateTable(t *testing.T) {
 	// settlement, its identity kept, on the stored answer to that request.
 	t.Run("verify on, a replica that took the claim over and stops before its answer", func(t *testing.T) {
 		v := newVerifyOnRow(t, logger)
-		crashed := runStuck(t, func(pub Publisher) { v.za.pass(pub, logger, v.now) })
+		crashed := runStuck(t, func(pub Publisher) { v.za.pass(t.Context(), pub, logger, v.now) })
 		v.takenOverBy(t, logger, v.b, v.zb, v.pubB, v.later, v.old, true)
 		c, pubC := v.r.verifyingStore(t), &recPub{}
 		zc := testSummarizer(c, 0)
 		v.takenOverBy(t, logger, c, zc, pubC, v.later.Add(verifyClaimWindow+time.Minute), v.old, true)
-		zc.pass(pubC, logger, v.r.fake.Now().UnixMilli())
+		zc.pass(t.Context(), pubC, logger, v.r.fake.Now().UnixMilli())
 		if pubC.count() != 1 || v.pubB.count() != 0 {
 			t.Fatalf("the stored answer to the claim's request published %d settlements from C and %d from B; want one, from C", pubC.count(), v.pubB.count())
 		}
@@ -1874,7 +1874,7 @@ func TestTheSettlementStateTable(t *testing.T) {
 					readyHead(t, r.store)
 					za := testSummarizer(r.store, 0)
 					now := r.fake.Now().UnixMilli()
-					crashed := runStuck(t, func(pub Publisher) { za.pass(pub, logger, now) })
+					crashed := runStuck(t, func(pub Publisher) { za.pass(t.Context(), pub, logger, now) })
 					claimed, _ := recordRunsStored(t, r.store)
 					b := r.verifyingStore(t)
 					v := &verifyOnRow{r: r, a: r.store, b: b, claimed: claimed, zb: testSummarizer(b, 0), pubB: &recPub{},
@@ -1899,7 +1899,7 @@ func TestTheSettlementStateTable(t *testing.T) {
 							t.Fatalf("delete B's request unanswered: %v", err)
 						}
 						r.fake.Set(stoppedAt)
-						v.zb.pass(v.pubB, logger, stoppedAt.UnixMilli())
+						v.zb.pass(t.Context(), v.pubB, logger, stoppedAt.UnixMilli())
 					}
 					stopped, _ := recordRunsStored(t, b)
 					if stopped.Claim != nil || stopped.Generation != claimed.Generation || !stopped.markStands(stopped.Hash()) ||
@@ -1927,7 +1927,7 @@ func TestTheSettlementStateTable(t *testing.T) {
 					}
 					retry := time.UnixMilli(stopped.VerifyRetryAt)
 					r.fake.Set(retry)
-					v.zb.pass(v.pubB, logger, retry.UnixMilli())
+					v.zb.pass(t.Context(), v.pubB, logger, retry.UnixMilli())
 					next, _ := recordRunsStored(t, b)
 					if next.Claim == nil || next.Generation != claimed.Generation || !next.publishingMarked() || next.Claim.ID != claimID {
 						t.Fatalf("the claim after the backoff is %+v at generation %d (marked %v); want claim %s of generation %d the mark counts for",
@@ -1938,7 +1938,7 @@ func TestTheSettlementStateTable(t *testing.T) {
 						return
 					}
 					answer(t, r.writer, asked(t, v.zb), b)
-					v.zb.pass(v.pubB, logger, retry.UnixMilli())
+					v.zb.pass(t.Context(), v.pubB, logger, retry.UnixMilli())
 					if v.pubB.count() != 1 {
 						t.Fatalf("the answer to the next claim's request published %d settlements, want one", v.pubB.count())
 					}
@@ -1953,7 +1953,7 @@ func TestTheSettlementStateTable(t *testing.T) {
 	// settles, once, at a later generation.
 	t.Run("verify on, a record re-armed after the publish", func(t *testing.T) {
 		v := newVerifyOnRow(t, logger)
-		crashed := settlementsOf(t, []contracts.Envelope{runStuck(t, func(pub Publisher) { v.za.pass(pub, logger, v.now) })})[0]
+		crashed := settlementsOf(t, []contracts.Envelope{runStuck(t, func(pub Publisher) { v.za.pass(t.Context(), pub, logger, v.now) })})[0]
 		if err := v.a.Record(t.Context(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 			t.Fatal(err)
 		}
@@ -1963,13 +1963,13 @@ func TestTheSettlementStateTable(t *testing.T) {
 		}
 		cachedAt(t, v.b, verifyRecordKey, revision)
 		v.r.fake.Set(v.later)
-		v.zb.pass(v.pubB, logger, v.later.UnixMilli())
-		v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+		v.zb.pass(t.Context(), v.pubB, logger, v.later.UnixMilli())
+		v.zb.pass(t.Context(), v.pubB, logger, v.later.UnixMilli())
 		if v.pubB.count() != 0 {
 			t.Fatalf("B published %d settlements before an answer to its own request", v.pubB.count())
 		}
 		answer(t, v.r.writer, asked(t, v.zb), v.a, v.b)
-		v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+		v.zb.pass(t.Context(), v.pubB, logger, v.later.UnixMilli())
 		settled := onlySettlement(t, settlementsOf(t, v.pubB.all()), "B's settlement of the re-armed record")
 		if settled.Generation <= crashed.Generation || settled.Snapshot == crashed.Snapshot || len(settled.CheckRuns) != 2 {
 			t.Fatalf("B settled %+v after the re-arm; want the new snapshot, with both runs, past A's generation %d", settled, crashed.Generation)
@@ -1982,13 +1982,13 @@ func TestTheSettlementStateTable(t *testing.T) {
 	// that request's stored answer; its mark of the settlement clears the publishing mark.
 	t.Run("verify on, a crash after the publish of a marked claim", func(t *testing.T) {
 		v := newVerifyOnRow(t, logger)
-		crashed := runStuck(t, func(pub Publisher) { v.za.pass(pub, logger, v.now) })
+		crashed := runStuck(t, func(pub Publisher) { v.za.pass(t.Context(), pub, logger, v.now) })
 		v.sameIdentity(t, crashed, v.takesOverOnTheStoredAnswer(t, logger, false))
 		raw, _, _ := storedRaw(t, v.b, verifyRecordKey)
 		if marked, _ := recordRunsStored(t, v.b); !marked.SettledEmitted || marked.Claim != nil || bytes.Contains(raw, []byte(`"publishing"`)) {
 			t.Fatalf("the record after the recovery is not marked settled with its publishing mark cleared: %s", raw)
 		}
-		v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+		v.zb.pass(t.Context(), v.pubB, logger, v.later.UnixMilli())
 		if v.pubB.count() != 1 {
 			t.Fatalf("the recovered record settled again: %d settlements", v.pubB.count())
 		}
@@ -2001,7 +2001,7 @@ func TestTheSettlementStateTable(t *testing.T) {
 			t.Run(fmt.Sprintf("verify-off-recovery=%v", verifyOff), func(t *testing.T) {
 				v := newVerifyOnRow(t, logger)
 				landed := &landedPub{err: errors.New("nats: timeout")}
-				v.za.pass(landed, logger, v.now)
+				v.za.pass(t.Context(), landed, logger, v.now)
 				if landed.count() != 1 {
 					t.Fatalf("A's publication reached the stream %d times, want once", landed.count())
 				}
@@ -2011,7 +2011,7 @@ func TestTheSettlementStateTable(t *testing.T) {
 					t.Fatalf("the failed publication left %+v; want the claim released at generation %d with its mark for %s kept",
 						released, v.claimed.Generation, claimID)
 				}
-				v.za.pass(v.pubA, logger, v.now)
+				v.za.pass(t.Context(), v.pubA, logger, v.now)
 				next, _ := recordRunsStored(t, v.a)
 				if next.Claim == nil || next.Generation != v.claimed.Generation || next.Claim.ID != claimID || !next.publishingMarked() {
 					t.Fatalf("the claim after release is %+v at generation %d (marked %v); want claim %s of generation %d the mark counts for",
@@ -2022,7 +2022,7 @@ func TestTheSettlementStateTable(t *testing.T) {
 					return
 				}
 				answer(t, v.r.writer, asked(t, v.za), v.a)
-				v.za.pass(v.pubA, logger, v.now)
+				v.za.pass(t.Context(), v.pubA, logger, v.now)
 				if v.pubA.count() != 1 {
 					t.Fatalf("the answer to the next claim's request published %d settlements, want one", v.pubA.count())
 				}
@@ -2039,8 +2039,8 @@ func TestTheSettlementStateTable(t *testing.T) {
 	t.Run("verify on, a crash before the mark with an answered request", func(t *testing.T) {
 		v := newVerifyOnRow(t, logger)
 		v.takenOverBy(t, logger, v.b, v.zb, v.pubB, v.later, v.old, false)
-		v.za.pass(v.pubA, logger, v.later.UnixMilli())
-		v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+		v.za.pass(t.Context(), v.pubA, logger, v.later.UnixMilli())
+		v.zb.pass(t.Context(), v.pubB, logger, v.later.UnixMilli())
 		if want := settlementKey(v.claimed.Generation); v.pubA.count() != 0 || v.pubB.count() != 1 || v.pubB.last().DedupeKey != want {
 			t.Fatalf("the stored answer to the claim's request %d published %d settlements from A and %d from B; want one from B, with the dedupe key %s",
 				v.old, v.pubA.count(), v.pubB.count(), want)

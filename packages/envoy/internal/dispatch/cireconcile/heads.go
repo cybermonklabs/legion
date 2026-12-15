@@ -333,8 +333,7 @@ func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pul
 // the others, would leave a record of finished checks alone, and the listener would settle a head
 // whose CI GitHub is still running: a settlement that claims the head done. The record's own
 // ordering keeps such a write from taking a head back from what it holds: a queued or running run
-// never replaces the same run finished, nor a newer run of its name (cistore's applyCheckRun), so a
-// read re-arms a settled head only for a run GitHub holds unfinished as the newest of its name.
+// never replaces the same run finished, nor a newer run of its name (cistore's applyCheckRun).
 //
 // The runs are one write, so they land together or not at all: a write that fails never leaves
 // the record holding some of the head's runs without the rest -- a passed run without the failed

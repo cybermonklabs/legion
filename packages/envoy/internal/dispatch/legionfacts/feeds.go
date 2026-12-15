@@ -1001,7 +1001,7 @@ func advanceCursors(ctx context.Context, tx pgx.Tx, cursors feedCursors, ran tim
 
 // lockCursors takes the lock of issue_facts_cursor that a write of a page holds to its end, in
 // share row exclusive mode. The mode conflicts with the ROW EXCLUSIVE lock of the delete that
-// e2e/seed.ts's reset makes of the cursor rows, and with itself, and not with the ACCESS SHARE
+// e2e/reset.ts's reset makes of the cursor rows, and with itself, and not with the ACCESS SHARE
 // lock of CursorAge's read, so the board's header is never held by a write. The statement waits
 // for a reset that has deleted the rows and not committed, and a reset that comes after it waits
 // for the write's commit: no reset commits between the read resetSinceRead makes after it and the

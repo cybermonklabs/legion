@@ -114,7 +114,7 @@ func claimWindowHead(t *testing.T, listenerApp string, evidence bool) *windowHea
 
 // pass runs one summary pass at the fake's moment.
 func (h *windowHead) pass() {
-	h.z.pass(h.pub, logging.New("test"), h.fake.Now().UnixMilli())
+	h.z.pass(context.Background(), h.pub, logging.New("test"), h.fake.Now().UnixMilli())
 }
 
 // observe records run through the listener's store, as its webhook does, and waits until the
@@ -316,7 +316,7 @@ func TestARunNamingItsAppAgainLeavesTheClaimInPlace(t *testing.T) {
 	writer := dispatchWriter(t, conn)
 	readyHead(t, s)
 	z, pub := testSummarizer(s, 0), &recPub{}
-	z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+	z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 	request := asked(t, z)
 	claimed, _ := recordRunsStored(t, s)
 
@@ -330,7 +330,7 @@ func TestARunNamingItsAppAgainLeavesTheClaimInPlace(t *testing.T) {
 			st.Generation, st.Claim, st.Checks["ci-ok"], claimed.Generation, read.AppID)
 	}
 	answer(t, writer, request, s)
-	z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+	z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 	if pub.count() != 1 {
 		t.Fatalf("the answer to the claim's request %d published %d settlements, want 1", request, pub.count())
 	}
