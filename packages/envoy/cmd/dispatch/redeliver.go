@@ -78,12 +78,14 @@ func redeliveryHook(env settingValues) (string, error) {
 
 // redeliverWebhooks is the operator command over the same sweep: it lists the App webhook's
 // failed deliveries since --since and, unless --dry-run, redelivers them under the running
-// sweep's rules and records, those of the hook DISPATCH_REDELIVERY_HOOK names. It leaves the
-// running sweep's cursor and listing progress alone. It opens the database
-// DATABASE_URL names, as the server does, for the GitHub rate limits every process shares, and
-// migrates nothing. It connects to envoy.natsUrls as the nkey user NATS_NKEY_SEED_FILE (or
-// NATS_NKEY_SEED) names and never runs envoy.natsSeed, so a run against a NATS that requires a
-// user needs NATS_NKEY_SEED_FILE.
+// sweep's rules and records, those of the hook DISPATCH_REDELIVERY_HOOK names. Then it reads any
+// stretch an earlier run left unfinished at its cap or its first page, back to that run's own
+// bound, as far as the 72 hours GitHub keeps, a dry run included; a run that is not a dry run keeps
+// where it stops in turn. It leaves the running sweep's cursor and listing progress alone. It
+// opens the database DATABASE_URL names, as the server does, for the GitHub rate limits every
+// process shares, and migrates nothing. It connects to envoy.natsUrls as the nkey user
+// NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names and never runs envoy.natsSeed, so a run against a
+// NATS that requires a user needs NATS_NKEY_SEED_FILE.
 //
 // Its sweep, --dry-run included, opens the redelivery bucket as the server's sweeper does
 // (webhookSweeper, redeliver.OpenState), at the copies ENVOY_NATS_REPLICAS names. It reads that
@@ -113,7 +115,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintln(out, "Decides only the deliveries of the hook DISPATCH_REDELIVERY_HOOK names; unset, the App hook's.")
 		flags.PrintDefaults()
 	}
-	since := flags.Duration("since", 0, "list failed deliveries this far back (GitHub keeps 72h)")
+	since := flags.Duration("since", 0, "list failed deliveries this far back (GitHub keeps 72h), then any stretch an earlier run left unfinished, back to that run's bound")
 	dryRun := flags.Bool("dry-run", false, "decide every delivery without requesting a redelivery or writing state")
 	if err := flags.Parse(args); err != nil {
 		return 2
