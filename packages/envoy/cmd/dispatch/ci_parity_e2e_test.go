@@ -609,7 +609,6 @@ func (s ciParityServers) readAlike(t *testing.T, what string) map[string]int64 {
 	return counted
 }
 
-// wantCounted fails the test unless counted, by outcome, is want, outcomes of no count left out.
 func wantCounted(t *testing.T, what string, counted, want map[string]int64) {
 	t.Helper()
 	maps.DeleteFunc(want, func(_ string, count int64) bool { return count == 0 })

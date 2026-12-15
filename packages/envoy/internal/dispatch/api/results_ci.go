@@ -143,9 +143,9 @@ type ciRun struct {
 // one statement what Dispatch's copy of intake's CI evidence holds of the same heads and names,
 // compares the answer derived from the copy with GitHub's at each head of each check
 // (ciParity.compare), and hands what differs and each head the copy lacks to a record it does not
-// wait for (recordCIParity). A read-only read takes none of those comparison steps. Every read
-// answers from GitHub, never from the copy, and a copy it cannot read is an outcome of the
-// comparison.
+// wait for (recordCIParity). A read-only read and the merge bot's gate read (NewGateReader) take
+// none of those comparison steps. Every read answers from GitHub, never from the copy, and a copy
+// it cannot read is an outcome of the comparison.
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock) (map[string]map[ciHeadKey]*model.CheckCI, error) {
 	if githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, resultsCaller)

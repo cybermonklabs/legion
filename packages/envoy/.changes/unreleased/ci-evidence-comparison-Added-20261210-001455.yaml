@@ -6,7 +6,8 @@ body: |-
   on envoy_dispatch_ci_parity_total, and logs new or changed differences and hourly counts
   for the parity run. Read-only reads on both routes, with broker-issued or personal tokens,
   still answer from GitHub but read no CI-copy table and make no comparison, parity count,
-  mismatch record, mismatch log or enrollment. They store no request-local answers.
+  mismatch record, mismatch log or enrollment. They store no request-local answers. The merge
+  bot's reads of an issue's checks make no comparison either.
   New tables hold copied heads, check runs, commit statuses and differences.
   Each copied head is keyed by its lowercased repository name and unchanged SHA, without repository rename mapping.
   After HTTP producers finish, ordinary shutdown logs the complete remaining parity counts once.
@@ -21,10 +22,18 @@ body: |-
   The notice identifies incomplete evidence, not measured production loss.
   Dispatch fills the copy from intake's CI evidence revisions through the durable
   dispatch-ci-revisions, which it binds and never creates, writing each revision in intake's
-  source order and acknowledging it after the commit. A head that a writer-authorized results
+  source order and acknowledging it after the commit. A run that intake marks unresolved stays
+  unresolved in the copy even when its GitHub observation is unchanged, so an earlier success
+  cannot stay usable after intake marks conflicting evidence; an equal observation from a new
+  record series keeps its new source sequence, so later reads use the right boundary, and
+  ordinary evidence does not clear the unresolved state. A head that a writer-authorized results
   read finds missing is asked of intake with a read request in envoy_ci_state, the head due
   longest first, at most 10 a pass and once an hour, and never while its installation's newest
   GitHub rate reading since the counter's reset has used more than 80% of its REST core limit.
+  The backfill commits the time of each ask before it sends the read request, so a first
+  revision that arrives before the send returns still logs ci_head_backfilled; a failed or
+  cancelled send restores the previous time, unless a newer ask replaced it, so the next pass
+  asks again.
   The backfill's lookups of a repository's installation, to read that budget, count under a
   caller kind of their own, ci_head_backfill, in the rate reading's app_jwt_own and in the
   GitHub series on /metrics.

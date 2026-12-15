@@ -224,7 +224,6 @@ func (h *holdAtCommit) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.Tr
 	}
 }
 
-// hold closes held and waits for release, the first time it is called.
 func (h *holdAtCommit) hold() {
 	h.once.Do(func() {
 		close(h.held)
