@@ -36,7 +36,9 @@ theorem refutes_open_once : ¬ OpenOnce step := by
   subst j
   have hs : (step s e).2[i].kind ≠ EffectStop := by
     rcases hk with hk | hk <;> rw [hk] <;> decide
-  have hn : expects s ((step s e).2[i]'hj) = none := by simp [expects, hr, hs]
+  have ha : (step s e).2[i].kind ≠ EffectAwaitAgent := by
+    rcases hk with hk | hk <;> rw [hk] <;> decide
+  have hn : expects s ((step s e).2[i]'hj) = none := by simp [expects, hr, hs, ha]
   rw [hn] at hex
   cases hex
 

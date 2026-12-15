@@ -646,7 +646,7 @@ def takenWith (s : State) (t : Core.Time) (r : Report) (row : Row) : Stepping :=
 /-- An effect that is no trigger, no `Open`, no `Close` and no `Moot`. -/
 def Quiet (f : Effect) : Prop :=
   f.kind ≠ EffectOpen ∧ f.kind ≠ EffectClose ∧ f.kind ≠ EffectMoot ∧ f.kind ≠ EffectOweTask ∧
-    f.kind ≠ EffectOweEntry ∧ (f.kind = EffectStop → f.notice.kind ≠ NoticeTaskStopped)
+    f.kind ≠ EffectOweEntry ∧ (f.kind = EffectStop → f.notice.kind ≠ NoticeTaskStopped) ∧ f.kind ≠ EffectAwaitAgent
 
 /-- What rule 17 does with a taken report, before the attestations settle. -/
 inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
@@ -700,25 +700,27 @@ theorem finishes_settle {s : State} {t : Core.Time} {r : Report} {st : Stepping}
 
 /-- The kinds of a quiet effect other than a stop. -/
 def quietKind (k : EffectKind) : Bool :=
-  k != EffectOpen && k != EffectClose && k != EffectMoot && k != EffectOweTask && k != EffectOweEntry && k != EffectStop
+  k != EffectOpen && k != EffectClose && k != EffectMoot && k != EffectOweTask && k != EffectOweEntry && k != EffectStop &&
+    k != EffectAwaitAgent
 
 theorem quiet_of {f : Effect} (h : quietKind f.kind = true) : Quiet f := by
   simp only [quietKind, Bool.and_eq_true, bne_iff_ne] at h
-  exact ⟨h.1.1.1.1.1, h.1.1.1.1.2, h.1.1.1.2, h.1.1.2, h.1.2, fun hs => absurd hs h.2⟩
+  exact ⟨h.1.1.1.1.1.1, h.1.1.1.1.1.2, h.1.1.1.1.2, h.1.1.1.2, h.1.1.2, fun hs => absurd hs h.1.2, h.2⟩
 
 /-- `Quiet` of an effect whose kind is a literal, by the kinds' spellings. -/
 theorem quiet_iff (f : Effect) :
     Quiet f ↔ f.kind ≠ EffectOpen ∧ f.kind ≠ EffectClose ∧ f.kind ≠ EffectMoot ∧ f.kind ≠ EffectOweTask ∧
-      f.kind ≠ EffectOweEntry ∧ (f.kind = EffectStop → f.notice.kind ≠ NoticeTaskStopped) := Iff.rfl
+      f.kind ≠ EffectOweEntry ∧ (f.kind = EffectStop → f.notice.kind ≠ NoticeTaskStopped) ∧
+      f.kind ≠ EffectAwaitAgent := Iff.rfl
 
 theorem finishes_settle' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Reach s t r st) :
     Finishes s t r (report.settleStep st) := ⟨st, h, rfl⟩
 
 theorem quiet_kind {f : Effect} {k : EffectKind} (h : f.kind = k)
     (hk : k ≠ EffectOpen ∧ k ≠ EffectClose ∧ k ≠ EffectMoot ∧ k ≠ EffectOweTask ∧ k ≠ EffectOweEntry ∧
-      k ≠ EffectStop) : Quiet f := by
+      k ≠ EffectStop ∧ k ≠ EffectAwaitAgent) : Quiet f := by
   subst h
-  exact ⟨hk.1, hk.2.1, hk.2.2.1, hk.2.2.2.1, hk.2.2.2.2.1, fun h => absurd h hk.2.2.2.2.2⟩
+  exact ⟨hk.1, hk.2.1, hk.2.2.1, hk.2.2.2.1, hk.2.2.2.2.1, fun h => absurd h hk.2.2.2.2.2.1, hk.2.2.2.2.2.2⟩
 
 theorem Reach.base' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (row : Row)
     (h : st = takenWith s t r row) : Reach s t r st := Reach.base row h

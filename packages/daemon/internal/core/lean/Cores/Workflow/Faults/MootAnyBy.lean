@@ -331,11 +331,11 @@ open C5Witness in
 theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   intro h
   have hno : ∀ g ∈ (step (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)).2,
-      ¬ (g.kind = EffectOweTask ∨ g.kind = EffectJoin) := by
+      ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectJoin) := by
     decide
   have hnoTake : ∀ g ∈ (step (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)).2,
       g.kind ≠ EffectTakeMerge := by decide
-  obtain ⟨-, o, -, -, ⟨hb, -⟩ | ⟨_, hcause⟩⟩ :=
+  obtain ⟨-, ⟨o, -, -, ⟨hb, -⟩ | ⟨_, hcause⟩⟩ | ⟨hs, -⟩⟩ :=
     h (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)
       ((step (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)).2.getD 0 default)
       (by decide) (by decide)
@@ -347,6 +347,7 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
         simp [MergeBaseCause, EventPull, NewReport, EventReport, EventPullRequest, owing, auditing, at_,
           PullRequestOpen, PullRequestMerged]
       exact this hbase
+  · exact absurd hs (by decide)
 
 /-- info: 'Workflow.Faults.MootAnyBy.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
