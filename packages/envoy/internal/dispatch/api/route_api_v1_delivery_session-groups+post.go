@@ -17,7 +17,7 @@ var _ = declareRoute(routeDecl{
 		"group returns 409 SESSION_IN_GROUP. A group name already in use, ignoring case, returns 409 " +
 		"SESSION_GROUP_NAME_TAKEN. A name that matches the latest title of a session outside the group " +
 		"returns 409 SESSION_GROUP_NAME_IS_SESSION_TITLE. A blank name or no sessions returns 400 " +
-		"SESSION_GROUP_INPUT.",
+		"SESSION_GROUP_INPUT. " + sessionGroupSightText,
 	Handler:    (*server).createDeliverySessionGroup,
 	Successor:  successorIs(http.MethodPost, "/session-groups"),
 	WriteClass: scopeDeployment,

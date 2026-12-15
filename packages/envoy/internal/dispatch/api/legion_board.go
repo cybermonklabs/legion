@@ -456,15 +456,49 @@ func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	population, err := s.readLegionBoard(r.Context(), project, now)
+	if errors.Is(err, legion.ErrNoSettings) {
+		writeError(w, r, apicode.LegionNotConfigured, legionNotConfigured(requestAPIVersion(r)))
+		return
+	}
+	if err == nil {
+		err = s.legionBoardCardsSeen(r, population)
+	}
 	if err != nil {
-		if errors.Is(err, legion.ErrNoSettings) {
-			writeError(w, r, apicode.LegionNotConfigured, legionNotConfigured(requestAPIVersion(r)))
-			return
-		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, legionBoardCompute(population, now))
+}
+
+// legionBoardCardsSeen holds the cards of p to the caller of r (callerViewer), after the read and
+// before the compute, since the live hub shares both and holds its own subscribers: a card whose
+// resolved priority comes from an issue of a project the caller does not see answers none, its
+// source with it (priorityFromSeen), as the issue read answers that issue. The sight gate has held
+// the caller to the project; the source is a value the card's chain climbs into any project for. A
+// caller who sees every row reads the cards as they are, and pays no read.
+func (s *server) legionBoardCardsSeen(r *http.Request, p *legionBoardPopulation) error {
+	viewer, err := s.callerViewer(r)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return err
+	}
+	sources := []string{}
+	for _, cards := range p.cards {
+		for _, card := range cards {
+			if card.PriorityFrom != nil {
+				sources = append(sources, *card.PriorityFrom)
+			}
+		}
+	}
+	seen, err := issueKeysSeenBy(r.Context(), s.deps.Store.Pool, viewer, sources)
+	if err != nil {
+		return err
+	}
+	for _, cards := range p.cards {
+		for index := range cards {
+			cards[index].ResolvedPriority, cards[index].PriorityFrom = priorityFromSeen(cards[index].ResolvedPriority, cards[index].PriorityFrom, seen)
+		}
+	}
+	return nil
 }
 
 // legionBoardPopulation is every read one board answer makes: the project's Legion setting, the

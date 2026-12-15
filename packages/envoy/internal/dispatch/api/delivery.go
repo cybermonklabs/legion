@@ -15,11 +15,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/text/unicode/norm"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // defaultDeliveryWindow is the timeline's default when the caller passes neither from nor to: the
@@ -513,13 +517,18 @@ func deliveryIssueProjects(issues map[string]deliveryIssue) []string {
 // merge bot's reads keep each one (mergeBotGroupV2Of); but one whose issue is of a project the
 // caller does not see (access.IssueProjectClause) carries nothing of that issue: it names no issue,
 // so it shows no issue title, priority or component, no facet counts it under them, and no
-// selection by them keeps it. A session the caller does not see (access.SessionClause) is left out
-// of each pull request's sessions, as a session that wrote nothing in it, so its Parent agent is
-// the first session the caller sees; out of each session group, and a group none of whose sessions
-// the caller sees is left out whole, as a group nobody holds; and its title goes. The open P0
-// issues with no owner keep those the caller sees, and an issue whose resolved priority comes from
-// an issue above it that the caller does not see keeps no priority. A caller who sees every row
-// reads pop as it is, and pays no read.
+// selection by them keeps it. Its title, and every pull request's, drops each word that holds an
+// issue key of a project the caller does not see (deliveryTitleSeen), so neither the title the
+// timeline shows nor its search reads one. A session the caller does not see
+// (access.SessionClause) is left out of each pull request's sessions, as a session that wrote
+// nothing in it, so its Parent agent is the first session the caller sees; out of each session
+// group, and a group none of whose sessions the caller sees is left out whole, as a group nobody
+// holds; and its title goes. An issue whose resolved priority comes from an issue above it that
+// the caller does not see (priority_from) keeps no priority, as the issue read answers it, so the
+// open P0 issues with no owner keep only those the caller sees that are P0 by their own priority
+// or by one the caller sees. A component needs no such rule: an issue takes its components from
+// an issue of its own project alone (issueComponentsTerms), which the caller sees where it sees the
+// issue. A caller who sees every row reads pop as it is, and pays no read.
 func (s *server) deliveryPopulationSeen(r *http.Request, pop deliveryPopulation) (deliveryPopulation, error) {
 	viewer, err := s.callerViewer(r)
 	if err != nil {
@@ -528,6 +537,7 @@ func (s *server) deliveryPopulationSeen(r *http.Request, pop deliveryPopulation)
 	if viewerSeesEveryRow(viewer) {
 		return pop, nil
 	}
+	ctx := r.Context()
 	issueKeys, sessionIDs := map[string]bool{}, map[string]bool{}
 	for _, pr := range slices.Concat(pop.prs, pop.waiting) {
 		if pr.IssueKey != nil {
@@ -537,8 +547,21 @@ func (s *server) deliveryPopulationSeen(r *http.Request, pop deliveryPopulation)
 			sessionIDs[session] = true
 		}
 	}
-	for _, issue := range pop.unownedP0 {
-		issueKeys[issue.Key] = true
+	unownedFacts := map[string]deliveryIssue{}
+	if len(pop.unownedP0) > 0 {
+		unowned := make([]string, 0, len(pop.unownedP0))
+		for _, issue := range pop.unownedP0 {
+			issueKeys[issue.Key] = true
+			unowned = append(unowned, issue.Key)
+		}
+		if unownedFacts, err = s.deliveryIssueFacts(ctx, unowned); err != nil {
+			return deliveryPopulation{}, err
+		}
+	}
+	for _, issue := range unownedFacts {
+		if issue.priorityFrom != nil {
+			issueKeys[*issue.priorityFrom] = true
+		}
 	}
 	for _, issue := range pop.issues {
 		if issue.priorityFrom != nil {
@@ -550,15 +573,25 @@ func (s *server) deliveryPopulationSeen(r *http.Request, pop deliveryPopulation)
 			sessionIDs[session] = true
 		}
 	}
-	issuesSeen, err := issueKeysSeenBy(r.Context(), s.deps.Store.Pool, viewer, slices.Collect(maps.Keys(issueKeys)))
+	issuesSeen, err := issueKeysSeenBy(ctx, s.deps.Store.Pool, viewer, slices.Collect(maps.Keys(issueKeys)))
 	if err != nil {
 		return deliveryPopulation{}, err
 	}
 	sessionsSeen := map[string]bool{}
 	if len(sessionIDs) > 0 {
-		if sessionsSeen, err = sessionsSeenBy(r.Context(), s.deps.Store.Pool, viewer, slices.Collect(maps.Keys(sessionIDs))); err != nil {
+		if sessionsSeen, err = sessionsSeenBy(ctx, s.deps.Store.Pool, viewer, slices.Collect(maps.Keys(sessionIDs))); err != nil {
 			return deliveryPopulation{}, err
 		}
+	}
+	hiddenKey, err := s.hiddenIssueKeyWords(ctx, viewer)
+	if err != nil {
+		return deliveryPopulation{}, err
+	}
+	// readsP0 is whether the caller reads the priority of the issue the facts describe as P0, as
+	// every reader answers a resolved priority (priorityFromSeen).
+	readsP0 := func(issue deliveryIssue) bool {
+		resolved, _ := priorityFromSeen(issue.resolvedPriority, issue.priorityFrom, issuesSeen)
+		return resolved != nil && *resolved == 0
 	}
 	seenSessions := func(sessions []string) []string {
 		if sessions == nil {
@@ -581,6 +614,7 @@ func (s *server) deliveryPopulationSeen(r *http.Request, pop deliveryPopulation)
 			if pr.IssueKey != nil && !issuesSeen[*pr.IssueKey] {
 				pr.IssueKey = nil
 			}
+			pr.Title = deliveryTitleSeen(pr.Title, hiddenKey)
 			pr.Sessions = seenSessions(pr.Sessions)
 			kept[index] = pr
 		}
@@ -597,7 +631,7 @@ func (s *server) deliveryPopulationSeen(r *http.Request, pop deliveryPopulation)
 	if pop.unownedP0 != nil {
 		seen.unownedP0 = make([]delivery.UnownedIssue, 0, len(pop.unownedP0))
 		for _, issue := range pop.unownedP0 {
-			if issuesSeen[issue.Key] {
+			if facts, read := unownedFacts[issue.Key]; issuesSeen[issue.Key] && read && readsP0(facts) {
 				seen.unownedP0 = append(seen.unownedP0, issue)
 			}
 		}
@@ -616,13 +650,54 @@ func (s *server) deliveryPopulationSeen(r *http.Request, pop deliveryPopulation)
 			if !issuesSeen[key] {
 				continue
 			}
-			if issue.priorityFrom != nil && !issuesSeen[*issue.priorityFrom] {
-				issue.resolvedPriority, issue.priorityFrom = nil, nil
-			}
+			issue.resolvedPriority, issue.priorityFrom = priorityFromSeen(issue.resolvedPriority, issue.priorityFrom, issuesSeen)
 			seen.issues[key] = issue
 		}
 	}
 	return seen, nil
+}
+
+// hiddenIssueKeyWords matches a word holding an issue key of a project viewer does not see
+// (access.ProjectClause), by the rule a pull-request body line drops an issue key by
+// (lineWordsFor), and is nil where viewer sees every project.
+func (s *server) hiddenIssueKeyWords(ctx context.Context, viewer model.Viewer) (*regexp.Regexp, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, `select key from projects where not `+access.ProjectClause("key", "$1"),
+		access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read the projects the caller does not see: %w", err)
+	}
+	hidden, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the projects the caller does not see: %w", err)
+	}
+	return lineWordsFor(hidden, text.Origins{}).issueKey, nil
+}
+
+// deliveryTitleSeen is a pull request's title with each run of consecutive words that hold an
+// issue key hiddenKey matches, as written or as NFKC reads it, written as one `…`, as a
+// pull-request body line drops such words (lineWords.keep); a title that holds none, and every
+// title where hiddenKey is nil, is answered as it is.
+func deliveryTitleSeen(title string, hiddenKey *regexp.Regexp) string {
+	if hiddenKey == nil {
+		return title
+	}
+	holds := func(word string) bool {
+		return hiddenKey.MatchString(word) || hiddenKey.MatchString(norm.NFKC.String(word))
+	}
+	words := strings.Fields(title)
+	if !slices.ContainsFunc(words, holds) {
+		return title
+	}
+	kept := make([]string, 0, len(words))
+	for _, word := range words {
+		switch {
+		case !holds(word):
+			kept = append(kept, word)
+		case len(kept) == 0 || kept[len(kept)-1] != lineMark:
+			kept = append(kept, lineMark)
+		}
+	}
+	return strings.Join(kept, " ")
 }
 
 // derive computes, from the population alone, each pull request's deploy (the deploy attributed to
