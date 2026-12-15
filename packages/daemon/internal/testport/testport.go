@@ -6,10 +6,11 @@
 // another process took it and answered HTTP. The package has no data, so a test that takes only
 // an address holds no server binary in its key.
 //
-// The Envoy module keeps the same files at packages/envoy/internal/testport. The two are copies,
-// not one package imported twice, for the reason packages/daemon/internal/testtmp gives: Go's
-// internal rule keeps each module from importing the other's. Change one and change the other,
-// except this package comment, which each module writes for itself.
+// The Envoy module keeps testport.go at packages/envoy/internal/testport, and LoopbackIP and
+// ListenLoopback in that package's loopback.go. The two are copies, not one package imported
+// twice, for the reason packages/daemon/internal/testtmp gives: Go's internal rule keeps each
+// module from importing the other's. Change one and change the other, except this package
+// comment, which each module writes for itself.
 package testport
 
 import (
