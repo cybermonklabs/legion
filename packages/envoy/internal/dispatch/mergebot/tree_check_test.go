@@ -2,6 +2,8 @@ package mergebot_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +25,12 @@ const groupCommit = "9a37e1f1d8f7749a98577071132b136c59617362"
 const memberHead = "a52774f50fb068d8c00f8603bab5745f0bc51c20"
 const groupRef = "refs/heads/gh-readonly-queue/main/pr-8338-f6e969538d9747d457ad3cf40e39593b7e7e07c6"
 
+// treeExternalID is the check run external_id the bot posts for intent id.
+func treeExternalID(id uuid.UUID) string {
+	sum := sha256.Sum256([]byte("merge-bot-check-v1\x00" + id.String()))
+	return "merge-bot-" + hex.EncodeToString(sum[:])
+}
+
 // treeGitHub replaces only GitHub; each transition below uses the real database store.
 type treeGitHub struct {
 	mu        sync.Mutex
@@ -43,6 +51,7 @@ func (g *treeGitHub) PullRequest(_ context.Context, _ string, number int) (merge
 	return mergebot.PullRequestState{Head: g.heads[number], Closed: g.closed[number]}, nil
 }
 func (g *treeGitHub) CommitTree(context.Context, string, string) (string, error) { return g.tree, nil }
+func (g *treeGitHub) MergeBase(context.Context, string, string) (string, error)  { return "base", nil }
 func (g *treeGitHub) CheckRunsByExternalID(_ context.Context, _, _, id string) ([]int64, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -156,6 +165,13 @@ func (h *treeHarness) exec(q string, args ...any) {
 	}
 }
 func (h *treeHarness) step() { h.t.Helper(); h.bot.TreeStepForTest(h.t.Context(), treeRepo) }
+
+// settle ages every in-flight CI send past mergebot.IntentRunSettle, as the bot's clock reads it
+// once that delay has passed, so the next pass may bind the run it finds.
+func (h *treeHarness) settle() {
+	h.t.Helper()
+	h.exec(`update merge_bot_tree_checks set sending_at=sending_at-make_interval(secs => $1) where state in ('ci_sending','ci_dispatched')`, mergebot.IntentRunSettle.Seconds())
+}
 func (h *treeHarness) staging(ms []mergebot.Member, tree string, verdict string) uuid.UUID {
 	h.t.Helper()
 	id := uuid.Must(uuid.NewV7())
@@ -367,78 +383,6 @@ func TestMergeBotGroupCheckBindsAnEarlierGroupThroughCumulativeMembers(t *testin
 	h.assertVerdict("earlier_part", 0)
 }
 
-func TestMergeBotGroupCheckDispatchPassesTheTestedTree(t *testing.T) {
-	h := newTreeHarness(t)
-	h.bot.CIMode = "dispatch"
-	h.staging(treeMembers(), "tree", "passed")
-	h.group(treeQueue())
-	h.step()
-
-	h.assertVerdict("tested_tree", 0)
-	if c := h.row(); c.State != mergebot.TreeDone || c.Conclusion != "success" {
-		t.Fatalf("check=%+v", c)
-	}
-	if posts := h.groupPosts(); len(posts) != 1 || posts[0].Name != "merge-bot" || posts[0].Status != "completed" || posts[0].Conclusion != "success" {
-		t.Fatalf("group posts=%+v", posts)
-	}
-}
-
-func TestMergeBotGroupCheckDispatchFailsEarlierPart(t *testing.T) {
-	h := newTreeHarness(t)
-	h.bot.CIMode = "dispatch"
-	h.staging(append(treeMembers(), mergebot.Member{Number: 9000, Head: "later"}), "larger-tree", "passed")
-	h.group(treeQueueWithSuffix(mergebot.Member{Number: 9000, Head: "later"}))
-	h.step()
-
-	h.assertVerdict("earlier_part", 0)
-	if c := h.row(); c.State != mergebot.TreeDone || c.Conclusion != "failure" {
-		t.Fatalf("check=%+v", c)
-	}
-	posts := h.groupPosts()
-	if len(posts) != 1 {
-		t.Fatalf("group posts=%+v", posts)
-	}
-	p := posts[0]
-	if p.Name != "merge-bot" || p.HeadSHA != groupCommit || p.Status != "completed" || p.Conclusion != "failure" || p.Title != "an earlier part of a tested group: the last merge group lands it" || p.Summary != p.Title {
-		t.Fatalf("post=%+v", p)
-	}
-}
-
-func TestMergeBotGroupCheckDispatchRejectsUntestedTree(t *testing.T) {
-	for _, scenario := range []string{"different_tree", "no_tested_staging", "unbound_after_grace"} {
-		t.Run(scenario, func(t *testing.T) {
-			h := newTreeHarness(t)
-			h.bot.CIMode = "dispatch"
-			if scenario != "no_tested_staging" {
-				h.staging(treeMembers(), "different-tree", "passed")
-			}
-			if scenario == "unbound_after_grace" {
-				h.group(nil)
-				h.step()
-				if c := h.row(); c.State != mergebot.TreeBinding || len(h.groupPosts()) != 0 || len(h.w.dispatches) != 0 {
-					t.Fatalf("before grace check=%+v group posts=%+v dispatches=%v", c, h.groupPosts(), h.w.dispatches)
-				}
-				h.exec(`update merge_bot_tree_checks set intended_at=now()-interval '11 minutes' where kind='merge_group'`)
-			} else {
-				h.group(treeQueue())
-			}
-			h.step()
-
-			if c := h.row(); c.State != mergebot.TreeDone || c.Conclusion != "failure" || c.CISends != 0 || c.CIRun != 0 {
-				t.Fatalf("check=%+v", c)
-			}
-			posts := h.groupPosts()
-			if len(h.w.dispatches) != 0 || len(posts) != 1 {
-				t.Fatalf("dispatches=%v group posts=%+v", h.w.dispatches, posts)
-			}
-			p := posts[0]
-			if p.Name != "merge-bot" || p.HeadSHA != groupCommit || p.Status != "completed" || p.Conclusion != "failure" || p.Title != "not the tree the merge bot tested" || p.Summary != p.Title {
-				t.Fatalf("post=%+v", p)
-			}
-		})
-	}
-}
-
 func TestMergeBotGroupCheckFailsAnEarlierGroupOfTheLandingBeforeItsLaterEntries(t *testing.T) {
 	for _, inFlight := range []bool{true, false} {
 		t.Run(map[bool]string{true: "in_flight", false: "ended"}[inFlight], func(t *testing.T) {
@@ -497,6 +441,8 @@ func TestMergeBotGroupCheckPostsInProgressThenCompletes(t *testing.T) {
 	h := newTreeHarness(t)
 	h.group(treeQueue())
 	h.step()
+	h.settle()
+	h.step()
 	h.assertVerdict("runs_ci", 1)
 	if len(h.w.posts) != 1 || h.w.posts[0].Status != "in_progress" || h.w.posts[0].Conclusion != "" || len(h.w.completions) != 1 || h.w.completions[0] != "success" {
 		t.Fatalf("posts=%+v complete=%v", h.w.posts, h.w.completions)
@@ -527,7 +473,7 @@ func TestMergeBotGroupCheckSendsNothingOutsideLand(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700, Completed: true}}, {GroupRun: mergebot.GroupRun{ID: 800}}}
-			h.gh.checkRuns[501] = githubapp.CheckRun{ID: 501, Name: "merge-bot", HeadSHA: groupCommit, ExternalID: id.String(), Status: "in_progress"}
+			h.gh.checkRuns[501] = githubapp.CheckRun{ID: 501, Name: "merge-bot", HeadSHA: groupCommit, ExternalID: treeExternalID(id), Status: "in_progress"}
 			h.bot.Modes[treeRepo] = mode
 			h.step()
 			if len(h.w.posts)+len(h.w.dispatches)+len(h.w.completions)+len(h.w.cancels) != 0 {
@@ -669,39 +615,6 @@ func TestMergeBotGroupCheckResumesEveryState(t *testing.T) {
 	}
 }
 
-func TestMergeBotGroupCheckDispatchRejectsPersistedCIIntent(t *testing.T) {
-	for _, state := range []mergebot.TreeCheckState{mergebot.TreePostIntended, mergebot.TreePostSending, mergebot.TreeCIIntended, mergebot.TreeCISending, mergebot.TreeCIDispatched, mergebot.TreeCIRunning} {
-		t.Run(string(state), func(t *testing.T) {
-			h := newTreeHarness(t)
-			h.bot.CIMode = "dispatch"
-			h.group(treeQueue())
-			id := uuid.Must(uuid.NewV7())
-			c := mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "merge_group", HeadSHA: groupCommit, HeadRef: groupRef, BaseSHA: "base", State: state, Verdict: "runs_ci"}
-			if state != mergebot.TreePostIntended {
-				c.CheckRun = 501
-				h.gh.checks[id.String()] = []int64{501}
-				h.gh.checkRuns[501] = githubapp.CheckRun{ID: 501, Name: "merge-bot", HeadSHA: groupCommit, ExternalID: id.String(), Status: "in_progress"}
-			}
-			if state == mergebot.TreeCIRunning {
-				c.CIRun = 700
-				h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700, Completed: true}}}
-			}
-			if ok, err := h.st.StartTreeCheck(t.Context(), c); err != nil || !ok {
-				t.Fatalf("insert %t %v", ok, err)
-			}
-			if state == mergebot.TreePostSending || state == mergebot.TreeCISending || state == mergebot.TreeCIDispatched {
-				h.exec(`update merge_bot_tree_checks set sending_at=clock_timestamp()-interval '6 minutes' where id=$1`, id)
-			}
-			h.step()
-			if got := h.row(); got.State != mergebot.TreeDone || got.Conclusion != "failure" {
-				t.Fatalf("check=%+v", got)
-			}
-			if len(h.w.dispatches) != 0 || len(h.w.completions) != 1 || h.w.completions[0] != "failure" || h.w.completionTitles[0] != "not the tree the merge bot tested" {
-				t.Fatalf("dispatches=%v completions=%v titles=%v", h.w.dispatches, h.w.completions, h.w.completionTitles)
-			}
-		})
-	}
-}
 func TestMergeBotGroupCheckExactTreeTakesPrecedenceButWrongTreeDoesNotHideAPrefix(t *testing.T) {
 	for _, same := range []bool{false, true} {
 		t.Run(fmt.Sprint(same), func(t *testing.T) {
@@ -806,6 +719,8 @@ func TestMergeBotGroupCheckMissingOrUnfinishedSummaryFails(t *testing.T) {
 			h.gh.jobs = tc.jobs
 			h.group(treeQueue())
 			h.step()
+			h.settle()
+			h.step()
 			if h.row().Conclusion != "failure" || len(h.w.completions) != 1 || h.w.completions[0] != "failure" {
 				t.Fatalf("jobs=%+v row=%+v completions=%v", tc.jobs, h.row(), h.w.completions)
 			}
@@ -816,6 +731,8 @@ func TestMergeBotGroupCheckMissingOrUnfinishedSummaryFails(t *testing.T) {
 func TestMergeBotGroupCheckRecoveryLeavesTheMergeGroupRunAlone(t *testing.T) {
 	h := newTreeHarness(t)
 	h.group(treeQueue())
+	h.step()
+	h.settle()
 	h.step()
 	h.assertVerdict("runs_ci", 1)
 	if c := h.row(); c.CIRun != 700 || c.State != mergebot.TreeDone {

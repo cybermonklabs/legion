@@ -16,8 +16,9 @@ Its GitHub reads run outside the merge-window evaluator's passes. Each repositor
   `merge-bot` check. When switched from land, it first removes the previous in-flight landing's
   entries through journalled dequeues and discards that staging.
 - **Land** also posts the `merge-bot` check and enters a passed group's tested heads into GitHub's
-  merge queue. In staging CI mode it starts CI when the final tree needs its own test. In dispatch
-  CI mode it fails a final tree that differs from the tested tree.
+  merge queue. It starts CI when the final tree needs its own test: in staging CI mode through
+  `ci.yaml`'s intent dispatch, in dispatch CI mode through the same `merge-bot-staging` dispatch
+  that stage mode uses.
 
 The implemented mode surfaces are [Bot](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/bot.go)
 and [newMergeBot](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/merge_bot.go).
@@ -36,7 +37,8 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   echoing its value. A blank setting is valid only when every repository is off. The bot takes
   at most N compatible ready heads in delivery-rank order.
 - `DISPATCH_MERGE_BOT_CI` selects `staging` (the default) or `dispatch`. Dispatch uses the
-  staging ref's `ci-ok (dispatch)` result and does not retry failed tests by input key.
+  dispatched run's `ci-ok (dispatch)` result, on the staging ref and on a final merge group whose
+  tree differs from the tested tree, and does not retry failed tests by input key.
 - `DISPATCH_MERGE_BOT_RETRY_RECORD` is off unless explicitly set to `on`.
   Off reads no flaky-test confirmation and admits no flaky-test retry. The row describes its activation
   prerequisite and the refusal for an invalid value.
@@ -162,6 +164,12 @@ attempt 1 even after a human reruns the run. The judge requires completed jobs a
 `ci-ok (staging)` and `private-names (staging)` to succeed. In dispatch CI mode, the bot
 dispatches `ci.yaml` with the staging base and `merge-bot-staging` input and judges the
 returned run's `ci-ok (dispatch)` result. A dispatch with no confirmed run ID cannot pass.
+In dispatch CI mode the bot mints the repository's Actions: write token, as it mints
+Contents: write, before it records a staging, so a missing grant starts no staging. GitHub's
+definite refusal of the dispatch (a 4xx answer, a rate limit included) started no run: the bot
+releases the push's dispatch claim, records the refusal on the push and sends again at its next
+step, without counting an outside cancel. At the **3rd** refusal the staging ends `stalled`, with
+GitHub's answer as its cause. Any other start error keeps the claim, since a run may exist.
 Before a verdict, the bot records the selected run's completion using database time and
 requires fresh readiness for the exact built heads.
 
@@ -224,9 +232,10 @@ eligible to stage again immediately.
 
 Before judging a concluded non-incomplete run, [stagingReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
 uses the bot's latest judged window evaluation. If this process has no judged evaluation yet,
-or the window's recorded input has moved past that evaluation, the step makes no transition;
-the stall bounds still apply. Once the evaluation matches the recorded input, a failed read or
-a fact that is read and fails is not ready.
+or the window's recorded input has moved past that evaluation, the verdict waits; the stall
+bounds still apply. Outside-cancel recovery runs before this read and can restart the same
+staging without waiting for a judgement. Once the evaluation matches the recorded input, a
+failed read or a fact that is read and fails is not ready.
 
 A moved head keeps the staging's existing run-verdict rule; tree checks reject inactive heads.
 In stage mode, a member queued at its staged head, or absent because it merged, is treated the
@@ -340,15 +349,30 @@ and starts no CI. A larger group that has ended applies only when its later memb
 queue after it passed. The landing staging stays in flight while the bot enters its members one
 at a time, so a queue read taken between two entries holds none of its later members; while it is
 in flight, a merge group whose members are a strict prefix of it is its earlier part without that
-evidence. In staging CI mode, a different or unproven final tree receives an in-progress check and
-its own workflow dispatch. In dispatch CI mode, it receives a failing `merge-bot` check and starts
-no CI. Missing group membership can wait **10 minutes** before the decision. For a dispatched
-final-tree run, only the canonical run's completed `ci-ok (dispatch)` success passes the check.
+evidence. A different or unproven final tree receives an in-progress check and its own
+CI run. In staging CI mode, that run is `ci.yaml`'s workflow dispatch with the check's intent. In
+dispatch CI mode, it is the staging route's dispatch of `ci.yaml` on the merge-group ref, with
+`merge-bot-staging: true`, the group's merge base with main as `migration-base`, and the check's
+durable dispatch identity. This checks the histories of every queued entry the group can land.
+A dispatch carrying that identity must use the workflow's default `round-trips`, `every-job` and
+formal-models inputs, so a recovered run matches the bot's intended CI scope.
+GitHub answers that run's ID, which the claimed send records at once. Missing group
+membership can wait **10 minutes** before the decision. For a dispatched final-tree run, only the
+canonical run's completed attempt-1 `ci-ok (dispatch)` success at the group's commit passes.
 
-`treeIntentRun` binds one canonical run to the durable intent; later visible duplicates do not
-become new subjects, and extra unfinished runs can be cancelled. A dispatch with no visible run
-waits **5 minutes** before another send, with at most **3 sends**. Check posts also have persisted
-claims and read-before-post recovery rather than relying on process memory.
+`treeCIRun` binds one canonical run: its workflow dispatch must have the exact commit, durable
+identity in its run name, and, in dispatch CI mode, the merge-group branch. A run with no matching
+identity is never bound or cancelled. If the response was lost, the bot finds the run by identity:
+it waits **2 minutes** after the send, then binds the lowest run id carrying the identity, so a
+later copy listed before the bot's own run cannot win. If none is visible after **5 minutes**, it
+may send again with the same identity. Where several matching runs exist, the first binding stays
+canonical, and only matching unfinished extras can be cancelled. A send is attempted at most
+**3 times**, and a merge-base comparison GitHub fails counts as one failed send, so a comparison
+that keeps failing ends the check as "CI could not be started". Check posts also have persisted
+claims and
+read-before-post recovery rather than relying on process memory. The check run's `external_id` is a
+stable hash of the intent, not the intent, and the tree-check report omits the intent; only the
+title of the run the bot dispatched carries it.
 
 [NewMergeGroups](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/tree_checks.go)
 creates head intents only for `passed` or `lands` stagings in land mode. A stage-mode
@@ -423,7 +447,7 @@ from the operation descriptions and response schemas:
   `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints the wire answer.
 - `GET /api/v2/merge-bot/tree-checks` reads check intents created on that day, including later
   phase updates. It returns an empty list when none started. Bound members contain only public
-  pull-request identities, not private issue rank fields.
+  pull-request identities, not private issue rank fields, and no row carries its dispatch intent.
 
 A staging's members are historical membership, not a claim that those heads remain ready now.
 A current acceptance refusal appears in the group's `left_out`; it does not fabricate a historical
@@ -431,7 +455,7 @@ staging departure. A stored notice claim likewise does not prove comment deliver
 
 ## Operator checks
 
-`merge-bot-check --help` lists its five subcommands. Each subcommand's `--help` describes its
+`merge-bot-check --help` lists its six subcommands. Each subcommand's `--help` describes its
 inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid arguments and
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
@@ -442,6 +466,7 @@ retains the collected evidence, including an unsuccessful check.
   It refuses the production repository. Never use this check as a read-only production query.
 - `writer` compares queue entry/removal evidence with the journal and bypass list.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
+- `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
 
 `dispatch merge-bot-shadow` and `dispatch merge-bot-staging` read one repository and UTC day.
 Their `--json` option prints the complete wire record. These commands write nothing to GitHub.

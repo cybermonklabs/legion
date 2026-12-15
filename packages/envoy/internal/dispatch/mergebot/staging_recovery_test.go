@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 func cancelledStagingJobs() []mergebot.RunJob {
@@ -98,6 +99,38 @@ func TestMergeBotRecoveryPushesTheNextRefWithinFifteenMinutes(t *testing.T) {
 	}
 	if mergebot.StagingRunGrace+mergebot.StagingInterval >= 15*time.Minute {
 		t.Fatal("a missing run cannot be restarted within fifteen minutes")
+	}
+}
+
+// An outside cancel of one job while the gates conclude leaves ci-ok (staging) failed, so the run
+// is red rather than incomplete. Its restart must not wait for the window to judge the current
+// input: readiness is read again when the restarted run ends, and the 15-minute bound holds even
+// when the window does not judge (a held token mint, for example).
+func TestMergeBotRecoveryRestartsBeforeTheWindowJudgesTheInput(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	holdRecoveryPushes(r)
+	r.step(t)
+	before := r.first(t)
+	if len(before.Pushes) != 1 || before.Pushes[0].Run != 100 || before.Pushes[0].CompletedAt.IsZero() {
+		t.Fatalf("the first run was not bound and completed: %+v", before)
+	}
+	r.g.jobs[100] = []mergebot.RunJob{
+		{Name: mergebot.StagingCIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+		{Name: mergebot.StagingPrivateNamesCheck, Status: "completed", Conclusion: "success"},
+		{Name: "test-x86_64 (2)", Status: "completed", Conclusion: "cancelled"},
+	}
+	// The window has not judged the current input: no judgement, as after a restart whose first
+	// pass has not run.
+	mergebot.StagingEvaluationForTest(r.b, stagingRepo, mergewindow.Snapshot{}, mergewindow.Evaluation{})
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	after := r.first(t)
+	if len(after.Pushes) != 2 || after.Pushes[1].Reason != mergebot.PushOutsideCancel || after.Cancels["test-x86_64 (2)"] != 1 ||
+		after.SHA != before.SHA || !reflect.DeepEqual(after.Members, before.Members) || after.Verdict != "" {
+		t.Fatalf("an outside cancel waited for the window's judgement: %+v; %s", after, r.logs.String())
+	}
+	if left := recoveryLeft(t, r); len(left) != 0 {
+		t.Fatalf("outside cancel removed members: %+v", left)
 	}
 }
 

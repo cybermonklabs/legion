@@ -149,6 +149,7 @@ type pullRequest struct {
 type checkRun struct {
 	ID          int64     `json:"id"`
 	Name        string    `json:"name"`
+	Status      string    `json:"status,omitempty"`
 	Conclusion  string    `json:"conclusion"`
 	CompletedAt time.Time `json:"completed_at"`
 	HeadSHA     string    `json:"head_sha"`
@@ -173,8 +174,10 @@ type githubGroupsRecord struct {
 	TestedTree       string          `json:"tested_tree"`
 	PullRequests     []pullRequest   `json:"pull_requests"`
 	Groups           []measuredGroup `json:"groups"`
-	Timeline         []queueEvent    `json:"timeline"`
-	Ruleset          ruleset         `json:"ruleset"`
+	// FinalQueue is the last successfully read queue's pull requests. Nil means unread.
+	FinalQueue []int        `json:"final_queue"`
+	Timeline   []queueEvent `json:"timeline"`
+	Ruleset    ruleset      `json:"ruleset"`
 }
 
 type groupRecord struct {

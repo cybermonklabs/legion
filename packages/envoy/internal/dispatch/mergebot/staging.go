@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -39,7 +40,7 @@ type stagingLogState struct {
 	retry   map[string]uuid.UUID
 }
 
-func (b *Bot) logTokenRefusal(repo string, err error) {
+func (b *Bot) logTokenRefusal(repo, permission string, err error) {
 	// This clock limits diagnostics only; state, grace and retention use SQL time.
 	now := time.Now()
 	b.stagingLogs.mu.Lock()
@@ -47,11 +48,12 @@ func (b *Bot) logTokenRefusal(repo string, err error) {
 	if b.stagingLogs.refused == nil {
 		b.stagingLogs.refused = map[string]time.Time{}
 	}
-	if at, ok := b.stagingLogs.refused[repo]; ok && now.Sub(at) < time.Hour {
+	key := repo + "\x00" + permission
+	if at, ok := b.stagingLogs.refused[key]; ok && now.Sub(at) < time.Hour {
 		return
 	}
-	b.stagingLogs.refused[repo] = now
-	b.log().Warn("dispatch: merge bot: staging needs Contents: write", "repo", repo, "error", err)
+	b.stagingLogs.refused[key] = now
+	b.log().Warn("dispatch: merge bot: staging needs "+permission, "repo", repo, "error", err)
 }
 func (b *Bot) logRetryError(s Staging, err error) {
 	b.stagingLogs.mu.Lock()
@@ -194,8 +196,16 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 			return false, nil
 		}
 		if _, err := b.Tokens.ContentsWriteToken(ctx, repo); err != nil {
-			b.logTokenRefusal(repo, err)
+			b.logTokenRefusal(repo, "Contents: write", err)
 			return false, nil
+		}
+		// A dispatch-mode staging starts its CI with Actions: write; mint it as Contents: write is
+		// minted, so a missing grant starts no staging rather than ending one whose CI never started.
+		if b.CIMode == "dispatch" {
+			if _, err := b.Tokens.ActionsWriteToken(ctx, repo); err != nil {
+				b.logTokenRefusal(repo, "Actions: write", err)
+				return false, nil
+			}
 		}
 		id, err := uuid.NewV7()
 		if err != nil {
@@ -226,7 +236,7 @@ func sameStagingMembers(a, b []Member) bool {
 func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageRequest, bool) {
 	token, err := b.Tokens.ContentsWriteToken(ctx, s.Repo)
 	if err != nil {
-		b.logTokenRefusal(s.Repo, err)
+		b.logTokenRefusal(s.Repo, "Contents: write", err)
 		return conflicts.StageRequest{}, false
 	}
 	req := conflicts.StageRequest{Repo: s.Repo, Token: token, Base: s.BaseSHA, Members: make([]conflicts.StageMember, 0, len(s.Members))}
@@ -315,13 +325,20 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
 	}
 	if b.CIMode == "dispatch" && push.Run == 0 {
-		claimed, started, err := b.Stagings.ClaimStagingDispatch(ctx, s.Repo, s.ID, push.N)
+		proposed, err := uuid.NewV7()
+		if err != nil {
+			return false, err
+		}
+		claimed, started, intent, err := b.Stagings.ClaimStagingDispatch(ctx, s.Repo, s.ID, push.N, proposed)
 		if err != nil {
 			return false, err
 		}
 		if claimed {
-			run, err := b.StagingDispatch.Start(ctx, s.Repo, push.Ref, s.BaseSHA)
+			run, err := b.StagingDispatch.Start(ctx, s.Repo, push.Ref, s.BaseSHA, intent.String())
 			if err != nil {
+				if definiteDispatchRefusal(err) {
+					return b.refuseStagingDispatch(ctx, s, push, err)
+				}
 				return false, err
 			}
 			if run <= 0 {
@@ -410,22 +427,12 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	} else {
 		state = judgeRun(jobs)
 	}
-	if !push.CompletedAt.IsZero() && state != RunIncomplete {
-		ready, judged := b.stagingReadyAtConclusion(ctx, s)
-		if !judged {
-			return false, nil
-		}
-		if !ready {
-			return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, nil, nil)
-		}
-	}
-	if b.CIMode == "dispatch" && !push.CompletedAt.IsZero() && dispatchRun.Completed &&
+	// A failed dispatch run is split whole: neither a restart nor a retry applies to it.
+	dispatchFailed := b.CIMode == "dispatch" && !push.CompletedAt.IsZero() && dispatchRun.Completed &&
 		(cievidence.Conclusion(dispatchRun.Conclusion).Class() == cievidence.ClassFail ||
-			slices.ContainsFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() })) {
-		return b.finishDispatchFailure(ctx, s, push, dbNow)
-	}
+			slices.ContainsFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() }))
 	var failedJobs []FailedJob
-	if slices.ContainsFunc(jobs, func(job RunJob) bool {
+	if !dispatchFailed && slices.ContainsFunc(jobs, func(job RunJob) bool {
 		return job.FailedInSetupStep
 	}) {
 		failures, err := readRunFailures(ctx, b.StagingGitHub, s.Repo, GroupRun{ID: push.Run, Attempt: 1}, cache)
@@ -434,7 +441,9 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		failedJobs = failures.Jobs
 	}
-	if recovery := recoveryOf(jobs, failedJobs); recovery.Restart {
+	// An outside cancel restarts before readiness is judged, so waiting for the window's next
+	// judgement cannot hold it past its 15-minute bound; the restarted run's end reads readiness.
+	if recovery := recoveryOf(jobs, failedJobs); !dispatchFailed && recovery.Restart {
 		if len(push.Retry) > 0 {
 			executed, readErr := b.StagingGitHub.ExecutedTargets(ctx, s.Repo, push.Run)
 			if readErr != nil {
@@ -444,6 +453,18 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			}
 		}
 		return b.cancelStaging(ctx, s, push, recovery.Works, PushOutsideCancel)
+	}
+	if !push.CompletedAt.IsZero() && state != RunIncomplete {
+		ready, judged := b.stagingReadyAtConclusion(ctx, s)
+		if !judged {
+			return false, nil
+		}
+		if !ready {
+			return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, nil, nil)
+		}
+	}
+	if dispatchFailed {
+		return b.finishDispatchFailure(ctx, s, push, dbNow)
 	}
 	if b.CIMode == "dispatch" && dispatchRun.Completed && cievidence.Conclusion(dispatchRun.Conclusion).Class() == cievidence.ClassCancelled && state != RunRed {
 		return b.cancelStaging(ctx, s, push, []string{"workflow"}, PushOutsideCancel)
@@ -577,6 +598,36 @@ func (b *Bot) finishDispatchFailure(ctx context.Context, s Staging, push Staging
 	return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, halves)
 }
 
+// definiteDispatchRefusal reports whether err proves that GitHub started no run: GitHub answered
+// the dispatch with a 4xx, a rate limit included, or the Actions: write token was refused before
+// any dispatch was sent. Any other error leaves the claim, since the run may exist.
+func definiteDispatchRefusal(err error) bool {
+	var status *githubapp.StatusError
+	if errors.As(err, &status) {
+		return status.Status >= 400 && status.Status < 500
+	}
+	var limited *githubapp.RateLimitError
+	return errors.As(err, &limited) || errors.Is(err, githubapp.ErrNoActionsWrite)
+}
+
+// refuseStagingDispatch releases the dispatch claim that GitHub's definite refusal left without
+// a run, and records the refusal: nothing was cancelled, so it is no outside cancel. At
+// CISendLimit refusals of the push, the staging ends stalled, naming GitHub's answer.
+func (b *Bot) refuseStagingDispatch(ctx context.Context, s Staging, push StagingPush, err error) (bool, error) {
+	refusal := err.Error()
+	refusals, recordErr := b.Stagings.RefuseStagingDispatch(ctx, s.Repo, s.ID, push.N, refusal)
+	if recordErr != nil || refusals == 0 {
+		return false, errors.Join(recordErr, err)
+	}
+	b.log().Warn("dispatch: merge bot: GitHub refused the staging CI dispatch", "repo", s.Repo, "staging", s.ID, "push", push.N, "refusals", refusals, "error", err)
+	if refusals < CISendLimit {
+		// One send per step: the next step claims and sends again.
+		return false, nil
+	}
+	reason := fmt.Sprintf("GitHub refused the staging CI dispatch %d times: %s", refusals, refusal)
+	return stagingCAS(b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.Modes.Of(s.Repo)))
+}
+
 func stagingLeft(s Staging, m Member, reason string, run int64, test string) StagingLeft {
 	return StagingLeft{Repo: s.Repo, Staging: s.ID, Number: m.Number, Head: m.Head, IssueKey: m.Rank.IssueKey, Reason: reason, Run: run, Test: test}
 }
@@ -671,7 +722,7 @@ func (b *Bot) finishStagings(ctx context.Context, repo string) error {
 		if len(refs) > 0 {
 			token, err := b.Tokens.ContentsWriteToken(ctx, repo)
 			if err != nil {
-				b.logTokenRefusal(repo, err)
+				b.logTokenRefusal(repo, "Contents: write", err)
 				pending = errors.Join(pending, err)
 				continue
 			}

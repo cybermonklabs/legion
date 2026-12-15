@@ -56,8 +56,9 @@ jobs:
       # reads every file git tracks (the guidance group each one that names the package README's
       # path, the scripts group each workflow's steps and the two packages' BUILD files), and the
       # clone gate reads the base commit's baseline out of git's history, fetching the commit where
-      # this checkout lacks it; on a merge group that base is main's commit under the group, which
-      # .github/scripts/edited-migrations-base.sh finds and fetches. Both run the workspace's
+      # this checkout lacks it; on a merge group, and on a dispatch of a merge-group ref, that base
+      # is main's commit under the group, which .github/scripts/edited-migrations-base.sh finds and
+      # fetches. Both run the workspace's
       # own packages (typescript, jscpd), so the job installs it. //.github/ci/jobs:dispatch-ui_steps
       # holds what the two read beyond the files this job's targets hold.
       - uses: ./.github/actions/setup-bun
@@ -90,9 +91,9 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-ui
       # `!cancelled()` runs it after an earlier step failed, so it reports beside that failure. Its
-      # 4 minutes are a scan of seconds plus, on a merge group, the 3 minutes the fetch of
-      # edited-migrations-base.sh is allowed, as ci.yaml's base step's is: the gate's ratchet runs
-      # that script there.
+      # 4 minutes are a scan of seconds plus, on a merge group or a dispatch of its ref, the 3
+      # minutes the fetch of edited-migrations-base.sh is allowed, as ci.yaml's base step's is: the
+      # gate's ratchet runs that script there.
       - name: Check the dashboard and the proof editor for new copies of code
         if: ${{ !cancelled() }}
         timeout-minutes: 4

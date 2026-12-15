@@ -290,6 +290,13 @@ include "ci-ok";
      | ["not_run", "not run at this head: \(.) (reached by the tool, held back on a pull request; \(queue_runs))"])
 | @tsv
 JQ
+# GitHub's expressions compare merge-bot-staging without case and this script compares it exactly,
+# so only the exact values decide one way: any other value would run private-names as a staging
+# dispatch while this verdict judged an ordinary one. The scope step of `changes` refuses it too.
+if [ "$EVENT" = workflow_dispatch ] && [ -n "${BOT_STAGING:-}" ] && [ "$BOT_STAGING" != true ] && [ "$BOT_STAGING" != false ]; then
+  echo "::error::merge-bot-staging must be exactly true, false or empty; got '$BOT_STAGING'"
+  exit 1
+fi
 if [ "$EVENT" = workflow_dispatch ] && [ "${BOT_STAGING:-false}" = true ]; then staging=true; else staging=false; fi
 rows=$(jq -L "$script_dir" -r --arg event "$EVENT" --argjson staging "$staging" --argjson map "$SELECTED_BY" --argjson pr "$PULL_REQUEST_ONLY" \
   --argjson pr_schedule "$PULL_REQUEST_ON_SCHEDULE" --argjson mg "$MERGE_GROUP_ONLY" \

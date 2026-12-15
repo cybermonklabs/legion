@@ -1084,6 +1084,7 @@ harness_test(
     data = [
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
+        "workflow_expression_unit_cases.py",
         "workflow_expressions.py",
         "//:.github/workflows/ci.yaml",
         "//:.github/workflows/ci-job-daemon-go.yaml",

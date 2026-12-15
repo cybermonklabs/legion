@@ -43,12 +43,12 @@ func (w LandWrites) StartCI(ctx context.Context, repo, ref, migrationBase, inten
 	}
 	return w.client.DispatchWorkflow(ctx, token, owner, name, ref, migrationBase, intent)
 }
-func (w LandWrites) Start(ctx context.Context, repo, ref, migrationBase string) (int64, error) {
+func (w LandWrites) Start(ctx context.Context, repo, ref, migrationBase, intent string) (int64, error) {
 	ctx, owner, name, token, err := w.actionsWrite(ctx, repo)
 	if err != nil {
 		return 0, err
 	}
-	return w.client.DispatchStagingWorkflow(ctx, token, owner, name, ref, migrationBase)
+	return w.client.DispatchStagingWorkflow(ctx, token, owner, name, ref, migrationBase, intent)
 }
 
 func (w LandWrites) Runs(ctx context.Context, repo, sha string) ([]mergebot.StagingRun, error) {
@@ -63,7 +63,6 @@ func (w LandWrites) CancelCI(ctx context.Context, repo string, run int64) error 
 	return w.client.CancelWorkflowRun(ctx, token, owner, name, run)
 }
 
-// checksWrite names repo and mints its checks-write token, with one check write reserved on it.
 func (w LandWrites) checksWrite(ctx context.Context, repo string) (context.Context, string, string, string, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -83,7 +82,6 @@ func (w LandWrites) checksWrite(ctx context.Context, repo string) (context.Conte
 	return ctx, owner, name, token, nil
 }
 
-// actionsWrite names repo and mints its actions-write token.
 func (w LandWrites) actionsWrite(ctx context.Context, repo string) (context.Context, string, string, string, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {

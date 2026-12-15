@@ -993,6 +993,7 @@ It defaults to an empty list, which leaves the window off even if the worker run
 `mergeWindowQueueCaps` gives each of those repositories its merge queue cap, and no repository has one by default.
 `mergeBotModes` gives each of those repositories its merge bot mode, and every repository's bot is off by default.
 `mergeBotGroupSizes` gives each print, stage or land repository its fixed maximum group size N.
+`mergeBotCI` selects how the merge bot starts CI, and is unset by default.
 Tailscale Serve on the front door is the tailnet ingress on port 443, and proxies to the app's
 ClusterIP Service on port 8766, which also serves Dispatch's API in-cluster to the namespaces
 `allowedNamespaces` names; a NetworkPolicy refuses every other namespace. The front door's SOCKS5
@@ -1373,7 +1374,7 @@ A change of a cap is a change of the app's environment, so the next update rolls
 
 `mergeBotModes` is an optional map of a repository's `owner/name` to its merge bot mode, `off`, `print`, `stage` or `land`: in `print` Dispatch records proposed groups and queue outcomes without writing to GitHub.
 Stage also builds, pushes and reads staging groups; land also posts tested-tree checks.
-In staging CI mode, land starts CI for a different final tree; in dispatch CI mode, stage dispatches CI for the staging ref and land fails a different final tree.
+Land starts CI for a different final tree and follows its result: in staging CI mode through `ci.yaml`'s intent dispatch; in dispatch CI mode stage dispatches CI for the staging ref, and land dispatches the same way on the merge-group ref.
 The component renders the modes in `DISPATCH_MERGE_BOT_MODES` as `owner/name=<mode>` entries, in the order of the names, separated by commas.
 An empty map is the default: the component omits the variable and every repository's bot is off.
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, any other mode, and the map with `clusterOnly`.
@@ -1393,8 +1394,10 @@ It accepts `block` or `allow`, and defaults to `block` when unset.
 Set it to `allow` only while the daemons are being upgraded; the bot logs each admitted issue and head.
 An explicitly closed or unknown gate still blocks.
 
-`mergeBotCI` sets `DISPATCH_MERGE_BOT_CI` to `staging` or `dispatch`.
-Unset, the component leaves the variable out and the server defaults to `staging`.
+`mergeBotCI` is `staging` or `dispatch`, rendered as `DISPATCH_MERGE_BOT_CI`.
+Staging reads the run that a staging ref's push starts; dispatch starts `ci.yaml` by `workflow_dispatch` with `merge-bot-staging: true` and the staging base as `migration-base`, on each staging ref and on a final merge group whose tree no staging tested, and judges that run's `ci-ok (dispatch)`.
+Unset is the default: the component omits the variable and Dispatch uses staging.
+The component refuses any other value, without echoing it, and the input with `clusterOnly`.
 
 The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and tested-tree checks.
 

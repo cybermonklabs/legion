@@ -49,6 +49,10 @@ func (g *countingTreeReads) CommitTree(ctx context.Context, repo, sha string) (s
 	g.reads++
 	return g.TreeCheckReads.CommitTree(ctx, repo, sha)
 }
+func (g *countingTreeReads) MergeBase(ctx context.Context, repo, head string) (string, error) {
+	g.reads++
+	return g.TreeCheckReads.MergeBase(ctx, repo, head)
+}
 func (g *countingTreeReads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
 	g.reads++
 	return g.TreeCheckReads.RunJobs(ctx, repo, run)
@@ -69,7 +73,7 @@ func TestMergeBotGroupCheckReconciliationReadBudgetRotates(t *testing.T) {
 		if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "head", Number: n + 1, HeadSHA: head, Staging: staging, State: mergebot.TreeDone, Verdict: "head_tested", Conclusion: "success", CheckRun: run}); err != nil {
 			t.Fatal(err)
 		}
-		h.gh.checkRuns[run] = githubapp.CheckRun{ID: run, Name: "merge-bot", HeadSHA: head, ExternalID: id.String(), Status: "in_progress"}
+		h.gh.checkRuns[run] = githubapp.CheckRun{ID: run, Name: "merge-bot", HeadSHA: head, ExternalID: treeExternalID(id), Status: "in_progress"}
 	}
 	counted := &countingTreeReads{TreeCheckReads: h.gh}
 	h.bot.TreeGitHub = counted
@@ -113,6 +117,10 @@ func TestMergeBotGroupCheckRefusedWriteBudgetStaysPending(t *testing.T) {
 			writes := &refusedCheckWrites{LandWrites: h.w, post: operation == "post", complete: operation == "completion"}
 			h.bot.Writes = writes
 			h.step()
+			if operation == "completion" {
+				h.settle()
+				h.step()
+			}
 			expected := mergebot.TreePostIntended
 			if operation == "completion" {
 				expected = mergebot.TreeCompleteIntended
@@ -125,6 +133,10 @@ func TestMergeBotGroupCheckRefusedWriteBudgetStaysPending(t *testing.T) {
 			}
 			writes.post, writes.complete = false, false
 			h.step()
+			if operation == "post" {
+				h.settle()
+				h.step()
+			}
 			if h.row().State != mergebot.TreeDone {
 				t.Fatalf("next pass did not retry the unsent write: %+v", h.row())
 			}

@@ -35,7 +35,10 @@ type StagingStore interface {
 	RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string) (bool, error)
 	IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push StagingPush) (bool, error)
 	MarkPushSent(ctx context.Context, repo string, id uuid.UUID, n int) (bool, error)
-	ClaimStagingDispatch(ctx context.Context, repo string, id uuid.UUID, n int) (claimed bool, startedAt time.Time, err error)
+	ClaimStagingDispatch(ctx context.Context, repo string, id uuid.UUID, n int, proposed uuid.UUID) (claimed bool, startedAt time.Time, intent uuid.UUID, err error)
+	// RefuseStagingDispatch releases push n's dispatch claim after GitHub definitely refused it,
+	// counting the refusal; it answers the push's refusals, or 0 when the claim was not held.
+	RefuseStagingDispatch(ctx context.Context, repo string, id uuid.UUID, n int, refusal string) (refusals int, err error)
 	RecordStagingRun(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
 	RecordStagingCompletion(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
 	ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string) (counts map[string]int, ok bool, err error)
@@ -60,6 +63,7 @@ type TreeCheckReads interface {
 	PullRequest(context.Context, string, int) (PullRequestState, error)
 	RunJobs(context.Context, string, int64) ([]RunJob, error)
 	CommitTree(context.Context, string, string) (string, error)
+	MergeBase(context.Context, string, string) (string, error)
 	IntentRuns(context.Context, string, string, string) ([]StagingRun, error)
 	CheckRunsByExternalID(context.Context, string, string, string) ([]int64, error)
 	TreeCheckRuns(context.Context, string, string, string, string) ([]githubapp.CheckRun, error)

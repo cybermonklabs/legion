@@ -155,7 +155,7 @@ func TestMergeBotGroupCheckARevokedHeadCheckLeavesReconciliationOnlyWhenItNeverC
 			c := mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: mergebot.TreeKindHead, Number: 8338, HeadSHA: memberHead, Staging: staging, State: mergebot.TreePostIntended, Verdict: mergebot.TreeHeadTested}
 			if claimed {
 				c.State, c.Claimant = mergebot.TreePostSending, uuid.Must(uuid.NewV7())
-				h.gh.checkRuns[501] = githubapp.CheckRun{ID: 501, Name: "merge-bot", HeadSHA: memberHead, ExternalID: id.String(), Status: "completed", Conclusion: "success"}
+				h.gh.checkRuns[501] = githubapp.CheckRun{ID: 501, Name: "merge-bot", HeadSHA: memberHead, ExternalID: treeExternalID(id), Status: "completed", Conclusion: "success"}
 				h.gh.hidden[501] = true
 			}
 			if ok, err := h.st.StartTreeCheck(t.Context(), c); !ok || err != nil {

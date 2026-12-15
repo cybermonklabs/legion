@@ -41,12 +41,15 @@
  *     on CI, by GITHUB_EVENT_NAME, main's commit under a merge group (the merge base of HEAD with
  *     origin's main, which .github/scripts/edited-migrations-base.sh finds and fetches, run from
  *     the repository's root, and not the payload's `merge_group.base_sha`, the head of the group
- *     ahead: a group then holds every entry ahead of it to the ratchet too), the first parent of a
- *     pull request's merge ref (on `pull_request` or `pull_request_review`), the
- *     commit a `workflow_dispatch` names in ci.yaml's `migration-base` input, read from the event
- *     payload (the bypass check of .github/workflows/main-bypass-check.yaml passes the commit main
- *     pointed at before a push that skipped the merge queue), and HEAD itself on a `schedule` run
- *     and on a `workflow_dispatch` that names none; and on a local run (no GITHUB_EVENT_NAME)
+ *     ahead: a group then holds every entry ahead of it to the ratchet too), and the same commit on
+ *     a `workflow_dispatch` of a merge-group ref (`refs/heads/gh-readonly-queue/...`), not its
+ *     `migration-base`, which the base script accepts when it is older and which could hold a copy
+ *     main has since removed; the first parent of a pull request's merge ref (on `pull_request` or
+ *     `pull_request_review`), the commit any other `workflow_dispatch` names in ci.yaml's
+ *     `migration-base` input, read from the event payload (the bypass check of
+ *     .github/workflows/main-bypass-check.yaml passes the commit main pointed at before a push that
+ *     skipped the merge queue), and HEAD itself on a `schedule` run and on a `workflow_dispatch`
+ *     that names none; and on a local run (no GITHUB_EVENT_NAME)
  *     `git merge-base HEAD origin/main`. A pull request's or a dispatch's base commit that the
  *     checkout lacks is fetched from origin, one commit deep and without blobs. A base with no
  *     baseline passes. With the no-base fact CI_COMPARISON_KIND=none the ratchet compares
@@ -684,6 +687,8 @@ function baseCommit(given: string | undefined, top: string): Base {
   }
   if (event === "schedule") return headBase("a schedule run names no base");
   if (event === "workflow_dispatch") {
+    if (process.env.GITHUB_REF?.startsWith("refs/heads/gh-readonly-queue/"))
+      return mergeGroupBase(top);
     const read = eventPayload(event);
     if ("error" in read) return read;
     const { path, payload } = read;

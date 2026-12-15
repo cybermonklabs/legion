@@ -221,12 +221,12 @@ func (c *Client) DispatchWorkflow(ctx context.Context, token, owner, repo, ref, 
 		map[string]any{"ref": ref, "inputs": map[string]string{"migration-base": migrationBase, "merge-bot-intent": intent}})
 	return err
 }
-func (c *Client) DispatchStagingWorkflow(ctx context.Context, token, owner, repo, ref, migrationBase string) (int64, error) {
+func (c *Client) DispatchStagingWorkflow(ctx context.Context, token, owner, repo, ref, migrationBase, intent string) (int64, error) {
 	if c == nil {
 		return 0, ErrNoAppKey
 	}
 	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/workflows/ci.yaml/dispatches", http.StatusOK,
-		map[string]any{"ref": ref, "inputs": map[string]string{"migration-base": migrationBase, "merge-bot-staging": "true"}, "return_run_details": true})
+		map[string]any{"ref": ref, "inputs": map[string]string{"migration-base": migrationBase, "merge-bot-staging": "true", "merge-bot-intent": intent}, "return_run_details": true})
 	if err != nil {
 		return 0, err
 	}

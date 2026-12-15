@@ -116,6 +116,15 @@ func (r mergeBotRecords) PersonOrderCandidates(ctx context.Context) ([]mergebot.
 	return candidates, nil
 }
 
+func (t mergeBotTokens) ActionsWriteToken(ctx context.Context, repo string) (string, error) {
+	owner, name, err := refs.SplitGitHubRepo(repo)
+	if err != nil {
+		return "", err
+	}
+	token, _, err := t.client.RepositoryActionsWriteToken(githubrate.WithCaller(ctx, mergebot.GitHubCaller), owner, name)
+	return token, err
+}
+
 // startMergeBotLoop launches the existing loop only for an enabled repository.
 // Construction and evaluator hooks remain installed even when every repository is off.
 func startMergeBotLoop(bot *mergebot.Bot, repos []string, start func()) {

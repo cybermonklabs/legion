@@ -22,6 +22,7 @@ func (p orderProof) ForwardMerges(_ context.Context, req conflicts.ForwardMergeR
 type orderTokens struct{}
 
 func (orderTokens) ContentsWriteToken(context.Context, string) (string, error) { return "token", nil }
+func (orderTokens) ActionsWriteToken(context.Context, string) (string, error)  { return "token", nil }
 
 func TestPersonOrderHeadCoverage(t *testing.T) {
 	for _, tc := range []struct {

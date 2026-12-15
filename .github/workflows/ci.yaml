@@ -1,4 +1,5 @@
 name: CI
+run-name: "${{ inputs.merge-bot-intent && format('merge-bot check {0}', inputs.merge-bot-intent) || '' }}"
 
 on:
   pull_request:
@@ -19,6 +20,10 @@ on:
         description: Test the merge bot's staged group from migration-base.
         type: string
         default: 'false'
+      merge-bot-intent:
+        description: Identifies a merge-bot staging dispatch for recovery.
+        type: string
+        required: false
       every-job:
         description: >-
           Selects nothing: every ordinary dispatch already requests the full eligible population.
@@ -54,8 +59,8 @@ on:
     - cron: "37 16 * * *"
 
 concurrency:
-  group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && format('formal-models-deep-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.formal-models-deep }}
+  group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.merge-bot-intent && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && format('formal-models-deep-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.formal-models-deep && !inputs.merge-bot-intent }}
 
 permissions:
   contents: read
@@ -151,8 +156,11 @@ jobs:
           EVERY_JOB: ${{ inputs.every-job }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
           FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
+          FORMAL_MODELS_MODELS: ${{ inputs.formal-models-models }}
+          ROUND_TRIPS: ${{ inputs.round-trips }}
           MIGRATION_BASE: ${{ inputs.migration-base }}
           BOT_STAGING: ${{ inputs.merge-bot-staging }}
+          BOT_INTENT: ${{ inputs.merge-bot-intent }}
         run: |
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
           if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
@@ -166,6 +174,14 @@ jobs:
           fi
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$BOT_STAGING" != true ] && [ "$BOT_STAGING" != false ] && [ -n "$BOT_STAGING" ]; then
             echo "::error::merge-bot-staging must be exactly true, false or empty; got '$BOT_STAGING'" >&2
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$BOT_INTENT" ] && { [ "$BOT_STAGING" != true ] || [[ ! "$BOT_INTENT" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; }; then
+            echo "::error::merge-bot-intent requires a UUID and merge-bot-staging exactly true" >&2
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$BOT_INTENT" ] && { [ "$EVERY_JOB" = true ] || [ -n "$FORMAL_MODELS_MODELS" ] || { [ -n "$ROUND_TRIPS" ] && [ "$ROUND_TRIPS" != default ]; }; }; then
+            echo "::error::merge-bot-intent requires the default workflow scope inputs" >&2
             exit 1
           fi
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$BOT_STAGING" = true ] && { [ -z "$MIGRATION_BASE" ] || [ -n "$t" ] || [ -n "$d" ]; }; then

@@ -120,13 +120,13 @@ func TestStagingDispatchUsesScopedTokenAndListsExactHead(t *testing.T) {
 	})
 	var candidate any = mergebotgithub.NewLandWrites(client, nil)
 	dispatch, ok := candidate.(interface {
-		Start(context.Context, string, string, string) (int64, error)
+		Start(context.Context, string, string, string, string) (int64, error)
 		Runs(context.Context, string, string) ([]mergebot.StagingRun, error)
 	})
 	if !ok {
 		t.Fatal("staging dispatch adapter is missing")
 	}
-	run, err := dispatch.Start(t.Context(), repo, "automation/merge-bot/x/1", "base")
+	run, err := dispatch.Start(t.Context(), repo, "automation/merge-bot/x/1", "base", "019404f0-0000-7000-8000-000000000001")
 	if err != nil || run != 701 {
 		t.Fatalf("dispatch run=%d err=%v", run, err)
 	}

@@ -173,7 +173,7 @@ type Bot struct {
 	outcomes map[string]*outcomeState
 }
 type StagingDispatch interface {
-	Start(ctx context.Context, repo, ref, migrationBase string) (int64, error)
+	Start(ctx context.Context, repo, ref, migrationBase, intent string) (int64, error)
 	Runs(ctx context.Context, repo, sha string) ([]StagingRun, error)
 }
 
@@ -183,9 +183,11 @@ type StagingBuilder interface {
 	DeleteStagingRefs(ctx context.Context, req conflicts.DeleteRefsRequest) error
 }
 
-// StagingTokens mints a contents-write token for one repository.
+// StagingTokens mints the repository-scoped tokens a staging needs: Contents: write to push its
+// refs, and in dispatch CI mode Actions: write to start its CI.
 type StagingTokens interface {
 	ContentsWriteToken(ctx context.Context, repo string) (string, error)
+	ActionsWriteToken(ctx context.Context, repo string) (string, error)
 }
 
 // Teller tells the issue why a member left a staging, once per staging and head.

@@ -2,6 +2,7 @@
   "repo": "acme/spike",
   "entries": 10,
   "last_group_differs": true,
+  "final_queue": [],
   "tested_tree": "tested-tree",
   "pull_requests": [
     {

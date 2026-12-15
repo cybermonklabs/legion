@@ -95,6 +95,11 @@ requests and check runs, and enqueue pull requests.
 For each pull request, retain the head check made with that same enqueue token.
 Its `app.id` must identify Legion's GitHub App, legion-implementer (5341240), and its head must match the pull request.
 Missing, different or unbound App identity gives UNKNOWN, before any queue entry.
+Before it enters any pull request, the checker waits up to 10 minutes for every required
+check other than `merge-bot` to succeed at each pull request's head, from the pinned App if the
+ruleset names one. It does not post `pr-title` itself: the scratch repository's Actions workflow
+must post that check. Missing, unfinished or failed checks give UNKNOWN on timeout, naming the
+pull request and check; no entry is attempted.
 
 ```sh
 go run ./cmd/merge-bot-check github-groups --repo owner/scratch --entries 10 --record groups.json
@@ -107,8 +112,14 @@ posts checks and enqueues them. It records the merge groups, their trees, check
 results, merge times and queue timeline. Every earlier prefix group must have a
 recorded failure. Missing earlier-group evidence gives UNKNOWN. The normal case
 needs every pull request to merge together after the final group's check. The
-different-tree control needs none to merge. The command retains the scratch refs
-and pull requests as evidence. It does not alter a repository's rulesets.
+different-tree control keeps failing every newly formed merge group, including rebuilt groups,
+until every entry has left the queue, and passes only when none merged. Its recording includes
+the final queue; an unreadable or missing final queue gives UNKNOWN.
+If the measurement deadline expires, the command reports UNKNOWN with the timeout, including when
+an in-flight GitHub request is interrupted.
+On every exit the command dequeues its own entries still queued, including after a timeout or
+partial enqueue; it does not dequeue unrelated entries. It retains the scratch refs and pull
+requests as evidence and does not alter a repository's rulesets.
 
 ## Local tests
 
