@@ -1024,7 +1024,7 @@ func TestAHiddenRowAnswersTheCodeOfAMissingOne(t *testing.T) {
 
 // TestTheListAnswerKeyNamesTheViewersSight: a kept list answer's key names no sight for a viewer
 // that sees every row, one hash for two viewers every clause binds alike, another for a viewer that
-// differs from them in anything a clause or the writer pass reads (the projects it sees, whether it
+// differs from them in anything a clause or the answer hold reads (the projects it sees, whether it
 // is open, its person, its session), and keys a request that carries no viewer apart from all of
 // them.
 func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {

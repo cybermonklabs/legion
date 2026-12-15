@@ -90,7 +90,7 @@ type RoleState string
 type TmuxPlace struct {
 	Socket      string `json:"socket"`
 	ServerPID   string `json:"server_pid"`
-	SessionName string `json:"session_name" sight:"-"`
+	SessionName string `json:"session_name"`
 	WindowID    string `json:"window_id"`
 	WindowIndex int    `json:"window_index"`
 	WindowName  string `json:"window_name"`

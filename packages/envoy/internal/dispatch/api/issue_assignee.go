@@ -128,7 +128,7 @@ func defaultAssignee(actor model.Actor, parent *string, projectDefault string) *
 }
 
 type dispatchUser struct {
-	Login string `json:"login" sight:"person"`
+	Login string `json:"login"`
 }
 
 // listUsersResponse is the body GET /api/v1/users answers.
@@ -174,7 +174,7 @@ func (s *server) signedInUsers(ctx context.Context, viewer model.Viewer) ([]disp
 
 type directoryPerson struct {
 	Name  *string `json:"name"`
-	Email string  `json:"email" sight:"person"`
+	Email string  `json:"email"`
 }
 
 // listPeople is the people directory, each person the caller sees (access.PersonClause) with the
@@ -209,7 +209,7 @@ func (s *server) listPeople(w http.ResponseWriter, r *http.Request) {
 type whoamiUser struct {
 	// Always "user": whoami writes this body for a person at a browser alone.
 	Kind   string   `json:"kind" enum:"user"`
-	Login  string   `json:"login" sight:"person"`
+	Login  string   `json:"login"`
 	Scopes []string `json:"scopes"`
 	// Origins is the server's origins as GET /auth/whoami names them (Deps.WhoamiOrigins), absent
 	// where it names none.
@@ -235,11 +235,11 @@ type whoamiAgent struct {
 	// Always "agent": whoami writes this body for every credential that is not a person's
 	// browser session, the personal token holding the person scope included.
 	Kind    string   `json:"kind" enum:"agent"`
-	Owner   *string  `json:"owner" sight:"person"`
+	Owner   *string  `json:"owner"`
 	Project *string  `json:"project"`
 	Scopes  []string `json:"scopes"`
 	Service *string  `json:"service"`
-	Session *string  `json:"session" sight:"session"`
+	Session *string  `json:"session"`
 	// ProjectScope is the project scope of an access token the secrets broker issued, as the
 	// broker answered it and read as its base word (model.Credential.ProjectScope): `named` for a
 	// token an operator's or a job's entry mapped to its project, and for an account entry's token

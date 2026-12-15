@@ -214,7 +214,7 @@ type artifactV2 struct {
 	ID        string      `json:"id"`
 	IssueKey  *string     `json:"issue_key"`
 	Project   string      `json:"project"`
-	SessionID *string     `json:"session_id" sight:"session"`
+	SessionID *string     `json:"session_id"`
 	RefKey    string      `json:"ref_key"`
 	Slug      string      `json:"slug"`
 	Name      string      `json:"name"`
@@ -798,7 +798,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	reader := s.readDisplayTrees(r.Context(), trees)
 	reads := shapedComments(listed.Items, reader)
 	reader.resolve()
-	encoded, err := s.encodeHeldListAnswer(r, newPage(reads, listed.Total, query))
+	encoded, err := encodeListAnswer(newPage(reads, listed.Total, query))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -891,7 +891,10 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 			return
 		}
 		// The reads bind the author's rule alone; what the caller sees holds their rows too.
-		outgoing = seenOutgoing(r.Context(), outgoing)
+		if outgoing, err = seenOutgoing(r.Context(), s.deps.Store.Pool, outgoing); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		items = make([]artifactReferenceV2, len(outgoing))
 		for index, edge := range outgoing {
 			items[index] = artifactReferenceV2{Kind: edge.Kind, ToID: edge.ToID}
@@ -906,7 +909,10 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		referencedBy = seenReferencedBy(r.Context(), referencedBy)
+		if referencedBy, err = seenReferencedBy(r.Context(), s.deps.Store.Pool, referencedBy); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		items = make([]artifactReferenceV2, len(referencedBy))
 		for index, edge := range referencedBy {
 			items[index] = artifactReferenceV2{

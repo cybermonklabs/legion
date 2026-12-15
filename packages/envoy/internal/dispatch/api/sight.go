@@ -277,16 +277,31 @@ func farEndUnseen(ctx context.Context, q store.Queryer, kind, address string) (b
 }
 
 // seenReferences is a references read without what ctx's viewer does not see: each member whose
-// document it does not see (access.DocumentClause), and each link and backlink whose node is of a
-// project it does not see or of none, such as a conversation's file, whose rule is no project's
-// (referenceSeen). A viewer that sees every row keeps every one.
+// document it does not see (access.DocumentClause), each link and backlink whose node is of a
+// project it does not see, and each whose node is of no project and whose own kind's rule refuses
+// it (seenNodes). A viewer that sees every row keeps every one.
 func seenReferences(ctx context.Context, q store.Queryer, read refs.References) (refs.References, error) {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {
 		return read, nil
 	}
-	seen := referenceSeen(ctx)
-	link := func(link model.ReferenceLink) bool { return !seen(link.Node.Project) }
+	nodes := make([][2]string, 0, len(read.Links)+len(read.LinkedFrom))
+	for _, link := range slices.Concat(read.Links, read.LinkedFrom) {
+		if link.Node.Project == "" {
+			nodes = append(nodes, [2]string{link.Node.Kind, link.Node.ID})
+		}
+	}
+	seenNode, err := seenNodes(ctx, q, viewer, nodes)
+	if err != nil {
+		return refs.References{}, err
+	}
+	seen := projectSeen(ctx)
+	link := func(link model.ReferenceLink) bool {
+		if link.Node.Project == "" {
+			return !seenNode[[2]string{link.Node.Kind, link.Node.ID}]
+		}
+		return !seen(link.Node.Project)
+	}
 	read.Links = slices.DeleteFunc(slices.Clone(read.Links), link)
 	read.LinkedFrom = slices.DeleteFunc(slices.Clone(read.LinkedFrom), link)
 	if len(read.Members) == 0 {
@@ -311,30 +326,91 @@ func seenReferences(ctx context.Context, q store.Queryer, read refs.References) 
 	return read, nil
 }
 
-// referenceSeen is the test a references read holds a row's project to: every project for a
-// request that carries no viewer or a viewer that sees every row, and otherwise the projects it
-// sees and no row of none, since a row of no project (a conversation's file, a session) is held
-// by a rule the read does not bind.
-func referenceSeen(ctx context.Context) func(project string) bool {
+// seenNodes is which of nodes, each the (kind, id) address a read of the graph answers a node by,
+// ctx's viewer sees by that node's own kind's rule (refs.SeenNode: a document and its blocks by
+// access.DocumentClause, an item by its owner, a message by its parties, a person, a session, a
+// role and a page by theirs), in one statement whatever their number and kinds. It is the rule of
+// a row that belongs to no project, which the project rule has nothing to judge by: a conversation
+// file and what stands on it, a direct message, and a node only the store holds. An artifact is
+// keyed by its ref_key, as every read here addresses one.
+func seenNodes(ctx context.Context, q store.Queryer, viewer model.Viewer, nodes [][2]string) (map[[2]string]bool, error) {
+	seen := map[[2]string]bool{}
+	if len(nodes) == 0 {
+		return seen, nil
+	}
+	kinds, ids := make([]string, 0, len(nodes)), make([]string, 0, len(nodes))
+	for _, node := range nodes {
+		kinds, ids = append(kinds, node[0]), append(ids, node[1])
+	}
+	rows, err := q.Query(ctx, `select distinct asked.kind, asked.id from unnest($1::text[], $2::text[]) as asked (kind, id) where `+
+		refs.SeenNode("asked.kind", "asked.id", true, "$3"), kinds, ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which of the references' rows of no project the caller sees: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var node [2]string
+		if err := rows.Scan(&node[0], &node[1]); err != nil {
+			return nil, fmt.Errorf("read which of the references' rows of no project the caller sees: %w", err)
+		}
+		seen[node] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read which of the references' rows of no project the caller sees: %w", err)
+	}
+	return seen, nil
+}
+
+// seenOutgoing and seenReferencedBy are a document's references without those of a project ctx's
+// viewer does not see — a cited document of such a project, and an item of one — and without
+// those of no project whose own kind's rule refuses it (seenNodes), the conversation files, the
+// items on them and the direct messages among them.
+func seenOutgoing(ctx context.Context, q store.Queryer, outgoing []model.OutgoingReference) ([]model.OutgoingReference, error) {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {
-		return func(string) bool { return true }
+		return outgoing, nil
 	}
-	return func(project string) bool { return project != "" && slices.Contains(viewer.Sees, project) }
-}
-
-// seenOutgoing and seenReferencedBy are a document's references without those ctx's viewer does
-// not see by referenceSeen: a cited document, and an item, of a project it does not see or of none.
-func seenOutgoing(ctx context.Context, outgoing []model.OutgoingReference) []model.OutgoingReference {
-	seen := referenceSeen(ctx)
+	nodes := make([][2]string, 0, len(outgoing))
+	for _, edge := range outgoing {
+		if edge.Artifact == nil || edge.Artifact.Project == "" {
+			nodes = append(nodes, [2]string{edge.Kind, edge.ToID})
+		}
+	}
+	seenNode, err := seenNodes(ctx, q, viewer, nodes)
+	if err != nil {
+		return nil, err
+	}
+	seen := projectSeen(ctx)
 	return slices.DeleteFunc(outgoing, func(edge model.OutgoingReference) bool {
-		return edge.Artifact != nil && !seen(edge.Artifact.Project)
-	})
+		if edge.Artifact == nil || edge.Artifact.Project == "" {
+			return !seenNode[[2]string{edge.Kind, edge.ToID}]
+		}
+		return !seen(edge.Artifact.Project)
+	}), nil
 }
 
-func seenReferencedBy(ctx context.Context, referencedBy []model.ReferencedBy) []model.ReferencedBy {
-	seen := referenceSeen(ctx)
-	return slices.DeleteFunc(referencedBy, func(edge model.ReferencedBy) bool { return !seen(edge.Project) })
+func seenReferencedBy(ctx context.Context, q store.Queryer, referencedBy []model.ReferencedBy) ([]model.ReferencedBy, error) {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return referencedBy, nil
+	}
+	nodes := make([][2]string, 0, len(referencedBy))
+	for _, edge := range referencedBy {
+		if edge.Project == "" {
+			nodes = append(nodes, [2]string{edge.Kind, edge.ID})
+		}
+	}
+	seenNode, err := seenNodes(ctx, q, viewer, nodes)
+	if err != nil {
+		return nil, err
+	}
+	seen := projectSeen(ctx)
+	return slices.DeleteFunc(referencedBy, func(edge model.ReferencedBy) bool {
+		if edge.Project == "" {
+			return !seenNode[[2]string{edge.Kind, edge.ID}]
+		}
+		return !seen(edge.Project)
+	}), nil
 }
 
 // RestrictedMember reports whether login is a restricted member, for the router's routes beside

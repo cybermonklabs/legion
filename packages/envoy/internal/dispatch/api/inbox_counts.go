@@ -21,7 +21,7 @@ type inboxCountRow struct {
 	Author          inboxCountsAuthor `json:"author"`
 	IssueKey        *string           `json:"issue_key"`
 	WaitingOn       string            `json:"waiting_on"`
-	WaitingOnPerson string            `json:"waiting_on_person" sight:"person"`
+	WaitingOnPerson string            `json:"waiting_on_person"`
 	SnoozedUntil    *time.Time        `json:"snoozed_until"`
 }
 
@@ -48,7 +48,7 @@ func asksWaitingOn(rows []inboxCountRow, viewer string, now time.Time) int {
 }
 
 type sessionAskCount struct {
-	SessionID string `json:"session_id" sight:"session"`
+	SessionID string `json:"session_id"`
 	// WaitingOnYou is the session's asks waiting on the caller (asksWaitingOn's rule).
 	WaitingOnYou int `json:"waiting_on_you"`
 	// WaitingOnAgent is the session's asks whose turn is the agent's, whoever they wait on and

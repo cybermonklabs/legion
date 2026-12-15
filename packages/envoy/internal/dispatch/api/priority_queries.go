@@ -1046,7 +1046,7 @@ type priorityFaultRow struct {
 	Title     string                `json:"title"`
 	Project   string                `json:"project"`
 	Status    string                `json:"status"`
-	Assignee  *string               `json:"assignee" sight:"person"`
+	Assignee  *string               `json:"assignee"`
 	ClaimedBy *model.Actor          `json:"claimed_by"`
 	ClaimedAt *time.Time            `json:"claimed_at"`
 	ChangedAt time.Time             `json:"changed_at"`

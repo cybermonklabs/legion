@@ -114,7 +114,7 @@ type broadcastSummary struct {
 // broadcastRecipient is one session's copy of a broadcast: the message it was sent, with its
 // delivery attempts, and the replies threaded under it.
 type broadcastRecipient struct {
-	SessionID string          `json:"session_id" sight:"session"`
+	SessionID string          `json:"session_id"`
 	Message   shapedMessage   `json:"message"`
 	Replies   []shapedMessage `json:"replies"`
 }
@@ -127,7 +127,7 @@ type broadcastRead struct {
 
 // broadcastExclusion is a session the sender selected that was not sent to, and why.
 type broadcastExclusion struct {
-	SessionID string `json:"session_id" sight:"session"`
+	SessionID string `json:"session_id"`
 	Title     string `json:"title"`
 	Reason    string `json:"reason"`
 }

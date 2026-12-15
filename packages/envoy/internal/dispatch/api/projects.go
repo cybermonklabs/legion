@@ -117,7 +117,7 @@ type createProjectInput struct {
 // project in (createProjectV2). The project.created event carries the project alone.
 type createdProject struct {
 	model.Project
-	DefaultAssignee string `json:"default_assignee" sight:"person"`
+	DefaultAssignee string `json:"default_assignee"`
 }
 
 func (s *server) createProject(w http.ResponseWriter, r *http.Request) {

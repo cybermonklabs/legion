@@ -19,7 +19,7 @@ import (
 type inboxIssue struct {
 	Key      string  `json:"key"`
 	Title    string  `json:"title"`
-	Assignee *string `json:"assignee" sight:"person"`
+	Assignee *string `json:"assignee"`
 }
 
 type inboxDocument struct {

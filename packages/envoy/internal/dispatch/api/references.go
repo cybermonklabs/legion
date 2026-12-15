@@ -1463,9 +1463,15 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The reads bind the author's rule alone; what the caller sees holds their rows too.
-	WriteJSON(w, http.StatusOK, model.ArtifactReferences{
-		Outgoing: seenOutgoing(r.Context(), outgoing), ReferencedBy: seenReferencedBy(r.Context(), referencedBy),
-	})
+	outgoing, err = seenOutgoing(r.Context(), s.deps.Store.Pool, outgoing)
+	if err == nil {
+		referencedBy, err = seenReferencedBy(r.Context(), s.deps.Store.Pool, referencedBy)
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, model.ArtifactReferences{Outgoing: outgoing, ReferencedBy: referencedBy})
 }
 
 // referencesETag is an issue references answer's validator: a hash of the answer's own bytes.

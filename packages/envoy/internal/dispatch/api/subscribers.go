@@ -39,7 +39,7 @@ import (
 // and still receives - its events wait for it - which is what a reader of this list needs to
 // tell from an ended one. State is empty for a session the registry holds no record of.
 type subscriber struct {
-	SessionID string   `json:"session_id" sight:"session"`
+	SessionID string   `json:"session_id"`
 	Title     string   `json:"title"`
 	Live      bool     `json:"live"`
 	State     string   `json:"state,omitempty"`
@@ -481,7 +481,7 @@ func (s *server) subscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (
 // until the listener removal succeeds; the outbox skips pending commands so the
 // removed session is never notified before its Envoy interest is gone.
 type subscriptionRemovedPayload struct {
-	SessionID      string      `json:"session_id" sight:"session"`
+	SessionID      string      `json:"session_id"`
 	By             model.Actor `json:"by"`
 	Topics         []string    `json:"topics"`
 	Pending        bool        `json:"pending"`

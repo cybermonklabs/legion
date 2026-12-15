@@ -126,7 +126,7 @@ type DeliveryPullRequest struct {
 	Deletions         *int               `json:"deletions"`
 	Rework            bool               `json:"rework"`
 	IssueKey          *string            `json:"issue"`
-	Sessions          []string           `json:"sessions" sight:"session"`
+	Sessions          []string           `json:"sessions"`
 	Partial           bool               `json:"partial"`
 	UnfetchableAt     *time.Time         `json:"unfetchable_at"`
 	UnfetchableReason *string            `json:"unfetchable_reason"`
@@ -315,7 +315,7 @@ type DeliveryPRView struct {
 	Priority          *string        `json:"priority"`
 	PriorityFrom      *string        `json:"priority_from"`
 	Components        []string       `json:"components"`
-	Sessions          []string       `json:"sessions" sight:"session"`
+	Sessions          []string       `json:"sessions"`
 	ParentAgent       *string        `json:"parent_agent"`
 	DeployRun         *int64         `json:"deploy_run"`
 	DeployedAt        *time.Time     `json:"deployed_at"`
@@ -430,8 +430,8 @@ type DeliveryTimelineResponse struct {
 	IssueTitles     map[string]string                `json:"issue_titles"`
 	Freshness       DeliveryFreshnessView            `json:"freshness"`
 	SessionGroups   []SessionGroup                   `json:"session_groups"`
-	SessionTitles   map[string]string                `json:"session_titles" sight:"session"`
-	SessionPRCounts map[string]int                   `json:"session_pr_counts" sight:"session"`
+	SessionTitles   map[string]string                `json:"session_titles"`
+	SessionPRCounts map[string]int                   `json:"session_pr_counts"`
 }
 
 // DeliveryRunJobDetailView is one job of `GET /api/v1/delivery/runs/{id}` and

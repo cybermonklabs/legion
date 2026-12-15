@@ -223,7 +223,7 @@ const (
 // for a role lookup (Role), and keeps what Dispatch uses of them. Its JSON names are Dispatch's:
 // its route roster stores the rows (api/issue_route_status.go) and GET /api/v1/agents answers them.
 type Session struct {
-	SessionID string `json:"session_id" sight:"-"`
+	SessionID string `json:"session_id"`
 	Title     string `json:"title"`
 	Dir       string `json:"dir"`
 	MachineID string `json:"machine_id"`

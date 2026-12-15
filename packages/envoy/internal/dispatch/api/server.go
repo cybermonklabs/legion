@@ -1340,11 +1340,6 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if reportsWriteRecipients(route) {
 		handler = s.nameWriteRecipients(handler)
 	}
-	// Just outside the handler and the write recipients it names, and inside the keyed layer, so
-	// every JSON answer the handler writes is held to what its caller sees of the sessions it
-	// names as writers, a keyed answer kept as its caller was answered, and the sight gate
-	// further out has carried the viewer it reads (writer_sight.go).
-	handler = s.holdWriters(handler)
 	if decoder != nil {
 		// Just around the handler, inside the keyed layer that spools an upload's body as it
 		// spools every upload's: the handler reads the upload's declared fields and its file
@@ -1397,7 +1392,12 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// row, a write to a row it does not see and a write to a row nobody holds get the gate's
 		// one answer before the project check reads either, since that check answers a row of
 		// another project and a missing row differently. The session, login and sign-in checks
-		// outside answer first, as they do for a missing row (sight.go).
+		// outside answer first, as they do for a missing row (sight.go). Just inside it, the answer
+		// hold, outside the keyed layer and every check inside the gate, so every answer of those
+		// - a keyed replay, a refusal, the handler's own - is held to what its caller sees of the
+		// sessions, persons and projects it names, the gate having carried the viewer it reads
+		// (answer_hold.go).
+		handler = s.holdAnswers(handler)
 		handler = s.holdToSight(route, handler)
 		handler = s.withinSessionScope(route, handler)
 		// Outermost of the three, so a machine's credential that names a service and no person,
@@ -1414,7 +1414,8 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.refuseChangedLogin(handler)
 	} else {
 		// The sight gate of a read, just inside the prefix layer, so the row it reads is the
-		// whole id the handler reads (sight.go).
+		// whole id the handler reads (sight.go), with the answer hold just inside it, as a write's.
+		handler = s.holdAnswers(handler)
 		handler = s.holdToSight(route, handler)
 	}
 	// Outside the two scope checks and outside the GET test, so it runs before them and
