@@ -68,11 +68,31 @@ theorem BindInv.bound_any {s : WorkflowDeliveryState} (h : BindInv s)
   obtain ⟨b, hb, hbind⟩ := h.2.2.1 n hn
   exact List.any_eq_true.2 ⟨b, hb, by simp [hbind.1]⟩
 
+theorem external_notice_ready_refused (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : Delivery.Event) (hk : e.kind = Delivery.EventNoticeReady) :
+    (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 = s ∧
+    ((stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).2.any fun f =>
+      f.part == partRoute && f.route.kind == refuseDeliveryEvent) = true := by
+  simp [stepWorkflowDelivery, workflowDeliveryDeliveryEvent, partDelivery, partWorkflow, partTable,
+    allowsWorkflowDelivery, hk, Delivery.EventFacts, Delivery.EventUp, Delivery.EventDown,
+    Delivery.EventTick, Delivery.EventRestart, Delivery.EventNoticeShown, Delivery.EventBegin,
+    Delivery.EventPublished, Delivery.EventNoticeReady, partRoute, refuseDeliveryEvent]
+
+theorem external_notice_ready_preserves (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : Delivery.Event) (hk : e.kind = Delivery.EventNoticeReady) (hinv : BindInv s) :
+    BindInv (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 := by
+  rw [(external_notice_ready_refused l dl s e hk).1]
+  exact hinv
+
 /-- info: 'Daemon.bindInv_init' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms bindInv_init
 /-- info: 'Daemon.bindingOrigins_init' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms bindingOrigins_init
 /-- info: 'Daemon.BindInv.bound_any' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms BindInv.bound_any
+/-- info: 'Daemon.external_notice_ready_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms external_notice_ready_refused
+/-- info: 'Daemon.external_notice_ready_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms external_notice_ready_preserves
 
 end Daemon
