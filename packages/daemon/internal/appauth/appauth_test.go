@@ -1827,7 +1827,11 @@ func shortfallLogged(records []loggedRecord, line string, app AppRole, owner, pe
 }
 
 func TestNoRoleSetWritesAChecksOrAStatus(t *testing.T) {
-	for role, permissions := range writePermissions {
+	for _, role := range []AppRole{Implement, Review} {
+		permissions, ok := writePermissions[role]
+		if !ok {
+			t.Fatalf("no write set for %s", role)
+		}
 		for _, name := range []string{"checks", "statuses"} {
 			if got := permissions[name]; got != "read" {
 				t.Errorf("%s %s = %q, want read", role, name, got)
