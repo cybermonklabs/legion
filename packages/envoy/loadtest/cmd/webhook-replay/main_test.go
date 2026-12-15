@@ -1,0 +1,135 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/verify"
+)
+
+// receiver is a test listener: it answers each delivery whose signature holds under secret with
+// status, every other 401, and keeps the delivery ids by event.
+type receiver struct {
+	secret string
+	status int
+	mu     sync.Mutex
+	ids    map[string][]string
+}
+
+func (r *receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	body, _ := io.ReadAll(req.Body)
+	if !verify.Github(r.secret, body, req.Header.Get("X-Hub-Signature-256")) {
+		http.Error(w, "invalid signature", http.StatusUnauthorized)
+		return
+	}
+	r.mu.Lock()
+	r.ids[req.Header.Get("X-GitHub-Event")] = append(r.ids[req.Header.Get("X-GitHub-Event")], req.Header.Get("X-GitHub-Delivery"))
+	r.mu.Unlock()
+	w.WriteHeader(r.status)
+}
+
+// replayInputs writes a secret file, one recorded workflow_job body and a corpus of one GitHub push
+// beside a Slack delivery and a large one, which the replay leaves out.
+func replayInputs(t *testing.T, secret string) (secretFile, jobs, corpus string) {
+	t.Helper()
+	dir := t.TempDir()
+	secretFile = filepath.Join(dir, "secret")
+	jobs = filepath.Join(dir, "jobs")
+	corpus = filepath.Join(dir, "corpus")
+	for path, data := range map[string]string{
+		secretFile: secret + "\n",
+		filepath.Join(jobs, "workflow_job-queued.json"): "{\n  \"action\": \"queued\"\n}\n",
+		filepath.Join(corpus, "bodies", "1.json"):       `{"ref":"refs/heads/main"}`,
+		filepath.Join(corpus, "bodies", "2.json"):       `{"type":"event_callback"}`,
+		filepath.Join(corpus, "deliveries.jsonl"): `{"route":"github","event":"push","body":"bodies/1.json","headers":{"X-GitHub-Event":"push","X-GitHub-Delivery":"corpus-id","X-Hub-Signature-256":"sha256=stale"}}
+{"route":"slack","event":"event_callback","body":"bodies/2.json","headers":{}}
+{"route":"github","event":"check_run","large":true,"body":"bodies/1.json","headers":{"X-GitHub-Event":"check_run"}}
+`,
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return secretFile, jobs, corpus
+}
+
+// The replay sends the corpus's GitHub deliveries and the recorded workflow_job bodies, each under
+// a delivery id of its own and signed again with the listener's secret, so the listener takes every
+// one; with -redeliver-every 1 each workflow_job goes again under its own id. It leaves out the
+// corpus's Slack and large deliveries, reports each event's 2xx count and exits 0, and it never
+// prints the secret.
+func TestTheReplaySignsEachDeliveryAgainUnderAnIDOfItsOwn(t *testing.T) {
+	t.Parallel()
+	const secret = "listener-secret"
+	listener := &receiver{secret: secret, status: http.StatusOK, ids: map[string][]string{}}
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	secretFile, jobs, corpus := replayInputs(t, secret)
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{
+		"-url", server.URL + "/webhook/github", "-secret-file", secretFile, "-duration", "300ms",
+		"-corpus", corpus, "-corpus-rate", "50", "-jobs", jobs, "-job-rate", "50", "-redeliver-every", "1",
+	}, &stdout, &stderr, server.Client())
+	if code != 0 {
+		t.Fatalf("exit %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+	}
+	listener.mu.Lock()
+	defer listener.mu.Unlock()
+	pushes, jobIDs := listener.ids["push"], listener.ids["workflow_job"]
+	if len(pushes) == 0 || len(jobIDs) == 0 || len(jobIDs)%2 != 0 || len(listener.ids) != 2 {
+		t.Fatalf("the listener took %v, want pushes and workflow_jobs alone, each job twice", listener.ids)
+	}
+	seen := map[string]int{}
+	for _, id := range append(pushes, jobIDs...) {
+		if id == "corpus-id" || len(id) != 36 {
+			t.Fatalf("a delivery came under id %q, want a new UUID", id)
+		}
+		seen[id]++
+	}
+	for i := 0; i < len(jobIDs); i += 2 {
+		if jobIDs[i] != jobIDs[i+1] {
+			t.Fatalf("a redelivery came under %s after %s, want the first send's id", jobIDs[i+1], jobIDs[i])
+		}
+	}
+	for _, id := range pushes {
+		if seen[id] != 1 {
+			t.Fatalf("push id %s was sent %d times, want once", id, seen[id])
+		}
+	}
+	if !strings.Contains(stdout.String(), "workflow_job\t200\t") || !strings.Contains(stdout.String(), "push\t200\t") {
+		t.Errorf("the report reads\n%s\nwant a 200 line for push and for workflow_job", stdout.String())
+	}
+	if strings.Contains(stdout.String()+stderr.String(), secret) {
+		t.Error("the replay printed the secret")
+	}
+}
+
+// A listener that answers non-2xx, here a refusal of the signature under a wrong secret, makes the
+// replay report those answers and exit 1; a missing input is a usage error, exit 2.
+func TestTheReplayExitsOneOnANon2xxAnswerAndTwoOnAUsageError(t *testing.T) {
+	t.Parallel()
+	listener := &receiver{secret: "another-secret", status: http.StatusOK, ids: map[string][]string{}}
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	secretFile, jobs, _ := replayInputs(t, "listener-secret")
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"-url", server.URL, "-secret-file", secretFile, "-duration", "200ms", "-jobs", jobs, "-job-rate", "20"},
+		&stdout, &stderr, server.Client()); code != 1 || !strings.Contains(stdout.String(), "workflow_job\t401\t") {
+		t.Fatalf("exit %d with report\n%s\nwant 1 and the 401s reported", code, stdout.String())
+	}
+	if code := run(context.Background(), []string{"-url", server.URL, "-secret-file", secretFile, "-duration", "1s"},
+		io.Discard, &stderr, server.Client()); code != 2 || !strings.Contains(stderr.String(), "name -corpus, -jobs or both") {
+		t.Fatalf("exit %d, stderr %q; want 2 naming the missing input", code, stderr.String())
+	}
+}
