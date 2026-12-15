@@ -236,7 +236,9 @@ module ci_fold_core {
     else UNRESOLVED
 
   // Order genuine source input, including sparse completed and pre-start legacy entries.
-  // Confirming a display's lower bound establishes source provenance even at equal status.
+  // Confirming a display's lower bound establishes source provenance even at equal status. A run
+  // that turns unresolved keeps only what every arrival order gives it: no conclusion, no read
+  // and the version of that transition. takeRun and importRun settle its held flag and full row.
   pure def takeSource(held: Run, incoming: Incoming, at: int): Run = {
     val order = compareRun(held, incoming)
     if (order == NEWER and incoming.status < COMPLETED)
@@ -244,14 +246,16 @@ module ci_fold_core {
     else if (order == NEWER)
       { ...held, status: COMPLETED, conclusion: incoming.conclusion, unresolved: false, read: incoming.read, boundary: incoming.boundary, seq: at, provenance: 0 }
     else if (order == UNRESOLVED and not(held.unresolved))
-      { ...held, unresolved: true, seq: at }
+      { ...held, conclusion: NONE, unresolved: true, read: 0, boundary: 0, seq: at }
     else if (order == EQUAL and incoming.status != ABSENT and held.provenance > 0)
       { ...held, provenance: 0 }
     else held
   }
 
   // Newer source input and reads confirm held fields; an equal webhook confirms only a display.
-  // A conflicting completion retains the first source conclusion, unresolved, until a covering read.
+  // A conflicting completion leaves the run unresolved until a covering read. Being full source
+  // input, it also leaves the unresolved run full, also when it arrives after the transition, so a
+  // sparse fact and a full observation give one record in either order.
   pure def takeRun(held: Run, incoming: Incoming, at: int): Run = {
     val taken = takeSource(held, incoming, at)
     val order = compareRun(held, incoming)
@@ -262,15 +266,17 @@ module ci_fold_core {
         { ...taken, read: incoming.read, boundary: incoming.boundary } else taken
       { ...confirmed, held: false, full: runText(confirmed) }
     }
-    else if (not(taken.held)) { ...taken, full: runText(taken) }
-    else taken
+    else { ...taken, held: false, full: runText(taken) }
   }
 
   // A genuine sparse source fact can advance working source state but lacks full revision fields.
+  // An unresolved run it leaves held keeps the full row it had before every one of its sparse
+  // facts, which no arrival order changes; one a full observation reached is its own row.
   pure def importRun(held: Run, incoming: Incoming, at: int): Run = {
     val taken = takeSource(held, incoming, at)
     if (compareRun(held, incoming) == NEWER) { ...taken, held: true }
-    else if (compareRun(held, incoming) == UNRESOLVED) taken else held
+    else if (compareRun(held, incoming) == UNRESOLVED) { ...taken, full: if (taken.held) taken.full else runText(taken) }
+    else held
   }
 
   // Every in-progress empty-conclusion PR entry is a display, with or without ext or a marker.
@@ -302,12 +308,13 @@ module ci_fold_core {
     id > 0 and (r.runs.get(id).unresolved or r.runs.get(id).guard > 0)
 
   // A webhook observation of one run at the version `at` (takeRun). A completed observation of a
-  // guarded run makes it unresolved, at that version: a later completion alone clears no guard.
+  // guarded run makes it unresolved at that version, in the form two differing completions leave,
+  // full since a webhook is: a later completion alone clears no guard.
   pure def observeRun(held: Run, incoming: Incoming, at: int): Run = {
     val taken = takeRun(held, incoming, at)
+    val unresolved = { ...taken, conclusion: NONE, unresolved: true, read: 0, boundary: 0, seq: at, held: false }
     if (held.guard > 0 and incoming.status == COMPLETED and not(taken.unresolved))
-      { ...taken, unresolved: true, seq: at,
-        full: if (taken.held) taken.full else { ...taken.full, unresolved: true } }
+      { ...unresolved, full: runText(unresolved) }
     else
       taken
   }
@@ -361,14 +368,15 @@ module ci_fold_core {
   // A pull request's stored concluded value meets the series' run of its id after the change's
   // own input, so a completion of that run in the same change meets it too. It is no source
   // observation of a run the series has not seen complete, adds no run and seeds no guard. Against
-  // a completed run it is a second completed observation (takeRun): a different conclusion leaves
-  // the run unresolved and asks a read. The series keeps each value that changed a run, and each
-  // value it met while the run was unresolved, so bridging it again changes nothing.
+  // a completed run it is a second completed observation, a sparse one since it keeps no App
+  // (importRun): a different conclusion leaves the run unresolved and asks a read. The series keeps
+  // each value that changed a run, and each value it met while the run was unresolved, so bridging
+  // it again changes nothing.
   pure def carryConcluded(r: Record, c: ConcludedRun, at: int): Record =
     if (c.id == 0 or r.carriedConflicts.contains(c)) r
     else {
       val held = r.runs.get(c.id)
-      val taken = takeRun(held, { status: COMPLETED, conclusion: c.conclusion, read: 0, boundary: 0 }, at)
+      val taken = importRun(held, { status: COMPLETED, conclusion: c.conclusion, read: 0, boundary: 0 }, at)
       if (held.unresolved) { ...r, carriedConflicts: r.carriedConflicts.union(Set(c)) }
       else if (sourceStatus(held) != COMPLETED or taken == held) r
       else { ...r, runs: r.runs.set(c.id, taken), carriedConflicts: r.carriedConflicts.union(Set(c)), readAsked: true }
@@ -495,9 +503,9 @@ module ci_fold_core {
   // evidenceCheck loses an unresolved or guarded completion's conclusion: the persisted PR entry is
   // in_progress with no conclusion, and the marker holds the run's id with no conclusion. For a
   // shared name the name's entry projects so while either App's newest run of it is unresolved or
-  // guarded. The entry's time class is the named run's own, from its unmasked status. `carried` is
-  // the concluded value of the record this write replaces. A bare read answer changes no PR
-  // projection.
+  // guarded. The entry's time class is the named run's own, from its unmasked status, and none
+  // while that run is unresolved, since two differing completions disagree on it. `carried` is the
+  // concluded value of the record this write replaces. A bare read answer changes no PR projection.
   pure def projectionOf(r: Record, shared: bool, carried: ConcludedRun): Projection = {
     val other = otherOf(r, shared)
     val named = projectedRun(r, r.named, hiddenRun(r, r.named) or hiddenRun(r, other))
@@ -505,7 +513,7 @@ module ci_fold_core {
       id: named.id,
       status: named.status,
       conclusion: named.conclusion,
-      timeClass: timeClassOf(namedRunOf(r).status),
+      timeClass: if (namedRunOf(r).unresolved) TIME_ABSENT else timeClassOf(namedRunOf(r).status),
       guarded: named.guarded,
       legacy: false,
       other: projectedRun(r, other, hiddenRun(r, other)),
@@ -1429,7 +1437,7 @@ module ci_fold {
       .then(core::publishSettlements)
       .then(core::expire)
       .then(core::recreate(core::completed(1, core::SUCCESS)))
-      .expect(core::record.runs.get(1).conclusion == core::FAILURE and core::record.runs.get(1).unresolved and core::record.readAsked and not(core::ready(core::record)) and core::neverBackward)
+      .expect(core::record.runs.get(1).conclusion == core::NONE and core::record.runs.get(1).unresolved and core::record.readAsked and not(core::ready(core::record)) and core::neverBackward)
       .then(core::startRead)
       .then(core::answerReadOf(1))
       .expect(core::record.runs.get(1).conclusion == core::FAILURE and not(core::record.runs.get(1).unresolved) and core::ready(core::record) and core::neverBackward)
@@ -1446,7 +1454,8 @@ module ci_fold {
       .then(core::publishSettlements)
       .then(core::expire)
       .then(core::answerReadOf(1))
-      .expect(core::record.runs.get(1).conclusion == core::FAILURE and core::record.runs.get(1).unresolved and core::record.readAsked and not(core::ready(core::record)) and not(core::record.complete) and core::neverBackward)
+      .expect(core::record.runs.get(1).conclusion == core::NONE and core::record.runs.get(1).unresolved and core::record.readAsked and not(core::ready(core::record)) and core::record.complete
+        and not(core::record.runs.get(1).held) and core::neverBackward)
 
   // A read begun before the rerun existed cannot discard its higher id after expiry. The bridge
   // alone keeps the settlement forward; the summary loop has no lower-id guard.
@@ -2210,10 +2219,10 @@ module ci_fold {
       .then(core::legacyWrite(1, core::completed(1, core::SUCCESS)))
       .then(core::observe(core::completed(1, core::SUCCESS)))
       .expect(core::seq == 2 and core::record.runs.get(1).seq == 2 and core::record.runs.get(1).read == 0
-        and core::record.runs.get(1).status == core::COMPLETED and core::record.runs.get(1).conclusion == core::SUCCESS
-        and core::record.runs.get(1).provenance == 0 and core::record.runs.get(1).held
+        and core::record.runs.get(1).status == core::COMPLETED and core::record.runs.get(1).conclusion == core::NONE
+        and core::record.runs.get(1).provenance == 0 and not(core::record.runs.get(1).held)
         and core::record.runs.get(1).guard == 1 and core::record.runs.get(1).unresolved
-        and core::record.runs.get(1).full == core::NO_RUN_TEXT and core::text(core::record).named == 0
+        and core::record.runs.get(1).full == { status: core::COMPLETED, conclusion: core::NONE, unresolved: true } and core::text(core::record).named == 1
         and core::sender.owed.length() == 2 and core::sender.owed[1].seq == 2 and core::sender.owed[1].text == core::text(core::record)
         and core::projections.get(1).status == core::IN_PROGRESS and core::projections.get(1).guarded
         and core::record.readAsked and not(core::record.complete) and core::sourceNeverAhead and core::neverBackward and core::settlementGroupsSafe)
@@ -2639,6 +2648,49 @@ module ci_fold {
       .then(core::answerReadOf(2))
       .expect(core::seq == 4 and core::record.runs.get(1).guard == 0 and core::record.runs.get(1).covered
         and not(core::record.readAsked) and core::neverBackward)
+
+  // Two differing completions of run 1 leave it unresolved with no conclusion and no time, in
+  // whichever order a fresh store takes them, so both orders keep one record (R6); a covering read
+  // then settles the run.
+  pure val UNRESOLVED_RUN_1: core::Run = { status: core::COMPLETED, conclusion: core::NONE, unresolved: true, read: 0,
+    boundary: 0, seq: 2, provenance: 0, held: false, full: { status: core::COMPLETED, conclusion: core::NONE, unresolved: true },
+    guard: 0, covered: false }
+  pure val UNRESOLVED_PROJECTION_1: core::Projection = { id: 1, status: core::IN_PROGRESS, conclusion: core::NONE,
+    timeClass: core::TIME_ABSENT, guarded: true, legacy: false, other: core::NO_PROJECTED, concluded: core::NO_CONCLUDED }
+
+  run aSuccessThenAFailureLeaveOneUnresolvedRunTest =
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::observe(core::completed(1, core::FAILURE)))
+      .expect(core::seq == 2 and core::record.runs.get(1) == UNRESOLVED_RUN_1 and core::record.readAsked
+        and core::projections.get(1) == UNRESOLVED_PROJECTION_1 and core::settlements.get(1).generation == 2)
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .expect(core::seq == 2 and core::record.runs.get(1) == UNRESOLVED_RUN_1)
+      .then(core::publishRevision)
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .expect(core::seq == 3 and core::record.runs.get(1).conclusion == core::FAILURE and not(core::record.runs.get(1).unresolved)
+        and core::neverBackward)
+
+  run aFailureThenASuccessLeaveOneUnresolvedRunTest =
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::recreate(core::completed(1, core::FAILURE)))
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .expect(core::seq == 2 and core::record.runs.get(1) == UNRESOLVED_RUN_1 and core::record.readAsked
+        and core::projections.get(1) == UNRESOLVED_PROJECTION_1 and core::settlements.get(1).generation == 2)
+      .then(core::observe(core::completed(1, core::FAILURE)))
+      .expect(core::seq == 2 and core::record.runs.get(1) == UNRESOLVED_RUN_1)
+      .then(core::publishRevision)
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .expect(core::seq == 3 and core::record.runs.get(1).conclusion == core::FAILURE and not(core::record.runs.get(1).unresolved)
+        and core::neverBackward)
 }
 
 // TLC sees only this instance, with jointly ranked live names and constant diagnostics.

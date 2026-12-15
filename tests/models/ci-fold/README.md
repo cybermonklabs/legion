@@ -173,6 +173,11 @@ A PR-only projection write commits no evidence version.
 Source comparison is status first, for reads and observations alike.
 Equal source observations change nothing.
 Differing completed observations leave the run unresolved and ask a read.
+A run that turns unresolved takes one form whatever the arrival order, so two orders of the same writes keep one record (R6): no conclusion, no read, the version of that first transition, and no time in its projection.
+It stays held only while every observation of it was a sparse fact (a record's entry or a carried concluded value); a webhook or a read answer, also one that arrives after the transition, makes it full.
+Its revision row is the run itself once it is full; while held it keeps the last full row from before its sparse facts, which no arrival order changes, so a carried run never turns `ABSENT`.
+Later completions change nothing else.
+Every path to it takes this form: differing completions, a differing read below its boundary, a carried concluded conflict and a completed observation of a guarded run.
 A completed read settles unresolved or differing state only when its boundary covers the version that took that state.
 A completed state taken after the boundary stays unresolved.
 Of differing completed read answers, the later read wins.
@@ -216,7 +221,7 @@ A pre-expiry read cannot clear that new guard.
 Only an answer containing the run with boundary at or above the guard version clears it.
 A partial answer containing the run can clear it while the head stays incomplete.
 An unreadable answer, an answer omitting the run and a low-boundary answer clear no guard.
-A completed webhook observation of a guarded run makes it unresolved and asks a read.
+A completed webhook observation of a guarded run makes it unresolved, with no conclusion, and asks a read.
 
 ### Reads, revisions and publications
 
@@ -294,7 +299,7 @@ The record stays legacy.
 Each PR's primary entry keeps `timeClass`: `TIME_ABSENT`, `TIME_STARTED` or `TIME_COMPLETED`.
 With the entry's run id it names exactly the replay rig's empty string, `startedAt(id)` or `completedAt(id)`; the model adds no clock, time input or time bound.
 `other`, `Record`, `Run`, held and full rows and revision text keep no class, and the bridge reads none: the class is not source evidence.
-`projectionOf` derives it from the named run's own unmasked status: absent or queued has no time, in progress has the start, and completed, also while unresolved, has the completion.
+`projectionOf` derives it from the named run's own unmasked status: absent or queued has no time, in progress has the start, completed has the completion, and an unresolved run has none.
 Masking changes the entry's status and conclusion, not its class, so a guarded queued run displays in progress with no time.
 `project`, `restorePull` and the native summary's deferred write take that derived class; `legacyWrite` takes the incoming observation's own class.
 `legacyCarryMasked`, both `legacyObserve` branches, `expire` and read answers that write no PR keep the persisted class.
@@ -324,7 +329,7 @@ Every change that bridges the PR records meets each record's carried value with 
 
 - Against a run the series has not seen complete it changes nothing: it adds no run, no App and no guard, and only competes for `concluded`.
 - Against a completed run with the same conclusion it changes nothing.
-- Against a completed run with a different conclusion it is a second completed observation of that run: the run becomes unresolved at this version and asks a read, and `concluded` takes neither value.
+- Against a completed run with a different conclusion it is a second completed observation of that run, a sparse one since it keeps no App: the run becomes unresolved at this version and asks a read, and `concluded` takes neither value.
 - Against an unresolved run it leaves the run unresolved.
 
 In the last two cases the record keeps the value in `carriedConflicts`, by run id and exact conclusion, until the series expires; a carried value equal to a kept entry changes nothing, also after a read settles the run.
@@ -424,7 +429,7 @@ A read omitting a held rerun keeps its genuine sparse source state, omits it fro
 | `aLegacyProgressEntryIsNotMistakenForAMaskTest` | An unmarked legacy in-progress entry is still a display: it changes no known source or version; a genuine source observation advances it. |
 | `aMaskedProjectionAfterExpiryAcceptsAQueuedReadTest` | A mask surviving expiry imports only a held queued lower bound, omitted from revisions until a queued read confirms it. |
 | `aLegacyCompletedEntryStillAdvancesAKnownRunTest` | A genuine sparse legacy completion still advances a known run. |
-| `aCarryOfAMaskedEntryIsNotGenuineProgressTest` | Series creation commits once with a genuine sparse queued source held and no prior full row; a metadata-only mask carry and equal webhook commit nothing, but an equal guarded completion still becomes unresolved and asks a read; expiry then imports an unconfirmed display until a qualifying read. |
+| `aCarryOfAMaskedEntryIsNotGenuineProgressTest` | Series creation commits once with a genuine sparse queued source held and no prior full row; a metadata-only mask carry and equal webhook commit nothing, but an equal guarded completion still becomes unresolved and asks a read, in the unresolved form a webhook leaves (no conclusion, full, its own revision row); expiry then imports an unconfirmed display until a qualifying read. |
 | `aSharedNameMaskImportsNoSourceProgressTest` | A primary masked by another App's marker also imports no source progress after expiry. |
 | `aCarriedRevisionRunStaysVisibleUnderASparseLegacyUpdateTest` | A sparse legacy completion retains the published full in-progress row; equal full webhook metadata and its duplicate each commit 0 versions and 0 revisions and leave the hold/read owed, then an equal full read begun below the sparse boundary fills the row with 1 version and 1 revision. |
 | `aProvenanceConfirmationCommitsOneVersionAndDuplicatesCommitNoneTest` | An actual unconfirmed display lower bound (`provenance > 0`) stays absent from revision text until the first equal source observation commits 1 version and 1 revision; duplicates commit 0 while the independent guard and read obligation remain. |
@@ -441,6 +446,7 @@ A read omitting a held rerun keeps its genuine sparse source state, omits it fro
 | `aConcludedOlderRunRearmsAQueuedPrimaryTest` | GitHub completes run 1 and creates rerun 2; the record is made from queued run 2 at C=1, then the older completed run 1 arrives: the entry stays queued but keeps run 1 as its concluded value, so C=2, as main's writer re-arms; the same run again and, after expiry, the carried value with queued run 2 and run 1 again keep the value and C=2. |
 | `aLegacyRecordFirstBridgedAfterTheFirstCommitIsGuardedTest` | A read answer makes the series and bridges no record; the build before then writes PR 1's record at C=1. The next commit bridges it with active evidence, and Option X's second trigger guards run 1 at that version and asks a read: guard entry at C=2, release by a covering read, completion at C=3 and publication at 3. |
 | `anOldReadIsNoProofForALateRecordTest` | The series' first commit writes PR 1's record; a read answers run 1 at boundary 1 (S1). The build before writes PR 2's record, and the commit at version 3 that bridges it guards run 1 at 3, since a read below 3 is no proof; a read at boundary 3 clears the guard. |
+| `aSuccessThenAFailureLeaveOneUnresolvedRunTest`, `aFailureThenASuccessLeaveOneUnresolvedRunTest` | From a fresh store, run 1's success and failure in either order leave the same unresolved run, with no conclusion, the same in-progress projection with no time, at seq 2 and C=2; a repeat changes nothing, and a covering read settles the failure. |
 
 No model-only trace establishes a production outcome.
 
