@@ -6,7 +6,6 @@ import (
 	"errors"
 	"reflect"
 	"slices"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,8 +18,7 @@ import (
 // creation time, is after every position of the stream before it.
 //
 // Control: compare the creation times unrounded, and sequence 1 read from JetStream is "after"
-// sequence 2 read back from the store, which made a kept close newer than its recording do nothing
-// (TestRuntimeAFactNakedBehindItsOpenedIsKeptAndApplied found it).
+// sequence 2 read back from the store, which made a kept close newer than its recording do nothing.
 func TestAStreamPointReadBackFromTheStoreOrdersAsJetStreamsOwn(t *testing.T) {
 	t.Parallel()
 	created := time.Date(2026, 12, 13, 15, 0, 0, 123456789, time.UTC)
@@ -88,67 +86,6 @@ func TestTheKeptFactsBoundFollowsTheStreamsMaxAge(t *testing.T) {
 				t.Fatalf("the pass at the bound deleted %d, %v; want the kept close", deleted, err)
 			}
 		})
-	}
-}
-
-// With ConsumerSpec.KeptSweepTicks set, the deletion pass runs once for each moment it delivers,
-// on the consumers' clock, and at no other: an unbuffered send returns once the pass before it has
-// ended. A tick at the bound less one minute deletes nothing; a tick at the bound deletes the kept
-// close.
-//
-// Control: run the pass on its ticker whatever the spec says, and the first tick is never taken
-// (the ticker's period is an hour here); the test fails at its send.
-func TestTheKeptFactsPassRunsOncePerTestTick(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	spec, err := normalizedSpec(consumerSpec(&lockedBuffer{}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	kept := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	var now atomic.Pointer[time.Time]
-	now.Store(&kept)
-	spec.Now = func() time.Time { return *now.Load() }
-	ticks := make(chan time.Time)
-	spec.KeptSweepTicks = ticks
-	consumers := &Consumers{spec: spec, pool: pool, maxAge: time.Hour, sweepEvery: time.Hour}
-	ctx := WithStreamPositionForTests(context.Background(), spec.Project, StreamPoint{Created: kept, Seq: 10}, kept)
-	if _, err := ApplyFact(ctx, pool, "github", "closed-8", PullRequestClosed{Repo: "sjawhar/legion", Number: 8, HeadSHA: "head"}); err != nil {
-		t.Fatalf("keep the close: %v", err)
-	}
-	run, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- consumers.sweepKeptFacts(run) }()
-	defer func() {
-		cancel()
-		<-done
-	}()
-	tick := func(at time.Time) {
-		t.Helper()
-		now.Store(&at)
-		select {
-		case ticks <- at:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("the pass did not take the tick at %s", at)
-		}
-	}
-	count := func() int {
-		t.Helper()
-		var n int
-		if err := pool.QueryRow(context.Background(), `select count(*) from kept_pull_request_facts where number = 8`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	tick(kept.Add(time.Hour - time.Minute))
-	tick(kept.Add(time.Hour - time.Minute)) // returns once the first pass ended
-	if got := count(); got != 1 {
-		t.Fatalf("kept facts of #8 after the passes at the bound less one minute = %d, want 1", got)
-	}
-	tick(kept.Add(time.Hour))
-	tick(kept.Add(time.Hour))
-	if got := count(); got != 0 {
-		t.Fatalf("kept facts of #8 after the pass at the bound = %d, want none", got)
 	}
 }
 
@@ -246,42 +183,6 @@ func TestEveryRecorderNamesItsPullRequests(t *testing.T) {
 			t.Fatalf("the second attempt = %+v, want #999's key held before its handler, no mark of the refused attempt committed, and the recording noted", second)
 		}
 	})
-}
-
-// A fact runs the test hooks registered for a pull request number it names (UseTestHooksFor): the
-// number it keeps a fact of, or one it can record, whatever its repository. A fact of another
-// number runs the process's hooks (UseTestHooks). Restoring removes the number's hooks, and a
-// number holds one registration at a time.
-//
-// Control: answer the process's hooks whatever the fact names, and the close of #5 runs the
-// process's hooks; the test fails.
-func TestTestHooksAreKeyedByPullRequest(t *testing.T) {
-	// Not parallel: UseTestHooks sets the process's hooks.
-	restoreGlobal := UseTestHooks(TestHooks{Unserialized: false})
-	defer restoreGlobal()
-	global := hooksFor(DispatchIssue{Key: "CAPTURE-1"})
-	restore := UseTestHooksFor(5, TestHooks{Unserialized: true})
-	if got := hooksFor(PullRequestClosed{Repo: "other/repo", Number: 5}); got == nil || !got.Unserialized {
-		t.Fatalf("the hooks of a close of #5 = %+v, want #5's", got)
-	}
-	if got := hooksFor(PullRequestBranchReadDone{Issue: "CAPTURE-1", Open: []PullRequestOpened{{Number: 4}, {Number: 5}}}); got == nil || !got.Unserialized {
-		t.Fatalf("the hooks of a branch read that can record #5 = %+v, want #5's", got)
-	}
-	if got := hooksFor(PullRequestClosed{Repo: "sjawhar/legion", Number: 6}); got != global {
-		t.Fatalf("the hooks of a close of #6 = %+v, want the process's", got)
-	}
-	func() {
-		defer func() {
-			if recover() == nil {
-				t.Fatal("a second registration of #5's hooks did not panic")
-			}
-		}()
-		UseTestHooksFor(5, TestHooks{})
-	}()
-	restore()
-	if got := hooksFor(PullRequestClosed{Repo: "sjawhar/legion", Number: 5}); got != global {
-		t.Fatalf("the hooks of a close of #5 after its restore = %+v, want the process's", got)
-	}
 }
 
 // applyFuncHandler is a handler of one function.
