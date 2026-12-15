@@ -1976,18 +1976,20 @@ func TestJournalReadsTheTranscriptBeforeEachRewriteOfItsOwn(t *testing.T) {
 }
 
 // The journal's goroutine reads the transcript before a rewrite (transcriptRows.read) while the
-// loop adds the rows its own reads find and the rewrite asks for them: all of them go through the
-// one lock, and a read goes on from where the last one ended, so a row written between two reads
-// is found by the second.
+// loop keeps the rows its own reads find and the rewrite asks for them: all of them go through the
+// one lock, a read goes on from where the last one ended, so a row written between two reads is
+// found by the second, and each row counts once the journal is open and the sync of its file has
+// run.
 func TestTranscriptRowsReadOnTheJournalsGoroutineBesideTheLoop(t *testing.T) {
 	t.Parallel()
 	cfg := nativeFixture(t, nativeRow(dispatchUUID))
 	var rows transcriptRows
+	rows.opened(journalOpen(t, JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}))
 	loop := make(chan struct{})
 	go func() {
 		defer close(loop)
-		for i := range 200 {
-			rows.add(map[string]struct{}{fmt.Sprintf("loop-%d", i): {}})
+		for range 200 {
+			rows.found(nil)
 			_, _ = rows.holds(JournalAttempt{UUID: dispatchUUID})
 		}
 	}()
@@ -2007,9 +2009,12 @@ func TestTranscriptRowsReadOnTheJournalsGoroutineBesideTheLoop(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows.read(cfg)
-	for _, uuid := range []string{dispatchUUID, otherUUID, "loop-199"} {
-		if held, err := rows.holds(JournalAttempt{UUID: uuid}); err != nil || !held {
-			t.Fatalf("holds(%s) = %t, %v, want the row found", uuid, held, err)
+	for _, uuid := range []string{dispatchUUID, otherUUID} {
+		if !testwait.Holds(10*time.Second, 5*time.Millisecond, func() bool {
+			held, err := rows.holds(JournalAttempt{UUID: uuid})
+			return err == nil && held
+		}) {
+			t.Fatalf("holds(%s) is not true once its file's sync could run: want the row found and synced", uuid)
 		}
 	}
 }
@@ -2054,5 +2059,34 @@ func TestTheBridgesJournalForgetsATakenSendOnceItsRowIsWritten(t *testing.T) {
 	r.quiet()
 	if handed := kept(); !slices.Contains(handed, uuids[0]) {
 		t.Fatalf("the journal dropped the Send whose row Claude Code never wrote; it holds %v", handed)
+	}
+}
+
+// A rewrite keeps, of the sync_failed records of each transcript file, the one that bars the most,
+// also where every delivery has settled, so a later bridge bars that file's rows by it; a record
+// that names no file is refused.
+func TestJournalRewriteKeepsTheSyncFailureThatBarsTheMostOfEachFile(t *testing.T) {
+	t.Parallel()
+	path := claudelaunch.JournalPath(t.TempDir(), "session")
+	j := journalOpen(t, JournalOptions{Path: path})
+	if err := j.Append(JournalRecord{Kind: JournalSyncFailed, Size: 100}); !errors.Is(err, ErrJournalNotWritten) {
+		t.Fatalf("a sync_failed record with no inode: err = %v, want ErrJournalNotWritten", err)
+	}
+	journalAppend(t, j, journalFrame("settled"),
+		JournalRecord{Kind: JournalSyncFailed, Dev: 1, Ino: 10, Size: 100},
+		JournalRecord{Kind: JournalSyncFailed, Dev: 1, Ino: 10, Size: 400},
+		JournalRecord{Kind: JournalSyncFailed, Dev: 1, Ino: 10, Size: 200},
+		JournalRecord{Kind: JournalSyncFailed, Dev: 1, Ino: 20, Size: 50, DirectoryFailed: true},
+		JournalRecord{Kind: JournalSyncFailed, Dev: 1, Ino: 20, Size: 900},
+		JournalRecord{Kind: JournalSyncFailed, Dev: 2, Ino: 10, Size: 7})
+	if err := j.Rewrite(func(JournalAttempt) (bool, error) { return true, nil }); err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, r := range journalRead(t, path) {
+		kept = append(kept, fmt.Sprintf("%s %d:%d %d %t", r.Kind, r.Dev, r.Ino, r.Size, r.DirectoryFailed))
+	}
+	if want := []string{"sync_failed 1:10 400 false", "sync_failed 1:20 50 true", "sync_failed 2:10 7 false"}; !slices.Equal(kept, want) {
+		t.Fatalf("the rewrite kept %q, want %q", kept, want)
 	}
 }
