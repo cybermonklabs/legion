@@ -479,6 +479,8 @@ test("a second question with no heading above it opens at the start of the colum
   }
 });
 
+// SLOW(>=2s): seeds a document with two threads on one block and opens the pane on each in turn,
+// each a document the page reads and draws.
 test("a second thread anchored to the same block opens at that block's section", async ({
   browser,
 }) => {
@@ -542,6 +544,8 @@ test("Next change moves the column to the next changed block", async ({ browser 
   }
 });
 
+// SLOW(>=2s): seeds the questions, holds the diagram undrawn, and waits for another session's
+// reword to be drawn, then for the page clock past the placement's limit.
 test("Skip to the answer pressed while the placement runs leaves the column at the answer", async ({
   browser,
 }) => {

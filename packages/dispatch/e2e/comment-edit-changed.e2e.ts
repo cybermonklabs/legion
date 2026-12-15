@@ -30,6 +30,8 @@ const FIRST = "The plan as alice first wrote it.";
 const OTHER = "The plan as alice changed it from another session.";
 const EDIT = "The plan as the open editor would have it.";
 
+// SLOW(>=2s): seeds an issue and a comment, opens the page, waits for a refused save and the read
+// after it, then saves again.
 test("newer body: a save over a comment another session changed since the editor read it is refused and leaves that body stored, which the editor shows read only with the edit beside it, refusing Save until Use my edit", async ({
   page,
   playwright,
