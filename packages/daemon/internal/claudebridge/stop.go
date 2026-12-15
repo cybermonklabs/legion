@@ -623,7 +623,9 @@ func (b *bridge) expireStopIfReady() {
 // its turn interrupted shows the stop stopped it, not Claude Code's acknowledgement of the
 // interrupt. A withdrawal of it already made reaches Dispatch late through the withdrawal reply,
 // the bridge's for a claude-envoy 7.3.0 line (unnamed) and its own client's for any other, and one
-// still waiting for its record is made once that record is durable, unnamed (expireRecords).
+// still waiting for its record is made once that record is durable, unnamed (expireRecords). A
+// stop deferred behind output the shim has not read, which never sent its interrupt, first
+// records what its press would have recorded (recordUnpressed).
 func (b *bridge) expireStop() {
 	p := b.pendingStop
 	if b.stoppedAnotherTurn(p) {
@@ -633,6 +635,10 @@ func (b *bridge) expireStop() {
 		b.settleAtBound(p)
 		b.startQueued()
 		return
+	}
+	if p != nil && p.deferred && !p.held && !b.claudeExited {
+		b.log.Printf("stop %s sent no interrupt within its bound, Claude Code's output unread: the turn may still run", p.requests[0].id)
+		b.recordUnpressed(p)
 	}
 	if p == nil || p.held || !p.pressed || p.interruptFrom == 0 || p.interruptAnswered || b.claudeExited {
 		var unnamed []JournalRecord
@@ -709,9 +715,8 @@ type recordedFrame struct {
 // recorded, before it is written: that frame is never handed over, whatever its record does next,
 // so Claude Code has nothing of the step to interrupt. The frame is p's as the frame of a step
 // Claude Code never took is (settleStop): a person's Send is withdrawn, named in p's answer, and any
-// other delivery is answered not taken. Each claude-envoy 7.3.0 card of a Send the bridge holds no
-// attempt of, held while Dispatch's record of its Send is read or queued, is withdrawn as a saved
-// line (withdrawCards). The turn the frame was to be a step of then ends.
+// other delivery is answered not taken. It records what a press records of the Sends it holds no
+// frame of (recordUnpressed). The turn the frame was to be a step of then ends.
 func (b *bridge) stopRecording(p *turnStop) {
 	f := b.recordingFrame
 	b.recording, b.recordingUUID, b.recordingFrame = false, "", nil
@@ -722,13 +727,28 @@ func (b *bridge) stopRecording(p *turnStop) {
 	b.pendingStop = nil
 	p.aborted, p.ended, p.taking = true, b.arrivals, []delivery{f.d}
 	b.log.Printf("stop %s withdraws Envoy delivery %s, whose handover record the journal has not made durable: it is never written", p.requests[0].id, f.d.id)
+	b.recordUnpressed(p)
+	b.settleOrWait(p)
+	b.endTurnWithout(f.orElse)
+}
+
+// recordUnpressed records, for p, a stop that settles without sending its interrupt (it came while
+// its step's frame was being recorded, or the turn's own result came before its deferred
+// interrupt), what its press would have recorded of Sends no step of it holds: its intent for each
+// Send a restart left owed, held from now (holdIntents), and the withdrawal of each claude-envoy
+// 7.3.0 card of a Send the bridge holds no attempt of that came before it (withdrawCards), made
+// once its record is durable. Without them a read that decides an owed Send hands it over again
+// after the stop, and a card runs after it.
+func (b *bridge) recordUnpressed(p *turnStop) {
+	if intents := b.owedRecords(p); len(intents) > 0 {
+		b.holdIntents(intents)
+		b.record(&journalOp{records: intents, durable: func() {}, unwritable: keepTrying})
+	}
 	w := &pendingWithdrawal{p: p, reason: stopReason(p)}
 	b.withdrawCards(w)
 	if len(w.lines) > 0 {
 		b.recordFirst(w)
 	}
-	b.settleOrWait(p)
-	b.endTurnWithout(f.orElse)
 }
 
 // settleOrWait settles p now, or, where what it withdraws waits for the native transcript's read
