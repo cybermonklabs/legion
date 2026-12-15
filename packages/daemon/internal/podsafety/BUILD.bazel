@@ -15,7 +15,10 @@ go_test(
         "//packages/daemon:docker/worker.Dockerfile",  # keep
     ],
     embed = [":podsafety"],
-    tags = ["x86_64"],
+    tags = [
+        "no-remote-exec",  # drives the job's installed Oh My Pi (LEGION_TEST_OMP) and gh, which only the runner holds
+        "x86_64",
+    ],
     deps = [
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/testbin",

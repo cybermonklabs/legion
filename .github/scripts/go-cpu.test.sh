@@ -181,17 +181,23 @@ now_us() {
   echo "${now/[.,]/}"
 }
 
-# fresh <command...>: runs <command> with SIGINT, SIGQUIT, SIGHUP, SIGTERM, SIGPIPE and SIGXFSZ at
-# their default, as go starts a binary. This shell starts a background command with SIGINT and
-# SIGQUIT ignored, the shell that runs it may have left others ignored, and the wrapper rightly
-# keeps a signal its caller ignored ignored, so a case of the wrapper's signals starts it through
-# this. Python ignores SIGPIPE and SIGXFSZ at its start, which an exec would keep.
+# fresh <command...>: runs <command> with every signal at its default, as go starts a binary in a
+# process that ignores none. This shell starts a background command with SIGINT and SIGQUIT
+# ignored, the process that runs this test may have left others ignored (a remote executor's
+# container leaves signals ignored that a runner's shell does not), and the wrapper rightly keeps
+# a signal its caller ignored ignored, so a case of the wrapper's signals starts it through this.
+# Python ignores SIGPIPE and SIGXFSZ at its start, which an exec would keep.
 fresh="$work/fresh"
 program "$fresh" << 'EOF'
 #!/usr/bin/env python3
 import os, signal, sys
-for number in (signal.SIGINT, signal.SIGQUIT, signal.SIGHUP, signal.SIGTERM, signal.SIGPIPE, signal.SIGXFSZ):
-    signal.signal(number, signal.SIG_DFL)
+for number in signal.valid_signals():
+    if number in (signal.SIGKILL, signal.SIGSTOP):
+        continue
+    try:
+        signal.signal(number, signal.SIG_DFL)
+    except (OSError, ValueError):
+        pass
 os.execvp(sys.argv[1], sys.argv[1:])
 EOF
 

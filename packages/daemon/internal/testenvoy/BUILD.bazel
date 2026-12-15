@@ -25,7 +25,10 @@ go_test(
         "//packages/envoy:fixturebuckets_go_srcs",  # keep
         "//packages/envoy:listener_go_srcs",  # keep
     ],
-    tags = ["x86_64"],
+    tags = [
+        "no-remote-exec",  # builds the listener from the checkout it finds above its runfiles
+        "x86_64",
+    ],
     deps = [
         ":testenvoy",
         "//packages/daemon/internal/testbuild",
