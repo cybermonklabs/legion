@@ -118,11 +118,14 @@ func TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved(t *tes
 				version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
 					Source: record.PlanSourceOwner, GivenBy: claim.Token("legion-legion-legion-214-architect"), GivenAt: at}
 				task := record.PlanTask{Issue: key, Generation: 1, Task: "original", PlanVersion: 1,
-					BlockText: "Implement it.", State: record.TaskRunning,
-					Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}
+					BlockText: "Implement it.", State: record.TaskWaiting}
 				step := record.PlanStep{Issue: key, Generation: 1, Task: task.Task, Position: 1,
 					Role: "implementer", Type: plan.TypeImplementation, AgentKey: "k", Agent: "impl-a"}
 				if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step}); err != nil {
+					return err
+				}
+				if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task.Task), record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+					record.TaskRunning); err != nil {
 					return err
 				}
 				run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task.Task),
@@ -145,7 +148,6 @@ func TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved(t *tes
 				}
 				version.Version = 2
 				task.Task, task.PlanVersion, task.BlockText = "remaining", 2, "Test it."
-				task.State, task.Place = record.TaskWaiting, record.TaskPlace{}
 				step.Task, step.Role, step.Type = task.Task, "tester", plan.TypeTesting
 				return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step})
 			}); err != nil {
@@ -250,13 +252,17 @@ func TestARetainedRoleNameCannotTakeAnotherRolesClaimOrSlot(t *testing.T) {
 				workName = next[1].Agent
 				version.Version = 2
 				tasks := []record.PlanTask{
-					{Issue: key, Generation: 1, Task: "test", PlanVersion: 2, BlockText: "Test it.", State: record.TaskRunning,
-						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
-					{Issue: key, Generation: 1, Task: "work", PlanVersion: 2, BlockText: "Implement it.", State: record.TaskRunning,
-						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+					{Issue: key, Generation: 1, Task: "test", PlanVersion: 2, BlockText: "Test it.", State: record.TaskWaiting},
+					{Issue: key, Generation: 1, Task: "work", PlanVersion: 2, BlockText: "Implement it.", State: record.TaskWaiting},
 				}
 				if err := records.PutPlan(ctx, tx, version, tasks, next); err != nil {
 					return err
+				}
+				for _, task := range tasks {
+					if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task.Task), record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+						record.TaskRunning); err != nil {
+						return err
+					}
 				}
 				claims, err := records.IssueClaims(ctx, tx, "legion", key)
 				if err != nil {

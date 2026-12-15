@@ -1085,13 +1085,23 @@ func seedRootRuns(t *testing.T, st *Store, role claim.Role, runs ...rootRun) {
 				continue
 			}
 			tasks = append(tasks, record.PlanTask{Issue: rootIssue, Generation: 1, Task: r.task, PlanVersion: 1, BlockText: "Build the widget.",
-				State: record.TaskRunning, Place: r.place()})
+				State: record.TaskWaiting})
 			for position := range r.place().Position {
 				steps = append(steps, record.PlanStep{Issue: rootIssue, Generation: 1, Task: r.task, Position: position + 1, Role: string(role), Type: stepType})
 			}
 		}
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
+		}
+		moved := map[string]bool{}
+		for _, r := range runs {
+			if moved[r.task] {
+				continue
+			}
+			moved[r.task] = true
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, rootIssue, 1, r.task), r.place(), record.TaskRunning); err != nil {
+				return err
+			}
 		}
 		stored, err := records.Plan(ctx, tx, rootIssue, 1)
 		if err != nil {
@@ -1860,10 +1870,9 @@ func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {
 				version := record.PlanVersion{Issue: rootIssue, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
 					Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-208-architect", GivenAt: at}
 				tasks := []record.PlanTask{
-					{Issue: rootIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build a.", State: record.TaskRunning,
-						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
-					{Issue: rootIssue, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Review b.", State: record.TaskRunning,
-						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Needs: []string{"a"}, Merges: true},
+					{Issue: rootIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build a.", State: record.TaskWaiting},
+					{Issue: rootIssue, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Review b.", State: record.TaskWaiting,
+						Needs: []string{"a"}, Merges: true},
 				}
 				steps := []record.PlanStep{
 					{Issue: rootIssue, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
@@ -1877,6 +1886,9 @@ func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {
 					token claim.Token
 				}{{"a", "legion-legion-legion-208-implementer"}, {"b", reviewer}} {
 					place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+					if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, rootIssue, 1, seed.task), place, record.TaskRunning); err != nil {
+						return err
+					}
 					if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, rootIssue, 1, seed.task), place,
 						record.RunStart{Claim: seed.token, StartedAt: at, Record: func(record.StepRef) record.StepRecord {
 							return record.StepRecord{Task: seed.task, Step: 1, Kind: record.PlaceStep, Generation: 1, Agent: string(seed.token), StartedAt: &at}
