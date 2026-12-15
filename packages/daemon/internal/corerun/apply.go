@@ -63,8 +63,11 @@ func (r *Runner[S, E, F]) factTurn(ctx context.Context) (func(), error) {
 	return sync.OnceFunc(release), nil
 }
 
-// Sweep delivers every kept deadline due at runner time, earliest first, each in a transaction of
-// its own, and answers how many it delivered. The daemon runs it at boot and on each sweep after.
+// Sweep delivers every kept deadline due at runner time of a subject the runner holds (Owning),
+// earliest first, each in a transaction of its own, then, for a composed core that is a
+// PointSource, every obligation point due of such a subject, and answers how many it delivered.
+// The daemon sweeps at boot, after the restart, and every minute after (internal/daemon's
+// workflowRuntime.sweepCore).
 func (r *Runner[S, E, F]) Sweep(ctx context.Context) (int, error) {
 	now := r.now()
 	due, err := store.ReadOnly(ctx, r.pool, "read the due deadlines", func(ctx context.Context, tx pgx.Tx) ([]deadline, error) {
@@ -82,6 +85,9 @@ func (r *Runner[S, E, F]) Sweep(ctx context.Context) (int, error) {
 	}
 	delivered := 0
 	for _, d := range due {
+		if !r.owned(d.Subject) {
+			continue
+		}
 		ok, err := r.deliver(ctx, d)
 		if err != nil {
 			return delivered, fmt.Errorf("deliver %s deadline %d of %s: %w", r.core.Name(), d.ID, d.Subject, err)
@@ -100,8 +106,8 @@ func (r *Runner[S, E, F]) Sweep(ctx context.Context) (int, error) {
 	return delivered, nil
 }
 
-// Subjects is every subject the runner holds state of for its core, by subject. The daemon applies
-// its boot's restart to each.
+// Subjects is every subject the runner holds state of for its core and holds (Owning), by subject.
+// The daemon applies its boot's restart to each.
 func (r *Runner[S, E, F]) Subjects(ctx context.Context) ([]string, error) {
 	subjects, err := store.ReadOnly(ctx, r.pool, "read the subjects", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, `select subject from core_subjects where core = $1 order by subject`, r.core.Name())
@@ -113,6 +119,7 @@ func (r *Runner[S, E, F]) Subjects(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the %s subjects: %w", r.core.Name(), err)
 	}
+	subjects = slices.DeleteFunc(subjects, func(subject string) bool { return !r.owned(subject) })
 	if filter, ok := r.core.(SubjectFilter); ok && r.composed != nil {
 		subjects = slices.DeleteFunc(subjects, func(subject string) bool { return !filter.IsIssueSubject(subject) })
 	}
@@ -146,6 +153,9 @@ func (r *Runner[S, E, F]) sweepPoints(ctx context.Context, now core.Time) (int, 
 	}
 	delivered := 0
 	for _, point := range points {
+		if !r.owned(point.Subject) {
+			continue
+		}
 		ok, err := r.deliverPoint(ctx, point)
 		if err != nil {
 			return delivered, fmt.Errorf("deliver obligation point %d of %s: %w", point.ID, point.Subject, err)

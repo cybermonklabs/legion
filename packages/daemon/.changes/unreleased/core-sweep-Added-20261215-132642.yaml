@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+    The daemon sweeps the workflow core's runner at boot, after the restart, and then every minute,
+    so each obligation's work, controller and outage points fire: the owner notice, the controller
+    notice and the outage join. A point that fell due while the daemon was down fires at the boot.
+    Each daemon sweeps only the issues of its own project; a sweep that fails is logged at WARN and
+    the next one delivers what it left.
+time: 2026-12-15T13:26:42Z
+custom:
+    Issue: INFRA-3570

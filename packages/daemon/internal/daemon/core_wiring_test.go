@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
@@ -36,9 +38,10 @@ func coreKeySpent(t *testing.T, pool *store.Pool, issue, key string) bool {
 // coreRuntime is the workflow runtime of the daemon of project LEGION over pool, holding engine and
 // the workflow core's runner over it as openWorkflow builds them, and nothing else.
 func coreRuntime(t *testing.T, pool *store.Pool, engine *workflow.Engine) *workflowRuntime {
-	return &workflowRuntime{pool: pool, records: record.NewStore(), engine: engine, handlers: []intake.Handler{engine},
-		runner: workflowcore.Runner(pool, workflowcore.New(record.NewStore(), engine)).WithClock(engine),
+	w := &workflowRuntime{pool: pool, records: record.NewStore(), engine: engine, handlers: []intake.Handler{engine},
 		tokens: outboxTokens{}, projectID: "legion", dispatchProject: "LEGION", stateDir: t.TempDir(), log: quietLogger()}
+	w.runner = w.coreRunner(workflowcore.New(record.NewStore(), engine))
+	return w
 }
 
 // The start of a task the workflow core owed tells the core that the task reached its claim: the
@@ -171,6 +174,56 @@ func TestTheBootTellsTheWorkflowCoreOfEachIssueOfItsProject(t *testing.T) {
 	}
 	if coreKeySpent(t, pool, other, key) {
 		t.Fatalf("the workflow core of %s spent %s, want nothing: it is an issue of another project's daemon", other, key)
+	}
+}
+
+// A point of an obligation of the daemon's project that fell due while the daemon was down fires at
+// its boot, after the restart (workflowRuntime.booted, sweepCore): the planner's completion owed the
+// implementer a task that reached no one by its work point, so the boot queues the owner's notice.
+// A due point of an issue of another project on the same database is left to that project's daemon.
+// The runner's clock stands three minutes on, past the work point (two minutes, the deliver bound)
+// and short of the controller point, as a daemon down that long boots.
+func TestTheBootFiresTheDuePointsOfItsProjectsObligations(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newOneStartRig(t)
+	const other = "OTHER-7"
+	putOutboxIssue(t, rig.pool, record.NewStore(), record.Issue{Key: other, Repo: "acme/widgets", DefaultBranch: "main",
+		GitHubRepo: "acme/widgets", Project: "OTHER", Tree: other, Title: "other", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
+	if _, err := rig.pool.Exec(ctx, `insert into core_obligation_tables (core, project, state) values ($1, 'OTHER', '{}')`, workflowcore.Name); err != nil {
+		t.Fatalf("keep the obligation table of project OTHER: %v", err)
+	}
+	if _, err := rig.pool.Exec(ctx, `insert into core_obligation_points (core, project, issue, generation, id, due, kind, subject, episode, point)
+		values ($1, 'OTHER', $2, 1, 1, 1, 'step', $2 || '/default/1/implementer/1', 1, 'work')`, workflowcore.Name, other); err != nil {
+		t.Fatalf("keep a due point of %s: %v", other, err)
+	}
+	ownerNotices := func() int {
+		var n int
+		if err := rig.pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+			rig.issue.Key, string(record.OutboxKindNotice), string(record.CoreObligationOwnerNotice)).Scan(&n); err != nil {
+			t.Fatalf("count the owner notices of %s: %v", rig.issue.Key, err)
+		}
+		return n
+	}
+	if n := ownerNotices(); n != 0 {
+		t.Fatalf("owner notices of %s before the boot = %d, want none: the case's own premise", rig.issue.Key, n)
+	}
+	w := coreRuntime(t, rig.pool, rig.engine)
+	w.runner.WithClock(clocktest.New(time.Now().Add(3 * time.Minute)))
+
+	if err := w.booted(ctx, 42); err != nil {
+		t.Fatalf("boot: %v", err)
+	}
+	if n := ownerNotices(); n != 1 {
+		t.Fatalf("owner notices of %s after the boot = %d, want the one its work point owes", rig.issue.Key, n)
+	}
+	var left int
+	if err := rig.pool.QueryRow(ctx, `select count(*) from core_obligation_points where core = $1 and project = 'OTHER'`, workflowcore.Name).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 1 || coreKeySpent(t, rig.pool, other, "point:OTHER:1") {
+		t.Fatalf("the boot left %d points of %s, and spent its point's key: %v; want its point left whole for the daemon of project OTHER",
+			left, other, coreKeySpent(t, rig.pool, other, "point:OTHER:1"))
 	}
 }
 

@@ -128,6 +128,8 @@ type Runner[S, E, F any] struct {
 	core     Core[S, E, F]
 	composed ComposedStepper[S, E, F]
 	clock    Clock
+	// owns is the subjects the runner holds (Owning); nil holds every subject.
+	owns func(subject string) bool
 }
 
 // New is a runner of step through c on pool, reading time from clock.Real.
@@ -145,4 +147,18 @@ func NewComposed[S, E, F any](pool store.TxPool, c Core[S, E, F], step ComposedS
 func (r *Runner[S, E, F]) WithClock(c Clock) *Runner[S, E, F] {
 	r.clock = c
 	return r
+}
+
+// Owning is r holding only the subjects owns holds: Subjects answers only those, and Sweep delivers
+// only what is due of them. Every project's daemon on a database shares the runner's tables, and
+// each restarts and sweeps only its own project's subjects. Apply names its subject, and is not
+// held to owns.
+func (r *Runner[S, E, F]) Owning(owns func(subject string) bool) *Runner[S, E, F] {
+	r.owns = owns
+	return r
+}
+
+// owned says whether r holds subject (Owning).
+func (r *Runner[S, E, F]) owned(subject string) bool {
+	return r.owns == nil || r.owns(subject)
 }
