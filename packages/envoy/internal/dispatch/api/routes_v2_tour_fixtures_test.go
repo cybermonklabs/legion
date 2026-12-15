@@ -226,9 +226,9 @@ const tourRecipient = "session-tour-recipient"
 // tourDeliveryListener is the Envoy listener the tour's server is pointed at: the fake listener at
 // upstream (newFakeListener), which answers the interests and the session list, with the
 // routes a delivery takes answered in front of it - GET /v1/registry/<id>, which holds
-// tourRecipient and the sight fixture's HIDDEN session (sightHiddenSession) and answers every
-// other session 404 "no live session", and POST /v1/messages/send, which takes every send and
-// names its target session as the recipient.
+// tourRecipient and the sight fixture's HIDDEN and SEEN sessions (sightHiddenSession,
+// sightSeenSession) and answers every other session 404 "no live session", and POST
+// /v1/messages/send, which takes every send and names its target session as the recipient.
 func tourDeliveryListener(t *testing.T, upstream string) string {
 	t.Helper()
 	target, err := url.Parse(upstream)
@@ -239,6 +239,8 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 	recipients := `[{"session_id":"` + tourRecipient + `","title":"tour recipient","dir":"/w/tour","machine_id":"m1",` +
 		`"roles":[],"capabilities":["aside","btw","steer"]},` +
 		`{"session_id":"` + sightHiddenSession + `","title":"a private project's session","dir":"/w/private","machine_id":"m1",` +
+		`"roles":[],"capabilities":["aside","btw","steer"]},` +
+		`{"session_id":"` + sightSeenSession + `","title":"a public project's session","dir":"/w/public","machine_id":"m1",` +
 		`"roles":[],"capabilities":["aside","btw","steer"]}]`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -249,8 +251,9 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 				TargetSession string `json:"target_session"`
 			}
 			recipient := tourRecipient
-			if err := json.NewDecoder(r.Body).Decode(&send); err == nil && send.TargetSession == sightHiddenSession {
-				recipient = sightHiddenSession
+			if err := json.NewDecoder(r.Body).Decode(&send); err == nil &&
+				(send.TargetSession == sightHiddenSession || send.TargetSession == sightSeenSession) {
+				recipient = send.TargetSession
 			}
 			WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": recipient})
 		default:

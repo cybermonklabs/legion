@@ -27,14 +27,14 @@ import (
 // message nobody holds. The same reads answer sightControl the reply's count, its id, the reply and
 // the error. Once no project is private they answer sightOutsider all of it too, so what left it
 // out was the hold.
+//
+// The seeds run before HIDDEN turns private, as the fixture's seeds do: the session answers under
+// the deployment's shared agent token, which names no session, and while HIDDEN is private that
+// token's viewer may not read the session's conversation either, so the gate would answer its
+// answer as one to a message nobody holds.
 func TestABroadcastNamesNoReplyItsViewerMayNotRead(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
-	f := sightFixtureOn(t, sightTourRig(tour), nil)
-	seedExec(t, tour.database, "place the recipient in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
-		tourRecipient, sightSeen)
-	seedExec(t, tour.database, "tie the recipient to the control viewer", `insert into session_owners (session_id, login) values ($1, $2)`,
-		tourRecipient, sightControl)
 	send := func(t *testing.T, body string) broadcastResponse {
 		t.Helper()
 		sent := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/broadcasts", map[string]any{
@@ -49,18 +49,27 @@ func TestABroadcastNamesNoReplyItsViewerMayNotRead(t *testing.T) {
 		}
 		return created
 	}
-	answered, failed := send(t, "Status?"), send(t, "Ready?")
-	awaitBackgroundWrites(t, tour.served)
-	reply := seededRowID(t, "the recipient's reply", http.StatusCreated,
-		sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/messages/"+answered.Recipients[0].Message.ID+"/reply", map[string]any{
-			"actor": map[string]any{"kind": "session", "id": tourRecipient}, "attempt": 1, "body": "Green.",
-		}))
 	const failure = "The recipient's own words on a file it read."
-	if reported := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/messages/"+failed.Recipients[0].Message.ID+"/reply", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": tourRecipient}, "attempt": 1, "error": failure,
-	}); reported.Code != http.StatusOK {
-		t.Fatalf("the recipient's error on its delivery: %d %s, want 200", reported.Code, reported.Body.String())
-	}
+	var answered, failed broadcastResponse
+	var reply string
+	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) {
+		seedExec(t, tour.database, "place the recipient in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
+			tourRecipient, sightSeen)
+		seedExec(t, tour.database, "tie the recipient to the control viewer", `insert into session_owners (session_id, login) values ($1, $2)`,
+			tourRecipient, sightControl)
+		seedMember(t, tour.database, tour.served.deps, sightOutsider, "full", "")
+		answered, failed = send(t, "Status?"), send(t, "Ready?")
+		awaitBackgroundWrites(t, tour.served)
+		reply = seededRowID(t, "the recipient's reply", http.StatusCreated,
+			sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/messages/"+answered.Recipients[0].Message.ID+"/reply", map[string]any{
+				"actor": map[string]any{"kind": "session", "id": tourRecipient}, "attempt": 1, "body": "Green.",
+			}))
+		if reported := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/messages/"+failed.Recipients[0].Message.ID+"/reply", map[string]any{
+			"actor": map[string]any{"kind": "session", "id": tourRecipient}, "attempt": 1, "error": failure,
+		}); reported.Code != http.StatusOK {
+			t.Fatalf("the recipient's error on its delivery: %d %s, want 200", reported.Code, reported.Body.String())
+		}
+	})
 
 	type listed struct {
 		ID         string `json:"id"`
