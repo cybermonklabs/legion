@@ -63,7 +63,11 @@ func newObligationSweepRig(t *testing.T) *obligationSweepRig {
 		})
 	recordOutboxWrites(t, r.st.Pool())
 	r.plan()
-	return &obligationSweepRig{stepRecordsRig: r, clock: clock}
+	rig := &obligationSweepRig{stepRecordsRig: r, clock: clock}
+	// The boot fact applies beside the serving API, so a boot that sweeps could otherwise sweep
+	// after the test moves the clock and stand in for the sweep a running daemon makes.
+	testwait.Eventually(t, "the first boot to apply its boot fact", func() bool { return rig.bootsApplied() == 1 })
+	return rig
 }
 
 // implementerStartOf says whether row is a supervise row of issue for its implementer: each start
