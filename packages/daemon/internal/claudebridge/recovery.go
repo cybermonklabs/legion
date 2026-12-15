@@ -1064,8 +1064,7 @@ type cardReadEnd struct {
 // its third refusal and then writes its notice of a Send that may have been withdrawn. That client
 // writes none of its later deliveries while a line of it waits for an answer, so while Dispatch
 // cannot be read every later delivery of 7.3.0 waits behind the card. A stop never waits on the
-// read: a stop of the turn running withdraws the card as a saved line (withdrawHeldCards), so its
-// Send never runs.
+// read.
 func (b *bridge) readCardWithdrawal(d delivery, message string) {
 	b.retireHeld(d)
 	if c := b.cardReads[d.id]; c != nil {
