@@ -214,11 +214,16 @@ func TestTheAnswerHoldCostOfALargeAnswer(t *testing.T) {
 
 // TestTheAnswerHoldReadsNothingForAnAnswerThatNamesNoName drives the fast path's miss: an answer
 // that names no session the store knows, no login and no project the caller cannot see passes
-// through byte for byte, and the process sends no statement for it once its known set is loaded.
+// through byte for byte, and the process sends no statement for it.
+//
+// The count is taken on the first answer that holds the uuids, not on a repeat of it: a repeat
+// reads what the one before kept, so it would send nothing whatever the scan took for a
+// candidate. One answer that names nothing at all is held first, which loads the known set, so
+// the only statements the counted answer could send are the decisions of its own candidates.
 //
 // Control: make scanAnswerCandidates take every session-shaped string for a candidate (drop the
-// `known == nil` test of sessionCandidate so it reads text.IsSessionID always): the uuids and keys
-// of the answer are then asked about, and the statement count is no longer zero.
+// `known == nil` test of sessionCandidate so it reads text.IsSessionID always): the uuids and the
+// keys of the answer are then asked about, and the count is no longer zero.
 func TestTheAnswerHoldReadsNothingForAnAnswerThatNamesNoName(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -229,21 +234,21 @@ func TestTheAnswerHoldReadsNothingForAnAnswerThatNamesNoName(t *testing.T) {
 	counter := &storetest.StatementCounter{}
 	held := &server{deps: Deps{Store: &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}, AnswerNames: names}}
 	viewer := resolvedViewer(t, database, sightOutsider)
-	body := answerNamingSession(t, uuid.NewString())
-	warm, _, err := held.holdAnswer(context.Background(), viewer, false, "", body)
+	loading, _, err := held.holdAnswer(context.Background(), viewer, false, "", []byte(`{"words":"nothing here is a name"}`))
 	if err != nil {
-		t.Fatalf("the first answer: %v", err)
+		t.Fatalf("the answer that loads the known set: %v", err)
 	}
-	if string(warm) != string(body) {
-		t.Fatalf("an answer that names nothing hidden answers %s, want its own bytes %s", warm, body)
+	if string(loading) != `{"words":"nothing here is a name"}` {
+		t.Fatalf("an answer that names nothing answers %s, want its own bytes", loading)
 	}
 	at := counter.Count()
-	again, changed, err := held.holdAnswer(context.Background(), viewer, false, "", body)
+	body := answerNamingSession(t, uuid.NewString())
+	answer, changed, err := held.holdAnswer(context.Background(), viewer, false, "", body)
 	if err != nil {
-		t.Fatalf("the second answer: %v", err)
+		t.Fatalf("the answer of uuids: %v", err)
 	}
-	if changed || string(again) != string(body) {
-		t.Errorf("the second answer answers changed=%t %s, want its own bytes unchanged", changed, again)
+	if changed || string(answer) != string(body) {
+		t.Errorf("an answer of uuids answers changed=%t %s, want its own bytes unchanged", changed, answer)
 	}
 	if read := counter.Count() - at; read != 0 {
 		t.Errorf("an answer that names nothing hidden sent %d statements, want none", read)
