@@ -63,6 +63,7 @@ import {
   pinnedTo,
 } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
+import { placeHarness } from "./pair-cpus";
 import { stubSelection } from "./stub/selection";
 
 /** What this module's own lines are prefixed with, as the pool's are with its name. */
@@ -258,6 +259,10 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
   // `config.workers` is this run's resolved worker count, a `--workers` on the command line
   // included, and under `--shard` it is this process's own.
   const count = config.workers;
+  // Before Postgres and the servers start, so each starts on the CPUs the run gives it, and every
+  // worker Playwright starts after this inherits the harness's (`e2e/pair-cpus.ts`).
+  const placed = placeHarness();
+  if (placed !== undefined) console.log(`e2e/global-setup.ts: CPUs ${JSON.stringify(placed)}`);
   const stacks = await startStacks(count, { bus });
   // Every worker inherits what this writes (Playwright carries the environment `globalSetup`
   // leaves behind into each worker process), and resolves its own stack out of the manifest

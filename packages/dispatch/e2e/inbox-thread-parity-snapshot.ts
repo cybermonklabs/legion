@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import type { DatadogRum } from "@datadog/browser-rum-slim";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
@@ -69,6 +69,7 @@ import { inboxList, inboxPane, inboxRow, selectedRow, selectRow } from "./inbox-
 import type { PairReceiptReading } from "./inbox-thread-pair-observations";
 import type { ParitySeed, ParityThread } from "./inbox-thread-parity-seed";
 import { THREAD_SESSION } from "./inbox-threads";
+import { cpuListText, pairCpus, placeTree, processTree, processWithArgument } from "./pair-cpus";
 import { hasReadingPane } from "./reading-pane";
 import { settledState } from "./settled";
 import { expect } from "./test";
@@ -1692,17 +1693,45 @@ export async function frozenRegistryTitle(
 export const PAINT_FRAME_INTERVAL_MS = 1_000 / 60;
 export const PAINT_BROWSER_FLAGS = ["--run-all-compositor-stages-before-draw"] as const;
 
+/** Each paired browser `launchPaintBrowsers` placed on its side's CPUs (`e2e/pair-cpus.ts`): its
+ *  own process and those CPUs, which `controlledPaintPair` checks every process under it holds. */
+const placedBrowsers = new WeakMap<Browser, { readonly root: number; readonly cpus: string }>();
+
+async function launchPaintBrowser(
+  side: "selected" | "control",
+  stages: PaintStages
+): Promise<Browser> {
+  const cpus = pairCpus()?.[side];
+  // A switch Chromium does not know, so that only this launch's own process carries it.
+  const marker = `--dispatch-e2e-paint-browser=${side}-${randomUUID()}`;
+  const browser = await stages.run(`${side}/browser-launch`, () =>
+    chromium.launch({
+      args: cpus === undefined ? [...PAINT_BROWSER_FLAGS] : [...PAINT_BROWSER_FLAGS, marker],
+    })
+  );
+  if (cpus === undefined) return browser;
+  try {
+    const root = processWithArgument(marker);
+    stages.observe(`${side}/cpus-at-launch`, placeTree(root, cpus));
+    placedBrowsers.set(browser, { cpus, root });
+    return browser;
+  } catch (error) {
+    await stages
+      .run(`${side}/unplaced-close`, () => browser.close(), 5_000, true)
+      .catch(() => undefined);
+    throw new Error(`comparative proof unavailable: ${side} browser not placed: ${String(error)}`, {
+      cause: error,
+    });
+  }
+}
+
 export async function launchPaintBrowsers(
   stages: PaintStages
 ): Promise<readonly [Browser, Browser]> {
   // External BeginFrames from different targets overlap in a browser's shared GPU process.
-  const selected = await stages.run("selected/browser-launch", () =>
-    chromium.launch({ args: [...PAINT_BROWSER_FLAGS] })
-  );
+  const selected = await launchPaintBrowser("selected", stages);
   try {
-    const control = await stages.run("control/browser-launch", () =>
-      chromium.launch({ args: [...PAINT_BROWSER_FLAGS] })
-    );
+    const control = await launchPaintBrowser("control", stages);
     return [selected, control];
   } catch (error) {
     await stages
@@ -2036,6 +2065,28 @@ export async function controlledPaintPair(
       createPage(contexts[0], "selected"),
       createPage(contexts[1], "control"),
     ]);
+    // With its pages made, every process of each browser, renderers included, must hold its
+    // side's CPUs and no other (`e2e/pair-cpus.ts`): those under the process it launched as, and
+    // those the browser itself reports, should any have left that tree.
+    const placed = pairCpus();
+    if (placed !== undefined)
+      for (const [index, side] of (["selected", "control"] as const).entries()) {
+        const placement = placedBrowsers.get(browsers[index]);
+        const info: unknown = await send(`browser-${index}`, "SystemInfo.getProcessInfo", () =>
+          roots[index].send("SystemInfo.getProcessInfo")
+        );
+        const reported = field(info, "processInfo");
+        const processes = [
+          ...(placement === undefined ? [] : processTree(placement.root)),
+          ...(Array.isArray(reported) ? reported : []).flatMap((entry) =>
+            processTree(Number(field(entry, "id"))).slice(0, 1)
+          ),
+        ];
+        stages.observe(`${side}/cpus`, processes);
+        const want = cpuListText(placed[side]);
+        if (placement === undefined || processes.some((process) => process.cpus !== want))
+          throw new Error(`the ${side} browser's processes are not all on CPUs ${want}`);
+      }
   } catch (error) {
     await Promise.all(
       roots.map((root, side) =>

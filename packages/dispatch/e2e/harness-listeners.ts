@@ -7,6 +7,7 @@ import type { HarnessListenerKey } from "./harness-ports";
 import { binaryB, harnessProcessCount } from "./harness-processes";
 import { usesRealBroker } from "./harness-real-broker";
 import { harnessSignIn, oidcSignIn } from "./harness-signin";
+import { pairCpus } from "./pair-cpus";
 
 /** One process the harness starts and how it reports its port. */
 export interface HarnessListener {
@@ -112,8 +113,13 @@ function dispatchListeners(): HarnessListener[] {
     ...(webDist ? { DISPATCH_E2E_SERVER_WEB_DIST: webDist } : {}),
     ...(binary ? { DISPATCH_E2E_SERVER_BIN: binary } : {}),
   });
+  // A paired native-paint run gives each server CPUs of its own (`e2e/pair-cpus.ts`).
+  const placed = pairCpus();
+  const argvOn = (cpus: string | undefined) =>
+    cpus === undefined ? dispatchServer.argv : ["taskset", "-c", cpus, ...dispatchServer.argv];
   const dispatchA = {
     ...dispatchServer,
+    argv: argvOn(placed?.dispatchA),
     env: inputs(undefined, undefined),
     heldAhead,
     id: "dispatch-a",
@@ -122,6 +128,7 @@ function dispatchListeners(): HarnessListener[] {
   } as const;
   const dispatchB = {
     ...dispatchServer,
+    argv: argvOn(placed?.dispatchB),
     env: inputs(webDistB, binaryB),
     heldAhead,
     id: "dispatch-b",

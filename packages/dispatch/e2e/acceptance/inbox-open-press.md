@@ -202,6 +202,15 @@ The interval reported to each compositor is 1,000/60 ms.
 Each pair's paint frame count starts at that common release; recording a receipt never moves this origin.
 Frame commands wait for both native completions; records retain each command time, completion time, renderer `Performance.Timestamp` sample taken after completion, PNG hash and witness pixel.
 Slow capture/completion is therefore visible in the evidence; the tick count is not a wall-clock deadline.
+With `DISPATCH_E2E_PAIR_CPUS` set (`e2e/pair-cpus.ts`), a two-process run gives its processes CPUs of their own, since both pages of a pair render at the same moment.
+The selected page's browser and the control page's browser get two sets of the same size, Dispatch A and Dispatch B two more of one size, and the harness, with Playwright, Postgres, the bus and the proxy, a fifth; no physical core is split between two sets.
+Each server has its own set rather than its side's, because both pages of an identical-build calibration read Dispatch B.
+The value is `<selected>/<control>/<dispatch A>/<dispatch B>/<harness>`, each a `taskset -c` CPU list, or `auto`, which takes four whole cores for each browser, two for each server and four for the harness, leaving out the core of CPU 0.
+`globalSetup` puts the harness on its CPUs before Postgres and the servers start, each server starts under `taskset`, and each browser's processes and threads are moved to its side's CPUs right after launch, before any page, so its renderers start there.
+A process the browser starts while it is being moved can start from one not yet moved, so the move repeats until a pass finds every process and thread on the side's CPUs.
+`native-paint-stages.json` records every process of each browser with its threads' CPUs as `<side>/cpus-at-launch` and, once the pair's pages exist, as `<side>/cpus`; a process or thread off its side's CPUs makes the comparison unavailable.
+The placement changes no route, clock, poll cadence or frame rule.
+It gives no core to this run alone: the Job's pod shares the node's cores with other pods.
 The retention row holds each page's first agent read mark with a `page.route` until both are checked, then removes both routes before the draft, so refresh and withdrawal run with no route on either page.
 The rename update holds the registry answer inside each page's own `fetch` (`installRegistryHold`, installed before navigation and before the pair observer on both pages, armed by `registryResponsePair`): a read of the session's registry row goes to the network as usual, the first answer naming the new title waits in the page, and one `page.evaluate` per page, started together, hands both to their apps at the common release; no other request is touched and no `page.route` is installed.
 The calibration's rename uses the same hold.
