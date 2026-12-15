@@ -28,6 +28,8 @@ func Step(s State, e Event) (State, []Effect) {
 		return awaitAgent(s, e.At, e.AgentStart)
 	case EventSettle:
 		return settle(s, e.At)
+	case EventSettleStart:
+		return settleStart(s, e.At, e.Starting)
 	case EventWorkPoint:
 		if e.Point.Kind == "start" {
 			return agentAvailable(s, e.At, s.Generation, &e.Point)

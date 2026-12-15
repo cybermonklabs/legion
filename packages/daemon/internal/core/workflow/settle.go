@@ -9,10 +9,12 @@ import (
 // OpenRun is one run of the issue's own steps the record holds open (record.Store.OpenRuns): opened
 // by a start, or by the daemon's boot for a run no start of this release counted
 // (OpenUncountedRuns), and not yet ended. Generation is the run of the issue it is of; Task, Place,
-// Role, Claim and Entry name it as a Run does, its Place on the line of its own generation's plan (0
-// for a place that line does not hold, the retro beside the merge among them) and its Entry 0 where
-// no start raised one; RetroOpen says it is its generation's retro and that retro of no phase, after
-// the close or beside the merge, is open (record.RunRetro.Open).
+// Role, Claim and Entry name it as a Run does, its Place read on the line of the issue's plan in
+// force, whatever the run's generation, so a run's place and a place starting again compare as the
+// engine compares the record's places (0 for a place that line does not hold, the retro beside the
+// merge among them), and its Entry 0 where no start raised one; RetroOpen says it is its
+// generation's retro and that retro of no phase, after the close or beside the merge, is open
+// (record.RunRetro.Open).
 type OpenRun struct {
 	Generation int64
 	Task       string
@@ -31,24 +33,38 @@ type OpenRun struct {
 func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	st.settleAttestations()
-	st.endOverRuns()
+	st.endOverRuns(nil)
 	st.releaseHeldRetro()
 	st.joinCarried()
 	return st.s, st.effects
 }
 
-// endOverRuns ends each of the issue's own open runs that is over (runOver), in OpenRuns' order, and
-// drops it from OpenRuns (the engine's settleRuns, of the loaded issue alone): end_step names the run,
-// its Generation among it, with Result stopped, an end no move named. A run a move of this same step
-// already ended is dropped and not ended again, so the end that move named stands.
+// settleStart is the settle before a start of starting's task at its place (EventSettleStart, the
+// engine's settleStart): it ends the issue's own runs that are over (endOverRuns), the run of the
+// place starting again among them (runOver), and runs no other pass of a settle.
+//
+// Obligations (C5): those of the run end alone: it withdraws, as run end, the step obligation of
+// each task Owed still holds for a run it ends, the run of the place starting again among them; it
+// opens and closes none.
+func settleStart(s State, at core.Time, starting StartPlace) (State, []Effect) {
+	st := &stepping{s: s, at: at}
+	st.endOverRuns(&starting)
+	return st.s, st.effects
+}
+
+// endOverRuns ends each of the issue's own open runs that is over (runOver, with starting the place a
+// start is about to begin at, nil for none), in OpenRuns' order, and drops it from OpenRuns (the
+// engine's settleRuns, of the loaded issue alone): end_step names the run, its Generation among it,
+// with Result stopped, an end no move named. A run a move of this same step already ended is dropped
+// and not ended again, so the end that move named stands.
 //
 // Obligations (C5): it withdraws, as run end (core.RunEnd), the step obligation of each task Owed
 // still holds for a run it ends, before that run's end_step, since the run the task was owed for is
 // over; it opens and closes none.
-func (st *stepping) endOverRuns() {
+func (st *stepping) endOverRuns(starting *StartPlace) {
 	var open []OpenRun
 	for _, r := range st.s.OpenRuns {
-		if !runOver(st.s, r) {
+		if !runOver(st.s, r, starting) {
 			open = append(open, r)
 			continue
 		}
@@ -66,12 +82,23 @@ func (st *stepping) endOverRuns() {
 	}
 }
 
-// runOver is the end rule (the engine's runOver) of r, a run of the issue's own: it is over where it
-// is of another generation than the issue's, where its task is no task of the issue's plan, or where
-// its task stands in no step at r's place (stepStanding); and never while its retro of no phase is
-// open (RetroOpen), which runs after the issue left its phases. The engine's rule of a tree whose
-// root lingers reads that root, and stays the engine's.
-func runOver(s State, r OpenRun) bool {
+// runOver is the end rule (the engine's runOver) of r, a run of the issue's own, where starting, nil
+// for none, is the place a start is about to begin at. The run of the place starting again is over,
+// whatever its generation and its retro. Otherwise it is never over while its retro of no phase is
+// open (RetroOpen), which runs after the issue left its phases; and it is over where it is of
+// another generation than the issue's, where its task is no task of the issue's plan, where its task
+// stands in no step at r's place (stepStanding), or, where it does stand there, while the issue's
+// tree lingers, unless that step is the task's merge and that merge can still land in the linger
+// (MergeCannotLand false, the engine's mergeCanLand). The linger rule of the other members of the
+// tree stays the engine's.
+//
+// Obligations (C5): runOver decides alone, and opens, closes and withdraws nothing. A run the place
+// starting again or the tree's linger makes over is ended by endOverRuns, which withdraws, as run
+// end, the step obligation of the task still owed for it.
+func runOver(s State, r OpenRun, starting *StartPlace) bool {
+	if starting != nil && r.Task == starting.Task && r.Place == starting.Place {
+		return true
+	}
 	if r.RetroOpen {
 		return false
 	}
@@ -82,8 +109,12 @@ func runOver(s State, r OpenRun) bool {
 	if !ok {
 		return true
 	}
-	place, stands := stepStanding(s.Tasks[ti])
-	return !stands || place != r.Place
+	t := s.Tasks[ti]
+	place, stands := stepStanding(t)
+	if !stands || place != r.Place {
+		return true
+	}
+	return s.Lingers && (t.Line[place-1].Phase != Merging || s.MergeCannotLand)
 }
 
 // stepStanding is the place of the step t stands in (the engine's standingStep): its place where it
