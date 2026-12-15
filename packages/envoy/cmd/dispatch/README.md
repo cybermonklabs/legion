@@ -1554,6 +1554,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Within one stream a hold never moves back to an earlier request; a hold of another stream, as one written across the bucket's deletion and re-creation, is replaced whatever its revision, as `verified_rev` is.
   A hold that fails logs `ci verify did not write its held answer` at WARN, and one that changes no record logs `ci verify wrote no hold of its held answer: the bucket holds no record of the head, or a hold of a later request` at WARN.
   A listener look that finds a hold of its request newer than the last one it counted logs `checks verify request held; Dispatch read that GitHub still runs a check suite of the head` at INFO in place of the WARN, and starts its count of looks towards the ERROR again.
+  The listener counts only a hold of the stream its request is of, which it reads just before it writes or finds the request (a stream it cannot read keeps the wait without a request, logs `checks verify stream not read` at WARN, and asks again at the next pass): a hold of an earlier bucket's request that lands after the bucket was created again counts for nothing.
   So a head whose suite GitHub still runs logs no ERROR however long the suite runs, and the ERROR means 10 minutes in which Dispatch neither answered nor held the request: its loop is down or behind, or cannot read the head.
 
 - When the bucket no longer holds the request, the listener reads the record fresh, since Dispatch writes its answer before it deletes the request it answered.

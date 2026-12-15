@@ -242,21 +242,7 @@ func TestAHoldReadInABucketSinceCreatedAgainBlocksNoLaterHold(t *testing.T) {
 			}
 			stale := requests[0]
 
-			recreate := func() {
-				if err := s.watcher.KV().Streams().DeleteKeyValue(testnats.Context(t), bus.CIStateBucket); err != nil {
-					t.Fatalf("delete the bucket: %v", err)
-				}
-				js, err := conn.JetStream(testnats.MaxWait(t))
-				if err != nil {
-					t.Fatalf("jetstream: %v", err)
-				}
-				testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: time.Hour})
-				if err := s.Rewatch(ctx, conn); err != nil {
-					t.Fatalf("rewatch: %v", err)
-				}
-				readyHead(t, s)
-				waitHeadCached(t, func(st State) bool { return st.Claim == nil }, s)
-			}
+			recreate := func() { recreateCIBucket(t, conn, s) }
 			if tc.race {
 				attempts := 0
 				writer.store.casHook = func(string) {
@@ -314,6 +300,127 @@ func TestAHoldReadInABucketSinceCreatedAgainBlocksNoLaterHold(t *testing.T) {
 			if landed != 30 || held == 0 || len(errorsAt) != 0 {
 				t.Fatalf("Dispatch held request %d every minute for 30 minutes, over a record whose hold was request %d: %d of 30 holds landed, the listener logged %d held lines and its ERROR at %v; want 30, some and none",
 					fresh, before.VerifyHeldRev, landed, held, errorsAt)
+			}
+		})
+	}
+}
+
+// recreateCIBucket deletes the CI bucket and creates it again, rewatches s on it, and writes
+// recordRunsHead's ready record into the new bucket, which carries no claim.
+func recreateCIBucket(t *testing.T, conn *natsgo.Conn, s *Store) {
+	t.Helper()
+	if err := s.watcher.KV().Streams().DeleteKeyValue(testnats.Context(t), bus.CIStateBucket); err != nil {
+		t.Fatalf("delete the bucket: %v", err)
+	}
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: time.Hour})
+	if err := s.Rewatch(context.Background(), conn); err != nil {
+		t.Fatalf("rewatch: %v", err)
+	}
+	readyHead(t, s)
+	waitHeadCached(t, func(st State) bool { return st.Claim == nil }, s)
+}
+
+// A hold the listener's wait can count is one of the stream its request is of: a hold of an
+// earlier bucket's request that lands after the wait began, because the bucket was created again
+// between that hold's stream check and its write, counts for nothing, and the wait's first ERROR
+// comes at its fifth unanswered look, 10 minutes after it asked. The listener asks in the old
+// bucket, Dispatch reads that request and holds it, and the bucket is created again under the
+// hold's first write, where the listener claims the head again and asks in the new bucket before
+// the hold's retry lands on the new record. In the control row the bucket is created again first,
+// and Dispatch holds the new request once, a minute after it was asked: that hold counts, so the
+// first ERROR comes one look later, 12 minutes after the ask. Dispatch holds nothing more, and the
+// listener passes every 30 seconds of the fake for 12 minutes after the ask.
+func TestAHoldOfAnEarlierBucketDoesNotDelayANewWaitsError(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		stale        bool
+		wantHeld     int
+		wantErrorsAt []time.Duration
+	}{
+		{name: "Dispatch holds the new request once", wantHeld: 1, wantErrorsAt: []time.Duration{12 * time.Minute}},
+		{name: "a hold of the old bucket's request lands after the new wait began", stale: true, wantErrorsAt: []time.Duration{10 * time.Minute}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			ctx := context.Background()
+			fake := verifyFake()
+			s := openVerifyingStore(t, conn, fake)
+			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+			// Another head's records put the old bucket's revisions past the new bucket's.
+			for i := range 40 {
+				other := recordRunsCheck("lint", uint64(i+1), "queued", "", "2026-11-22T00:05:00Z")
+				other.SHA = "1111111111111111111111111111111111111111"
+				if err := s.Record(ctx, other); err != nil {
+					t.Fatalf("record another head: %v", err)
+				}
+			}
+			readyHead(t, s)
+			z, pub := testSummarizer(s, 0), &recPub{}
+			logs := &logtest.Buffer{}
+			logger := logging.NewWithWriter("test", logs)
+			z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+			requests, err := writer.VerifyRequests(ctx)
+			if err != nil || len(requests) != 1 {
+				t.Fatalf("the old bucket's requests are %+v (%v), want the head's one", requests, err)
+			}
+			stale := requests[0]
+
+			// askAgain creates the bucket again and has the listener claim and ask in it.
+			askAgain := func() {
+				recreateCIBucket(t, conn, s)
+				z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+			}
+			if tc.stale {
+				attempts := 0
+				writer.store.casHook = func(string) {
+					attempts++
+					if attempts == 1 {
+						askAgain()
+					}
+				}
+				changed, err := writer.MarkHeld(ctx, verifyHead, stale.Revision, stale.Stream)
+				writer.store.casHook = nil
+				if err != nil || !changed || attempts != 2 {
+					t.Fatalf("the in-flight hold of the old bucket's request %d: changed %v, %v, in %d attempts; want it landed on the new record at its second attempt", stale.Revision, changed, err, attempts)
+				}
+				waitHeadCached(t, func(st State) bool { return st.VerifyHeldRev == stale.Revision }, s)
+			} else {
+				askAgain()
+			}
+			start := fake.Now()
+			fresh := asked(t, z)
+			if wait, _ := waiting(z); fresh >= stale.Revision || wait.heldAt != 0 {
+				t.Fatalf("the new wait asks at %d with the hold %d counted, want below the old bucket's request %d, with no hold counted", fresh, wait.heldAt, stale.Revision)
+			}
+			if !tc.stale {
+				fake.Advance(time.Minute)
+				if changed, err := writer.MarkHeld(ctx, verifyHead, fresh, streamOf(t, writer)); err != nil || !changed {
+					t.Fatalf("Dispatch's hold of the new request %d: changed %v, %v", fresh, changed, err)
+				}
+				stamped := fake.Now().UnixMilli()
+				waitHeadCached(t, func(st State) bool { return st.VerifyHeldAt == stamped }, s)
+			}
+			var errorsAt []time.Duration
+			held := 0
+			for fake.Now().Sub(start) < 12*time.Minute {
+				fake.Advance(30 * time.Second)
+				errs, h := heldPass(t, z, pub, logger, logs, fake.Now())
+				for range errs {
+					errorsAt = append(errorsAt, fake.Now().Sub(start))
+				}
+				held += h
+				if wait, ok := waiting(z); !ok || wait.requested != fresh {
+					t.Fatalf("at %v the loop holds wait %+v (held %v), want its request %d", fake.Now().Sub(start), wait, ok, fresh)
+				}
+			}
+			if pub.count() != 0 || held != tc.wantHeld || !slices.Equal(errorsAt, tc.wantErrorsAt) {
+				t.Fatalf("after the ask the listener published %d, logged %d held lines and its ERROR at %v; want none, %d and %v:\n%s",
+					pub.count(), held, errorsAt, tc.wantHeld, tc.wantErrorsAt, logs.String())
 			}
 		})
 	}

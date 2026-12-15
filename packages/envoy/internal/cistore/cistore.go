@@ -289,7 +289,8 @@ type State struct {
 	// found a check suite GitHub still runs, so it wrote no answer and reads the head again
 	// (Writer.MarkHeld, cireconcile's judgeSuites). VerifyHeldStream is the identity of the stream
 	// that revision is of, as VerifiedStream is for an answer: a hold of another stream does not
-	// compare with it, and the next hold replaces it whatever its revision. VerifyHeldAt is when
+	// compare with it, the next hold replaces it whatever its revision, and a listener's wait counts
+	// only a hold of the stream its own request is of (verifyWait.stream). VerifyHeldAt is when
 	// Dispatch last held it, in Unix milliseconds on Dispatch's clock. The listener compares
 	// VerifyHeldAt only with an earlier value of its own reading, never with its own clock: a wait
 	// counts a verifyTimeout towards its ERROR only where Dispatch neither answered nor held its

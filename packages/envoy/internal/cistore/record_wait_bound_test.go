@@ -185,6 +185,24 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		}
 	})
 
+	t.Run("askStream", func(t *testing.T) {
+		r := newBoundRig(t)
+		now := r.fake.Now().UnixMilli()
+		z := newSummarizer(r.store(), 0)
+		wait := verifyWait{generation: 1, hash: "claimed", since: now}
+		// ask reads the stream the bucket is held in before it reads or writes the request, so its
+		// wait counts only a hold of that stream.
+		held := r.withhold(streamInfo, "")
+		logs := &logtest.Buffer{}
+		r.bound("askStream", held, func() error {
+			z.ask(t.Context(), logging.NewWithWriter("test", logs), h.key(), ciHead, now, wait)
+			return loggedError(logs, "checks verify stream not read")
+		})
+		if kept := z.verifying[h.key()]; kept != (verifyWait{generation: 1, hash: "claimed", since: now, askedAt: now}) {
+			t.Fatalf("the stream not read leaves the wait %+v, want it kept with no request and no stream, asked at %d", kept, now)
+		}
+	})
+
 	t.Run("requestHeld", func(t *testing.T) {
 		r := newBoundRig(t)
 		// The read is the stream message get of the newest message on the request's subject, which
