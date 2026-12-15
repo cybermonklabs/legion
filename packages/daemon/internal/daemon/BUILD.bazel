@@ -1039,6 +1039,7 @@ go_test(
         "unrecorded_replay_booted_serialize_test.go",
         "unrecorded_replay_booted_test.go",
         "unrecorded_replay_points_test.go",
+        "unrecorded_replay_runtime_test.go",
         "unrecorded_replay_test.go",
         "upgrade_phase_entry_test.go",
         "upgrade_phase_entry_way_back_test.go",
