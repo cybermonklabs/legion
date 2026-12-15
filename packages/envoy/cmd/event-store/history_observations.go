@@ -152,8 +152,20 @@ ORDER BY m.id`
 // wholeReadPageRows is how many observations one page of wholeReadPageSQL walks.
 const wholeReadPageRows = 100000
 
-// wholeReads answers the rows of each good whole read as six lists, a read's at the same place in
-// each: its project, its transaction, the first id of its run, the stamp its rows carry, its
+// The names a page binds the whole reads' marks by (historyTable.args), a read's at the same place
+// in each: its project, its transaction, the first id of its rows, the stamp its rows carry, its
+// time and the time of the project's good whole read before it.
+const (
+	wholeReadProjects = "whole_read_projects"
+	wholeReadTxs      = "whole_read_txs"
+	wholeReadFirstIDs = "whole_read_first_ids"
+	wholeReadStamps   = "whole_read_stamps"
+	wholeReadTimes    = "whole_read_times"
+	wholeReadPrevious = "whole_read_previous"
+)
+
+// walkWholeReads answers the rows of each good whole read as six lists, a read's at the same place
+// in each: its project, its transaction, the first id of its run, the stamp its rows carry, its
 // read_at, and the read_at of the project's good whole read before it, null when Dispatch holds
 // none. A copied observation of that project, transaction and run that carries the stamp is marked
 // with the two times (historyTables): a whole read can record a change its stored message carried
@@ -161,11 +173,7 @@ const wholeReadPageRows = 100000
 // stored between the two reads. A read whose run is not found, or whose run's first row does not
 // carry the stamp, marks nothing, and so does a read that wrote no row; the read after it still
 // names it as its previous read.
-func (h *history) wholeReads(ctx context.Context, db *dispatchDB) (map[string]any, error) {
-	return walkWholeReads(ctx, db, wholeReadPageRows)
-}
-
-// walkWholeReads is wholeReads, walking pageRows observations a statement.
+// It walks the observations pageRows ids a statement; the copy walks wholeReadPageRows.
 func walkWholeReads(ctx context.Context, db *dispatchDB, pageRows int) (map[string]any, error) {
 	type read struct {
 		Project  string

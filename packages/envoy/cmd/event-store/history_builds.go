@@ -46,7 +46,7 @@ type buildWindows struct {
 	closes []time.Time
 }
 
-// bind is the cut and its windows by the names a page binds them by.
+// bind is the cut and its windows by the names a page binds.
 func (w buildWindows) bind() map[string]any {
 	return map[string]any{serverStartedCut: w.cut, rollbackOpens: w.opens, rollbackCloses: w.closes}
 }

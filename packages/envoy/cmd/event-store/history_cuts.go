@@ -28,7 +28,9 @@ const (
 	planRecorded = "plan.recorded"
 )
 
-// The names a page binds its cuts by (historyTable.args), besides its key and its page's size.
+// The names a page binds (historyTable.args), besides its key and its page's size: cuts, the
+// rollback windows, and the whole reads' marks (wholeReadProjects and the rest, in
+// history_observations.go).
 const (
 	// dispatchLanesCut is the cut cutSources gives: the publish time of the oldest stored message
 	// on Dispatch's lanes, plus cutMargin.
@@ -44,15 +46,6 @@ const (
 	// same place in each (observationCuts).
 	observationProjects = "observation_projects"
 	observationCutTimes = "observation_cuts"
-	// The whole reads whose rows the copy marks (wholeReads), a read's at the same place in each:
-	// its project, its transaction, the first id of its rows, the stamp its rows carry, its time and
-	// the time of the project's good whole read before it.
-	wholeReadProjects = "whole_read_projects"
-	wholeReadTxs      = "whole_read_txs"
-	wholeReadFirstIDs = "whole_read_first_ids"
-	wholeReadStamps   = "whole_read_stamps"
-	wholeReadTimes    = "whole_read_times"
-	wholeReadPrevious = "whole_read_previous"
 )
 
 // A cutSource is a set of subjects of events.bus the copy waits for: while none of its messages is
@@ -106,9 +99,10 @@ var serverStartedLane = natsMatch(startup.Subject)
 // One of them cuts a page's rows by its oldest stored message. The three capture families only
 // gate the start, as the writer's stream carries each; so does the state lane, which
 // legion_observations is cut from per project (observationCuts). step.recorded and plan.recorded,
-// which the timeline reads a copied node once by, and server.started, whose announcements give the
-// step, run and plan tables' cut and the windows a rollback opens in it (historyBuilds), gate those
-// tables alone: while one of them holds no message, the copy leaves those tables for a later run.
+// which the timeline reads a copied node once by, gate the step, run and plan tables alone: while
+// one of them holds no message, the copy leaves those tables for a later run. A stored
+// server.started of a build that publishes both is historyBuilds' own check, which gives those
+// tables' cut and the windows a rollback opens in it.
 var cutSources = []cutSource{
 	{name: "legion_family", subjects: natsMatch(legionFamily), lacking: "message of " + legionFamily},
 	{name: "dispatch_family", subjects: natsMatch(dispatchFamily), lacking: "message of " + dispatchFamily},
@@ -121,8 +115,6 @@ var cutSources = []cutSource{
 		lacking: stepRecorded + ", Dispatch's event of a step's write, which a reader takes a copied step once by"},
 	{name: "plan_recorded", nodes: true, subjects: natsMatch(bus.DispatchTopicPrefix+"issue.>") + " AND endsWith(subject, '." + planRecorded + "')",
 		lacking: planRecorded + ", Dispatch's event of a plan's write, which a reader takes a copied plan once by"},
-	{name: "server_started", nodes: true, subjects: serverStartedLane,
-		lacking: startup.Subject + ", Dispatch's announcement of the build its fleet serves, which cuts the step, run and plan tables"},
 }
 
 // cuts reads, for each of cutSources, the publish time of the oldest message events.bus holds on

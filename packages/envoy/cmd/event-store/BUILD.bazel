@@ -53,6 +53,7 @@ go_test(
         "grant_test.go",
         "harness_test.go",
         "history_acceptance_rows_test.go",  # keep: selected only with the eventstorelive Go build tag
+        "history_acceptance_seed_test.go",  # keep: selected only with the eventstorelive Go build tag
         "history_acceptance_test.go",  # keep: selected only with the eventstorelive Go build tag
         "history_test.go",
         "historydoor_test.go",

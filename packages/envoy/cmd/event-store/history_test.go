@@ -249,7 +249,7 @@ func TestHistoryRefusesToStartWhileACutSourceHasNoStoredMessage(t *testing.T) {
 	}
 	// A source that gates only the step, run and plan tables refuses nothing: with every other
 	// source stored, the copy goes on to Postgres, and cuts names what those tables wait for.
-	for _, missing := range [][]string{{"step_recorded", "plan_recorded"}, {"plan_recorded"}, {"server_started"}} {
+	for _, missing := range [][]string{{"step_recorded", "plan_recorded"}, {"plan_recorded"}} {
 		store.sources = without(missing...)
 		if err := h.run(context.Background(), unreachable); err == nil || !strings.Contains(err.Error(), "connect to Dispatch's database") {
 			t.Errorf("run with no message of %q = %v, want it to reach the database", missing, err)
@@ -338,8 +338,6 @@ func TestHistoryCutSourcesReadTheLanesThatCarryWrites(t *testing.T) {
 		{"step_recorded", "notifications.dispatch.issue.HIST-4.plan.recorded", false},
 		{"plan_recorded", "notifications.dispatch.issue.HIST.HIST-5.plan.recorded", true},
 		{"plan_recorded", "notifications.dispatch.server.plan.recorded", false},
-		{"server_started", "notifications.dispatch.server.started", true},
-		{"server_started", "notifications.dispatch.issue.HIST-4.step.recorded", false},
 		{"legion_family", "notifications.legion.wake", true},
 		{"dispatch_family", "notifications.dispatch.server.started", true},
 		{"github_family", "notifications.github.acme.widgets.pull_request", true},

@@ -13,9 +13,10 @@ import (
 // historyTable is one table of Dispatch's Postgres the copy reads.
 type historyTable struct {
 	name string
-	// args are the names page binds besides @after and @rows, each a cut or a list of them the
-	// run sets (bound): page is run with exactly these (pgx.StrictNamedArgs), so a name page uses
-	// and args lacks, or one no run sets, stops the copy rather than reading as time zero.
+	// args are the names page binds besides @after and @rows, which the run sets (bound): page is
+	// run with exactly these (pgx.StrictNamedArgs), so a name page uses and args lacks, or one no
+	// run sets, stops the copy; an unset cut is never read as time zero. The windows run alone binds
+	// the build cut at time zero, on purpose, so only its windows' rows fall before a cut.
 	args []string
 	// numeric marks a bigint id, whose highest stored value is read as a number; every other id is
 	// text that sorts in ClickHouse as its read sorts in Postgres.

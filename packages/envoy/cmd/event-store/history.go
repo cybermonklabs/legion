@@ -44,8 +44,8 @@ const (
 	// the table's primary key from the last row read, so it stays well inside the read-only login's
 	// statement timeout however many rows lie after the cut. workflow_nodes is read in the byte order
 	// of kind/id, the order ClickHouse compares its stored source_id in, which its primary key does
-	// not hold, and pull_requests in the order of a key no table holds, so each of their reads scans
-	// and sorts the whole table.
+	// not hold, and pull_request_heads and delivery_pull_requests in the byte order of repo#number,
+	// which neither primary key holds, so each of their reads scans and sorts the whole table.
 	historyPageRows = 5000
 	// historyRequestBytes is the most body bytes one insert carries: far below the front door's body
 	// limit, and an insert of that size uses a small part of the history profile's fixed memory and
@@ -148,19 +148,15 @@ type history struct {
 	door     historyDoor
 	pageRows int
 	maxBytes int
-	// windowsOnly copies the step, run and plan rows of the rollback windows alone.
-	windowsOnly bool
-	// dryRun, with windowsOnly, prints each kind's window count and copies nothing.
-	dryRun bool
 }
 
 // nodeTable is whether table is one of the step, run and plan tables, which Dispatch's
 // announcements of its builds cut (historyBuilds) rather than a stored message.
 func nodeTable(table historyTable) bool { return slices.Contains(table.args, serverStartedCut) }
 
-// windowTables are the tables a windows-only run copies: the step, run and plan tables, each read
-// whole rather than resumed, since a window's rows lie below the keys the one-time copy stored and
-// a key the store already holds collapses.
+// windowTables are the tables a windows run copies: the step, run and plan tables, each read whole
+// rather than resumed, since a window's rows lie below the keys the one-time copy stored and a key
+// the store already holds collapses.
 func windowTables(tables []historyTable) []historyTable {
 	var windows []historyTable
 	for _, table := range tables {
@@ -196,119 +192,183 @@ func newHistory(doorURL, tokenFile string) *history {
 	}
 }
 
-// runHistory is `event-store history`, the copy of everything written before each table's cut.
-func runHistory(ctx context.Context) error { return runHistoryWith(ctx, false, false) }
-
-// runHistoryWindows is `event-store history windows`, which copies the rows of the rollback
-// windows alone (windowsOnly). A deployment runs it daily beside the one-time copy: a rollback
-// below the release that publishes step.recorded and plan.recorded writes the step, run and plan
-// tables with no event for its whole length, and a run that finds no window has nothing to copy.
-func runHistoryWindows(ctx context.Context) error { return runHistoryWith(ctx, true, false) }
-
-// runHistoryWindowsDryRun is `event-store history windows --dry-run`, which prints each kind's
-// window count on standard output and copies nothing.
-func runHistoryWindowsDryRun(ctx context.Context) error { return runHistoryWith(ctx, true, true) }
-
-func runHistoryWith(ctx context.Context, windowsOnly, dryRun bool) error {
+// historyFromEnv is the copy the environment names, and the Dispatch database it reads.
+func historyFromEnv() (*history, string, error) {
 	databaseURL, doorURL, tokenFile := os.Getenv("DISPATCH_DATABASE_URL"), os.Getenv("HISTORY_URL"), os.Getenv("HISTORY_TOKEN_FILE")
 	if databaseURL == "" || doorURL == "" || tokenFile == "" {
-		return errors.New("DISPATCH_DATABASE_URL, HISTORY_URL and HISTORY_TOKEN_FILE are required")
+		return nil, "", errors.New("DISPATCH_DATABASE_URL, HISTORY_URL and HISTORY_TOKEN_FILE are required")
 	}
-	h := newHistory(doorURL, tokenFile)
-	h.windowsOnly, h.dryRun = windowsOnly, dryRun
-	return h.run(ctx, databaseURL)
+	return newHistory(doorURL, tokenFile), databaseURL, nil
 }
 
-// run reads the cuts, refusing to start while a source of one holds no message, while the stream's
-// clock and Dispatch's disagree by more than half the margin, or while its Dispatch login cannot
-// read a table it copies from; then it copies each table through one Postgres connection. While
-// the step, run and plan tables have no cut (no stored step.recorded, plan.recorded or
-// announcement of a build that publishes both), it copies every other table, leaves those three
-// kinds for a later run, names the tables it left and why, and exits 0. In windowsOnly it copies
-// the step, run and plan rows of the rollback windows alone, and copies nothing where there is no
-// window; with dryRun it prints each kind's window count and copies nothing.
-func (h *history) run(ctx context.Context, databaseURL string) error {
-	bound, waiting, err := h.cuts(ctx)
+// runHistory is `event-store history`, the copy of everything written before each table's cut.
+func runHistory(ctx context.Context) error {
+	h, databaseURL, err := historyFromEnv()
 	if err != nil {
 		return err
 	}
-	var leftWhy string
-	if len(waiting) > 0 {
-		leftWhy = "events.bus holds no " + strings.Join(waiting, "; no ")
+	return h.run(ctx, databaseURL)
+}
+
+// runHistoryWindows is `event-store history windows`, which copies the rows of the rollback
+// windows alone. A deployment runs it daily beside the one-time copy: a rollback below the release
+// that publishes step.recorded and plan.recorded writes the step, run and plan tables with no event
+// for its whole length, and a run that finds no window has nothing to copy.
+func runHistoryWindows(ctx context.Context) error {
+	h, databaseURL, err := historyFromEnv()
+	if err != nil {
+		return err
+	}
+	return h.runWindows(ctx, databaseURL, false)
+}
+
+// runHistoryWindowsDryRun is `event-store history windows --dry-run`, which prints each kind's
+// window count on standard output and copies nothing.
+func runHistoryWindowsDryRun(ctx context.Context) error {
+	h, databaseURL, err := historyFromEnv()
+	if err != nil {
+		return err
+	}
+	return h.runWindows(ctx, databaseURL, true)
+}
+
+// historyStart is what both runs read before anything else: the open Dispatch connection, its
+// login, the names a page binds so far (the cuts and the copy's start), and why the step, run and
+// plan tables have no cut yet from the stream's side, empty when nothing of theirs is missing.
+type historyStart struct {
+	db      *dispatchDB
+	user    string
+	bound   map[string]any
+	waiting string
+}
+
+// start reads the cuts, refusing to start while a source of one holds no message; connects to
+// Dispatch's database; and refuses while the stream's clock and Dispatch's disagree by more than
+// half the margin. The caller closes the connection.
+func (h *history) start(ctx context.Context, databaseURL string) (historyStart, error) {
+	bound, waiting, err := h.cuts(ctx)
+	if err != nil {
+		return historyStart{}, err
 	}
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
-		return fmt.Errorf("parse DISPATCH_DATABASE_URL: %w", err)
+		return historyStart{}, fmt.Errorf("parse DISPATCH_DATABASE_URL: %w", err)
 	}
 	config.RuntimeParams["application_name"] = "event-store-history"
 	// Each row's JSON writes its timestamps in the session's zone.
 	config.RuntimeParams["timezone"] = "UTC"
 	db, err := connectDispatch(ctx, config)
 	if err != nil {
-		return err
+		return historyStart{}, err
 	}
-	defer func() { _ = db.conn.Close(context.Background()) }()
+	started := historyStart{db: db, user: config.User, bound: bound}
+	if len(waiting) > 0 {
+		started.waiting = "events.bus holds no " + strings.Join(waiting, "; no ")
+	}
 	if bound[copyStartCut], err = h.checkSkew(ctx, db); err != nil {
-		return err
+		_ = db.conn.Close(context.Background())
+		return historyStart{}, err
 	}
-	// A windows-only run copies no observation, so it reads neither their cuts nor the whole reads.
-	if !h.windowsOnly {
-		projects, cuts, err := h.observationCuts(ctx, db)
-		if err != nil {
-			return refuseDenied(config.User, err)
-		}
-		bound[observationProjects], bound[observationCutTimes] = projects, cuts
-		marks, err := h.wholeReads(ctx, db)
-		if err != nil {
-			return refuseDenied(config.User, err)
-		}
-		maps.Copy(bound, marks)
+	return started, nil
+}
+
+// builds answers the step, run and plan tables' cut and the windows a rollback opens in it, or why
+// those tables have no cut yet.
+func (h *history) builds(ctx context.Context, started historyStart) (buildWindows, string, error) {
+	if started.waiting != "" {
+		return buildWindows{}, started.waiting, nil
 	}
-	var builds buildWindows
-	if leftWhy == "" {
-		if builds, leftWhy, err = h.historyBuilds(ctx, db, bound[copyStartCut].(time.Time)); err != nil {
-			return refuseDenied(config.User, err)
-		}
-	}
-	if h.windowsOnly {
-		if leftWhy != "" {
-			slog.Info("history rollback windows alone: the step, run and plan tables have no cut yet", "why", leftWhy)
-		}
-		slog.Info("history rollback windows alone", "kind", eventsKind, "windows", len(builds.opens))
-		if h.dryRun {
-			fmt.Printf("%s\t%d\n", eventsKind, len(builds.opens))
-			return nil
-		}
-		if len(builds.opens) == 0 {
-			return nil
-		}
-		// Every row before the build cut is the one-time copy's; a window's rows are this run's.
-		builds.cut = time.Time{}
-	}
-	tables, err := historyTables(ctx, db)
-	if err != nil {
-		return refuseDenied(config.User, err)
-	}
-	switch {
-	case h.windowsOnly:
-		tables = windowTables(tables)
-		maps.Copy(bound, builds.bind())
-	case leftWhy != "":
-		var left []string
-		tables, left = leaveNodeTables(tables)
-		slog.Info("history left the step, run and plan tables for a later run", "tables", strings.Join(left, ","), "why", leftWhy)
-	default:
-		maps.Copy(bound, builds.bind())
-	}
-	if err := h.checkGrants(ctx, db, config.User, tables, bound); err != nil {
+	builds, why, err := h.historyBuilds(ctx, started.db, started.bound[copyStartCut].(time.Time))
+	return builds, why, refuseDenied(started.user, err)
+}
+
+// copyTables refuses while the login cannot read one of tables, then copies each.
+func (h *history) copyTables(ctx context.Context, started historyStart, tables []historyTable) error {
+	if err := h.checkGrants(ctx, started.db, started.user, tables, started.bound); err != nil {
 		return err
 	}
 	for _, table := range tables {
-		if err := h.copyTable(ctx, db, table, bound); err != nil {
+		if err := h.copyTable(ctx, started.db, table, started.bound); err != nil {
 			return fmt.Errorf("copy %s: %w", table.name, err)
 		}
 	}
 	return nil
+}
+
+// run is the one-time copy. After start, it reads each project's observation cut and the whole
+// reads' marks, then the step, run and plan tables' cut, and copies every table through one
+// Postgres connection, refusing first while its Dispatch login cannot read a table it copies from.
+// While the step, run and plan tables have no cut (no stored step.recorded or plan.recorded, no
+// build whose emits lists both, or no stored announcement of one), it copies every other table,
+// leaves those for a later run, names the tables it left and why, and exits 0.
+func (h *history) run(ctx context.Context, databaseURL string) error {
+	started, err := h.start(ctx, databaseURL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = started.db.conn.Close(context.Background()) }()
+	projects, cuts, err := h.observationCuts(ctx, started.db)
+	if err != nil {
+		return refuseDenied(started.user, err)
+	}
+	started.bound[observationProjects], started.bound[observationCutTimes] = projects, cuts
+	marks, err := walkWholeReads(ctx, started.db, wholeReadPageRows)
+	if err != nil {
+		return refuseDenied(started.user, err)
+	}
+	maps.Copy(started.bound, marks)
+	builds, why, err := h.builds(ctx, started)
+	if err != nil {
+		return err
+	}
+	tables, err := historyTables(ctx, started.db)
+	if err != nil {
+		return refuseDenied(started.user, err)
+	}
+	if why != "" {
+		var left []string
+		tables, left = leaveNodeTables(tables)
+		slog.Info("history left the step, run and plan tables for a later run", "tables", strings.Join(left, ","), "why", why)
+	} else {
+		maps.Copy(started.bound, builds.bind())
+	}
+	return h.copyTables(ctx, started, tables)
+}
+
+// runWindows is the windows run: after start, it reads the step, run and plan tables' cut and the
+// windows a rollback opens in it, logs each kind's window count, and copies those tables' rows
+// inside the windows alone; it copies nothing where there is no window. With dryRun it prints each
+// kind's window count on standard output and copies nothing.
+func (h *history) runWindows(ctx context.Context, databaseURL string, dryRun bool) error {
+	started, err := h.start(ctx, databaseURL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = started.db.conn.Close(context.Background()) }()
+	builds, why, err := h.builds(ctx, started)
+	if err != nil {
+		return err
+	}
+	if why != "" {
+		slog.Info("history rollback windows alone: the step, run and plan tables have no cut yet", "why", why)
+	}
+	slog.Info("history rollback windows alone", "kind", eventsKind, "windows", len(builds.opens))
+	if dryRun {
+		fmt.Printf("%s\t%d\n", eventsKind, len(builds.opens))
+		return nil
+	}
+	if len(builds.opens) == 0 {
+		return nil
+	}
+	// The build cut is bound at time zero on purpose: every row before the cut is the one-time
+	// copy's, so this run takes a row only inside a window.
+	builds.cut = time.Time{}
+	tables, err := historyTables(ctx, started.db)
+	if err != nil {
+		return refuseDenied(started.user, err)
+	}
+	maps.Copy(started.bound, builds.bind())
+	return h.copyTables(ctx, started, windowTables(tables))
 }
 
 // checkGrants runs each table's page with a page of no rows before anything is copied: Postgres
@@ -400,13 +460,23 @@ func dispatchRead[T any](ctx context.Context, d *dispatchDB, collect func(pgx.Ro
 	return value, err
 }
 
-// lastStored is the key of the last row of table the store holds, or the table's start.
-func (h *history) lastStored(ctx context.Context, table historyTable) (string, error) {
+// lastStored is the key of the last row of table the store holds, or the table's start. For the
+// step, run and plan tables it counts only the rows written before before, the build cut: a windows
+// run stores a rollback window's rows under the same table names, and their keys lie above nearly
+// every row before the cut, so a resume from them would skip those rows for good. The cut is
+// floored to the millisecond the stored write time keeps, so a window row of the cut's own
+// millisecond is not counted; a row before the cut left out only makes the copy resume earlier, and
+// the rows it reads again collapse on their keys.
+func (h *history) lastStored(ctx context.Context, table historyTable, before time.Time) (string, error) {
 	highest := "max(source_id)"
 	if table.numeric {
 		highest = "toString(max(toUInt64OrZero(source_id)))"
 	}
-	body, err := h.door.query(ctx, "SELECT "+highest+" AS last FROM "+historyTarget+" WHERE source_table = '"+table.name+"' FORMAT JSONEachRow")
+	written := ""
+	if !before.IsZero() {
+		written = " AND at < toDateTime64('" + before.UTC().Truncate(time.Millisecond).Format("2006-01-02 15:04:05.000") + "', 3, 'UTC')"
+	}
+	body, err := h.door.query(ctx, "SELECT "+highest+" AS last FROM "+historyTarget+" WHERE source_table = '"+table.name+"'"+written+" FORMAT JSONEachRow")
 	if err != nil {
 		return "", fmt.Errorf("read the last row stored: %w", err)
 	}
@@ -426,8 +496,16 @@ func (h *history) lastStored(ctx context.Context, table historyTable) (string, e
 func (h *history) copyTable(ctx context.Context, db *dispatchDB, table historyTable, bound map[string]any) error {
 	after := table.start
 	if table.resume {
+		var before time.Time
+		if nodeTable(table) {
+			cut, bound := bound[serverStartedCut].(time.Time)
+			if !bound {
+				return fmt.Errorf("resume %s: no build cut is bound", table.name)
+			}
+			before = cut
+		}
 		var err error
-		if after, err = h.lastStored(ctx, table); err != nil {
+		if after, err = h.lastStored(ctx, table, before); err != nil {
 			return err
 		}
 	}
@@ -472,8 +550,9 @@ type historyRead struct {
 
 // readPage reads at most rows rows of table after the key after, binding each of the table's args
 // by its name from bound, through dispatchRead, so a page whose session the server ended is read
-// again from the same key. A name bound lacks stops the read: no cut is ever read as time zero. A
-// row the page refuses to copy stops it too, naming the row and why.
+// again from the same key. A name bound lacks stops the read, so an unset cut is never read as time
+// zero; the windows run alone binds the build cut at time zero, on purpose, so only its windows'
+// rows fall before a cut. A row the page refuses to copy stops it too, naming the row and why.
 func (h *history) readPage(ctx context.Context, db *dispatchDB, table historyTable, after string, bound map[string]any, rows int) (historyRead, error) {
 	args := pgx.StrictNamedArgs{"after": after, "rows": rows}
 	for _, name := range table.args {

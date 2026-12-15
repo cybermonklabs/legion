@@ -236,19 +236,19 @@ both, plus the margin; a stored `server.started` names its row by its event id,
 `dispatch-server-started-<commit>-<seq>`.
 While the step, run and plan tables have no cut, the copy copies every other table and leaves
 those two for a later run, naming them and why in its log (`history left the step, run and plan
-tables for a later run`), and exits 0: while the stream holds no `step.recorded`, `plan.recorded`
-or `server.started`, while Dispatch has announced no build whose `emits` lists both events, and
-while the stream holds no announcement of one, naming the first one Dispatch made.
+tables for a later run`), and exits 0: while the stream holds no `step.recorded` or
+`plan.recorded`, while Dispatch has announced no build whose `emits` lists both events, and while
+the stream holds no announcement of one, naming the first one Dispatch made.
 Every write after a stored announcement reaches the store as an event, and one after an
 announcement the stream no longer held might not.
 A later run, once such an announcement is stored, copies them; every other table goes on after
 the highest key it stored, so that run stores none of their rows twice.
 
-One gap remains, which the plan accepts: a roll to a build without the events that is stopped and
-rolled back before every process serves it is never announced (`internal/dispatch/startup`'s
-`started.go`: a rolling update that has replaced some pods but not all is not yet serving the new
-build), so the steps, runs and plans its processes wrote are neither copied nor on the bus.
-The deploy runbook's rule, that a release reaches every pod or is rolled back whole, keeps it rare.
+One gap remains: a roll to a build without the events that is stopped and rolled back before
+every process serves it is never announced (`internal/dispatch/startup`'s `started.go`: a rolling
+update that has replaced some pods but not all is not yet serving the new build), so the steps,
+runs and plans its processes wrote are neither copied nor on the bus.
+Deploying each release to every pod, or rolling it back whole, keeps it rare.
 
 A rollback below that release opens a window in the cut, since an old process writes those
 tables with no event for its whole length.
@@ -319,8 +319,8 @@ from page to page, so no statement grows with the table.
 The reader role reads `xmin` through its table `SELECT` on `legion_observations` and
 `legion_reads`; a `SELECT` on columns alone would not read it.
 A database restored from a dump loses the link, since the restore writes every row again in its
-own transactions: its rows then carry no marker, which only brings back the duplicate the plan
-names, a whole read's row read a second time beside the change its message carried.
+own transactions: its rows then carry no marker, and a reader reads such a whole read's row a
+second time, beside the change its stored message carried.
 
 The residual: two changes of one field to the same value inside one item's window read as one.
 No change is lost at the cut: a whole read records every field's current value, and a read's
@@ -336,8 +336,9 @@ Some writes reach no bus event at all; each has its ruling:
 
 - the observations a whole read of the daemon's state writes: the per-project cut above;
 
-- a plan's write, until Dispatch publishes `plan.recorded`: the copy waits for the first one and
-  cuts plans there;
+- a step's, a run's and a plan's write from a build that publishes no `step.recorded` or
+  `plan.recorded`: the step, run and plan tables are cut at the first stored announcement of a
+  build whose `emits` lists both (above), and a rollback below it opens a window the copy takes;
 
 - the events with no owner the copy keeps: copied up to the copy's start, and none after it
   reaches the store;
@@ -391,6 +392,11 @@ most 16 MiB; an insert ClickHouse stops at the history profile's memory or run-t
 door refuses for its size, is sent again as two halves.
 A restart reads the highest key stored of each table and goes on after it; the pull requests are
 copied whole again.
+For the step, run and plan tables it reads the highest key stored of a row written before the
+build cut, since a windows run stores a window's rows under the same tables and their keys lie
+above nearly every row before the cut: a resume from them would skip those rows for good.
+The cut is floored to the millisecond the stored write time keeps, which only moves the resume
+point earlier, and a row read again collapses on its key.
 ClickHouse 26.8 inserts asynchronously by default (`async_insert`), so an insert in flight when the
 copy is killed can still land after the restart read its resume point; the resume then stores those
 rows again, and every reader's `FINAL` collapses them.
