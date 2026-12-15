@@ -662,8 +662,9 @@ func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, sto
 // listener took over is no longer this wait's; the revision of the episode's one request, written
 // under the claim or found in the bucket for its episode (ask), which an answer must reach, zero
 // until one is written or found, and the identity of the stream ask read just before it, which a
-// hold must be of to count (VerifyHeldStream); when its request was asked for or last tried, or
-// its last unanswered timeout check ran, which the next timeout goes by; when the claim was taken,
+// hold must be of to count (VerifyHeldStream), zero where that read failed until a look reads it;
+// when its request was asked for or last tried, or its last unanswered timeout check ran, which
+// the next timeout goes by; when the claim was taken,
 // which says how long the head has waited; how many verifyTimeouts in a row the request has gone
 // with neither an answer nor a hold of Dispatch's (verifyTimeoutsPerError); the record's
 // VerifyHeldAt at the last hold of the request the wait counted, which a later hold must move to
@@ -730,22 +731,22 @@ func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 // refuses it, the summary loop reclaims it (settle, ReclaimSettlement), which clears the claim and
 // moves Generation, and a later verify claim of the record gets a new ID and asks again. Where the
 // read finds no such request, ask writes one, and it is the one place that writes one. Before
-// either, it reads the identity of the stream the bucket is held in (streamIdentity), which the
-// wait keeps with its request: only a hold of that stream counts towards the wait (checkVerify),
-// so a hold of a request of an earlier bucket, landing on the record after the bucket was created
-// again, counts for nothing. The reads and the write are sent within ctx, the summary loop's, and
-// RecordWait on the store's clock. A read or a write that fails, or that the loop's end cancels,
-// keeps the wait without a request, and the next pass asks again; the claim holds the head
-// meanwhile. A request written or found is never written again under its claim (checkVerify).
+// either, it reads the identity of the stream the bucket is held in (waitStream), which the wait
+// keeps with its request: only a hold of that stream counts towards the wait (checkVerify), so a
+// hold of a request of an earlier bucket, landing on the record after the bucket was created
+// again, counts for nothing. A stream it cannot read is zero, so the wait counts no hold, and its
+// ERROR comes as for a request Dispatch never answered, until a later look reads the stream; the
+// request is read or written all the same. The request's read and write are sent within ctx, the
+// summary loop's, and RecordWait on the store's clock, a bound of their own apart from the stream
+// read's. A read or a write of the request that fails, or that the loop's end cancels, keeps the
+// wait without a request, and the next pass asks again; the claim holds the head meanwhile. A
+// request written or found is never written again under its claim (checkVerify).
 func (z *summarizer) ask(ctx context.Context, logger *logging.Logger, key string, head contracts.CIHead, now int64, wait verifyWait) {
+	stream := z.waitStream(ctx, logger, head)
 	ctx, cancel := z.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	var revision uint64
-	stream, err := streamIdentity(ctx, z.store.kv())
+	revision, err := z.store.episodeRequest(ctx, key, wait.generation, wait.claimID)
 	if err != nil {
-		logger.Warn("checks verify stream not read",
-			slog.String("sha", head.SHA), slog.String("number", head.Number), slog.String("error", err.Error()))
-	} else if revision, err = z.store.episodeRequest(ctx, key, wait.generation, wait.claimID); err != nil {
 		logger.Warn("checks verify request not read",
 			slog.String("sha", head.SHA), slog.String("number", head.Number), slog.String("error", err.Error()))
 	} else if revision == 0 {
@@ -761,6 +762,21 @@ func (z *summarizer) ask(ctx context.Context, logger *logging.Logger, key string
 	}
 	wait.requested, wait.stream, wait.askedAt, wait.retryAt = revision, stream, now, 0
 	z.keepWait(key, wait)
+}
+
+// waitStream is the identity of the stream the bucket is held in (streamIdentity), read within
+// ctx and RecordWait on the store's clock, for a wait to count Dispatch's holds of its request by
+// (verifyWait.stream). A read that fails logs a WARN and answers zero, a stream no hold is of.
+func (z *summarizer) waitStream(ctx context.Context, logger *logging.Logger, head contracts.CIHead) int64 {
+	read, cancel := z.store.clock.WithTimeout(ctx, RecordWait)
+	defer cancel()
+	stream, err := streamIdentity(read, z.store.kv())
+	if err != nil {
+		logger.Warn("checks verify stream not read",
+			slog.String("sha", head.SHA), slog.String("number", head.Number), slog.String("error", err.Error()))
+		return 0
+	}
+	return stream
 }
 
 // checkVerify looks at one wait at now. A wait whose claim the record no longer carries as the
@@ -789,7 +805,9 @@ func (z *summarizer) ask(ctx context.Context, logger *logging.Logger, key string
 // it took the claim again in this look, and looks again a verifyTimeout on. Where Dispatch held its
 // answer to the request since the wait's last look (the record's VerifyHeldStream the stream of
 // the wait's request, its VerifyHeldRev at or past the request, its VerifyHeldAt moved), it logs
-// an INFO and starts its count of timeouts again;
+// an INFO and starts its count of timeouts again; a wait whose stream ask could not read reads it
+// first (waitStream), and one that still has none counts no hold, since every hold carries the
+// stream it was written in (Writer.MarkHeld);
 // otherwise it logs a WARN, and at each verifyTimeoutsPerError timeouts in a row an ERROR. A read
 // of the request that fails is taken as the request held, and the next timeout reads it again.
 func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *logging.Logger, key string, wait verifyWait, now int64) {
@@ -859,6 +877,9 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		slog.Uint64("request", wait.requested),
 		slog.Uint64("verified", st.VerifiedRev),
 		slog.String("waited", (time.Duration(now-wait.since) * time.Millisecond).String()),
+	}
+	if wait.stream == 0 {
+		wait.stream = z.waitStream(ctx, logger, st.CIHead)
 	}
 	if st.VerifyHeldStream == wait.stream && st.VerifyHeldRev >= wait.requested && st.VerifyHeldAt != wait.heldAt {
 		wait.heldAt, wait.timeouts = st.VerifyHeldAt, 0
