@@ -283,7 +283,8 @@ type Deps struct {
 	// LiveSocketPingClock is what a GET /ws/live socket's heartbeat runs on: the ping, and the
 	// heartbeat frame beside it, its writer sends every StreamHeartbeat, arming each next one once
 	// the one before it is written (clock.Ticker), and the resolution of what its caller sees that
-	// each heartbeat asks for (watchSight). Nil is clock.Real(), as a deployment leaves it;
+	// each heartbeat asks for (watchSight), whose reads' ages it measures too (livePings). Nil is
+	// clock.Real(), as a deployment leaves it;
 	// only a test sets another, a clocktest fake it moves a heartbeat at a time. It is neither Clock
 	// nor LiveSocketClock, so a test that holds a socket's reads or moves the server's clock still
 	// has its sockets pinged on the wall clock.

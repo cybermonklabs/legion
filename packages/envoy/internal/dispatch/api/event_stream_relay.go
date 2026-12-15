@@ -608,10 +608,13 @@ func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.T
 }
 
 // publish fans one page out to g's subscribers and moves g's cursor to its last event, under mu.
+// A page that can move what a viewer sees moves the access epoch first (relayedSightMoves), so a
+// subscriber that resolves its caller at such an event reads past it.
 func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
 	if len(page) == 0 {
 		return
 	}
+	r.server.relayedSightMoves(page)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, event := range page {

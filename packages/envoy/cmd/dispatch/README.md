@@ -372,7 +372,9 @@ A deployment that holds no private project and no restricted member answers ever
 An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.
 A kept comment list or event feed is keyed by the projects its caller sees.
 
-The two sockets beside the table hold what they send to the viewer of the caller that opened them, which they resolve again while they are open: on each access change the process hears (`store.AccessChangedChannel`, `events.SessionAccessChannel`); at each heartbeat of the live socket and each re-check of the open document sockets (every live window of the server registry), which catch an access change this process did not hear; and, on the live socket, at each relayed event that can move what a caller sees (a project's access, an access group, a new project) and as each subscription starts.
+The two sockets beside the table hold what they send to the viewer of the caller that opened them, read once at the upgrade and again only as an access change asks: on each access change the process hears (`store.AccessChangedChannel`, `events.SessionAccessChannel`) or relays (a project's access, an access group, a new project), and after each reconnect of the listener that hears them.
+One read serves every open socket of a caller.
+While some project is private, a viewer that does not see every row is also read again as a live socket subscribes, and at most once per caller per heartbeat of the live socket and per re-check of the open document sockets (every live window of the server registry), which catch an access change the process did not hear.
 
 - `GET /ws/live`'s events view sends each event its caller sees, with the names of the rows it does not see left out of its payload, as `GET /api/v1/events/log` answers them; its replay reads as its caller under that viewer.
   Its agent view, like `GET /api/v2/agents/{session_id}/stream/history`, answers a session whose conversation the caller may not read (`access.SessionContentClause`) as a session nobody holds, and asks again before the session's replay, before each batch of its frames and at each re-arm: a view of a session it may no longer read ends (`behind`), and a view answered as nobody holds ends once the caller may read the session, so the page subscribes again.
@@ -380,7 +382,7 @@ The two sockets beside the table hold what they send to the viewer of the caller
   Once the caller sees otherwise, every subscription of the socket ends (`behind`), and the page subscribes each again under what it sees then.
 - `GET /ws/doc/{room}` answers a room whose document its person does not see (`access.DocumentClause`) as a room nobody holds, and closes an open socket whose person no longer reads its room with `4412` (`DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`), on which the provider reconnects and is judged again.
 
-For a viewer that sees every row neither socket reads a row to judge what it sends: it resolves the viewer again and reads nothing more.
+While no project is private and no member is restricted, neither socket reads anything at a heartbeat, a subscribe or a re-check, and none reads a row to judge what it sends.
 
 The session check holds the rows classed *the calling session's* whose path names a session
 — the `agents/{session_id}` writes and `PUT /api/v1/me/agents/{session_id}/state` — to the session the caller's credential proved:

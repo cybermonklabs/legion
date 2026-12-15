@@ -1874,6 +1874,7 @@ go_test(
         "sight_refs_reads_test.go",
         "sight_security_test.go",
         "sight_seeds_test.go",
+        "sight_socket_reads_test.go",
         "sight_sockets_test.go",
         "sight_test.go",
         "sight_walk_test.go",

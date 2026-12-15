@@ -61,8 +61,9 @@ type liveStreamer interface {
 	// Moved closes once the socket takes a viewer that sees otherwise than the one it holds now.
 	Moved() <-chan struct{}
 	// Refresh resolves the socket's caller again at event, one that can move what a caller sees
-	// (movesSight), or nil where nothing relayed asked. A read that fails closes the socket and is
-	// answered.
+	// (movesSight), or nil where nothing relayed asked. It reads only past an access change this
+	// process heard of, which the relay counts before it publishes such an event
+	// (relayedSightMoves). A read that fails closes the socket and is answered.
 	Refresh(ctx context.Context, event *model.Event) error
 	// Caller is the caller the socket's upgrade resolved, whom a replay reads as.
 	Caller() model.Actor
@@ -231,7 +232,7 @@ func (stream *liveSubscriptionStream) Moved() <-chan struct{} {
 }
 
 func (stream *liveSubscriptionStream) Refresh(ctx context.Context, event *model.Event) error {
-	return stream.server.refreshSight(ctx, stream.socket, event)
+	return stream.server.refreshSight(ctx, stream.socket, event, 0)
 }
 
 func (stream *liveSubscriptionStream) Caller() model.Actor { return stream.socket.caller }
@@ -282,9 +283,11 @@ func (sight liveSight) seesEveryRow() bool {
 // refuses the new, as it always has.
 //
 // Every subscription starts on what the caller sees as it starts: the socket resolves its caller
-// again first (refreshSight), and a read that fails closes the socket and starts nothing. A
-// delivery view is keyed by that viewer (deliverySubscription.Viewer) under refreshing, so a
-// resolution beside it that moves the socket's viewer ends the view only once the hub holds it.
+// again first (refreshSight), which reads only past an access change, or for a caller that does
+// not see every row once its last read is liveSubscribeShare old; a read that fails closes the
+// socket and starts nothing. A delivery view is keyed by that viewer (deliverySubscription.Viewer)
+// under refreshing, so a resolution beside it that moves the socket's viewer ends the view only
+// once the hub holds it.
 func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	sub := frame.Sub
 	if sub == "" {
@@ -329,7 +332,7 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 			s.endLive(socket, sub, held)
 		}
 		socket.refreshing.Lock()
-		viewer, err := s.refreshSightLocked(socket.ctx, socket, nil)
+		viewer, err := s.refreshSightLocked(socket.ctx, socket, nil, liveSubscribeShare)
 		// The subs of the views this resolution or an earlier one had the hub end go before the hub
 		// takes this view, so a signal sent from here on is of an end that ends this view too.
 		socket.letGoOfHubEnded()
@@ -345,7 +348,7 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	if held != nil {
 		s.endLive(socket, sub, held)
 	}
-	if s.refreshSight(socket.ctx, socket, nil) != nil {
+	if s.refreshSight(socket.ctx, socket, nil, liveSubscribeShare) != nil {
 		return
 	}
 	ctx, err := store.ForConcurrentRead(socket.ctx)
