@@ -21,6 +21,7 @@ import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { isDecisionAsk } from "./ask-decision";
 import { type InboxOpenTiming, useInboxAskRead } from "./inbox-open-timing";
@@ -40,6 +41,8 @@ function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
       data-inbox-thread-subject=""
     >
       <PostPreview
+        // api/replies.go reads the root's first line (refs.FirstLine), not its whole text.
+        taskComments={EMPTY_CUT}
         className="min-w-0"
         deleted={deleted}
         lines={1}

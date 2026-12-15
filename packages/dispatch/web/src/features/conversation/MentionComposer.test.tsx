@@ -10,7 +10,7 @@ import {
   QueryObserver,
   useQuery,
 } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, an edit into the control a send holds read-only, the same-batch pairs inside act, and the hand-made beforeinput an edit's blocks are followed by
+// biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, an edit into the control a send holds read-only, the same-batch pairs inside act, a press held down while the clock moves, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, createRef, type ReactNode, useState } from "react";
@@ -68,6 +68,7 @@ import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { recordedRoles, roleHolders } from "../refs/role-holders";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import {
   KEYED_SEND_ATTEMPT_MS,
   SEND_DEADLINE_MS,
@@ -555,6 +556,68 @@ test("an emptied draft takes its pills with it at once", async () => {
   }
 });
 
+// A press under way keeps the pills as they were drawn when it began. The reading settles while
+// the pointer is down on Send, and the References section it brings, which would move Send from
+// under the pointer, is drawn a task after the pointer comes up: a mouse press's click follows
+// its pointerup in the same task, so it has run by then. The clock is the test's, so the reading
+// settles inside the press, and the task after the release runs only when the row moves the clock.
+test("pills the draft's reading draws while a press is down wait until that press's click has run", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { view } = renderComposer();
+
+  try {
+    const field = screen.getByLabelText("Comment");
+    await user.click(field);
+    await user.paste("See CORE-2");
+    const send = screen.getByRole("button", { name: "Send" });
+    // user-event lets the clock through as each of its calls ends, so a release it sent would
+    // run the task after it in the same call: the press is fired, which moves no clock.
+    fireEvent.pointerDown(send);
+    await settleRefPickerSearch("fake");
+    await tick(20);
+    expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+    // The same press's release, fired as its start is.
+    fireEvent.pointerUp(send);
+    expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+    await jump(1);
+    expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([CORE_2]);
+  } finally {
+    realClock();
+    view.unmount();
+  }
+});
+
+// Where the context menu opens as the right button goes down, the menu takes the pointerup, so
+// the page hears the press go down and the contextmenu and nothing after them. The press ends
+// there: the pills it held are drawn a task after the contextmenu, rather than staying as they
+// were until some later press is released.
+test("a press whose context menu takes its pointerup lets go of the pills a task after the menu", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { view } = renderComposer();
+
+  try {
+    const field = screen.getByLabelText("Comment");
+    await user.click(field);
+    await user.paste("See CORE-2");
+    // user-event sends no contextmenu without a pointerup, and lets the clock through as each
+    // of its calls ends.
+    fireEvent.pointerDown(field, { button: 2 });
+    await settleRefPickerSearch("fake");
+    await tick(20);
+    expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+    // The same press's menu, fired as its start is.
+    fireEvent.contextMenu(field, { button: 2 });
+    expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+    await jump(1);
+    expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([CORE_2]);
+  } finally {
+    realClock();
+    view.unmount();
+  }
+});
+
 // R7: the pills read the draft with the facts the renderer reads the stored record with, and
 // with the record the write will have - here an issue comment, whose `#id`s resolve against its
 // issue's spec. So a bare key whose issue exists and a `#id` the spec declares get the pills the
@@ -579,6 +642,7 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={text}
           source={{ id: "comment-1", issue: "CORE-1", kind: "comment" }}
         />
@@ -685,6 +749,7 @@ async function expectPillsAsStored(
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={text}
           source={{ id: "comment-1", issue: "CORE-1", kind: "comment" }}
         />
@@ -2450,7 +2515,7 @@ test("an edit's save carries each block's id, held to the ETag of the read the b
           { from: 0, id: "b1" },
           { from: 7, id: "b2" },
         ],
-        body: "Alpha\n\nBeta gamma",
+        body: "Alpha\n\nBeta gamma  ",
       },
       '"3"'
     ),
@@ -2461,7 +2526,7 @@ test("an edit's save carries each block's id, held to the ETag of the read the b
 test("an edit's save carries no block ids while the comment is not indexed", async () => {
   // A comment not indexed is still read under an ETag, which the save is held to.
   expect(await saveEditOfAlphaBeta(bodyRead("Alpha\n\nBeta"))).toEqual([
-    commentBodyRequest("comment-1", { body: "Alpha\n\nBeta gamma" }, '"3"'),
+    commentBodyRequest("comment-1", { body: "Alpha\n\nBeta gamma  " }, '"3"'),
     keyedAttempt,
   ]);
 });
@@ -2599,6 +2664,66 @@ test("an edit opened on a body that differs from the comment's only between its 
     }).toEqual({ saves: 0, take: true });
   } finally {
     view.unmount();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
+  }
+});
+
+// The build before this one saved an edit trimmed, and its kept refusal comes back after a reload
+// with that rule (`trimsBody`). While the editor holds it, another writer saves the reader's text
+// as the build before would have saved it, without the whitespace at its ends: the field takes
+// the comment and offers nothing beside it. A remount over that comment offers nothing beside it
+// either (`mountDraft`), and keeps the reader's text in the field.
+test("an open edit holding a refusal the build before kept takes a comment that reads as its text trimmed", async () => {
+  const user = userEvent.setup();
+  const mutationKey: MutationKey = ["comment-edit", "comment-1"];
+  const written = "  T2 \n";
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockRejectedValue(
+    new ApiError(422, { code: "INVALID", error: "no" })
+  );
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("B"));
+  const options = {
+    edit: { body: "B", id: "comment-1" },
+    mutationKey,
+  };
+  const before = renderComposer({ ...options, queryClient: signedInAsReader(newQueryClient()) });
+  let unmountAfter = () => {};
+  try {
+    await waitFor(() => expect(getCommentBody).toHaveBeenCalledWith("comment-1"));
+    await act(async () => {});
+    await user.click(screen.getByLabelText("Edit comment"));
+    await user.keyboard("{Control>}a{/Control}");
+    await user.paste(written);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("button", { name: "Retry" });
+    // The tab's record of the refused save, as the build before kept it: without the mark of a
+    // send that goes as written.
+    for (let at = 0; at < window.sessionStorage.length; at++) {
+      const name = window.sessionStorage.key(at);
+      if (name?.startsWith("dispatch.write:") !== true) continue;
+      const kept = JSON.parse(window.sessionStorage.getItem(name) ?? "{}") as {
+        detail: { request: Record<string, unknown> };
+      };
+      const { asWritten: _mark, ...request } = kept.detail.request;
+      window.sessionStorage.setItem(
+        name,
+        JSON.stringify({ ...kept, detail: { ...kept.detail, request } })
+      );
+    }
+    endAsAReload(() => before.view.unmount());
+    const queryClient = signedInAsReader(newQueryClient());
+    const after = renderComposer({ ...options, queryClient });
+    unmountAfter = () => after.view.unmount();
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLTextAreaElement>("Edit comment").value).toBe(written)
+    );
+    after.rerender({ ...options, edit: { body: "T2", id: "comment-1" }, queryClient });
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLTextAreaElement>("Edit comment").value).toBe("T2")
+    );
+    expect(screen.queryByRole("button", { name: "Use my edit" })).toBeNull();
+  } finally {
+    unmountAfter();
     getCommentBody.mockRestore();
     saveCommentBody.mockRestore();
   }

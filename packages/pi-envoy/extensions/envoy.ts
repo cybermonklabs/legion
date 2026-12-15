@@ -1097,14 +1097,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const inbound = envoy.enabled && !("off" in envoy.inbound);
   const startNotice = atStart.notice ?? "";
   // AskGate (extensions/askgate/) reviews each gated Dispatch write before it posts, in a session
-  // that has Dispatch: its own envoy.json and the variables over it name one. A session or pod
-  // with no Dispatch has no write to review, so the gate binds nothing there and says nothing. A
-  // checkout's file is left out of that test: it can turn off the Dispatch of its own checkout,
-  // but not the gate, which a later shell command can still pass with DISPATCH_URL. The session's
-  // own envoy.json is the gate's only switch. Its one `tool_call` handler registers with this
-  // factory's own handlers (after this entry's handler, below) and waits for the Oh My Pi modules
-  // the gate loads. A switch that cannot be read, and a gate that did not load, are said at every
-  // session start; a gate that did not load refuses each write it would review.
+  // whose own envoy.json sets `askgate.enabled: true` and that has Dispatch. It is off by default,
+  // since each review sends the session's context to a model. A session or pod with no Dispatch
+  // has no write to review, so the gate binds nothing there and says nothing. A checkout's file can
+  // give the session a Dispatch, and so bind the gate, but cannot unbind it: turning off its own
+  // checkout's Dispatch leaves the gate, which a later shell command can still pass with
+  // DISPATCH_URL. The session's own envoy.json is the gate's only switch. Its one `tool_call`
+  // handler registers with this factory's own handlers (after this entry's handler, below) and
+  // waits for the Oh My Pi modules the gate loads. A switch that cannot be read, and a gate that
+  // did not load, are said at every session start; a gate that did not load refuses each write it
+  // would review.
   const askgateNotices: string[] = [];
   let askgateLoad: Promise<void> = Promise.resolve();
   // The gate's registration while it is bound holds the load, which the start notice reads.

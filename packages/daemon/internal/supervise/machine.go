@@ -4888,6 +4888,15 @@ type launchTry struct {
 // next try would meet again is an error of its own, which the launch budget charges.
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
 
+// AssignedHeadMoved is the refusal of a reviewer's launch whose assigned pull request GitHub
+// answers at another head than its architect assigned, past the bound of the launch's wait for a
+// new assignment (the daemon's readReviewBase); Refusal is its sentence. A launch whose budget it
+// spends fails under CauseAssignedHeadMoved (failLaunch): the cause is read off this type, which
+// only that read builds, so no other refusal reads as it, whatever its text quotes.
+type AssignedHeadMoved struct{ Refusal string }
+
+func (e *AssignedHeadMoved) Error() string { return e.Refusal }
+
 // launchWaitsLine is the line a launch that waits for its spec's reads logs at each try
 // (ErrLaunchWaits).
 const launchWaitsLine = "supervise: the launch waits for what its spec reads; trying it again at the probe interval, charging nothing"
@@ -5218,9 +5227,17 @@ func (m *Machine) promptRefused(ctx, starting context.Context, refusal error) er
 // is this claim's own cause only where nothing else is already being relaunched after: a claim
 // that died and whose relaunch the runtime then refused reads died (Claim.PendingCause). Its own
 // cause is the one a refused launch's outcome derives (failureCause of runtime.OutcomeLaunchFailed).
+// A refusal of a reviewer's launch for its assigned pull request's moved head (AssignedHeadMoved)
+// is its cause whatever is pending, CauseAssignedHeadMoved: the sentence names its architect's
+// assignment as the fix, and that assignment retries a claim that failed under this cause alone
+// (internal/api's retryFailedReviewer), so the cause says the refusal that ended the claim.
 func (m *Machine) failLaunch(ctx context.Context, err error, detail string) error {
 	cause := m.claim.PendingCause
-	if cause == "" {
+	var moved *AssignedHeadMoved
+	switch {
+	case errors.As(err, &moved):
+		cause = CauseAssignedHeadMoved
+	case cause == "":
 		cause = failureCause(runtime.OutcomeLaunchFailed)
 	}
 	return errors.Join(err, m.fail(ctx, cause, detail))

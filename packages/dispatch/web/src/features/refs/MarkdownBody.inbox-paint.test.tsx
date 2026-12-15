@@ -26,6 +26,7 @@ import { warmMarkdownRenderer } from "./markdown-engine";
 import { PostBody, PostPreview } from "./PostBody";
 import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
 import { ReferenceHostIs } from "./reference-host";
+import { WHOLE_TEXT } from "./task-comments";
 
 beforeAll(warmMarkdownRenderer);
 afterEach(restoreParseWorker);
@@ -57,7 +58,7 @@ function taskEnds(): Promise<void> {
 test("a completed Inbox body marks real text, not its boundary", async () => {
   const view = render(
     <InboxOpenPaintScope threadId="thread-1">
-      <MarkdownBody markdown="Selected **content**." />
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown="Selected **content**." />
     </InboxOpenPaintScope>
   );
   try {
@@ -79,7 +80,12 @@ for (const preservePaintedNodes of [false, true]) {
     const tasks = stepPageTasks();
     const view = render(
       <InboxOpenPaintScope threadId="thread-1">
-        <MarkdownBody markdown={markdown} preservePaintedNodes={preservePaintedNodes} tree={tree} />
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={markdown}
+          preservePaintedNodes={preservePaintedNodes}
+          tree={tree}
+        />
       </InboxOpenPaintScope>
     );
     try {
@@ -107,7 +113,7 @@ test("an Inbox body waits for delayed formatting before attaching its witness", 
   const markdown = `Delayed content.\n\n${"body words ".repeat(250)}`;
   const view = render(
     <InboxOpenPaintScope threadId="thread-1">
-      <MarkdownBody markdown={markdown} />
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
     </InboxOpenPaintScope>
   );
   try {
@@ -131,6 +137,7 @@ for (const variant of ["inline", "block"] as const) {
         <div className="flex">
           <InboxOpenInlinePaintOwner className="min-w-0" contentKey="literal" parts={1}>
             <MarkdownBody
+              taskComments={WHOLE_TEXT}
               markdown="Literal **source**"
               tree={{ type: "unknown_node" }}
               variant={variant}
@@ -158,10 +165,10 @@ test("an inline Inbox body retains marks and an all-link body retains its live a
     <InboxOpenPaintScope threadId="thread-1">
       <div className="flex">
         <InboxOpenInlinePaintOwner className="min-w-0" contentKey="inline" parts={1}>
-          <MarkdownBody markdown="Inline **words**" variant="inline" />
+          <MarkdownBody taskComments={WHOLE_TEXT} markdown="Inline **words**" variant="inline" />
         </InboxOpenInlinePaintOwner>
       </div>
-      <MarkdownBody markdown="[Only link](https://example.com/read)" />
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown="[Only link](https://example.com/read)" />
     </InboxOpenPaintScope>
   );
   try {
@@ -182,7 +189,11 @@ test("an inline Inbox body retains marks and an all-link body retains its live a
 test("a deleted Inbox post witnesses only the deletion line", async () => {
   const view = render(
     <InboxOpenPaintScope threadId="thread-1">
-      <PostBody deleted={{ at: "2026-12-12T00:00:00Z", by: null }} markdown="Removed secret" />
+      <PostBody
+        taskComments={WHOLE_TEXT}
+        deleted={{ at: "2026-12-12T00:00:00Z", by: null }}
+        markdown="Removed secret"
+      />
     </InboxOpenPaintScope>
   );
   try {
@@ -204,7 +215,7 @@ test("a no-markup host keeps its literal text and leaves eligibility to its owne
   const view = render(
     <InboxOpenPaintScope threadId="thread-1">
       <ReferenceHostIs host="diff">
-        <MarkdownBody markdown="**literal**" />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown="**literal**" />
       </ReferenceHostIs>
     </InboxOpenPaintScope>
   );
@@ -220,7 +231,11 @@ test("a no-markup host keeps its literal text and leaves eligibility to its owne
 
 test("a body outside Inbox scope keeps its existing DOM and timing behaviour", async () => {
   const view = render(
-    <MarkdownBody elementTiming="existing-surface" markdown="Ordinary **body**" />
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      elementTiming="existing-surface"
+      markdown="Ordinary **body**"
+    />
   );
   try {
     const body = bodyOf(view.container);
@@ -243,7 +258,7 @@ test("a sliced image-only Inbox body attaches real images only in the final port
   const tasks = stepPageTasks();
   const view = render(
     <InboxOpenPaintScope threadId="thread-1">
-      <MarkdownBody markdown={markdown} tree={tree} />
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} tree={tree} />
     </InboxOpenPaintScope>
   );
   try {
@@ -282,7 +297,12 @@ test("a sliced reference-only body renews its prefix and keeps live portal hosts
   const draw = (text: string) => (
     <MemoryRouter>
       <InboxOpenPaintScope threadId="thread-1">
-        <MarkdownBody markdown={text} preservePaintedNodes tree={displayTree(text)} />
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={text}
+          preservePaintedNodes
+          tree={displayTree(text)}
+        />
       </InboxOpenPaintScope>
     </MemoryRouter>
   );
@@ -322,7 +342,7 @@ test("a sliced reference-only body renews its prefix and keeps live portal hosts
 test("a different selected result gets newly attached text rather than the prior selection's target", async () => {
   const draw = (threadId: string) => (
     <InboxOpenPaintScope threadId={threadId}>
-      <MarkdownBody markdown="Same cached text." />
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown="Same cached text." />
     </InboxOpenPaintScope>
   );
   const view = render(draw("thread-1"));
@@ -433,17 +453,17 @@ test("a deleted standalone body keeps its line while previews and unscoped surfa
     <>
       <section data-testid="plain">
         <div>
-          <PostBody deleted={deleted} markdown="" />
+          <PostBody taskComments={WHOLE_TEXT} deleted={deleted} markdown="" />
         </div>
       </section>
       <InboxOpenPaintScope threadId="thread-1">
         <section data-testid="scoped">
           <div>
-            <PostBody deleted={deleted} markdown="" />
+            <PostBody taskComments={WHOLE_TEXT} deleted={deleted} markdown="" />
           </div>
         </section>
         <section data-testid="preview">
-          <PostPreview deleted={deleted} lines={1} markdown="" />
+          <PostPreview taskComments={WHOLE_TEXT} deleted={deleted} lines={1} markdown="" />
         </section>
       </InboxOpenPaintScope>
     </>
@@ -469,7 +489,7 @@ test("a deleted standalone body keeps its line while previews and unscoped surfa
 test("a same-element selected renewal keeps its own completed timing attribute", async () => {
   const view = render(
     <InboxOpenPaintScope threadId="thread-1">
-      <MarkdownBody markdown="Selected first words." />
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown="Selected first words." />
     </InboxOpenPaintScope>
   );
   const selection = document.getSelection();
@@ -507,7 +527,7 @@ test("a staged single paragraph keeps its completed target and the reader's alre
   );
   const view = render(
     <InboxOpenPaintScope threadId="thread-1">
-      <MarkdownBody markdown={markdown} tree={displayTree(markdown)} />
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} tree={displayTree(markdown)} />
     </InboxOpenPaintScope>
   );
   const selection = document.getSelection();
@@ -574,6 +594,7 @@ for (const preservePaintedNodes of [false, true]) {
     const draw = (reply: string) => (
       <InboxOpenPaintScope threadId="thread-1">
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={`The turn opens with its first words.\n\n${reply}`}
           preservePaintedNodes={preservePaintedNodes}
         />
@@ -634,6 +655,7 @@ function ReplyFromCache({ preservePaintedNodes }: { preservePaintedNodes: boolea
   if (data === undefined) return null;
   return (
     <MarkdownBody
+      taskComments={WHOLE_TEXT}
       markdown={data.markdown}
       preservePaintedNodes={preservePaintedNodes}
       tree={data.tree}
@@ -743,7 +765,11 @@ const DELETED = { at: "2026-12-12T00:00:00Z", by: null };
 function post(deleted: typeof DELETED | null) {
   return (
     <InboxOpenPaintScope threadId="thread-1">
-      <PostBody deleted={deleted} markdown={deleted === null ? "Words before the delete." : ""} />
+      <PostBody
+        taskComments={WHOLE_TEXT}
+        deleted={deleted}
+        markdown={deleted === null ? "Words before the delete." : ""}
+      />
     </InboxOpenPaintScope>
   );
 }
@@ -953,14 +979,18 @@ function selectable(selected: boolean, result: ReactNode) {
 const TWO_PARAGRAPHS = "The question opens here.\n\nIts second paragraph.";
 
 test("a body the selection leaves keeps its painted nodes and loses only its open's marker", async () => {
-  const view = render(selectable(true, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+  const view = render(
+    selectable(true, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
+  );
   try {
     await taskEnds();
     const body = bodyOf(view.container);
     expect(witness(body).textContent).toBe("The question opens here.");
     const painted = [...body.childNodes];
     nextWait();
-    view.rerender(selectable(false, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+    view.rerender(
+      selectable(false, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
+    );
     await taskEnds();
     expect(bodyOf(view.container) === body).toBe(true);
     expect(body.childNodes.length).toBe(painted.length);
@@ -972,16 +1002,22 @@ test("a body the selection leaves keeps its painted nodes and loses only its ope
 });
 
 test("a body the selection comes back to takes one fresh target and paints nothing again", async () => {
-  const view = render(selectable(true, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+  const view = render(
+    selectable(true, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
+  );
   try {
     await taskEnds();
     const body = bodyOf(view.container);
     const [opening, second] = [...body.querySelectorAll("p")];
     nextWait();
-    view.rerender(selectable(false, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+    view.rerender(
+      selectable(false, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
+    );
     await taskEnds();
     nextWait();
-    view.rerender(selectable(true, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+    view.rerender(
+      selectable(true, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
+    );
     await taskEnds();
     expect(body.hasAttribute("data-inbox-open-body")).toBe(true);
     await rescan(body);
@@ -997,12 +1033,16 @@ test("a body the selection comes back to takes one fresh target and paints nothi
 });
 
 test("a body painted before the selection first reaches it takes its completion's renewal then", async () => {
-  const view = render(selectable(false, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+  const view = render(
+    selectable(false, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
+  );
   try {
     await waitFor(() => expect(view.container.querySelectorAll("p").length).toBe(2));
     const [opening, second] = [...view.container.querySelectorAll("p")];
     expect(view.container.querySelector("[data-inbox-open-body], [elementtiming]")).toBeNull();
-    view.rerender(selectable(true, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+    view.rerender(
+      selectable(true, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
+    );
     await taskEnds();
     const body = bodyOf(view.container);
     const targets = body.querySelectorAll('[elementtiming^="inbox-open:thread-1:"]');
@@ -1058,19 +1098,25 @@ test("an option the selection leaves and comes back to keeps its row, and its ho
 // A press claims renewal before the open it replaces lets go, so moving from A to B and back to A
 // overlaps three opens: no moment between them has no claim.
 test("a body the selection leaves while the next open waits drops its tag at once, and its own next open renews it", async () => {
-  const view = render(selectable(true, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+  const view = render(
+    selectable(true, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
+  );
   let releaseB: (() => void) | undefined;
   try {
     await taskEnds();
     const body = bodyOf(view.container);
     const first = witness(body);
     releaseB = claimInboxOpenRenewal();
-    view.rerender(selectable(false, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+    view.rerender(
+      selectable(false, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
+    );
     await taskEnds();
     releaseRenewal?.();
     expect(body.querySelector("[elementtiming]")).toBeNull();
     releaseRenewal = claimInboxOpenRenewal();
-    view.rerender(selectable(true, <MarkdownBody markdown={TWO_PARAGRAPHS} />));
+    view.rerender(
+      selectable(true, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
+    );
     await taskEnds();
     releaseB();
     releaseB = undefined;

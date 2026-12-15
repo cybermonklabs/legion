@@ -244,6 +244,11 @@ type overrides struct {
 	// whole-daemon test sends one to run one real tick when it chooses, and none runs otherwise.
 	// nil, in production, is the timers.
 	controllerTicks <-chan time.Time
+	// keptSweepTicks, when not nil, is the moments the intake's deletion pass of kept facts runs at
+	// (intake.ConsumerSpec.KeptSweepTicks), one pass per moment and none else, in place of its
+	// minute's ticker: a whole-daemon test sends one to run a pass on the daemon's clock (clock).
+	// nil, in production, is the ticker.
+	keptSweepTicks <-chan time.Time
 	// idleTick is how often the daemon decides every pod of its project and fires the backstops
 	// that came due (workflowRuntime.idleTick, both ticks); zero is the production minute. A test
 	// of release and wake shortens it, so it waits out its own period rather than the daemon's.
@@ -457,10 +462,18 @@ type overrides struct {
 	// agents read and the reads that gave totals. nil, in production, is nothing. It is the seam a
 	// test holds a fact at between its read and its transaction.
 	totalsRead func(agents []claim.Token, reads workflow.FactReads)
-	// totalsClock is the clock of each read of an agent's totals: it bounds the read at
-	// streamDrainBound and stamps when each answer came. nil is clock, the machines' own. A test
-	// gives it a clock of its own, whose bound it fires.
+	// totalsClock is the clock of each fact's reads of its agents' totals and its waits for their
+	// final totals: it bounds them together at streamDrainBound and stamps when each answer came.
+	// nil is clock, the machines' own. A test gives it a clock of its own, whose bound it fires.
 	totalsClock supervise.Clock
+	// beforeKeepFinal runs on the goroutine that keeps a launch's final totals, before its write
+	// (supervision.keepFinal), given those totals; nil, in production, is nothing. It is the seam a
+	// test holds that write at.
+	beforeKeepFinal func(stream.FinalTotals)
+	// finalsWaitBegan runs, naming the claims, once a fact begins to wait for writes of their final
+	// totals (workflowRuntime.awaitKept); nil, in production, is nothing. It is the seam a test
+	// learns at that the fact reached that wait.
+	finalsWaitBegan func(agents []claim.Token)
 	// taskConfirmedApplied runs once the fact that a role's agent took its work has been applied, on
 	// that fact's own goroutine (workflowRuntime.taskConfirmed). It names the claim, the delivery
 	// the turn confirmed ("" for a claim that held none), and the error the fact met, nil where it
@@ -775,10 +788,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		workflow.catchUpRetryDelay = o.catchUpRetry
 		workflow.controllerTicks = o.controllerTicks
+		workflow.keptSweepTicks = o.keptSweepTicks
 		// The reads of the agents' totals before a fact that can start or end a step run on their
 		// own clock, and a test's seams see them and each confirmation of a task. Nothing applies a
 		// fact before this line.
-		workflow.totalsClock, workflow.totalsRead = plan.totalsClock, o.totalsRead
+		workflow.totalsClock, workflow.totalsRead, workflow.finalsWaitBegan = plan.totalsClock, o.totalsRead, o.finalsWaitBegan
 		workflow.taskConfirmedApplied = o.taskConfirmedApplied
 		// The git identity reads each role's App over the boot's one reader of a claim's App
 		// (claimApps: plan.deploymentApps, and a role of an issue's plan by its type), set before
@@ -1142,15 +1156,18 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	defer halting()
 	failed := make(chan error, 1)
 	lived := make(chan error, 1)
-	// The settle's three steps (the restore of the held catch-ups, the replay of unapplied launch
-	// rows, replayLaunches, and the replay of terminal facts, replayTerminal) run on ctx, each on a
-	// budget of its own, not on starting: the steps of supervision's start before them can spend the
-	// whole of starting's budget. The restore is bounded as each read and fact of a replay is: it
-	// waits at most replayAcquire for a connection of the pool, and each transaction it opens runs
-	// at most bootTimeout from the moment it holds one (store.BoundAfterAcquire). Each replay takes
-	// that bound per read and per fact, since one budget would end it on the number of facts no
-	// daemon applied. All three are boot steps run one after another on start's goroutine after the
-	// claims' restore, so they share one hold mark (a sequential flow).
+	// The settle's four steps (the restore of the held catch-ups, the replay of unapplied launch
+	// rows, replayLaunches, the replay of terminal facts, replayTerminal, and the recovery of the
+	// late counts, recoverLateCounts) run on ctx, each on a budget of its own, not on starting: the
+	// steps of supervision's start before them can spend the whole of starting's budget. The
+	// restore, replayLaunches and replayTerminal are bounded as each read and fact of a replay is:
+	// each waits at most replayAcquire for a connection of the pool, and each transaction it opens
+	// runs at most bootTimeout from the moment it holds one (store.BoundAfterAcquire). Each replay
+	// takes that bound per read and per fact, since one budget would end it on the number of facts
+	// no daemon applied. recoverLateCounts runs one transaction on context.WithTimeout(ctx,
+	// bootTimeout), which counts its budget from before the wait for a connection. All four are boot
+	// steps run one after another on start's goroutine after the claims' restore, so they share one
+	// hold mark (a sequential flow).
 	var settle func() error
 	if workflow != nil {
 		settle = func() error {
@@ -1164,7 +1181,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if err := workflow.replayLaunches(settling, programbound.Of(&bootTimeout)); err != nil {
 				return err
 			}
-			return workflow.replayTerminal(settling, s.claims, programbound.Of(&bootTimeout))
+			if err := workflow.replayTerminal(settling, s.claims, programbound.Of(&bootTimeout)); err != nil {
+				return err
+			}
+			return workflow.recoverLateCounts(settling, programbound.Of(&bootTimeout))
 		}
 	}
 	go func() {
@@ -1784,7 +1804,7 @@ type plan struct {
 	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	// reviewHead fences delivery and held messages to the head in the store.
 	reviewHead    func(ctx context.Context, issue string) (string, error)
-	reviewCommits func(ctx context.Context, issue string) (head, base string, err error)
+	reviewCommits func(ctx context.Context, issue string, raised time.Time) (head, base string, err error)
 	// roleFile is a repository's role file for a role at a branch, and controllerRoleFile the
 	// controller's, from the project's default repository (workflowRuntime.roleFiles: the reads of
 	// repositoryRoles), which every launch composes with Legion's role text as its mode says
@@ -2035,9 +2055,11 @@ type plan struct {
 	streamListen func(network, address string) (net.Listener, error)
 	// fleetAlerts is overrides.fleetAlerts; nil runs nothing.
 	fleetAlerts func(*fleetalert.Writer)
-	// totalsClock is overrides.totalsClock, and clock where that is nil: the clock of each read of
-	// an agent's totals (workflowRuntime.readTotals).
+	// totalsClock is overrides.totalsClock, and clock where that is nil: the clock of each fact's
+	// reads of its agents' totals and its waits for their final totals (workflowRuntime.readTotals).
 	totalsClock supervise.Clock
+	// beforeKeepFinal is overrides.beforeKeepFinal; nil runs nothing.
+	beforeKeepFinal func(stream.FinalTotals)
 	// paneModes is the mode and the group every file and directory a pane reads is written with
 	// (paneuser.ModesFor of runtime.tmux.pane_user): what the launcher directory's scripts, the
 	// worker stream socket, the launch secrets, the provider keys and the gh bundles are given.
@@ -2262,7 +2284,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,
-		totalsClock: totalsClock, paneModes: paneModes,
+		totalsClock: totalsClock, beforeKeepFinal: o.beforeKeepFinal, paneModes: paneModes,
 	}
 	if cfg.Runtime.Name == "kubernetes" {
 		p.paneActs = ownActs{}
@@ -2702,7 +2724,6 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		PaneUser:                reads.pane,
 		TmuxPath:                reads.tmuxPath,
 		Environ:                 reads.environ,
-		GitHubSessionRESTBudget: cfg.GitHubSessionRESTBudget,
 		Log:                     log,
 	}
 	if block := cfg.Runtime.Tmux; block != nil {
@@ -3085,6 +3106,10 @@ type supervision struct {
 	// fact it mints for such an owner is keyed on the run it is silent over (ownerSilentEventID):
 	// a run that starts later is a new fact, and a run that has not started mints none.
 	openRuns func(ctx context.Context, issues []string) (map[string]record.IssueStepRun, error)
+	// finalKept settles this project's pending counts from stored final totals after a launch's
+	// final is kept (workflow.(*Engine).CountLateFinal). It runs under the fact lock; nil when no
+	// workflow exists. The workflow sets it before the stream pump starts.
+	finalKept func(ctx context.Context, tx pgx.Tx) error
 	// backstopMu guards backstopOwed: the owner notices of turns the stall backstop ended that
 	// the store has refused, by claim, waiting for the next sweep to write them
 	// (stallBackstopped, tellStallsOwed). A mutex, because the machine's own goroutine records
@@ -3281,6 +3306,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		endDrain()
 		return nil, err
 	}
+	sup.streamPassed = listener.Pass
 	dial, err := shimAddress(listener.Addr(), cfg.AdvertiseHost)
 	if err != nil {
 		cancel()
@@ -3771,6 +3797,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 			s.supervisor.post(observation.Locator.Claim, supervise.RuntimeObservation{Observation: observation})
 		}
 	}()
+	s.supervisor.pumping.Store(true)
 	go func() {
 		defer s.wg.Done()
 		s.pump()
@@ -4513,6 +4540,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var await func(repo, tree, child, parent string) bool
 	var githubAPI string
 	var consumerLag func(context.Context) []intake.ConsumerLag
+	var streamPoint func(context.Context) (intake.StreamPoint, error)
 	var architectStalls architectStallReader
 	var stateRun string
 	var catchUps *catchUpPacing
@@ -4539,6 +4567,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
 		consumerLag = workflow.consumers.Lag
+		streamPoint = workflow.streamAt
 		pauses = workflow.pauses.service
 		architectStalls = workflow.admission
 		// A replay applies a stored message through the handlers a live delivery runs, on the
@@ -4568,6 +4597,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// The readiness latch the API's /readyz answers from. It is built here, unset: by the time
 	// this runs the runtime is built and the launcher acceptor installed, and what is left of the
 	// boot is the server goroutine below.
+	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
 	ready := &servingLatch{}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		State:                stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
@@ -4577,6 +4607,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Ready:                ready.serving,
 		Supervisor:           s.supervisor,
 		AwaitStream:          s.awaitStream,
+		StreamPoint:          streamPoint,
 		PodUpdateRounds:      s.podUpdateRoundsView,
 		RequestPodUpdate:     s.requestPodUpdate,
 		BootTokens:           s.tokens,
@@ -4593,35 +4624,36 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
 			return noPluginInstall(ctx, cfg, s.backends, c)
 		},
-		Backend:            s.backends,
-		Stopping:           s.stopping,
-		Drained:            s.draining,
-		Decisions:          s.decided,
-		Log:                s.log,
-		Pool:               st.Pool(),
-		StateTransactions:  st.Pool(),
-		Handlers:           handlers,
-		PrepareRepository:  prepare,
-		RepositoryUnread:   unread,
-		AwaitRecovery:      await,
-		Record:             records,
-		Dispatch:           client,
-		Tokens:             tokens,
-		Served:             p.repositories.servesRepository,
-		RepositoryRenames:  cfg.RepositoryRenames,
-		Serving:            p.repositories.serving,
-		GitHubAPI:          githubAPI,
-		Grants:             grants,
-		Releaser:           s.supervisor.deps.Runtime,
-		Trees:              st,
-		Experiments:        cfg.ExperimentsDeclared(),
-		ClaimReady:         claimReadyHook(keeper, claimReady),
-		HandoffCompleted:   handoffCompleted,
-		PromptAgents:       promptAgents(p.roleReferences),
-		CapabilityReported: s.capabilityReported,
-		RoleHoldersChanged: roleHoldersChanged,
-		ReleaseRecords:     st,
-		ClaimActivity:      st,
+		Backend:              s.backends,
+		Stopping:             s.stopping,
+		Drained:              s.draining,
+		Decisions:            s.decided,
+		Log:                  s.log,
+		Pool:                 st.Pool(),
+		StateTransactions:    st.Pool(),
+		Handlers:             handlers,
+		PrepareRepository:    prepare,
+		RepositoryUnread:     unread,
+		AwaitRecovery:        await,
+		Record:               records,
+		Dispatch:             client,
+		Tokens:               tokens,
+		RepositoryVisibility: visibility.read,
+		Served:               p.repositories.servesRepository,
+		RepositoryRenames:    cfg.RepositoryRenames,
+		Serving:              p.repositories.serving,
+		GitHubAPI:            githubAPI,
+		Grants:               grants,
+		Releaser:             s.supervisor.deps.Runtime,
+		Trees:                st,
+		Experiments:          cfg.ExperimentsDeclared(),
+		ClaimReady:           claimReadyHook(keeper, claimReady),
+		HandoffCompleted:     handoffCompleted,
+		PromptAgents:         promptAgents(p.roleReferences),
+		CapabilityReported:   s.capabilityReported,
+		RoleHoldersChanged:   roleHoldersChanged,
+		ReleaseRecords:       st,
+		ClaimActivity:        st,
 		// Three test seams alone (overrides.gateRegistrationRead, overrides.statusWriteRead,
 		// overrides.afterSignOffStatusWrite); nil in production.
 		GateRegistrationRead:    p.gateRegistrationRead,
@@ -5085,6 +5117,19 @@ func (s projectRecords) Enqueue(ctx context.Context, tx pgx.Tx, row record.Outbo
 	}
 	s.wakeOnCommit(ctx, row)
 	return nil
+}
+
+// GiveUpGoneKeptReview gives up a kept review GitHub reports gone (record.Store's) and, where a
+// notice counted the give-up, wakes the project's controller-notice lane once the recording
+// commits, as a consumer's give-up wakes it (intake's wakeOnGiveUps, ConsumerSpec.WakeOutbox,
+// which is the same wake): the notice is a row the recording wrote, and without the wake it would
+// wait for the lane's sweep, every outboxLease.
+func (s projectRecords) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (record.IntakeFailure, bool, error) {
+	given, ok, err := s.Store.GiveUpGoneKeptReview(ctx, tx, id, lastError, now)
+	if err == nil && ok && given.NoticeID != 0 {
+		s.wakeOnCommit(ctx, record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: s.project})
+	}
+	return given, ok, err
 }
 
 // EnqueueStart wakes the row's lane as Enqueue does: a phase worker's start is written through

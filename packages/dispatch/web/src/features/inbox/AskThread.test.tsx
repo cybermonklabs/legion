@@ -370,6 +370,32 @@ async function pressReply(view: RenderResult, text: string): Promise<void> {
   await user.click(view.getByRole("button", { name: "Reply" }));
 }
 
+// A reply goes as the reader wrote it, so the indented code it opens with stays code, and its
+// landing lets the ask's draft go, since the draft is the very text it sent. A box of whitespace
+// alone sends nothing.
+test("a reply goes as written and its landing empties the box, and whitespace alone sends nothing", async () => {
+  const posted = answerIssueComments().mockImplementation(async (_issueKey, input) => ({
+    ...reply,
+    body: input.body ?? "",
+  }));
+  const client = signedInClient();
+  const view = render(replyPage(client));
+  const box = () => view.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+  try {
+    await pressReply(view, " \n\t\n ");
+    await userEvent.setup().clear(box());
+    await pressReply(view, "\n    code\n1) b  \n");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls.map(([issueKey, input]) => [issueKey, input])).toEqual([
+      ["CORE-1", { ask_id: "ask-1", body: "\n    code\n1) b  \n" }],
+    ]);
+    await waitFor(() => expect(box().value).toBe(""));
+  } finally {
+    view.unmount();
+    writesOf(client).clear();
+  }
+});
+
 // A reply a reload interrupted before any request of it went out reached nothing: the composer
 // drawn for its ask after the reload says it was not sent, as plain text, beside one Pending
 // changes row of the same write with no alert of its own, and its Retry sends it under its key,
@@ -475,6 +501,49 @@ test("unknown outcome: a reply a reload interrupted after its request went out s
     await waitFor(() => expect(screen.queryByText(S3_REPLY)).toBeNull());
     expect(screen.queryByTestId("pending-writes")).toBeNull();
     expect(writes.rows()).toEqual([]);
+  } finally {
+    second.unmount();
+    writes.clear();
+  }
+});
+
+// The build before this one sent a reply trimmed, so a reply it kept carries the reader's draft
+// trimmed. A reload of this build that lands its Retry lets the draft go all the same: the draft
+// and the text sent are each read without whitespace at their ends.
+test("a reply the build before kept, which it sent trimmed, lets its draft go once its Retry lands", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const before = signedInClient();
+  const first = render(replyPage(before));
+  const draft = "Shipped on Friday.\n";
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await pressReply(first, draft);
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    key = posted.mock.calls[0]?.[2].key ?? "";
+    const own = keptWriteOf(key);
+    const request = own.request as { body: CreateCommentInput };
+    kept = { ...own, request: { ...request, body: { ...request.body, body: draft.trim() } } };
+  } finally {
+    first.unmount();
+    writesOf(before).clear();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  const second = render(replyPage(client));
+  try {
+    const note = await screen.findByText(S3_REPLY);
+    const field = screen.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+    expect(field.value).toBe(draft);
+    const landed = Promise.withResolvers<Comment>();
+    posted.mockImplementation(() => landed.promise);
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+    expect(posted.mock.calls[1]?.[1]).toEqual({ ask_id: "ask-1", body: draft.trim() });
+    await act(async () => landed.resolve({ ...reply, body: draft.trim() }));
+    await waitFor(() => expect(field.value).toBe(""));
   } finally {
     second.unmount();
     writes.clear();

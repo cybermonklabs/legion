@@ -1,8 +1,6 @@
 package api
 
 import (
-	"log/slog"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -41,7 +39,7 @@ func registerUnguardedReplacements(registry *metrics.Registry) *metrics.Counter 
 // its line names its document.
 func (s *server) noteUnguardedReplacement(artifact model.Artifact) {
 	s.unguardedReplacements.Inc()
-	slog.Info(unguardedReplacementMessage, "artifact", artifact.ID, "document", artifact.RefKey)
+	s.log().Info(unguardedReplacementMessage, "artifact", artifact.ID, "document", artifact.RefKey)
 }
 
 // A file's or a picture's upload over one that already exists names the token of the version it
@@ -74,5 +72,5 @@ func registerUnguardedFileReplacements(registry *metrics.Registry) *metrics.Coun
 // noteUnguardedReplacement does.
 func (s *server) noteUnguardedFileReplacement(artifact model.Artifact) {
 	s.unguardedFileReplacements.Inc()
-	slog.Info(unguardedFileReplacementMessage, "artifact", artifact.ID, "file", artifact.RefKey)
+	s.log().Info(unguardedFileReplacementMessage, "artifact", artifact.ID, "file", artifact.RefKey)
 }

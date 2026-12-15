@@ -37,23 +37,22 @@
 #             upstream's are one string, and a built row's digest is the one its build pushed.
 #             Every consumer names this digest.
 #
-# To add an image: add its row and push. ci.yaml's ci-images job copies the rows the package
-# does not hold yet, and then reads the package, which is the half of the gate that answers for
-# it. That job is the one copy path, and it runs on every event ci.yaml runs on. The gate refuses
-# a consumer that names anything but a digest this file holds.
+# To add an image: add its row, then dispatch .github/workflows/image-publish.yaml on that branch.
+# Its ci-images job copies the rows the package does not hold yet; pushes to main run the same
+# copy. CI's package-mode gate reads the package, and its tree-mode gate refuses a consumer that
+# names anything but a digest this file holds.
 #
 # To add an image this repository builds rather than copies, or to change one, push its build
-# recipe first: the push that changes any part of the recipe (rule 10 of check-ci-images.sh says
-# what the recipe holds) builds the image and lands it in the package, and a later push adds the
-# row, or moves its `digest:`, onto what that build pushed, for the reason the two commits below are two.
+# recipe first, then dispatch image-publish.yaml on that branch. Rule 10 of check-ci-images.sh
+# says what the recipe holds. The workflow builds the image and pushes it into the package.
+# A later push adds the row, or moves its `digest:`, onto what that build pushed.
 #
 # To move an image to a new version, push two commits. The first adds the new version's row and
-# leaves every consumer on the row it has, so the ci-images job of that run copies the new
-# digest while nothing pulls it yet. The second moves the pin (.bun-version, or
-# worker.Dockerfile's ARG GO_VERSION) and every FROM onto that row, and deletes the row they
-# left; a consumer job of that run pulls a digest the package already holds. One commit holding
-# both would race its own copy: a consumer job waits on the `changes` job alone, so it can pull
-# the new digest while the ci-images job of the same run is still copying it.
+# leaves every consumer on the row it has. Dispatch image-publish.yaml to copy the new digest
+# while nothing pulls it yet. The second moves the pin (.bun-version, or worker.Dockerfile's
+# ARG GO_VERSION) and every FROM onto that row, and deletes the row they left.
+# A consumer then pulls a digest the package already holds: CI's tests do not publish images,
+# so a row or consumer that reaches an unpublished digest cannot pass the package-mode gate.
 # .github/scripts/check-ci-images.sh admits the extra row for that reason. It asks for one row
 # at each pin, and refuses no row beside it.
 #
@@ -230,18 +229,18 @@ images:
   # every shell file the change adds or edits with ShellCheck at error severity", in
   # .github/workflows/ci-job-lint.yaml, and the quality report's ShellCheck runs it too, through
   # `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`.
-  # rhysd publishes it, and with sqruff and squawk it is one of the three images of this file a
-  # step runs as a command rather than a service, a base or a builder. It carries the shellcheck
+  # rhysd publishes it, and with sqruff and squawk it is one of the three images of this file run
+  # as a command rather than a service, a base or a builder. It carries the shellcheck
   # actionlint hands each inline `run:` body, 0.11.0 in this image, so the shellcheck version CI
   # runs moves only when this row does.
   - upstream: docker.io/rhysd/actionlint:1.7.12
     tag: actionlint-1.7.12-b1934ee5
     digest: sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
 
-  # sqruff 0.44.0, the SQL linter of the quality report (tools/quality), which the lint job runs:
+  # sqruff 0.44.0, the SQL linter of the quality report (tools/quality):
   # `tools/quality/internal/tools/sqruff.go#SqruffImage` names this copy by digest. quarylabs
   # publishes it on ghcr.io for linux/amd64 and linux/arm64, and its entrypoint is sqruff. With
-  # actionlint and squawk, one of the three images of this file a step runs as a command.
+  # actionlint and squawk, one of the three images of this file run as a command.
   - upstream: ghcr.io/quarylabs/sqruff:v0.44.0
     tag: sqruff-v0.44.0-15cd95b8
     digest: sha256:15cd95b80257f7561f3382c8d08333de5992ec99ddfb0d079f51e630bfef3639
@@ -249,7 +248,7 @@ images:
   # Squawk 2.75.0, the PostgreSQL migration linter the envoy-go-build job runs over each migration
   # a change adds under a migrations directory of packages/envoy, with the repository's .squawk.toml.
   # sbdchd publishes it on ghcr.io for linux/amd64 alone, and its entrypoint is squawk. With
-  # actionlint and sqruff, one of the three images of this file a step runs as a command.
+  # actionlint and sqruff, one of the three images of this file run as a command.
   - upstream: ghcr.io/sbdchd/squawk:2.75.0
     tag: squawk-2.75.0-5c1fddee
     digest: sha256:5c1fddeee26b652888ab773080539962ee39376a40b427be50109d973d167261
@@ -288,10 +287,10 @@ images:
     tag: playwright-v1.64.1-noble-2f05f8a7
     digest: sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
 
-  # The browser image this repository builds from the row above: ci.yaml's browser-image job
-  # calls .github/workflows/ci-image-build.yaml, which builds and pushes it, and nothing copies
-  # it. Every CI job that can launch WebKit or Firefox runs in
-  # it, pinned at this digest by each `.github/workflows/dispatch-browser.yaml#container:`.
+  # The browser image this repository builds from the row above: image-publish.yaml's
+  # browser-image job calls .github/workflows/ci-image-build.yaml to build and push it.
+  # Nothing copies it. Every CI job that can launch WebKit or Firefox runs in it, pinned at
+  # this digest by ci.yaml's test-browser and dispatch-browser.yaml's container jobs.
   - built: .github/docker/browser.Dockerfile
     tag: browser-16a42335
     digest: sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c

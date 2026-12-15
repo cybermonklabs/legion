@@ -636,10 +636,8 @@ app_key_left() {
 # of the run's own key file the daemon will run, so no environment of the operator's stands
 # between what this check proves and what the daemon loads; GraphQL's viewer under an
 # installation's token names the bot, and GET /apps/<slug> must answer the App's id and the write
-# permission the role's work needs (the implement App's contents, the review App's checks), which
-# refuses an App that lacks it. Legion's own two Apps each hold both at write (GitHub's GET
-# /apps/<slug> answered contents and checks at write for legion-implementer and legion-reviewer),
-# so the id is what tells those two apart. Under the proxy route (github_apps_proxy,
+# permission the role's work needs: contents for implement and pull_requests for review.
+# Under the proxy route (github_apps_proxy,
 # set by write_github_apps --proxy) lib/app-logins.ts runs inside an `agent-secrets` run of the
 # write profile narrowed to that repository, as the caller's daemon runs inside one: the
 # placeholder each token_command's nested run prints works only through such a run's proxy, which

@@ -12,6 +12,7 @@ import {
 } from "../../lib/inbox-open-paint";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { WHOLE_TEXT } from "./task-comments";
 
 beforeAll(warmMarkdownRenderer);
 // Each case renders as it would for an Inbox open that is waiting for its paint.
@@ -39,7 +40,10 @@ test("an image-only Inbox body renews the real text block when its image fails",
   }));
   const view = renderWithQueries(
     <InboxOpenPaintScope threadId="thread-1">
-      <MarkdownBody markdown="![shot.png](dispatch://CORE-1/artifact/shot-png@v1)" />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown="![shot.png](dispatch://CORE-1/artifact/shot-png@v1)"
+      />
     </InboxOpenPaintScope>
   );
   try {
@@ -79,7 +83,10 @@ test("a version-less image keeps eligibility pending until its existing metadata
   const summary = spyOn(api, "getIssueSummary").mockReturnValue(answer.promise);
   const view = renderWithQueries(
     <InboxOpenPaintScope threadId="thread-1">
-      <MarkdownBody markdown="![shot.png](dispatch://CORE-1/artifact/shot-png)" />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown="![shot.png](dispatch://CORE-1/artifact/shot-png)"
+      />
     </InboxOpenPaintScope>
   );
   try {
@@ -130,7 +137,7 @@ const PICTURE = "![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
 function pictureBody(markdown: string) {
   return (
     <InboxOpenPaintScope threadId="thread-1">
-      <MarkdownBody markdown={markdown} preservePaintedNodes />
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} preservePaintedNodes />
     </InboxOpenPaintScope>
   );
 }
@@ -274,7 +281,7 @@ test("a refresh of a replacing body holding a picture while no open waits writes
   const restore = onDispatchPage();
   const draw = (markdown: string) => (
     <InboxOpenPaintScope threadId="thread-1">
-      <MarkdownBody markdown={markdown} />
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
     </InboxOpenPaintScope>
   );
   const view = renderWithQueries(draw(`Opening words.\n\n${PICTURE}`));

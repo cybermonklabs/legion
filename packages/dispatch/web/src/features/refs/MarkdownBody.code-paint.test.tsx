@@ -7,6 +7,7 @@ import { resetCodeHighlighting } from "./code-highlighting";
 import type { HighlightReply, HighlightRequest } from "./code-highlighting.worker";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { WHOLE_TEXT } from "./task-comments";
 
 /** A highlighter worker that colours each block whole as soon as it is asked, so a block's
  *  coloured clone replaces it while the open that renewed it still waits. */
@@ -51,7 +52,7 @@ afterEach(() => {
 
 const body = (threadId: string | undefined) => (
   <InboxOpenPaintScope threadId={threadId}>
-    <MarkdownBody markdown={CODE} />
+    <MarkdownBody taskComments={WHOLE_TEXT} markdown={CODE} />
   </InboxOpenPaintScope>
 );
 

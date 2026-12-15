@@ -728,7 +728,8 @@ const NOT_REVIEWS = ["unreadable", "unmarked"];
 
 /** askgate: AskGate (the pi-envoy plugin's review of each gated Dispatch write) on a seeded issue
  * whose one comment is the person's. The run's label is its profile: `off` was built with
- * `{"askgate":{"enabled":false}}` in its envoy.json, every other label leaves the gate on. The
+ * `{"askgate":{"enabled":false}}` in its envoy.json and every other label with
+ * `{"askgate":{"enabled":true}}`. The
  * run's name names its case (its agent sees no file that does). The row's scenario is
  * `askgate:<case>`, so the counts are per case. A gate entry with
  * outcome `unreadable` is a refusal before any model call, of a command the gate cannot read (a

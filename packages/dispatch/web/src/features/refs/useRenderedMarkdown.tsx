@@ -62,6 +62,7 @@ import {
 } from "./reconcile-markdown";
 import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./reference-host";
 import { buildDispatchReference } from "./routes";
+import type { TaskCommentScope } from "./task-comments";
 
 /** The anchor list of a body with no references: one shared value, so re-rendering such a body
  *  leaves the state untouched instead of committing a fresh empty array each time. */
@@ -124,14 +125,22 @@ function collectAskHosts(element: HTMLElement, parsed: ProseMirrorNode): readonl
 /** How a surface fills its element from the parsed document: `MarkdownBody` serializes the whole
  *  tree, `MarkdownPreview` one line of inline content. The serializer is the engine's: the
  *  schema's own, except that it writes a Dispatch picture as the placeholder a `DispatchPicture`
- *  portals into (`markdown-engine.ts`). */
+ *  portals into (`markdown-engine.ts`). `taskComments` says which of the tree's `<!-- -->` nodes
+ *  are the task form's comment, which every paint draws as nothing (`./task-comments.ts`). */
 export type PaintMarkdown = (
   element: HTMLElement,
   parsed: ProseMirrorNode,
-  serializer: DOMSerializer
+  serializer: DOMSerializer,
+  taskComments: TaskCommentScope
 ) => void;
 
 export interface RenderedMarkdown {
+  /** The references the element's portals were last drawn from, where the caller asked for them
+   *  (`tracksDrawnReferences`): the `references` of the paint that last set them, the pending
+   *  source's included, and undefined before the first. A caller whose references have changed
+   *  since has portals still to mount (`MarkdownBody`). Always undefined for a caller that did not
+   *  ask, so painting its body sets no state for it. */
+  drawnReferences: ReferenceLinking | undefined;
   /** The element holds literal source because the engine was unavailable, the engine refused
    *  the source, or the final retained paint failed during reconciliation. */
   isFallback: boolean;
@@ -154,13 +163,15 @@ export type DecorateMarkdown = (element: HTMLElement) => void;
 export type PaintMarkdownInSlices = (
   element: HTMLElement,
   parsed: ProseMirrorNode,
-  engine: MarkdownEngine
+  engine: MarkdownEngine,
+  taskComments: TaskCommentScope
 ) => Generator<SliceYield>;
 
 /** Builds a detached body in slices without touching the live element. */
 type BuildMarkdownInSlices = (
   parsed: ProseMirrorNode,
-  engine: MarkdownEngine
+  engine: MarkdownEngine,
+  taskComments: TaskCommentScope
 ) => Generator<undefined, HTMLElement>;
 
 /** How long one slice of off-page work may hold the page's thread before it hands it back. */
@@ -270,6 +281,10 @@ export type RenderedMarkdownOptions = {
   /** A selected Inbox body's native paint must follow its final attachment and portal commit. */
   inboxOpenTiming?: string | undefined;
   onCompletedPaint?: (() => void) | undefined;
+  /** Whether to report the references each paint drew its portals from (`drawnReferences`), and,
+   *  when turned on, those of the last paint at once; off by default. Only a body on a page that
+   *  gathers its reads waits on it (`MarkdownBody`). */
+  tracksDrawnReferences?: boolean;
   /** The soft-break parse policy (`SoftBreaks`): `space`, the default, or `line`. */
   softBreaks?: SoftBreaks;
   /** The raw-HTML parse policy (`RawHtml`): `refuse`, the default, which keeps an HTML comment
@@ -280,6 +295,11 @@ export type RenderedMarkdownOptions = {
   /** What the link pass may link in the painted text (`ReferenceLinking`): what the surface's
    *  own reading of its source cites and what is known about it (`useTextReferences`). */
   references: ReferenceLinking;
+  /** Which `<!-- -->` nodes of the tree are the task form's comment (`TaskCommentScope`):
+   *  `WHOLE_TEXT` for a complete stored text and the producer's cut scope for a tree or text
+   *  cut out of one. A caller hands the same value while the cut is the same, since a new one
+   *  paints the body again. */
+  taskComments: TaskCommentScope;
 } & (
   | { readonly paintInSlices?: PaintMarkdownInSlices; readonly buildInSlices?: never }
   | { readonly paintInSlices?: never; readonly buildInSlices: BuildMarkdownInSlices }
@@ -648,6 +668,8 @@ export function useRenderedMarkdown(
     rawHtml = "refuse",
     references,
     softBreaks = "space",
+    tracksDrawnReferences = false,
+    taskComments,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
   const preserving = buildInSlices !== undefined;
@@ -655,9 +677,15 @@ export function useRenderedMarkdown(
   onRenderedRef.current = onRendered;
   const onCompletedPaintRef = useRef(onCompletedPaint);
   onCompletedPaintRef.current = onCompletedPaint;
+  const tracksDrawn = useRef(tracksDrawnReferences);
+  tracksDrawn.current = tracksDrawnReferences;
   const Card = useContext(TextAskCard);
   const host = useReferenceHost();
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
+  const [drawnReferences, setDrawnReferences] = useState<ReferenceLinking | undefined>(undefined);
+  /** The references the last paint drew its portals from, kept whether or not the caller asks
+   *  for them, so a caller that starts asking is told what is already drawn. */
+  const anchoredReferences = useRef<ReferenceLinking | undefined>(undefined);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
   const [isFallback, setIsFallback] = useState(false);
@@ -787,6 +815,8 @@ export function useRenderedMarkdown(
     function setAnchors(anchors: PortalAnchors): void {
       setReferenceAnchors(anchors.references);
       setPictureAnchors(anchors.pictures);
+      anchoredReferences.current = references;
+      if (tracksDrawn.current) setDrawnReferences(references);
     }
 
     function showSource(): PreparedPaint {
@@ -909,7 +939,7 @@ export function useRenderedMarkdown(
           releaseTheirPlace = keepTheReadersPlace(element);
         }
         if (replaceInSlices === undefined) {
-          paint(element, parsed, engine.serializer);
+          paint(element, parsed, engine.serializer, taskComments);
           painted.current = markdown;
           paintedTree.current = tree;
           finish();
@@ -917,13 +947,17 @@ export function useRenderedMarkdown(
         }
         setIsPending(true);
         let running = true;
-        const stop = paintAcrossTasks(replaceInSlices(element, parsed, engine), layoutBatch, () => {
-          running = false;
-          replacingPaint.current = undefined;
-          painted.current = markdown;
-          paintedTree.current = tree;
-          finish();
-        });
+        const stop = paintAcrossTasks(
+          replaceInSlices(element, parsed, engine, taskComments),
+          layoutBatch,
+          () => {
+            running = false;
+            replacingPaint.current = undefined;
+            painted.current = markdown;
+            paintedTree.current = tree;
+            finish();
+          }
+        );
         // The first slice runs immediately and can be the last one.
         if (running) {
           replacingPaint.current = () => {
@@ -950,9 +984,9 @@ export function useRenderedMarkdown(
             engine.parse(source, softBreaks, rawHtml)
           );
         const draft = inSlices
-          ? yield* retained.build(parsed, engine)
+          ? yield* retained.build(parsed, engine, taskComments)
           : document.createElement("div");
-        if (!inSlices) paint(draft, parsed, engine.serializer);
+        if (!inSlices) paint(draft, parsed, engine.serializer, taskComments);
         // Run the link pass on fresh nodes so it cannot empty a retained portal's host.
         const prepared = {
           asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(draft, askDocument),
@@ -1050,8 +1084,15 @@ export function useRenderedMarkdown(
     renewCompletedText,
     root,
     softBreaks,
+    taskComments,
     tree,
   ]);
+
+  // A caller can start asking with no new paint: a margin card keeps its body when its ask moves
+  // into Needs you (`MarginAskCard`), and that body's links are drawn already.
+  useLayoutEffect(() => {
+    if (tracksDrawnReferences) setDrawnReferences(anchoredReferences.current);
+  }, [tracksDrawnReferences]);
 
   // Every reference the element draws, each with the element that is it, goes to the page's one
   // copy handler while the element is on the page, which reads them with those of every other
@@ -1102,6 +1143,7 @@ export function useRenderedMarkdown(
   ]);
 
   return {
+    drawnReferences,
     isFallback,
     isPending,
     portals: [

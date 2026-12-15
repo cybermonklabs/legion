@@ -72,7 +72,7 @@ import {
 import { askBlockFacts, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { loadedEngine } from "../refs/markdown-engine";
 import type { DocumentOwner as ProjectDocument } from "../refs/routes";
-import { textSourceOf } from "../refs/text-references";
+import { askTextSource } from "../refs/text-references";
 import { AskFactsUnknown } from "./AskCard";
 import { decisionReadinessQuery, readinessNode, retirementOf } from "./decision-readiness";
 import {
@@ -1680,7 +1680,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
               <div className="mt-2" data-ask-question="" {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}>
                 {markdownText({
                   markdown: earlyForm.facts.question,
-                  source: textSourceOf("ask", decisionAsk.id, decisionAsk.issue_key),
+                  source: askTextSource(decisionAsk),
                   surface: "ask-card-question",
                   tree:
                     earlyForm.facts.question === decisionAsk.question

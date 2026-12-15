@@ -3,7 +3,6 @@ import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { waitFor } from "@testing-library/react";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { claimInboxOpenRenewal, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { TextAskBlockCard } from "../doc/AskBlockCard";
@@ -12,6 +11,7 @@ import { drawnSources } from "./drawn-sources";
 import { MarkdownBody } from "./MarkdownBody";
 import { TextAskCard } from "./markdown-cards";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -77,6 +77,7 @@ interface PaintProps {
   markdown: string;
   onRendered: () => void;
   preservePaintedNodes?: boolean;
+  taskComments: TaskCommentScope;
 }
 
 type PaintBody = (props: PaintProps) => ReactNode;
@@ -90,7 +91,7 @@ function mountPaint(
   const onRendered = (): void => {
     completed += 1;
   };
-  const props = { onRendered, ...paint };
+  const props = { onRendered, taskComments: WHOLE_TEXT, ...paint };
   const view = renderWithQueries(<Body markdown={markdown} {...props} />);
   const body = view.container.querySelector(".dispatch-markdown");
   if (!(body instanceof HTMLElement)) {
@@ -279,7 +280,7 @@ for (const [name, steps] of cases) {
 }
 
 /** A synthetic post-paint pass: drop directive lines and link WRAPME in painted text. */
-function MutatingBody({ markdown, onRendered, ...paint }: PaintProps): ReactNode {
+function MutatingBody({ markdown, onRendered, taskComments, ...paint }: PaintProps): ReactNode {
   const box = useRef<HTMLDivElement>(null);
   const mutate = useCallback(() => {
     const element = box.current;
@@ -310,6 +311,7 @@ function MutatingBody({ markdown, onRendered, ...paint }: PaintProps): ReactNode
   return (
     <div ref={box}>
       <MarkdownBody
+        taskComments={taskComments}
         markdown={markdown}
         onRendered={() => {
           mutate();
@@ -351,7 +353,7 @@ test("Inbox completion keeps the decision card's portal hosts and recorded optio
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <TextAskCard.Provider value={TextAskBlockCard}>
         <InboxOpenPaintScope threadId="thread-1">
-          <MarkdownBody markdown={source} preservePaintedNodes />
+          <MarkdownBody taskComments={WHOLE_TEXT} markdown={source} preservePaintedNodes />
         </InboxOpenPaintScope>
       </TextAskCard.Provider>
     </MemoryRouter>

@@ -3,6 +3,7 @@ package intake
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,12 +33,13 @@ func (l *factLocks) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndD
 
 // A repository the daemon hears carries far more GitHub events than Legion's own pull requests: other pull
 // requests opened and pushed to, their reviews and CI settlements, and every workflow its CI runs.
-// None of them can change a record, so each is acknowledged with no fact transaction, no fact lock
-// and no GitHub read: a pull request event on a branch that is no issue's, a review or a checks
-// settlement of a pull request the daemon does not record, and a run of any workflow, which wakes
-// nothing. Once the daemon records the pull request, the same review and settlement are applied
-// under the lock, the review's author's permission read first, and so is a pull request event on
-// an issue's branch.
+// A pull request event on a branch that is no issue's and a run of any workflow, which wakes
+// nothing, cannot change a record, so each is acknowledged with no fact transaction, no fact lock
+// and no GitHub read. A review or a checks settlement of a pull request the daemon does not record
+// is kept for the path that records it (kept.go): one fact transaction each, which writes its mark
+// and its kept row and runs no handler, and still no GitHub read. Once the daemon records the pull
+// request, the same review and settlement are applied under the lock, the review's author's
+// permission read first, and so is a pull request event on an issue's branch.
 func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -130,23 +132,29 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 		checksSubject = "notifications.github.sjawhar.legion.pr.42.checks"
 		runSubject    = "notifications.github.sjawhar.legion.workflow.ci_yaml.completed"
 	)
+	var kept int
 	for _, event := range []struct {
 		name, subject string
 		body          []byte
+		kept          bool
 	}{
-		{"a pull request opened on a branch that is no issue's", prSubject, onOtherBranch("pr-opened.json")},
-		{"a push to such a pull request", prSubject, onOtherBranch("pr-synchronized.json")},
-		{"a review of a pull request the daemon does not record", reviewSubject, capturedGitHubEnvelope(t, "review.json")},
-		{"a checks settlement of such a pull request", checksSubject, capturedGitHubEnvelope(t, "checks.json")},
-		{"a completed run of a workflow", runSubject, run("ci-run", ".github/workflows/ci.yaml")},
-		{"a completed run of a workflow that deploys", "notifications.github.sjawhar.legion.workflow.deploy_yaml.completed", run("deploy-run", ".github/workflows/deploy.yaml")},
+		{"a pull request opened on a branch that is no issue's", prSubject, onOtherBranch("pr-opened.json"), false},
+		{"a push to such a pull request", prSubject, onOtherBranch("pr-synchronized.json"), false},
+		{"a review of a pull request the daemon does not record", reviewSubject, capturedGitHubEnvelope(t, "review.json"), true},
+		{"a checks settlement of such a pull request", checksSubject, capturedGitHubEnvelope(t, "checks.json"), true},
+		{"a completed run of a workflow", runSubject, run("ci-run", ".github/workflows/ci.yaml"), false},
+		{"a completed run of a workflow that deploys", "notifications.github.sjawhar.legion.workflow.deploy_yaml.completed", run("deploy-run", ".github/workflows/deploy.yaml"), false},
 	} {
 		waitAcknowledged(t, stream, githubConsumerName(spec.Project), publishAt(t, js, event.subject, event.body))
-		if taken := locks.taken.Load(); taken != 0 {
-			t.Fatalf("%s took the fact lock %d times, want never", event.name, taken)
+		if event.kept {
+			kept++
 		}
-		if processed, writes := processedEvents(t, pool), writeCount(t, pool); processed != 0 || writes != 0 {
-			t.Fatalf("%s left %d processed events and %d handler writes, want none: no transaction was to open", event.name, processed, writes)
+		if taken := locks.taken.Load(); taken != int64(kept) {
+			t.Fatalf("%s: the fact lock was taken %d times, want %d: once for each fact kept", event.name, taken, kept)
+		}
+		if processed, writes := processedEvents(t, pool), writeCount(t, pool); processed != kept || writes != 0 {
+			t.Fatalf("%s left %d processed events and %d handler writes, want %d and none: only a kept fact opens a transaction, and it runs no handler",
+				event.name, processed, writes, kept)
 		}
 	}
 	mu.Lock()
@@ -164,12 +172,28 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 		{"its checks settlement", checksSubject, capturedGitHubEnvelope(t, "checks.json")},
 		{"a pull request opened on an issue's branch", prSubject, capturedGitHubEnvelope(t, "pr-opened.json")},
 	} {
-		waitAcknowledged(t, stream, githubConsumerName(spec.Project), publishAt(t, js, event.subject, event.body))
-		if taken := locks.taken.Load(); taken != int64(i+1) {
-			t.Fatalf("after %s the fact lock was taken %d times, want %d: once for each event a record takes", event.name, taken, i+1)
+		// Each is published under the id of its first publication, which the kept fact marked, so
+		// the review and the settlement go under ids of their own here (factID: the dedupe_key of a
+		// webhook delivery, the event_id otherwise).
+		var envelope map[string]any
+		if err := json.Unmarshal(event.body, &envelope); err != nil {
+			t.Fatalf("%s: decode its envelope: %v", event.name, err)
 		}
-		if processed, writes := processedEvents(t, pool), writeCount(t, pool); processed != i+1 || writes != i+1 {
-			t.Fatalf("after %s, %d processed events and %d handler writes, want %d of each", event.name, processed, writes, i+1)
+		for _, key := range []string{"event_id", "dedupe_key", "source_event_id"} {
+			if value, ok := envelope[key].(string); ok {
+				envelope[key] = strings.Replace(value, "github.", "github.recorded-", 1) + "-recorded"
+			}
+		}
+		body, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitAcknowledged(t, stream, githubConsumerName(spec.Project), publishAt(t, js, event.subject, body))
+		if taken := locks.taken.Load(); taken != int64(kept+i+1) {
+			t.Fatalf("after %s the fact lock was taken %d times, want %d: once for each event a record takes", event.name, taken, kept+i+1)
+		}
+		if processed, writes := processedEvents(t, pool), writeCount(t, pool); processed != kept+i+1 || writes != i+1 {
+			t.Fatalf("after %s, %d processed events and %d handler writes, want %d and %d", event.name, processed, writes, kept+i+1, i+1)
 		}
 	}
 	mu.Lock()
