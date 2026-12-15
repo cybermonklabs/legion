@@ -765,6 +765,32 @@ want(
   ],
   ["same", "differs", "differs"]
 );
+// Plan v250: on a line of markers where CommonMark starts the outer item and reads the inner
+// marker as a word of that item (`- -`, `1. -`), as in `f4-quoted` and `dash-chain`, each key and
+// typed stage acts on the two readings, the item's words (`2. C` under `- -`) in the run. A lost
+// word, a word the editor holds otherwise, an item after the run that moves, an editor that holds
+// a word but no marker there, and one that holds the line as items (the f3 lifts) still differ.
+const f4Quoted = "> - b\n>   1. -";
+const dashChain = "- A\n  - -\n    2. C";
+const dashTyped = { afterTyping: true, beforeKey: dashChain, beforeTyping: { caret: 6, text: "- A\n- - \n  2. C" }, scope: "mid-line", typing: typedKeys } as const;
+const f3Dashes = "- Alpha\n  - - \n      - Bravo";
+want(
+  "2 plan v250: the inner marker a word of the item CommonMark finds on the line, f4-quoted and dash-chain",
+  [
+    classOf({ beforeKey: f4Quoted, box: "> - b\n> 1. - ", editor: "> * b\n>\n>   1.\n>   2. \\-\n", scope: "mid-line" }),
+    classOf({ afterTyping: true, beforeKey: f4Quoted, beforeTyping: { caret: 11, text: "> - b\n> 1. - " }, box: "> - b\n> 1. Zed\n>\n>    - ", editor: "> * b\n>\n>   1.\n>   2. Zed-\n", scope: "mid-line", typing: typedKeys }),
+    classOf({ beforeKey: f4Quoted, box: "> - b\n> 1. - ", editor: "> * b\n> * \\-\n", key: "Shift-Tab" }),
+    classOf({ beforeKey: dashChain, box: "- A\n- \n  - -\n    2. C", editor: "* A\n* * \\- 2. C\n" }),
+    classOf({ ...dashTyped, box: "- A\n- Zed\n\n  - \n  2. C", editor: "* A\n\n  *\n  * Zed- 2. C\n" }),
+    classOf({ beforeKey: f4Quoted, box: "> - \n> 1. - ", editor: "> * b\n>\n>   1.\n>   2. \\-\n", scope: "mid-line" }),
+    classOf({ ...dashTyped, box: "- A\n- Zed\n\n  - \n  2. ", editor: "* A\n\n  *\n  * Zed- 2. C\n" }),
+    classOf({ ...dashTyped, box: "- A\n- Zed\n\n  - \n  2. C", editor: "* A\n\n  *\n  * Zed- 2. D\n" }),
+    classOf({ beforeKey: `${dashChain}\n- D`, box: "- A\n- - \n  2. C\n  - D", editor: "* A\n* \\- 2. C\n* D\n", key: "Shift-Tab" }),
+    classOf({ ...dashTyped, box: "- A\n- Zed\n\n  - \n  2. C", editor: "* A\n\n  *\n  * Zed x 2. C\n" }),
+    classOf({ afterTyping: true, beforeKey: f3Dashes, beforeTyping: { caret: 10, text: "- Alpha\n- - \n    - Bravo" }, box: "- Alpha\n- Zed\n\n  - \n    - Bravo", editor: "* Alpha\n\n  *\n  * Zed\n    * * Bravo\n", scope: "mid-line", typing: typedKeys }),
+  ],
+  ["tab-empty-under-words", "tab-empty-under-words", "tab-empty-under-words", "tab-empty-under-words", "tab-empty-under-words", "differs", "differs", "differs", "differs", "differs", "differs"]
+);
 want(
   "2 spec v72 later-item boundary: Tab on Charlie must not also move Delta",
   classOf({
@@ -3636,8 +3662,8 @@ want("P v128 the end-of-words key of case 296348, whose new line holds the moved
 ), undefined);
 // Plan v140: at the start of an item's words the key writes a new empty item above and the split
 // item's own line keeps its bytes, a tab after its marker included, with the caret before its
-// words; no padding was written there, so the column rule does not apply. A line the key did
-// rewrite is still held to it.
+// words; no padding was written there, so the line holds its column as kept (as the link's `[`
+// row below). A line the key did rewrite is still held to the padding rule.
 for (const [text, caret, after] of [
   ["9. a\n   -\t[ ] b\n\n        kid", 8, "9. a\n   - [ ] \n   -\t[ ] b\n\n        kid"],
   ["-   a\n    -\tb\n\n        kid", 10, "-   a\n\n    - \n    -\tb\n\n        kid"],
@@ -3649,7 +3675,7 @@ for (const [text, caret, after] of [
     actual,
     splitColumnKept(text, caret, after, edit?.caret ?? -1, parse),
     typeof splitColumnKept(text, caret, rewritten, (edit?.caret ?? -1) + 1, parse),
-  ], [after, undefined, "boolean"]);
+  ], [after, true, "boolean"]);
 }
 for (const [name, text, caret] of [
   ["I-code-blank", "- a ```x\n   y``` z", 11],
