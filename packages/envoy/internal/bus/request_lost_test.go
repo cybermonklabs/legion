@@ -1313,11 +1313,12 @@ const flushAfterDropWindow = 30 * time.Second
 // reconnects waits for the connection, which a caller that holds a lock across the request
 // (WithLockHeld) would wait for with that lock held. The loss does not match
 // nats.ErrConnectionClosed, which the listener's self-health and the KV watcher read as a
-// connection closed for good. Each row holds its request at its flush (pausedFlushClock) until the
-// hold has withheld the server's answer to it, so the publish reached the server; it then cuts the
-// link and refuses every redial (ReplyHold.Cut), waits for the connection to read RECONNECTING,
-// and lets the flush go. The request must answer before its own window, flushAfterDropWindow,
-// ends; every other wait is the test's own deadline (testwait).
+// connection closed for good. The rows are the three requests (confirmedRequestForms) and the
+// stored read again under its caller's lock (WithLockHeld). Each row holds its request at its
+// flush (pausedFlushClock) until the hold has withheld the server's answer to it, so the publish
+// reached the server; it then cuts the link and refuses every redial (ReplyHold.Cut), waits for
+// the connection to read RECONNECTING, and lets the flush go. The request must answer before its
+// own window, flushAfterDropWindow, ends; every other wait is the test's own deadline (testwait).
 //
 // The negative controls are publishConfirmedOn flushing under the caller's context alone, not
 // under the watch of its connection, where each row's flush waits out its window for a reconnect
@@ -1325,14 +1326,80 @@ const flushAfterDropWindow = 30 * time.Second
 // flush the watch ended; each row fails at its check of the answer.
 func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *testing.T) {
 	t.Parallel()
-	const session = "ses_flush_after_drop"
-	for _, form := range []struct {
-		name string
-		// prefix is the subject of the request whose answer the hold withholds.
-		prefix string
-		setUp  func(t *testing.T, owner *Client)
-		call   func(ctx context.Context, client *Client) error
-	}{
+	forms := confirmedRequestForms("ses_flush_after_drop")
+	// The stored read again, as cmd/listener's kept-role sweep makes it across a role's keep guard:
+	// under its caller's lock (WithLockHeld).
+	locked := forms[0]
+	locked.name, locked.mark = "stored read under its caller's lock", WithLockHeld
+	for _, form := range append(forms, locked) {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			owner, err := ConnectOwningStream([]string{uri})
+			if err != nil {
+				t.Fatalf("connect the stream's owner: %v", err)
+			}
+			t.Cleanup(owner.Close)
+			form.setUp(t, owner)
+			hold := testnats.StartReplyHold(t, uri)
+			gate := &pausedFlushClock{Clock: clock.Real(), entered: make(chan struct{}), release: make(chan struct{})}
+			client, err := Connect([]string{hold.URL()}, WithWindowClock(gate), WithStreamSubjectsRefresh(time.Hour))
+			if err != nil {
+				t.Fatalf("connect through the hold: %v", err)
+			}
+			t.Cleanup(client.Close)
+			t.Cleanup(gate.unblock)
+			conn := client.Connection()
+			held := hold.Hold(form.prefix)
+			ctx, cancel := context.WithTimeout(form.marked(context.Background()), flushAfterDropWindow)
+			defer cancel()
+			gate.armed.Store(true)
+			answers := make(chan error, 1)
+			go func() { answers <- form.call(ctx, client) }()
+			testwait.Receive(t, "the request's flush", gate.entered)
+			testwait.Receive(t, "the hold's withholding of the server's answer to the request", held.Withheld())
+			hold.Cut()
+			t.Cleanup(hold.Restore)
+			testwait.Until(t, "the connection to read RECONNECTING once the hold was cut (the last read is its status)", func() (nats.Status, bool) {
+				status := conn.Status()
+				return status, status == nats.RECONNECTING
+			})
+			gate.unblock()
+			got := testwait.Receive(t, "the request's answer", answers)
+			if !errors.Is(got, ErrRequestLostWithConnection) || errors.Is(got, nats.ErrConnectionClosed) || RequestUnsent(got) || ctx.Err() != nil {
+				t.Fatalf("a request whose flush followed the drop answered %v (its window ended: %v), want ErrRequestLostWithConnection, sent, and not nats.ErrConnectionClosed, before its window ended", got, ctx.Err())
+			}
+		})
+	}
+}
+
+// confirmedRequestForm is one of the requests whose publish a flush confirms (publishConfirmedOn),
+// as the rows above and below make it.
+type confirmedRequestForm struct {
+	name string
+	// prefix is the subject the request is sent on, whose answer a hold can withhold.
+	prefix string
+	setUp  func(t *testing.T, owner *Client)
+	call   func(ctx context.Context, client *Client) error
+	// retries is whether the call makes its request again once its connection is back, after its
+	// request answered that it sent nothing (sentNothingWhileDown); a stored forward answers that.
+	retries bool
+	// mark, when set, marks the request's context, as a caller that holds a lock across it does.
+	mark func(context.Context) context.Context
+}
+
+// marked is ctx as the form's caller marks it.
+func (f confirmedRequestForm) marked(ctx context.Context) context.Context {
+	if f.mark == nil {
+		return ctx
+	}
+	return f.mark(ctx)
+}
+
+// confirmedRequestForms are the three requests whose publish a flush confirms: a stored read, a
+// stored forward to session's agent subject and a core request.
+func confirmedRequestForms(session string) []confirmedRequestForm {
+	return []confirmedRequestForm{
 		{
 			name:   "stored read",
 			prefix: storedMessageAPI,
@@ -1345,6 +1412,7 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 				_, err := client.LastStoredMessage(ctx, KeptRoleSubject("flush-after-drop"))
 				return err
 			},
+			retries: true,
 		},
 		{
 			name:   "stored forward",
@@ -1377,8 +1445,29 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 				_, err := client.RequestCore(ctx, "notifications.test.flush-after-drop", client.Connection().NewInbox(), nil)
 				return err
 			},
+			retries: true,
 		},
-	} {
+	}
+}
+
+// A confirmed request whose connection is lost after the watch of it was taken and before its
+// publish sends nothing under that watch: its publish and its flush run under the context the
+// watch ends at the loss (publishConfirmedOn), so the request answers as one whose connection was
+// lost before its send (unsentAtLoss), even where the connection is back by its publish, and not
+// as one sent on the connection that came back. A request (requestConfirmed, RequestCore) then
+// makes itself again on that connection and answers its reply; a stored forward answers that it
+// sent nothing (ErrReconnecting), which its caller reads as a forward not known to have left the
+// process. Each row holds the request as its confirmed publish begins (beforeConfirmedPublish),
+// drops the connection through the hold, waits for the client to reconnect, and lets the request
+// go once the watch has ended. The request must answer before its own window,
+// flushAfterDropWindow, ends; every other wait is the test's own deadline (testwait).
+//
+// The negative control is publishConfirmedOn making the publish under the caller's context rather
+// than the watch's: the request is sent on the connection that came back and answers the loss,
+// sent, which each row fails on.
+func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnderThatWatch(t *testing.T) {
+	t.Parallel()
+	for _, form := range confirmedRequestForms("ses_lost_before_publish") {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
@@ -1389,32 +1478,49 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 			t.Cleanup(owner.Close)
 			form.setUp(t, owner)
 			hold := testnats.StartReplyHold(t, uri)
-			gate := &pausedFlushClock{Clock: clock.Real(), entered: make(chan struct{}), release: make(chan struct{})}
-			client, err := Connect([]string{hold.URL()}, WithWindowClock(gate), WithStreamSubjectsRefresh(time.Hour))
+			client, err := Connect([]string{hold.URL()}, WithStreamSubjectsRefresh(time.Hour))
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}
 			t.Cleanup(client.Close)
-			t.Cleanup(gate.unblock)
 			conn := client.Connection()
-			held := hold.Hold(form.prefix)
+			entered, release := make(chan struct{}), make(chan struct{})
+			var first, released sync.Once
+			letGo := func() { released.Do(func() { close(release) }) }
+			t.Cleanup(letGo)
+			begins := func(watched context.Context) {
+				held := false
+				first.Do(func() { held = true })
+				if !held {
+					return
+				}
+				close(entered)
+				<-release
+				<-watched.Done()
+			}
+			client.beforeConfirmedPublish.Store(&begins)
+			t.Cleanup(func() { client.beforeConfirmedPublish.Store(nil) })
+			reconnects := conn.Stats().Reconnects
 			ctx, cancel := context.WithTimeout(context.Background(), flushAfterDropWindow)
 			defer cancel()
-			gate.armed.Store(true)
 			answers := make(chan error, 1)
 			go func() { answers <- form.call(ctx, client) }()
-			testwait.Receive(t, "the request's flush", gate.entered)
-			testwait.Receive(t, "the hold's withholding of the server's answer to the request", held.Withheld())
-			hold.Cut()
-			t.Cleanup(hold.Restore)
-			testwait.Until(t, "the connection to read RECONNECTING once the hold was cut (the last read is its status)", func() (nats.Status, bool) {
-				status := conn.Status()
-				return status, status == nats.RECONNECTING
+			testwait.Receive(t, "the request's confirmed publish to begin", entered)
+			hold.Drop()
+			testwait.Until(t, "the client to reconnect through the hold (the last read is its reconnect count)", func() (uint64, bool) {
+				count := conn.Stats().Reconnects
+				return count, count > reconnects && conn.IsConnected()
 			})
-			gate.unblock()
+			letGo()
 			got := testwait.Receive(t, "the request's answer", answers)
-			if !errors.Is(got, ErrRequestLostWithConnection) || errors.Is(got, nats.ErrConnectionClosed) || RequestUnsent(got) || ctx.Err() != nil {
-				t.Fatalf("a request whose flush followed the drop answered %v (its window ended: %v), want ErrRequestLostWithConnection, sent, and not nats.ErrConnectionClosed, before its window ended", got, ctx.Err())
+			if form.retries {
+				if got != nil || ctx.Err() != nil {
+					t.Fatalf("a request whose connection was lost before its publish answered %v (its window ended: %v), want its reply, the request made again on the connection that came back", got, ctx.Err())
+				}
+				return
+			}
+			if !(errors.Is(got, ErrReconnecting) || (errors.Is(got, ErrRequestLostWithConnection) && RequestUnsent(got))) || ctx.Err() != nil {
+				t.Fatalf("a forward whose connection was lost before its publish answered %v (its window ended: %v), want ErrReconnecting or the loss, unsent", got, ctx.Err())
 			}
 		})
 	}

@@ -735,6 +735,12 @@ type Client struct {
 	// outside tests: a row sets it to know each request waits for its reply before it holds a
 	// reconnect's handshake, or to keep each request there until the handshake is held.
 	replyWaitBegins atomic.Pointer[func()]
+	// beforeConfirmedPublish, when set, runs as a request's confirmed publish begins
+	// (publishConfirmedOn), once the watch of its connection is taken and before anything is read
+	// or sent, with watched, the context that watch ends at the connection's loss. It is nil
+	// outside tests: a row sets it to lose the connection, and let it come back, between the
+	// request's watch and its publish.
+	beforeConfirmedPublish atomic.Pointer[func(watched context.Context)]
 	// beforeCoreSendFlush and afterCoreSendFlush, when not nil, run on the goroutine of a send of the
 	// core subscription (sendCore), right before the flush that waits for the server's answer and
 	// right after it returns. They are nil outside tests: a test sets them
