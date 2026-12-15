@@ -863,7 +863,7 @@ func TestAReplaceOverEachPlaceOfEachSpanKindAnswersAsR2Says(t *testing.T) {
 	// One service and database for every row: each row, and the find its refusal names, writes a
 	// document of its own on an issue of its own, so no two share a document, a room or an issue's
 	// lock, and each reads back only its own. A service of each row's own cloned a database for
-	// each, 846 of the package's 2,135 clones in run 49384048764.
+	// each, 846 of the package's 2,133 clones in run 49384048764.
 	service, _ := newTestService(t)
 	for index, row := range replaceSpanRows() {
 		t.Run(fmt.Sprintf("%s, %s, %s, with %s", row.span, row.place, row.markup, row.mark), func(t *testing.T) {
