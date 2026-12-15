@@ -15,8 +15,8 @@ var BrowserLanes = [...]string{"full", "pull-request"}
 // stack of a browser leg starts.
 const PostgreSQLServerBinaries = "/usr/lib/postgresql/18/bin"
 
-// browserTools are the programs a browser leg runs from PATH beside the runner's tools, which
-// LEGION_RUNNER_TOOLS already holds.
+// browserTools are the programs a browser leg must find on PATH; a missing one is an error.
+// LEGION_RUNNER_TOOLS hashes all of them but weed and wget as well.
 var browserTools = [...]string{
 	"node", "openssl", "weed", "wget", "timeout", "setsid", "env",
 	"tee", "mkfifo", "awk", "tail", "cat", "tr", "cut", "basename",

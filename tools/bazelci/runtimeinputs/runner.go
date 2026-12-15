@@ -1,10 +1,10 @@
 // Package runtimeinputs projects the inputs that a CI job's results depend on outside the
 // repository into the values whose identities (inputidentity.Identity) key those results: the
 // runner's tools, with the bytes of each program and of each library the loader resolves for it,
-// Git's helpers and templates, GCC's named helpers and support files, and the files the runner's
-// python3 loads for PyYAML and libpq; and the images and settings of the job's services. No
-// connection coordinate is an input: no container id, hostname, port, network or address reaches a
-// value.
+// Git's helpers and templates, GCC's named helpers and support files, the files the runner's
+// python3 loads for PyYAML and libpq, and the PostgreSQL server programs installed off PATH; and
+// the images and settings of the job's services. No connection coordinate is an input: no
+// container id, hostname, port, network or address reaches a value.
 package runtimeinputs
 
 import (
@@ -27,18 +27,22 @@ import (
 
 // runnerTools are the programs whose bytes the runner's value holds, by the name each is run by:
 // the host programs that a census of the call sites found a test whose result may be reused
-// running, where no declared tool (bazel/tools/defs.bzl) supplies them. A test that starts running
-// another host program adds it here, or declares it as a tool.
+// running, where no declared tool (bazel/tools/defs.bzl) supplies them, and the ldd this code
+// runs. A test that starts running another host program adds it here, or declares it as a tool.
+// A program that is not on PATH is null, so a runner with it and one without it differ: a test that
+// skips where the program is missing (workspace_test without codegraph) reuses no result across the
+// two.
 var runnerTools = [...]string{
-	"ar", "as", "awk", "base64", "basename", "bash", "blkid", "bun", "busybox", "bwrap", "cat", "cc",
-	"changie", "chmod", "cksum", "cmp", "comm", "cp", "curl", "cut", "dash", "date", "dd", "diff",
-	"dirname", "docker", "du", "env", "false", "find", "flock", "gcc", "getconf", "getent", "gh",
-	"git", "go", "gofmt", "grep", "gzip", "head", "iconv", "id", "install", "jj", "jq", "kill", "ld",
-	"ln", "ls", "lscpu", "mkdir", "mkfifo", "mkfs.ext4", "mktemp", "mv", "nice", "nm", "node",
-	"nohup", "npm", "nproc", "od", "openssl", "paste", "patch", "perl", "pgrep", "pkg-config",
-	"pkill", "printenv", "ps", "python3", "quint", "readelf", "readlink", "realpath", "rm", "rmdir",
+	"ar", "as", "awk", "base64", "basename", "bash", "bazel", "blkid", "bun", "bunx", "busybox",
+	"bwrap", "cat", "cc", "changie", "chmod", "cksum", "cmp", "codegraph", "comm", "cp", "curl", "cut",
+	"dash", "date", "dd", "diff", "dirname", "docker", "du", "echo", "env", "false", "find", "flock",
+	"gcc", "getconf", "getent", "gh", "git", "go", "gofmt", "grep", "gzip", "head", "iconv", "id",
+	"initdb", "install", "jj", "jq", "kill", "ld", "ldd", "ln", "ls", "lscpu", "mkdir", "mkfifo",
+	"mkfs.ext4", "mktemp", "mv", "nice", "nm", "node", "nohup", "npm", "nproc", "od", "openssl",
+	"paste", "patch", "perl", "pg_config", "pg_dump", "pg_restore", "pgrep", "pkg-config", "pkill",
+	"printenv", "ps", "psql", "python3", "quint", "readelf", "readlink", "realpath", "rm", "rmdir",
 	"sed", "seq", "setpriv", "setsid", "sh", "sha256sum", "shasum", "sleep", "sort", "split",
-	"ssh-keygen", "stat", "strace", "tac", "tail", "tar", "taskset", "tee", "timeout", "tmux",
+	"ssh-keygen", "stat", "strace", "sudo", "tac", "tail", "tar", "taskset", "tee", "timeout", "tmux",
 	"touch", "tr", "true", "uname", "uniq", "unshare", "unzip", "wc", "xargs", "yq", "zsh",
 }
 
@@ -111,11 +115,15 @@ type Host struct {
 	GitTemplateDir string
 	// Machine is the kernel's machine name, as uname -m prints it.
 	Machine string
+	// PostgreSQLPrefix is where Debian's and Ubuntu's postgresql-<major> packages install, off
+	// PATH: lib/postgresql/<major>/{bin,lib} and share/postgresql/<major>/extension; empty for
+	// none.
+	PostgreSQLPrefix string
 }
 
 // CurrentHost reads Host from this process: PATH, or /bin:/usr/bin when it is unset;
-// GIT_TEMPLATE_DIR, or /usr/share/git-core/templates when it is unset; and the machine name
-// from uname.
+// GIT_TEMPLATE_DIR, or /usr/share/git-core/templates when it is unset; the machine name from
+// uname; and /usr as the PostgreSQL prefix.
 func CurrentHost() (Host, error) {
 	path, ok := os.LookupEnv("PATH")
 	if !ok {
@@ -129,13 +137,13 @@ func CurrentHost() (Host, error) {
 	if err != nil {
 		return Host{}, err
 	}
-	return Host{Path: path, GitTemplateDir: templates, Machine: name}, nil
+	return Host{Path: path, GitTemplateDir: templates, Machine: name, PostgreSQLPrefix: "/usr"}, nil
 }
 
 // Runner returns the runner's value, whose identity is LEGION_RUNNER_TOOLS. A tool, a Git
-// directory, a GCC file or a python3 import that is not there is null. A tool's bytes and its
-// libraries come from its real path, every symlink resolved; a library ldd cannot resolve is an
-// error.
+// directory, a GCC file or a python3 import that is not there is null, and so is the host's
+// PostgreSQL where the host names no prefix. A tool's bytes and its libraries come from its real
+// path, every symlink resolved; a library ldd cannot resolve is an error.
 func Runner(host Host) (map[string]any, error) {
 	r := &runner{
 		host:      host,
@@ -179,6 +187,10 @@ func Runner(host Host) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	postgresql, err := r.hostPostgreSQL(host.PostgreSQLPrefix)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
 		"schema":          1,
 		"machine":         host.Machine,
@@ -187,6 +199,7 @@ func Runner(host Host) (map[string]any, error) {
 		"git_templates":   templates,
 		"compiler":        compiler,
 		"python3_imports": imports,
+		"host_postgresql": postgresql,
 	}, nil
 }
 
@@ -341,6 +354,55 @@ func (r *runner) python3Imports(python string) (any, error) {
 		}
 	}
 	return map[string]any{"yaml": yaml, "libpq": libpq}, nil
+}
+
+// hostPostgreSQL returns, for each major that Debian's and Ubuntu's postgresql-<major> packages put
+// under prefix/lib/postgresql, what a test that takes that major reads: the programs of its bin
+// directory (a symlink to one counts as that program) as executableInputs gives them, and the trees
+// of its lib directory, the modules its server loads, and of share/postgresql/<major>/extension,
+// each null where it is not there. dev_postgres_test, legion-testpg and the API's restore take the
+// newest major, and /usr/bin/psql is postgresql-common's wrapper that runs the newest major's psql:
+// whichever major a test takes, and whether it finds one, is in the value. An empty prefix is null,
+// and a prefix with no lib/postgresql holds nothing.
+func (r *runner) hostPostgreSQL(prefix string) (any, error) {
+	if prefix == "" {
+		return nil, nil
+	}
+	majors, err := os.ReadDir(prefix + "/lib/postgresql")
+	if err != nil {
+		return map[string]any{}, nil
+	}
+	postgresql := map[string]any{}
+	for _, major := range majors {
+		dir := prefix + "/lib/postgresql/" + major.Name()
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			continue
+		}
+		var bin any
+		if entries, err := os.ReadDir(dir + "/bin"); err == nil {
+			programs := map[string]any{}
+			for _, entry := range entries {
+				path := dir + "/bin/" + entry.Name()
+				if !isRegular(path) {
+					continue
+				}
+				if programs[entry.Name()], err = r.executableInputs(path); err != nil {
+					return nil, err
+				}
+			}
+			bin = programs
+		}
+		lib, err := r.tree(dir + "/lib")
+		if err != nil {
+			return nil, err
+		}
+		extension, err := r.tree(prefix + "/share/postgresql/" + major.Name() + "/extension")
+		if err != nil {
+			return nil, err
+		}
+		postgresql[major.Name()] = map[string]any{"bin": bin, "lib": lib, "extension": extension}
+	}
+	return postgresql, nil
 }
 
 // tree returns the digest of each regular file under root, by its slash-separated name relative
