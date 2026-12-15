@@ -1111,7 +1111,8 @@ test("a mounted GitHub card refreshes changed content on its own visible interva
 
 // A repository Dispatch holds no App installation for answers 503 GITHUB_TOKEN_UNAVAILABLE until a
 // person installs the App, so a shown card asks it once: not on its interval. Any other failure, a
-// GitHub outage, is asked again on the interval.
+// GitHub outage, is asked again on the interval. Neither is retried at once: the issue's link and
+// its card share one read (`githubReferenceQuery`), whose interval is its retry.
 for (const [code, status, asksAgain] of [
   ["GITHUB_TOKEN_UNAVAILABLE", 503, false],
   ["GITHUB_UPSTREAM", 502, true],
@@ -1129,13 +1130,13 @@ for (const [code, status, asksAgain] of [
         </QueryClientProvider>
       );
       try {
-        await tick(90_000);
+        await tick(29_000);
         expect(client.getQueryState(["github", "repos/acme/widgets/issues/7"])?.status).toBe(
           "error"
         );
+        expect(githubRest).toHaveBeenCalledTimes(1);
+        await tick(61_000);
         if (asksAgain) {
-          // The first read and a read on each interval since: the issue's link and its card share
-          // one read, which is not retried at once (`githubReferenceQuery`).
           expect(githubRest.mock.calls.length).toBeGreaterThan(1);
         } else {
           expect(githubRest).toHaveBeenCalledTimes(1);

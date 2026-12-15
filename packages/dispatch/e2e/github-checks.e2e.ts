@@ -52,7 +52,8 @@ async function expectChecksPill(
     await openIssueDetails(page);
     const link = page.getByRole("link", { name: `#${number} ${title}` });
     await expect(link).toHaveAttribute("title", `${repository}#${number}: ${title}`);
-    await expect(link.getByText(/^checks: /)).toHaveText(`checks: ${checks}`);
+    // Dispatch's copy holds no evidence of these heads, so GitHub's own answer decides.
+    await expect(link.getByText(/^checks: /)).toHaveText(`checks: ${checks} · GitHub`);
   } finally {
     await context.close();
   }

@@ -2926,7 +2926,7 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
         "owner/repository#7",
         "Ship it",
         "open",
-        `${CONTROL_LABELS.github_checks}: success`,
+        `${CONTROL_LABELS.github_checks}: success · ${CONTROL_LABELS.github_checks_read_now}`,
       ]);
       const title = classOf(within(pullRequest).getByText("Ship it"));
       expect(title).toContain("[overflow-wrap:anywhere]");
@@ -3194,6 +3194,7 @@ test("inside NoTooltips the words come from the page's word list and carry their
         ["open", "author-text"],
         [`${CONTROL_LABELS.github_checks}:`, "page-chrome"],
         ["success", "author-text"],
+        [`· ${CONTROL_LABELS.github_checks_read_now}`, "page-chrome"],
         ["https://example.com/notes", "author-text"],
         ["javascript:alert(1)", "author-text"],
         [`(${CONTROL_LABELS.external_link_unsafe})`, "page-chrome"],

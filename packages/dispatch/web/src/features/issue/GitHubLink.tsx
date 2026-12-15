@@ -17,6 +17,7 @@ import {
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
+import { Timestamp } from "../refs/Timestamp";
 
 interface CheckRun {
   app?: { id: number } | null;
@@ -44,6 +45,19 @@ interface WorkflowRun {
 }
 
 type ChecksVerdict = "failure" | "pending" | "success";
+
+/** The checks' verdict and what decided it: GitHub's own answer, or Dispatch's copy of the CI
+ *  evidence, which Dispatch stored at `storedAt` (the copy's `revision_at`). */
+type ChecksAnswer =
+  | { readonly source: "github"; readonly verdict: ChecksVerdict }
+  | { readonly source: "copy"; readonly storedAt: string | null; readonly verdict: ChecksVerdict };
+
+/** What the page knows of a head's workflow runs before it reads GitHub's check runs: the
+ *  workflow of each suite it knows, and the Apps whose suites it knows to be workflow runs. */
+interface KnownWorkflows {
+  readonly actionsApps: ReadonlySet<number>;
+  readonly bySuite: ReadonlyMap<number, SuiteWorkflow>;
+}
 
 const pageSize = 100;
 
@@ -85,22 +99,27 @@ const evaluatedEvents: Record<string, true> = {
  * check of an event GitHub does not evaluate is dropped; any other check run (an external App's)
  * is its name and App. A suite whose workflow's name `workflowBySuite` does not hold is keyed by
  * its event alone, which keys the checks as their names would only where
- * `workflowNamesSplitNone` holds.
+ * `workflowNamesSplitNone` holds. A run whose suite `workflowBySuite` does not hold at all, of
+ * GitHub Actions (`actionsApps`) or of an App the answer does not name, is its name and suite:
+ * with its workflow unknown, nothing says two such suites are one workflow's runs, so no newer
+ * run of one replaces a failed run of another.
  */
 function newestCheckRuns(
   checkRuns: readonly CheckRun[],
-  workflowBySuite: ReadonlyMap<number, SuiteWorkflow>
+  workflowBySuite: ReadonlyMap<number, SuiteWorkflow>,
+  actionsApps: ReadonlySet<number>
 ): CheckRun[] {
   const newest = new Map<string, CheckRun>();
   for (const checkRun of checkRuns) {
-    const workflow = checkRun.check_suite
-      ? workflowBySuite.get(checkRun.check_suite.id)
-      : undefined;
+    const suite = checkRun.check_suite?.id;
+    const workflow = suite === undefined ? undefined : workflowBySuite.get(suite);
     if (workflow !== undefined && evaluatedEvents[workflow.event] !== true) continue;
     const key = JSON.stringify(
-      workflow === undefined
-        ? ["app", checkRun.name, checkRun.app?.id ?? null]
-        : ["workflow", checkRun.name, workflow.name ?? null, workflow.event]
+      workflow !== undefined
+        ? ["workflow", checkRun.name, workflow.name ?? null, workflow.event]
+        : suite !== undefined && (checkRun.app == null || actionsApps.has(checkRun.app.id))
+          ? ["suite", checkRun.name, suite]
+          : ["app", checkRun.name, checkRun.app?.id ?? null]
     );
     const kept = newest.get(key);
     if (kept === undefined || checkRun.id > kept.id) newest.set(key, checkRun);
@@ -157,36 +176,75 @@ async function workflowRunsAt(
   return new Map(workflowRuns.map((run) => [run.check_suite_id, run]));
 }
 
-/** The checks' verdict as GitHub answers it, read whole. */
-async function checksFromGitHub(
+/** The id of the GitHub App that GitHub Actions runs as on github.com, the same on every
+ *  repository (the server's `contracts.GithubActionsAppID`). */
+const GITHUB_ACTIONS_APP = 15368;
+
+/** The Apps whose check suites are workflow runs: GitHub Actions' own; each of `known`; and the
+ *  App of each of `checkRuns` whose suite `bySuite` holds as a workflow run's, which also names a
+ *  GitHub Enterprise Server's Actions App, whose id is another. */
+function actionsAppsOf(
+  checkRuns: readonly CheckRun[],
+  bySuite: ReadonlyMap<number, SuiteWorkflow>,
+  known: ReadonlySet<number>
+): Set<number> {
+  const apps = new Set([GITHUB_ACTIONS_APP, ...known]);
+  for (const { app, check_suite } of checkRuns) {
+    if (app && check_suite && bySuite.has(check_suite.id)) apps.add(app.id);
+  }
+  return apps;
+}
+
+/**
+ * Whether `known` keys each of GitHub's `checkRuns` as a listing of the head's workflow runs
+ * would, so the page need not list them: it holds the suite of each run of GitHub Actions
+ * (`actionsAppsOf`), and where it lacks a workflow's name, no name splits a check
+ * (`workflowNamesSplitNone`). A suite's workflow and event do not change. A run of another App
+ * has no workflow run, so it needs none.
+ */
+function knownKeysEach(checkRuns: readonly CheckRun[], known: KnownWorkflows): boolean {
+  const actionsApps = actionsAppsOf(checkRuns, known.bySuite, known.actionsApps);
+  const covered = checkRuns.every(
+    ({ app, check_suite }) =>
+      !check_suite || (app != null && !actionsApps.has(app.id)) || known.bySuite.has(check_suite.id)
+  );
+  const named = [...known.bySuite.values()].every(({ name }) => name !== undefined);
+  return covered && (named || workflowNamesSplitNone(checkRuns, known.bySuite));
+}
+
+/** GitHub's own check runs at `headSHA` that count (`newestCheckRuns`), read whole: its check
+ *  runs, and its workflow runs where what is `known` of them does not key every check
+ *  (`knownKeysEach`). */
+async function countedOnGitHub(
   repositoryPath: string,
   headSHA: string,
-  knownWorkflows?: ReadonlyMap<number, WorkflowRun>
-): Promise<ChecksVerdict> {
+  known?: KnownWorkflows
+): Promise<CheckRun[]> {
   const checkRuns = await readEveryPage<CheckRun>(
     `${repositoryPath}/commits/${headSHA}/check-runs`,
     "check_runs"
   );
-  // A suite's workflow name and event do not change. Fetch the list after the
-  // checks only if the earlier lookup did not cover all their suites.
   const workflows =
-    knownWorkflows &&
-    checkRuns.every((run) => !run.check_suite || knownWorkflows.has(run.check_suite.id))
-      ? knownWorkflows
+    known !== undefined && knownKeysEach(checkRuns, known)
+      ? known.bySuite
       : await workflowRunsAt(repositoryPath, headSHA);
-  return verdictOf(newestCheckRuns(checkRuns, workflows));
+  const actionsApps = actionsAppsOf(checkRuns, workflows, known?.actionsApps ?? new Set<number>());
+  return newestCheckRuns(checkRuns, workflows, actionsApps);
 }
 
 /**
- * Only a complete, settled revision can decide a verdict. The copy has workflow
- * events but no workflow names. When names could split a group, look them up
- * once and keep them for the fallback if a check is unresolved or pending.
+ * Only a complete, settled revision can decide a verdict, with no check unresolved or running. A
+ * stored failure decides alone, since it errs on the safe side. A stored success is drawn only
+ * where GitHub's own counted check runs pass too, and GitHub's answer where they do not: a newer
+ * run the copy never received would otherwise stay hidden behind it, since nothing brings a lost
+ * revision of a held head back. The copy has workflow events but no workflow names. When names
+ * could split a check, they are listed once and kept for GitHub's check runs.
  */
 async function checksFromCopy(
   head: CiHeadV2,
   repositoryPath: string,
   headSHA: string
-): Promise<ChecksVerdict | undefined> {
+): Promise<ChecksAnswer | undefined> {
   if (!head.held || head.complete !== true || head.settled !== true || head.checks === null) {
     return undefined;
   }
@@ -200,20 +258,34 @@ async function checksFromCopy(
     unresolved: check.unresolved,
   }));
   const events = new Map<number, SuiteWorkflow>();
+  const actionsApps = new Set<number>();
   for (const check of head.checks) {
     if (check.check_suite_id !== null && check.workflow_event !== null) {
       events.set(check.check_suite_id, { event: check.workflow_event });
+      actionsApps.add(check.app_id);
     }
   }
-  const workflows = workflowNamesSplitNone(checkRuns, events)
+  const named = workflowNamesSplitNone(checkRuns, events)
     ? undefined
     : await workflowRunsAt(repositoryPath, headSHA);
-  const counted = newestCheckRuns(checkRuns, workflows ?? events);
+  const known: KnownWorkflows = { actionsApps, bySuite: named ?? events };
+  const counted = newestCheckRuns(
+    checkRuns,
+    known.bySuite,
+    actionsAppsOf(checkRuns, known.bySuite, actionsApps)
+  );
   if (counted.length > 0 && !counted.some(({ unresolved }) => unresolved === true)) {
     const verdict = verdictOf(counted);
-    if (verdict !== "pending") return verdict;
+    if (verdict === "failure") return { source: "copy", storedAt: head.revision_at, verdict };
+    if (verdict === "success") {
+      const github = await countedOnGitHub(repositoryPath, headSHA, known);
+      return github.length > 0 && verdictOf(github) === "success"
+        ? { source: "copy", storedAt: head.revision_at, verdict }
+        : { source: "github", verdict: verdictOf(github) };
+    }
   }
-  return checksFromGitHub(repositoryPath, headSHA, workflows);
+  const github = await countedOnGitHub(repositoryPath, headSHA, known);
+  return { source: "github", verdict: verdictOf(github) };
 }
 
 /** A commit as Dispatch's copy of the CI evidence keys a head: its whole SHA, in lower case. The
@@ -230,15 +302,46 @@ async function copiedHead(repository: string, headSHA: string): Promise<CiHeadV2
   }
 }
 
-/** The pull request's checks at its head, `headSHA`, as one verdict: Dispatch's copy of the CI
- *  evidence where it decides (`checksFromCopy`), else GitHub's own answer. */
-async function readChecks(address: GitHubAddress, headSHA: string): Promise<ChecksVerdict> {
+/** The pull request's checks at its head, `headSHA`, as one verdict and what decided it:
+ *  Dispatch's copy of the CI evidence where it decides (`checksFromCopy`), else GitHub. */
+async function readChecks(address: GitHubAddress, headSHA: string): Promise<ChecksAnswer> {
   const repository = `${address.owner}/${address.name}`;
   const repositoryPath = `repos/${repository}`;
   const head = WHOLE_SHA.test(headSHA) ? await copiedHead(repository, headSHA) : undefined;
   const copied =
     head === undefined ? undefined : await checksFromCopy(head, repositoryPath, headSHA);
-  return copied ?? checksFromGitHub(repositoryPath, headSHA);
+  if (copied !== undefined) return copied;
+  const github = await countedOnGitHub(repositoryPath, headSHA);
+  return { source: "github", verdict: verdictOf(github) };
+}
+
+/** What decided a pull request's checks, after their verdict: GitHub, or Dispatch's stored copy of
+ *  the CI evidence and how long ago Dispatch stored it, which for a success GitHub's check runs
+ *  confirmed (`checksFromCopy`). Inside `NoTooltips` its words are the page's, and the time also
+ *  says its instant. */
+function ChecksSource({ answer }: { answer: ChecksAnswer }): ReactNode {
+  const page = usePageWords();
+  const words =
+    page === null
+      ? { agrees: "GitHub agrees", github: "GitHub", stored: "Dispatch, stored" }
+      : {
+          agrees: page.CONTROL_LABELS.github_checks_confirmed,
+          github: page.CONTROL_LABELS.github_checks_read_now,
+          stored: page.CONTROL_LABELS.github_checks_stored,
+        };
+  if (answer.source === "github") return <span>{` · ${words.github}`}</span>;
+  return (
+    <span>
+      {` · ${words.stored}`}
+      {answer.storedAt === null ? null : (
+        <>
+          {" "}
+          <Timestamp at={answer.storedAt} exact />
+        </>
+      )}
+      {answer.verdict === "success" ? `; ${words.agrees}` : null}
+    </span>
+  );
 }
 
 /** Whether `link` is a GitHub pull request, read from its address as `GitHubLink` draws it: the
@@ -328,6 +431,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   // The reference (title, state) and the checks are separate lookups: a failed checks read shows
   // the checks as unavailable, and never takes the title and state already loaded.
   const reference = githubReference.isError ? undefined : githubReference.data;
+  const checksAnswer = checks.isError ? undefined : checks.data;
   const unavailable = reference === undefined && isGitHubTokenUnavailable(githubReference.error);
   const state =
     reference === undefined
@@ -386,22 +490,25 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       )}
       {/* A checks read that failed says so where its result would stand, beside the title and the
           state it leaves in place, so a reader tells it from one that has not answered yet
-          (dispatch://INFRA-5200). */}
+          (dispatch://INFRA-5200). What decided the checks can be longer than a phone's row, so
+          outside `NoTooltips` too this chip narrows and wraps its words rather than keep its
+          width. */}
       {isPullRequest && (checks.isError || checks.data !== undefined) ? (
         <span
-          className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-0.5 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
+          className={`${page === null ? "min-w-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-0.5 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
           {...page?.pageChrome}
         >
           {page === null ? (
-            <>checks: {checks.isError ? "unavailable" : checks.data}</>
+            <>checks: {checksAnswer?.verdict ?? "unavailable"}</>
           ) : (
             <>
               {page.CONTROL_LABELS.github_checks}:{" "}
               <span className="max-w-full [overflow-wrap:anywhere]" {...page.authorText}>
-                {checks.isError ? "unavailable" : checks.data}
+                {checksAnswer?.verdict ?? "unavailable"}
               </span>
             </>
           )}
+          {checksAnswer === undefined ? null : <ChecksSource answer={checksAnswer} />}
         </span>
       ) : null}
     </a>

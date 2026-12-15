@@ -1,4 +1,5 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { CiHeadCheckV2, CiHeadV2 } from "@legion/contracts/dispatch-api-v2";
 import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
@@ -8,6 +9,9 @@ import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import type { ExternalLink } from "../../api/types";
+import { NoTooltips } from "../issue-page/NoTooltips";
+import { CONTROL_LABELS } from "../issue-page/page-words";
+import { exactTimeLabel } from "../refs/Timestamp";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 
 function renderLink(link: ExternalLink) {
@@ -320,3 +324,404 @@ for (const [code, status, asksAgain] of [
       }
     }));
 }
+
+// Dispatch's copy of the CI evidence is read for a whole commit SHA alone, so a pull request of
+// these rows has one as its head.
+const HEAD = "4198cda5fd0ae76e055089846f40f7be0d10dcf4";
+const STORED_AT = "2026-12-15T10:02:00Z";
+const PULL_READ = "repos/acme/widgets/pulls/7";
+const CHECK_RUNS_READ = `repos/acme/widgets/commits/${HEAD}/check-runs?per_page=100&page=1`;
+const WORKFLOW_RUNS_READ = `repos/acme/widgets/actions/runs?head_sha=${HEAD}&per_page=100&page=1`;
+const ACTIONS_APP = 15368;
+const OTHER_APP = 99;
+
+/** One check of the copy: a GitHub Actions run of a `pull_request` workflow unless it says
+ *  otherwise, completed unless its conclusion is `null`. */
+function storedCheck(check: {
+  readonly conclusion: string | null;
+  readonly id: number;
+  readonly name: string;
+  readonly suite: number;
+  readonly unresolved?: boolean;
+}): CiHeadCheckV2 {
+  return {
+    app_id: ACTIONS_APP,
+    app_slug: "github-actions",
+    check_run_id: check.id,
+    check_suite_id: check.suite,
+    completed_at: check.conclusion === null ? null : STORED_AT,
+    conclusion: check.conclusion,
+    name: check.name,
+    revision: 3,
+    started_at: STORED_AT,
+    status: check.conclusion === null ? "in_progress" : "completed",
+    unresolved: check.unresolved ?? false,
+    url: null,
+    workflow_event: "pull_request",
+  };
+}
+
+/** The copy's answer for a head it holds, complete and settled unless `flags` says otherwise. */
+function storedHead(
+  checks: CiHeadCheckV2[],
+  flags: Partial<Pick<CiHeadV2, "complete" | "settled">> = {}
+): CiHeadV2 {
+  return {
+    checks,
+    complete: true,
+    held: true,
+    repo: "acme/widgets",
+    revision: 3,
+    revision_at: STORED_AT,
+    settled: true,
+    sha: HEAD,
+    statuses: [],
+    unread: null,
+    ...flags,
+  };
+}
+
+/** One check run as GitHub's check-runs read answers it, trimmed by the proxy. */
+interface GitHubCheckRun {
+  readonly app: { readonly id: number } | null;
+  readonly check_suite: { readonly id: number };
+  readonly conclusion: string;
+  readonly id: number;
+  readonly name: string;
+  readonly status: string;
+}
+
+/** One workflow run as GitHub's workflow-runs read answers it, trimmed by the proxy. */
+interface GitHubWorkflowRun {
+  readonly check_suite_id: number;
+  readonly event: string;
+  readonly id: number;
+  readonly name: string;
+}
+
+/** A completed check run of GitHub Actions unless `app` names another App, or none (`null`). */
+function githubRun(
+  id: number,
+  name: string,
+  suite: number,
+  conclusion: string,
+  app: number | null = ACTIONS_APP
+): GitHubCheckRun {
+  return {
+    app: app === null ? null : { id: app },
+    check_suite: { id: suite },
+    conclusion,
+    id,
+    name,
+    status: "completed",
+  };
+}
+
+/** A workflow run a `pull_request` event started. */
+function githubWorkflow(suite: number, name: string): GitHubWorkflowRun {
+  return { check_suite_id: suite, event: "pull_request", id: 70_000 + suite, name };
+}
+
+const CI_WORKFLOWS = [
+  githubWorkflow(701, "CI"),
+  githubWorkflow(702, "Test"),
+  githubWorkflow(703, "E2E"),
+];
+
+/** A pull request's checks at a whole head: what the copy answers, and GitHub's check runs and
+ *  workflow runs; then the verdict the badge draws, what it says decided it, and every GitHub read
+ *  after the pull request's, in order. Where the copy holds checks it must not decide on, their
+ *  verdict differs from GitHub's, so the badge shows which of the two decided. */
+interface CopyRow {
+  readonly name: string;
+  readonly copy: CiHeadV2 | Error;
+  readonly checkRuns: readonly GitHubCheckRun[];
+  readonly workflowRuns: readonly GitHubWorkflowRun[];
+  readonly verdict: "failure" | "pending" | "success";
+  readonly decidedBy: "GitHub" | "stored" | "stored, GitHub agrees";
+  readonly reads: readonly string[];
+}
+
+const lintPassed = storedCheck({ conclusion: "success", id: 9101, name: "lint", suite: 701 });
+const lintFailed = storedCheck({ conclusion: "failure", id: 9101, name: "lint", suite: 701 });
+const buildFailed = storedCheck({ conclusion: "failure", id: 9201, name: "build", suite: 801 });
+const twoBuildSuites = [
+  buildFailed,
+  storedCheck({ conclusion: "success", id: 9202, name: "build", suite: 802 }),
+];
+const githubTwoBuildSuites = [
+  githubRun(9201, "build", 801, "failure"),
+  githubRun(9202, "build", 802, "success"),
+];
+/** A head the copy holds no record of. */
+const notHeld: CiHeadV2 = {
+  checks: null,
+  complete: null,
+  held: false,
+  repo: "acme/widgets",
+  revision: null,
+  revision_at: null,
+  settled: null,
+  sha: HEAD,
+  statuses: null,
+  unread: "absent",
+};
+
+const COPY_ROWS: readonly CopyRow[] = [
+  {
+    name: "a stored failure decides alone, and GitHub's checks are not read",
+    copy: storedHead([lintFailed]),
+    checkRuns: [githubRun(9101, "lint", 701, "success")],
+    workflowRuns: CI_WORKFLOWS,
+    verdict: "failure",
+    decidedBy: "stored",
+    reads: [],
+  },
+  {
+    name: "a stored success is drawn once GitHub's check runs agree, whose suites the copy names",
+    copy: storedHead([
+      lintPassed,
+      storedCheck({ conclusion: "success", id: 9102, name: "test", suite: 702 }),
+    ]),
+    checkRuns: [githubRun(9101, "lint", 701, "success"), githubRun(9102, "test", 702, "success")],
+    workflowRuns: CI_WORKFLOWS,
+    verdict: "success",
+    decidedBy: "stored, GitHub agrees",
+    reads: [CHECK_RUNS_READ],
+  },
+  {
+    name: "a stored success beside a newer failed run on GitHub draws GitHub's failure",
+    copy: storedHead([lintPassed]),
+    checkRuns: [githubRun(9101, "lint", 701, "success"), githubRun(9104, "lint", 701, "failure")],
+    workflowRuns: CI_WORKFLOWS,
+    verdict: "failure",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ],
+  },
+  {
+    name: "a stored success beside a failed run of a suite the copy lacks lists the workflow runs and draws GitHub's failure",
+    copy: storedHead([lintPassed]),
+    checkRuns: [githubRun(9101, "lint", 701, "success"), githubRun(9105, "e2e", 703, "failure")],
+    workflowRuns: CI_WORKFLOWS,
+    verdict: "failure",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
+  },
+  {
+    name: "a stored success beside no check runs on GitHub is GitHub's answer, not an agreement",
+    copy: storedHead([lintPassed]),
+    checkRuns: [],
+    workflowRuns: CI_WORKFLOWS,
+    verdict: "success",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ],
+  },
+  {
+    name: "a copy that is not complete leaves the checks to GitHub",
+    copy: storedHead([lintFailed], { complete: false }),
+    checkRuns: [githubRun(9101, "lint", 701, "success")],
+    workflowRuns: CI_WORKFLOWS,
+    verdict: "success",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
+  },
+  {
+    name: "a copy that is not settled leaves the checks to GitHub",
+    copy: storedHead([lintFailed], { settled: false }),
+    checkRuns: [githubRun(9101, "lint", 701, "success")],
+    workflowRuns: CI_WORKFLOWS,
+    verdict: "success",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
+  },
+  {
+    name: "an unresolved stored check leaves the checks to GitHub, keyed by the suites the copy names",
+    copy: storedHead([
+      storedCheck({ conclusion: "failure", id: 9101, name: "lint", suite: 701, unresolved: true }),
+    ]),
+    checkRuns: [githubRun(9101, "lint", 701, "success")],
+    workflowRuns: CI_WORKFLOWS,
+    verdict: "success",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ],
+  },
+  {
+    name: "a settled copy with no checks leaves the checks to GitHub",
+    copy: storedHead([]),
+    checkRuns: [githubRun(9101, "lint", 701, "success")],
+    workflowRuns: CI_WORKFLOWS,
+    verdict: "success",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
+  },
+  {
+    name: "a stored check still running leaves the checks to GitHub",
+    copy: storedHead([storedCheck({ conclusion: null, id: 9101, name: "lint", suite: 701 })]),
+    checkRuns: [githubRun(9101, "lint", 701, "success")],
+    workflowRuns: CI_WORKFLOWS,
+    verdict: "success",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ],
+  },
+  {
+    name: "a copy that could not be read leaves the checks to GitHub",
+    copy: new ApiError(500, { code: "INTERNAL", error: "the copy could not be read" }),
+    checkRuns: [githubRun(9101, "lint", 701, "success")],
+    workflowRuns: CI_WORKFLOWS,
+    verdict: "success",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
+  },
+  {
+    name: "a head the copy does not hold leaves the checks to GitHub",
+    copy: notHeld,
+    checkRuns: [githubRun(9101, "lint", 701, "success")],
+    workflowRuns: CI_WORKFLOWS,
+    verdict: "success",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
+  },
+  {
+    name: "two suites of runs that name no App, which the workflow listing lacks, are two checks",
+    copy: notHeld,
+    checkRuns: [
+      githubRun(9201, "build", 801, "failure", null),
+      githubRun(9202, "build", 802, "success", null),
+    ],
+    workflowRuns: CI_WORKFLOWS,
+    verdict: "failure",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
+  },
+  {
+    name: "two Actions suites the workflow listing lacks are two checks, so a newer success hides no failure",
+    copy: notHeld,
+    checkRuns: githubTwoBuildSuites,
+    workflowRuns: CI_WORKFLOWS,
+    verdict: "failure",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
+  },
+  {
+    name: "a stored success beside two Actions suites the workflow listing lacks draws GitHub's failure",
+    copy: storedHead([lintPassed]),
+    checkRuns: [githubRun(9101, "lint", 701, "success"), ...githubTwoBuildSuites],
+    workflowRuns: CI_WORKFLOWS,
+    verdict: "failure",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
+  },
+  {
+    name: "two suites of one check that are two workflows: the names make the stored failure count, and it decides alone",
+    copy: storedHead(twoBuildSuites),
+    checkRuns: githubTwoBuildSuites,
+    workflowRuns: [githubWorkflow(801, "CI"), githubWorkflow(802, "Release")],
+    verdict: "failure",
+    decidedBy: "stored",
+    reads: [WORKFLOW_RUNS_READ],
+  },
+  {
+    name: "two suites of one check that are one workflow's rerun: the newer success is drawn once GitHub agrees, with the names listed once",
+    copy: storedHead(twoBuildSuites),
+    checkRuns: githubTwoBuildSuites,
+    workflowRuns: [githubWorkflow(801, "CI"), githubWorkflow(802, "CI")],
+    verdict: "success",
+    decidedBy: "stored, GitHub agrees",
+    reads: [WORKFLOW_RUNS_READ, CHECK_RUNS_READ],
+  },
+  {
+    name: "another App's check run beside the listed workflow runs asks for no second listing",
+    copy: storedHead(twoBuildSuites),
+    checkRuns: [...githubTwoBuildSuites, githubRun(9300, "coverage", 900, "success", OTHER_APP)],
+    workflowRuns: [githubWorkflow(801, "CI"), githubWorkflow(802, "CI")],
+    verdict: "success",
+    decidedBy: "stored, GitHub agrees",
+    reads: [WORKFLOW_RUNS_READ, CHECK_RUNS_READ],
+  },
+  {
+    name: "another App's check run asks for no second listing when an unresolved check leaves the checks to GitHub",
+    copy: storedHead([
+      buildFailed,
+      storedCheck({ conclusion: "failure", id: 9202, name: "build", suite: 802, unresolved: true }),
+    ]),
+    checkRuns: [...githubTwoBuildSuites, githubRun(9300, "coverage", 900, "success", OTHER_APP)],
+    workflowRuns: [githubWorkflow(801, "CI"), githubWorkflow(802, "CI")],
+    verdict: "success",
+    decidedBy: "GitHub",
+    reads: [WORKFLOW_RUNS_READ, CHECK_RUNS_READ],
+  },
+];
+
+// The copy is read for a whole SHA alone; a GitHub read a row does not list fails it.
+for (const row of COPY_ROWS) {
+  test(`the checks badge of a whole head: ${row.name}`, async () => {
+    const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
+      if (path === PULL_READ) {
+        return json({ head: { sha: HEAD }, state: "open", title: "Read the copy" });
+      }
+      if (path === CHECK_RUNS_READ) return json({ check_runs: row.checkRuns });
+      if (path === WORKFLOW_RUNS_READ) return json({ workflow_runs: row.workflowRuns });
+      throw new Error(`Unexpected GitHub read: ${path}`);
+    });
+    const getCiHead = spyOn(api, "getCiHead").mockImplementation(async () => {
+      if (row.copy instanceof Error) throw row.copy;
+      return row.copy;
+    });
+    const view = renderLink({ kind: "github_pr", url: "https://github.com/acme/widgets/pull/7" });
+    try {
+      const badge = await view.q.findByText(`checks: ${row.verdict}`);
+      const stored = badge.querySelector("time");
+      if (row.decidedBy === "GitHub") {
+        expect(badge.textContent).toBe(`checks: ${row.verdict} · GitHub`);
+        expect(stored).toBeNull();
+      } else {
+        expect(stored?.getAttribute("datetime")).toBe(STORED_AT);
+        const agrees = row.decidedBy === "stored, GitHub agrees" ? "; GitHub agrees" : "";
+        expect(badge.textContent).toBe(
+          `checks: ${row.verdict} · Dispatch, stored ${stored?.textContent}${agrees}`
+        );
+      }
+      expect(getCiHead.mock.calls).toEqual([["acme/widgets", HEAD]]);
+      expect(githubRest.mock.calls.map(([path]) => path)).toEqual([PULL_READ, ...row.reads]);
+    } finally {
+      view.unmount();
+      githubRest.mockRestore();
+      getCiHead.mockRestore();
+    }
+  });
+}
+
+// No tooltip carries the instant inside `NoTooltips`, so the badge draws it.
+test("inside NoTooltips a confirmed stored success says so in the page's words", async () => {
+  const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
+    if (path === PULL_READ) {
+      return json({ head: { sha: HEAD }, state: "open", title: "Read the copy" });
+    }
+    if (path === CHECK_RUNS_READ) {
+      return json({ check_runs: [githubRun(9101, "lint", 701, "success")] });
+    }
+    throw new Error(`Unexpected GitHub read: ${path}`);
+  });
+  const getCiHead = spyOn(api, "getCiHead").mockResolvedValue(storedHead([lintPassed]));
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <NoTooltips>
+        <GitHubLink link={{ kind: "github_pr", url: "https://github.com/acme/widgets/pull/7" }} />
+      </NoTooltips>
+    </QueryClientProvider>
+  );
+  try {
+    const badge = (await within(view.container).findByText("success")).parentElement;
+    const stored = badge?.querySelector("time");
+    expect(stored?.hasAttribute("title")).toBe(false);
+    expect(stored?.textContent).toEndWith(`(${exactTimeLabel(new Date(STORED_AT))})`);
+    expect(badge?.textContent).toBe(
+      `${CONTROL_LABELS.github_checks}: success · ${CONTROL_LABELS.github_checks_stored} ${stored?.textContent}; ${CONTROL_LABELS.github_checks_confirmed}`
+    );
+  } finally {
+    view.unmount();
+    githubRest.mockRestore();
+    getCiHead.mockRestore();
+  }
+});
