@@ -913,6 +913,99 @@ theorem bindInv_of_notice_frame (s t : WorkflowDeliveryState) (hinv : BindInv s)
       simp [BindingTableCorresponds, hb, ht]]
     exact hinv.2.2.2.2
 
+theorem carried_quiet_fields (l : Limits) (at_ : Core.Time) (r : WorkflowDeliveryRouting)
+    (f : Delivery.Effect) (hk : f.kind ≠ Delivery.EffectNoticeCarried) :
+    (workflowDeliveryCarried l at_ r f).s.workflow = r.s.workflow ∧
+      (workflowDeliveryCarried l at_ r f).s.notices = r.s.notices := by
+  have hb : (f.kind != Delivery.EffectNoticeCarried) = true := bne_iff_ne.mpr hk
+  unfold workflowDeliveryCarried
+  dsimp only
+  simp only [hb, ↓reduceIte]
+  split <;> exact ⟨rfl, rfl⟩
+
+theorem quiet_fold (l : Limits) (at_ : Core.Time) :
+    ∀ (fs : List Delivery.Effect) (r : WorkflowDeliveryRouting),
+      (∀ f ∈ fs, f.kind ≠ Delivery.EffectNoticeCarried) →
+      (fs.foldl (workflowDeliveryCarried l at_) r).s.workflow = r.s.workflow ∧
+      (fs.foldl (workflowDeliveryCarried l at_) r).s.notices = r.s.notices
+  | [], _, _ => ⟨rfl, rfl⟩
+  | f :: fs, r, h => by
+    rw [List.foldl_cons]
+    have h1 := carried_quiet_fields l at_ r f (h f (List.mem_cons_self ..))
+    have h2 := quiet_fold l at_ fs (workflowDeliveryCarried l at_ r f)
+      (fun f hf => h f (List.mem_cons_of_mem _ hf))
+    exact ⟨h2.1.trans h1.1, h2.2.trans h1.2⟩
+
+theorem deliver_quiet_fields (l : Limits) (dl : Delivery.Limits) (r : WorkflowDeliveryRouting)
+    (e : Delivery.Event) (hq : carriedEffects (Delivery.step dl r.s.delivery e).2 = []) :
+    (workflowDeliveryDeliver l dl r e).s.workflow = r.s.workflow ∧
+      (workflowDeliveryDeliver l dl r e).s.notices = r.s.notices := by
+  have hnone : ∀ f ∈ (Delivery.step dl r.s.delivery e).2, f.kind ≠ Delivery.EffectNoticeCarried := by
+    intro f hf hk
+    have : f ∈ carriedEffects (Delivery.step dl r.s.delivery e).2 := by
+      simp [carriedEffects, hf, hk]
+    rw [hq] at this
+    simp at this
+  unfold workflowDeliveryDeliver
+  generalize hs : Delivery.step dl r.s.delivery e = p at *
+  rcases p with ⟨s', fs⟩
+  dsimp only at *
+  exact quiet_fold l e.«at» fs _ hnone
+
+theorem table_delivery (l : Limits) (at_ : Core.Time) (ref : ID) (r : WorkflowDeliveryRouting) :
+    (workflowDeliveryTable l at_ ref r).s.delivery = r.s.delivery := by
+  unfold workflowDeliveryTable
+  generalize stepWorkflow l r.s.workflow (workflowTableEvent (noticeCarriedEvent at_ ref)) = p
+  rcases p with ⟨ws, fs⟩
+  rfl
+
+theorem carried_delivery (l : Limits) (at_ : Core.Time) (r : WorkflowDeliveryRouting)
+    (f : Delivery.Effect) : (workflowDeliveryCarried l at_ r f).s.delivery = r.s.delivery := by
+  unfold workflowDeliveryCarried
+  dsimp only
+  repeat' split
+  all_goals first | rfl | exact table_delivery _ _ _ _
+
+theorem fold_delivery (l : Limits) (at_ : Core.Time) :
+    ∀ (fs : List Delivery.Effect) (r : WorkflowDeliveryRouting),
+      (fs.foldl (workflowDeliveryCarried l at_) r).s.delivery = r.s.delivery
+  | [], _ => rfl
+  | f :: fs, r => by
+    rw [List.foldl_cons, fold_delivery l at_ fs _, carried_delivery]
+
+theorem deliver_delivery (l : Limits) (dl : Delivery.Limits) (r : WorkflowDeliveryRouting)
+    (e : Delivery.Event) : (workflowDeliveryDeliver l dl r e).s.delivery =
+      (Delivery.step dl r.s.delivery e).1 := by
+  unfold workflowDeliveryDeliver
+  generalize Delivery.step dl r.s.delivery e = p
+  rcases p with ⟨s', fs⟩
+  exact fold_delivery l e.«at» fs _
+
+section
+attribute [local irreducible] Delivery.step workflowDeliveryDeliver
+
+theorem quiet_delivery_preserves (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : Delivery.Event) (hi : BindInv s)
+    (hn : (Delivery.step dl s.delivery e).1.notices.map noticeKey = s.delivery.notices.map noticeKey)
+    (hq : carriedEffects (Delivery.step dl s.delivery e).2 = []) :
+    BindInv (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 := by
+  by_cases ha : allowsWorkflowDelivery s e = true
+  · have hroute : (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 =
+        (workflowDeliveryDeliver l dl ⟨s, []⟩ e).s := by
+      simp [stepWorkflowDelivery, workflowDeliveryDeliveryEvent, partDelivery, partWorkflow, partTable, ha]
+    rw [hroute]
+    apply bindInv_of_notice_frame s _ hi
+    · rw [deliver_delivery]
+      exact hn
+    · exact (deliver_quiet_fields l dl ⟨s, []⟩ e hq).2
+    · rw [(deliver_quiet_fields l dl ⟨s, []⟩ e hq).1]
+  · have hfalse : allowsWorkflowDelivery s e = false := Bool.eq_false_iff.mpr ha
+    have hroute : (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 = s := by
+      simp [stepWorkflowDelivery, workflowDeliveryDeliveryEvent, partDelivery, partWorkflow, partTable, hfalse]
+    rw [hroute]
+    exact hi
+end
+
 theorem external_notice_ready_refused (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
     (e : Delivery.Event) (hk : e.kind = Delivery.EventNoticeReady) :
     (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 = s ∧
@@ -1147,6 +1240,22 @@ theorem external_notice_ready_preserves (l : Limits) (dl : Delivery.Limits) (s :
 #guard_msgs in #print axioms restart_notice_frame
 /-- info: 'Daemon.bindInv_of_notice_frame' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms bindInv_of_notice_frame
+/-- info: 'Daemon.carried_quiet_fields' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms carried_quiet_fields
+/-- info: 'Daemon.quiet_fold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms quiet_fold
+/-- info: 'Daemon.deliver_quiet_fields' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms deliver_quiet_fields
+/-- info: 'Daemon.table_delivery' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms table_delivery
+/-- info: 'Daemon.carried_delivery' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms carried_delivery
+/-- info: 'Daemon.fold_delivery' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms fold_delivery
+/-- info: 'Daemon.deliver_delivery' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms deliver_delivery
+/-- info: 'Daemon.quiet_delivery_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms quiet_delivery_preserves
 /-- info: 'Daemon.external_notice_ready_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms external_notice_ready_refused
 /-- info: 'Daemon.external_notice_ready_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
