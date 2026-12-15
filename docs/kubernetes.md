@@ -9620,7 +9620,7 @@ An older client never calls the routes, an older daemon answers each of them 404
 
 This section is a file of its own: [`docs/rollbacks/20261214120300_idle_release_removed.md`](rollbacks/20261214120300_idle_release_removed.md#rolling-back-the-release-with-no-idle-pod-release).
 
-#### Rolling back the first release that released idle pods
+#### Rolling back idle release
 
 This section is a file of its own: [`docs/rollbacks/20261120210000_issue_release_committed.md`](rollbacks/20261120210000_issue_release_committed.md#rolling-back-idle-release).
 
