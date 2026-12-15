@@ -156,6 +156,24 @@ go_library(
     ],
 )
 
+# The full-size memory, render-reuse, decisions rebuild, upload and settlement tests that cannot
+# run under the race detector: docs_norace_test runs them, and docs_test skips them, so a plain run
+# of the package runs each once.
+# keep
+_NORACE_TESTS = [
+    "TestABlocksReadInstallsAndReusesTheResidentEntry",
+    "TestADocumentReadWeighsAboutTheHeapItHolds",
+    "TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound",
+    "TestASettlementStampsMoreBlocksThanYgosDefaultQueue",
+    "TestAnEditedRoomHoldsOneCopyOfItsDocument",
+    "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
+    "TestRenderReuseARandomisedEditStorm",
+    "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
+    "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
+    "TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound",
+    "TestUploadsToARoomInUseKeepMemoryWithinTheBound",
+]
+
 go_test(
     name = "docs_test",
     timeout = "eternal",  # keep
@@ -482,10 +500,11 @@ go_test(
         "xid_window_softirq_linux_test.go",
         "xid_window_test.go",
     ],
-    # The race legs' third group, and every test no group names (test_groups.bzl).
+    # The race legs' third group, and every test no group names (test_groups.bzl), less the tests
+    # docs_norace_test runs.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1]),
+        anchored(GROUPS[0] + GROUPS[1] + _NORACE_TESTS),
     ],  # keep
     data = [
         "//:go_work",  # keep
@@ -637,27 +656,14 @@ go_test_part(
     ],
 )
 
-# The full-size memory, render-reuse, decisions rebuild, upload and settlement tests that cannot
-# run under the race detector, for envoy-go's race-impossible unit.
+# The tests of _NORACE_TESTS, for envoy-go's race-impossible unit and every plain run of the package.
 # keep
 go_test_part(
     name = "docs_norace_test",
     of = "docs_test",
     args = [
         "-test.run",
-        anchored([
-            "TestABlocksReadInstallsAndReusesTheResidentEntry",
-            "TestADocumentReadWeighsAboutTheHeapItHolds",
-            "TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound",
-            "TestASettlementStampsMoreBlocksThanYgosDefaultQueue",
-            "TestAnEditedRoomHoldsOneCopyOfItsDocument",
-            "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
-            "TestRenderReuseARandomisedEditStorm",
-            "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
-            "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
-            "TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound",
-            "TestUploadsToARoomInUseKeepMemoryWithinTheBound",
-        ]),
+        anchored(_NORACE_TESTS),
         "-test.v",
     ],
     deadline = 480,
