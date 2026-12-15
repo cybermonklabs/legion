@@ -58,8 +58,7 @@
 //   - the deliveries the Legion bridge holds for this session whose `settled` or `refused` line a
 //     receipts connection still waits for (`InboxHold`, `./legion-inbox`), so a restarted server
 //     opens that connection again by itself.
-//   - the reservations accepted on a Legion bridge that takes receipts, or restored beside one
-//     (`leaveRowSyncToBridge`), whose bridge has not yet
+//   - the reservations accepted on a Legion bridge that takes receipts, whose bridge has not yet
 //     reported its durable take of their line (`take_pending`): their native write is recorded as
 //     any other, and only its receipt waits for that take, also across a restart. A refusal or a
 //     withdrawal of the line leaves the take pending, so the receipt never posts on the write
@@ -68,17 +67,16 @@
 //     back, the router hands the bridge once more marked `row_seen`: the bridge answers it from
 //     its journal or a read of the transcript and never hands it to Claude Code, and its take
 //     posts the receipt (`./user-turn-router`, `handSeenAgain`).
-//   - the person's Sends whose line the Legion bridge answered `transcript_unread`, or named in its
-//     `transcript_unread` receipts line, which the router watches for the Send's own row and the
-//     bridge's later `settled` line (`LateWrite`), with whether each has come, so a restarted
-//     server posts the write receipt once both have, in either order and across the restart.
+//   - the person's Sends whose line the Legion bridge answered `transcript_unread`, which the
+//     router watches for the Send's own row and the bridge's later `settled` line (`LateWrite`),
+//     with whether each has come, so a restarted server posts the write receipt once both have,
+//     in either order and across the restart.
 //   - the reservations whose transcript row a failed fsync may have dropped (`sync_failed`,
 //     `NativeRowSync`): their write stays unknown and their receipt unposted, also across a
 //     restart, since a later fsync can succeed though the row's pages were dropped.
 //   - the transcript files whose fsync failed (`row_sync_failures`, `RowSyncFailure`): a
 //     restarted server holds by them the rows such a failure may have dropped that no sync had
-//     asked for yet, also beside a Legion bridge that syncs the rows, whose own handle cannot see
-//     that failure.
+//     asked for yet.
 //
 // Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
 // An unresolved reservation stays until positive evidence settles it, even after later Sends:
@@ -263,23 +261,13 @@ export interface UserTurnState {
   /** Leaves the fsync of every Send's transcript row to the Legion bridge, whose take a receipt
    *  waits for (`handleAwaitingTake`): such a bridge reports a take only once it has synced the
    *  row, and a second syncer could see a success where the writeback error went to the other's
-   *  handle (`NativeRowSync`). The router calls it where the bridge takes receipts, before any
-   *  reservation of its own, and two things saved by a run beside no such bridge are then kept:
-   *  every reservation restored still reserved or written waits for the bridge's take too
-   *  (`takePending`), and a write whose row a saved failure holds stays unknown (`rowUnsynced`),
-   *  since the bridge's own handle cannot see the error that run's handle saw. */
+   *  handle (`NativeRowSync`). The router calls it where the bridge takes receipts. */
   leaveRowSyncToBridge(): void
-  /** Holds the write of the reservation `key` names unknown in memory, one recorded already
-   *  among them, where the Legion bridge's `transcript_unread` receipts line says that no sync has
-   *  covered its row (`InboxReceiptsHost.unread`): recovery answers it with the cannot-tell reply
-   *  (`writeUnknown`), and no row or take of it counts it written in this process. It resolves
-   *  once the reservation is saved reserved. */
-  rowUnsyncedAtBridge(key: string): Promise<void>
   /** Whether the receipt of the native write of the reservation `key` names waits for the Legion
-   *  bridge's durable take of its line (`handleAwaitingTake`, `leaveRowSyncToBridge`), which no
-   *  answer `taken` and no `settled` line has reported yet (`confirmTake`). A refusal or
-   *  withdrawal of the line leaves it waiting. A reservation no such handling made, beside no
-   *  such bridge, waits for none. */
+   *  bridge's durable take of its line (`handleAwaitingTake`), which no answer `taken` and no
+   *  `settled` line has reported yet (`confirmTake`). A refusal or withdrawal of the line leaves it
+   *  waiting. A reservation no such handling made, one a file of an earlier release holds among
+   *  them, waits for none. */
   takePending(key: string): boolean
   /** Records the Legion bridge's durable take of the line of the reservation `key` names: its
    *  answer `taken`, or the `settled` line of its hold. In memory at once, then on disk; a write
@@ -349,12 +337,11 @@ export interface UserTurnState {
    *  cannot be told from what the bridge gave of it: a row or answer under its message's tag
    *  alone (`legacyUnknown`), or a guarded bridge's hold of its line for an earlier release's row
    *  or line of the message (`legacyConflict`); or whether its row survives a crash cannot be
-   *  told (`rowUnsynced`, `rowUnsyncedAtBridge`). No Stop withdraws or names such an attempt, and
-   *  recovery answers it with an error unless Dispatch's thread settles its row. */
+   *  told (`rowUnsynced`). No Stop withdraws or names such an attempt, and recovery answers it
+   *  with an error unless Dispatch's thread settles its row. */
   writeUnknown(key: string): boolean
   /** Whether the reservation `key` names is still reserved and a failed fsync may have dropped
-   *  its transcript row (`sync_failed`, `NativeRowSync`), or the Legion bridge said no sync has
-   *  covered it (`rowUnsyncedAtBridge`). */
+   *  its transcript row (`sync_failed`, `NativeRowSync`). */
   rowUnsynced(key: string): boolean
   /** Whether the reservation `key` names is still reserved and its native evidence is only
    *  message-scoped: a row Claude Code's transcript holds, read at the restore or appended live,
@@ -915,10 +902,6 @@ export function userTurnState(
    *  reserved, so no saved "written" outlives a row that never reached the disk. */
   const unsynced = new Set<string>()
   const syncFailed = new Set(restored.sync_failed ?? [])
-  /** The reservations whose row the Legion bridge said no sync has covered
-   *  (`rowUnsyncedAtBridge`). In memory: the bridge keeps its own record of the row, and sends
-   *  its line again until the router has answered it. */
-  const bridgeUnsynced = new Set<string>()
   let bridgeSyncsRows = false
   const rowSyncFailures = new Map<string, RowSyncFailure>(
     (restored.row_sync_failures ?? []).map((failure) => [failure.file, failure]),
@@ -955,19 +938,14 @@ export function userTurnState(
     return candidates
   }
   /** Saves the native write of `key` recorded in memory, once its row is durable where this
-   *  process syncs rows, or, where the bridge syncs them, once no failure an earlier process saved
-   *  holds the row. A row a failed fsync may have dropped holds the write unknown and saves that,
-   *  and rejects. */
+   *  process syncs rows. A row a failed fsync may have dropped holds the write unknown and saves
+   *  that, and rejects. */
   const saveWritten = (key: string): Promise<void> => {
-    if (syncRow === undefined || (bridgeSyncsRows && rowSyncFailures.size === 0)) return write()
+    if (syncRow === undefined || bridgeSyncsRows) return write()
     let synced = rowSyncs.get(key)
     if (synced === undefined) {
       unsynced.add(key)
-      const rows = syncRows(key)
-      const check: Promise<"synced" | "failed"> = bridgeSyncsRows
-        ? syncRow.held(rows, failures).then((held) => (held ? "failed" : "synced"))
-        : syncRow.sync(rows, failures)
-      synced = check.then(
+      synced = syncRow.sync(syncRows(key), failures).then(
         async (outcome) => {
           unsynced.delete(key)
           if (outcome === "synced") return
@@ -1002,13 +980,8 @@ export function userTurnState(
     }
   }
   const writeUnknown = (key: string): boolean =>
-    (legacyUnknown.has(key) ||
-      legacyConflicts.has(key) ||
-      syncFailed.has(key) ||
-      bridgeUnsynced.has(key)) &&
+    (legacyUnknown.has(key) || legacyConflicts.has(key) || syncFailed.has(key)) &&
     receipts.get(key) === "reserved"
-  /** Whether no row or take of `key` counts its write in this process (`rowUnsyncedAtBridge`). */
-  const rowHeld = (key: string): boolean => syncFailed.has(key) || bridgeUnsynced.has(key)
   const transcriptUnread = (key: string): boolean =>
     nativeUnknown.has(key) && receipts.get(key) === "reserved"
   /** Whether the attempt `key` names may be held neither written nor unwritten (`legacyAnswer`,
@@ -1152,25 +1125,15 @@ export function userTurnState(
     confirmRefusal,
     receiptConfirmed: (key) => receipts.get(key) === "confirmed",
     nativeWritten: (key) =>
-      !rowHeld(key) &&
+      !syncFailed.has(key) &&
       (receipts.get(key) === "written" ||
         (receipts.get(key) === "reserved" && recoverNative.has(key))),
     nativeUnknown: (key) => transcriptUnread(key) || writeUnknown(key),
     transcriptUnread,
     writeUnknown,
-    rowUnsynced: (key) => rowHeld(key) && receipts.get(key) === "reserved",
+    rowUnsynced: (key) => syncFailed.has(key) && receipts.get(key) === "reserved",
     leaveRowSyncToBridge() {
       bridgeSyncsRows = true
-      for (const [key, receipt] of receipts) {
-        if (receipt === "reserved" || receipt === "written") takePending.add(key)
-      }
-    },
-    rowUnsyncedAtBridge(key) {
-      const receipt = receipts.get(key)
-      if (receipt !== "reserved" && receipt !== "written") return settled
-      bridgeUnsynced.add(key)
-      receipts.set(key, "reserved")
-      return write()
     },
     legacyUnknown: (key) => legacyUnknown.has(key) && receipts.get(key) === "reserved",
     acceptLegacyRow(key) {
@@ -1248,7 +1211,7 @@ export function userTurnState(
     },
     recordNativeWrite(key) {
       if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
-      if (rowHeld(key)) return Promise.reject(new NativeRowUnsyncedError(key))
+      if (syncFailed.has(key)) return Promise.reject(new NativeRowUnsyncedError(key))
       recordWritten(key)
       return saveWritten(key)
     },
@@ -1256,7 +1219,7 @@ export function userTurnState(
       const pending = confirmingNative.get(key)
       if (pending !== undefined) return pending
       if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
-      if (rowHeld(key)) return Promise.reject(new NativeRowUnsyncedError(key))
+      if (syncFailed.has(key)) return Promise.reject(new NativeRowUnsyncedError(key))
       if (takePending.has(key)) {
         recordWritten(key)
         return recorded ?? saveWritten(key)
