@@ -95,7 +95,10 @@ test("the arrow keys, j, k, Enter and ?item= drive the reading pane @pr", async 
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.decisionAskId);
 });
 
-test("below 1280 px the Inbox reads the row it opens in place of the list, and the drawer keeps the card @phone @pr", async ({
+// It carries no `@phone`: it sets 1279 and 390 px itself, and nothing it reads changes with a
+// coarse pointer, since the phone's reading view clips its strip (`PhoneReadingView.tsx`), so
+// `stub-phone` would read the same widths again.
+test("below 1280 px the Inbox reads the row it opens in place of the list, and the drawer keeps the card @pr", async ({
   page,
   scene,
 }) => {
@@ -217,7 +220,9 @@ async function markSquare(page: Page, askId: string) {
     });
 }
 
-test("a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone @pr", async ({
+// It carries no `@phone`: it sets both widths itself, and the square is the label's own padding
+// at any pointer (`MarkCheckbox.tsx`), so `stub-phone` would read the same 390 px again.
+test("a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @pr", async ({
   page,
   scene,
 }) => {

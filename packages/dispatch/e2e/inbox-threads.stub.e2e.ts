@@ -229,6 +229,10 @@ const deletedRoot = stubbed(async () => {
   return { row: replyRowId(root.id) };
 });
 
+// It carries `@phone` because only a coarse pointer turns the title's link into the floor's
+// `inline-flex` box (`styles.css`'s 44 px floor), where the deleted line must cut itself with its
+// own `truncate` (`ThreadTitle.tsx`); `stub` reads the same 390 px with a mouse, where the link's
+// ellipsis cuts it.
 deletedRoot(
   "below 1280 px a deleted root's line ends in an ellipsis inside the row's title, however long the deleting name @phone @pr",
   async ({ page, scene }) => {

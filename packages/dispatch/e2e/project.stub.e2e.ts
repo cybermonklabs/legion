@@ -119,6 +119,8 @@ phoneTest(
 
 // The search filter holds up to 1,000 characters, and its chip stays inside its row: that text
 // on one line makes the page 7,535 px wide at 1280, and a phone zooms out until it is 1,560 px.
+// It carries `@phone` because `stub` reads 1280 px alone: the phone's 390 px, where the search box
+// takes the bar's phone width, is read by `stub-phone` and by no desktop run of the row.
 filterTest(
   "a 1,000-character table search stays inside the page @phone @pr",
   async ({ page, scene }, testInfo) => {
@@ -268,6 +270,9 @@ bandsTest(
 // A row's key and title are one reference. Below 1280 px every link is an inline-flex box,
 // which would make the key and the title two flex columns: the key would break mid-key (`CORE-`
 // over `1`) and a long title would wrap in whatever the cell's other content left.
+// It carries `@phone` because `stub` reads 1280 px alone, where no pointer turns the floor on: the
+// phone's 390 px under a coarse pointer, where both links are `inline-flex` and the table is a
+// phone's box that scrolls sideways (`PHONE_BOX_BELOW`, `table-layout.ts`), is `stub-phone`'s.
 longTitleTest(
   "a table keeps its key whole and uses its title cell without overflowing the phone @phone @pr",
   async ({ page, scene }, testInfo) => {

@@ -686,6 +686,9 @@ test("the Inbox is rows with their marks and no table, and opening one opens the
   await expect(surface.row, "the control row went with the reading pane").toHaveCount(1);
 });
 
+// The three k-rows below carry `@phone` because `stub` reads R1's two desktop widths alone, 1440
+// and 1280 px (`widthsOf`, `e2e/table-controls.ts`): each bar's phone layout at 390 px, under a
+// coarse pointer, is read by `stub-phone` and by no desktop run of these rows.
 // SLOW(>=2s): eight pages at each width with and without narrowings, including the Inbox header
 // checks and six Filter panel picks in the drawer at each width.
 test("k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone @pr", async ({
