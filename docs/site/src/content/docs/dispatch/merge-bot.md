@@ -15,8 +15,8 @@ Its GitHub reads run outside the merge-window evaluator's passes. Each repositor
   In dispatch CI mode, it dispatches `ci.yaml` on each staging ref. It writes no queue entry or
   `merge-bot` check.
 - **Land** also posts the `merge-bot` check, and starts CI when the final tree needs its own
-  test: in staging CI mode through `ci.yaml`'s intent dispatch, in dispatch CI mode through the
-  same `merge-bot-staging` dispatch that stage mode uses.
+  test: in either CI mode through the `merge-bot-staging` dispatch of `ci.yaml` on the
+  merge-group ref.
 
 Production remains off or print until the owner's cutover approval. The implemented mode surfaces
 are [Bot](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/bot.go)
@@ -331,13 +331,15 @@ when the merge group's root tree equals the recorded staging tree.
 
 An applicable earlier prefix of a tested group receives a failing `merge-bot` check immediately
 and starts no CI. A different or unproven final tree receives an in-progress check and its own
-CI run. In staging CI mode, that run is `ci.yaml`'s workflow dispatch with the check's intent. In
-dispatch CI mode, it is the staging route's dispatch of `ci.yaml` on the merge-group ref, with
+CI run: in either CI mode, `ci.yaml`'s dispatch on the merge-group ref, with
 `merge-bot-staging: true`, the group's merge base with main as `migration-base`, and the check's
-durable dispatch identity. This checks the histories of every queued entry the group can land.
+durable dispatch identity as `merge-bot-intent`. `ci.yaml` runs a dispatch as a merge group only
+with `merge-bot-staging: true`, and refuses `merge-bot-intent` without it. This checks the
+histories of every queued entry the group can land.
 A dispatch carrying that identity must use the workflow's default `round-trips`, `every-job` and
 formal-models inputs, so a recovered run matches the bot's intended CI scope.
-GitHub answers that run's ID, which the claimed send records at once. Missing group
+In dispatch CI mode, GitHub answers that run's ID, which the claimed send records at once; in
+staging CI mode, the bot finds the run by its identity, as below. Missing group
 membership can wait **10 minutes** before the decision. For a dispatched final-tree run, only the
 canonical run's completed attempt-1 `ci-ok (dispatch)` success at the group's commit passes.
 

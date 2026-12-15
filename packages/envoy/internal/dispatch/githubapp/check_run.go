@@ -216,13 +216,16 @@ func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name 
 	}
 }
 
-// DispatchWorkflow starts the required CI workflow with its durable merge-bot intent.
+// DispatchWorkflow starts the required CI workflow on ref as the merge bot's staging dispatch, with
+// its durable merge-bot intent, and answers no run: the caller finds the run by the intent its
+// title carries. merge-bot-staging is what makes ci.yaml run a dispatch as a merge group, and
+// ci.yaml refuses merge-bot-intent without it.
 func (c *Client) DispatchWorkflow(ctx context.Context, token, owner, repo, ref, migrationBase, intent string) error {
 	if c == nil {
 		return ErrNoAppKey
 	}
 	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/workflows/ci.yaml/dispatches", http.StatusNoContent,
-		map[string]any{"ref": ref, "inputs": map[string]string{"migration-base": migrationBase, "merge-bot-intent": intent}})
+		map[string]any{"ref": ref, "inputs": map[string]string{"migration-base": migrationBase, "merge-bot-staging": "true", "merge-bot-intent": intent}})
 	return err
 }
 func (c *Client) DispatchStagingWorkflow(ctx context.Context, token, owner, repo, ref, migrationBase, intent string) (int64, error) {

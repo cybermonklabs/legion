@@ -53,8 +53,8 @@ const (
 	TreeTestedTree TreeCheckVerdict = "tested_tree"
 	// TreeEarlierPart fails a merge group that a larger passed staging holds as a strict prefix.
 	TreeEarlierPart TreeCheckVerdict = "earlier_part"
-	// TreeRunsCI starts CI on the merge group, through ci.yaml's intent dispatch in staging CI mode
-	// or the staging route's dispatch in dispatch CI mode, and completes the check from that run.
+	// TreeRunsCI starts CI on the merge group through ci.yaml's merge-bot-staging dispatch, in
+	// either CI mode, and completes the check from that run.
 	TreeRunsCI TreeCheckVerdict = "runs_ci"
 	// TreeHeadTested passes a pull request's head that a passed staging held.
 	TreeHeadTested TreeCheckVerdict = "head_tested"

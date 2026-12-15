@@ -433,23 +433,22 @@ func (h *mergeBotRuntime) dispatchCI() bool {
 // .github/workflows/ci.yaml declares, since GitHub refuses a dispatch with any other. In dispatch
 // CI mode that is main's own ci.yaml at the head, with a "workflow" control's mutation applied.
 // Staging CI mode is not used before the graph-CI move, so its cases read the inputs of the CI
-// it will run with: testdata/merge-bot-runtime/ci-9174-staging-ci-131e84c0-dispatch-inputs.json.
+// it will run with: testdata/merge-bot-runtime/ci-9174-dispatch-inputs.json.
 func (h *mergeBotRuntime) declaredDispatchInputs() map[string]bool {
 	t := h.t
 	declared := map[string]bool{}
 	if !h.dispatchCI() {
-		b, err := os.ReadFile(filepath.Join(h.root, "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/ci-9174-staging-ci-131e84c0-dispatch-inputs.json"))
+		b, err := os.ReadFile(filepath.Join(h.root, "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/ci-9174-dispatch-inputs.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		var fixture struct {
-			GraphCI   struct{ Inputs []string } `json:"graph_ci"`
-			Task7Adds struct{ Inputs []string } `json:"task_7_adds"`
+			GraphCI struct{ Inputs []string } `json:"graph_ci"`
 		}
 		if err := json.Unmarshal(b, &fixture); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range append(fixture.GraphCI.Inputs, fixture.Task7Adds.Inputs...) {
+		for _, name := range fixture.GraphCI.Inputs {
 			declared[name] = true
 		}
 		if len(fixture.GraphCI.Inputs) == 0 {

@@ -293,8 +293,9 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		return encode(map[string]any{"total_count": len(checks), "check_runs": checks})
 	case method == "POST" && path == runtimeRepoPath+"/actions/workflows/ci.yaml/dispatches":
 		var dispatch struct {
-			Ref    string            `json:"ref"`
-			Inputs map[string]string `json:"inputs"`
+			Ref              string            `json:"ref"`
+			Inputs           map[string]string `json:"inputs"`
+			ReturnRunDetails bool              `json:"return_run_details"`
 		}
 		_ = json.Unmarshal(body, &dispatch)
 		// GitHub refuses a dispatch whose inputs the workflow does not declare, and starts no run.
@@ -340,7 +341,8 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			status, conclusion = "in_progress", ""
 		}
 		h.runs[id] = runtimeRun{ID: id, SHA: sha, Branch: strings.TrimPrefix(dispatch.Ref, "refs/heads/"), Event: "workflow_dispatch", Title: "merge-bot check " + dispatch.Inputs["merge-bot-intent"], Status: status, Conclusion: conclusion, Attempt: 1}
-		if dispatch.Inputs["merge-bot-staging"] == "true" {
+		// GitHub answers the run's id only to a dispatch that asks for it, and 204 to any other.
+		if dispatch.ReturnRunDetails {
 			return encode(map[string]any{"workflow_run_id": id})
 		}
 		return 204, nil

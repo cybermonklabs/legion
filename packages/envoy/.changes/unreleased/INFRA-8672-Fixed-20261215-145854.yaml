@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  In staging CI mode (`DISPATCH_MERGE_BOT_CI` unset or `staging`, the default), the merge bot's
+  CI run for a final merge group whose tree no staging tested now passes `ci.yaml`'s scope step.
+  The bot sent `merge-bot-intent` without `merge-bot-staging`, which `ci.yaml` refuses, so the run
+  failed before any test and the `merge-bot` check failed with it. The dispatch now carries
+  `merge-bot-staging: true`, as dispatch CI mode's already did, so the run is tested as a merge
+  group.
+time: 2026-12-15T14:58:54Z
+custom:
+    Issue: INFRA-8672
