@@ -704,13 +704,17 @@ func PutEvent(w *leancodec.Writer, e workflow.Event) {
 	PutOwe(w, e.AgentStart)
 	w.String(e.Starting.Task)
 	w.Int64(e.Starting.Place)
+	w.String(e.HeadFailed.Task)
+	w.String(e.HeadFailed.Head)
+	w.String(e.HeadFailed.Kind)
 }
 
 func GetEvent(r *leancodec.Reader) workflow.Event {
 	return workflow.Event{Kind: workflow.EventKind(r.String()), At: core.Time(r.Int64()), Report: GetReport(r),
 		Effect: core.EffectID(r.Int64()), Point: GetWorkPoint(r), PullRequest: GetPullRequestEvent(r),
 		AgentGeneration: r.Int64(), AgentWithdrawal: core.Withdrawal(r.String()), AgentStart: GetOwe(r),
-		Starting: workflow.StartPlace{Task: r.String(), Place: r.Int64()}}
+		Starting:   workflow.StartPlace{Task: r.String(), Place: r.Int64()},
+		HeadFailed: workflow.HeadFailed{Task: r.String(), Head: r.String(), Kind: r.String()}}
 }
 
 func MarkEvent(at int64, e workflow.Event) workflow.Event {
@@ -721,7 +725,9 @@ func MarkEvent(at int64, e workflow.Event) workflow.Event {
 		AgentWithdrawal: core.Withdrawal(leancodec.MarkString(at+8, string(e.AgentWithdrawal))),
 		AgentStart:      MarkOwe(at+9, e.AgentStart),
 		Starting: workflow.StartPlace{Task: leancodec.MarkString(at+11, e.Starting.Task),
-			Place: leancodec.MarkInt64(at+12, e.Starting.Place)}}
+			Place: leancodec.MarkInt64(at+12, e.Starting.Place)},
+		HeadFailed: workflow.HeadFailed{Task: leancodec.MarkString(at+12, e.HeadFailed.Task),
+			Head: leancodec.MarkString(at+13, e.HeadFailed.Head), Kind: leancodec.MarkString(at+14, e.HeadFailed.Kind)}}
 }
 
 func PutWorkPoint(w *leancodec.Writer, p workflow.WorkPoint) {

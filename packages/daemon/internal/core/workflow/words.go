@@ -148,3 +148,18 @@ func doneInputsDefectWords(issue, task string, place int64, role, summary string
 	return fmt.Sprintf("step %d (%s) of task %s of %s failed %s: %s. Each of them is done, so no return takes its work back.",
 		place, role, task, issue, strings.Join(failed, ", "), summary)
 }
+
+// headFailedWords is why a head_failed of kind at head moves the work of task back (headFailed),
+// which each returned start carries as its reason.
+func headFailedWords(issue, task, head, kind string) string {
+	if kind == HeadFailedMerge {
+		return fmt.Sprintf("the merge of task %s of %s failed at head %s", task, issue, head)
+	}
+	return fmt.Sprintf("a CI check failed at head %s of task %s of %s", head, task, issue)
+}
+
+// headFailedDefectWords is the defect a head_failed records where every task the failed task reads
+// is on main (headFailed), which its cancel carries as the reason too.
+func headFailedDefectWords(issue, task, head, kind string) string {
+	return headFailedWords(issue, task, head, kind) + ", and the work of each task it reads is on main, so no return takes it back."
+}

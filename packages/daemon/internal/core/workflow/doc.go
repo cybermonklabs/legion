@@ -67,7 +67,8 @@
 //   - Tasks, by ID: each task's Line, its steps in order, place 1 the first; At, the place the task
 //     stands at, 0 before its first; State, "running", "passed" (its steps passed and it waits for
 //     attestation), "held" (held for another cause than its children, its worker's claim failed
-//     for one), "verifying" or "done"; Pass, the count of its
+//     for one), "verifying", "done" or "cancelled" (a HeadFailed found no return that could take
+//     its work back, R16's cancellation, which the runner carries out); Pass, the count of its
 //     returns; and, from plan_tasks, what attestation reads: Needs, the tasks it needs; PassedHead,
 //     the head of its last own pass; JoinedHead and JoinedInputs (joined_head and joined_inputs,
 //     each key of that map with its head), the join its work stands on and the heads a read proved
@@ -252,6 +253,10 @@
 //     another head than a held completion's commit is told: true for an opened or a reopen other
 //     than the one the completion route applies for its own read
 //     (intake.PullRequestOpened.ForCompletion), and for a synchronize that moved the head.
+//   - HeadFailed (NewHeadFailed): a check of CI (Kind "ci", the runner's settlement of the checks
+//     at the head the record holds) or the merge (Kind "merge", the merge queue's removal of the
+//     task's entry with no merge) failed at Head, the head of Task's own pull request when the
+//     runner saw it.
 //
 // # Effects
 //
@@ -268,10 +273,15 @@
 //   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
 //     carries no Report; Resent marks one Owed still holds, which opens no wait.
-//   - record_defect: Defect names a defect of the issue that a failed step found where no return
-//     can take its work back: the Task and Place of that step and Why, the defect's text (To record
-//     a defect, below). The runner records it as a role's report_defect records one, which starts
-//     the issue's next change (R22). It opens, closes and moots nothing.
+//   - record_defect: Defect names a defect of the issue that a failed step, or a HeadFailed, found
+//     where no return can take its work back: the Task and Place of that step and Why, the defect's
+//     text (To record a defect, below, and the HeadFailed rule). The runner records it as a role's
+//     report_defect records one, which starts the issue's next change (R22). It opens, closes and
+//     moots nothing.
+//   - cancel_task: Defect names the task a HeadFailed cancelled, its place and the defect's words,
+//     the same Defect as the record_defect before it. The runner cancels the task as R16's
+//     cancellation does: its pushed head kept under an archival tag, with the defect's words as the
+//     reason. It opens, closes and moots nothing, and owes no start.
 //   - notice: Notice tells To of Kind "pull-request-missing", "review-stuck" or "pr-blocked" why. A
 //     review-stuck notice's Summary names the fact that wrote it (the reviewer's completion) and its
 //     Topic the reviewer's role topic, "" for a round stuck on a merge state. Of Kind
@@ -349,8 +359,8 @@
 //     the checks and the close-waits notice). It opens no wait.
 //
 // Within one step the effects come in this order: closes; then a move's moots; then a recorded
-// defect; then what it owes, each owe with its open; then the move's phase-finished notice (a held
-// retro's before its retro-held notice,
+// defect, and the cancel_task that carries it; then what it owes, each owe with its open; then the
+// move's phase-finished notice (a held retro's before its retro-held notice,
 // await_children with its awaiting-children notice in its place, and take_merge after it); then the
 // round's tells (a return that counts a review round posts the cap's message, tells the owner
 // pr-blocked and prompts the agents; a round stuck on a merge state messages the reviewer, then
@@ -678,6 +688,34 @@
 // where the tree does not linger and PullRequest lets an implementation move, and MovedAt is t; at
 // another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner.
 // Anything else changes nothing more.
+//
+// A HeadFailed event h at time t changes nothing where h.Task is no task of the state, Lingers, h's
+// Head is "" or is not T's PullHead (the failure is stale: T's own pull request has moved since), or
+// T neither runs nor is passed, or stands at no place of its line. Otherwise each task Owed still
+// holds for T is mooted as entry superseded, and:
+//   - Where T implements, it goes back as a failed step that names no step does (To return): to the
+//     first step place before T's whose step Implements, else T's own place. T runs there, Pass rises
+//     by one, a review round is counted (To count a review round, ended at the place T left, read on
+//     T's own pull request), PassedHead and Wait are cleared, and the place is entered moved back,
+//     its reason the failure's words ("a CI check failed at head <Head> of task <T> of <issue>", or
+//     "the merge of task <T> of <issue> failed at head <Head>"), with no phase-finished notice.
+//   - Where T implements nothing and each task it reads (its implementation inputs, through each
+//     need that implements nothing) is on main (done, with its own merge), record_defect names T,
+//     T's place and the failure's words, then that the work of each task T reads is on main, so no
+//     return takes it back; T is cancelled, its Wait, PassedHead, JoinedHead and JoinedInputs
+//     cleared; and cancel_task carries the same Defect. No start of any task is owed.
+//   - Otherwise T is passed, its Wait, JoinedHead and JoinedInputs cleared, so the settle joins it
+//     again once its inputs passed and reruns it from its first attesting place (To settle the
+//     attestations). Each implementation input of T that is passed, or done with no merge of its
+//     own, and has a step that implements returns as an input a failure failed returns (To return
+//     the inputs), a review round counted on it, its owed task carrying Failed (T, T's place, the
+//     input and its PassedHead) and the failure's words as its reason. An input on main stays as it
+//     is.
+//
+// In each of the three, where T ran its step with no wait and a run of its role stands at T's place,
+// end_step ends that run, read before the event wrote anything (its Task, Place, Role, Claim and
+// Entry), with Result failed and ReturnedTo the place T returns to, 0 where T implements nothing. A
+// return to T's own place raises a new entry there, which that end_step does not name.
 //
 // A Settle at time t settles the issue's own objects, in this order:
 //

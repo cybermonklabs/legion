@@ -34,6 +34,8 @@ func Step(s State, e Event) (State, []Effect) {
 		if e.Point.Kind == "start" {
 			return agentAvailable(s, e.At, s.Generation, &e.Point)
 		}
+	case EventHeadFailed:
+		return headFailed(s, e.At, e.HeadFailed)
 	}
 	return s, nil
 }
