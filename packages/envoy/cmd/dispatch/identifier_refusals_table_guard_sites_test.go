@@ -24,6 +24,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -937,17 +938,19 @@ func identifierRequestFactsOf(req identifierBuiltRequest, credential []string, a
 }
 
 // identifierJudgeOwnRows applies the table rule and the own-row rule to the rows of delta: a table
-// outside may changes no row, and each changed row holds, at any depth, an identifier of the
-// request or its answer (an extra row, or a row on another resource, holds none). It calls each,
-// where given, with every changed row of a table in may. What the request's own credential wrote,
-// whatever its answer (identifierOwnRequestTables: the proof it spent, its token's last use), is
-// held to that credential at the window's end (identifierJudgeR4Window) and not judged again here.
+// outside may changes no row, and each changed row is the request's own (identifierOwnRowsOf); a row
+// that is not holds no identifier of the request or its answer and is named by no own row: an extra
+// row, or a row on another resource. It calls each, where given, with every changed row of a table
+// in may. What the request's own credential wrote, whatever its answer (identifierOwnRequestTables:
+// the proof it spent, its token's last use), is held to that credential at the window's end
+// (identifierJudgeR4Window) and not judged again here.
 func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta *identifierRequestEffectDelta, may []string, each func(table, rowName string, before, after map[string]any)) []string {
 	var problems []string
 	allowed := map[string]bool{}
 	for _, table := range may {
 		allowed[table] = true
 	}
+	var rows []identifierChangedRow
 	for _, table := range slices.Sorted(maps.Keys(delta.Tables)) {
 		if identifierOwnRequestTables[table] {
 			continue
@@ -957,22 +960,123 @@ func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta 
 			continue
 		}
 		for _, row := range delta.Tables[table] {
-			rowName := fmt.Sprintf("table %s row #%s (%v)", table, sha256HexString(row.Key)[:12], row.Columns["operation"])
 			before, _ := row.Columns["before"].(map[string]any)
 			after, _ := row.Columns["after"].(map[string]any)
-			own := false
-			for _, image := range []map[string]any{before, after} {
-				identifierLeaves("", image, func(_, leaf string) { own = own || facts.identifiers[leaf] })
-			}
-			if !own {
-				problems = append(problems, rowName+": holds no identifier of the request or its answer (an extra row, or a row on another resource)")
-			}
-			if each != nil {
-				each(table, rowName, before, after)
-			}
+			rows = append(rows, identifierChangedRow{
+				table: table, key: row.Key, before: before, after: after,
+				name: fmt.Sprintf("table %s row #%s (%v)", table, sha256HexString(row.Key)[:12], row.Columns["operation"]),
+			})
+		}
+	}
+	for i, own := range identifierOwnRowsOf(facts, rows) {
+		if !own {
+			problems = append(problems, rows[i].name+": holds no identifier of the request or its answer, and no own row names its primary key (an extra row, or a row on another resource)")
+		}
+		if each != nil {
+			each(rows[i].table, rows[i].name, rows[i].before, rows[i].after)
 		}
 	}
 	return problems
+}
+
+// identifierChangedRow is one row of a window's delta: its table, its key as the window wrote it,
+// its images before and after the window, and its name in a problem.
+type identifierChangedRow struct {
+	table, key, name string
+	before, after    map[string]any
+}
+
+// identifierOwnRowsOf marks each of rows, the changed rows of one window, that is the request's
+// own: a row that holds, at any depth, an identifier of the request or its answer; then, to a fixed
+// point, a row each column of whose primary key holds a value that one own row holds as a resource
+// name (identifierJoinValues). A row joins from the own row that names it and never the other way,
+// so a row that only names an own row stays apart, and only this window's rows take part.
+func identifierOwnRowsOf(facts identifierRequestFacts, rows []identifierChangedRow) []bool {
+	own := make([]bool, len(rows))
+	var named []map[string]bool
+	for i, row := range rows {
+		for _, image := range []map[string]any{row.before, row.after} {
+			identifierLeaves("", image, func(_, leaf string) { own[i] = own[i] || facts.identifiers[leaf] })
+		}
+		if own[i] {
+			named = append(named, identifierJoinValues(row))
+		}
+	}
+	for joined := true; joined; {
+		joined = false
+		for i, row := range rows {
+			if own[i] {
+				continue
+			}
+			key, ok := identifierPrimaryKeyValues(row)
+			if !ok {
+				continue
+			}
+			if slices.ContainsFunc(named, func(held map[string]bool) bool {
+				return !slices.ContainsFunc(key, func(value string) bool { return !held[value] })
+			}) {
+				own[i], joined = true, true
+				named = append(named, identifierJoinValues(row))
+			}
+		}
+	}
+	return own
+}
+
+// identifierJoinValues is each value a row holds in either image that names a resource
+// (identifierNamesResource), and so can be another row's primary key. A number under a sequence
+// member counts a log's events and a string holding whitespace is free text, so neither joins a row.
+func identifierJoinValues(row identifierChangedRow) map[string]bool {
+	held := map[string]bool{}
+	for _, image := range []map[string]any{row.before, row.after} {
+		identifierLeaves("", image, func(member, leaf string) {
+			if !identifierNamesResource(member, leaf) || strings.ContainsFunc(leaf, unicode.IsSpace) {
+				return
+			}
+			if _, err := strconv.ParseInt(leaf, 10, 64); err == nil && (member == "seq" || strings.HasSuffix(member, "_seq")) {
+				return
+			}
+			held[leaf] = true
+		})
+	}
+	return held
+}
+
+// identifierPrimaryKeyValues is the value of each column of row's primary key, as the row's own
+// image holds it. The window wrote the key as column=value for each column of the primary key the
+// stack's own catalog gives the table (captureSchemaRows, identifierRequestEffectsDelta), so the
+// columns are the ones whose parts, joined by commas in some order, give exactly the key; a key no
+// columns of the image give is a table with no primary key, whose row joins nothing.
+func identifierPrimaryKeyValues(row identifierChangedRow) ([]string, bool) {
+	image := row.after
+	if image == nil {
+		image = row.before
+	}
+	if row.key == "" || image == nil {
+		return nil, false
+	}
+	var match func(rest string, used map[string]bool) ([]string, bool)
+	match = func(rest string, used map[string]bool) ([]string, bool) {
+		for _, column := range slices.Sorted(maps.Keys(image)) {
+			value, ok := identifierLeafText(image[column])
+			if used[column] || !ok {
+				continue
+			}
+			part := fmt.Sprintf("%s=%v", column, image[column])
+			if rest == part {
+				return []string{value}, true
+			}
+			if strings.HasPrefix(rest, part+",") {
+				used[column] = true
+				if tail, ok := match(rest[len(part)+1:], used); ok {
+					return append([]string{value}, tail...), true
+				}
+				delete(used, column)
+			}
+		}
+		return nil, false
+	}
+	return match(row.key, map[string]bool{})
 }
 
 // identifierOwnRowProblems is main-control's judgment of the rows one request changed in its
@@ -1230,6 +1334,97 @@ func TestIdentifierMainControlJudgesTablesAndOwnRowsAlone(t *testing.T) {
 	stored := window(map[string][]r4TableRow{"request_keys": added(map[string]any{"id": "k-1", "status": json.Number("400")})})
 	if problems := identifierOwnRowProblems(req, refused, stored, identifierMayChange(req, refused, true)); len(problems) != 0 {
 		t.Fatalf("a refusal the keyed layer stores under the request's own key must pass where the existing rule stores it: %v", problems)
+	}
+}
+
+// TestIdentifierOwnRowsJoinTheRowsTheyName holds the own-row rule's join to its bounds: a delete of
+// an artifact owns its event, and through the event the issue row its last_seq moves and the
+// issue_sessions row its session actor adds, each primary key held whole by the event; and it owns
+// no changed row of another artifact of the issue, no row of another issue, no row reached only
+// through a row that is not its own, no issue_sessions row of a session other than the event's
+// actor, no row that only names an own row, and no row whose key the event holds only as a count.
+func TestIdentifierOwnRowsJoinTheRowsTheyName(t *testing.T) {
+	t.Parallel()
+	req := identifierBuiltRequest{Method: http.MethodDelete, Path: "/api/v1/artifacts/a-1", ExtraTables: []string{"artifacts", "artifact_deletions", "issue_sessions", "comments"}}
+	ans := httpAnswer{status: http.StatusNoContent, header: http.Header{}}
+	may := identifierMayChange(req, ans, false)
+	row := func(key string, before, after map[string]any) r4TableRow {
+		operation := "changed"
+		if before == nil {
+			operation = "added"
+		}
+		return r4TableRow{Key: key, Columns: map[string]any{"operation": operation, "before": before, "after": after}}
+	}
+	issue := func(key string, seq int) map[string]any {
+		return map[string]any{"key": key, "project_key": "IDRF", "last_seq": json.Number(strconv.Itoa(seq))}
+	}
+	own := map[string][]r4TableRow{
+		"events": {row("id=7", nil, map[string]any{"id": json.Number("7"), "type": "artifact.removed", "issue_key": "IDRF-9", "seq": json.Number("12"),
+			"actor": map[string]any{"kind": "session", "id": "s-1"}, "payload": map[string]any{"artifact_id": "a-1", "note": "IDRF 5"}})},
+		"artifact_deletions": {row("artifact_id=a-1", nil, map[string]any{"artifact_id": "a-1", "delete_count": json.Number("1")})},
+		"issues":             {row("key=IDRF-9", issue("IDRF-9", 3), issue("IDRF-9", 4))},
+		"issue_sessions": {row("issue_key=IDRF-9,session_id=s-1", nil,
+			map[string]any{"issue_key": "IDRF-9", "session_id": "s-1", "first_seen_at": "2026-12-14T12:00:00Z"})},
+	}
+	judge := func(extra map[string][]r4TableRow) []string {
+		tables := map[string][]r4TableRow{}
+		for table, rows := range own {
+			tables[table] = slices.Clone(rows)
+		}
+		for table, rows := range extra {
+			tables[table] = append(tables[table], rows...)
+		}
+		return identifierOwnRowProblems(req, ans, &identifierRequestEffectDelta{Tables: tables}, may)
+	}
+	if problems := judge(nil); len(problems) != 0 {
+		t.Fatalf("the issue row and the issue_sessions row the request's own event names must join it: %v", problems)
+	}
+
+	named := func(table, key string) string {
+		return fmt.Sprintf("table %s row #%s ", table, sha256HexString(key)[:12])
+	}
+	for _, c := range []struct {
+		name  string
+		extra map[string][]r4TableRow
+		fails []string
+	}{
+		{"a changed row of another artifact of the same issue",
+			map[string][]r4TableRow{"artifacts": {row("id=a-2", map[string]any{"id": "a-2", "issue_key": "IDRF-9", "title": "old"}, map[string]any{"id": "a-2", "issue_key": "IDRF-9", "title": "new"})}},
+			[]string{named("artifacts", "id=a-2")}},
+		{"another issue's row",
+			map[string][]r4TableRow{"issues": {row("key=IDRF-8", issue("IDRF-8", 1), issue("IDRF-8", 2))}},
+			[]string{named("issues", "key=IDRF-8")}},
+		{"a row reached only through a row that is not own",
+			map[string][]r4TableRow{
+				"artifacts": {row("id=a-2", map[string]any{"id": "a-2", "issue_key": "IDRF-7", "title": "old"}, map[string]any{"id": "a-2", "issue_key": "IDRF-7", "title": "new"})},
+				"issues":    {row("key=IDRF-7", issue("IDRF-7", 1), issue("IDRF-7", 2))},
+			},
+			[]string{named("artifacts", "id=a-2"), named("issues", "key=IDRF-7")}},
+		{"an issue_sessions row whose session is not the event's actor",
+			map[string][]r4TableRow{"issue_sessions": {row("issue_key=IDRF-9,session_id=s-2", nil, map[string]any{"issue_key": "IDRF-9", "session_id": "s-2", "first_seen_at": "2026-12-14T12:00:00Z"})}},
+			[]string{named("issue_sessions", "issue_key=IDRF-9,session_id=s-2")}},
+		{"a row that only names an own row",
+			map[string][]r4TableRow{"comments": {row("id=c-9", nil, map[string]any{"id": "c-9", "issue_key": "IDRF-9", "artifact_id": "a-3"})}},
+			[]string{named("comments", "id=c-9")}},
+		{"a row whose key the event holds only as a count",
+			map[string][]r4TableRow{"events": {row("id=12", nil, map[string]any{"id": json.Number("12"), "type": "issue.updated", "issue_key": "IDRF-8"})}},
+			[]string{named("events", "id=12")}},
+		{"a row whose key the event holds only as free text",
+			map[string][]r4TableRow{"issues": {row("key=IDRF 5", issue("IDRF 5", 1), issue("IDRF 5", 2))}},
+			[]string{named("issues", "key=IDRF 5")}},
+	} {
+		problems := judge(c.extra)
+		if len(problems) != len(c.fails) {
+			t.Errorf("%s: want %d problems naming %q, got %v", c.name, len(c.fails), c.fails, problems)
+			continue
+		}
+		for _, want := range c.fails {
+			if !slices.ContainsFunc(problems, func(problem string) bool {
+				return strings.HasPrefix(problem, want) && strings.Contains(problem, "holds no identifier")
+			}) {
+				t.Errorf("%s: no problem names %q: %v", c.name, want, problems)
+			}
+		}
 	}
 }
 
