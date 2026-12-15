@@ -7406,8 +7406,11 @@ test("Take out of epic with the row now at the place of the row marked last cut 
         if (lift) window.scrollBy(0, node.getBoundingClientRect().top - 60);
         node.scrollTop = (node.scrollHeight - node.clientHeight) / 2;
       }, size.lift);
-      if (size.lift) await settledScrollTop(page);
-      await settledScrollTop(box);
+      // A scroll the row writes is instant (no `scroll-behavior: smooth` in the app), so it lands
+      // sooner than a wheel step's, and the three still frames a wheel step is read after
+      // (`WHEEL_STILL_FRAMES`) hold past the rows the table draws for it and any hand-off it starts.
+      if (size.lift) await settledScrollTop(page, WHEEL_STILL_FRAMES);
+      await settledScrollTop(box, WHEEL_STILL_FRAMES);
       await expect.poll(async () => (await drawn()).shown.length).toBeGreaterThanOrEqual(3);
       // The rows read once the box has held still and the poll above found them in sight; they
       // only name the two rows marked below, the middle one in sight and the one after it, and
@@ -7442,7 +7445,7 @@ test("Take out of epic with the row now at the place of the row marked last cut 
         },
         [edge, part] as const
       );
-      await settledScrollTop(box);
+      await settledScrollTop(box, WHEEL_STILL_FRAMES);
       await bar.getByRole("button", { exact: true, name: "Take out of epic" }).focus();
       await page.keyboard.press("Enter");
       await expect(bar).toHaveCount(0);
