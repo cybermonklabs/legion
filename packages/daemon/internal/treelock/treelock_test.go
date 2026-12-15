@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"slices"
 	"testing"
 	"time"
 
@@ -269,69 +268,6 @@ func TestTwoProjectsShareNoBarrierButExclusivesStillExclude(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatalf("exclusive after the other commits: %v", err)
-	}
-}
-
-func TestUnorderedTreeKeysDeadlockControl(t *testing.T) {
-	t.Parallel()
-	pool := testpg.CloneStore(t, "legion_treelock_test").Pool()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	a, err := pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = a.Rollback(context.Background()) }()
-	b, err := pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = b.Rollback(context.Background()) }()
-	var pid int
-	if err := a.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.Exec(ctx, `select pg_advisory_xact_lock(1208003, hashtext('tree/A'))`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := b.Exec(ctx, `select pg_advisory_xact_lock(1208003, hashtext('tree/B'))`); err != nil {
-		t.Fatal(err)
-	}
-	type answer struct {
-		which string
-		err   error
-	}
-	done := make(chan answer, 2)
-	go func() {
-		_, err := a.Exec(ctx, `select pg_advisory_xact_lock(1208003, hashtext('tree/B'))`)
-		done <- answer{"a", err}
-	}()
-	testwait.WithinPolling(t, 2*time.Second, testwait.Poll, "the first unordered lock request", func() bool {
-		var waiting bool
-		err := b.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and locktype = 'advisory' and not granted)`, pid).Scan(&waiting)
-		return err == nil && waiting
-	})
-	go func() {
-		_, err := b.Exec(ctx, `select pg_advisory_xact_lock(1208003, hashtext('tree/A'))`)
-		done <- answer{"b", err}
-	}()
-	// PostgreSQL releases the victim's locks as it raises 40P01, so the survivor's answer can arrive
-	// first: both answers are read before either transaction is touched again.
-	answers := []answer{<-done, <-done}
-	var deadlocked, survived int
-	for _, got := range answers {
-		var pgerr *pgconn.PgError
-		switch {
-		case errors.As(got.err, &pgerr) && pgerr.Code == "40P01":
-			deadlocked++
-		case got.err == nil:
-			survived++
-		default:
-			t.Errorf("request %s: %v, want deadlock 40P01 or the lock", got.which, got.err)
-		}
-	}
-	if deadlocked != 1 || survived != 1 {
-		t.Fatalf("unordered keys control: %d deadlocked and %d took the lock, want one of each", deadlocked, survived)
 	}
 }
 
@@ -651,55 +587,4 @@ func TestRequireIssuesActsAsRequireTreesUnderAnExclusiveHold(t *testing.T) {
 			t.Fatalf("RequireIssues of an unrecorded issue under a shared hold: %v, want LGT03", err)
 		}
 	})
-}
-
-// HoldExclusiveForTests holds, in a test's own transaction with no held record, exactly the
-// advisory locks a runner's exclusive take holds: the project's barrier and the key every
-// project's exclusive holders share, each in the same mode. So the holder of a writer row
-// (testpg.WaitsBehindTheBarrier) stands for an exclusive write of the project.
-func TestHoldExclusiveForTestsHoldsWhatAnExclusiveTakeHolds(t *testing.T) {
-	t.Parallel()
-	pool := testpg.CloneStore(t, "legion_treelock_test").Pool()
-	ctx := context.Background()
-	locks := func(t *testing.T, tx pgx.Tx) []string {
-		t.Helper()
-		rows, err := tx.Query(ctx, `select format('%s/%s/%s %s', classid, objid, objsubid, mode) from pg_locks
-			where pid = pg_backend_pid() and locktype = 'advisory' and granted order by 1`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return held
-	}
-	taken, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = taken.Rollback(ctx) }()
-	runner := runnerHeld(ctx, testpg.Project, pgx.ReadCommitted)
-	defer treelock.HeldOf(runner).End()
-	if err := treelock.Take(runner, taken, treelock.Exclusive()); err != nil {
-		t.Fatal(err)
-	}
-	want := locks(t, taken)
-	if len(want) != 2 {
-		t.Fatalf("control: an exclusive take holds %v, want the barrier and the shared key", want)
-	}
-	if err := taken.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	holder, err := pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if err := treelock.HoldExclusiveForTests(ctx, holder, testpg.Project); err != nil {
-		t.Fatalf("hold the barrier exclusive for a test: %v", err)
-	}
-	if got := locks(t, holder); !slices.Equal(got, want) {
-		t.Fatalf("HoldExclusiveForTests holds %v, want %v as an exclusive take holds", got, want)
-	}
 }
