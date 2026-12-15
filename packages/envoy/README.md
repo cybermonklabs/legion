@@ -174,12 +174,12 @@ Each run prints a new directory, where it keeps one log file per case and the wh
 Run `bash scripts/forced-order.sh ./cmd/event-store/` for its coverage check on a three-member
 cluster whose durable's leader has not stored a message the stream acknowledged.
 
-`event-store history` copies, once, the rows Dispatch's Postgres wrote before the writer's first
-stored message into `events.dispatch_history_by_issue`, each row's JSON, with the fields set after
-its cut left out or taken as they stood at it (below), beside its source table, id, write time,
-project and issue: the event log, the daemon's field changes (`legion_observations`), the
-handoffs, the steps (`workflow_nodes` and `workflow_tuples`) and the document versions less their
-text and bytes.
+`event-store history` copies, once, the rows Dispatch's Postgres wrote before the bus began
+carrying their writes into `events.dispatch_history_by_issue`, each row's JSON, with the fields set
+after its cut left out or taken as they stood at it (below), beside its source table, id, write
+time, project and issue: the event log, the daemon's field changes (`legion_observations`), the
+handoffs, the steps and plans (`workflow_nodes` and `workflow_tuples`), the document versions less
+their text and bytes, and each pull request's credited issue (`pull_requests`).
 The store's schema change that orders history by issue creates that table and grants the history
 login its reads and inserts there; this command runs only once that change is applied.
 Rows Dispatch keeps for their parties alone are not copied: the versions and events of a document a
@@ -192,11 +192,18 @@ The bus never carries such rows, and every caller of the store reads the history
 It reads `DISPATCH_DATABASE_URL`, a read-only login it holds one connection of, opened again when
 the server ends an idle session; `HISTORY_URL`, the front door's history route; and
 `HISTORY_TOKEN_FILE`, the projected token it reads again before every request.
-A table's cut is when the bus began carrying its writes, read from `events.bus`:
+A table's cut is when the bus began carrying its writes, read from `events.bus`: the time the
+source of the oldest stored message of a family, or of the first stored event of a kind, wrote it,
+not the time the bus published it.
+That is a Dispatch event's `created_at`, the time Dispatch stamps on the event log's row and on
+the rows written with it, and a state transaction's `at`, the daemon's commit time, which Dispatch
+stamps on the observations it writes from it.
+A row written at the cut or after it is the bus's, and one written before it is the copy's:
 
 - the event log: Dispatch publishes each event that has an owner on its lanes, so its cut is the
   oldest stored message of `notifications.dispatch.>`; an event with no owner reaches no bus
-  event, and the three such kinds the copy keeps take that cut too;
+  event, so the three such kinds the copy keeps are cut at the copy's own start, on Dispatch's
+  clock, and one written after the copy started reaches no store;
 
 - the handoffs and the document versions: a handoff's write appends `handoff.recorded`, and a
   version's write `artifact.version`, so they keep that cut;
@@ -204,19 +211,50 @@ A table's cut is when the bus began carrying its writes, read from `events.bus`:
 - a step's node and tuples: a step's write publishes `step.recorded`, so their cut is the first
   stored `step.recorded`;
 
+- a plan's node and tuples: a plan's write publishes `plan.recorded`, so their cut is the first
+  stored `plan.recorded`;
+
 - the daemon's field changes (`legion_observations`): the state lane's events write them, so their
   cut is the oldest stored message of `notifications.legion.>`; a whole read of the daemon's state,
-  which Dispatch makes over HTTP, writes them too and reaches no bus event;
+  which Dispatch makes over HTTP, writes them too and reaches no bus event, and keeps that cut,
+  since after it the state lane carries the same facts.
 
-- a plan's node and tuples: a plan's write reaches no bus event, and they keep the state lane's
-  cut.
+Dispatch's issue subjects end in the event's type, so the copy reads a `step.recorded` or a
+`plan.recorded` as a subject under `notifications.dispatch.` that ends in it.
+`workflow_nodes` holds steps and plans alone; a node of another kind would have no cut and is not
+copied.
+An event written before the cut but stored only after the copy ran, from a late outbox backlog,
+is in both the copy and the bus; a reader takes it once, from the bus, matched by the record's
+`id`.
+Before it copies anything the copy checks that its Dispatch login can `SELECT` every table it
+reads, the pull request credits' `pull_request_heads` and `delivery_pull_requests` among them, and
+refuses to start naming the grant the login needs where it cannot.
+
+Some writes reach no bus event at all; each has its ruling:
+
+- the observations a whole read of the daemon's state writes: the state lane's cut, since after it
+  the state lane carries the same facts;
+
+- a plan's write, until Dispatch publishes `plan.recorded`: the copy waits for the first one and
+  cuts plans there;
+
+- the events with no owner the copy keeps (`priority.updated`, `access_group.changed`,
+  `references.published` of a project's document): copied up to the copy's start, and none after
+  it reaches the store;
+
+- a pull request's credited issue, which Dispatch re-resolves with no event until its attribution
+  fix deploys: copied as it stands at the copy, as `pull_requests`, one row a pull request stamped
+  with the copy's start, keyed by its repository in lower case, `#` and its number; the credit is
+  the one Dispatch's issue read answers, `pull_request_heads.issue_key`, where Dispatch holds a
+  head row, else `delivery_pull_requests.issue_key`, the two matched without case; a move after
+  the copy reaches the store only as an event.
 
 A row written before its cut can change after it, and the bus carries what changes then, so the
 copy writes the fields whose changes Dispatch times as they stood at the cut: a step or plan node's
 attributes from its value tuples, each attribute the newest value set before the cut (a string
 attribute's text as it is, another's as JSON of its type) and none where every setting is at or
 after it; and an event without its `published_at` when that is at or after the cut.
-A plan's write after its cut reaches neither the copy nor the bus.
+A step's or a plan's write after its cut reaches the store through the bus alone.
 The other fields that change keep no time of their own, so the moment they changed cannot be known
 and they are copied as they stand at the copy: an event's outbox bookkeeping (`attempt_count`,
 `next_attempt_at`, `published_destinations`, `refused_destinations`, `publish_error`, `owed_keys`,
@@ -224,7 +262,8 @@ and they are copied as they stand at the copy: an event's outbox bookkeeping (`a
 `summary`, `renamed_by_delete`, `accepted_from` and render stamp (`head_version`, `doc_update_row`,
 `document_token`, `renderer_version`).
 The observations, the handoffs and the tuples never change.
-It refuses to start while any captured family, or `step.recorded`, has no stored message.
+It refuses to start while any captured family, `step.recorded` or `plan.recorded` has no stored
+message.
 It reads each table in pages along its key and stores each page in key order, in inserts of at
 most 16 MiB; an insert ClickHouse stops at the history profile's memory or run-time limit, or the
 door refuses for its size, is sent again as two halves.

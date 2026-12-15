@@ -2,15 +2,19 @@ kind: Added
 body: |-
   `event-store history` copies, once, the rows Dispatch's Postgres wrote before the bus began
   carrying each table's writes into ClickHouse through the store's front door: the event log, the
-  daemon's field changes, the handoffs, the steps and plans and the document versions' metadata,
-  each row as its JSON with its table, id, project and issue, into the history table ordered by
-  issue that the store's schema change creates, which must be applied first. A table's cut is the
-  oldest stored message of the family that carries its writes, and a step's node and tuples are cut
-  at the first stored `step.recorded`. Rows Dispatch keeps for their parties alone are not copied: a
-  session's document with its versions and events, and every event with no owner but
-  `priority.updated`, `access_group.changed` and `references.published` of a document that has a
-  project. A step or plan node's attributes are copied as they stood at its cut, from their value
-  tuples, and an event's `published_at` at or after the cut is left out. It refuses to start while
-  a family or `step.recorded` has no stored message, rereads its projected token before every
+  daemon's field changes, the handoffs, the steps and plans, the document versions' metadata and
+  each pull request's credited issue, each row as its JSON with its table, id, project and issue,
+  into the history table ordered by issue that the store's schema change creates, which must be
+  applied first. A table's cut is the time the source of the oldest stored message of the family
+  that carries its writes wrote it (a Dispatch event's `created_at`, a state transaction's `at`); a
+  step's node and tuples are cut at the first stored `step.recorded`, and a plan's at the first
+  stored `plan.recorded`. Rows Dispatch keeps for their parties alone are not copied: a session's
+  document with its versions and events, and every event with no owner but `priority.updated`,
+  `access_group.changed` and `references.published` of a document that has a project; the bus never
+  carries those three, so the copy takes each written before its own start. Each pull request's
+  credited issue is copied as it stands at the copy, one row a pull request. A step or plan node's
+  attributes are copied as they stood at its cut, from their value tuples, and an event's
+  `published_at` at or after its cut is left out. It refuses to start while a family,
+  `step.recorded` or `plan.recorded` has no stored message, rereads its projected token before every
   request, halves an insert the history profile's limits stop, connects again when Postgres ends an
   idle session, and resumes after the last row it stored.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,8 +15,9 @@ import (
 )
 
 // fakeHistoryStore answers the history copy's requests as ClickHouse would behind the door: the
-// oldest stored message of each family it holds, and inserts, which it keeps line by line in the
-// order they arrived. An insert of more lines than limit is refused with code.
+// oldest stored message of each family it holds, published an hour after its source wrote it at
+// the time families holds, and inserts, which it keeps line by line in the order they arrived. An
+// insert of more lines than limit is refused with code.
 type fakeHistoryStore struct {
 	mu       sync.Mutex
 	families map[string]int64
@@ -33,8 +35,11 @@ func (s *fakeHistoryStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	switch {
 	case strings.HasPrefix(query, "SELECT family"):
-		for family, oldest := range s.families {
-			fmt.Fprintf(w, "{\"family\":%q,\"oldest\":\"%d\"}\n", family, oldest)
+		for family, written := range s.families {
+			at := time.Unix(0, written).UTC().Format(time.RFC3339Nano)
+			payload, _ := json.Marshal(map[string]string{"created_at": at, "at": at})
+			row, _ := json.Marshal(map[string]string{"family": family, "published": fmt.Sprint(written + int64(time.Hour)), "payload": string(payload)})
+			fmt.Fprintf(w, "%s\n", row)
 		}
 	case query == historyInsert:
 		lines := strings.Split(strings.TrimSuffix(string(body), "\n"), "\n")
@@ -200,24 +205,30 @@ func TestHistoryRefusesToStartWhileAFamilyHasNoStoredMessage(t *testing.T) {
 	if want := "events.bus holds no message of " + strings.Join(captureFilters, ", "); err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("run on an empty bus = %v, want %q", err, want)
 	}
-	// Every family stored, and no step.recorded: the steps have no cut yet.
+	// Every family stored, and no node event: neither steps nor plans have a cut yet.
 	store.families = map[string]int64{legionFamily: oldest, dispatchFamily: oldest, githubFamily: oldest}
 	err = h.run(context.Background(), unreachable)
-	if err == nil || !strings.Contains(err.Error(), "events.bus holds no "+stepRecorded) {
-		t.Fatalf("run with no %s = %v, want the refusal naming it", stepRecorded, err)
+	if want := "events.bus holds no " + stepRecorded + ", " + planRecorded; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("run with no node event = %v, want %q", err, want)
 	}
-	// The control: with every family and a step.recorded stored, the copy goes on to Postgres.
-	stepCut := oldest + int64(time.Hour)
+	// A step.recorded stored, and no plan.recorded: plans have no cut yet.
+	stepCut, planCut := oldest+int64(time.Hour), oldest+int64(2*time.Hour)
 	store.families[stepRecorded] = stepCut
+	err = h.run(context.Background(), unreachable)
+	if err == nil || !strings.Contains(err.Error(), "events.bus holds no "+planRecorded+",") {
+		t.Fatalf("run with no %s = %v, want the refusal naming it alone", planRecorded, err)
+	}
+	// The control: with every family and each node event stored, the copy goes on to Postgres.
+	store.families[planRecorded] = planCut
 	cuts, err := h.cuts(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cuts[dispatchFamily]; !got.Equal(time.Unix(0, oldest)) {
-		t.Fatalf("dispatch cut %s, want the oldest stored message's publish time to the nanosecond", got)
-	}
-	if got := cuts[stepRecorded]; !got.Equal(time.Unix(0, stepCut)) {
-		t.Fatalf("steps' cut %s, want the first stored %s's publish time", got, stepRecorded)
+	// Each message was published an hour after its source wrote it; the cut is the write time.
+	for name, want := range map[string]int64{dispatchFamily: oldest, legionFamily: oldest, stepRecorded: stepCut, planRecorded: planCut} {
+		if got := cuts[name]; !got.Equal(time.Unix(0, want)) {
+			t.Errorf("cut of %s %s, want the time the oldest stored message's source wrote it, %s", name, got, time.Unix(0, want).UTC())
+		}
 	}
 	err = h.run(context.Background(), unreachable)
 	if err == nil || !strings.Contains(err.Error(), "connect to Dispatch's database") {

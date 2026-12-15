@@ -1,8 +1,8 @@
 -- The rows the history acceptance copies, in the shapes Dispatch writes them, spread from :base
 -- for 30 days. Project HIST holds 50 issues with a spec each; project HOLD holds one project
 -- document; one session holds a document of its own. Every table gets rows on both sides of its
--- cut; the events hold one row at the last microsecond before the dispatch cut, which falls inside
--- a microsecond, one at the first microsecond after it, and one whose text JSON must escape.
+-- cut; the events hold one row a microsecond before the dispatch cut, one at it, the event the
+-- oldest stored Dispatch message carries, and one whose text JSON must escape.
 INSERT INTO projects (key, name, default_assignee) VALUES ('HIST', 'History', 'p@example.test'), ('HOLD', 'Held', 'p@example.test');
 
 INSERT INTO issues (key, project_key, number, title, created_by, rank, created_at)
@@ -56,6 +56,14 @@ FROM (VALUES
   (4, 'references.published', jsonb_build_object('artifact_id', (SELECT id FROM artifacts WHERE session_id = 'session-1'), 'version', 1, 'version_event_id', 1)),
   (5, 'session.state', '{"session":"session-1"}'::jsonb)
 ) AS ownerless(n, kind, payload);
+-- The bus never carries an event with no owner, so the copy takes the kinds it keeps up to its own
+-- start: a priority's change on day 28, after the dispatch cut, is copied; a group's change dated
+-- 2099, after the copy's start, is not.
+INSERT INTO events (seq, type, actor, payload, notify, created_at) VALUES
+  (2, 'priority.updated', '{"kind":"person","id":"p@example.test"}', '{"id":"priority-2","change":"created"}', false,
+   :'base'::timestamptz + interval '28 days'),
+  (2, 'access_group.changed', '{"kind":"person","id":"p@example.test"}', '{"name":"later","change":"created"}', false,
+   '2099-01-01T00:00:00Z');
 INSERT INTO events (issue_key, seq, type, actor, payload, notify, created_at) VALUES
   ('HIST-1', 1000, 'comment.created', '{"kind":"session","id":"session-1"}', '{"edge":"before"}', false, :'dispatch_cut'::timestamptz),
   ('HIST-1', 1001, 'comment.created', '{"kind":"session","id":"session-1"}', '{"edge":"after"}', false, :'dispatch_cut'::timestamptz + interval '1 microsecond'),
@@ -96,13 +104,14 @@ SELECT 'step', 'gone-' || n, CASE WHEN n % 2 = 0 THEN 'part_of' ELSE 'role' END,
 FROM generate_series(1, 40) n;
 
 -- Rows written before their cut that change after it. A step's cut is the first step.recorded, on
--- day 27; a plan's is the legion cut, on day 20.
+-- day 27; a plan's the first plan.recorded, on day 25 at noon; the state lane's is day 20.
 -- - A step node made on the first day gains a rating on day 28, after the steps' cut, as a value
 --   tuple records.
--- - A run made on day 2 ends on day 22: after the legion cut and before the steps', so its end is
---   history and the bus carries none of it.
--- - HIST-1's plan, version 1 when it is made, is written again as version 2 on day 21, every
---   attribute stated again; its summary's text before then is a quoted string.
+-- - A run made on day 2 ends on day 22: after the state lane's cut and before the steps', so its
+--   end is history and the bus carries none of it.
+-- - HIST-1's plan, version 1 when it is made, is written again as version 2 on day 21, after the
+--   state lane's cut and before the plans', with a summary whose text is a quoted string, and as
+--   version 3 on day 26, after the plans' cut; every write states every attribute again.
 -- - An event of day 24 is published on day 26, after the dispatch cut, and one of day 1 the second
 --   after it is made.
 UPDATE workflow_nodes SET attributes = attributes || '{"rating":"good"}' WHERE kind = 'step' AND id = 'HIST-1/run-0';
@@ -122,7 +131,7 @@ FROM (VALUES
   ('result', 'value', 'passed', :'base'::timestamptz + interval '22 days'),
   ('ended_at', 'value', '2026-11-23T00:00:00Z', :'base'::timestamptz + interval '22 days')
 ) AS run(kind, to_kind, to_id, at);
-UPDATE workflow_nodes SET attributes = '{"issue":"HIST-1","project":"HIST","version":2,"source":"owner","tasks":["t1","t2"],"summary":"final"}'
+UPDATE workflow_nodes SET attributes = '{"issue":"HIST-1","project":"HIST","version":3,"source":"owner","tasks":["t1","t2","t3"],"summary":"final"}'
 WHERE kind = 'plan' AND id = 'HIST-1/plan';
 INSERT INTO workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 SELECT 'plan', 'HIST-1/plan', attribute, 'value', value, at, '{"kind":"session","id":"daemon"}', 0
@@ -132,16 +141,34 @@ FROM (VALUES
   ('version', '1', :'base'::timestamptz + interval '1 day 9 hours'),
   ('source', 'default', :'base'::timestamptz + interval '1 day 9 hours'),
   ('tasks', '["t1"]', :'base'::timestamptz + interval '1 day 9 hours'),
-  ('summary', '"draft"', :'base'::timestamptz + interval '1 day 9 hours'),
+  ('summary', 'first', :'base'::timestamptz + interval '1 day 9 hours'),
   ('issue', 'HIST-1', :'base'::timestamptz + interval '21 days'),
   ('project', 'HIST', :'base'::timestamptz + interval '21 days'),
   ('version', '2', :'base'::timestamptz + interval '21 days'),
   ('source', 'owner', :'base'::timestamptz + interval '21 days'),
   ('tasks', '["t1","t2"]', :'base'::timestamptz + interval '21 days'),
-  ('summary', 'final', :'base'::timestamptz + interval '21 days')
+  ('summary', '"draft"', :'base'::timestamptz + interval '21 days'),
+  ('issue', 'HIST-1', :'base'::timestamptz + interval '26 days'),
+  ('project', 'HIST', :'base'::timestamptz + interval '26 days'),
+  ('version', '3', :'base'::timestamptz + interval '26 days'),
+  ('source', 'owner', :'base'::timestamptz + interval '26 days'),
+  ('tasks', '["t1","t2","t3"]', :'base'::timestamptz + interval '26 days'),
+  ('summary', 'final', :'base'::timestamptz + interval '26 days')
 ) AS plan(attribute, value, at);
 INSERT INTO events (issue_key, seq, type, actor, payload, notify, created_at, published_at) VALUES
   ('HIST-3', 1000, 'comment.created', '{"kind":"session","id":"session-1"}', '{"published":"later"}', true,
    :'base'::timestamptz + interval '24 days', :'base'::timestamptz + interval '26 days'),
   ('HIST-3', 1001, 'comment.created', '{"kind":"session","id":"session-1"}', '{"published":"at once"}', true,
    :'base'::timestamptz + interval '1 day', :'base'::timestamptz + interval '1 day 1 second');
+
+-- Pull requests and the issues they are credited to. Head rows: one credited to HIST-1, under
+-- GitHub's spelling Acme/Widgets; one credited to nobody; one open, credited to HIST-2. Merged
+-- population rows: the first again, under the other spelling and credited to HIST-9, which the
+-- head row overrides; and one no head row holds, credited to HIST-3.
+INSERT INTO pull_request_heads (repo, number, head_sha, state, issue_key, url) VALUES
+  ('Acme/Widgets', 1, 'sha-1', 'merged', 'HIST-1', 'https://github.com/Acme/Widgets/pull/1'),
+  ('acme/widgets', 2, 'sha-2', 'merged', NULL, 'https://github.com/acme/widgets/pull/2'),
+  ('acme/gadgets', 3, 'sha-3', 'open', 'HIST-2', 'https://github.com/acme/gadgets/pull/3');
+INSERT INTO delivery_pull_requests (repo, number, title, url, author, issue_key) VALUES
+  ('acme/widgets', 1, 'HIST-9 widgets', 'https://github.com/acme/widgets/pull/1', 'p', 'HIST-9'),
+  ('acme/widgets', 4, 'HIST-3 widgets', 'https://github.com/acme/widgets/pull/4', 'p', 'HIST-3');
