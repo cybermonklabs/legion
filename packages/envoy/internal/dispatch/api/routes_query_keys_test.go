@@ -67,6 +67,10 @@ var queryKeysReadThroughAHelper = []string{
 	`server.go: query[field]`,
 	`server.go: query[field]`,
 	`issue_as_of.go: Has(parameter)`,
+	// loneCRV1UploadRule's firstValue reads `name` and `actor`, the multipart body fields of the
+	// three /api/v1 upload routes, in r.FormValue's order, the query's value first, so the keyed
+	// layer's rule sees the value those routes' handlers read.
+	`lone_cr_keyed.go: query[key]`,
 	// asOfGate reads as_of on every row through the constant asOfParameter. The query struct of
 	// each GET route that answers as_of names it, but GET /api/v1/search's (searchRouteQuery), and
 	// no other GET route's struct does, as TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument

@@ -3,7 +3,6 @@
     "file": "refusal-v2-interior-lone-cr.body",
     "sha256": "9847cc3e5832cea704a44512f47a8e7688e50e8fe88ad3aa335e9d2f4fa2f6ab"
   },
-  "command": "curl -sS -D refusal-v2-interior-lone-cr.headers -o refusal-v2-interior-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' --data-binary @requests/refusal-v2-interior-lone-cr.request \"$CAPTURE_BASE_URL/api/v2/issues/KAAB-1/results\"",
   "content_type": "application/json",
   "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
   "expected_code": "RESULT_INPUT",

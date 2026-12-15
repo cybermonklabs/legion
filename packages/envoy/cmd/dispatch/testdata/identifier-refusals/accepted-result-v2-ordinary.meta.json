@@ -3,7 +3,6 @@
     "file": "accepted-result-v2-ordinary.body",
     "sha256": "723b4b278319d3506b11d06df6e4568b5fa9addb335422739b3f437d8873961c"
   },
-  "command": "curl -sS -D accepted-result-v2-ordinary.headers -o accepted-result-v2-ordinary.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' --data-binary @requests/accepted-result-v2-ordinary.request \"$CAPTURE_BASE_URL/api/v2/issues/KAAD-1/results\"",
   "content_type": "application/json",
   "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
   "fixture": "accepted-result-v2-ordinary",

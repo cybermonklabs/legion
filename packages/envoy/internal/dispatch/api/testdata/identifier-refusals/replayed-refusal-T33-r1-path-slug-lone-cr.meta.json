@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T33-r1-path-slug-lone-cr.body",
     "sha256": "243dcb401c9d5eed571c55c14991d22b3d77d2af4be6b38122e8b9569828dae1"
   },
-  "command": "curl -sS -D replayed-refusal-T33-r1-path-slug-lone-cr.headers -o replayed-refusal-T33-r1-path-slug-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T33-r1-path-slug-lone-cr.request \"$CAPTURE_BASE_URL/api/v1/issues/KADI-1/artifacts/capture-missing%0Ddoc/edits\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "ARTIFACT_NOT_FOUND",

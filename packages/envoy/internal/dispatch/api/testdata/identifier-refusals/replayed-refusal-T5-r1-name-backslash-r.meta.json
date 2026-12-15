@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T5-r1-name-backslash-r.body",
     "sha256": "0635d2899827b09dd60305e8a4cdb191ba50f1db082122b79d3e759741a3181d"
   },
-  "command": "curl -sS -D replayed-refusal-T5-r1-name-backslash-r.headers -o replayed-refusal-T5-r1-name-backslash-r.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T5-r1-name-backslash-r.request \"$CAPTURE_BASE_URL/api/v1/issues/KABA-1/artifacts\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "PRECONDITION_FAILED",

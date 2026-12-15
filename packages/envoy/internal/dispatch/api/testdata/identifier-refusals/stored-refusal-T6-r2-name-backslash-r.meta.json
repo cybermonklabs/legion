@@ -3,7 +3,6 @@
     "file": "stored-refusal-T6-r2-name-backslash-r.body",
     "sha256": "d1a92618a698bc59574dcd35d84745b7a0651459aabc910cbe5fdba7f289b53f"
   },
-  "command": "curl -sS -D stored-refusal-T6-r2-name-backslash-r.headers -o stored-refusal-T6-r2-name-backslash-r.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: multipart/form-data; boundary=e857ff0e07efda4e7ecd922ba82e75eadc478ff5ceab99499c2dac26b7aa' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T6-r2-name-backslash-r.request \"$CAPTURE_BASE_URL/api/v1/issues/KABB-1/artifacts\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "PRECONDITION_FAILED",

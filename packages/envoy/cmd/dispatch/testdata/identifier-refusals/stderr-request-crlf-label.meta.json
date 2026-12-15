@@ -3,7 +3,6 @@
     "file": "stderr-request-crlf-label.body",
     "sha256": "e957b19b2ddfe854cf0d27e6b10be74be3a723c071160ab0bcf87b974082ceb7"
   },
-  "command": "curl -sS -D stderr-request-crlf-label.headers -o stderr-request-crlf-label.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -A \"$CAPTURE_USER_AGENT\" --data-binary @requests/stderr-request-crlf-label.request \"$CAPTURE_BASE_URL/api/v1/issues\"",
   "content_type": "application/json",
   "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
   "fixture": "stderr-request-crlf-label",

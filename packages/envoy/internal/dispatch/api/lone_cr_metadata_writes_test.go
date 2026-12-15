@@ -22,8 +22,8 @@ import (
 // whitespace, are stored as line feeds and leave the JSON value it holds as sent. Each is written
 // through /api/v1, and through /api/v2 where both serve it, whose routes hand the text to one
 // handler body, and read back from the row it is stored in. An identifier's lone carriage return
-// keeps its existing handling and warns instead (TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR,
-// TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity).
+// is refused instead (TestDocumentAndDeliveryIdentifierWritesRefuseALoneCR,
+// TestABodyActorIDWithALoneCRIsRefusedBeforeAnyWrite).
 func TestMetadataWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
 	live := true

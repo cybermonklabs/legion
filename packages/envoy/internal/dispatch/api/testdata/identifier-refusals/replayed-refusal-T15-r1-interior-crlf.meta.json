@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T15-r1-interior-crlf.body",
     "sha256": "29d5da7be445df08ff5d1a23f2fc79311b40ce63319d65b802e9fc5d07de5298"
   },
-  "command": "curl -sS -D replayed-refusal-T15-r1-interior-crlf.headers -o replayed-refusal-T15-r1-interior-crlf.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T15-r1-interior-crlf.request \"$CAPTURE_BASE_URL/api/v1/issues/CAPA-1/results\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "RESULT_INPUT",

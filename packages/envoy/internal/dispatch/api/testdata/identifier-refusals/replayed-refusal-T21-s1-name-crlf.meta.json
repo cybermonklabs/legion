@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T21-s1-name-crlf.body",
     "sha256": "83e41b69fd563270549a91f68be65d5651310b7da0dfd98be2da32b8f589cbd5"
   },
-  "command": "curl -sS -D replayed-refusal-T21-s1-name-crlf.headers -o replayed-refusal-T21-s1-name-crlf.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T21-s1-name-crlf.request \"$CAPTURE_BASE_URL/api/v1/issues/KABN-1/artifacts\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "DOCUMENT_RETIRED",

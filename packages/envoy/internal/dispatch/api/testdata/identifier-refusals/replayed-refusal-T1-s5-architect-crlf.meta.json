@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T1-s5-architect-crlf.body",
     "sha256": "9d262ab2be5715fd60d475286e6504bbe4fc9ded273c431735ffcd19be104c4d"
   },
-  "command": "curl -sS -D replayed-refusal-T1-s5-architect-crlf.headers -o replayed-refusal-T1-s5-architect-crlf.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T1-s5-architect-crlf.request \"$CAPTURE_BASE_URL/api/v1/issues/KAAJ-1/artifacts\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "DOCUMENT_WRITER_NOT_ARCHITECT",

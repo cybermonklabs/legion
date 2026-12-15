@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T31-r1-path-session-backslash-lone-cr.body",
     "sha256": "5532ff6e84d8b7b484e7304d3d2fd9c2e88c43541df9404a6f00dada7feb8272"
   },
-  "command": "curl -sS -D replayed-refusal-T31-r1-path-session-backslash-lone-cr.headers -o replayed-refusal-T31-r1-path-session-backslash-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T31-r1-path-session-backslash-lone-cr.request \"$CAPTURE_BASE_URL/api/v1/agents/capture-agent%5C%0Dsession/artifacts\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "INVALID_SESSION_ID",

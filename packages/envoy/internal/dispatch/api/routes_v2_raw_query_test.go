@@ -24,6 +24,9 @@ var rawQueryReaders = map[string]string{
 		"through v2Query",
 	"api.requestSessionSent": "its fallback: the session a request names, decoded on a route the decoder reads and read off the " +
 		"raw query only on a route it does not read (a /api/v1 route, a test hook, a row of the INFRA-979 tree)",
+	"api.loneCRV1UploadRule": "lone_cr_keyed.go: the keyed layer's lone-CR rule of the three /api/v1 multipart uploads " +
+		"(keyedLoneCRRules, which only v1Route reads), which reads name and actor off the raw query before the form, as " +
+		"those routes' handlers read them with r.FormValue; each /api/v2 upload reads its parts through loneCRV2UploadRule",
 	"api.writeRequestFields": "the idempotency fingerprint, which holds the query whole, so a repeat with another query is " +
 		"another request (R4 lets it read the query whole)",
 	"api.unstorableParameter": "storable_text.go: every route refuses a parameter holding U+0000 or a byte that is not " +

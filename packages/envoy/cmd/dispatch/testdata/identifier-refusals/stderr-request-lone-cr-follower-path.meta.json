@@ -3,7 +3,6 @@
     "file": "stderr-request-lone-cr-follower-path.body",
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
-  "command": "curl -sS -D stderr-request-lone-cr-follower-path.headers -o stderr-request-lone-cr-follower-path.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -A \"$CAPTURE_USER_AGENT\" -X PUT \"$CAPTURE_BASE_URL/api/v1/asks/12d0568f-b79f-44f3-a081-7bad2289c53e/followers/session%0Dfollower\"",
   "content_type": "",
   "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
   "fixture": "stderr-request-lone-cr-follower-path",

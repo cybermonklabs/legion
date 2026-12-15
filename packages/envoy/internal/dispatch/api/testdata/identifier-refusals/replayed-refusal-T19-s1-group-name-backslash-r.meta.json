@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T19-s1-group-name-backslash-r.body",
     "sha256": "eda841850bbf2471176953017d24452e816a850b4040fea641a3e9fb52b5887f"
   },
-  "command": "curl -sS -D replayed-refusal-T19-s1-group-name-backslash-r.headers -o replayed-refusal-T19-s1-group-name-backslash-r.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T19-s1-group-name-backslash-r.request \"$CAPTURE_BASE_URL/api/v1/delivery/session-groups\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "SESSION_GROUP_NAME_TAKEN",

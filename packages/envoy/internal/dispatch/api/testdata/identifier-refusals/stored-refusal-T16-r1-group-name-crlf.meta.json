@@ -3,7 +3,6 @@
     "file": "stored-refusal-T16-r1-group-name-crlf.body",
     "sha256": "62f1f919e3e4f1d1a6a2fee1a280fb6dfc4dee63a0f9d25c437c1b7ccb891399"
   },
-  "command": "curl -sS -D stored-refusal-T16-r1-group-name-crlf.headers -o stored-refusal-T16-r1-group-name-crlf.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T16-r1-group-name-crlf.request \"$CAPTURE_BASE_URL/api/v1/delivery/session-groups\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "SESSION_GROUP_NAME_IS_SESSION_TITLE",

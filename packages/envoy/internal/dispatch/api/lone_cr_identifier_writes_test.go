@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -196,7 +197,7 @@ func loneCRFixCheckCase(version int, entry string, keyed bool) loneCRFieldCase {
 	prefix := fmt.Sprintf("/api/v%d", version)
 	return loneCRFieldCase{
 		name: "PUT " + prefix + "/issues/{key}/steps/{id}/commit-set fix_check", entryID: entry,
-		fieldTerms: []string{"fix_check"}, code: "STEP_INPUT", keyed: keyed,
+		fieldTerms: []string{"fix_check"}, code: contracts.StepInputCode, keyed: keyed,
 		refuses: loneCRAllFourRefused,
 		base:    "SIDEAAA-CHECK",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {

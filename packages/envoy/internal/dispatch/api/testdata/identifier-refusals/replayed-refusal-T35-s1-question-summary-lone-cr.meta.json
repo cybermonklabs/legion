@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T35-s1-question-summary-lone-cr.body",
     "sha256": "d6202eb9354435831e53e728bc695c2475760ce423645f75bb7e33d1cc96fbac"
   },
-  "command": "curl -sS -D replayed-refusal-T35-s1-question-summary-lone-cr.headers -o replayed-refusal-T35-s1-question-summary-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T35-s1-question-summary-lone-cr.request \"$CAPTURE_BASE_URL/api/v1/artifacts/f09d8afd-8bf1-4dea-bfc7-eafd312340b6/approval-requests\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "APPROVAL_WAITS_ON_HUMAN",

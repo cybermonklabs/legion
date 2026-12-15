@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T34-r1-s5-name-backslash-lone-cr.body",
     "sha256": "e14ed2b12e82f28149d3a67668acdd7723a6035cdbabec17d1e019dc0a4c247e"
   },
-  "command": "curl -sS -D replayed-refusal-T34-r1-s5-name-backslash-lone-cr.headers -o replayed-refusal-T34-r1-s5-name-backslash-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T34-r1-s5-name-backslash-lone-cr.request \"$CAPTURE_BASE_URL/api/v1/issues/KADS-1/artifacts/capture-t34%5C%0Dtwin.md/edits\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "ARTIFACT_REFERENCE_AMBIGUOUS",
