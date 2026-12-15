@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -428,5 +429,59 @@ var startedRows = []traceCase{
 		if line := r.outcome("guid-b"); line["asking_run_id"] != float64(b.ID) {
 			t.Fatalf("the outcome line %v, want asking run %d", line, b.ID)
 		}
+	}},
+	{"a-hint-during-the-first-listing-wakes-the-event", func(t *testing.T, r *rig) {
+		// GitHub creates b's run as the first pass lists b's branch and head, and that listing does
+		// not name it yet. The run's workflow_run delivery is recorded 2 s later, while the pass still
+		// holds b and has not yet left it waiting for its next listing. b still needs its asking run,
+		// so the hint makes b due at once, as a hint that comes after the pass does: the run is read
+		// by its ID at 2 s, not at the next listing's time, 15 s.
+		a, b := r.olderAndAsking(2101, 2102)
+		b.ListedFrom = t0.Add(time.Minute)
+		id := r.record(startedOf("guid-b", b))
+		type recorded struct {
+			woken int64
+			err   error
+		}
+		hinted := make(chan recorded, 1)
+		var once sync.Once
+		r.gh.change(func(f *fakeGitHub) {
+			f.fault = func(req request, _ int) int {
+				if req.Kind == "list" && req.Query.Get("branch") == b.HeadBranch {
+					once.Do(func() {
+						r.clock.Set(t0.Add(2 * time.Second))
+						_, woken, err := cancel.RecordRunHint(r.t.Context(), r.db.Pool, cancel.RunHint{
+							Repo: testRepo, Workflow: testWorkflow, HeadBranch: b.HeadBranch, HeadSHA: b.HeadSHA, RunID: b.ID,
+						}, r.clock.Now())
+						hinted <- recorded{woken, err}
+					})
+				}
+				return 0
+			}
+		})
+		w := r.worker("a", r.db.Pool)
+		next := w.Pass(t.Context())
+		var hint recorded
+		select {
+		case hint = <-hinted:
+		default:
+			t.Fatalf("no hint was recorded during b's first listing: %v", r.gh.sent())
+		}
+		if hint.err != nil {
+			t.Fatalf("record b's hint during its first listing: %v", hint.err)
+		}
+		if next.After(r.clock.Now()) {
+			t.Fatalf("the pass whose listing missed b's run answered its next pass at %s, though b's hint was recorded at %s, waking %d events, while b still needed its run: the hint waits for the next listing's time",
+				next.Sub(t0), r.clock.Now().Sub(t0), hint.woken)
+		}
+		r.drain(w)
+		if got := moments(r.lookups()); !slices.Equal(got, []time.Duration{0}) {
+			t.Fatalf("the asking run was listed at %v, want once, at 0s", got)
+		}
+		if got := moments(r.gh.of("cancel")); !slices.Equal(got, []time.Duration{2 * time.Second}) {
+			t.Fatalf("force-cancels at %v, want one at the hint, 2s", got)
+		}
+		r.requirePosts(a.ID)
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 	}},
 }
