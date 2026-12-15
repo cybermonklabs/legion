@@ -221,6 +221,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
     "//packages/daemon/internal/runtime/tmux:testdata/launch_spec_names.txt",  # keep
+    "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     "//packages/daemon/internal/stream:files_any_go_but_all_any_test_go",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
@@ -385,8 +386,10 @@ go_test(
         "conflict_notice_delivery_test.go",
         "conflict_notice_lock_test.go",
         "conflict_second_read_test.go",
+        "controller_exchange_live_test.go",
         "controller_launch_test.go",
         "controller_notice_routes_test.go",
+        "controller_only_exchange_test.go",
         "controller_p0_publication_test.go",
         "controller_profile_test.go",
         "controller_role_topic_test.go",
@@ -472,6 +475,7 @@ go_test(
         "gated_steps_test.go",
         "github_clients_rename_test.go",
         "github_envelopes_live_test.go",
+        "github_fixture_tls_live_test.go",
         "github_reads_rename_test.go",
         "github_reads_test.go",
         "gitorigin_pem_test.go",
@@ -616,6 +620,11 @@ go_test(
         "natsseed_test.go",
         "nested_acquire_test.go",
         "news_only_task_retry_test.go",
+        "next_change_reasons_cases_live_test.go",
+        "next_change_reasons_fixture_live_test.go",
+        "next_change_reasons_gate_live_test.go",
+        "next_change_reasons_github_live_test.go",
+        "next_change_reasons_process_live_test.go",
         "next_change_write_rig_test.go",
         "next_change_write_scratch_dispatch_test.go",
         "no_repository_scratch_dispatch_test.go",
@@ -879,6 +888,7 @@ go_test(
         "review_round_news_test.go",
         "reviewer_head_test.go",
         "reviewer_pod_test.go",
+        "rig_cleanup_live_test.go",
         "rig_daemon_case_repository_test.go",
         "rig_daemon_live_test.go",
         "rig_daemon_moments_test.go",
@@ -1254,7 +1264,6 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
-        "//packages/daemon/internal/textcheck/claimwalk",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
@@ -1290,6 +1299,7 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@io_k8s_api//authentication/v1:authentication",
         "@io_k8s_api//core/v1:core",
         "@io_k8s_apimachinery//pkg/api/errors",
         "@io_k8s_apimachinery//pkg/api/resource",
@@ -1313,9 +1323,9 @@ go_test(
     }),
 )
 
-# The race legs' first two groups of the package's tests (test_groups.bzl); daemon_test runs the rest.
-# Group 1 also loads the claims inventory from the checkout with host Go. Only this part holds
-# the module trees and workspace files that walk reads, alongside the shared test fixtures.
+# Group 1's TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord reads daemon
+# source and runs go list -deps -export through testtypes.CompiledDependencies.
+# Its declared inputs include the module trees and workspace files that go list reads.
 # keep
 go_test_part(
     name = "daemon_group1_test",

@@ -204,8 +204,8 @@ const rowSetVariables = [
   "OMP_ASKGATE_RECORD_PROJECT",
   "SLACK_POST_API_URL",
 ] as const;
-/** The envoy.json every test starts with: no Dispatch or Envoy section, and AskGate off. */
-export const ASKGATE_OFF = { askgate: { enabled: false } };
+/** The envoy.json every test starts with: no section, so AskGate is off and only a test's variables name Dispatch or Envoy. */
+const EMPTY_ENVOY_JSON = "{}\n";
 export let configDirectory = "";
 
 // Hands the NATS stand-in (`natsStandInConnect`) to every instance of the Envoy entry either
@@ -292,14 +292,14 @@ function setUpRow(): void {
   process.env.DISPATCH_STATE_DIR = mkdtempSync(join(tmpdir(), "envoy-dispatch-state-"));
   delete process.env.DISPATCH_SESSION_ID;
   // The extension picks its envoy.json when its module loads, and each test loads it fresh: a file
-  // that holds no Dispatch or Envoy section, so Dispatch and Envoy come from the variables the test
-  // sets and never from the caller's own envoy.json or Oh My Pi profile. It turns AskGate off: the
-  // gate loads Oh My Pi modules this workspace does not install, and its handlers would take the
-  // fixture's one slot per event (`createPi`). The tests in "AskGate" turn it back on.
+  // that holds no section, so Dispatch and Envoy come from the variables the test sets and never
+  // from the caller's own envoy.json or Oh My Pi profile, and AskGate stays off: the gate loads Oh
+  // My Pi modules this workspace does not install, and its handlers would take the fixture's one
+  // slot per event (`createPi`). The tests in "AskGate" turn it on.
   for (const name of configVariables) delete process.env[name];
   configDirectory = mkdtempSync(join(tmpdir(), "envoy-config-"));
   process.env.ENVOY_CONFIG_FILE = join(configDirectory, "envoy.json");
-  writeFileSync(process.env.ENVOY_CONFIG_FILE, `${JSON.stringify(ASKGATE_OFF)}\n`);
+  writeFileSync(process.env.ENVOY_CONFIG_FILE, EMPTY_ENVOY_JSON);
 }
 
 /**

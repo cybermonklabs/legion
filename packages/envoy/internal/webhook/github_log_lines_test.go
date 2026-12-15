@@ -2,6 +2,10 @@ package webhook
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -15,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -453,5 +458,519 @@ func TestAMergeGroupsPublishedLineNamesItsHeadBaseAndReason(t *testing.T) {
 				t.Errorf("a reader of the push's line %q finds %d %s= fields, want none", line, n, key)
 			}
 		}
+	}
+}
+
+func TestGitHubDeliveryIdentityIncludesHeadAndParent(t *testing.T) {
+	const head = "ec26c3e57ca3a959ca5aad62de7213c562f8c821"
+	for _, tc := range []struct {
+		event, fixture, head, parent string
+	}{
+		{"pull_request", "recorded/pull_request-opened", head, ""},
+		{"pull_request_review", "recorded/pull_request_review-submitted", head, "2"},
+		{"pull_request_review_comment", "recorded/pull_request_review_comment-created", head, "2"},
+		{"issue_comment", "recorded/issue_comment-created", "", "1"},
+		{"issues", "recorded/issues-edited", "", ""},
+		{"check_run", "recorded/check_run-completed", head, ""},
+		{"check_suite", "recorded/check_suite-completed", head, ""},
+		{"merge_group", "recorded/merge_group-checks_requested", "2ffea6db159f6b6c47a24e778fb9ef40cf6b1c7d", ""},
+		{"push", "recorded/push", "", ""},
+		{"push", "push", "5555555555555555555555555555555555555555", ""},
+		{"workflow_run", "recorded/workflow_run-completed", "3484a3fb816e0859fd6e1cea078d76385ff50625", ""},
+		{"workflow_job", "recorded/workflow_job-completed", "3484a3fb816e0859fd6e1cea078d76385ff50625", ""},
+		{"status", "status-example", "6113728f27ae82c7b1a177c8d03f9e96e0adf246", ""},
+		{"repository", "repository-example", "", ""},
+		{"sub_issues", "sub-issues-added", "", ""},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			logged := captureLog(t)
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			body := githubFixture(t, tc.fixture)
+			if tc.event == "pull_request_review" || tc.event == "pull_request_review_comment" {
+				setIdentityTestField(body, []string{"pull_request", "head", "sha"}, "a-different-pull-request-head")
+			}
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			postDelivery(t, handler, tc.event, "identity", raw, appDelivery("101"))
+			lines := linesStarting(logged.String(), "github delivery identity ")
+			want := fmt.Sprintf(" head_sha=%q parent=%q", tc.head, tc.parent)
+			if len(lines) != 1 || !strings.Contains(lines[0], want) {
+				t.Fatalf("identity lines = %q; want fields %s", lines, want)
+			}
+		})
+	}
+}
+
+func TestGitHubDeliveryIdentity(t *testing.T) {
+	type identityCase struct {
+		name, event, action         string
+		body                        func() map[string]any
+		objectPath, keyPath         []string
+		object, otherObject         any
+		key, otherKey               any
+		wantObject, wantOtherObject string
+		wantKey, wantOtherKey       string
+		ci                          bool
+	}
+	fixture := func(name string) func() map[string]any {
+		return func() map[string]any { return githubFixture(t, name) }
+	}
+	rows := []identityCase{
+		{name: "pull request", event: "pull_request", action: "opened", body: fixture("pull-request-opened"),
+			objectPath: []string{"pull_request", "number"}, object: 42, otherObject: 43, wantObject: "42", wantOtherObject: "43",
+			keyPath: []string{"pull_request", "updated_at"}, key: "2026-09-07T03:00:00Z", otherKey: "2026-09-07T03:01:00Z", wantKey: "2026-09-07T03:00:00Z", wantOtherKey: "2026-09-07T03:01:00Z"},
+		{name: "check run recorded as CI", event: "check_run", action: "completed", body: fixture("check-run-first"), ci: true,
+			objectPath: []string{"check_run", "id"}, object: 2001, otherObject: 2002, wantObject: "2001", wantOtherObject: "2002",
+			keyPath: []string{"check_run", "status"}, key: "completed", otherKey: "in_progress", wantKey: "completed:success", wantOtherKey: "in_progress:success"},
+		{name: "check suite recorded as CI", event: "check_suite", action: "completed", body: func() map[string]any {
+			body := githubFixture(t, "check-suite-first")
+			setIdentityTestField(body, []string{"check_suite", "app", "id"}, 15368)
+			return body
+		}, ci: true,
+			objectPath: []string{"check_suite", "id"}, object: 1001, otherObject: 1002, wantObject: "1001", wantOtherObject: "1002",
+			keyPath: []string{"check_suite", "status"}, key: "completed", otherKey: "in_progress", wantKey: "completed:success", wantOtherKey: "in_progress:success"},
+		{name: "merge group", event: "merge_group", action: "checks_requested", body: mergeGroupBody,
+			objectPath: []string{"merge_group", "head_sha"}, object: "2222222222222222222222222222222222222222", otherObject: "3333333333333333333333333333333333333333", wantObject: "2222222222222222222222222222222222222222", wantOtherObject: "3333333333333333333333333333333333333333",
+			keyPath: []string{"merge_group", "head_sha"}, key: "2222222222222222222222222222222222222222", otherKey: "3333333333333333333333333333333333333333", wantKey: "2222222222222222222222222222222222222222", wantOtherKey: "3333333333333333333333333333333333333333"},
+		{name: "push", event: "push", body: fixture("push"),
+			objectPath: []string{"ref"}, object: "refs/heads/main", otherObject: "refs/heads/feature", wantObject: "refs/heads/main", wantOtherObject: "refs/heads/feature",
+			keyPath: []string{"after"}, key: "5555555555555555555555555555555555555555", otherKey: "6666666666666666666666666666666666666666", wantKey: "5555555555555555555555555555555555555555", wantOtherKey: "6666666666666666666666666666666666666666"},
+		{name: "issue comment", event: "issue_comment", action: "created", body: fixture("issue-comment-created"),
+			objectPath: []string{"comment", "id"}, object: 901, otherObject: 902, wantObject: "901", wantOtherObject: "902",
+			keyPath: []string{"comment", "updated_at"}, key: "2026-09-07T03:00:00Z", otherKey: "2026-09-07T03:01:00Z", wantKey: "2026-09-07T03:00:00Z", wantOtherKey: "2026-09-07T03:01:00Z"},
+		{name: "review comment", event: "pull_request_review_comment", action: "created", body: fixture("pull-request-review-comment-created"),
+			objectPath: []string{"comment", "id"}, object: 801, otherObject: 802, wantObject: "801", wantOtherObject: "802",
+			keyPath: []string{"comment", "updated_at"}, key: "2026-09-07T03:00:00Z", otherKey: "2026-09-07T03:01:00Z", wantKey: "2026-09-07T03:00:00Z", wantOtherKey: "2026-09-07T03:01:00Z"},
+		{name: "issue", event: "issues", action: "labeled", body: func() map[string]any {
+			return map[string]any{"action": "labeled", "issue": map[string]any{"number": 7, "title": "Widget", "user": map[string]any{"login": "octocat"}}, "label": map[string]any{"id": 11, "name": "bug"}, "repository": githubRepository(), "sender": map[string]any{"login": "octocat", "type": "User"}}
+		}, objectPath: []string{"issue", "number"}, object: 7, otherObject: 8, wantObject: "7", wantOtherObject: "8",
+			keyPath: []string{"issue", "updated_at"}, key: "2026-09-07T03:00:00Z", otherKey: "2026-09-07T03:01:00Z", wantKey: "2026-09-07T03:00:00Z", wantOtherKey: "2026-09-07T03:01:00Z"},
+		{name: "sub issue", event: "sub_issues", action: "sub_issue_added", body: fixture("sub-issues-added"),
+			objectPath: []string{"parent_issue_id"}, object: 3216548790, otherObject: 3216548791, wantObject: "3216548790", wantOtherObject: "3216548791",
+			keyPath: []string{"sub_issue_id"}, key: 3216548890, otherKey: 3216548891, wantKey: "3216548890", wantOtherKey: "3216548891"},
+		{name: "workflow run", event: "workflow_run", action: "completed", body: fixture("workflow-run-completed"),
+			objectPath: []string{"workflow_run", "id"}, object: 40203304600, otherObject: 40203304601, wantObject: "40203304600", wantOtherObject: "40203304601",
+			keyPath: []string{"workflow_run", "updated_at"}, key: "2026-10-25T15:06:28Z", otherKey: "2026-10-25T15:07:28Z", wantKey: "2026-10-25T15:06:28Z", wantOtherKey: "2026-10-25T15:07:28Z"},
+		{name: "repository", event: "repository", action: "edited", body: func() map[string]any {
+			return map[string]any{"action": "edited", "repository": githubRepository(), "sender": map[string]any{"login": "octocat", "type": "User"}}
+		}, objectPath: []string{"repository", "id"}, object: 401, otherObject: 402, wantObject: "401", wantOtherObject: "402",
+			keyPath: []string{"repository", "updated_at"}, key: "2026-09-07T03:00:00Z", otherKey: "2026-09-07T03:01:00Z", wantKey: "2026-09-07T03:00:00Z", wantOtherKey: "2026-09-07T03:01:00Z"},
+		{name: "installation", event: "installation", action: "created", body: func() map[string]any {
+			return map[string]any{"action": "created", "installation": map[string]any{}, "repository": githubRepository(), "sender": map[string]any{"login": "octocat", "type": "User"}}
+		}, objectPath: []string{"installation", "id"}, object: 501, otherObject: 502, wantObject: "501", wantOtherObject: "502",
+			keyPath: []string{"installation", "updated_at"}, key: "2026-09-07T03:00:00Z", otherKey: "2026-09-07T03:01:00Z", wantKey: "2026-09-07T03:00:00Z", wantOtherKey: "2026-09-07T03:01:00Z"},
+	}
+
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			logged := captureLog(t)
+			publisher, recorder := &mockPublisher{}, &mockRecorder{}
+			handler := GitHubHandler("s", "@legion", "", publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+			deliver := func(guid, target string, object, key any, wantObject, wantKey string) {
+				t.Helper()
+				body := row.body()
+				setIdentityTestField(body, row.objectPath, object)
+				setIdentityTestField(body, row.keyPath, key)
+				logged.Reset()
+				if row.event != "installation" {
+					body["installation"] = map[string]any{"id": 123}
+				}
+				raw, err := json.Marshal(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				postDelivery(t, handler, row.event, guid, raw, appDelivery(target))
+				want := fmt.Sprintf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q",
+					guid, row.event, row.action, "example-org/example-repo", wantObject, wantKey, target)
+				if row.event == "workflow_run" {
+					want = fmt.Sprintf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q",
+						guid, row.event, row.action, "sjawhar/legion", wantObject, wantKey, target)
+				}
+				lines := linesStarting(logged.String(), "github delivery identity ")
+				if len(lines) != 1 || !strings.HasPrefix(lines[0], want+" payload_digest=") {
+					t.Errorf("identity lines = %q; want exactly %q", lines, want)
+				}
+			}
+			deliver("delivery-one", "101", row.object, row.key, row.wantObject, row.wantKey)
+			deliver("delivery-copy", "202", row.object, row.key, row.wantObject, row.wantKey)
+			deliver("delivery \"quoted\"", "app id=\"202\"", row.object, row.key, row.wantObject, row.wantKey)
+			if row.ci && (len(recorder.calls)+len(recorder.suiteCalls) == 0 || len(publisher.published) != 0) {
+				t.Fatal("fixture did not take the CI recording early-return path")
+			}
+			if row.event == "merge_group" {
+				deliver("delivery-two", "202", row.otherObject, row.otherKey, row.wantOtherObject, row.wantOtherKey)
+			} else {
+				deliver("delivery-two", "202", row.otherObject, row.key, row.wantOtherObject, row.wantKey)
+				deliver("delivery-three", "202", row.object, row.otherKey, row.wantObject, row.wantOtherKey)
+			}
+		})
+	}
+}
+
+func setIdentityTestField(body map[string]any, path []string, value any) {
+	for _, key := range path[:len(path)-1] {
+		body = body[key].(map[string]any)
+	}
+	if value == nil {
+		delete(body, path[len(path)-1])
+		return
+	}
+	body[path[len(path)-1]] = value
+}
+
+func TestGitHubDeliveryIdentityCompositeAndMissingFields(t *testing.T) {
+	review := func() map[string]any { return githubFixture(t, "pull-request-review-submitted") }
+	status := func() map[string]any {
+		return map[string]any{
+			"id": 1234, "sha": "abc123", "context": "ci/build", "state": "success",
+			"repository": githubRepository(), "sender": map[string]any{"login": "octocat", "type": "User"},
+		}
+	}
+	pullRequest := func() map[string]any { return githubFixture(t, "pull-request-opened") }
+	tests := []struct {
+		name, event, action, repository, object, key string
+		body                                         func() map[string]any
+		path                                         []string
+		value                                        any
+	}{
+		{name: "review", event: "pull_request_review", action: "submitted", repository: "example-org/example-repo", object: "555000111", key: "approved:2026-09-10T00:12:00Z", body: review},
+		{name: "review state changes", event: "pull_request_review", action: "submitted", repository: "example-org/example-repo", object: "555000111", key: "changes_requested:2026-09-10T00:12:00Z", body: review, path: []string{"review", "state"}, value: "changes_requested"},
+		{name: "review time changes", event: "pull_request_review", action: "submitted", repository: "example-org/example-repo", object: "555000111", key: "approved:2026-09-10T00:13:00Z", body: review, path: []string{"review", "submitted_at"}, value: "2026-09-10T00:13:00Z"},
+		{name: "review missing state", event: "pull_request_review", action: "submitted", repository: "example-org/example-repo", object: "555000111", body: review, path: []string{"review", "state"}},
+		{name: "review missing time", event: "pull_request_review", action: "submitted", repository: "example-org/example-repo", object: "555000111", body: review, path: []string{"review", "submitted_at"}},
+		{name: "status", event: "status", repository: "example-org/example-repo", object: "1234", key: "abc123:ci/build:success", body: status},
+		{name: "status context changes", event: "status", repository: "example-org/example-repo", object: "1234", key: "abc123:ci/test:success", body: status, path: []string{"context"}, value: "ci/test"},
+		{name: "status state changes", event: "status", repository: "example-org/example-repo", object: "1234", key: "abc123:ci/build:failure", body: status, path: []string{"state"}, value: "failure"},
+		{name: "status sha changes", event: "status", repository: "example-org/example-repo", object: "1234", key: "def456:ci/build:success", body: status, path: []string{"sha"}, value: "def456"},
+		{name: "status missing context", event: "status", repository: "example-org/example-repo", object: "1234", body: status, path: []string{"context"}},
+		{name: "status missing id", event: "status", repository: "example-org/example-repo", key: "abc123:ci/build:success", body: status, path: []string{"id"}},
+		{name: "pull request missing timestamp", event: "pull_request", action: "opened", repository: "example-org/example-repo", object: "42", body: pullRequest, path: []string{"pull_request", "updated_at"}},
+		{name: "pull request missing number", event: "pull_request", action: "opened", repository: "example-org/example-repo", key: "2026-09-07T03:00:00Z", body: pullRequest, path: []string{"pull_request", "number"}},
+		{name: "missing repository full name", event: "pull_request", action: "opened", object: "42", key: "2026-09-07T03:00:00Z", body: pullRequest, path: []string{"repository", "full_name"}},
+		{name: "check run missing id", event: "check_run", action: "completed", repository: "example-org/example-repo", key: "completed:success", body: func() map[string]any {
+			return githubFixture(t, "check-run-first")
+		}, path: []string{"check_run", "id"}},
+		{name: "check run missing status", event: "check_run", action: "completed", repository: "example-org/example-repo", object: "2001", body: func() map[string]any {
+			return githubFixture(t, "check-run-first")
+		}, path: []string{"check_run", "status"}},
+		{name: "check run conclusion changes", event: "check_run", action: "completed", repository: "example-org/example-repo", object: "2001", key: "completed:failure", body: func() map[string]any {
+			return githubFixture(t, "check-run-first")
+		}, path: []string{"check_run", "conclusion"}, value: "failure"},
+		{name: "check run missing conclusion", event: "check_run", action: "completed", repository: "example-org/example-repo", object: "2001", key: "completed:", body: func() map[string]any {
+			return githubFixture(t, "check-run-first")
+		}, path: []string{"check_run", "conclusion"}},
+		{name: "push missing after", event: "push", repository: "example-org/example-repo", object: "refs/heads/main", body: func() map[string]any {
+			return githubFixture(t, "push")
+		}, path: []string{"after"}},
+		{name: "installation without repository", event: "installation", action: "created", object: "501", key: "2026-09-07T03:00:00Z", body: func() map[string]any {
+			return map[string]any{"action": "created", "installation": map[string]any{"id": 501, "updated_at": "2026-09-07T03:00:00Z"}}
+		}},
+		{name: "unrecognized event", event: "unknown_event", repository: "example-org/example-repo", body: func() map[string]any {
+			return map[string]any{"repository": githubRepository()}
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			logged := captureLog(t)
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			body := tc.body()
+			if len(tc.path) != 0 {
+				setIdentityTestField(body, tc.path, tc.value)
+			}
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			postDelivery(t, handler, tc.event, "delivery-with-missing-field", raw, appDelivery("101"))
+			want := fmt.Sprintf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q",
+				"delivery-with-missing-field", tc.event, tc.action, tc.repository, tc.object, tc.key, "101")
+			lines := linesStarting(logged.String(), "github delivery identity ")
+			if len(lines) != 1 || !strings.HasPrefix(lines[0], want+" payload_digest=") {
+				t.Errorf("identity lines = %q; want exactly %q", lines, want)
+			}
+		})
+	}
+}
+
+func TestGitHubDeliveryIdentityRequiresVerifiedJSON(t *testing.T) {
+	logged := captureLog(t)
+	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+	tests := []struct {
+		name, body, signature string
+		status                int
+	}{
+		{name: "bad signature", body: `{"action":"opened"}`, signature: "sha256=wrong", status: http.StatusUnauthorized},
+		{name: "invalid JSON", body: `{`, signature: githubSign("s", []byte(`{`)), status: http.StatusBadRequest},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			logged.Reset()
+			req := httptest.NewRequest(http.MethodPost, "/webhook/github", strings.NewReader(tc.body))
+			req.Header.Set("X-GitHub-Delivery", "rejected")
+			req.Header.Set("X-GitHub-Event", "pull_request")
+			req.Header.Set("X-Hub-Signature-256", tc.signature)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Errorf("status = %d, want %d", rec.Code, tc.status)
+			}
+			if lines := linesStarting(logged.String(), "github delivery identity "); len(lines) != 0 {
+				t.Errorf("rejected delivery logged identity: %q", lines)
+			}
+		})
+	}
+}
+
+func TestGitHubDeliveryDigestMatchesPayloadBeyondInstallation(t *testing.T) {
+	for _, tc := range []struct {
+		event, fixture string
+		path           []string
+		first, second  string
+	}{
+		{"check_run", "recorded/check_run-completed", []string{"check_run", "conclusion"}, "failure", "neutral"},
+		{"check_suite", "recorded/check_suite-completed", []string{"check_suite", "conclusion"}, "failure", "neutral"},
+		{"issues", "recorded/issues-edited", []string{"issue", "updated_at"}, "2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z"},
+		{"issue_comment", "recorded/issue_comment-created", []string{"comment", "updated_at"}, "2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z"},
+		{"merge_group", "recorded/merge_group-checks_requested", []string{"merge_group", "head_sha"}, "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"},
+		{"pull_request", "recorded/pull_request-opened", []string{"pull_request", "updated_at"}, "2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z"},
+		{"pull_request_review", "recorded/pull_request_review-submitted", []string{"review", "state"}, "approved", "changes_requested"},
+		{"pull_request_review_comment", "recorded/pull_request_review_comment-created", []string{"comment", "updated_at"}, "2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z"},
+		{"push", "recorded/push", []string{"after"}, "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"},
+		{"repository", "repository-example", []string{"repository", "updated_at"}, "2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z"},
+		{"status", "status-example", []string{"state"}, "failure", "error"},
+		{"workflow_run", "recorded/workflow_run-completed", []string{"workflow_run", "updated_at"}, "2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z"},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			logged := captureLog(t)
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			body := githubFixture(t, tc.fixture)
+			deliver := func(delivery, target string, installation int) (string, []string) {
+				t.Helper()
+				logged.Reset()
+				postDelivery(t, handler, tc.event, delivery, withInstallation(t, body, installation), appDelivery(target))
+				lines := linesStarting(logged.String(), "github delivery identity ")
+				if len(lines) != 1 {
+					t.Fatalf("identity lines: %q", lines)
+				}
+				var digest string
+				var tuple []string
+				for _, field := range logFields(lines[0]) {
+					if value, ok := strings.CutPrefix(field, "payload_digest="); ok {
+						var err error
+						digest, err = strconv.Unquote(value)
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					for _, key := range []string{"event=", "action=", "repository=", "object_id=", "change_key="} {
+						if strings.HasPrefix(field, key) {
+							tuple = append(tuple, field)
+						}
+					}
+				}
+				decoded, err := hex.DecodeString(digest)
+				if err != nil || len(decoded) != sha256.Size || strings.ToLower(digest) != digest || len(tuple) != 5 {
+					t.Fatalf("invalid digest or tuple: %q %q", digest, tuple)
+				}
+				return digest, tuple
+			}
+			first, tuple := deliver("one", "101", 1001)
+			copyDigest, copyTuple := deliver("copy", "202", 2002)
+			if copyDigest != first || !slices.Equal(tuple, copyTuple) {
+				t.Fatalf("App copies differ: %s %q vs %s %q", first, tuple, copyDigest, copyTuple)
+			}
+			setIdentityTestField(body, tc.path, tc.first)
+			changed, _ := deliver("two", "202", 2002)
+			setIdentityTestField(body, tc.path, tc.second)
+			changedAgain, _ := deliver("three", "202", 2002)
+			if first == changed || first == changedAgain || changed == changedAgain {
+				t.Fatalf("distinct changes share a digest: %s %s %s", first, changed, changedAgain)
+			}
+			if tc.event == "pull_request" {
+				setIdentityTestField(body, []string{"pull_request", "title"}, "a different edit")
+				edited, _ := deliver("four", "202", 2002)
+				if edited == changedAgain {
+					t.Fatal("a different edit with the same timestamp had the same digest")
+				}
+			}
+		})
+	}
+}
+
+func TestGitHubRecordedLinesFollowSuccessfulCIStores(t *testing.T) {
+	for _, event := range []string{"check_run", "check_suite"} {
+		for _, fail := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/fail=%t", event, fail), func(t *testing.T) {
+				logged := captureLog(t)
+				recorder := &mockRecorder{}
+				if fail {
+					recorder.err = fmt.Errorf("store unavailable")
+					recorder.suiteErr = recorder.err
+				}
+				body := githubFixture(t, "recorded/"+event+"-completed")
+				object := body[event].(map[string]any)
+				object["pull_requests"] = []any{map[string]any{"number": 2}, map[string]any{"number": 3}}
+				if event == "check_suite" {
+					object["app"].(map[string]any)["id"] = 15368
+				}
+				raw, err := json.Marshal(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+				req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(raw))
+				req.Header.Set("X-GitHub-Delivery", "ci-delivery")
+				req.Header.Set("X-GitHub-Event", event)
+				req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "101")
+				req.Header.Set("X-Hub-Signature-256", githubSign("s", raw))
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, req)
+				lines := linesStarting(logged.String(), "github recorded ")
+				if fail {
+					if response.Code != http.StatusServiceUnavailable || len(lines) != 0 {
+						t.Fatalf("failed store: status=%d recorded=%q", response.Code, lines)
+					}
+					return
+				}
+				want := fmt.Sprintf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
+					"ci-delivery", "101", event, "scrubbed-login-2/Hello-World", "1000001",
+					"ec26c3e57ca3a959ca5aad62de7213c562f8c821", "completed", "success")
+				if response.Code != http.StatusOK || len(lines) != 2 || lines[0] != want || lines[1] != want {
+					t.Fatalf("successful stores: status=%d recorded=%q, want two %q", response.Code, lines, want)
+				}
+			})
+		}
+	}
+}
+
+type failNthCIRecorder struct {
+	calls, failAt int
+}
+
+func (r *failNthCIRecorder) Record(_ context.Context, _ contracts.CIObservation) error {
+	r.calls++
+	if r.calls == r.failAt {
+		return fmt.Errorf("store unavailable")
+	}
+	return nil
+}
+
+func (r *failNthCIRecorder) RecordSuite(ctx context.Context, o contracts.CIObservation) error {
+	return r.Record(ctx, o)
+}
+
+func TestGitHubCIOutcomeCountsOnlySuccessfulStores(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		prs, failAt, success int
+	}{
+		{"one", 1, 0, 1},
+		{"several", 3, 0, 3},
+		{"failure after one", 3, 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logged := captureLog(t)
+			recorder := &failNthCIRecorder{failAt: tc.failAt}
+			body := githubFixture(t, "recorded/check_run-completed")
+			prs := make([]any, tc.prs)
+			for i := range prs {
+				prs[i] = map[string]any{"number": i + 1}
+			}
+			body["check_run"].(map[string]any)["pull_requests"] = prs
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+			req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(raw))
+			req.Header.Set("X-GitHub-Delivery", "counted")
+			req.Header.Set("X-GitHub-Event", "check_run")
+			req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "202")
+			req.Header.Set("X-Hub-Signature-256", githubSign("s", raw))
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, req)
+			lines := linesStarting(logged.String(), "github recorded ")
+			if len(lines) != tc.success {
+				t.Fatalf("record lines = %d, want %d: %q", len(lines), tc.success, lines)
+			}
+			outcomes := linesStarting(logged.String(), "github delivery outcome ")
+			if tc.failAt != 0 {
+				if response.Code != http.StatusServiceUnavailable || len(outcomes) != 0 {
+					t.Fatalf("failed store: status=%d outcomes=%q", response.Code, outcomes)
+				}
+				return
+			}
+			want := fmt.Sprintf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", "counted", "202", "ci-recorded", tc.success)
+			if response.Code != http.StatusOK || len(outcomes) != 1 || outcomes[0] != want {
+				t.Fatalf("status=%d outcomes=%q, want %q", response.Code, outcomes, want)
+			}
+		})
+	}
+}
+
+func TestGitHubDeliveryOutcomeFollowsProcessing(t *testing.T) {
+	for _, tc := range []struct {
+		name, event, fixture, effect                    string
+		publisherError, recorderError, untrustedVerdict bool
+	}{
+		{name: "published", event: "push", fixture: "push", effect: "published"},
+		{name: "CI recorded", event: "check_run", fixture: "check-run-first", effect: "ci-recorded"},
+		{name: "ignored", event: "unknown", fixture: "push", effect: "ignored"},
+		{name: "CI ignored", event: "check_run", fixture: "check-run-first", effect: "ignored", untrustedVerdict: true},
+		{name: "publish failed", event: "push", fixture: "push", publisherError: true},
+		{name: "CI failed", event: "check_run", fixture: "check-run-first", recorderError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logged := captureLog(t)
+			publisher, recorder := &mockPublisher{}, &mockRecorder{}
+			if tc.publisherError {
+				publisher.err = fmt.Errorf("refused")
+			}
+			if tc.recorderError {
+				recorder.err = fmt.Errorf("refused")
+			}
+			verdictAppID := ""
+			fixture := githubFixture(t, tc.fixture)
+			if tc.untrustedVerdict {
+				verdictAppID = "5341240"
+				setIdentityTestField(fixture, []string{"check_run", "name"}, "tester")
+			}
+			handler := GitHubHandler("s", "@legion", verdictAppID, publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+			body, err := json.Marshal(fixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
+			req.Header.Set("X-GitHub-Delivery", "outcome-delivery")
+			req.Header.Set("X-GitHub-Event", tc.event)
+			req.Header.Set("X-Hub-Signature-256", githubSign("s", body))
+			req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "101")
+			handler.ServeHTTP(httptest.NewRecorder(), req)
+			if tc.untrustedVerdict && (len(recorder.calls) != 0 || len(recorder.suiteCalls) != 0 || len(publisher.published) != 0 || !strings.Contains(logged.String(), "github ci verdict ignored:")) {
+				t.Fatal("untrusted verdict did not take the CI ignore branch")
+			}
+			if tc.untrustedVerdict && len(linesStarting(logged.String(), "github recorded ")) != 0 {
+				t.Fatal("ignored CI delivery logged a stored record")
+			}
+			lines := linesStarting(logged.String(), "github delivery outcome ")
+			if tc.effect == "" {
+				if len(lines) != 0 {
+					t.Fatalf("failed delivery logged outcome %q", lines)
+				}
+				return
+			}
+			want := fmt.Sprintf("github delivery outcome delivery=%q target_id=%q effect=%q", "outcome-delivery", "101", tc.effect)
+			if tc.effect == "ci-recorded" {
+				want += " records=1"
+			}
+			if tc.untrustedVerdict {
+				want += " records=0"
+			}
+			if len(lines) != 1 || lines[0] != want {
+				t.Fatalf("outcome lines = %q, want %q", lines, want)
+			}
+		})
 	}
 }
