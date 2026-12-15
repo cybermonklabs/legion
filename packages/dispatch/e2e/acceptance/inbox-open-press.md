@@ -297,9 +297,9 @@ The states:
 
 - **unpainted, content differs:** a page never painted the change, and the drawn states read after it differ, the expected change being absent.
 
-- **oracle unread:** the drawn state was read, but the frozen oracle's read was refused, not admitted, failed, or answered for another reader or conversation, so it holds nothing to compare the page with.
+- **oracle unread:** the drawn state was read, but the frozen oracle's read, at the pair's stage or at a stage of the pair's row, holds no answer to compare the page with: for the selecting reader it was refused, not admitted, failed, missed its root, or was answered for another reader or conversation; for the other reader it was answered for the selecting reader or another conversation, was a refusal that exposes messages, or was admitted and missed its root.
 
-- **crash after read:** a step after the drawn state was read failed, and the drawn states are equal.
+- **crash after read:** a step after the drawn state was read failed, such as the control page's stage read after the selected page's, and the drawn states read are equal.
 
 - **paint not captured:** the drawn states are equal, but a page's first paint of the change fell outside the capture.
 
@@ -346,7 +346,7 @@ The verdict is that of the first of these steps that finds anything, and the rep
 
 2. **Content, fail:** a candidate/base or candidate/candidate pair whose content differs.
 
-3. **Instrument, no pass:** another pair count than the fixed one, a control that does not fail its kind, a control pair in a no-pass cell, an exact-lag share below the fixed floor, a cap exceeded, a block whose records the summary refused, a block that exited non-zero with no failure recorded in its pairs, or a pair of a kind its arm does not run.
+3. **Instrument, no pass:** another pair count than the fixed one, a control that does not fail its kind, a control pair in a no-pass cell, an exact-lag share below the fixed floor, a cap exceeded, a block whose records the summary refused, a block that started but stored no `pairs.json`, a block that exited non-zero with no failure recorded in its pairs, or a pair of a kind its arm does not run.
 
 4. **Frames, fail:** a kind the candidate paints later than base/base beyond Holm's correction.
 
@@ -359,11 +359,16 @@ The launch's own rules are these steps, not pair states, since none of them belo
 A pair's content result is recorded with the pair: the thread before and after the change, a retired document against its oracle in candidate/base and candidate/candidate, and the name drawn for a renamed session.
 For refresh, withdrawal and rename, the retention proof's stage after each update, read on both pages, writes where a page's drawn conversation differs from the frozen oracle into that pair's record as `mismatch` for the selected page and `controlMismatch` for its partner (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
 A stage that disagrees with no drawn difference records the oracle's failure as `oracleFailure` instead, and the row goes on.
-A retention pair enters the record only once both stages were read, and the row writes its record even when a later step fails, so the content result is never lost as a crash.
+A retention pair enters the record once its selected page's stage was read, and the row writes its record even when a later step fails, so the content result is never lost as a crash.
+Where the control page's stage read then fails, the pair keeps the selected page's content result, records the error as `crashedAfterRead`, and the row ends.
 A reply pair whose step after the drawn read fails, such as the retired oracle after the change or the stored reply's check, keeps its content result and records the error as `crashedAfterRead`.
 A page that drew no name for a renamed session records an empty name, which differs from its partner's name.
-A row's own checks after its pairs are recorded on each of its records as `row`, and the judge reads them on each pair: a drawn state that differs (the selected page's draft, caret and fold, the proof's own stages, the other reader's stage) is content, and any other failure (a reload, a scoped read, the oracle's own read, a read mark that left a page, a failed cleanup) is a check.
+A row's own checks after its pairs are recorded on each of its records as `row`, and the judge reads them on each pair.
+Each failure of a stage the row read (the proof's own stages, the other reader's stage) goes by that stage's frozen oracle read: where it holds no answer to compare the page with, the failure is the pair's oracle failure, as **oracle unread** defines it; where it holds one, a drawn state that differs is content, and any other failure is a check.
+The selected page's draft, caret and fold, where they changed, are content; a reload, a scoped read, the oracle's source, a read mark that left a page and a failed cleanup are checks.
+The other reader opens the conversation the selected page shows, on the selected page's build, so base/base reads it on a base page and each pairing judges its own builds.
 A block whose records the summary cannot read or summarize writes them as refused, so the judge tells it apart from a block that never ran.
+A Job stores each block's `started.json` before the block runs, so a block whose `pairs.json` was lost is told apart from one that never ran too.
 
 ### Fixed inputs and controls
 
@@ -612,9 +617,10 @@ It writes `builds.json`, with each bundle's digest, each hook's commit, sources 
 It stops before any block if the candidate's bundle holds a marker.
 It then runs its blocks: in each round, every pairing and both controls, each with each page first, in an order that turns by one each round and each Job.
 A control's blocks run only the retention row, with A's web dist set to the control's build.
+Before each block the Job stores the block's `started.json` in the launch's store, and stops if it cannot.
 After each block the Job writes the block's `pairs.json` and stores it in the launch's store.
 `e2e/acceptance/inbox-thread-parity-launch.sh` starts the Jobs together in namespace `builds-linux`, with a pod anti-affinity on the launch's label, so no two Jobs of one launch share a node.
-It follows each Job to its end, gathers every `builds.json` and `pairs.json` and runs the judge.
+It follows each Job to its end, gathers every `builds.json`, `started.json` and `pairs.json` and runs the judge.
 From the repository root of a checkout of the commit, first the seed and the chosen pairs to post, then the launch:
 
 ```bash

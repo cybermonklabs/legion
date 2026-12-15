@@ -134,6 +134,16 @@ while read -r arm pairing first round runs rows offset; do
   grep=equal-delivery
   [[ $rows == all ]] || grep=frozen.oracle
   rm -rf web/dist && cp -a "$dist" web/dist || exit 3
+  # The block's start is on record before it runs, so a block whose pairs.json is lost below is
+  # told apart from one that never ran. Playwright empties the block's own output directory when
+  # the run starts, so the marker is written beside it.
+  mark="$out/job-$job/started-$name"
+  mkdir -p "$mark" &&
+    bun "$judge" --started "$mark" --job "$job" --block "$arm $pairing $first $round $runs $rows $offset" ||
+    exit 3
+  if [[ -n ${RT_STORE:-} ]]; then
+    "$RT_STORE" put "$mark/started.json" "job-$job/$name/started.json" || exit 3
+  fi
   echo "BLOCK $name: $runs runs"
   block_started=$SECONDS
   env DISPATCH_E2E_THREAD_PAIRING="$pairing" DISPATCH_E2E_THREAD_FIRST="$first" \

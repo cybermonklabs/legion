@@ -1462,6 +1462,36 @@ describe("the two-build judge", () => {
     ]);
   });
 
+  test("reports no pass for a block that started but stored no pairs.json, apart from a block that never ran", () => {
+    const { launch, blocks } = launchOf(healthy);
+    const started = blocks.map(({ block: { exit: _exit, ...block } }) => block);
+    expect(judgeLaunch(launch, blocks, BUILDS, started).verdict).toBe("pass");
+    const [lost, ...stored] = blocks;
+    const finding = {
+      step: "instrument",
+      reason:
+        "Job 1's candidate ab selected-first round 1 block started but stored no pairs.json, so its pairs were run but not scored",
+    };
+    const report = judgeLaunch(launch, stored, BUILDS, started);
+    expect(report.verdict).toBe("no pass");
+    expect(report.findings).toContainEqual(finding);
+    const runs = report.unmeasured.filter(
+      (pair) =>
+        pair.arm === "candidate" && pair.pairing === "ab" && pair.index === lost.block.offset
+    );
+    expect(runs.length).toBeGreaterThan(0);
+    expect(
+      runs.every(
+        (pair) => pair.run === `pair ${lost.block.offset}: its block started but stored no pairs`
+      )
+    ).toBe(true);
+    const neverRan = judgeLaunch(launch, stored, BUILDS, started.slice(1));
+    expect(neverRan.findings).not.toContainEqual(finding);
+    expect(
+      neverRan.unmeasured.some((pair) => pair.run === `pair ${lost.block.offset}: no block ran it`)
+    ).toBe(true);
+  });
+
   test("reports no pass for a block that exited non-zero with every pair measured, and leaves a block whose pairs record its failure to the table", () => {
     const failed = launchOf(healthy);
     failed.blocks[0].block.exit = 1;

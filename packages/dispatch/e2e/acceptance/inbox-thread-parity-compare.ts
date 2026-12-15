@@ -289,6 +289,9 @@ export interface RelativeConversationUpdate extends PaintedPair {
   /** Where the control page's conversation, as its own stage after this update read it, differs
    *  from the frozen oracle: the control page's half of the pair's content result. */
   controlMismatch?: string[];
+  /** The error of the control page's stage read after the selected page's was read: the pair
+   *  keeps the selected page's content result. */
+  crashedAfterRead?: string;
 }
 
 export type ReplyUpdate = "add" | "edit" | "delete";
@@ -453,9 +456,11 @@ export interface SelectedConversationProof {
   updates?: RelativeConversationUpdate[];
 }
 /** A row's own failures after its pairs were measured, recorded on each of its records:
- *  `content` where a drawn state the row read differs, `checks` where the instrument failed. */
+ *  `content` where a drawn state the row read differs, `oracle` where a stage's frozen oracle
+ *  read holds no answer to compare the page with, `checks` where the instrument failed. */
 export interface RowResult {
   content: string[];
+  oracle: string[];
   checks: string[];
 }
 export interface ParityRecord {
@@ -680,25 +685,36 @@ export function conversationStageDifferences(
   return out;
 }
 
+/** Whether the frozen oracle's read at `stage` holds an answer to compare the page with. The
+ *  selecting reader's read must be admitted, answered and for this conversation, with its root
+ *  first. The other reader is not admitted and its page draws nothing, so for it a refused or
+ *  unadmitted read is the answer; its read holds none where it was answered for the selecting
+ *  reader or another conversation, where a refusal exposes messages, or where an admitted read
+ *  misses its root. */
+export function oracleHoldsAnswer(stage: ConversationStage, reader: string, root: string): boolean {
+  const read = stage.authoritative;
+  if (read.root !== root) return false;
+  if (stage.key === "other-reader")
+    return (
+      read.reader !== reader &&
+      (read.status === 200 ? !read.admitted || read.turns[0]?.id === root : read.turns.length === 0)
+    );
+  return (
+    read.admitted && read.status === 200 && read.reader === reader && read.turns[0]?.id === root
+  );
+}
+
 /** The differences of `stage` in what the page drew of the conversation, against a frozen oracle
- *  read that holds something to compare it with: the content result a retention update records
- *  for its pair. An oracle read that was refused, not admitted, failed, or answered for another reader or conversation
- *  gives no content result: its pair has no usable answer. An oracle message with no rendered
- *  words is the oracle's fault, not the page's; every other difference is in what the page drew. */
+ *  read that holds an answer to compare it with (`oracleHoldsAnswer`): the content result a
+ *  retention update records for its pair. An oracle read that holds none gives no content result:
+ *  its pair has no usable answer. An oracle message with no rendered words is the oracle's fault,
+ *  not the page's; every other difference is in what the page drew. */
 export function stageContentDifferences(
   stage: ConversationStage,
   reader: string,
   root: string
 ): string[] {
-  const read = stage.authoritative;
-  if (
-    !read.admitted ||
-    read.status !== 200 ||
-    read.reader !== reader ||
-    read.root !== root ||
-    read.turns[0]?.id !== root
-  )
-    return [];
+  if (!oracleHoldsAnswer(stage, reader, root)) return [];
   return conversationStageDifferences(stage, reader, root).filter(
     (failure) => !failure.endsWith("the authoritative message has no rendered words")
   );
@@ -1344,6 +1360,8 @@ export function relativeUpdateDifferences(
     ...(update.controlMismatch ?? []),
     ...(update.oracleFailure ?? [])
   );
+  if (update.crashedAfterRead !== undefined)
+    out.push(`${at}: the control page's stage read failed: ${update.crashedAfterRead}`);
   return out;
 }
 
@@ -1382,15 +1400,29 @@ export function retentionRowFailures(proof: SelectedConversationProof): string[]
   );
 }
 
-/** Splits a row's failures by rule 1: a difference in what a page drew is content, and any
- *  other failure, the oracle's own included, is a check. */
-export function splitRowFailures(failures: readonly string[]): RowResult {
-  const drawn = (failure: string) =>
+/** Splits a row's failures by rule 1, each by the stage it names in `stages`. Where that stage's
+ *  frozen oracle read holds no answer (`oracleHoldsAnswer`), its failures are the oracle's, and
+ *  the pair has no usable answer. Otherwise a difference in what a page drew is content, and any
+ *  other failure, the oracle's source included, is a check. */
+export function splitRowFailures(
+  failures: readonly string[],
+  stages: readonly ConversationStage[],
+  reader: string,
+  root: string
+): RowResult {
+  const unanswered = new Set(
+    stages.filter((stage) => !oracleHoldsAnswer(stage, reader, root)).map((stage) => stage.key)
+  );
+  const isOracle = (failure: string) =>
+    unanswered.has(/^selected-agent-current:([\w-]+)[.:]/.exec(failure)?.[1] ?? "");
+  const isContent = (failure: string) =>
+    !isOracle(failure) &&
     /^selected-agent-current:[\w-]+\.drawn\.(?!reader)/.test(failure) &&
     !failure.endsWith("the authoritative message has no rendered words");
   return {
-    content: failures.filter(drawn),
-    checks: failures.filter((failure) => !drawn(failure)),
+    content: failures.filter(isContent),
+    oracle: failures.filter(isOracle),
+    checks: failures.filter((failure) => !isContent(failure) && !isOracle(failure)),
   };
 }
 

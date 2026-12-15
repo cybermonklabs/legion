@@ -28,10 +28,11 @@
 # Jobs of one launch share a node, so one node's load cannot shift one Job's pairs. The launcher
 # then follows each Job on the manager until it ends, copies its pod's log to <dir>/job-<j>.log
 # and deletes it.
-# The third form gathers each Job's builds.json and each block's pairs.json from the launch's
-# store into <dir>/blocks and runs the judge, which writes <dir>/judge.json and <dir>/judge.md and
-# exits 0 on pass, 1 on fail, 3 on no pass and 2 on malformed input; the second form does so once
-# every Job has ended.
+# The third form gathers each Job's builds.json and each block's started.json and pairs.json from
+# the launch's store into <dir>/blocks and runs the judge, which writes <dir>/judge.json and
+# <dir>/judge.md and exits 0 on pass, 1 on fail, 3 on no pass and 2 on malformed input; the
+# second form does so once every Job has ended. A block that started but stored no pairs.json is
+# a no-pass finding of its own, apart from a block that never ran.
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)

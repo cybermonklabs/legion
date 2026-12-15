@@ -27,6 +27,7 @@ import {
   type Json,
   liveUpdateDiagnostics,
   negativeControl,
+  oracleHoldsAnswer,
   type PaintedPair,
   type PaintImage,
   type PairRumState,
@@ -1152,6 +1153,58 @@ describe("the frozen selected-conversation proof", () => {
     expect(summary("registry-rename")).toMatchObject({ recorded: true, content: [], oracle: [] });
   });
 
+  test("keep the selected page's content result on a pair whose control read failed, and give every pair of a row the row's oracle failures", () => {
+    const [retention] = frozenProofs();
+    const refresh = retention.updates?.find((entry) => entry.kind === "refresh");
+    if (refresh === undefined) throw new Error("missing refresh fixture");
+    refresh.mismatch = ['selected-agent-current:refresh.drawn.turns.1.body: "x" -> expected "y"'];
+    refresh.crashedAfterRead = "Error: the refresh stage was never read";
+    expect(relativeUpdateDifferences(refresh, "alice", "refresh")).toContain(
+      "refresh: the control page's stage read failed: Error: the refresh stage was never read"
+    );
+    const fixed = JSON.parse(
+      readFileSync(
+        fileURLToPath(new URL("../acceptance/inbox-thread-parity-launch.json", import.meta.url)),
+        "utf8"
+      )
+    ) as ParityLaunchConfig;
+    const block: BlockRecord = {
+      job: 1,
+      arm: "candidate",
+      pairing: "ab",
+      first: "selected",
+      round: 1,
+      runs: 1,
+      rows: "selected-conversation",
+      offset: 0,
+      configSha256: "",
+      exit: 1,
+    };
+    const oracle = ["selected-agent-current:other-reader.drawn.selected: false -> true"];
+    const pairs = summarizeBlock(fixed, block, [
+      {
+        path: "run/parity.json",
+        snapshot: {
+          records: [
+            {
+              key: "agent/selected-proof/retention",
+              selectedProof: retention,
+              row: { content: [], oracle, checks: [] },
+            },
+          ],
+        } as unknown as ParitySnapshot,
+      },
+    ]);
+    const summary = (kind: string) =>
+      pairs.find((pair) => pair.kind === `selected-conversation/${kind}`);
+    expect(summary("refresh")).toMatchObject({
+      content: refresh.mismatch,
+      oracle,
+      crashedAfterRead: refresh.crashedAfterRead,
+    });
+    expect(summary("withdrawal")).toMatchObject({ content: [], oracle, crashedAfterRead: null });
+  });
+
   test("rejects a candidate oracle even when the wrong actual and expected content agree", () => {
     const proofs = frozenProofs();
     const stage = proofs[0].stages[0];
@@ -1484,30 +1537,111 @@ describe("equal-delivery reply pairs", () => {
   });
 
   test("split a retention row's own failures into drawn differences and checks, leaving each update's to its pair", () => {
-    expect(
-      splitRowFailures([
-        'selected-agent-current:selected.drawn.turns.1.body: "x" -> expected "y"',
-        'selected-agent-current:selected.drawn.reader: "bob" -> "alice"',
-        "selected-agent-current:read.drawn.turns.2: the authoritative message has no rendered words",
-        "selected-proof:retention: eligible read marks did not clear the selected unread set",
-      ])
-    ).toEqual({
-      content: ['selected-agent-current:selected.drawn.turns.1.body: "x" -> expected "y"'],
-      checks: [
-        'selected-agent-current:selected.drawn.reader: "bob" -> "alice"',
-        "selected-agent-current:read.drawn.turns.2: the authoritative message has no rendered words",
-        "selected-proof:retention: eligible read marks did not clear the selected unread set",
-      ],
-    });
     const [retention] = frozenProofs();
+    const split = (proof: SelectedConversationProof) =>
+      splitRowFailures(retentionRowFailures(proof), proof.stages, "alice", "agent/root");
     expect(retentionRowFailures(retention)).toEqual([]);
     const changed = structuredClone(retention);
     for (const stage of changed.stages)
       if (stage.key === "refresh" || stage.key === "selected")
         stage.drawn.turns[1].body = "A reply body only the candidate drew.";
-    expect(retentionRowFailures(changed)).toEqual([
-      'selected-agent-current:selected.drawn.turns.1.body: "A reply body only the candidate drew." -> expected "Reply current"',
-    ]);
+    changed.stages[0].drawn.reader = "bob";
+    changed.stages[1].authoritative.turns[1].body = "";
+    expect(split(changed)).toEqual({
+      content: [
+        'selected-agent-current:selected.drawn.turns.1.body: "A reply body only the candidate drew." -> expected "Reply current"',
+      ],
+      oracle: [],
+      checks: [
+        'selected-agent-current:selected.drawn.reader: "alice" -> "bob"',
+        "selected-agent-current:read.drawn.turns.1: the authoritative message has no rendered words",
+      ],
+    });
+  });
+
+  test("give a row stage's failures to the oracle where its frozen read holds no answer, on either reader's stage", () => {
+    const [retention] = frozenProofs();
+    const stage = (proof: SelectedConversationProof, key: string) => {
+      const found = proof.stages.find((entry) => entry.key === key);
+      if (found === undefined) throw new Error(`missing ${key} stage`);
+      return found;
+    };
+    const split = (proof: SelectedConversationProof) =>
+      splitRowFailures(retentionRowFailures(proof), proof.stages, "alice", "agent/root");
+    const refused = structuredClone(retention);
+    stage(refused, "selected").authoritative.admitted = false;
+    expect(split(refused)).toMatchObject({
+      content: [],
+      oracle: expect.arrayContaining([
+        "selected-agent-current:selected.authoritative.admitted: true -> false",
+        "selected-agent-current:selected.drawn.selected: false -> true",
+      ]),
+    });
+    const drawnForBob = structuredClone(retention);
+    stage(drawnForBob, "other-reader").drawn.selected = true;
+    expect(split(drawnForBob)).toEqual({
+      content: ["selected-agent-current:other-reader.drawn.selected: false -> true"],
+      oracle: [],
+      checks: [],
+    });
+    const elsewhere = structuredClone(drawnForBob);
+    stage(elsewhere, "other-reader").authoritative.root = "other/root";
+    expect(split(elsewhere)).toMatchObject({
+      content: [],
+      oracle: expect.arrayContaining([
+        "selected-agent-current:other-reader.drawn.selected: false -> true",
+      ]),
+    });
+  });
+
+  test("hold an oracle read an answer only where it can be compared with the page, by reader", () => {
+    const [retention] = frozenProofs();
+    const of = (key: string) => {
+      const found = retention.stages.find((entry) => entry.key === key);
+      if (found === undefined) throw new Error(`missing ${key} stage`);
+      return structuredClone(found);
+    };
+    const holds = (stage: ConversationStage) => oracleHoldsAnswer(stage, "alice", "agent/root");
+    const selected = of("selected");
+    expect(holds(selected)).toBe(true);
+    for (const fault of [
+      (read: ConversationStage["authoritative"]) => {
+        read.admitted = false;
+      },
+      (read: ConversationStage["authoritative"]) => {
+        read.status = 403;
+      },
+      (read: ConversationStage["authoritative"]) => {
+        read.reader = "bob";
+      },
+      (read: ConversationStage["authoritative"]) => {
+        read.root = "other/root";
+      },
+      (read: ConversationStage["authoritative"]) => {
+        read.turns = read.turns.slice(1);
+      },
+    ]) {
+      const faulty = structuredClone(selected);
+      fault(faulty.authoritative);
+      expect(holds(faulty)).toBe(false);
+    }
+    const other = of("other-reader");
+    expect(holds(other)).toBe(true);
+    const refusedEmpty = structuredClone(other);
+    refusedEmpty.authoritative.status = 404;
+    refusedEmpty.authoritative.turns = [];
+    expect(holds(refusedEmpty)).toBe(true);
+    const refusedExposing = structuredClone(other);
+    refusedExposing.authoritative.status = 404;
+    expect(holds(refusedExposing)).toBe(false);
+    const asSelecting = structuredClone(other);
+    asSelecting.authoritative.reader = "alice";
+    expect(holds(asSelecting)).toBe(false);
+    const admittedRootless = structuredClone(other);
+    admittedRootless.authoritative.admitted = true;
+    expect(holds(admittedRootless)).toBe(true);
+    admittedRootless.authoritative.turns = admittedRootless.authoritative.turns.slice(1);
+    expect(holds(admittedRootless)).toBe(false);
   });
 
   test("reject a pair whose base control does not show the change", () => {

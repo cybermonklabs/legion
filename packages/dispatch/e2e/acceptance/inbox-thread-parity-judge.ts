@@ -103,10 +103,15 @@ export interface PlannedBlock {
   offset: number;
 }
 
-/** A block as its Job ran it, written beside the block's Playwright output. */
-export interface BlockRecord extends PlannedBlock {
+/** A block as its Job starts it, stored before the block runs, so the judge tells a block whose
+ *  `pairs.json` was lost apart from one that never ran. */
+export interface StartedBlock extends PlannedBlock {
   job: number;
   configSha256: string;
+}
+
+/** A block as its Job ran it, written beside the block's Playwright output. */
+export interface BlockRecord extends StartedBlock {
   exit: number;
 }
 
@@ -426,7 +431,7 @@ export function summarizeBlock(
             check: () => relativeUpdateDifferences(update, "alice", at),
             content: () => relativeUpdateContentDifferences(update, at),
             oracle: update.oracleFailure ?? [],
-            crashedAfterRead: null,
+            crashedAfterRead: update.crashedAfterRead ?? null,
           });
         }
       const reply = record.replyPair;
@@ -458,7 +463,7 @@ export function summarizeBlock(
           hookDelays: pair.hookDelays?.[0] ?? null,
           partnerHookDelays: pair.hookDelays?.[1] ?? null,
           content: [...content(), ...(record.row?.content ?? [])],
-          oracle,
+          oracle: [...oracle, ...(record.row?.oracle ?? [])],
           crashedAfterRead,
           checks: [...check(), ...(record.row?.checks ?? [])],
         });
@@ -783,12 +788,18 @@ function stateReasons(pair: PairSummary, state: PairState): string[] {
   }
 }
 
-/** Judges a launch from its record, every block's pairs and every Job's builds: each pair by
- *  its cell of `SCORING`, then the launch's own rules, then the verdict by `VERDICT_STEPS`. */
+function blockName(block: StartedBlock): string {
+  return `Job ${block.job}'s ${block.arm} ${block.pairing} ${block.first}-first round ${block.round} block`;
+}
+
+/** Judges a launch from its record, every block's pairs, every Job's builds and every block its
+ *  Job marked started: each pair by its cell of `SCORING`, then the launch's own rules, then the
+ *  verdict by `VERDICT_STEPS`. */
 export function judgeLaunch(
   launch: LaunchRecord,
   blocks: readonly BlockPairs[],
-  builds: readonly JobBuilds[]
+  builds: readonly JobBuilds[],
+  started: readonly StartedBlock[] = []
 ): JudgeReport {
   const config = JSON.parse(launch.configText) as ParityLaunchConfig;
   validateConfig(config);
@@ -936,7 +947,7 @@ export function judgeLaunch(
       indices.add(block.offset + run);
     }
     covered.set(`${block.arm} ${block.pairing}`, indices);
-    const name = `Job ${block.job}'s ${block.arm} ${block.pairing} ${block.first}-first round ${block.round} block`;
+    const name = blockName(block);
     if (refused !== undefined)
       blockFindings.push({
         step: "instrument",
@@ -962,6 +973,19 @@ export function judgeLaunch(
         reason: `${name} exited ${block.exit} with no failure recorded in its pairs`,
       });
   }
+  const stored = new Set(blocks.map(({ block }) => blockName(block)));
+  const lost = new Map<string, Set<number>>();
+  for (const block of started) {
+    const name = blockName(block);
+    if (stored.has(name)) continue;
+    blockFindings.push({
+      step: "instrument",
+      reason: `${name} started but stored no pairs.json, so its pairs were run but not scored`,
+    });
+    const indices = lost.get(`${block.arm} ${block.pairing}`) ?? new Set<number>();
+    for (let run = 0; run < block.runs; run += 1) indices.add(block.offset + run);
+    lost.set(`${block.arm} ${block.pairing}`, indices);
+  }
   for (const arm of ARMS)
     for (const pairing of ARM_PLAN[arm].pairings) {
       const declared = launch.pairs[pairingKey(arm, pairing)];
@@ -969,22 +993,26 @@ export function judgeLaunch(
       for (const index of indices)
         if (index >= declared)
           throw new Error(`${arm} ${pairing} ran pair ${index}, beyond its ${declared} pairs`);
-      for (let index = 0; index < declared; index += 1)
-        if (!indices.has(index))
-          for (const kind of rowKinds(config, ARM_PLAN[arm].rows))
-            score(arm, pairing, null, `pair ${index}: no block ran it`, {
-              kind,
-              run: `pair ${index}`,
-              index,
-              recorded: false,
-              frames: null,
-              hookDelays: null,
-              partnerHookDelays: null,
-              content: [],
-              oracle: [],
-              crashedAfterRead: null,
-              checks: [],
-            });
+      for (let index = 0; index < declared; index += 1) {
+        if (indices.has(index)) continue;
+        const run = lost.get(`${arm} ${pairing}`)?.has(index)
+          ? `pair ${index}: its block started but stored no pairs`
+          : `pair ${index}: no block ran it`;
+        for (const kind of rowKinds(config, ARM_PLAN[arm].rows))
+          score(arm, pairing, null, run, {
+            kind,
+            run: `pair ${index}`,
+            index,
+            recorded: false,
+            frames: null,
+            hookDelays: null,
+            partnerHookDelays: null,
+            content: [],
+            oracle: [],
+            crashedAfterRead: null,
+            checks: [],
+          });
+      }
     }
   const arms = ARMS.map((arm) => {
     const measured = new Set(rowKinds(config, ARM_PLAN[arm].rows));
@@ -1405,18 +1433,18 @@ if (import.meta.main) {
             block.offset,
           ].join(" ")
         );
-    } else if (args[0] === "--pairs-of") {
+    } else if (args[0] === "--started" || args[0] === "--pairs-of") {
       const directory = args[1];
       const line = option(args, "--block")?.split(" ");
       if (directory === undefined || line?.length !== 7)
         throw new Error(
-          "--pairs-of takes a block directory, --job, --block '<arm> <pairing> <first> <round> <runs> <rows> <offset>' and --exit"
+          `${args[0]} takes a block directory, --job, --block '<arm> <pairing> <first> <round> <runs> <rows> <offset>'${args[0] === "--pairs-of" ? " and --exit" : ""}`
         );
       const configText = await readFile(CONFIG_PATH, "utf8");
       const config = JSON.parse(configText) as ParityLaunchConfig;
       validateConfig(config);
       const [arm, pairing, first, round, runs, rows, offset] = line;
-      const block: BlockRecord = {
+      const started: StartedBlock = {
         job: Number(option(args, "--job")),
         arm: arm as Arm,
         pairing: pairing as Pairing,
@@ -1426,36 +1454,44 @@ if (import.meta.main) {
         rows: rows as Rows,
         offset: Number(offset),
         configSha256: sha256(configText),
-        exit: Number(option(args, "--exit")),
       };
       if (
-        !ARM_PLAN[block.arm]?.pairings.includes(block.pairing) ||
-        (block.first !== "selected" && block.first !== "control") ||
-        block.rows !== ARM_PLAN[block.arm].rows ||
-        ![block.job, block.round, block.runs, block.offset, block.exit].every(Number.isInteger)
+        !ARM_PLAN[started.arm]?.pairings.includes(started.pairing) ||
+        (started.first !== "selected" && started.first !== "control") ||
+        started.rows !== ARM_PLAN[started.arm].rows ||
+        ![started.job, started.round, started.runs, started.offset].every(Number.isInteger)
       )
-        throw new Error(`no launch runs the block ${line.join(" ")} of Job ${block.job}`);
-      await writeFile(join(directory, "block.json"), `${JSON.stringify(block, null, 2)}\n`);
-      const summary = await blockPairsOf(config, block, async () =>
-        Promise.all(
-          (await filesNamed(directory, "parity.json")).map(async (path) => ({
-            path: relative(directory, path),
-            snapshot: await readJson<ParitySnapshot>(path),
-          }))
-        )
-      );
-      await writeFile(join(directory, "pairs.json"), `${JSON.stringify(summary, null, 2)}\n`);
-      const { pairs } = summary;
-      console.log(
-        summary.refused !== undefined
-          ? `${block.arm} ${block.pairing} ${block.first} round ${block.round}: records refused: ${summary.refused}`
-          : `${block.arm} ${block.pairing} ${block.first} round ${block.round}: ${pairs.length} pairs, ${pairs.filter((pair) => !pair.recorded).length} with no record, ${pairs.filter((pair) => pair.content.length > 0).length} with different content, ${pairs.filter((pair) => pair.oracle.length > 0 || pair.crashedAfterRead !== null).length} with an unread oracle or a crash after the read, ${pairs.filter((pair) => pair.frames === null).length} without a captured paint`
-      );
+        throw new Error(`no launch runs the block ${line.join(" ")} of Job ${started.job}`);
+      if (args[0] === "--started")
+        await writeFile(join(directory, "started.json"), `${JSON.stringify(started, null, 2)}\n`);
+      else {
+        const block: BlockRecord = { ...started, exit: Number(option(args, "--exit")) };
+        if (!Number.isInteger(block.exit))
+          throw new Error(
+            `--pairs-of takes the block's exit status, not ${option(args, "--exit")}`
+          );
+        await writeFile(join(directory, "block.json"), `${JSON.stringify(block, null, 2)}\n`);
+        const summary = await blockPairsOf(config, block, async () =>
+          Promise.all(
+            (await filesNamed(directory, "parity.json")).map(async (path) => ({
+              path: relative(directory, path),
+              snapshot: await readJson<ParitySnapshot>(path),
+            }))
+          )
+        );
+        await writeFile(join(directory, "pairs.json"), `${JSON.stringify(summary, null, 2)}\n`);
+        const { pairs } = summary;
+        console.log(
+          summary.refused !== undefined
+            ? `${block.arm} ${block.pairing} ${block.first} round ${block.round}: records refused: ${summary.refused}`
+            : `${block.arm} ${block.pairing} ${block.first} round ${block.round}: ${pairs.length} pairs, ${pairs.filter((pair) => !pair.recorded).length} with no record, ${pairs.filter((pair) => pair.content.length > 0).length} with different content, ${pairs.filter((pair) => pair.oracle.length > 0 || pair.crashedAfterRead !== null).length} with an unread oracle or a crash after the read, ${pairs.filter((pair) => pair.frames === null).length} without a captured paint`
+        );
+      }
     } else {
       const directory = args[0];
       if (directory === undefined || directory.startsWith("--"))
         throw new Error(
-          "usage: bun e2e/acceptance/inbox-thread-parity-judge.ts <launch-dir> [--out <dir>] | --plan --job <j> --jobs <n> --rounds <r> [--pairs <p>] | --pairs-of <block-dir> --job <j> --block '<plan line>' --exit <status> | --chosen [--config <file>] [--pairs <p>] | --markers"
+          "usage: bun e2e/acceptance/inbox-thread-parity-judge.ts <launch-dir> [--out <dir>] | --plan --job <j> --jobs <n> --rounds <r> [--pairs <p>] | --started <block-dir> --job <j> --block '<plan line>' | --pairs-of <block-dir> --job <j> --block '<plan line>' --exit <status> | --chosen [--config <file>] [--pairs <p>] | --markers"
         );
       const out = option(args, "--out") ?? directory;
       const launch = await readJson<LaunchRecord>(join(directory, "launch.json"));
@@ -1465,7 +1501,10 @@ if (import.meta.main) {
       const builds = await Promise.all(
         (await filesNamed(directory, "builds.json")).map((path) => readJson<JobBuilds>(path))
       );
-      const report = judgeLaunch(launch, blocks, builds);
+      const started = await Promise.all(
+        (await filesNamed(directory, "started.json")).map((path) => readJson<StartedBlock>(path))
+      );
+      const report = judgeLaunch(launch, blocks, builds, started);
       await writeFile(join(out, "judge.json"), `${JSON.stringify(report, null, 2)}\n`);
       await writeFile(join(out, "judge.md"), judgeMarkdown(report));
       for (const reason of report.reasons) console.log(`REASON: ${reason}`);

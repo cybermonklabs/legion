@@ -1453,7 +1453,7 @@ async function withReplyFixture<T>(
     );
     if (sentMarks.some((side) => side.length > 0))
       cleanupErrors.unshift(`a read mark left a reply-pair page: ${JSON.stringify(sentMarks)}`);
-    if (cleanupErrors.length > 0) onRow?.({ content: [], checks: cleanupErrors });
+    if (cleanupErrors.length > 0) onRow?.({ content: [], oracle: [], checks: cleanupErrors });
   }
   if ("error" in outcome) throw outcome.error;
   if (cleanupErrors.length > 0) throw new Error(cleanupErrors.join("\n"));
