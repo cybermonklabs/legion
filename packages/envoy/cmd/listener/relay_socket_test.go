@@ -417,13 +417,14 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 // relaySocketCloseGrace of the close's start: after a revoke, its connection is dropped within one
 // check and the grace of the broker's answer changing, and the listener's stop returns within the
 // grace. The connection's write gate holds the data writer (and any ping) until after the client
-// observes the connection close, independently of the kernel's buffer size. The read and write
-// waits are held at an hour, so neither ends the socket while the row establishes the blocked
-// writer; the close grace remains unchanged. Control: end taking the data writers' lock, or the
-// watch writing its ping in line; the connection does not close within the bound.
+// observes the connection close, independently of the kernel's buffer size. The socket's read
+// deadline is held at an hour, so the client that reads nothing does not end the socket while the
+// row establishes the blocked writer; the write wait and the close grace remain unchanged.
+// Control: end taking the data writers' lock, or the watch writing its ping in line; the
+// connection does not close within the bound.
 func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
-	// Not parallel: awaitControlWriteWaiting scans every goroutine for a blocked control write,
-	// and the stop and revoke rows each require the connection to close within their grace.
+	// Not parallel: the stop and revoke rows each require the connection to close within their
+	// grace.
 	for _, row := range []struct {
 		name  string
 		close func(t *testing.T, rig *relaySocketRig, token string)
