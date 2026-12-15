@@ -92,7 +92,7 @@ theorem refutes_still : ¬ ValidReportAdvances stillMoves := by
   intro h
   obtain ⟨⟨hv, hnl, hs, hN, hat, hne, hst, hw⟩, -, -⟩ := cases
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h19, -⟩ :=
-    h stillPlan 200 implementer
+    h stillPlan 200 implementer (by decide +kernel)
   obtain ⟨pre, -, -, -, -, -, hNT, -, hSF⟩ := h19 hv rfl hnl hs
   have hout : stillMoves stillPlan (NewReport 200 implementer) = moved stillPlan implementer := by
     simp only [stillMoves, and_self, ↓reduceIte]
@@ -103,7 +103,7 @@ theorem refutes_stuck : ¬ ValidReportAdvances stuckMoves := by
   intro h
   obtain ⟨-, ⟨hv, hnl, hR, hround, hN, hat, hne, hst, hw⟩, -⟩ := cases
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h20, -⟩ :=
-    h stuckPlan 200 reviewer
+    h stuckPlan 200 reviewer (by decide +kernel)
   obtain ⟨pre, -, -, -, -, -, hNT, -, hSF⟩ := h20 hv rfl hnl hR hround
   have hout : stuckMoves stuckPlan (NewReport 200 reviewer) = moved stuckPlan reviewer := by
     simp only [stuckMoves, and_self, ↓reduceIte]
@@ -114,7 +114,7 @@ theorem refutes_defer : ¬ ValidReportAdvances deferMoves := by
   intro h
   obtain ⟨-, -, ⟨hv, hnl, hd, hN, hat, hne, hst, hw⟩⟩ := cases
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h21, -⟩ :=
-    h deferPlan 200 reviewer
+    h deferPlan 200 reviewer (by decide +kernel)
   obtain ⟨pre, -, -, -, -, -, hNT, -, hSF⟩ := h21 hv rfl hnl hd
   have hout : deferMoves deferPlan (NewReport 200 reviewer) = moved deferPlan reviewer := by
     simp only [deferMoves, and_self, ↓reduceIte]
