@@ -12,8 +12,8 @@ body: |-
   listing of that attempt still stands; a listing that does not finish is owed to the reconcile's
   repair. Dispatch never creates or changes the stream or the durable, and its NATS user needs the
   durable's pull (`$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.dispatch-ci-delivery`) and
-  acknowledgements (`$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>`), which no grant here holds
-  yet. On, the CI intake runs in the job intake's place, on the connection `dispatch-ci-intake`,
+  acknowledgements (`$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>`) and the private reply
+  prefix `_INBOX_envoy._dispatch_ci.>`. The CI intake runs in the job intake's place on `dispatch-ci-intake`,
   and the GitHub intake reads none of the deploy repository's deploy and PR-checks runs, so the
   normalized copies of the same deliveries cost no second read; it still reads CI-results runs and
   records merge-group run hints. The server README's "The CI intake" gives the durable's

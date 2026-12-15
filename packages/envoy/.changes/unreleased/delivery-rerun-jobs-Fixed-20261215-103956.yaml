@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The delivery timeline shows a re-run's job running as soon as GitHub starts it again. Before, a
+  job that an earlier attempt of the run had finished kept that attempt's result until the re-run's
+  job finished too, and a listing of the earlier attempt that Dispatch stored after the re-run's
+  could put the earlier result back. Each stored job now keeps the attempt that ran it
+  (`delivery_run_jobs.run_attempt`, migration `20261215103835`), and a write keeps the later
+  attempt's job, finished or not; within one attempt a finished job still stays finished, and a job
+  the re-run did not run again keeps the earlier attempt's result. A job stored before this release
+  names no attempt and is ordered as before until a listing or a delivery names it again.
+time: 2026-12-15T10:39:56Z
+custom:
+    Issue: INFRA-3663

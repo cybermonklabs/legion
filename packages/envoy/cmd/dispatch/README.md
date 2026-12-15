@@ -3475,6 +3475,8 @@ It terminates, with an ERROR line, a message that is not such a delivery: an env
 
 - A started or finished job of a run the timeline stores writes that job: its times, its conclusion and, for a production job, the configured apply step's conclusion from the job's own steps, by the rule a listing is stored by.
   It writes only while the run's row holds the job's attempt and commit, a check made under the run's row lock, so a job of an earlier attempt writes nothing.
+  A job's row keeps the attempt that ran it (`delivery_run_jobs.run_attempt`, migration `20261215103835`), and every write of a run's jobs, a listing's too, keeps the later attempt's job whether either finished, and within one attempt the finished one.
+  So a re-run's started job shows in place of the earlier attempt's finished one, a job the re-run did not run again keeps the earlier attempt's row, and a listing of an earlier attempt that lands late moves nothing back.
   A job of a run the timeline does not store writes nothing and asks GitHub nothing; the run's own deliveries or the reconcile store the run, and its final read lists the job.
   A job of a later attempt than the row's has the run read from GitHub first, owed to the repair where that read does not finish; no other job asks GitHub anything.
   A finished production job of a deploy run records the deploy at once (`RecordProductionDeploys`).
@@ -3505,26 +3507,26 @@ Dispatch never creates, changes or deletes it or the stream, and reads none of i
 
 - deliver policy `new`, so it starts at the stream's next message rather than at the 72 hours the stream keeps.
 
-The durable is Dispatch's operational reader alone: any other reader of the stream, such as an event store, reads through a durable of its own.
-Dispatch's NATS grant allows pulls on `$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.dispatch-ci-delivery` and acknowledgements on `$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>`.
+Only Dispatch's operational reader uses this durable. Other readers track their own positions.
+Before enabling it, give Dispatch permission to pull on `$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.dispatch-ci-delivery` and acknowledge on `$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>`.
 The replies carry whole webhook bodies, so this client receives them under `_INBOX_envoy._dispatch_ci.>` (`natsgrant.DispatchCIInbox`) instead of the shared `_INBOX.>`.
 It needs no permission to create, inspect or delete the consumer.
 With the setting on, the CI intake's connection takes the job intake's, so Dispatch holds as many NATS connections as without it.
 
 Turn the setting on in this order, since with it on only the lane brings those runs and jobs at once:
 
-1. the webhook listener keeps the deploy repository's `workflow_run` and `workflow_job` deliveries on the lane;
+1. Verify the hub has the CI stream and the `dispatch-ci-delivery` durable. In fresh-name mode, do not re-create a missing fixed name.
 
-2. the hub's provisioning makes the durable;
+2. Verify Dispatch can pull on the private inbox and acknowledge, and check the listener records both `workflow_run` and `workflow_job` for the deploy repository.
 
-3. Dispatch's NATS user holds the durable's pull and acknowledgements;
+3. Check the consumer's backlog. It starts at the next delivery when provisioned, not when the intake starts. Leave the intake off unless it can catch up before those deliveries expire.
 
-4. the setting is turned on.
+4. Enable the intake and check that the pending count drains.
 
 A run whose `workflow_run` the lane does not carry, or a durable Dispatch cannot pull from, leaves the run to the delivery reconcile's passes, and a bind or a pull the intake cannot make is logged at WARN as above.
 In a rolling release that turns the setting on, a process still off reads as it did, so the reads the lane replaces end once every process runs with it on.
 To turn the intake off, unset the setting: the job intake starts again and the GitHub intake reads the deploy repository's runs again; the durable keeps what it has not delivered, and the reconcile repairs what no event brought.
-The job intake takes its durable over after its ack floor, so it is handed the job events the stream still holds from while the setting was on, and reads the jobs of each run Dispatch stores among them.
+The job intake resumes at its last acknowledgement. It skips a retained burst only if the run still has a verified final listing and every reported job matches it.
 
 ### The Legion state intake
 

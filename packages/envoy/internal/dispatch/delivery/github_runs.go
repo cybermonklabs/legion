@@ -738,7 +738,7 @@ func RunJobs(repo string, runID int64, fetched []FetchedJob, production Producti
 	jobs := make([]DeliveryRunJob, len(fetched))
 	for i, job := range fetched {
 		jobs[i] = DeliveryRunJob{
-			Repo: repo, RunID: runID, Name: job.Name, StartedAt: job.StartedAt,
+			Repo: repo, RunID: runID, Name: job.Name, RunAttempt: job.RunAttempt, StartedAt: job.StartedAt,
 			CompletedAt: job.CompletedAt, Conclusion: mapJobConclusion(job.Conclusion),
 		}
 		if production.ApplyStep == nil || !slices.Contains(production.JobNames, job.Name) {

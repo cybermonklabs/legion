@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // The names StartIntakes asks connect for, one per intake, so the NATS server's connection
@@ -194,6 +196,12 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name s
 	if err != nil {
 		intakeClient.Close()
 		return nil, fmt.Errorf("connect the %s: %w", jobsIntake, err)
+	}
+	// Refuse a misconfigured connector before any pull can deliver a raw webhook on a shared inbox.
+	if chosen.ciEvents && !strings.HasPrefix(jobsClient.Connection().NewInbox(), natsgrant.DispatchCIInbox+".") {
+		jobsClient.Close()
+		intakeClient.Close()
+		return nil, fmt.Errorf("CI intake requires the private reply prefix %s", natsgrant.DispatchCIInbox)
 	}
 	settings := newSettingsCache(pool, settingsWake, tuning)
 	intake := newIntake(tuning, intakeClient, pool, leases.events, github, broker, settings, attributor)

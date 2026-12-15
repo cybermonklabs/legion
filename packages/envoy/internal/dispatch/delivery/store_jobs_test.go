@@ -186,9 +186,76 @@ func TestRunJobApplyStepRoundTripsAndResistsALateRead(t *testing.T) {
 	}
 }
 
+// TestALaterAttemptsJobReplacesAnEarlierAttemptsAndNeverTheReverse: a re-run runs a job of the same
+// name again. The re-run's listing stores that job running in place of the earlier attempt's
+// finished one, and keeps the job the re-run did not run again, which it lists as the earlier
+// attempt ran it. A listing of the earlier attempt that lands after the re-run's moves nothing back,
+// though its job is finished, and within the re-run a finished job stays finished.
+func TestALaterAttemptsJobReplacesAnEarlierAttemptsAndNeverTheReverse(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
+	if err := UpsertRun(ctx, pool, changeTestRun(807, DeliveryRunKindDeploy, started, started)); err != nil {
+		t.Fatalf("UpsertRun: %v", err)
+	}
+	ended, rerun := started.Add(10*time.Minute), started.Add(time.Hour)
+	rerunEnded := rerun.Add(10 * time.Minute)
+	listed := func(name string, attempt int, start time.Time, end *time.Time, conclusion string) FetchedJob {
+		job := FetchedJob{Name: name, Status: "in_progress", RunAttempt: &attempt, StartedAt: &start}
+		if end != nil {
+			job.Status, job.CompletedAt, job.Conclusion = "completed", end, &conclusion
+		}
+		return job
+	}
+	build, failed := listed("build", 1, started, &ended, "success"), listed("test", 1, started, &ended, "failure")
+	running, passed := listed("test", 2, rerun, nil, ""), listed("test", 2, rerun, &rerunEnded, "success")
+	write := func(what string, fetched ...FetchedJob) {
+		t.Helper()
+		jobs := RunJobs("acme/widgets", 807, fetched, Production{})
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", 807, jobs, JobsComplete(jobs)); err != nil {
+			t.Fatalf("store %s: %v", what, err)
+		}
+	}
+	stored := func(name string) DeliveryRunJob {
+		t.Helper()
+		jobs, err := ListRunJobs(ctx, pool, "acme/widgets", 807)
+		if err != nil {
+			t.Fatalf("ListRunJobs: %v", err)
+		}
+		for _, job := range jobs {
+			if job.Name == name {
+				return job
+			}
+		}
+		t.Fatalf("run 807 holds no job %q: %+v", name, jobs)
+		return DeliveryRunJob{}
+	}
+	stillRunning := func(after string) {
+		t.Helper()
+		if job := stored("test"); job.CompletedAt != nil || job.Conclusion != nil || job.StartedAt == nil || !job.StartedAt.Equal(rerun) {
+			t.Fatalf("test after %s = %+v, want the re-run's job running since %v", after, job, rerun)
+		}
+	}
+
+	write("the first attempt's listing", build, failed)
+	write("the re-run's listing", build, running)
+	stillRunning("the re-run's listing")
+	write("a listing of the first attempt that landed late", build, failed)
+	stillRunning("a listing of the first attempt that landed late")
+	write("the re-run's listing once it ended", build, passed)
+	write("a listing of the re-run while it ran that landed late", build, running)
+	if job := stored("test"); job.Conclusion == nil || *job.Conclusion != DeliveryJobConclusionSuccess || job.CompletedAt == nil || !job.CompletedAt.Equal(rerunEnded) {
+		t.Fatalf("test after a late listing of the re-run while it ran = %+v, want the re-run's success at %v", job, rerunEnded)
+	}
+	if job := stored("build"); job.Conclusion == nil || *job.Conclusion != DeliveryJobConclusionSuccess || job.CompletedAt == nil || !job.CompletedAt.Equal(ended) {
+		t.Fatalf("build, which the re-run did not run again, = %+v, want the first attempt's success at %v", job, ended)
+	}
+}
+
 // TestAListingThatRepeatsAJobNameStoresItAsWritingEachInTurn: two jobs of one run may share a name,
 // and the one statement that writes a run's jobs folds them by the rule a write follows, so a
-// finished one wins over an unfinished one whichever GitHub listed first.
+// finished one wins over an unfinished one of the same attempt whichever GitHub listed first, and a
+// later attempt's wins over an earlier attempt's, finished or not.
 func TestAListingThatRepeatsAJobNameStoresItAsWritingEachInTurn(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -210,6 +277,58 @@ func TestAListingThatRepeatsAJobNameStoresItAsWritingEachInTurn(t *testing.T) {
 	}
 	if len(jobs) != 1 || jobs[0].CompletedAt == nil || !jobs[0].CompletedAt.Equal(finished) {
 		t.Fatalf("jobs after a repeated name = %+v, want one test job completed at %v", jobs, finished)
+	}
+
+	if err := UpsertRun(ctx, pool, changeTestRun(808, DeliveryRunKindDeploy, started, started)); err != nil {
+		t.Fatalf("UpsertRun: %v", err)
+	}
+	rerun := started.Add(time.Hour)
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 808, RunJobs("acme/widgets", 808, []FetchedJob{
+		{Name: "test", Status: "in_progress", RunAttempt: new(2), StartedAt: &rerun},
+		{Name: "test", Status: "completed", RunAttempt: new(1), StartedAt: &started, CompletedAt: &finished, Conclusion: new("success")},
+	}, Production{}), false); err != nil {
+		t.Fatalf("UpsertRunJobs with a name repeated across attempts: %v", err)
+	}
+	if jobs, err = ListRunJobs(ctx, pool, "acme/widgets", 808); err != nil {
+		t.Fatalf("ListRunJobs: %v", err)
+	}
+	if len(jobs) != 1 || jobs[0].CompletedAt != nil || jobs[0].StartedAt == nil || !jobs[0].StartedAt.Equal(rerun) {
+		t.Fatalf("jobs after a name repeated across attempts = %+v, want one test job running since %v", jobs, rerun)
+	}
+}
+
+// TestFillingAJobsAttemptAloneLogsNoChange: a job row that names no attempt, as every row stored
+// before the column does, takes the attempt of a listing that names the job again as it was, and
+// the write logs no change, since no reader of the run shows the attempt.
+func TestFillingAJobsAttemptAloneLogsNoChange(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
+	if err := UpsertRun(ctx, pool, changeTestRun(809, DeliveryRunKindDeploy, started, started)); err != nil {
+		t.Fatalf("UpsertRun: %v", err)
+	}
+	finished := started.Add(4 * time.Minute)
+	build := FetchedJob{Name: "build", Status: "completed", StartedAt: &started, CompletedAt: &finished, Conclusion: new("success")}
+	write := func(what string) {
+		t.Helper()
+		jobs := RunJobs("acme/widgets", 809, []FetchedJob{build}, Production{})
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", 809, jobs, true); err != nil {
+			t.Fatalf("store %s: %v", what, err)
+		}
+	}
+	write("build with no attempt")
+	before := latestChange(t, ctx, pool)
+	build.RunAttempt = new(1)
+	write("build with its attempt")
+	var attempt *int
+	if err := pool.QueryRow(ctx, `select run_attempt from delivery_run_jobs where repo = 'acme/widgets' and run_id = 809 and name = 'build'`).Scan(&attempt); err != nil {
+		t.Fatalf("read build's attempt: %v", err)
+	}
+	if attempt == nil || *attempt != 1 {
+		t.Fatalf("build's attempt after a listing named it = %v, want 1", attempt)
+	}
+	if changes := changesAfter(t, ctx, pool, before); len(changes) != 0 {
+		t.Fatalf("filling build's attempt alone logged %+v, want no change", changes)
 	}
 }
 

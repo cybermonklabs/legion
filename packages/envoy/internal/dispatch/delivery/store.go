@@ -699,21 +699,25 @@ func ScanJob(row pgx.Row) (DeliveryRunJob, error) {
 var ErrRunGone = errors.New("the run is not stored")
 
 // UpsertRunJobs writes every job of one run, keyed on (repo, run_id, name): a job's own identity
-// is its name, since GitHub does not number jobs and a run never repeats one within the attempt
-// intake and reconcile keep. The run's row must already be stored: where no delivery_runs row has
-// repo and runID, it writes nothing and answers ErrRunGone.
+// is its name, since GitHub does not number jobs and an attempt never repeats one, and its row
+// holds the attempt that ran it (run_attempt). The run's row must already be stored: where no
+// delivery_runs row has repo and runID, it writes nothing and answers ErrRunGone.
 // complete is whether this listing came from GitHub after every listed job finished. It sets
 // jobs_complete, which the release before this one reads, and proves nothing to this one: a listing
 // made while the run ran can show every listed job finished before GitHub has created the rest. A
 // complete listing with a running job is a caller bug and is refused before anything is written.
 // This write records no final listing (upsertRunJobs), and a job row it changes leaves a final
 // listing recorded before it unproved (ListRunIDsSkippingJobs).
-// A read never undoes a later one: a finished job is never replaced by an unfinished one, and
-// jobs_complete never goes back to false, so a read taken while the run ran that lands after the
-// run's end changes nothing. Reaching here means ListWorkflowRunJobs just succeeded for this run,
-// so this also clears jobs_unfetchable_at/jobs_unfetchable_reason to null: a successful listing is
-// itself the "it is fetchable after all" signal, the same way a successful UpsertPullRequest
-// clears unfetchable_at/unfetchable_reason.
+// A read never undoes a later one (replacesJob): a job of a later attempt replaces one of an
+// earlier attempt, finished or not, and is never replaced by it; within one attempt, or where
+// either names none, a finished job is never replaced by an unfinished one; and jobs_complete never
+// goes back to false. So a re-run's started job shows in place of the earlier attempt's finished
+// one, a job the re-run did not run again keeps the earlier attempt's row, and a read of an earlier
+// attempt, or one taken while the run ran, that lands after a later one changes nothing. Reaching
+// here means ListWorkflowRunJobs just succeeded for this run, so this also clears
+// jobs_unfetchable_at/jobs_unfetchable_reason to null: a successful listing is itself the "it is
+// fetchable after all" signal, the same way a successful UpsertPullRequest clears
+// unfetchable_at/unfetchable_reason.
 //
 // One statement locks the run for no key update, then upserts its jobs in name order, then takes
 // the change log's advisory lock in its triggers (lockChangesStatement). Its primary query, which
@@ -735,7 +739,8 @@ type runHead struct {
 // runJobsDigest hashes the stored delivery_run_jobs rows of the run under the delivery_runs alias
 // r, ordered by name under the C collation: each job's name, started_at, completed_at, conclusion,
 // apply_step and apply_step_conclusion, as JSON arrays, which tell a null from a string. It is null
-// for a run with no job row.
+// for a run with no job row. It leaves out run_attempt, which no reader shows, so a write that only
+// fills a row's attempt leaves a final listing proved.
 const runJobsDigest = `(select sha256(convert_to(jsonb_agg(jsonb_build_array(
 		j.name, extract(epoch from j.started_at), extract(epoch from j.completed_at),
 		j.conclusion, j.apply_step, j.apply_step_conclusion) order by j.name collate "C")::text, 'UTF8'))
@@ -764,17 +769,17 @@ func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 		}
 	}
 	// One statement writes each name once, so a listing that repeats a name is folded here by the
-	// statement's own rule (a finished job is never replaced by an unfinished one), leaving the
-	// stored row as writing each job in turn would.
+	// statement's own rule (replacesJob), leaving the stored row as writing each job in turn would.
 	type foldedJob struct {
 		name                                       string
+		attempt                                    *int
 		startedAt, completedAt                     *time.Time
 		conclusion, applyStep, applyStepConclusion *string
 	}
 	index := make(map[string]int, len(jobs))
 	folded := make([]foldedJob, 0, len(jobs))
 	for _, job := range jobs {
-		row := foldedJob{name: job.Name, startedAt: job.StartedAt, completedAt: job.CompletedAt, applyStep: job.ApplyStep}
+		row := foldedJob{name: job.Name, attempt: job.RunAttempt, startedAt: job.StartedAt, completedAt: job.CompletedAt, applyStep: job.ApplyStep}
 		if job.Conclusion != nil {
 			c := string(*job.Conclusion)
 			row.conclusion = &c
@@ -789,20 +794,21 @@ func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 			folded = append(folded, row)
 			continue
 		}
-		if folded[i].completedAt == nil || row.completedAt != nil {
+		if replacesJob(folded[i].attempt, folded[i].completedAt != nil, row.attempt, row.completedAt != nil) {
 			folded[i] = row
 		}
 	}
 	slices.SortFunc(folded, func(a, b foldedJob) int { return strings.Compare(a.name, b.name) })
 	names := make([]string, len(folded))
+	attempts := make([]*int, len(folded))
 	started := make([]*time.Time, len(folded))
 	completed := make([]*time.Time, len(folded))
 	conclusions := make([]*string, len(folded))
 	steps := make([]*string, len(folded))
 	stepConclusions := make([]*string, len(folded))
 	for i, row := range folded {
-		names[i], started[i], completed[i], conclusions[i], steps[i], stepConclusions[i] =
-			row.name, row.startedAt, row.completedAt, row.conclusion, row.applyStep, row.applyStepConclusion
+		names[i], attempts[i], started[i], completed[i], conclusions[i], steps[i], stepConclusions[i] =
+			row.name, row.attempt, row.startedAt, row.completedAt, row.conclusion, row.applyStep, row.applyStepConclusion
 	}
 	// An empty listing (GitHub has not created a running run's jobs yet) writes the run row alone:
 	// its arrays are empty, and the jobs' upsert inserts nothing.
@@ -825,21 +831,24 @@ func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 			from locked
 			where r.repo = locked.repo and r.run_id = locked.run_id and $11::integer is null
 		), job_rows as (
-			insert into delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion)
-			select locked.repo, locked.run_id, job.name, job.started_at, job.completed_at, job.conclusion, job.apply_step, job.apply_step_conclusion
-			from locked cross join unnest($3::text[], $4::timestamptz[], $5::timestamptz[], $6::text[], $7::text[], $8::text[])
-				as job (name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion)
+			insert into delivery_run_jobs (repo, run_id, name, run_attempt, started_at, completed_at, conclusion, apply_step, apply_step_conclusion)
+			select locked.repo, locked.run_id, job.name, job.run_attempt, job.started_at, job.completed_at, job.conclusion, job.apply_step, job.apply_step_conclusion
+			from locked cross join unnest($3::text[], $13::integer[], $4::timestamptz[], $5::timestamptz[], $6::text[], $7::text[], $8::text[])
+				as job (name, run_attempt, started_at, completed_at, conclusion, apply_step, apply_step_conclusion)
 			order by job.name collate "C"
 			on conflict (repo, run_id, name) do update set
+				run_attempt = excluded.run_attempt,
 				started_at = excluded.started_at,
 				completed_at = excluded.completed_at,
 				conclusion = excluded.conclusion,
 				apply_step = excluded.apply_step,
 				apply_step_conclusion = excluded.apply_step_conclusion
-			where delivery_run_jobs.completed_at is null or excluded.completed_at is not null
+			where coalesce(delivery_run_jobs.run_attempt < excluded.run_attempt, false)
+				or (coalesce(delivery_run_jobs.run_attempt = excluded.run_attempt, true)
+					and (delivery_run_jobs.completed_at is null or excluded.completed_at is not null))
 		)
 		select exists (select 1 from locked), coalesce((select proves from locked), false)
-	`, repo, runID, names, started, completed, conclusions, steps, stepConclusions, complete, finalAttempt, heldAttempt, heldSHA).Scan(&found, &proves); err != nil {
+	`, repo, runID, names, started, completed, conclusions, steps, stepConclusions, complete, finalAttempt, heldAttempt, heldSHA, attempts).Scan(&found, &proves); err != nil {
 			return fmt.Errorf("write the jobs of run %d: %w", runID, err)
 		}
 		if !found {
@@ -878,6 +887,18 @@ func JobsComplete(jobs []DeliveryRunJob) bool {
 // skipped job may have a conclusion and no completion time.
 func jobUnfinished(job DeliveryRunJob) bool {
 	return job.CompletedAt == nil && job.Conclusion == nil
+}
+
+// replacesJob reports whether a job of attempt next, finished where nextDone, replaces a stored job
+// of the same name of attempt held, finished where heldDone: a later attempt's job replaces an
+// earlier one's, finished or not, and an earlier one's never replaces it; within one attempt, or
+// where either names none, a finished job is never replaced by an unfinished one. upsertRunJobs'
+// statement holds the same rule in SQL.
+func replacesJob(held *int, heldDone bool, next *int, nextDone bool) bool {
+	if held != nil && next != nil && *held != *next {
+		return *held < *next
+	}
+	return !heldDone || nextDone
 }
 
 // RunTracked reports whether repo's run runID is stored: the job consumer reads GitHub only for a

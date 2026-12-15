@@ -206,14 +206,16 @@ func (l *ciLane) finalAttempt(runID int64) *int {
 }
 
 // ciGitHub answers the jobs listing of each run the test sets (answerJobs) and the read of each run
-// it sets (answerRun), and 404 for any other, counting each listing and each read of a run.
+// it sets (answerRun), and 404 for any other, counting each listing and each read of a run. While
+// listingsFail is set, every listing answers 502.
 type ciGitHub struct {
 	*fakeGitHub
-	listings atomic.Int64
-	runReads atomic.Int64
-	mu       sync.Mutex
-	jobs     map[string][]map[string]any
-	runs     map[string]map[string]any
+	listings     atomic.Int64
+	runReads     atomic.Int64
+	listingsFail atomic.Bool
+	mu           sync.Mutex
+	jobs         map[string][]map[string]any
+	runs         map[string]map[string]any
 }
 
 func newCIGitHub(t *testing.T) *ciGitHub {
@@ -221,6 +223,10 @@ func newCIGitHub(t *testing.T) *ciGitHub {
 	f := &ciGitHub{fakeGitHub: newFakeGitHub(t), jobs: map[string][]map[string]any{}, runs: map[string]map[string]any{}}
 	f.handle("GET /repos/acme/widgets/actions/runs/{id}/jobs", func(w http.ResponseWriter, r *http.Request) {
 		f.listings.Add(1)
+		if f.listingsFail.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		f.mu.Lock()
 		jobs, ok := f.jobs[r.PathValue("id")]
 		f.mu.Unlock()
@@ -302,6 +308,14 @@ func ciRunDelivery(action string, run map[string]any) map[string]any {
 	return map[string]any{"action": action, "repository": ciRepository(), "workflow_run": run}
 }
 
+// ciChecksRun is attempt of acme/widgets's PR-checks run id of pull request 30, as ciRun gives it.
+func ciChecksRun(id int64, attempt int, status string, conclusion any) map[string]any {
+	run := ciRun(id, attempt, status, conclusion)
+	run["path"], run["event"], run["head_branch"] = ".github/workflows/pr-checks.yml", "pull_request", "feature"
+	run["pull_requests"] = []any{map[string]any{"number": 30}}
+	return run
+}
+
 // ciJob is job name of attempt of run runID as GitHub's jobs listing and a workflow_job delivery
 // give it: running where conclusion is "", and finished with it otherwise, with steps.
 func ciJob(runID int64, attempt int, name, conclusion string, steps []map[string]any) map[string]any {
@@ -345,8 +359,8 @@ func seedApplyStep(t *testing.T, ctx context.Context, pool *store.Pool) {
 // A run's delivery and a burst of thirty finished jobs of it store the run, every job with its
 // times, its conclusion and the apply step's conclusion from its own steps, and the deploy its
 // production job made, with no call to GitHub; and a pull request's checks run, which GitHub's
-// notification lane never relays, is stored with its pull request. No job's delivery marks the
-// run's jobs complete.
+// notification lane never relays, is stored with its pull request, and its job from the job's own
+// delivery. No job's delivery marks the run's jobs complete.
 func TestTheCIIntakeStoresARunAndABurstOfItsJobsFromTheirDeliveriesAlone(t *testing.T) {
 	t.Parallel()
 	lane := newCILane(t)
@@ -355,10 +369,8 @@ func TestTheCIIntakeStoresARunAndABurstOfItsJobsFromTheirDeliveriesAlone(t *test
 	lane.start(github)
 
 	lane.deliver(testID(t), ciWorkflowRun, ciRunDelivery("in_progress", ciRun(500, 1, "in_progress", nil)))
-	checks := ciRun(510, 1, "in_progress", nil)
-	checks["path"], checks["event"], checks["head_branch"] = ".github/workflows/pr-checks.yml", "pull_request", "feature"
-	checks["pull_requests"] = []any{map[string]any{"number": 30}}
-	lane.deliver(testID(t), ciWorkflowRun, ciRunDelivery("in_progress", checks))
+	lane.deliver(testID(t), ciWorkflowRun, ciRunDelivery("in_progress", ciChecksRun(510, 1, "in_progress", nil)))
+	lane.deliver(testID(t), ciWorkflowJob, ciJobDelivery(ciJob(510, 1, "test / unit", "failure", nil)))
 	for i := range 29 {
 		lane.deliver(testID(t), ciWorkflowJob, ciJobDelivery(ciJob(500, 1, fmt.Sprintf("build (%d)", i), "success", nil)))
 	}
@@ -388,6 +400,10 @@ func TestTheCIIntakeStoresARunAndABurstOfItsJobsFromTheirDeliveriesAlone(t *test
 	}
 	if run := lane.run(510); run.Kind != DeliveryRunKindPRChecks || run.PRNumber == nil || *run.PRNumber != 30 {
 		t.Fatalf("run 510 = %+v, want a PR-checks run of pull request 30", run)
+	}
+	if job := lane.job(510, "test / unit"); job.CompletedAt == nil || !job.CompletedAt.Equal(finished) ||
+		job.Conclusion == nil || *job.Conclusion != DeliveryJobConclusionFailure {
+		t.Fatalf("the checks run's job = %+v, want it finished %v with failure", job, finished)
 	}
 }
 
@@ -551,6 +567,101 @@ func TestTheCIIntakeReadsTheRunOfAJobWhoseAttemptsRunDeliveryIsMissing(t *testin
 	}
 	if attempt := lane.deployedAttempt(505); attempt == nil || *attempt != 2 {
 		t.Fatalf("the deploy of run 505 names attempt %v, want attempt 2", attempt)
+	}
+}
+
+// A pull request's checks run whose first attempt failed is re-run for its failed job alone: the
+// re-run's start of that job, from the job's own delivery, shows it running in place of the first
+// attempt's failure, and its end shows the re-run's result. The job the re-run did not run again
+// keeps the first attempt's result through the re-run's end and its listing, which holds that job
+// as the first attempt ran it.
+func TestTheCIIntakeShowsAReRunsStartedJobInPlaceOfTheEarlierAttemptsFinishedOne(t *testing.T) {
+	t.Parallel()
+	lane := newCILane(t)
+	seedDeliverySettings(t, lane.ctx, lane.pool)
+	github := newCIGitHub(t)
+	const unit = "test / unit"
+	lint, failed := ciJob(520, 1, "lint", "success", nil), ciJob(520, 1, unit, "failure", nil)
+	github.answerJobs(520, []map[string]any{lint, failed})
+	lane.start(github)
+
+	lane.deliver(testID(t), ciWorkflowRun, ciRunDelivery("in_progress", ciChecksRun(520, 1, "in_progress", nil)))
+	lane.deliver(testID(t), ciWorkflowJob, ciJobDelivery(lint))
+	lane.deliver(testID(t), ciWorkflowJob, ciJobDelivery(failed))
+	lane.deliver(testID(t), ciWorkflowRun, ciRunDelivery("completed", ciChecksRun(520, 1, "completed", "failure")))
+	lane.drained()
+	if job := lane.job(520, unit); job.Conclusion == nil || *job.Conclusion != DeliveryJobConclusionFailure {
+		t.Fatalf("control: %s once the first attempt ended = %+v, want its failure", unit, job)
+	}
+
+	lane.deliver(testID(t), ciWorkflowRun, ciRunDelivery("requested", ciChecksRun(520, 2, "queued", nil)))
+	lane.deliver(testID(t), ciWorkflowJob, ciJobDelivery(ciJob(520, 2, unit, "", nil)))
+	lane.drained()
+	restarted := ciStarted(2).Add(5 * time.Minute)
+	if job := lane.job(520, unit); job.CompletedAt != nil || job.Conclusion != nil || job.StartedAt == nil || !job.StartedAt.Equal(restarted) {
+		t.Fatalf("%s once the re-run started it = %+v, want it running since %v rather than the first attempt's failure", unit, job, restarted)
+	}
+
+	passed := ciJob(520, 2, unit, "success", nil)
+	github.answerJobs(520, []map[string]any{lint, passed})
+	lane.deliver(testID(t), ciWorkflowJob, ciJobDelivery(passed))
+	lane.deliver(testID(t), ciWorkflowRun, ciRunDelivery("completed", ciChecksRun(520, 2, "completed", "success")))
+	lane.drained()
+	if listings, reads := github.listings.Load(), github.runReads.Load(); listings != 2 || reads != 0 {
+		t.Fatalf("both attempts' ends made %d listings and %d run reads, want 2 and none (%s)", listings, reads, github.calls())
+	}
+	rerunEnded := ciStarted(2).Add(9 * time.Minute)
+	if job := lane.job(520, unit); job.Conclusion == nil || *job.Conclusion != DeliveryJobConclusionSuccess || job.CompletedAt == nil || !job.CompletedAt.Equal(rerunEnded) {
+		t.Fatalf("%s once the re-run ended = %+v, want the re-run's success at %v", unit, job, rerunEnded)
+	}
+	firstEnded := ciStarted(1).Add(9 * time.Minute)
+	if job := lane.job(520, "lint"); job.Conclusion == nil || *job.Conclusion != DeliveryJobConclusionSuccess || job.CompletedAt == nil || !job.CompletedAt.Equal(firstEnded) {
+		t.Fatalf("lint, which the re-run did not run again, = %+v, want the first attempt's success at %v", job, firstEnded)
+	}
+	if run := lane.run(520); run.Kind != DeliveryRunKindPRChecks || run.PRNumber == nil || *run.PRNumber != 30 || run.RunAttempt == nil || *run.RunAttempt != 2 {
+		t.Fatalf("run 520 = %+v, want pull request 30's checks run at attempt 2", run)
+	}
+}
+
+// A completed attempt's listing of its jobs that GitHub fails is acknowledged and owed to the
+// delivery reconcile's repair, with no final listing recorded. The repair, once GitHub answers,
+// reads the run once, lists its jobs, stores them with the final listing of the attempt, and ends
+// the owe.
+func TestTheCIIntakeOwesTheRepairAFailedListingOfACompletedRunsJobs(t *testing.T) {
+	t.Parallel()
+	lane := newCILane(t)
+	settings := seedDeliverySettings(t, lane.ctx, lane.pool)
+	github := newCIGitHub(t)
+	github.listingsFail.Store(true)
+	lane.start(github)
+
+	ended := ciChecksRun(521, 1, "completed", "failure")
+	lane.deliver(testID(t), ciWorkflowRun, ciRunDelivery("completed", ended))
+	lane.drained()
+	const owed = `select count(*) from delivery_reads_owed where repo = 'acme/widgets' and subject = 'run' and number = 521
+		and run_kind = 'pr_checks' and run_attempt = 1 and completed and reason = 'failure'`
+	if listings, owes := github.listings.Load(), count(t, lane.ctx, lane.pool, owed); listings == 0 || owes != 1 {
+		t.Fatalf("control: the run's end made %d listings and owes %d reads of the run, want its listing failed and owed once (%s)", listings, owes, github.calls())
+	}
+	if attempt := lane.finalAttempt(521); attempt != nil {
+		t.Fatalf("a listing GitHub failed recorded a final listing of attempt %d", *attempt)
+	}
+
+	github.listingsFail.Store(false)
+	github.answerRun(521, ended)
+	github.answerJobs(521, []map[string]any{ciJob(521, 1, "lint", "success", nil), ciJob(521, 1, "test / unit", "failure", nil)})
+	NewReconcile(lane.pool, github.newTestClient(), events.NewBroker(), NewAttributor()).repairOwedReads(lane.ctx, settings, time.Now())
+	if owes := count(t, lane.ctx, lane.pool, `select count(*) from delivery_reads_owed where repo = 'acme/widgets' and number = 521`); owes != 0 {
+		t.Fatalf("the repair left %d reads of run 521 owed, want none", owes)
+	}
+	if reads := github.runReads.Load(); reads != 1 {
+		t.Fatalf("the repair read run 521 %d times, want once (%s)", reads, github.calls())
+	}
+	if attempt := lane.finalAttempt(521); attempt == nil || *attempt != 1 {
+		t.Fatalf("the final listing of run 521 after the repair is of attempt %v, want attempt 1", attempt)
+	}
+	if job := lane.job(521, "test / unit"); job.Conclusion == nil || *job.Conclusion != DeliveryJobConclusionFailure {
+		t.Fatalf("the checks run's job after the repair = %+v, want its failure", job)
 	}
 }
 

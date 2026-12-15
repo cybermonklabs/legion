@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // TestBothIntakesKeepTheirSubscriptions starts the two intakes as StartIntakes does (startIntakes,
@@ -469,6 +470,25 @@ func TestIntakesWhoseSecondConnectFailsStartNeither(t *testing.T) {
 	}
 }
 
+func TestCIIntakeRefusesSharedReplies(t *testing.T) {
+	t.Parallel()
+	pool, _ := deliveryTestPool(t)
+	url := testnats.URL(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stop, err := startIntakes(ctx, tuningFor(t), func(name string) (*bus.Client, error) {
+		return bus.Connect([]string{url}, bus.WithName(name))
+	}, pool, deliveryTestIntakeLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil, WithCIEvents())
+	if err == nil {
+		cancel()
+		stop()
+		t.Fatal("the CI intake accepted a client that receives whole webhook bodies on the shared inbox")
+	}
+	if !strings.Contains(err.Error(), natsgrant.DispatchCIInbox) {
+		t.Fatalf("expected the missing private reply prefix, got %v", err)
+	}
+}
+
 // TestTwoIntakesOnOneClientRefuseTheSecondBind: the intakes on one client, as cmd/dispatch wired
 // them before StartIntakes, no longer lose a durable silently. The job intake binds first; the
 // delivery intake's bind on the same client is refused with bus.ErrSubscriptionHeld and logged at
@@ -587,7 +607,11 @@ func startLaneIntakes(t *testing.T, lane *ciLane, github *githubapp.Client, canc
 	runCtx, cancelRun := context.WithCancel(lane.ctx)
 	stopIntakes, err := startIntakes(runCtx, tuningFor(t), func(name string) (*bus.Client, error) {
 		names = append(names, name)
-		client, err := bus.Connect([]string{natsURL}, bus.WithName(name))
+		opts := []bus.ConnectOption{bus.WithName(name)}
+		if name == CIIntakeConnectionName {
+			opts = append(opts, bus.WithInboxPrefix(natsgrant.DispatchCIInbox))
+		}
+		client, err := bus.Connect([]string{natsURL}, opts...)
 		if err == nil {
 			clients = append(clients, client)
 		}
