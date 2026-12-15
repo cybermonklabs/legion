@@ -122,8 +122,8 @@ func (in *Intake) finished(msg *natsgo.Msg) {
 // is no gap: it is finished with nothing owed and nothing written (outcomeDone), the batch that
 // moved the cursor past it having taken its events. So is a message of another run of the
 // cursor's store at or below the cursor's stream position that holds no read, whatever read is in
-// flight, as applyBatch finishes it: the fill that set that position passed it, and a later fill
-// reads the stream, not the deliveries.
+// flight, as applyBatch finishes it (passedByFill): the fill that set that position passed it, and
+// a later fill reads the stream, not the deliveries.
 //
 // Every other message owes a read: ReadReasonStore for a message of another store than the one a
 // read verified behind the source, as judge answers it, unless the cursor drops it (cursor.drops);
@@ -173,7 +173,7 @@ func (in *Intake) judgeCrowded(ctx context.Context, attempt *messageAttempt) (ou
 		!current.heldBy(attempt.seq) && !in.readsNow(project) {
 		return outcomeDone, nil
 	}
-	if ours && current.passedRun(message, attempt.seq) && !current.heldBy(attempt.seq) {
+	if current.passedByFill(message, identity, attempt.seq) {
 		return outcomeDone, nil
 	}
 	reason := ReadReasonGap
@@ -222,7 +222,7 @@ func (in *Intake) readsNow(project string) bool {
 // (cursor.readFor): the read after the read in flight waits ReadRetryAfter after that read's
 // start, and the read's first message past the cap takes the hold of the read after it. Every
 // later message past the cap joins that hold, so the project holds one message of the durable's
-// window beside those that wait on its runner (R3-h).
+// window beside those that wait on its runner.
 func (in *Intake) inFlight(project string, seq int64) *readInFlight {
 	in.mu.Lock()
 	defer in.mu.Unlock()

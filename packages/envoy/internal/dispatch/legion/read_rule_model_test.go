@@ -119,11 +119,13 @@ const (
 // with a boot, and the setting is deleted. Both meet a read no daemon accepts that reads the
 // address in its place, and seed 3 a good read of a snapshot, a delete of the setting while a
 // snapshot records the project and a write of the setting then. Each row names the cases its seed
-// meets (meets), and a seed that misses one fails. Which reads a seed's steps meet turns on the wall
-// clock too, since the intake's clock moves with it: neither seed meets the retirement of an
-// address a write typed on every run, so no row names it; TestABusAnswerRetiresTheAddressAndKeepsTheCursor
-// and TestABootOfAProjectWithATypedAddressReadsItOnce hold it. Every other row leaves sources off,
-// and each seed a variable names turns them on.
+// meets (meets), and a seed that misses one fails. Whether a read takes the snapshot or the address
+// turns on the steps, and not on how long its request waits: the accept bound runs on the rig's
+// clock, which the rig moves past it only once no answer to the request can come
+// (intakeRig.passDeclined), so an answer the model's daemon gives begins within it on any machine.
+// Neither seed meets the retirement of an address a write typed, so no row names it;
+// TestABusAnswerRetiresTheAddressAndKeepsTheCursor and TestABootOfAProjectWithATypedAddressReadsItOnce
+// hold it. Every other row leaves sources off, and each seed a variable names turns them on.
 var readRuleRows = []readRuleRow{
 	{seed: 7, steps: 5}, {seed: 18, steps: 7}, {seed: 36, steps: 24}, {seed: 29, steps: 25},
 	{seed: 12, steps: 27}, {seed: 5, steps: 40}, {seed: 8, steps: 40}, {seed: 37, steps: 40},
@@ -150,16 +152,11 @@ const readRuleDefaultSteps = 40
 // brings it back at once, to be judged on the cursor that caught up. It may hold a read of its own (a
 // store read of its store, say) until that read is due, ReadRetryAfter after the read before it
 // began; it then makes the read, which the daemon answers, and is acknowledged.
-// readRuleAcceptBound is the accept bound of a row that turns sources on (Intake.acceptBound): its
-// responder answers in a few milliseconds, and each read of a daemon that answers no request waits
-// it before it reads the address. An answer later than it is a part no read waits for, and the read
-// reads the address, or fails where the project names none: either is a read the rule allows.
 const (
-	readRuleWindow      = 3 * time.Second
-	readRuleCatchUp     = 75 * time.Second
-	readRuleSettle      = 2 * time.Second
-	readRuleFloor       = 2*ReadRetryAfter + 15*time.Second
-	readRuleAcceptBound = time.Second
+	readRuleWindow  = 3 * time.Second
+	readRuleCatchUp = 75 * time.Second
+	readRuleSettle  = 2 * time.Second
+	readRuleFloor   = 2*ReadRetryAfter + 15*time.Second
 )
 
 // readRuleInvariants is each invariant the test checks, by the number a failure names it with.
@@ -447,7 +444,6 @@ func newReadRuleModel(t *testing.T, row readRuleRow) *readRuleModel {
 	first.named, m.setting, m.behind[first.store] = true, first, true
 	m.answering.Store(first)
 	if row.sources {
-		m.rig.acceptBound = readRuleAcceptBound
 		m.rig.answerSnapshots(m.snapshotOfModel)
 	}
 	m.rig.start()

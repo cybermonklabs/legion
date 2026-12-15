@@ -152,8 +152,8 @@ const (
 	otherStoreLine = "legion intake: a state message of another store than the starting point's is dropped"
 	// forgottenLine is a message of the store the project followed before a write of its Legion
 	// setting named another daemon, or before a delete of the setting, while the cursor holds no
-	// store or another store (cursor.drops): R3 applies no message of the daemon the setting
-	// named before.
+	// store or another store (cursor.drops): no message of the daemon the setting named before is
+	// applied once the setting names another.
 	forgottenLine = "legion intake: a state message of the daemon the project's Legion setting named before is dropped"
 	// unfollowedLine is a message that does not follow the cursor (a gap, a boot that does not
 	// follow, a part that does not continue the held parts) while the read it calls for is owed:
@@ -250,9 +250,10 @@ type Intake struct {
 	settingsWake <-chan struct{}
 	// clock is Dispatch's clock: a whole read's rows are stamped by its Now, and an owed read's
 	// retry is spaced by it, and the deferred starting point of a wake or a take-over that found the
-	// starting read not due runs on its AfterFunc (startLater), as do the bounds of the late answer
-	// of a read the intake cut short (awaitLate). clock.Real, which newIntake sets; a test hands it
-	// the module's fake (clocktest), which it moves.
+	// starting read not due runs on its AfterFunc (startLater). The accept and transfer bounds of a
+	// snapshot's answer, a fetch's and a late one's, end on its WithTimeout (fetchSnapshot,
+	// awaitAnswer). clock.Real, which newIntake sets; a test hands it the module's fake (clocktest),
+	// which it moves.
 	clock timeSource
 	// handBackAfter hands a message that holds its project's owed read back to the stream, to come
 	// round again after a delay (deliver), and reports whether the hand-back was admitted:
@@ -274,10 +275,10 @@ type Intake struct {
 	stateOptions []Option
 	// acceptBound is how long a whole read waits, from its snapshot request's publish, for the
 	// daemon's answer to begin, before it reads the address in its place, and transferBound how
-	// long it then waits for the answer's end (fetchSnapshot): contracts.LegionStateSnapshotAccept
-	// and RequestTimeout, which newIntake sets. maxReads is how many whole reads may be in flight at
-	// once (takeRead), stateMaxReads. A test sets them on its own intake before its reads begin, as
-	// it shortens firstRetry, so no test waits out a production bound.
+	// long it then waits for the answer's end (fetchSnapshot), each on the intake's clock:
+	// contracts.LegionStateSnapshotAccept and RequestTimeout, which newIntake sets. maxReads is how
+	// many whole reads may be in flight at once (takeRead), stateMaxReads. A test sets them on its
+	// own intake before its reads begin, as it shortens firstRetry.
 	acceptBound, transferBound time.Duration
 	maxReads                   int
 	// scanBudget is the most bytes of message payloads a scan of the stream holds (Intake.survey):
@@ -337,7 +338,7 @@ type reportKey struct {
 func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}) *Intake {
 	in := newIntake(pool, settingsWake)
 	in.requests = busRequests{client: natsClient}
-	in.stored = natsClient
+	in.stored = busStoredMessages{client: natsClient}
 	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver)
 	return in
 }
@@ -358,20 +359,39 @@ func (b busRequests) publish(ctx context.Context, topic string, envelope contrac
 	return err
 }
 
+// busStoredMessages is the intake's storedMessages in a program: its bus client, whose stored
+// messages it answers as the package's own storedMessage.
+type busStoredMessages struct {
+	client *bus.Client
+}
+
+func (b busStoredMessages) NextStoredMessage(ctx context.Context, subject string, seq uint64) (storedMessage, error) {
+	stored, err := b.client.NextStoredMessage(ctx, subject, seq)
+	return storedMessage{Sequence: stored.Sequence, Subject: stored.Subject, Data: stored.Data}, err
+}
+
+func (b busStoredMessages) LastStoredSequence(ctx context.Context, subject string) (uint64, error) {
+	return b.client.LastStoredSequence(ctx, subject)
+}
+
 // storedMessages reads the messages the notification stream stores: the first one at or after a
 // stream sequence on a subject (wildcards allowed), nats.ErrMsgNotFound past the last, and the
 // newest stream sequence on a subject, 0 for none. bus.Client's NextStoredMessage and
-// LastStoredSequence are it, each a request Dispatch's NATS user holds the grant of, and neither
-// takes a message of the durable's window. NewIntake gives the intake its bus client (Intake.stored).
-// It and storedMessage are here, beside the intake's other uses of the bus client, since this is
-// the one file of the package that names Envoy's internal bus package (.golangci-boundaries.yml).
+// LastStoredSequence are it, through busStoredMessages, each a request Dispatch's NATS user holds
+// the grant of, and neither takes a message of the durable's window. NewIntake gives the intake
+// its bus client so (Intake.stored).
 type storedMessages interface {
 	NextStoredMessage(ctx context.Context, subject string, seq uint64) (storedMessage, error)
 	LastStoredSequence(ctx context.Context, subject string) (uint64, error)
 }
 
-// storedMessage is a message the notification stream stores, as storedMessages reads it back.
-type storedMessage = bus.StoredMessage
+// storedMessage is a message the notification stream stores, as storedMessages reads it back: its
+// stream sequence, the subject it was published on, and its body.
+type storedMessage struct {
+	Sequence uint64
+	Subject  string
+	Data     []byte
+}
 
 // newIntake is an intake on pool, reading the settings again on each signal of settingsWake, with
 // every field NewIntake makes but the durable and its bus client: the wall clock, the hand-back,
@@ -386,12 +406,15 @@ func newIntake(pool *store.Pool, settingsWake <-chan struct{}) *Intake {
 		snapshots: map[string]*snapshotWait{}, gapAt: map[string]fillPosition{}}
 }
 
-// timeSource is the part of clock.Clock the intake reads (Intake.clock): Now, and AfterFunc for the
-// deferred starting point and the bounds of a late answer (awaitLate). It is a narrowing of
-// clock.Clock, with Clock's own signatures, so clock.Real and the module's fake both fit it.
+// timeSource is the part of clock.Clock the intake reads (Intake.clock): Now; AfterFunc for the
+// deferred starting point (startLater); and WithTimeout for the bounds of a snapshot's answer, the
+// accept bound of which bounds its request's publish too (fetchSnapshot, awaitAnswer). It is a
+// narrowing of clock.Clock, with Clock's own signatures, so clock.Real and the module's fake both
+// fit it.
 type timeSource interface {
 	Now() time.Time
 	AfterFunc(d time.Duration, f func()) clock.Timer
+	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 // ReserveLeases reserves the intake's callers of the lease pool: three, as every held durable's
@@ -538,11 +561,10 @@ func (in *Intake) takenOver() {
 // starting point once more for when the minute ends (startLater), asking for the same read, so the
 // read is made then and not at the project's next message alone: the read rule answers such a call
 // the time left until the read is due (readAnswer.later). Where a message holds the read, it
-// queues nothing: that message's redelivery makes the read once it is due (R3: "its redelivery
-// makes the read"), and a deferred call would only join it. A wake or a take-over makes the read
-// only where no message holds it (cursor.readFor). The deferred call and a message's call
-// (callRead) pass wake false: each wake and each take-over defers one call at the most, and no
-// timer recurs.
+// queues nothing: that message's redelivery makes the read once it is due, and a deferred call
+// would only join it. A wake or a take-over makes the read only where no message holds it
+// (cursor.readFor). The deferred call and a message's call (callRead) pass wake false: each wake
+// and each take-over defers one call at the most, and no timer recurs.
 //
 // A take-over's call for the read of a typed address that joins a message's hold records the
 // address read owed (oweAgain, no holder of its own): a fill that takes every message the stream holds
@@ -591,14 +613,11 @@ func (in *Intake) startingPoint(ctx context.Context, project string, wake, addre
 		}
 		read := answer.of(source)
 		if fill.beforeRead(read) {
-			fill.skip = true
 			subject := stateSubject
 			if current.streamSubject != nil {
 				subject = *current.streamSubject
 			}
-			result, err := in.fillInPlace(ctx, nil, project, subject, 0)
-			fill.made(result)
-			return outcomeAgain, err
+			return in.fillBefore(ctx, &fill, nil, project, subject)
 		}
 		recorded, err := in.readWhole(ctx, read, &pending)
 		if err != nil {

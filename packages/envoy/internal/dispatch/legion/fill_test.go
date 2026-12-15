@@ -1096,11 +1096,11 @@ func TestAMessageOfADroppedStorePastTheStreamPositionEndsWhileAStoreReadIsOwed(t
 
 type interceptedStoredMessages struct {
 	storedMessages
-	next func(context.Context, string, uint64) (bus.StoredMessage, error)
+	next func(context.Context, string, uint64) (storedMessage, error)
 	last func(context.Context, string) (uint64, error)
 }
 
-func (s interceptedStoredMessages) NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+func (s interceptedStoredMessages) NextStoredMessage(ctx context.Context, subject string, seq uint64) (storedMessage, error) {
 	return s.next(ctx, subject, seq)
 }
 
@@ -1122,9 +1122,9 @@ func TestATemporaryStoredMessageFailureRetriesWithoutReadingOverRetainedMoves(t 
 	reader := rig.intake.stored
 	var calls atomic.Int32
 	rig.intake.stored = interceptedStoredMessages{storedMessages: reader,
-		next: func(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+		next: func(ctx context.Context, subject string, seq uint64) (storedMessage, error) {
 			if calls.Add(1) <= 2 {
-				return bus.StoredMessage{}, errors.New("temporary stream-get failure")
+				return storedMessage{}, errors.New("temporary stream-get failure")
 			}
 			return reader.NextStoredMessage(ctx, subject, seq)
 		}}
@@ -1555,7 +1555,7 @@ func TestALongSnapshotReplayKeepsItsActualNATSDeliveryInProgress(t *testing.T) {
 	rig.awaitStartingRead("INFRA")
 	rig.stop()
 	want := append(storedRows(t, rig.database, "INFRA"), rig.publishMoves(12, 18)...)
-	var retained []bus.StoredMessage
+	var retained []storedMessage
 	for next := uint64(1); ; {
 		message, err := rig.publisher.NextStoredMessage(t.Context(), infraLane, next)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
@@ -1608,7 +1608,7 @@ func TestALongSnapshotReplayKeepsItsActualNATSDeliveryInProgress(t *testing.T) {
 			last: func(context.Context, string) (uint64, error) {
 				return retained[len(retained)-1].Sequence, nil
 			},
-			next: func(_ context.Context, _ string, seq uint64) (bus.StoredMessage, error) {
+			next: func(_ context.Context, _ string, seq uint64) (storedMessage, error) {
 				// Virtual time runs the real server's ack timer without wall-clock scheduling.
 				synctest.Sleep(applyLastRetry + time.Second)
 				for _, message := range retained {
@@ -1616,7 +1616,7 @@ func TestALongSnapshotReplayKeepsItsActualNATSDeliveryInProgress(t *testing.T) {
 						return message, nil
 					}
 				}
-				return bus.StoredMessage{}, natsgo.ErrMsgNotFound
+				return storedMessage{}, natsgo.ErrMsgNotFound
 			}}
 		sequence, stateID, run := int64(18), rigStateID, rigRun
 		attempt := &messageAttempt{msg: held, pending: &wholeRead{
@@ -1807,9 +1807,6 @@ func TestADeferredCrossBaselineSnapshotRetriesInOrderAndRetiresTheAddress(t *tes
 			rig := newIntakeRig(t)
 			daemon := newFakeDaemon(t, daemonState("INFRA", tc.cursor, planning("INFRA")))
 			seedTypedProject(t, rig.database, "INFRA", daemon.URL)
-			// The starting read waits this out before it reads the address; each later bus answer has it
-			// to begin, so no answer falls back to the address the test says the read never takes.
-			rig.acceptBound = 3 * time.Second
 			daemons := rig.snapshotDaemons()
 			rig.start()
 			rig.awaitStartingRead("INFRA")
