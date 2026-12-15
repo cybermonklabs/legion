@@ -456,6 +456,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			// The leased loop's pass at start is turned on only where the case restarts the
 			// process, once the sources are stored, so that pass is the loop's one pass.
 			opts.Env = map[string]string{"DISPATCH_TEST_HOOKS": "1"}
+			opts.Background = []string{"architecture-import"}
 		}
 		s := r4PreparedStart(t, h, role, opts)
 		defer s.stop(t)

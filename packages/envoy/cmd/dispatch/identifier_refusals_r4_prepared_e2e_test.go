@@ -531,6 +531,10 @@ type r4PreparedStackOptions struct {
 	// NoNATS boots this Dispatch process with NATS disabled, so its outbox leaves every event it
 	// appends unpublished; the listener and any peer keep the stack's NATS.
 	NoNATS bool
+	// Background names the idle duties (identifierIdleDuties) whose passes the case drives itself,
+	// whose leases the stack leaves free; Env sets their schedule. A peer shares its peer's leases,
+	// so it drives its peer's unless it names its own.
+	Background []string
 }
 
 // r4PreparedStack is one Dispatch process of a case with its database, NATS and, where asked, its
@@ -551,6 +555,8 @@ type r4PreparedStack struct {
 	// gitHubStandIn is the case's GitHub stand-in, which the stack's GitHub front forwards to
 	// (r4StartGitHubFront); a peer fronts its peer's.
 	gitHubStandIn string
+	// background is the idle duties whose leases the stack leaves free (r4PreparedStackOptions).
+	background []string
 }
 
 // r4PreparedHookProxy forwards each request to the listener unless its hook answers it. A hook
@@ -636,7 +642,15 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 	}
 	probes := &identifierExternalProbes{ListenerProxy: proxy, Broker: h.Rig.broker, BrokerFront: brokerFront}
 
-	env := map[string]string{
+	var peerEnv map[string]string
+	stack.background = opts.Background
+	if opts.Peer != nil {
+		peerEnv = opts.Peer.env
+		if stack.background == nil {
+			stack.background = opts.Peer.background
+		}
+	}
+	env := r4StackEnv(map[string]string{
 		"DISPATCH_IDENTITY":                         "cookie",
 		"DISPATCH_SERVER_URL":                       idRefCanonicalOrigin,
 		"DISPATCH_SIGNIN_ISSUER":                    h.Rig.issuerURL,
@@ -646,10 +660,7 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 		"DISPATCH_AGENT_SECRETS_URL":                brokerFront.URL(),
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": h.Rig.brokerAccountFile,
 		"DISPATCH_TEST_EMBEDDER_OFF":                "1",
-	}
-	if opts.Peer != nil {
-		maps.Copy(env, opts.Peer.env)
-	}
+	}, peerEnv)
 	if stack.ListenerURL != "" {
 		env["ENVOY_URL"] = stack.ListenerURL
 		env["ENVOY_ACCOUNT_TOKEN_FILE"] = h.Rig.listenerTokenFile
@@ -682,6 +693,7 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 	t.Cleanup(pool.Close)
 	stack.Pool = pool
 	registerR4WindowStack(t, stack.identifierRoleStack)
+	stack.holdIdleDuties(t, stack.background...)
 	// A stack without a listener of its own leaves its delivery attempts as they start, and one
 	// without NATS publishes nothing, until the case restarts it with NATS.
 	if listener == nil {
@@ -716,12 +728,17 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 	return stack
 }
 
-// launch starts the stack's Dispatch process with its settings and binds it to its build.
+// launch starts the stack's Dispatch process with its settings and binds it to its build, once a
+// process with a GitHub App has read its rate counters as it starts (r4AwaitRateReading).
 func (s *r4PreparedStack) launch(t *testing.T) {
 	t.Helper()
 	natsURL := s.NATSURL
 	if s.noNATS {
 		natsURL = ""
+	}
+	app := s.env["DISPATCH_APP_PEM_B64"] != ""
+	if app {
+		s.githubWindowStart = time.Now()
 	}
 	proc := startDispatchProcessWith(t, s.DatabaseURL, dispatchOptions{
 		Binary:        s.Input.DispatchBin,
@@ -736,6 +753,9 @@ func (s *r4PreparedStack) launch(t *testing.T) {
 	s.BinarySHA = verifyRunningProcessExecutable(t, "envoy-dispatch-"+s.Role, proc.Cmd.Process.Pid, s.Input.DispatchBin)
 	s.Health = verifyDispatchProcessHealth(t, s.Role, proc, s.Input.DispatchCommit)
 	s.ClockAlignment = identifierRecordProcessAlignment(t, s.Role, s.Input.DispatchCommit, proc)
+	if app {
+		r4AwaitRateReading(t, s.Role, proc)
+	}
 	backendURL, err := url.Parse(proc.url(""))
 	if err != nil {
 		t.Fatal(err)

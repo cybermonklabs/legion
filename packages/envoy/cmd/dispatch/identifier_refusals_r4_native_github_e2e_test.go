@@ -921,6 +921,7 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			ExtraEnv: map[string]string{
 				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": r4NativeOnePassInterval,
 			},
+			Background: []string{"delivery-reconcile"},
 		})
 		defer eph.stop(t)
 
@@ -1218,6 +1219,7 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 			ExtraEnv: map[string]string{
 				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": r4NativeOnePassInterval,
 			},
+			Background: []string{"delivery-reconcile"},
 		})
 		defer eph.stop(t)
 
@@ -1652,6 +1654,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 			ExtraEnv: map[string]string{
 				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": r4NativeOnePassInterval,
 			},
+			Background: []string{"delivery-reconcile"},
 		})
 		defer eph.stop(t)
 
@@ -1768,6 +1771,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 			ExtraEnv: map[string]string{
 				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
 			},
+			Background: []string{"delivery-reconcile"},
 		})
 		defer eph.stop(t)
 		if ans := r4NativePutDeliverySettings(t, eph.Stack, repo, deployW, prW); ans.status != http.StatusOK {
@@ -1954,6 +1958,7 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": r4NativeOnePassInterval,
 				"DISPATCH_PPROF_PORT":                       "0",
 			},
+			Background: []string{"delivery-reconcile"},
 		})
 		defer eph.stop(t)
 		defer openRelease()
@@ -2526,6 +2531,7 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 			ExtraEnv: map[string]string{
 				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
 			},
+			Background: []string{"delivery-reconcile"},
 		})
 		defer eph.stop(t)
 
@@ -2715,6 +2721,7 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 			ExtraEnv: map[string]string{
 				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
 			},
+			Background: []string{"delivery-reconcile"},
 		})
 		defer eph.stop(t)
 
