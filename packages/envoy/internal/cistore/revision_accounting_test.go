@@ -1014,6 +1014,14 @@ func newStateRig(t *testing.T, bucket jetstream.KeyValueConfig, lifetime time.Du
 	return r, r.startAccounted(t, r.store, RevisionLoopConfig{})
 }
 
+// endedTimeouts is a clock whose every timeout has already ended, so each call bounded by one
+// fails as a call no answer reaches.
+type endedTimeouts struct{ clock.Clock }
+
+func (endedTimeouts) WithTimeout(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithDeadline(ctx, time.Unix(0, 0))
+}
+
 // entryOf is the newest message of subject in the evidence bucket's stream as the loop's watch
 // would deliver it.
 func (r *revisionRig) entryOf(t *testing.T, subject string) kvwatch.Entry {
@@ -1778,6 +1786,36 @@ func TestTheAccountingStateTable(t *testing.T) {
 		}
 		if !lost || missing != 1 {
 			t.Fatalf("the read kept the row of a series the stream holds nothing of (lost %t, %d missing-outcome lines), on another series' receipt", lost, missing)
+		}
+	})
+
+	t.Run("a read whose leader check fails", func(t *testing.T) {
+		r, a := newStateRig(t, evidenceBucketConfig(), time.Hour)
+		const ghostKey = "ghost-org.ghost-repo.0123456789abcdef0123456789abcdef01234567"
+		const ghostRepo = "ghost-org/ghost-repo"
+		a.loop.mu.Lock()
+		ghost := sentEntry(t, ghostKey, a.loop.acct.applied+1, headLedger{Series: "ghost", Transition: 1, Changes: 1, Mode: modeJoining,
+			Owed: []owedRange{{1, 1}}, Peak: peakOwed{Joining: 1}, Delta: ledgerDelta{Kind: transitionChange, Op: "ghost"}})
+		a.loop.mu.Unlock()
+		revisionIndex{a.loop}.Apply(ghost, kvwatch.Read{})
+		// Every leader read the completed read makes ends at once, as a read that no answer reaches.
+		a.loop.mu.Lock()
+		answering := r.store.clock
+		r.store.clock = endedTimeouts{answering}
+		read := kvwatch.Read{Epoch: 1, LastSeq: a.loop.acct.applied}
+		a.loop.read++
+		a.loop.beginReadLocked(read)
+		a.loop.completeReadLocked(read)
+		kept := a.loop.rows[ghostKey] != nil
+		r.store.clock = answering
+		a.loop.mu.Unlock()
+		if !kept {
+			t.Fatal("the read let the row go though its leader check never answered")
+		}
+		line := a.endHour(t)[ghostRepo]
+		reasons, _ := line["incomplete"].([]any)
+		if line["complete"] != false || !slices.Contains(reasons, any("series unconfirmed")) {
+			t.Fatalf("the hour of a row whose series no leader read confirmed is %v, want it incomplete for the unconfirmed series", line)
 		}
 	})
 

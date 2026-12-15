@@ -128,6 +128,10 @@ const (
 	// incompleteCounter: a series' cumulative counter went back between two ledgers the watch
 	// applied.
 	incompleteCounter
+	// incompleteUnconfirmed: a completed read found nothing of a head's series that owed a revision,
+	// and no leader read confirmed whether the bucket still holds that series, so its row stays
+	// unproven.
+	incompleteUnconfirmed
 )
 
 var incompleteNames = []struct {
@@ -141,6 +145,7 @@ var incompleteNames = []struct {
 	{incompleteBoundary, "eligibility boundary unknown"},
 	{incompleteUnbalanced, "counts do not balance"},
 	{incompleteCounter, "counter went back"},
+	{incompleteUnconfirmed, "series unconfirmed"},
 }
 
 // names is each reason r holds, by its name, in the order of incompleteNames; empty, not nil, for
@@ -469,9 +474,10 @@ func (l *RevisionLoop) beginReadLocked(read kvwatch.Read) {
 
 // completeReadLocked ends a read that delivered every value of the bucket: the row of each head it
 // found nothing of, whose series the stream's leader holds nothing of either (unheldLocked), is lost
-// (loseLocked), and every live head that owes is queued again, even where the read delivered no
-// newer value. The first complete read takes the accounting's baseline, starts its first segment
-// and has the loop write its checkpoint (writeCut).
+// (loseLocked), one whose series no leader read confirmed leaves its hour incomplete where it owes,
+// and every live head that owes is queued again, even where the read delivered no newer value. The
+// first complete read takes the accounting's baseline, starts its first segment and has the loop
+// write its checkpoint (writeCut).
 func (l *RevisionLoop) completeReadLocked(read kvwatch.Read) {
 	var unread []string
 	for key, row := range l.rows {
@@ -481,8 +487,14 @@ func (l *RevisionLoop) completeReadLocked(read kvwatch.Read) {
 			l.settleLocked(key, row)
 		}
 	}
-	for _, key := range l.unheldLocked(unread) {
+	gone, unconfirmed := l.unheldLocked(unread)
+	for _, key := range gone {
 		l.loseLocked(key, l.rows[key])
+	}
+	for _, key := range unconfirmed {
+		if row := l.rows[key]; row.count > 0 && !row.expired && l.acct.counting {
+			l.repoLocked(row.head.Owner + "/" + row.head.Repo).seg.reasons |= incompleteUnconfirmed
+		}
 	}
 	if l.acct.counting {
 		return
@@ -505,16 +517,17 @@ func (l *RevisionLoop) completeReadLocked(read kvwatch.Read) {
 // unheldReads is how many of a completed read's unread heads unheldLocked reads at once.
 const unheldReads = 16
 
-// unheldLocked answers each of keys, rows a completed read found nothing of, whose series the
-// stream's leader holds nothing of either (holdsSeries). A read finds nothing of a series whose every
-// message a write replaced before the read reached it: that write lies past the read's stream read,
-// and the watch delivers it only once the read has completed, so its row stays for it. A key whose
-// leader read fails, or that RecordWait leaves unread, stays as well, and the next read judges it
-// again. The leader reads run while the caller holds the index's lock, and no delivery comes
-// meanwhile, since the watch hands the cache one hook at a time.
-func (l *RevisionLoop) unheldLocked(keys []string) []string {
+// unheldLocked sorts keys, rows a completed read found nothing of, by whether the stream's leader
+// holds their series (holdsSeries): gone, those whose series it holds nothing of; and unconfirmed,
+// those whose leader read failed or that RecordWait left unread, which the next read judges again.
+// A read finds nothing of a series whose every message a write replaced before the read reached it:
+// that write lies past the read's stream read, and the watch delivers it only once the read has
+// completed, so its row stays for it, in neither answer. The leader reads run while the caller
+// holds the index's lock, and no delivery comes meanwhile, since the watch hands the cache one hook
+// at a time.
+func (l *RevisionLoop) unheldLocked(keys []string) (gone, unconfirmed []string) {
 	if len(keys) == 0 {
-		return nil
+		return nil, nil
 	}
 	type series struct {
 		head cievidence.Head
@@ -526,25 +539,37 @@ func (l *RevisionLoop) unheldLocked(keys []string) []string {
 	}
 	ctx, cancel := l.store.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
-	unheld := make([]bool, len(keys))
+	const (
+		unknown = iota
+		held
+		unheld
+	)
+	verdicts := make([]uint8, len(keys))
 	var next atomic.Int64
 	var wg sync.WaitGroup
 	for range min(len(keys), unheldReads) {
 		wg.Go(func() {
-			for i := int(next.Add(1) - 1); i < len(keys) && ctx.Err() == nil; i = int(next.Add(1) - 1) {
-				held, err := l.holdsSeries(ctx, rows[i].head, rows[i].id)
-				unheld[i] = err == nil && !held
+			for i := int(next.Add(1) - 1); i < len(keys); i = int(next.Add(1) - 1) {
+				switch found, err := l.holdsSeries(ctx, rows[i].head, rows[i].id); {
+				case err != nil:
+				case found:
+					verdicts[i] = held
+				default:
+					verdicts[i] = unheld
+				}
 			}
 		})
 	}
 	wg.Wait()
-	var gone []string
 	for i, key := range keys {
-		if unheld[i] {
+		switch verdicts[i] {
+		case unknown:
+			unconfirmed = append(unconfirmed, key)
+		case unheld:
 			gone = append(gone, key)
 		}
 	}
-	return gone
+	return gone, unconfirmed
 }
 
 // holdsSeries reports whether the stream's leader holds a value of head's series: the series' own
