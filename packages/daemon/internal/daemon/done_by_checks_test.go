@@ -1706,7 +1706,7 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBa
 	ownerSentences := noticeSentences(notices[0].Payload)
 	ownerLast := ownerSentences[len(ownerSentences)-1]
 	if !strings.Contains(ownerLast, "main") || !strings.Contains(ownerLast, branch) {
-		t.Fatalf("the last sentence of the owner's notice = %q, want it to name the base main and %s together; dropping it leaves the owner nothing of the base", ownerLast, branch)
+		t.Fatalf("the last sentence of the owner's notice = %q, want it to name both main and %s", ownerLast, branch)
 	}
 
 	before, found := strings.CutSuffix(prompt.Message, held)
