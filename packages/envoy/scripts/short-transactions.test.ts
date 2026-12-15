@@ -67,6 +67,7 @@ import {
   firstAdmitted,
   historyReplacedClosed,
   holdOutboxPublisher,
+  intendedWaiters,
   invocationWitness,
   type LoadSpanRead,
   type LoggedWindow,
@@ -918,13 +919,13 @@ const COMMENT_LIST_LOCKS = ["watermark-row", "comment-attempt-row", "comment-wat
 const EXPIRY_CLAIM_US = LOAD_END + 60 * S;
 
 /**
- * A publisher hold row site's captured writes of its expiry: each waiter's settle of it under the
- * claim the waiting record held, before its wait in the transaction that waited ("shared", the
- * base's, whose read of the row is its last statement) or after it in the one begun again
- * ("separate", the head's).
+ * An expiry site's captured writes of its expiry (Site.expiry): each waiter's settle of it under
+ * the claim the waiting record held, in the transaction that waited ("shared", the base's; the
+ * publisher hold row's before its wait, its read of the row being its last statement) or in the
+ * one begun after the wait ("separate", the head's).
  */
 function expiryOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "shared") {
-  if (site.lock !== "publisher-hold-row") return null;
+  if (SITES.find((candidate) => candidate.id === site.id)?.expiry === undefined) return null;
   return {
     event_id: "41",
     role: "short-transactions-expiry",
@@ -1079,6 +1080,8 @@ function wait(
       first_us: tx.from,
       last_us: tx.to,
       sightings: 10,
+      // A head writer's wait in the owner's hold is on the site's issue's owner key.
+      owner_key_wait: tx.query.includes("owner_lock_hold"),
     })),
     polls: 100,
     answer: {
@@ -1102,7 +1105,7 @@ function wait(
     row_lock: rowLockOf(site, waiters, pairing),
     delivery_rows: deliveryOf(site, waiters, pairing),
     expiry_rows: expiryOf(site, waiters, pairing),
-    ...(site.lock === "publisher-hold-row"
+    ...(SITES.find((candidate) => candidate.id === site.id)?.expiry !== undefined
       ? { expiry_claim: { claim_us: EXPIRY_CLAIM_US, read_us: LOAD_END + 2 * S } }
       : {}),
     ...(competitor === undefined
@@ -2907,6 +2910,20 @@ test("a target the run did not drive fails the head: an R1 group with no work in
   ]);
 });
 
+/**
+ * The statement a site that names its writer (Site.writer) waits in at the base, where its lock's
+ * statement is another writer's: each parked lane's writer of the claim (31c9b42d,
+ * api/comment_mention_claims.go), as the drive's reach and its control counts select it.
+ */
+const BASE_SITE_STATEMENTS: Record<string, string> = {
+  "mention-claim-refresh":
+    "update comment_deliveries d set claimed_at = now() from unnest($1::uuid[], $2::text[], $3::int[], $4::timestamptz[]) as queued(comment_id, target, attempt, claimed_at)",
+  "mention-claim-release":
+    "update comment_deliveries d set claimed_at = null from unnest($1::uuid[], $2::text[], $3::int[], $4::timestamptz[]) as held(comment_id, target, attempt, claimed_at)",
+  "mention-queued-claim":
+    "update comment_deliveries set claimed_at = now() where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and (claimed_at is null or claimed_at < now() - interval '1 minute') returning claimed_at",
+};
+
 /** Each lock's statement in the baseline build, 605c67fb, inside the transaction that waits on it. */
 const BASE_STATEMENTS: Record<string, string> = {
   owner: "select locked_key, legacy_fleet from public.owner_lock('exclusive', $1::text[], $2, $3)",
@@ -2982,7 +2999,7 @@ function baselineTransactions(): Tx[] {
       vxid: `9/${n}`,
       from: LOAD_END + (1 + slot * 7) * S,
       to: LOAD_END + (7.5 + slot * 7) * S,
-      query: BASE_STATEMENTS[planned.lock] ?? "select 1",
+      query: BASE_SITE_STATEMENTS[planned.id] ?? BASE_STATEMENTS[planned.lock] ?? "select 1",
       waitType: "Lock",
     };
   });
@@ -16910,4 +16927,181 @@ test("R11g-3: the publisher hold row's contention drive counts the hold's whole 
     wait(planned, [PUBLISHER_WAITER], "blocked waiter", "separate")
   ) as unknown as WaitRecord;
   expect(judgedPairs(hold).verdict).toBe("separate");
+});
+
+/** duty's renewal of the publisher hold, as pg_stat_activity shows it (duty/hold.go renewHold). */
+const DUTY_RENEWAL =
+  "update duty_holds set expires_at = now() + make_interval(secs => $3)\n\t\twhere name = $1 and holder = $2";
+
+/** dutyWaiter is duty's renewal waiting on the holder for txS seconds, as a waiter of a drive. */
+function dutyWaiter(tx: Tx) {
+  return {
+    pid: tx.pid,
+    backend_start_us: BACKEND_START,
+    vxid: tx.vxid,
+    application_name: "",
+    wait_event: "Lock:transactionid",
+    query: tx.query,
+    query_start_us: tx.from,
+    first_us: tx.from,
+    last_us: tx.to,
+    sightings: 10,
+    owner_key_wait: false,
+  };
+}
+
+/**
+ * dutyBesideBaseline is a base run in which expiry-publisher-hold-row's record waits under 5 s and
+ * R3 records it not, while duty's renewal waits beside it on the same holder for 6.5 s, seen and
+ * confirmed long; its contention drive in pairing.
+ */
+function dutyBesideBaseline(pairing: "separate" | "shared") {
+  const id = "expiry-publisher-hold-row";
+  const n = R1_STATEMENTS.length + sites().findIndex((planned) => planned.id === id);
+  const duty: Tx = {
+    pid: 960,
+    vxid: "9/960",
+    from: LOAD_END + 1 * S,
+    to: LOAD_END + 7.5 * S,
+    query: DUTY_RENEWAL,
+    waitType: "Lock",
+  };
+  const transactions = baselineTransactions().map((tx, index) =>
+    index === n ? { ...tx, to: tx.from + 2 * S } : tx
+  );
+  const waiters = transactions.slice(R1_STATEMENTS.length);
+  return analyze(
+    writeRun({
+      transactions: [...transactions, duty],
+      r3: {
+        Transactions: [...transactions, duty]
+          .filter((_, index) => index !== n)
+          .map((tx) => r3Of(tx, 7000)),
+      },
+      waits: sites().map((planned, index) => {
+        const record = wait(
+          planned,
+          waiters.slice(index, index + 1),
+          "blocked waiter",
+          planned.id === id ? pairing : "shared"
+        );
+        if (planned.id === id) record.waiters.push(dutyWaiter(duty));
+        return record;
+      }),
+    }),
+    "baseline"
+  );
+}
+
+test("R11h-1: only the intended writer's waits choose a moved wait's control and take its path; duty's long renewal beside the publisher hold's short record stands apart", () => {
+  const line =
+    "moved wait expiry-publisher-hold-row, which the base bounds at 5000 ms (recordTimeout:";
+  // The record's own wait is short: the bounded-base control holds where its drive is shared, and
+  // fails where it is separate, whatever duty's renewal showed.
+  expect(dutyBesideBaseline("shared").failures.join("\n")).not.toContain(
+    "expiry-publisher-hold-row"
+  );
+  const separate = dutyBesideBaseline("separate");
+  expect(separate.failures).toContainEqual(expect.stringContaining(line));
+  const report = (
+    separate.lock_waits as unknown as {
+      id: string;
+      sampled_over_5s: number;
+      other_waiting_transactions: { pid: number }[];
+    }[]
+  ).find((one) => one.id === "expiry-publisher-hold-row");
+  expect(report?.sampled_over_5s).toBe(0);
+  expect(report?.other_waiting_transactions.map((one) => one.pid)).toEqual([960]);
+  // At the head, the long renewal is no transaction of the moved path: the census's other.
+  const id = "expiry-publisher-hold-row";
+  const n = sites().findIndex((planned) => planned.id === id);
+  const duty: Tx = {
+    pid: 961,
+    vxid: "9/961",
+    from: LOAD_END + 2 * S,
+    to: LOAD_END + 10 * S,
+    query: DUTY_RENEWAL,
+    waitType: "Lock",
+  };
+  const head = analyze(
+    writeRun({
+      transactions: [...headTries(), duty],
+      waits: headWaits().map((record, index) => {
+        if (index !== n) return record;
+        const own = wait(site(id), [headTry(n) as Tx]);
+        own.waiters.push(dutyWaiter(duty));
+        return own;
+      }),
+    }),
+    "head"
+  );
+  expect(head.failures.join("\n")).not.toContain("pid 961");
+  expect(head.census.transactions).toContainEqual(
+    expect.objectContaining({ pid: 961, path: "other" })
+  );
+  // A parked lane's owner-key wait is its intended writer's, as the reach takes it.
+  const parked = {
+    id: "mention-claim-refresh",
+    waiters: [
+      {
+        ...dutyWaiter(duty),
+        query: "select pg_advisory_lock($1, hashtext($2::text)) as owner_lock_hold",
+        owner_key_wait: true,
+      },
+      {
+        ...dutyWaiter(duty),
+        pid: 962,
+        query: "select pg_advisory_lock($1, hashtext($2::text)) as owner_lock_hold",
+        owner_key_wait: false,
+      },
+    ],
+  };
+  expect(intendedWaiters(parked as never).map((one) => one.pid)).toEqual([961]);
+});
+
+test("R11h-2: expiry-event-owner's contention drive pairs only a write of the transaction that settled the expiry under the claim the waiting record held; the long hold may complete through a later pass", () => {
+  const planned = site("expiry-event-owner");
+  const waiter: Tx = {
+    pid: 901,
+    vxid: "9/1",
+    from: LOAD_END + 1.8 * S,
+    to: LOAD_END + 3.5 * S,
+    query: "select pg_advisory_lock($1, hashtext($2::text)) as owner_lock_hold",
+  };
+  const drive = (mode: "hold" | "contention") =>
+    structuredClone(
+      wait(planned, [waiter], "blocked waiter", "separate", mode)
+    ) as unknown as WaitRecord;
+  // The first record aborts, writing nothing; a later pass's backend writes under the same owner
+  // once the claim lapsed, and settles the expiry under its own claim.
+  const aborted = (one: WaitRecord): WaitRecord => {
+    const write = one.contention?.writes[0];
+    if (one.contention === null || write === undefined)
+      throw new Error("the drive records its write");
+    one.contention.writes = [{ ...write, at_us: LOAD_END + 62.1 * S, pid: 950, vxid: "12/1" }];
+    return laterPass(one);
+  };
+  expect(judgedPairs(drive("contention"))).toEqual({
+    verdict: "separate",
+    pairs: ["901 9/1 9/11"],
+    problems: [],
+  });
+  expect(judgedPairs(aborted(drive("contention")))).toEqual({
+    verdict: null,
+    pairs: [],
+    problems: [
+      "the advisory request of pid 901 (9/1) has no write in the transaction that settled its expiry under the claim the waiting record held",
+      "no captured write of a waiting backend holds the lock it waited for, so no protected write of the same call is known",
+    ],
+  });
+  const unclaimed = drive("contention");
+  unclaimed.expiry_claim = null;
+  expect(judgedPairs(unclaimed).problems).toContain(
+    "its drive recorded no claim of the waiting record, so no settle is known to be that record's"
+  );
+  expect(judgedPairs(aborted(drive("hold")))).toEqual({
+    verdict: "separate",
+    pairs: ["901 9/1 12/1"],
+    problems: [],
+  });
 });

@@ -6417,7 +6417,10 @@ without a verdict. A gate fails the site on a send of the probe's own mention, t
 until the publisher hold is given back, and forwards every other send, such as the sweep's of an
 earlier site's attempt. Only a backend blocked in the intended writer's own statement, or in the
 owner's hold while it asks for the issue's owner key, first seen after the probe's send was seen
-parked, is the reach that starts the 8 s hold, so the probe's first try is never its reach.
+parked, is the reach that starts the 8 s hold, so the probe's first try is never its reach. On
+every site that names its intended writer, only that writer's waits choose the moved wait's
+control (seen past 5 s, confirmed by R3) and take its path; any other backend the holder blocks
+is listed apart (`other_waiting_transactions`) and keeps the path its own statements give it.
 `mention-claim-refresh` waits for the sender's refresh of that claim, every 20 s
 (`refreshMentionClaims`), and completes once the claim was written after the hold.
 `mention-claim-release` stops the auxiliary server: a parked lane has no goroutine, so its drain
@@ -6471,20 +6474,23 @@ seen past 5 s and confirmed long by R3. Each holds 8 s once the record waits, af
 pass, once the claim has lapsed (a minute), records it, which the proof reads. `expiry-event-owner`
 holds the event's issue owner, staged under the hold; the head waits for it before the
 transaction (`eventOwnerHold`), the base inside its append; its contention drive lets go 2 s
-after the wait is seen. `expiry-publisher-hold-row` holds the `dispatch-outbox` row of
+after the wait is seen, and pairs the wait only with a write of the transaction that settled the
+expiry under the claim the waiting record held (the claim fence below), never a later pass's
+write under the same owner. `expiry-publisher-hold-row` holds the `dispatch-outbox` row of
 `duty_holds` `for no key update`, as duty's renewal does. The record reaches that row a moment
 after its pass claims the expiry, and no hold may keep the row from the renewals until a pass
 comes, so the holder first takes the issue's owner, stages the expiry under it, and once the
 record waits for that owner takes the row and lets the owner go: the base's record then waits on
 its last statement (`lockPublisherHold`), the head's fails its no-wait take, rolls back and waits
 outside (`waitForPublisherHoldRow`). Duty's renewals and a standby's take wait on the row too, so
-only a backend in the record's read of the row for share is the reach, and it pairs with the
-expiry's one settle from the row capture (`outbox_role_copy_expiries` is a `CAPTURE_ROW_TABLES`
-table): at the base in the transaction that waited, before its wait; at the head a settle at or
-after the request. In the contention drive that settle must be under the claim the waiting record
-held, the row's `next_attempt_at` read as the reach is seen, which the record settles under
-without moving it: a record that times out or loses the hold commits nothing, and a later pass,
-once the claim lapses, settles under a claim of its own. Only the long hold may complete through
+only a backend in the record's read of the row for share is the reach and the site's waiter, and
+it pairs with the expiry's one settle from the row capture (`outbox_role_copy_expiries` is a
+`CAPTURE_ROW_TABLES` table): at the base in the transaction that waited, before its wait; at the
+head a settle at or after the request. In the contention drive of either site the paired
+transaction must have settled the expiry under the claim the waiting record held, the row's
+`next_attempt_at` read as the reach is seen, which the record settles under without moving it: a
+record that times out or loses the hold commits nothing, and a later pass, once the claim lapses,
+settles under a claim of its own. Only the long hold may complete through
 such a later pass. The row stalls duty's renewals from the holder's take of it, and the hold
 survives a stall of 2.75 s from any offset to its last renewal (`publisherHoldOptions`), so the
 contention drive counts its 2.75 s from just before that take (`SiteContention.from`): it lets go
