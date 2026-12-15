@@ -8,10 +8,12 @@ all_files()
 # with --flaky_test_attempts=2 (.github/ci/configurations.json, configuration flake-drill).
 
 # Fails on an attempt that finds no marker in $FLAKE_DRILL_MARKER_DIR, after leaving one there, and
-# passes on the attempt after it: a flaky test whose two attempts have one input key.
+# passes on the attempt after it: a flaky test whose two attempts have one input key. Like every
+# test target, each holds //:bazel_pins (.bazelversion) in its data.
 sh_test(
     name = "flaky_test",
     srcs = ["flaky_test.sh"],
+    data = ["//:bazel_pins"],
     tags = ["manual"],
 )
 
@@ -20,5 +22,6 @@ sh_test(
 sh_test(
     name = "broken_test",
     srcs = ["broken_test.sh"],
+    data = ["//:bazel_pins"],
     tags = ["manual"],
 )
