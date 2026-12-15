@@ -69,10 +69,7 @@ Your transcript keeps everything a command prints. Each command below is the `<c
 
 ## A secret behind the airlock
 
-A deployment can keep a secret's value back. The name then holds `agent-secrets-placeholder-` and 32 letters and digits, and the broker's proxy, which the run's `HTTPS_PROXY` names, puts the real value into the call to the secret's service. A shape check reads only the placeholder.
-
-- Make every call inside the run's `<command>`. A tool that caches a token across runs, or calls outside the run, stops working.
-- A proxy refusal names why it refused the call, and a retry does not fix it: change what the command sent as the refusal says, or report it with the command and its output. `407` means the grant ended: ask again. `503` means the broker could not read the grant: try the call again.
+A deployment can hold a secret's value back from the command and give it a placeholder, which the broker's proxy replaces in each call to the secret's service: read `skill://agent-secrets/references/airlock.md` when a value fails its shape check or starts with `agent-secrets-placeholder-`, when the proxy that the run's `HTTPS_PROXY` names refuses a call, and before you keep a credential for use after the run.
 
 ## What the exit status means
 

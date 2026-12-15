@@ -3,9 +3,13 @@ body: |-
   The agent-secrets skill says, beside `GITHUB_READ`, that a deployment's instructions can name
   stores that hold GitHub Actions runs and jobs, with the program that reads each one, what it
   lacks and how many calls a read spends of the GitHub budget an App's installation shares, and
-  that a read of such a store covers only the days the store holds. What each exit status means
-  moved verbatim to `skill://agent-secrets/references/exit-status.md`, which the skill names for a
-  run that exits with a status other than 0, so SKILL.md is under 8,000 bytes.
+  that a read of such a store covers only the days the store holds. Two sections moved verbatim
+  into references, so SKILL.md is under 8,000 bytes and 40 rules: what each exit status means, to
+  `skill://agent-secrets/references/exit-status.md`, which the skill names for a run that exits
+  with a status other than 0; and a secret behind the airlock, to
+  `skill://agent-secrets/references/airlock.md`, which the skill names for a value that fails its
+  shape check or starts with `agent-secrets-placeholder-`, a refusal from the run's proxy, and
+  before a credential is kept for use after the run.
 time: 2026-12-15T04:20:40Z
 custom:
   Issue: pr9578
