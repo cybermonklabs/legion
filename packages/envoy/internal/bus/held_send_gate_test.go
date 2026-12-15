@@ -74,8 +74,9 @@ func TestALockHeldRequestWhosePublishPassedTheGateIsNotAnsweredUnsent(t *testing
 		defer guard.Stop()
 		select {
 		case err := <-answer:
-			if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRequestLostWithConnection) || RequestUnsent(err) {
-				t.Errorf("the request whose publish passed the gate answered %v (unsent: %t) at its ctx's end, want ctx's end, not the loss", err, RequestUnsent(err))
+			if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRequestLostWithConnection) || RequestUnsent(err) ||
+				errors.Is(err, ErrReconnecting) || errors.Is(err, ErrWindowEndedBeforePublish) {
+				t.Errorf("the request whose publish passed the gate answered %v (unsent: %t) at its ctx's end, want ctx's end alone: not the loss, and not a class that says nothing was sent", err, RequestUnsent(err))
 			}
 		case <-guard.C:
 			t.Fatalf("the request whose publish passed the gate gave no answer within %s of its ctx's end", heldMargin)

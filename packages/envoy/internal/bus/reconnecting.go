@@ -300,9 +300,18 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 // (Client.lockHeld): its read of conn's state is given ConnLockWait at most, as each read on such a
 // request's way to its send is (readHeldWithin), and a read that has not answered by then names err
 // as one made while nats.go reconnects conn, as namedOn names a read ctx ended.
+//
+// An err that is ctx's own end, once ctx has ended, is returned as it is: such a request left its
+// send running (heldSend), so its publish may still go out, and naming it a send nats.go refused
+// would say that nothing was sent and nothing will be (ErrReconnecting). Its read of conn's state
+// is the one the request's own publish can hold, so that read is exactly the one that does not
+// answer here.
 func namedHeldOn(ctx context.Context, held bool, conn *nats.Conn, err error) error {
 	if !held {
 		return namedOn(ctx, conn, err)
+	}
+	if ended := ctx.Err(); ended != nil && errors.Is(err, ended) {
+		return err
 	}
 	bounded, cancel := context.WithTimeout(ctx, ConnLockWait)
 	defer cancel()

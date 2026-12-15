@@ -277,15 +277,26 @@ func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
 	defer cancel()
 	release := hold.HoldWriteLockUnfrozen(t, conn)
 	held := testnats.AnswersWithin(t, heldBound+heldMargin, "the payload check under a held lock", func() error {
-		return checkEnvelopePayload(past, conn, msg)
+		return checkEnvelopePayload(past, false, conn, msg)
+	})[0]
+	// A caller that holds a lock across its send gives that read ConnLockWait, whatever its ctx:
+	// a publish of such a caller reads the limit on its way to its send (publishStoredEnvelope).
+	marked := testnats.AnswersWithin(t, ConnLockWait+heldMargin, "the payload check of a caller holding a lock, under a held lock", func() error {
+		return checkEnvelopePayload(testwait.Context(t), true, conn, msg)
 	})[0]
 	testnats.RequireLockHeld(t, conn)
 	release()
 	if held != nil {
 		t.Fatalf("payload check without an answered limit read = %v, want no refusal", held)
 	}
-	if err := checkEnvelopePayload(past, conn, msg); !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) {
+	if marked != nil {
+		t.Fatalf("payload check of a caller holding a lock, its limit read unanswered = %v, want no refusal", marked)
+	}
+	if err := checkEnvelopePayload(past, false, conn, msg); !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) {
 		t.Fatalf("control: payload check once the lock is free = %v, want ErrTooLarge", err)
+	}
+	if err := checkEnvelopePayload(testwait.Context(t), true, conn, msg); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("control: payload check of a caller holding a lock once the lock is free = %v, want ErrTooLarge", err)
 	}
 }
 

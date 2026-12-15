@@ -3647,16 +3647,18 @@ func envelopeTooLarge(size int, maxPayload int64) error {
 		ErrTooLarge, size, maxPayload)
 }
 
-// advertisedMaxPayload reads the max payload conn's server advertised, through readWithin under
-// ctx, and reports whether that read answered with a limit above 0. It reports false for a nil
-// conn, a read that did not answer and a limit of 0 or less. It is the one read of the live limit,
-// and only its answer may refuse a message (checkEnvelopePayload, TooLargeToPublish): the cached
-// limit (Client.maxPayload) can lag a reconnect or an INFO update.
-func advertisedMaxPayload(ctx context.Context, conn *nats.Conn) (int64, bool) {
+// advertisedMaxPayload reads the max payload conn's server advertised, through readHeldWithin under
+// ctx, given ConnLockWait at most when held is set, as each read on the way to a send of a caller
+// that holds a lock across it is (Client.lockHeld). It reports whether that read answered with a
+// limit above 0, and false for a nil conn, a read that did not answer and a limit of 0 or less. It
+// is the one read of the live limit, and only its answer may refuse a message
+// (checkEnvelopePayload, TooLargeToPublish): the cached limit (Client.maxPayload) can lag a
+// reconnect or an INFO update.
+func advertisedMaxPayload(ctx context.Context, held bool, conn *nats.Conn) (int64, bool) {
 	if conn == nil {
 		return 0, false
 	}
-	maxPayload, answered := readWithin(ctx, conn.MaxPayload)
+	maxPayload, answered := readHeldWithin(ctx, held, conn.MaxPayload)
 	return maxPayload, answered && maxPayload > 0
 }
 
@@ -3664,10 +3666,11 @@ func advertisedMaxPayload(ctx context.Context, conn *nats.Conn) (int64, bool) {
 // can hide that verdict in the send. The diagnostic cache can lag a reconnect or an INFO update,
 // so only an answered read of the connection's advertised limit can refuse anything
 // (advertisedMaxPayload). readWithin bounds that read even when nats.go holds its lock, and lets
-// a free lock answer an ended ctx. A missing connection, unanswered read or unknown limit leaves
-// the send's errors intact.
-func checkEnvelopePayload(ctx context.Context, conn *nats.Conn, msg *nats.Msg) error {
-	maxPayload, known := advertisedMaxPayload(ctx, conn)
+// a free lock answer an ended ctx; for a caller that holds a lock across its send the read is
+// given ConnLockWait at most (held), so that lock is not held for a reconnect's attempt. A missing
+// connection, unanswered read or unknown limit leaves the send's errors intact.
+func checkEnvelopePayload(ctx context.Context, held bool, conn *nats.Conn, msg *nats.Msg) error {
+	maxPayload, known := advertisedMaxPayload(ctx, held, conn)
 	if !known {
 		return nil
 	}
@@ -3726,7 +3729,7 @@ func (c *Client) TooLargeToPublish(ctx context.Context, item contracts.Envelope)
 	if int64(size) <= cached {
 		return nil
 	}
-	maxPayload, known := advertisedMaxPayload(ctx, c.ConnectedConn())
+	maxPayload, known := advertisedMaxPayload(ctx, c.lockHeld(ctx), c.ConnectedConn())
 	if !known || int64(size) <= maxPayload {
 		return nil
 	}
@@ -3930,7 +3933,7 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 	// events keep (ConnectedConn): that flag still reads down for a connection nats.go has
 	// reconnected while the reconnect's event waits behind an earlier callback. The send's options
 	// add no header, so the check weighs every header the send writes.
-	if err := checkEnvelopePayload(ctx, c.Connection(), msg); err != nil {
+	if err := checkEnvelopePayload(ctx, c.lockHeld(ctx), c.Connection(), msg); err != nil {
 		return StoredAck{}, err
 	}
 	return c.sendStored(ctx, msg, false, nats.Context(ctx))
@@ -4429,7 +4432,7 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 	}
 	conn := c.Connection()
 	msg := &nats.Msg{Subject: subject, Data: data}
-	if err := checkEnvelopePayload(ctx, conn, msg); err != nil {
+	if err := checkEnvelopePayload(ctx, false, conn, msg); err != nil {
 		return err
 	}
 	err = c.publishConfirmed(ctx, conn, msg, conn.PublishMsg)

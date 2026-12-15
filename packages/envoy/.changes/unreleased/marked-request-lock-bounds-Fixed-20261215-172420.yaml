@@ -5,7 +5,8 @@ body: |-
   reconnect attempt or a stalled write that held that lock between the call's admission and its
   send held the caller's lock too: up to a reconnect attempt (5 s) for a kept lane's head read
   under a role's keep guard, and up to the call's window for the taken-role handover. Each read of
-  the connection's state on the way to the send now waits `ConnLockWait` (100 ms) at most. A
+  the connection's state on the way to the send now waits `ConnLockWait` (100 ms) at most, the
+  read of the server's max payload before a stored publish among them. A
   confirmed request's subscribe, its state reads and its publish run on a goroutine of their own.
   The caller waits for them within `ConnLockWait` until the publish begins, and a wait that ends
   there answers `ErrRequestLostWithConnection` with nothing sent. Its reply inbox always ends off
