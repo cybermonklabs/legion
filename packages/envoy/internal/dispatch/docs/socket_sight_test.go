@@ -469,7 +469,8 @@ func TestAnAnnouncementDuringTheRoomLoadWhileNoProjectIsPrivateResolvesNobody(t 
 // held at its start (storetest.StatementGate) until the test lets it go or its context ends, as a
 // stalled statement ends at its context's cancel.
 func TestAPageThatLeavesIsNotHeldByAPendingAccessJudgment(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it holds the handler to returning within leftPageReturnBound of the page's
+	// leaving, a wall-clock bound the parallel tests' load could make it miss.
 	const outsider = "outsider@example.com"
 	database := storetest.Open(t)
 	gate := storetest.NewStatementGate()
@@ -514,13 +515,23 @@ func TestAPageThatLeavesIsNotHeldByAPendingAccessJudgment(t *testing.T) {
 	testwait.Receive(t, "the room's answer to the page's request, held for the judgment", held)
 
 	_ = connection.Close()
-	testwait.Receive(t, "the socket's handler returning while the judgment's read is still held", returned)
+	requireReturnsWithin(t, returned, leftPageReturnBound, "the page left", "a writer waits on the judgment (socketEnd.stop never ran)")
 }
+
+// leftPageReturnBound is how long after its page leaves the test above gives the socket's handler
+// to return: far longer than the teardown takes, and far shorter than the production write
+// deadline (peerWriteTimeout), which would otherwise end the wait of a frame no stop reached.
+const leftPageReturnBound = 10 * time.Second
 
 // judgmentWriteBound is the span the test below gives ygo's deadline on each write to a socket
 // (Deps.PeerWriteDeadline), which also bounds how long a frame waits on an access judgment
-// (socketEnd.awaitJudgments).
-const judgmentWriteBound = 3 * time.Second
+// (socketEnd.awaitJudgments), and refusedPageReturnBound how long after the page's refused frame
+// it gives the socket's handler to return: that deadline, counted from the held write's start,
+// which came before the frame, and a margin for the teardown.
+const (
+	judgmentWriteBound     = 3 * time.Second
+	refusedPageReturnBound = judgmentWriteBound + 10*time.Second
+)
 
 // A page whose read loop gorilla ends on a frame it refuses - one the page left unmasked, which
 // the awareness filter passes through unread - while an access judgment asked of its socket waits
@@ -531,7 +542,9 @@ const judgmentWriteBound = 3 * time.Second
 // (storetest.StatementGate) until the test lets it go or its context ends, as a stalled statement
 // ends at its context's cancel.
 func TestAPageGorillaRefusesIsNotHeldPastItsWriteDeadlineByAPendingAccessJudgment(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it holds every write to its socket to judgmentWriteBound and the handler to
+	// returning within refusedPageReturnBound of the page's refused frame, wall-clock bounds the
+	// parallel tests' load could make it miss.
 	const outsider = "outsider@example.com"
 	database := storetest.Open(t)
 	gate := storetest.NewStatementGate()
@@ -586,7 +599,22 @@ func TestAPageGorillaRefusesIsNotHeldPastItsWriteDeadlineByAPendingAccessJudgmen
 	if _, err := connection.NetConn().Write([]byte{0x82, 0x01, 0x00}); err != nil {
 		t.Fatalf("send the page's unmasked frame: %v", err)
 	}
-	testwait.Receive(t, "the socket's handler returning once its held frame's write deadline passed", returned)
+	requireReturnsWithin(t, returned, refusedPageReturnBound, "the page's refused frame, past the write deadline,", "awaitJudgments has no bound")
+}
+
+// requireReturnsWithin fails t naming cause unless returned closes within bound of now, after
+// what happened last (after). The tests above prove their handler's return by the order of events,
+// with the judgment's read still held; the bound makes a missing fix fail by naming it rather than
+// at the test binary's deadline.
+func requireReturnsWithin(t *testing.T, returned <-chan struct{}, bound time.Duration, after, cause string) {
+	t.Helper()
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+	select {
+	case <-returned:
+	case <-timer.C:
+		t.Fatalf("the handler is still running %s after %s while the access judgment's read is held: %s", bound, after, cause)
+	}
 }
 
 // socketEvent is what a test's reader of a document socket meets: a frame the server let out (held
