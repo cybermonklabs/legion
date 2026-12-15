@@ -1,24 +1,25 @@
 /**
- * A room instance that outlived its document's removal holds what a person typed after the
- * removal, and no reader of its process takes anything from it: a page that opens the document's
- * address on that process, and a read of the document's text or blocks there, each meet the
- * document gone and show none of those keystrokes.
+ * A process that slept through a document's removal, and whose room of that document is sent what
+ * a person typed after the removal, answers every reader of the document there as removed: a page
+ * that opens the document's address on that process, and a read of the document's text or blocks
+ * there, each meet the document gone and show none of those keystrokes.
  *
  * Alice's page is pinned to Dispatch A, and A's appends of the document's browser updates are held
  * for HOLD_MS (`/_test/hold-persistence`). A is stopped (SIGSTOP) while the removal runs on B and
  * alice types into her editor, which sends what she types to A's room. When A runs again, its room
- * is the instance it loaded before the removal: it takes what she typed and relays it to the other
- * page in the room, and the hold keeps it from the store, whose refusal closes the room. So while
- * the hold lasts, and until something closes it, A holds a room of the removed document that holds
- * keystrokes the document never had. Each row drives one reader on A in that time, and reads what
- * that reader showed and answered.
+ * is the instance it loaded before the removal, and A reads two things in an order nothing fixes:
+ * the keystrokes on alice's socket, which the room takes and the hold keeps from the store, and
+ * the removal's announcement, on which A closes the room. So how much of what alice typed A's room
+ * takes before it closes is a race, from all of it to none; the removal deleted the document's row,
+ * which every reader of A reads first. Each row drives one reader on A from the moment A runs
+ * again, and reads what that reader showed and answered, and that A closed its room.
  *
  * It runs in two-process mode (`bun run e2e:multiprocess`), as every `*.multiprocess.e2e.ts`
  * does (e2e/playwright.config.ts).
  *
  * @stack real two Dispatch processes, one stopped with SIGSTOP while the other removes the
  * document, and the stopped one's held appends (`/_test/hold-persistence`), so a room that
- * outlived the removal serves its readers there
+ * outlived the removal can serve its readers there
  */
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -91,19 +92,13 @@ async function roomClosesOnA(open: OpenDocument): Promise<number> {
   return counters.room_closes;
 }
 
-/** Leaves on A a room of `open` that outlived a removal made on B and holds TYPED, which alice
- *  typed after the removal, with A's appends held from before A stopped. A page of bob's in the
- *  room shows TYPED once A has taken it, which is how this knows the room holds it; that page is
- *  closed before this returns, so alice's is the room's one page again. */
-async function staleRoomOnA(browser: Browser, open: OpenDocument): Promise<StaleRoom> {
+/** Stops A with its appends of `open` held from before the stop, removes the document on B, and
+ *  has alice type TYPED, which her editor takes and sends to A's room; A runs again before this
+ *  returns. How much of TYPED A's room takes before A reads the removal is a race (the file's
+ *  header). */
+async function staleRoomOnA(open: OpenDocument): Promise<StaleRoom> {
   const { artifactUrl, origin, page } = open;
-  const bob = await pinnedUser(browser, "bob", "a");
-  const watching = await bob.newPage();
-  await watching.goto(open.path);
-  await expect(documentEditor(watching)).toBeAttached();
-  await expect(connectedDot(watching)).toBeVisible();
   const closesBefore = await roomClosesOnA(open);
-
   const editor = documentEditor(page);
   await editor.click();
   // A stopped inside a settlement of the document would hold its lock, and the removal on B below
@@ -132,12 +127,6 @@ async function staleRoomOnA(browser: Browser, open: OpenDocument): Promise<Stale
     process.kill(dispatchA, "SIGCONT");
   }
   expect(removed).toBe(204);
-
-  await expect(documentEditor(watching)).toContainText(TYPED);
-  expect(Date.now(), "A's room took alice's keystrokes while the hold stood").toBeLessThan(
-    heldUntil
-  );
-  await bob.close();
   return { closesBefore, heldUntil };
 }
 
@@ -211,16 +200,16 @@ async function readsOnAUntilStaleRoomCloses(
   return reads;
 }
 
-// SLOW(>=2s): three pages mount the live editor around a stop of Dispatch A, and the row waits for
-// A's hold of its appends to end and its outlived room to close.
-test("a page that opens the document's address on A while A holds a room that outlived its removal meets the document gone and is never shown what was typed into that room", async ({
+// SLOW(>=2s): two pages mount the live editor around a stop of Dispatch A, and the row waits for
+// A's hold of its appends to end and its room of the removed document to close.
+test("a page that opens the document's address on A as A runs again after sleeping through its removal meets the document gone and is never shown what was typed into A's room", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   const open = await openOnA(browser);
   // Signed in before A stops, so the page asks A for the document as soon as A runs again.
   const bob = await pinnedUser(browser, "bob", "a");
-  const stale = await staleRoomOnA(browser, open);
+  const stale = await staleRoomOnA(open);
 
   const page = await bob.newPage();
   const showedTyped = await watchEditorFor(page, TYPED);
@@ -240,13 +229,13 @@ for (const [part, code] of [
   ["text", "404 ARTIFACT_TEXT_NOT_FOUND"],
   ["blocks", "404 ARTIFACT_NOT_FOUND"],
 ] as const) {
-  // SLOW(>=2s): the live editor mounts twice around a stop of Dispatch A, and the row reads the
-  // document on A until A's hold of its appends has ended and its outlived room has closed.
-  test(`reads of the ${part} on A while A holds a room that outlived its removal answer that the document is gone and show none of what was typed into that room`, async ({
+  // SLOW(>=2s): the live editor mounts around a stop of Dispatch A, and the row reads the document
+  // on A until A's hold of its appends has ended and its room of the removed document has closed.
+  test(`reads of the ${part} on A as A runs again after sleeping through its removal answer that the document is gone and show none of what was typed into A's room`, async ({
     browser,
   }) => {
     const open = await openOnA(browser);
-    const stale = await staleRoomOnA(browser, open);
+    const stale = await staleRoomOnA(open);
 
     const reads = await readsOnAUntilStaleRoomCloses(open, stale, part);
     expect(reads[0]?.at, "A answered the first read while its room held").toBeLessThan(
