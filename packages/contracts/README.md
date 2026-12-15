@@ -74,7 +74,7 @@ granularity they need using wildcard patterns.
 
 | Event type | Published topic |
 |-----------|----------------|
-| PR opened/closed/merged | `notifications.github.{owner}.{repo}.pr.{number}` |
+| PR opened/closed/merged, or out of the merge queue (a `dequeued` payload has an optional `reason`, GitHub's word for why the pull request left the queue) | `notifications.github.{owner}.{repo}.pr.{number}` |
 | PR check settlement | `notifications.github.{owner}.{repo}.pr.{number}.checks` |
 | PR comment | `notifications.github.{owner}.{repo}.pr.{number}.comment` |
 | PR review | `notifications.github.{owner}.{repo}.pr.{number}.review` |

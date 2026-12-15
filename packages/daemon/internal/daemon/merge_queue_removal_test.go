@@ -76,8 +76,9 @@ const dequeueRetry = 20 * time.Millisecond
 // with no Docker). The event enters as production's does: an Envoy envelope of GitHub's
 // pull_request action `dequeued` on notifications.github.acme.widgets.pr.<number>, with the keys
 // the listener publishes for every pull_request action (packages/envoy/internal/contracts/
-// normalize.go), GitHub's reason for the removal not among them. GitHub is dequeueGitHub, which
-// answers GET /pulls/<number> as each case sets it and counts every read. Envoy's listener is
+// normalize.go), less the `reason` it adds to a dequeued's, which the daemon reads nowhere
+// (intake.PullRequestDequeued). GitHub is dequeueGitHub, which answers GET /pulls/<number> as
+// each case sets it and counts every read. Envoy's listener is
 // dequeueListener, which answers that no live session holds a merger's topic (the 404 notify
 // reads as ErrNoHolder), and counts each such refusal, until the test says the woken session holds
 // it. The project sets `production_check: off` (workflowConfig's project names no check), so the
@@ -118,7 +119,7 @@ const dequeueRetry = 20 * time.Millisecond
 //     GitHub answering open, the merger's pod released. GitHub is read once; the merger's claim is
 //     resumed once; the listener refuses the woken merger's topic at the row's second try, and
 //     the session takes the topic only after it; and the session is then told once, of the pull
-//     request, the head, and that the event names no reason. A row that ended on that refusal, as
+//     request, the head, and that the message gives no reason. A row that ended on that refusal, as
 //     a hook prompt's does, would leave the merger it woke untold. The removal moves no
 //     phase and writes no slot.
 //  2. GitHub's merge queue reports a removal in the same second as the merge it makes, so the read
@@ -904,7 +905,7 @@ func (r *dequeueRig) nothingPublished(t *testing.T, issue dequeueIssue) {
 }
 
 // told is the one message delivered to issue's merger, which it holds names the pull request, its
-// repository and the head, and says that the event names no reason.
+// repository and the head, and says that it does not give the reason for the removal.
 func (r *dequeueRig) told(t *testing.T, issue dequeueIssue) string {
 	t.Helper()
 	delivered := r.listener.accepted(issue.topic)
@@ -912,7 +913,7 @@ func (r *dequeueRig) told(t *testing.T, issue dequeueIssue) string {
 		t.Fatalf("the merger's topic was delivered %d messages %v, want exactly one", len(delivered), delivered)
 	}
 	message := delivered[0].Message
-	for _, want := range []string{fmt.Sprintf("pull request %s#%d", startedAgainRepo, issue.number), "at head " + issue.head, "names no reason"} {
+	for _, want := range []string{fmt.Sprintf("pull request %s#%d", startedAgainRepo, issue.number), "at head " + issue.head, "does not give the reason"} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("the merger was told %q, want it to say %q", message, want)
 		}
