@@ -51,6 +51,7 @@ import {
   listTypeHolding,
   paragraphReading,
   tableHolding,
+  textOf,
   withListMarkers,
 } from "./step-edits";
 import {
@@ -666,6 +667,23 @@ const gestures: Readonly<Record<ProducerName, Gesture>> = {
     }
   },
   "api-move": apiMove,
+  "api-move-block": async ({ before, place, step }) => {
+    const { after, text } = editOf(step, "paragraph-moved");
+    const anchor = before.content?.find((node) => textOf(node).includes(after));
+    await editArtifact(
+      place.artifactId,
+      {
+        ops: [
+          {
+            after: `block:${blockIdOf(anchor, after)}`,
+            block: blockIdOf(paragraphReading(before, text), text),
+            op: "move",
+          },
+        ],
+      },
+      { as: "agent", process: place.process }
+    );
+  },
   "cell-selection-cut": async ({ place, step }) => {
     const { from, to } = editOf(step, "cells-cut");
     const page = pageOf(place);

@@ -450,6 +450,14 @@ test("an API move's read-back may hold a page's cut from the item's end or its d
   expect(apiEditShown(step, drop, order([1, 2]))).toContain("where");
 });
 
+test("the API's move of a top-level paragraph qualifies only with the paragraph after the named block", () => {
+  const step = caseStep("control:K-tab:api-move-paragraph", "api");
+  const [intro, list] = bullet.content ?? [];
+  if (intro === undefined || list === undefined) throw new Error("the bullet seed changed");
+  expect(apiEditShown(step, bullet, { ...bullet, content: [list, intro] })).toBeUndefined();
+  expect(apiEditShown(step, bullet, bullet)).toContain("where");
+});
+
 test("a task toggle qualifies only when that task's checked attribute alone flips", () => {
   const step = caseStep("K-tab-toggle", "B");
   const before = fixture("witness-K-task-unchecked").pm_json;

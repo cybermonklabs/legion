@@ -1033,8 +1033,8 @@ DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_PROCESSES=
 
 Set `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` to the build's source and `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the harness commit in every Job.
 `webDistOf("a")` honours `DISPATCH_E2E_SERVER_WEB_DIST`, so records name the dist actually served.
-The preservation witness inventory is 489 rows on one process, 777 on two of one build, and 894 across builds: the latter adds 117 rollback rows.
-Two-process variants add 206 rows to the 571 defaults.
+The preservation witness inventory is 490 rows on one process, 778 on two of one build, and 895 across builds: the latter adds 117 rollback rows.
+Two-process variants add 206 rows to the 572 defaults.
 Observer/store-gate controls are included in those totals and must pass before collection.
 The two-process file also defines ten reporter rows in witness mode, described below.
 They skip with an explicit restriction in cross-build and merge-base collections; they do not change the preservation inventory's orders or topologies.
@@ -1044,6 +1044,8 @@ Move controls also assert the item's order/nesting through placement.
 Retype controls compare the kept items' IDs, their unchanged descendants' IDs and paired changed untyped containers' IDs unmasked with that row's stored seed (`control-ids.ts`).
 The outer retyped list is not a kept ID.
 The four deliberate body-row/list-item deletes beside typing elsewhere already live in the case table and run with their single-writer controls on both process counts.
+`control:K-tab:api-move-paragraph` moves the top-level paragraph Intro after the list through the API alone.
+This release's server makes every API `move` as a cut and paste, a top-level block's too, so this control is the ordinary move whose stored document and Markdown bytes must equal `main`'s.
 
 After head and merge-base collections, compare the controls from the matching run directories:
 

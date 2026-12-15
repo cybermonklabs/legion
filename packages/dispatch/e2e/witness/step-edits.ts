@@ -432,6 +432,19 @@ function editShapeShown(
         ? undefined
         : `the tree is not the one before less the paragraph ${edit.text}: ${difference}`;
     }
+    case "paragraph-moved": {
+      const had = (before.content ?? []).map(textOf);
+      const at = had.indexOf(edit.text);
+      if (at < 0) return `the tree before holds no top-level paragraph reading ${edit.text}`;
+      const rest = had.filter((_, index) => index !== at);
+      const anchor = rest.findIndex((text) => text.includes(edit.after));
+      if (anchor < 0) return `the tree before holds no top-level block holding ${edit.after}`;
+      const wanted = [...rest.slice(0, anchor + 1), edit.text, ...rest.slice(anchor + 1)];
+      const has = (after.content ?? []).map(textOf);
+      return JSON.stringify(has) === JSON.stringify(wanted)
+        ? undefined
+        : `the top-level blocks read ${has.join(" | ")} where ${wanted.join(" | ")} was wanted`;
+    }
     case "row-removed": {
       const was = tableHolding(before, edit.text);
       if (was === undefined) {

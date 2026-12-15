@@ -142,6 +142,9 @@ export type StepEdit =
       readonly edge: "before" | "after";
       readonly of: string;
     }
+  /** The top-level paragraph that reads `text` moved to stand directly after the top-level block
+   *  that holds `after`, every other top-level block kept in its order. */
+  | { readonly kind: "paragraph-moved"; readonly text: string; readonly after: string }
   /** The box of the task item that reads `text` flipped, and nothing else changed. */
   | { readonly kind: "task-toggled"; readonly text: string }
   /** `text`, which stood directly `edge` the text `quote`, gone, as an Undo of its typing takes
@@ -211,6 +214,7 @@ export const producers = {
   "api-markdown-markers": { by: "api", makes: ["list-retyped-in-turn"], programmatic: false },
   "api-markdown-replace": { by: "api", makes: ["document-replaced"], programmatic: false },
   "api-move": { by: "api", makes: ["item-moved"], programmatic: false },
+  "api-move-block": { by: "api", makes: ["paragraph-moved"], programmatic: false },
   "cell-selection-cut": { by: "page", makes: ["cells-cut"], programmatic: false },
   "clipboard-paste": { by: "page", makes: ["pasted"], programmatic: false },
   "drag-across-cells-backspace": { by: "page", makes: ["cells-cut"], programmatic: false },
@@ -1334,6 +1338,17 @@ const apiMoveTarget: WitnessStep = {
   writer: "api",
 };
 
+/** The API's move of a top-level block, which this release's cut and paste also makes, beside no
+ *  other writer: the ordinary edit whose stored document and Markdown must stay as at `main`. */
+const apiMoveIntro: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: 'moves the paragraph Intro after the list with {"op":"move","block":…,"after":"block:…"} as an agent',
+  edit: { after: "KFIRST", kind: "paragraph-moved", text: "Intro" },
+  producers: ["api-move-block"],
+  writer: "api",
+};
+
 const listOrderRetype: WitnessStep = {
   adds: [],
   deletes: deleting([]),
@@ -1795,6 +1810,7 @@ const lineControls: readonly WitnessCase[] = [
   ...listKindCases.flatMap(aloneControls),
   control(caseNamed("K-tab"), "delete-list-whole", [deleteWholeList]),
   control(caseNamed("K-shift-tab"), "delete-list-whole", [deleteWholeList]),
+  control(caseNamed("K-tab"), "api-move-paragraph", [apiMoveIntro]),
 ];
 
 /** Every control: those of lines 1 to 5, then each of every variant's writers alone, the
