@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // v2BrokerCalls is each /api/v2 credential route, "<method> <pattern>", with the calls of the
@@ -229,30 +228,32 @@ func TestTheBrokerReferenceReaderDecodesARefusalAndItsBody(t *testing.T) {
 	}
 }
 
-// cipherRefgenEnv names the cipher-refgen binary a Bazel test declares, by its runfiles path
-// ($(rlocationpath //packages/envoy/cmd/cipher-refgen)), as the LEGION_TEST_BUILD_* variables of
-// packages/daemon/internal/testbuild name the commands it takes from runfiles: Bazel builds and
-// caches the generator, and the test runs it.
-const cipherRefgenEnv = "LEGION_TEST_BUILD_CIPHER_REFGEN"
+// cipherRefgenEnv names the runfiles path of the cipher-refgen binary the Bazel target declares:
+// //packages/envoy/cmd/cipher-refgen in its data and its $(rlocationpath) here. Under Bazel the
+// test runs that binary and builds none, so a target that names none fails.
+const cipherRefgenEnv = "CIPHER_REFGEN"
 
 // readBrokerReference reads the refusals and their bodies from the model that generates the
-// broker's HTTP reference. The generator parses the broker's source without running the broker.
-// Under Bazel (TEST_SRCDIR set) it runs the binary cipherRefgenEnv names, and a target that names
-// none fails rather than compile the generator at run time; a plain `go test` runs it with go run.
+// broker's HTTP reference. The generator parses the broker's source without running the broker,
+// from the repository's files (repositoryRoot): under Bazel the cipher-refgen the target declares
+// (cipherRefgenEnv) over the files its runfiles hold, and under go test the one go run builds from
+// the checkout.
 func readBrokerReference(t *testing.T) brokerReference {
 	t.Helper()
-	module := testcheckout.In(t, filepath.Join("..", "..", ".."))
-	args := []string{"--refusals", filepath.Join(module, "..", "..")}
+	root := repositoryRoot(t)
 	var command *exec.Cmd
-	switch root, relative := os.Getenv("TEST_SRCDIR"), os.Getenv(cipherRefgenEnv); {
-	case root != "" && relative != "":
-		command = exec.Command(filepath.Join(root, filepath.FromSlash(relative)), args...)
-	case root != "":
-		t.Fatalf("under Bazel this test runs the cipher-refgen its target declares in %s, and the target declares none: add the binary to its data and the variable to its env", cipherRefgenEnv)
-	default:
-		command = exec.Command("go", append([]string{"run", "./cmd/cipher-refgen"}, args...)...)
+	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
+		binary := os.Getenv(cipherRefgenEnv)
+		if binary == "" {
+			t.Fatalf("under Bazel this test runs the cipher-refgen its target declares, and %s names none: "+
+				"put //packages/envoy/cmd/cipher-refgen in the target's data and its $(rlocationpath) in %s",
+				cipherRefgenEnv, cipherRefgenEnv)
+		}
+		command = exec.Command(filepath.Join(srcdir, filepath.FromSlash(binary)), "--refusals", root)
+	} else {
+		command = exec.Command("go", "run", "./cmd/cipher-refgen", "--refusals", root)
+		command.Dir = filepath.Join(root, "packages", "envoy")
 	}
-	command.Dir = module
 	output, err := command.Output()
 	if err != nil {
 		var exit *exec.ExitError
