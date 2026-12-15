@@ -190,11 +190,13 @@ func runsNext(t *testing.T, r *rig) {
 }
 
 // A Send F the bridge handed over, which Claude Code holds queued behind a turn of its own, as run
-// 20261214T190555Z-18a14f8f0078-2321 recorded it: the stop writes cancel_async_message for F
-// before its interrupt, Claude Code removes F unrun, and the stop withdraws F and names it beside
-// G, which it captured. F's line is answered withdrawn once, the journal holds F withdrawn, F is
-// never written again, and N, which comes after the stop, starts a turn at once: nothing holds it
-// behind F.
+// 20261214T190555Z-18a14f8f0078-2321 recorded it: the stop records its intent to withdraw F,
+// naming F's Send, writes cancel_async_message for F before its interrupt, Claude Code removes F
+// unrun, and the stop withdraws F and names it beside G, which it captured. F's line is answered
+// withdrawn once, the journal holds F withdrawn, F is never written again, and N, which comes
+// after the stop, starts a turn at once: nothing holds it behind F. F may be claude-envoy 7.3.0's
+// card, which names its Send only in its envelope; a head that knows a Send only by its line's
+// message neither cancels nor withdraws that card, and records no intent a restart could read.
 func TestAStopCancelsASendClaudeCodeHoldsQueued(t *testing.T) {
 	const script = "cancelscript queued,init,line:F-queued,cancel:true,waitinterrupt,aborted"
 	for _, row := range []struct {
@@ -210,6 +212,9 @@ func TestAStopCancelsASendClaudeCodeHoldsQueued(t *testing.T) {
 		{name: "claude-envoy 7.3.0 lines", f: releasedSendLine(releasedCardMessage, script), g: releasedSendLine("dispatch-g", "say must not run"),
 			fUUID: heldTag(releasedCardMessage), fID: releasedCardMessage, gID: "dispatch-g", fMsg: releasedCardMessage, gMsg: "dispatch-g",
 			gWrittenUUID: heldTag("dispatch-g")},
+		{name: "claude-envoy 7.3.0 card", f: releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, script)),
+			g: marked("g", cancelG, "say must not run"), fUUID: heldTag(releasedCardEvent), fID: releasedCardEvent, gID: "g",
+			fMsg: releasedCardMessage, gMsg: "dispatch-g", gWrittenUUID: cancelG},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := cancelRig(t, &stopClock{}, nil)
@@ -220,6 +225,9 @@ func TestAStopCancelsASendClaudeCodeHoldsQueued(t *testing.T) {
 			stop := r.requestStop("stop", turn)
 			r.waitInterrupts(1)
 			cancelledBeforeInterrupt(t, r, row.fUUID)
+			if intent := r.journalHolds(JournalStopTarget, row.fUUID); intent == nil || intent.Message != row.fMsg {
+				t.Fatalf("the stop's intent for F is %+v, want one naming F's Send %s:\n%+v", intent, row.fMsg, r.journal())
+			}
 			stop.stopAnswerNaming("stop", "stopped", row.fMsg, row.gMsg)
 			withdrawn := "withdrawn by a stop of turn " + turn
 			fc.deliveryAnswer(row.fID, withdrawn, "withdrawn")
@@ -646,16 +654,37 @@ func TestAStopWhoseCancelPrecedesTheQueuedLineStillWithdrawsTheSend(t *testing.T
 // A stop targeted F, whose cancel Claude Code answered false before queuing F's line, and the
 // bridge ended before Claude Code did anything more with F: the journal holds only the stop's
 // target of F, durable before the stop's answer would be, and the restart does not hand F over
-// again, though nothing of F's turn survives.
+// again, though nothing of F's turn survives; it withdraws F late, under F's Send. F may be
+// claude-envoy 7.3.0's card, whose handover names no Send: the stop's intent names it, and a head
+// that records no intent for a card hands it over again after the restart.
 func TestARestartDoesNotHandOverAFrameAStopTargeted(t *testing.T) {
-	files := &journalFiles{}
-	r := cancelRig(t, &stopClock{}, func(cfg *Config) { cfg.journalFile = files.open })
-	_, turn, _ := queueBehindOwnTurn(t, r, marked("f", cancelF, "cancelscript line:F-queued,cancel:false,waitinterrupt"))
-	stop := r.requestStop("stop", turn)
-	r.waitInterrupts(1)
-	r.logged("stop stop holds the records of its turn durable")
-	stop.noAnswer()
-	restartDecides(t, r.crashed(files, nil, nil), cancelF)
+	for _, row := range []struct {
+		name        string
+		f           map[string]any
+		fUUID, fMsg string
+	}{
+		{name: "marked line", f: marked("f", cancelF, "cancelscript line:F-queued,cancel:false,waitinterrupt"), fUUID: cancelF, fMsg: "dispatch-f"},
+		// waitinterrupt answers a cancel false, so a head that sends the card none still reaches
+		// the restart.
+		{name: "claude-envoy 7.3.0 card", f: releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "cancelscript line:F-queued,waitinterrupt")),
+			fUUID: heldTag(releasedCardEvent), fMsg: releasedCardMessage},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			files := &journalFiles{}
+			r := cancelRig(t, &stopClock{}, func(cfg *Config) { cfg.journalFile = files.open })
+			_, turn, _ := queueBehindOwnTurn(t, r, row.f)
+			stop := r.requestStop("stop", turn)
+			r.waitInterrupts(1)
+			r.logged("stop stop holds the records of its turn durable")
+			stop.noAnswer()
+			again := r.crashed(files, nil, nil)
+			restartDecides(t, again, row.fUUID)
+			within(t, again, "the late withdrawal under F's Send", func() bool {
+				withdrawal := again.journalHolds(JournalWithdrawn, row.fUUID)
+				return withdrawal != nil && withdrawal.Message == row.fMsg
+			})
+		})
+	}
 }
 
 // within fails t unless holds comes true within five seconds, a bound far past the milliseconds
