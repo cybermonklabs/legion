@@ -109,6 +109,7 @@ func seedHiddenConversation(t *testing.T, tour *routeTour, f *sightFixture) {
 		"GET /api/v2/me/marks/{kind}/{id} {id}":                                     f.hidden.issue,
 		"GET /api/v1/block-links ?":                                                 links,
 		"GET /api/v2/block-links ?":                                                 links,
+		"GET /api/v1/asks/open ?":                                                   url.Values{"project": {sightHidden}}.Encode(),
 	} {
 		f.walkValues[name] = value
 	}
@@ -385,6 +386,7 @@ func seedSeenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 		"GET /api/v1/issues/resolve ?":                                              url.Values{"ref": {"sight/walk#42"}}.Encode(),
 		"GET /api/v1/block-links ?":                                                 linked,
 		"GET /api/v2/block-links ?":                                                 linked,
+		"GET /api/v1/asks/open ?":                                                   url.Values{"project": {sightSeen}}.Encode(),
 	} {
 		f.seenValues[name] = value
 	}
