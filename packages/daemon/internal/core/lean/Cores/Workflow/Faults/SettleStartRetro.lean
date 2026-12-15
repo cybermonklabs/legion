@@ -18,13 +18,14 @@ def runOverRetroFirst (s : State) (r : OpenRun) (starting : Option StartPlace) :
 
 /-- `endOverRuns` with `runOverRetroFirst`. -/
 def endOverRuns (st : Stepping) (starting : Option StartPlace) : Stepping := Id.run do
+  let settled := st.effects.length
   let mut st := st
   let mut kept : List OpenRun := []
   for r in st.s.openRuns do
     if !runOverRetroFirst st.s r starting then
       kept := kept ++ [r]
       continue
-    if endedInStep st r then
+    if endedInStep st r settled then
       continue
     if r.entry > 0 then
       st := mootOwed st (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd
@@ -44,10 +45,10 @@ def settleStart (s : State) (at_ : Core.Time) (starting : StartPlace) : State ×
 /-- On `startState` the place starting again holds the tester's open retro: the rule ends it, with its owed task, and
 the fault ends only the implementer's run of Generation 2. -/
 theorem refutes :
-    ¬ ∀ (s : State) (t : Core.Time) (starting : StartPlace), (∀ r ∈ s.openRuns, r.generation ≠ 0) →
+    ¬ ∀ (s : State) (t : Core.Time) (starting : StartPlace),
       ∃ B, RunsEnded (some starting) { s, effects := [], «at» := t } B ∧ settleStart s t starting = (B.s, B.effects) := by
   intro h
-  obtain ⟨B, hB, hS⟩ := h startState 300 ⟨"a", 2⟩ (by decide)
+  obtain ⟨B, hB, hS⟩ := h startState 300 ⟨"a", 2⟩
   have h1 : (settleStart startState 300 ⟨"a", 2⟩).2.length = 1 := by decide +kernel
   have h2 : (runEnds startState [] (some ⟨"a", 2⟩)).1.length = 3 := by decide +kernel
   rw [hS, hB] at h1
