@@ -551,6 +551,9 @@ run_case_B() {
   spawn "$issue_root" architect
   from=$(stat -c %s "$evidence/logs/B_daemon_head.log")
   s3=$(token_of B S3)
+  # S3's model request stays open, so a take before the refusal has its answer still owed when the
+  # 7.3.0 pane ends and its line is redelivered on the relaunched pane.
+  delay "$s3" 60000
   helper watch-b --log "$evidence/logs/B_daemon_head.log" --from "$from" --claim "$token" --issue "$issue" --mark "$work" \
     --claude "$claude_bin" --plugin-live "$plugin_live" --plugin-next "$cdir/plugin.head" --plugin-kept "$cdir/plugin.legacy" \
     --envoy "$envoy_url" --envoy-auth-header "$work/envoy-auth-header" --dispatch "$dispatch_url" --user "$person" \
@@ -562,6 +565,7 @@ run_case_B() {
   until_true 600 "the pane to register on the head plugin" \
     claim_is "(.pluginContract == $head_contract) and (.state == \"ready\" or .state == \"idle\" or .state == \"working\") and (.session // \"\") != \"\""
   session=$(claim_json | jq -r .session)
+  delay "$s3" 0
   record gen-head
   pipe_pane gen-head
   until_true 120 "Dispatch to list the session $session" dispatch_knows "$session"
