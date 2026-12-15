@@ -1184,12 +1184,12 @@ func identifierRequestFactsOf(req identifierBuiltRequest, credential []string, a
 }
 
 // identifierJudgeOwnRows applies the table rule and the own-row rule to the rows of delta: a table
-// outside may changes no row, and each changed row is the request's own (identifierOwnRowsOf); a row
-// that is not holds no identifier of the request or its answer and is named by no own row: an extra
-// row, or a row on another resource. It calls each, where given, with every changed row of a table
-// in may. What the request's own credential wrote, whatever its answer (identifierOwnRequestTables:
-// the proof it spent, its token's last use), is held to that credential at the window's end
-// (identifierJudgeR4Window) and not judged again here.
+// outside may changes no row, and each changed row is the request's own
+// (identifierRequestOwnRows); a row that is not holds no identifier of the request or its answer
+// and is named by no own row: an extra row, or a row on another resource. It calls each, where
+// given, with every changed row of a table in may. What the request's own credential wrote,
+// whatever its answer (identifierOwnRequestTables: the proof it spent, its token's last use), is
+// held to that credential at the window's end (identifierJudgeR4Window) and not judged again here.
 func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta *identifierRequestEffectDelta, may []string, each func(table, rowName string, before, after map[string]any)) []string {
 	var problems []string
 	allowed := map[string]bool{}
@@ -1214,7 +1214,7 @@ func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta 
 			})
 		}
 	}
-	for i, own := range identifierOwnRowsOf(facts, rows) {
+	for i, own := range identifierRequestOwnRows(facts, rows) {
 		if !own {
 			problems = append(problems, rows[i].name+": holds no identifier of the request or its answer, and no own row names its primary key (an extra row, or a row on another resource)")
 		}
@@ -1232,12 +1232,12 @@ type identifierChangedRow struct {
 	before, after    map[string]any
 }
 
-// identifierOwnRowsOf marks each of rows, the changed rows of one window, that is the request's
+// identifierRequestOwnRows marks each of rows, the changed rows of one window, that is the request's
 // own: a row that holds, at any depth, an identifier of the request or its answer; then, to a fixed
 // point, a row each column of whose primary key holds a value that one own row holds as a resource
 // name (identifierJoinValues). A row joins from the own row that names it and never the other way,
 // so a row that only names an own row stays apart, and only this window's rows take part.
-func identifierOwnRowsOf(facts identifierRequestFacts, rows []identifierChangedRow) []bool {
+func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierChangedRow) []bool {
 	own := make([]bool, len(rows))
 	var named []map[string]bool
 	for i, row := range rows {
