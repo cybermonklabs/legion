@@ -2624,6 +2624,99 @@ func TestAStopWithdrawsACardQueuedAfterDispatchShowedItNotWithdrawn(t *testing.T
 	}
 }
 
+// A claude-envoy 7.3.0 card that Dispatch's record shows not withdrawn starts a turn, and a stop
+// of that turn comes while the card's own handover record is being made durable (stopRecording).
+// The stop withdraws the card as a saved line, identified by its envelope: the card is never
+// written, and once its withdrawn record, which names the card's Send, is durable, the card is
+// answered withdrawn. Where that record is durable before the stop's bound, the stop's answer names
+// the Send, which the plugin shows as a stop's withdrawal, and the bridge posts no reply of its
+// own. Where the journal holds the record past the bound, the stop is answered there naming
+// nothing, and the withdrawal is late: once the record is durable the bridge posts claude-envoy
+// 7.3.0's withdrawal reply, once, so the card never keeps Delivered. The card the relay offers twice
+// more, the relay's notice once it gives the card up, and the card offered after a restart are
+// each answered withdrawn, and Claude Code reads none of them. A head whose stop knows a Send only
+// by its line's message withdraws no card here and names nothing; one that withdraws the card late
+// without marking it late posts no reply; one that matches a withdrawal to a restored handover by
+// message alone hands the card over again after the restart.
+func TestAStopWhileACardsOwnHandoverIsRecordedWithdrawsTheCard(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the withdrawal is durable before the bound", true: "the journal holds the withdrawal past the bound"}[late], func(t *testing.T) {
+			held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}
+			files, clock := &journalFiles{}, &stopClock{}
+			files.holdSyncs(t)
+			holding(files, false)
+			r := cancelRig(t, clock, func(cfg *Config) { cfg.Held, cfg.journalFile = held, files.open })
+			t.Cleanup(func() { freeHeldSyncs(files) })
+			w := r.idleWatch()
+			card := releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card must not run"))
+			cards := r.dialInbox()
+			holding(files, true)
+			cards.writeLine(card)
+			handover := heldSyncWithin(t, r, files, JournalHandover, heldTag(releasedCardEvent))
+			turn := w.turnState("watch", true)
+			r.expect("agent_start", nil)
+			stop := r.requestStop("stop", turn)
+			r.logged("stop stop withdraws Envoy delivery " + releasedCardEvent + ", whose handover record the journal has not made durable")
+			handover.free()
+			reply := heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: "withdrawn by a stop of turn " + turn}
+			if late {
+				withdrawal := heldSyncWithin(t, r, files, JournalWithdrawn, heldTag(releasedCardEvent))
+				clock.raise(turnStopTimeout)
+				stop.stopAnswer("stop", "stopped")
+				cards.noAnswer()
+				withdrawal.free()
+			}
+			freeHeldSyncs(files)
+			if !late {
+				stop.stopAnswer("stop", "stopped", releasedCardMessage)
+			}
+			r.expect("agent_end", nil)
+			if withdrawal := r.journalHolds(JournalWithdrawn, heldTag(releasedCardEvent)); withdrawal == nil || withdrawal.Message != releasedCardMessage {
+				t.Fatalf("the card's withdrawn record is %+v, want one naming its Send %s:\n%+v", withdrawal, releasedCardMessage, r.journal())
+			}
+			cards.withdrawnAnswer(releasedCardEvent)
+			if late {
+				repliedOnce(t, held, reply)
+			} else if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return slices.Contains(held.taken(), reply) }) {
+				t.Fatalf("the bridge posted a withdrawal the stop's answer named: %+v", held.taken())
+			}
+			for range 2 {
+				cards.writeLine(card)
+				cards.withdrawnAnswer(releasedCardEvent)
+			}
+			cards.writeLine(releasedNoticeLine(releasedNoticeID, releasedNotice(releasedCardEvent, "say the card must not run", "the Legion inbox withdrew "+releasedCardEvent)))
+			cards.withdrawnAnswer(releasedNoticeID)
+			r.quiet()
+			r.expectInterrupts(0)
+			again := r.restarted()
+			offered := again.dialInbox()
+			offered.writeLine(card)
+			offered.withdrawnAnswer(releasedCardEvent)
+			again.quiet()
+			if read := claudeRead(r.recorded()) + claudeRead(again.recorded()); strings.Contains(read, "must not run") || strings.Contains(read, "message not shown") {
+				t.Fatalf("Claude Code read the withdrawn card's Send:\n%s", read)
+			}
+		})
+	}
+}
+
+// repliedOnce fails t unless held takes reply, the bridge's post of a claude-envoy 7.3.0 Send's
+// withdrawal that no stop's answer named, within five seconds, and takes no other post of that
+// Send's withdrawal after it. The reply shows the card the bridge's withdrawal, with the stop's
+// words (withdrawalReply); a card with none keeps Delivered until the bridge next starts.
+func repliedOnce(t *testing.T, held *fakeHeld, reply heldCall) {
+	t.Helper()
+	replies := func() []heldCall {
+		return slices.DeleteFunc(held.taken(), func(c heldCall) bool { return c.method != reply.method || c.message != reply.message })
+	}
+	if !testwait.Holds(5*time.Second, 5*time.Millisecond, func() bool { return len(replies()) > 0 }) {
+		t.Fatalf("the withdrawal of %s, which no stop's answer named, was never posted to Dispatch: %+v", reply.message, held.taken())
+	}
+	if got := replies(); got[0] != reply || testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return len(replies()) > 1 }) {
+		t.Fatalf("the withdrawal of %s was posted as %+v, want %+v once", reply.message, replies(), reply)
+	}
+}
+
 // After a restart, before any read of the transcript has succeeded, a stop of the turn running
 // does not withdraw a claude-envoy 7.3.0 card of a Send the bridge holds no attempt of, held on
 // Dispatch's read or queued once read: Claude Code may have run that Send before the restart. The

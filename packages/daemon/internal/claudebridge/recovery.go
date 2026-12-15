@@ -55,9 +55,11 @@ import (
 // attemptState is what the durable journal holds of one attempt, and what the restart decided:
 // outcome, and decided once the record of a taken outcome is durable. held is the record of its
 // line saved behind undecided input (JournalHeld). decidedTaken is a restart's decided record of
-// its take, stopTarget the record of a stop that targeted it (JournalStopTarget), and marked
+// its take, stopTarget the record of a stop that targeted it (JournalStopTarget), marked
 // whether an owed or undecided record marks it, so that its client holds it until a settled or
-// refused receipts line (receiptsOwed).
+// refused receipts line (receiptsOwed), and withdrawn whether a withdrawn record names the attempt
+// itself: claude-envoy 7.3.0's card names its Send only in its envelope, so its handover names no
+// message a withdrawal of that Send could match (recoverAttempt).
 type attemptState struct {
 	handover     *JournalRecord
 	held         *JournalRecord
@@ -68,6 +70,7 @@ type attemptState struct {
 	refused      int
 	marked       bool
 	output       bool
+	withdrawn    bool
 	outcome      string
 	decided      bool
 }
@@ -134,6 +137,9 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 				b.withdrawnSends = make(map[string]string)
 			}
 			b.withdrawnSends[r.Message] = r.Reason
+			if r.UUID != "" {
+				b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).withdrawn = true
+			}
 			if _, kept := b.refused[r.ID]; !kept {
 				b.refusedLine(delivery{id: r.ID, uuid: r.UUID, message: r.Message}, false)
 			}
@@ -457,7 +463,7 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 	forwarded, _ := b.journal.ResponseSince(h.CaptureID, h.Seq)
 	_, withdrawn := b.withdrawnSends[h.Message]
 	switch {
-	case withdrawn && h.Message != "" && !s.taken:
+	case (withdrawn && h.Message != "" || s.withdrawn) && !s.taken:
 		b.log.Printf("the restart hands attempt %s over no more: the journal holds that a stop withdrew its Send", a.UUID)
 		s.outcome = recoveredWithdrawn
 	case readErr != nil:
