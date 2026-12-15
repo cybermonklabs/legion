@@ -9,6 +9,16 @@ tasks, one id"); `plan_tasks` is keyed by `(issue, generation, task)` (migration
 (`corerun/workflowcore/generation_test.go`, `TestLoadOnlyIncludesTasksOfTheCurrentGeneration`). -/
 def DistinctTasks (s : State) : Prop := (s.tasks.map (·.id)).Nodup
 
+/-- The input rule that a task, a role and an entry above 0 name one run of the issue: entries are per role and
+never repeat on an issue across generations. LEGION mints a role's entry one above the highest of its runs and of
+`Entries` (`step.go:475`); the runner loads `Entries` as each worker role's highest entry over its runs of every
+generation (`corerun/workflowcore/doc.go:46-47` on `infra-3570/co-b` `234f0bda`); and
+`TestAnEntryGoesOnFromTheHighestAnEarlierGenerationLeft` (`entries_test.go:20`) checks it. A run's end therefore
+withdraws, by its task, role and entry, the obligation of that run alone (`Workflow.RunEnded`). -/
+def RunEntryNamesRun (s : State) : Prop :=
+  ∀ r₁ ∈ s.openRuns, ∀ r₂ ∈ s.openRuns, 0 < r₁.entry → r₁.task = r₂.task → r₁.role = r₂.role →
+    r₁.entry = r₂.entry → r₁ = r₂
+
 /-- A task's identity and line come from the input, unless its line is empty. -/
 def Linked (s : State) (t : Task) : Prop :=
   t.line = [] ∨ ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line
