@@ -1083,9 +1083,9 @@ func (e *Engine) suspendAfterRetros(ctx context.Context, tx pgx.Tx, root record.
 // stopWakeAfterRetros queues, for a retro's wake of root's architect, root's close_tree row for the
 // hour after the end of the last retro after a close of its tree (queueAfterRetros), where root
 // has left the workflow, as each caller knows, and no retro of the tree is open (open): that row
-// suspends the architect of a parked tree (suspendAfterRetros) and closes a closed tree again
-// (closeAfterRetros). The end of that retro queued no row where the tree ran then, where the end
-// suspended the architect of a parked tree, or where the tree's close applied after the end
+// suspends the architect if the tree's close has not applied (suspendAfterRetros), and closes the
+// tree again if it has (closeAfterRetros). The end of that retro queued no row where the tree ran
+// then, where the end suspended the architect of a parked tree, or where the close applied after it
 // (closeTreeAfterRetros), and the wake would bring the architect back with nothing left to stop
 // it. While a retro of the tree is open, its end decides (stopTreeAfterRetro).
 func (e *Engine) stopWakeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Issue, open []record.RunRetro) error {
@@ -1159,10 +1159,6 @@ func (e *Engine) stopWakeAtParkBeforeClose(ctx context.Context, tx pgx.Tx, root 
 // the later one's, so each end of the tree's last open retro closes the tree once. A close that
 // comes before its hour has passed, as the engine's clock reads it, waits for it.
 func (e *Engine) closeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Issue, ended time.Time) (intake.Result, error) {
-	closed, err := e.store.Processed(ctx, tx, "outbox", CloseTreeEventID(root.Key, root.Generation))
-	if err != nil || !closed {
-		return intake.Result{}, err
-	}
 	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Tree)
 	if err != nil || len(open) > 0 {
 		return intake.Result{}, err

@@ -153,10 +153,11 @@ func (e *Engine) cutoverStoppedMerger(ctx context.Context, tx pgx.Tx, owner susp
 	if owner.scope.at() != phase.Merging || owner.run.Claim.SuspendedBy != supervise.SuspendedByReleased {
 		return false, nil
 	}
-	pr, ran, err := runPullRequestRow(ctx, e.store, tx, owner.scope)
-	if err == nil && !ran {
-		pr, err = e.store.MergePullRequestRow(ctx, tx, issue.Key)
-	}
+	// The merger's pull request is its own task's, read by the scope's run or, before its run, its
+	// task's own row (scopePullRequestRowIn), not the issue's last merge: a plan of several
+	// top-level tasks that each merge by themselves has one merger per task, and the cutover left
+	// each stopped on its own open pull request.
+	pr, err := scopePullRequestRowIn(ctx, e.store, tx, owner.scope)
 	if err != nil || pr == nil || pr.State != record.PullRequestOpen {
 		return false, err
 	}

@@ -22,19 +22,21 @@
 --     after a close of a tree that closed before this release still finds that close applied and
 --     closes what it left.
 --
--- step_run_witness read issues.linger_until; it reads the root's phase instead. The daemon no
--- longer calls it (only 20261117064152's roll forward does, which a rollback past that migration
--- runs again), and it is kept for that history.
+-- step_run_witness read issues.linger_until; it reads the root's phase instead, keeping the key
+-- `lingers` its one reader (20261117064152's roll forward) reads: that reader runs again on a
+-- rollback past that migration, and the daemon no longer calls it otherwise, so the key stays for
+-- that history.
 --
 -- There is no down file. The way back is the transaction that ends this header, its last
 -- paragraph (migrations.WayBack). Run it with every project's daemon on that database stopped, in
 -- a rollback to a release that does not hold this migration, through
 -- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1. It puts back
 -- issues.linger_until, empty, and the handovers table, empty, which the release before reads and
--- which 20261117064152 reads when a rollback past it runs it again. A root at phase done whose
--- close this release queued and has not applied gets a linger that ends at the rollback, so the
--- release before closes that tree when its row runs, as its own expiry would have; every other
--- root that left the workflow reads as a tree whose linger ended. It writes the close rows,
+-- which 20261117064152 reads when a rollback past it runs it again. Every root at phase done that
+-- the operator does not hold gets a linger that ends at the rollback, so the release before reads
+-- it as a tree that left the workflow — parked or closed — and closes or keeps it as its own
+-- expired linger would have; a root the operator holds keeps linger_until NULL, since the workflow
+-- records nothing of such a tree. It writes the close rows,
 -- the tree closes and workspace removals and the processed closes back in the release before's
 -- words, and step_run_witness and outbox_project_kind_due as that release wrote them, and deletes
 -- this migration's schema_version row, so the roll forward applies this file again. The deleted
@@ -51,7 +53,9 @@
 -- );
 -- update issues root set linger_until = now()
 --   where root.key = root.tree and root.phase = 'done' and root.linger_until is null
---     and exists (select 1 from outbox o where o.issue = root.key and o.kind = 'close_tree');
+--     and not exists (select 1 from tree_lifecycles l
+--       where l.project = regexp_replace(lower(root.project), '[^a-z0-9]', '', 'g')
+--       and l.tree = root.tree and l.authority = 'operator' and l.cleanup_confirmed_at is null);
 -- update outbox set kind = 'linger_close' where kind = 'close_tree';
 -- update outbox set payload = (payload - 'treeClose') || jsonb_build_object('linger', payload -> 'treeClose')
 --   where kind in ('supervise', 'workspace_remove') and payload ? 'treeClose';
@@ -99,7 +103,7 @@ create or replace function step_run_witness(issue_key text, tree_key text) retur
     'pass', (select p.pass from phases p where p.issue = i.key and p.role = 'implementer'),
     'entries', (select jsonb_object_agg(p.role, p.entry) from phases p where p.issue = i.key),
     'root_generation', root.tree_generation,
-    'left', root.phase = 'done')
+    'lingers', coalesce(root.phase = 'done', false))
   from issues i left join issues root on root.key = tree_key
   where i.key = issue_key
 $$;

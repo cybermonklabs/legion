@@ -161,6 +161,13 @@ func (e *Engine) leaveFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		_, effects := treerule.RootLeave(treerule.Root{Left: left}, treerule.Leave{Status: status})
 		if !effects.SuspendTree {
+			// The operator's tree shares the root's claim tokens and workspace names.
+			if held, err := record.OperatorHoldsTree(ctx, e.store, tx, issue); err != nil || held {
+				if err != nil {
+					return err
+				}
+				return e.leaveUnderOperator(ctx, tx, issue, status)
+			}
 			// A parked root's later done is its close, and owes its run's retro as any close does
 			// (retroAtClose): its claims stand as the park left them, and the retro's start resumes
 			// its agent.
@@ -177,7 +184,7 @@ func (e *Engine) leaveFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 			if err != nil {
 				return err
 			}
-			if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), ""); err != nil {
+			if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent()); err != nil {
 				return err
 			}
 			if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
@@ -268,38 +275,42 @@ func (e *Engine) leaveFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 	if status == "done" {
 		op = "issue_close"
 	}
-	// The close spares the claims that still work the issue after it: the retro agents it keeps
-	// (keptRetroAgents), which are the agent of the retro the close starts or keeps and the agent of
-	// a retro after an earlier close that is still open, and the claim the looks of a merged child's
-	// production check run on, where its close opens that check or records a wait for one
-	// (checkWorker of the check openCheck opens now: the claim of the run of the checking role on the
-	// task that merges, else that role's own claim, which the check's start runs under; none for a
-	// key that names no claim). A spared retro agent holds the pod.
-	// The checking role's claim holds it while the child's check of this generation of any of its
-	// merges is still to open or open, or while a check waits for its base to merge; checks that
-	// closed already, as ones that closed while the child waited in verifying, closed the checking
-	// role's claim and deleted nothing of the pod, so the close writes the one IssueSuspend (podFree).
+	// Retros and production checks can still need their workers after the issue leaves.
+	// An open or owed check keeps the pod until it completes; an already closed check does not.
 	retro, err := e.keptRetroAgents(ctx, tx, issue, plan)
 	if err != nil {
 		return err
 	}
 	podFree := len(retro) == 0
-	var checking claim.Token
+	var checkings []claim.Token
 	checked := slices.ContainsFunc(paths, func(path stackedCheckPath) bool { return path.carrier != nil || path.waitFor != "" })
 	if checked && e.checkRole() != "" {
 		checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}
-		task, err := e.mergingTask(ctx, tx, issue)
-		if err != nil {
-			return err
+		// Each merge opens a check on its own task, which can have a distinct checking worker.
+		for at, path := range paths {
+			if path.carrier == nil && path.waitFor == "" {
+				continue
+			}
+			task := merges[at].Task
+			if task == "" {
+				task, err = e.mergingTask(ctx, tx, issue)
+				if err != nil {
+					return err
+				}
+			}
+			next := record.ProductionCheck{Role: e.checkRole(), Generation: issue.Generation, Task: task}
+			token, err := checkWorker(ctx, e.store, tx, issue, next)
+			if err != nil {
+				return err
+			}
+			if token != "" {
+				checkings = append(checkings, token)
+			}
 		}
-		next := record.ProductionCheck{Role: e.checkRole(), Generation: issue.Generation, Task: task}
-		if checking, err = checkWorker(ctx, e.store, tx, issue, next); err != nil {
-			return err
-		}
-		if checking != "" {
+		if len(checkings) > 0 {
 			podFree = podFree && !slices.ContainsFunc(checks, record.ProductionCheck.Open)
 			for _, path := range paths {
 				if path.carrier == nil {
@@ -313,11 +324,14 @@ func (e *Engine) leaveFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 			}
 		}
 	}
-	spared := spareClaim(slices.Clone(retro), checking)
+	spared := slices.Clone(retro)
+	for _, token := range checkings {
+		spared = spareClaim(spared, token)
+	}
 	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
 		return err
 	}
-	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking); err != nil {
+	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checkings...); err != nil {
 		return err
 	}
 	if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
@@ -1069,7 +1083,7 @@ func (e *Engine) suspendTree(ctx context.Context, tx pgx.Tx, root record.Issue, 
 			return err
 		}
 	}
-	if err := e.tellKeptTurns(ctx, tx, root, status, by, rootRetros, plan.runningAgent(), ""); err != nil {
+	if err := e.tellKeptTurns(ctx, tx, root, status, by, rootRetros, plan.runningAgent()); err != nil {
 		return err
 	}
 	for _, worker := range spared[root.Key] {
@@ -1101,9 +1115,8 @@ func (e *Engine) queueTreeClose(ctx context.Context, tx pgx.Tx, root record.Issu
 // ended its last look (its bound plus the look bound), rolls back unapplied, and its row runs again
 // then — or sooner, since the close of the tree's last open check the close waits on re-arms the
 // row (closeCheck). It waits only on the checks of members that did not run again since the check
-// opened (checksTheCloseWaitsOn). A root a person parked or reopened since its done closes nothing,
-// and the fact of its close stays unspent, so the close its next done queues under the same event
-// applies.
+// opened (checksTheCloseWaitsOn). An initial close of a root parked before it ran stays unspent,
+// so the close its next done queues under the same event applies.
 //
 // An open retro after a close holds no other issue (P8 of dispatch://INFRA-5602, as its architect
 // ruled in dispatch://INFRA-5602/comment/cb340baf-4cb2-4c11-8ae2-801e623daa5e): the retro moves
@@ -1119,20 +1132,32 @@ func (e *Engine) queueTreeClose(ctx context.Context, tx pgx.Tx, root record.Issu
 // the root architect is still owed, queues that close for the hour after the tree's last retro
 // ended (stopOwedWakeAfterRetros): the wake's start reopens the lifecycle after this close.
 //
-// A fact naming RetrosEnded of a root a person parked is the stop of the root architect a retro's
-// wake brought back in that tree (suspendAfterRetros). It waits on no check: it removes no
-// workspace and retires no claim, since the park keeps them for the root's return, and it leaves
-// the root's pod to an open check of the root (suspendRootPod).
+// A fact naming RetrosEnded suspends the woken architect if the tree's close has not applied.
+// If that close applied, the fact finishes the close even if the root was parked afterwards.
 func (e *Engine) closeTree(ctx context.Context, tx pgx.Tx, fact intake.CloseTree) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || !issue.LeftAt(fact.Generation) {
 		return intake.Result{}, err
 	}
-	if fact.RetrosEnded != nil && issue.Status != record.DoneStatus {
-		return e.suspendAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)
-	}
-	if issue.Status != record.DoneStatus {
+	// A retros-ended close is routed by whether the tree's close applied, not by the root's current
+	// status: the root the close took out can be parked or set back to an in-workflow status by the
+	// time this row runs. The original close (RetrosEnded nil) of a root parked before it ran stays
+	// unspent, as the park's rule says; its next done queues the close again under the same event.
+	if fact.RetrosEnded == nil && issue.Status != record.DoneStatus {
 		return intake.Result{Unspent: true}, nil
+	}
+	if fact.RetrosEnded != nil {
+		applied, err := e.store.Processed(ctx, tx, "outbox", CloseTreeEventID(issue.Key, issue.Generation))
+		if err != nil {
+			return intake.Result{}, err
+		}
+		// The tree's close never applied — a person parked the root before it ran — so the row
+		// suspends the architect a retro's wake brought back, and the park keeps the tree's claims
+		// and workspaces for the root's return (suspendAfterRetros). Where the close applied, the row
+		// finishes that close below (closeAfterRetros), even where the root has parked since.
+		if !applied {
+			return e.suspendAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)
+		}
 	}
 	open, err := e.checksTheCloseWaitsOn(ctx, tx, issue.Tree)
 	if err != nil {

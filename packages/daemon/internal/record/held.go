@@ -325,9 +325,8 @@ func retroHeldBy(issue Issue, facts LineFacts) []string {
 // The state and the controller's tick both read it, over the same candidates and the same facts,
 // so one issue reads one word wherever it is read.
 //
-// Status is the daemon's own status field throughout, never DispatchStatus: it is what
-// OutOfWorkflow reads, so a word that says a tree is closed or parked and a release that acts on
-// it agree.
+// Status is the daemon's own status field throughout, never DispatchStatus. A phase-done root
+// holds its tree out of the workflow even if its status changes before re-admission.
 func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	root, recorded := facts.treeRoot(issue.Tree)
 	// Each of these is read where its own word is, and not before it: the ancestry scan and the
@@ -337,7 +336,8 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	case recorded && (root.Status == DoneStatus ||
 		(!claim.IsTreeRoot(issue.Key, issue.Tree) && reopensAtPromotion(root, facts.Facts))):
 		return HeldTreeClosed, []string{issue.Tree}
-	case recorded && OutOfWorkflow(root.Status):
+	// A status change alone does not re-admit a root whose phase is done.
+	case recorded && (OutOfWorkflow(root.Status) || root.Left()):
 		return HeldTreeParked, []string{issue.Tree}
 	case claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.HandedOver:
 		return HeldLabelOff, nil

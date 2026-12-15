@@ -346,9 +346,9 @@ func (s *Store) TreeLive(ctx context.Context, project, tree string) (bool, error
 // is anybody's to delete. It belongs to the tree its record names only while the issue is in that
 // tree or can still be admitted into it: while that tree's lifecycle is open or releasing (its
 // cleanup not confirmed), or, for a tree that has never had a lifecycle, while the issue waits in
-// admission's line (todo, handed to Legion, its own root: record.Waiting) or stands parked after it
-// left that line (its phase done, its status out of the workflow but not done), the point at which
-// a root's own close would release it.
+// admission's line (todo, handed to Legion, its own root: record.Waiting) or has left that line
+// (its phase done, its status anything but done — parked out of the workflow, or set back to an
+// in-workflow status before re-admission), the point at which a root's own close would release it.
 //
 // So a carried child that leaves the line before admission opens its tree — set to backlog,
 // icebox or triage, or its label taken off — keeps its Sandbox until it comes back or closes, and a
