@@ -235,11 +235,8 @@ func legionIssueStateOf(key string, current legion.IssueCurrent) *legionIssueSta
 
 // holdLegionIssueToSight holds state, read from the daemon's admission block and wait, to what
 // ctx's viewer sees: a blocker key of an issue of a project the viewer does not see, or of no
-// issue, is dropped from blocked_by and needs (seenIssueKeys); a wait on an ask the viewer does
-// not see is none; and the place in the waiting line is none, since the line is the daemon's whole
-// line, which can hold issues of projects the viewer does not see, and its place and length would
-// count them. A daemon runs issues of more than one project and names them alike, so every one of
-// these is read against the viewer rather than against the issue's own project. A
+// issue, is dropped from blocked_by and needs (seenIssueKeys), and a wait on an ask the viewer does
+// not see is none, since a daemon runs issues of more than one project and names them alike. A
 // viewer that sees every row, and a nil state, are left as they are.
 func holdLegionIssueToSight(ctx context.Context, q store.Queryer, state *legionIssueState) error {
 	if state == nil || !viewerHidesRows(ctx) {
@@ -249,7 +246,7 @@ func holdLegionIssueToSight(ctx context.Context, q store.Queryer, state *legionI
 	if err != nil {
 		return err
 	}
-	state.BlockedBy, state.Needs, state.WaitingLine = seen, seen, nil
+	state.BlockedBy, state.Needs = seen, seen
 	if state.WaitingOn != nil && state.WaitingOn.Ask != "" {
 		sees, err := askSeen(ctx, q, state.WaitingOn.Ask)
 		if err != nil {
