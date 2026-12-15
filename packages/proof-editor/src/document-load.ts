@@ -1,6 +1,6 @@
 import { prosePluginsCtx } from "@milkdown/core";
 import type { Ctx } from "@milkdown/kit/ctx";
-import { history } from "@milkdown/kit/prose/history";
+import { history, redoDepth, undoDepth } from "@milkdown/kit/prose/history";
 import type { Fragment } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { historyProviderConfig } from "@milkdown/plugin-history";
@@ -20,9 +20,12 @@ export interface DocumentLoadOptions {
  * Empties `view`'s local undo history. prosemirror-history keeps no way to clear its state, and a
  * `reconfigure` that names a new history plugin keeps the old plugin's state under the shared
  * key, so the plugin leaves the state in one reconfigure and a new one comes back in another, at
- * its place in the editor's plugins and in `prosePluginsCtx`.
+ * its place in the editor's plugins and in `prosePluginsCtx`. Each reconfigure remakes every
+ * plugin view, so a history with no step to undo or redo stays: its next edit starts a step of its
+ * own, as in a new one.
  */
 function emptyLocalHistory(ctx: Ctx, view: EditorView): void {
+  if (undoDepth(view.state) === 0 && redoDepth(view.state) === 0) return;
   const old = view.state.plugins.find((plugin) => plugin.spec.key === HISTORY_KEY);
   if (old === undefined) return;
   const fresh = history(ctx.get(historyProviderConfig.key));

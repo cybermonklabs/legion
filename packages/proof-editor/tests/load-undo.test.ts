@@ -97,6 +97,22 @@ test("after a newer load, an undo of an edit over the whole text keeps the newer
   );
 });
 
+// Emptying a history takes its plugin out of the editor and puts a new one back, and every plugin
+// view is remade with it; a host that loads text after text, with no edit between, pays nothing.
+test("a load into an editor with nothing to undo or redo keeps the editor's plugins", async () => {
+  await withMarksEditor(
+    "",
+    ({ handle, view }) => {
+      handle.setMarkdown("Older text.\n");
+      const plugins = view.state.plugins;
+      handle.setMarkdown("Newer text.\n");
+      handle.setDocumentJSON(view.state.doc.toJSON() as never);
+      expect(view.state.plugins).toBe(plugins);
+    },
+    { proofMarks: false }
+  );
+});
+
 test("in an editor with shared undo, an undo after a load keeps the loaded text", async () => {
   await withMarksEditor(
     "Seeded text.",
