@@ -757,8 +757,7 @@ GROUPS = [
         "TestAParentIsDoneOnlyWhenEachChildIsDone",
         "TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPark",
         "TestAPastTimeKeywordSearchFindsTheTextThen",
-        # In group 2: the leg of ci-job-envoy-go-race-api.yaml whose targets hold api_group2_test
-        # alone installs the PostgreSQL 18 client this restore test runs.
+        # In group 2 (api_group2_test): this restore test runs the PostgreSQL 18 client.
         "TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce",
         "TestAPastTimeSearchFindsOtherDocumentsPastOneLongDocumentsWindows",
         "TestAPastTimeStatementReadsNoShadowedTableDirectly",

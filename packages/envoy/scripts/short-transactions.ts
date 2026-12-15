@@ -4630,7 +4630,7 @@ const HOLDS: Record<
   // The Legion observations' lock (legion.ObservationsLockKey, 6901, and 0), the same in the
   // baseline build, 605c67fb.
   observations: advisoryHold("6901, 0", false),
-  // A pull request's head link read lock (delivery.headLinkReadKey): the hashtextextended of
+  // A pull request's head link read lock (refs.PullRequestHeadKey): the hashtextextended of
   // `pull-request-link-read:<repo>#<number>`, the repository lowercased, the same in the baseline
   // build, 605c67fb.
   "head-link-read": advisoryHold("hashtextextended($1::text, 0)", true),

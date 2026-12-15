@@ -56,9 +56,9 @@ func TestTheHeadLinkReadWaitsStayOutsideTheirTransactions(t *testing.T) {
 }
 
 // heldHeadLinkRead is the head link read lock of repo#number as this test's holder takes it: the
-// key headLinkReadLockKey hashes, spelled here so the test reads the same lock whatever spelling
-// the code under test takes it in. The waiter's statement is not checked, only that it waits on no
-// transaction of its own.
+// key refs.PullRequestHeadLockKey hashes, spelled here so the test reads the same lock whatever
+// spelling the code under test takes it in. The waiter's statement is not checked, only that it
+// waits on no transaction of its own.
 func heldHeadLinkRead(repo string, number int64) storetest.HeldWaitLock {
 	return storetest.HeldWaitLock{
 		Take: func(ctx context.Context, tx pgx.Tx) error {

@@ -325,10 +325,10 @@ func markHeadNotStored(err error) error {
 // the issue it is written to credit - where the build before this one takes them too, after the
 // head link read's lock and the head row (writeHeadAttributionAndLinkRead), and the head link
 // read's lock where that build takes it, after the delivery's claim. It tries each advisory lock
-// there (tryHeadLinkRead, store.TryOwnerLocks). Beside an earlier build it also tries the owners'
-// rows at the same place. When another transaction holds a lock it rolls back before waiting:
-// passHeld waits for a busy advisory key, and store.WaitForOwnerRows waits for a busy row in
-// bounded implicit transactions, one row at a time. It then writes again from the head it was
+// there (refs.TryPullRequestHeadLock, store.TryOwnerLocks). Beside an earlier build it also tries
+// the owners' rows at the same place. When another transaction holds a lock it rolls back before
+// waiting: passHeld waits for a busy advisory key, and store.WaitForOwnerRows waits for a busy row
+// in bounded implicit transactions, one row at a time. It then writes again from the head it was
 // given, for as long as ctx lets it. Every retry gives up its place in the queue. It keeps the
 // order of the head row's other writers, including the earlier build, and never waits while
 // taking a new lock out of that order, so a rolling release adds no edge a cycle could close.
@@ -430,11 +430,11 @@ func upsertPullRequestHeadOnce(ctx context.Context, pool *store.Pool, broker *ev
 	// The head link read's lock, after the delivery's claim as every build takes it, tried rather
 	// than waited for: a holder sends the write back to wait for it outside (headWriteBusy).
 	var linked bool
-	if err := tx.QueryRow(ctx, tryHeadLinkRead, head.Repo, int64(head.Number)).Scan(&linked); err != nil {
+	if err := tx.QueryRow(ctx, refs.TryPullRequestHeadLock, head.Repo, int64(head.Number)).Scan(&linked); err != nil {
 		return markHeadNotStored(err)
 	}
 	if !linked {
-		key := headLinkReadKey(head.Repo, int64(head.Number))
+		key := refs.PullRequestHeadKey(head.Repo, int64(head.Number))
 		held := store.HoldKeys(key)
 		return markHeadNotStored(headWriteBusy{held: &held, what: key.What})
 	}
@@ -808,33 +808,6 @@ const insertHeadForAttribution = `
 	insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
 		event_at, checked_at, attribution_rule)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (repo, number) do nothing`
-
-// The head write and the park use the same transaction advisory lock even when no head or
-// owed row exists. Hash the lowercased repository and number in a namespace reserved for this
-// lock, as lockDeployProgram does for deploys. Read in a statement after taking it. Neither
-// waits for it inside its transaction: the head write tries it there (tryHeadLinkRead), and the
-// park holds it before its transaction begins (parkLinkReads), each waiting for it outside one
-// (headLinkReadKey).
-const headLinkReadLockKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
-
-// headLinkReadOf is headLinkReadLockKey for the pull request $1#$2 ($2 a bigint).
-const headLinkReadOf = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || $2::bigint::text, 0)`
-
-// tryHeadLinkRead tries the head link read's lock of $1#$2 for the rest of its transaction, and
-// answers whether it took it.
-const tryHeadLinkRead = `select pg_try_advisory_xact_lock(` + headLinkReadOf + `)`
-
-// headLinkReadKey is the head link read's lock of repo#number as a hold takes it, waited for
-// outside any transaction (store.Pool.BeginHolding) by a head write or a park that found it held.
-func headLinkReadKey(repo string, number int64) store.AdvisoryKey {
-	return store.AdvisoryKey{
-		What:    fmt.Sprintf("the head link read lock of %s#%d", repo, number),
-		Session: `select pg_advisory_lock(` + headLinkReadOf + `)`,
-		Xact:    `select pg_advisory_xact_lock(` + headLinkReadOf + `)`,
-		Unlock:  `select pg_advisory_unlock(` + headLinkReadOf + `)`,
-		Args:    []any{repo, number},
-	}
-}
 
 // A head in either state lets the window settle an owed read.
 const linkReadHeadState = `h.state in ('open', 'merged')`

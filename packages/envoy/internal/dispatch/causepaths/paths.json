@@ -466,7 +466,7 @@
     },
     {
       "id": "head-link-read-lock",
-      "title": "a pull request's head link read lock (delivery.headLinkReadLockKey: lockParkableLinkReads inside the park at the base, the head's headLinkReadKey hold)",
+      "title": "a pull request's head link read lock (refs.PullRequestHeadLockKey: lockParkableLinkReads inside the park at the base, the head's refs.PullRequestHeadKey hold)",
       "role": "moved-wait",
       "wait": "head-link-read",
       "kinds": [],
@@ -475,14 +475,14 @@
     },
     {
       "id": "post-budget-lock",
-      "title": "an installation's check-write budget lock (mergewindow.postBudgetKey: inside the reservation at the base, the head's hold)",
+      "title": "an installation's check-write budget lock (mergewindow.postBudgetKey: inside the reservation at the base, the head's hold in reserveCheckWrite for the window's posts and the merge bot's)",
       "role": "moved-wait",
       "wait": "merge-window",
       "kinds": [],
       "statements": [
         "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*\\$1\\s*,\\s*hashtext\\s*\\(\\s*\\$2\\s*\\)\\s*\\)"
       ],
-      "frames": ["mergewindow.Evaluator.reservePost"],
+      "frames": ["mergewindow.Evaluator.reservePost", "mergewindow.reserveCheckWrite"],
       "note": "Spelled as the queue and copy locks are in the base, ($1, hashtext($2)), whose paths take the statement first by its text; the first key, \"MWRT\", tells them apart in pg_locks, and the lock-wait phase's waiters take this path by the lock their holder held."
     },
     {
@@ -778,7 +778,7 @@
       "mergebotstore.Store.RecordGroup",
       "mergebotstore.Store.RecordOutcomes",
       "mergebotstore.Store.RecordRunCause",
-      "mergewindow.Evaluator.reservePost",
+      "mergewindow.reserveCheckWrite",
       "outbox.inHolderTransactionOnce",
       "outbox.mentionComment.settleAbandonedOnce",
       "prclose.Closer.recordCloseOnce",

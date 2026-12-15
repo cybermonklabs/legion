@@ -18,7 +18,7 @@ import (
 // heldInstallation is the installation whose check-write budget the rows below hold.
 const heldInstallation = "installation-held"
 
-// reservation is what reservePost answered.
+// reservation is what reservePost or ReserveCheckWrite answered.
 type reservation struct {
 	id  int64
 	due time.Time
@@ -80,69 +80,85 @@ func TestAPostReservationUnderContentionWaitsOutsideItsWritingTransaction(t *tes
 }
 
 // TestAPostReservationCancelledWhileItWaitsHoldsNothing cancels a reservation while its backend,
-// the one connection of its pool, waits for the held budget lock: it answers the cancellation,
-// reserves nothing, holds no advisory lock, gives its connection back, and once the holder lets go
-// no session holds the lock.
+// the one connection of its pool, waits for the held budget lock, for each caller of
+// reserveCheckWrite: the window's post (reservePost) and the merge bot's (ReserveCheckWrite). It
+// answers the cancellation, reserves nothing, holds no advisory lock, gives its connection back,
+// and once the holder lets go no session holds the lock.
 func TestAPostReservationCancelledWhileItWaitsHoldsNothing(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	config := database.Pool.Config()
-	config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-	opened, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testcleanup.Add(t, opened.Close)
-	pool := store.NewPool(opened)
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid := conn.Conn().PgConn().PID()
-	conn.Release()
-	e := &Evaluator{Pool: pool}
-	key := postBudgetKey(heldInstallation)
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Rollback(ctx)
-	if _, err := holder.Exec(ctx, key.Xact, key.Args...); err != nil {
-		t.Fatalf("hold the budget lock: %v", err)
-	}
-	waiting, cancel := context.WithCancel(ctx)
-	defer cancel()
-	answered := make(chan reservation, 1)
-	go func() { answered <- reserveHeld(waiting, e) }()
-	if got, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
-		t.Fatalf("the reservation answered %+v before it queued behind the held lock", got)
-	}
-	cancel()
-	if got := testwait.Receive(t, "the cancelled reservation to answer", answered); !errors.Is(got.err, context.Canceled) || got.id != 0 {
-		t.Fatalf("the cancelled reservation = %+v, want context.Canceled and no attempt", got)
-	}
-	testwait.Until(t, fmt.Sprintf("backend %d to hold no advisory lock and its pool's connection to be back", pid), func() (string, bool) {
-		var locks int
-		if err := database.Pool.QueryRow(ctx, `
-			select count(*) from pg_locks
-			where locktype = 'advisory' and pid = $1
-				and database = (select oid from pg_database where datname = current_database())
-		`, pid).Scan(&locks); err != nil {
-			t.Fatal(err)
-		}
-		acquired := pool.Stat().AcquiredConns()
-		return fmt.Sprintf("%d advisory locks, %d connections out", locks, acquired), locks == 0 && acquired == 0
-	})
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var free bool
-	if err := database.Pool.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2)) and pg_advisory_unlock($1, hashtext($2))`, key.Args...).Scan(&free); err != nil || !free {
-		t.Fatalf("the budget lock is held once the holder let go (taken %t, %v): the cancelled reservation kept it", free, err)
-	}
-	var attempts int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from merge_window_post_attempts`).Scan(&attempts); err != nil || attempts != 0 {
-		t.Fatalf("the cancelled reservation left %d attempts (%v), want none", attempts, err)
+	for _, caller := range []struct {
+		name    string
+		reserve func(context.Context, *store.Pool) reservation
+	}{
+		{"reservePost", func(ctx context.Context, pool *store.Pool) reservation {
+			return reserveHeld(ctx, &Evaluator{Pool: pool})
+		}},
+		{"ReserveCheckWrite", func(ctx context.Context, pool *store.Pool) reservation {
+			id, due, err := ReserveCheckWrite(ctx, pool, heldInstallation)
+			return reservation{id, due, err}
+		}},
+	} {
+		t.Run(caller.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			config := database.Pool.Config()
+			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			opened, err := pgxpool.NewWithConfig(ctx, config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, opened.Close)
+			pool := store.NewPool(opened)
+			conn, err := pool.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid := conn.Conn().PgConn().PID()
+			conn.Release()
+			key := postBudgetKey(heldInstallation)
+			holder, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(ctx)
+			if _, err := holder.Exec(ctx, key.Xact, key.Args...); err != nil {
+				t.Fatalf("hold the budget lock: %v", err)
+			}
+			waiting, cancel := context.WithCancel(ctx)
+			defer cancel()
+			answered := make(chan reservation, 1)
+			go func() { answered <- caller.reserve(waiting, pool) }()
+			if got, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
+				t.Fatalf("the reservation answered %+v before it queued behind the held lock", got)
+			}
+			cancel()
+			if got := testwait.Receive(t, "the cancelled reservation to answer", answered); !errors.Is(got.err, context.Canceled) || got.id != 0 {
+				t.Fatalf("the cancelled reservation = %+v, want context.Canceled and no attempt", got)
+			}
+			testwait.Until(t, fmt.Sprintf("backend %d to hold no advisory lock and its pool's connection to be back", pid), func() (string, bool) {
+				var locks int
+				if err := database.Pool.QueryRow(ctx, `
+					select count(*) from pg_locks
+					where locktype = 'advisory' and pid = $1
+						and database = (select oid from pg_database where datname = current_database())
+				`, pid).Scan(&locks); err != nil {
+					t.Fatal(err)
+				}
+				acquired := pool.Stat().AcquiredConns()
+				return fmt.Sprintf("%d advisory locks, %d connections out", locks, acquired), locks == 0 && acquired == 0
+			})
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var free bool
+			if err := database.Pool.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2)) and pg_advisory_unlock($1, hashtext($2))`, key.Args...).Scan(&free); err != nil || !free {
+				t.Fatalf("the budget lock is held once the holder let go (taken %t, %v): the cancelled reservation kept it", free, err)
+			}
+			var attempts int
+			if err := database.Pool.QueryRow(ctx, `select count(*) from merge_window_post_attempts`).Scan(&attempts); err != nil || attempts != 0 {
+				t.Fatalf("the cancelled reservation left %d attempts (%v), want none", attempts, err)
+			}
+		})
 	}
 }

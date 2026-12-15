@@ -1710,14 +1710,9 @@ const parkableLinkReads = `
 		and not exists (select from pull_request_heads h
 			where lower(h.repo) = l.repo and h.number = l.number and ` + linkReadHeadState + `)`
 
-const lockParkableLinkReads = `
-	select pg_advisory_xact_lock(key)
-	from (select distinct ` + headLinkReadLockKey + ` as key
-		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
-
-// parkableLinkReadsInKeyOrder is parkableLinkReads in the order lockParkableLinkReads takes their
-// head link read locks.
-const parkableLinkReadsInKeyOrder = parkableLinkReads + ` order by ` + headLinkReadLockKey
+// parkableLinkReadsInKeyOrder is parkableLinkReads in the order refs.PullRequestHeadsLock takes
+// their head link read locks.
+const parkableLinkReadsInKeyOrder = parkableLinkReads + ` order by ` + refs.PullRequestHeadLockKey
 
 // The park takes the same transaction advisory lock as the head writer, in lock-key order
 // for all candidates before locking any owed row. A fresh snapshot then sees any head writes
@@ -1753,7 +1748,7 @@ func (r *WindowReconcile) parkHolding(ctx context.Context, repo windowRepo, held
 	keys := make([]store.AdvisoryKey, len(held))
 	holds := make(map[int64]struct{}, len(held))
 	for index, number := range held {
-		keys[index] = headLinkReadKey(repo.full, number)
+		keys[index] = refs.PullRequestHeadKey(repo.full, number)
 		holds[number] = struct{}{}
 	}
 	tx, err := r.pool.BeginHolding(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, store.HoldKeys(keys...))
@@ -1775,7 +1770,7 @@ func (r *WindowReconcile) parkHolding(ctx context.Context, repo windowRepo, held
 		}
 	}
 	if len(numbers) > 0 {
-		if _, err := tx.Exec(ctx, lockParkableLinkReads, repo.full, numbers); err != nil {
+		if _, err := tx.Exec(ctx, refs.PullRequestHeadsLock, repo.full, numbers); err != nil {
 			return false, err
 		}
 		if _, err := tx.Exec(ctx, `
