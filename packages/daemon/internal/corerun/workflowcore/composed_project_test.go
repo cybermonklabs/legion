@@ -11,8 +11,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
@@ -41,7 +41,7 @@ func twoConcurrentIssues(t *testing.T) (*rig, string) {
 	errs := make(chan error, 2)
 	var wg sync.WaitGroup
 	for _, entry := range []struct {
-		issue string
+		issue  string
 		report workflow.Report
 	}{{issueKey, first}, {secondKey, second}} {
 		wg.Add(1)

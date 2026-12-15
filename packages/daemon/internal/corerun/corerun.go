@@ -95,7 +95,6 @@ type ComposedStepper[S, E, F any] interface {
 	ComposedStep(ctx context.Context, tx pgx.Tx, subject string, before S, event E) (S, []F, error)
 }
 
-
 // Settler is a Core that other rules of the daemon hold to each whole apply, as the workflow engine
 // holds the end of a step's run to a whole fact (intake.Settler): OpenFact answers ctx carrying what
 // those rules keep while the apply loads, saves and carries, and SettleFact decides them over what
