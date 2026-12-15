@@ -182,7 +182,7 @@ var sightKnownLeaks = map[string][]string{
 
 // sightBlindExempt names each read row the walk does not hold to reading HIDDEN for its control
 // viewer, with the reason: rows refused to a restricted member that read no project's row at all,
-// so no project's row, HIDDEN's or another's, can be in their answer.
+// so no project's row, HIDDEN's or another's, can be in their answer, and a row no person may read.
 var sightBlindExempt = map[string]string{
 	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
 	"GET /api/v2/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
@@ -191,6 +191,8 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
 	"GET /api/v2/merge-bot/groups":                             "the merge bot's queue of pull requests, no project's row",
 	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests, no project's row",
+	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
+		"403 SERVICE_CALLER_REQUIRED before anything is read",
 }
 
 // seedEmptyProject builds EMPTY, a public project with one issue and one project document, their
