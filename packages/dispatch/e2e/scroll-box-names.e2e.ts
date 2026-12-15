@@ -70,9 +70,10 @@ const SWEEP_SIZES = [
 test("on each page, every box that scrolls, found by computed style, has a name or no Tab stop @firefox", async ({
   browser,
 }) => {
-  // Measured at 118 s in Firefox in an issue pod of two cores, on the base build, which fails
-  // only after the whole sweep: sixty loads, thirty pages at two widths; the issue's own pages
-  // add six loads.
+  // Measured at 54 s in Firefox and 27 s in Chromium in a build pod of 8 CPUs running 4 workers,
+  // where it took 99 s and 72 s while each page waited out the Inbox number's half second; it
+  // took 118 s in Firefox in an issue pod of two cores then. The base build fails only after the
+  // whole sweep: sixty loads, thirty pages at two widths; the issue's own pages add six loads.
   test.setTimeout(600_000);
   const seed = await seedReviewRoutes({ boundMs: expectTimeout });
   await withAlice(browser, async (page) => {
