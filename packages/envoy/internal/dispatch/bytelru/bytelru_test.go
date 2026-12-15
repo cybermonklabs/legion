@@ -139,6 +139,79 @@ func TestTheCacheChargesAtLeastTheValuesOwnBytes(t *testing.T) {
 	}
 }
 
+// requireConsistent fails the test unless what the cache counts is what its list is charged and
+// its map holds one key for each entry of its list.
+func requireConsistent(t *testing.T, cache *Cache[string, []byte], when string) {
+	t.Helper()
+	var counted int64
+	for element := cache.order.Front(); element != nil; element = element.Next() {
+		counted += element.Value.(*entry[string, []byte]).size
+	}
+	if counted != cache.held || len(cache.items) != cache.order.Len() {
+		t.Fatalf("%s the list is charged %d, the cache counts %d, and the map holds %d keys against %d entries",
+			when, counted, cache.held, len(cache.items), cache.order.Len())
+	}
+}
+
+// A key replaced with a value of another size is charged the new size alone, not the sum of the
+// two, and the cache evicts by that charge. This is the cache githubapp's revalidated reads keep
+// GitHub's latest answer to each path in, where the answer under one key grows and shrinks as
+// GitHub's does: a cache that counted the old charge beside the new would believe itself full of
+// answers it no longer holds, and one that evicted by the old charge would pass its limit.
+func TestReplacingAKeyChargesItsNewValueAlone(t *testing.T) {
+	cache := New[string, []byte](64)
+	cache.Replace("answer", make([]byte, 16), 16)
+	cache.Replace("answer", make([]byte, 24), 40)
+	requireConsistent(t, cache, "after a key's value was replaced")
+	if held := cache.Held(); held != 40 {
+		t.Fatalf("a key replaced with a value charged 40 bytes counts %d, want 40", held)
+	}
+	if value, held := cache.Get("answer"); !held || len(value) != 24 {
+		t.Fatalf("the replaced key reads %d bytes held=%t, want its new 24", len(value), held)
+	}
+
+	// 40 and 24 fill the 64 bytes. Replacing the older key with a value charged 48 is 72 by the
+	// new charge, which evicts the other key; by the old charge it would still fit.
+	cache.Put("other", make([]byte, 24))
+	cache.Replace("answer", make([]byte, 8), 48)
+	requireConsistent(t, cache, "after a replacement past the limit")
+	if held := cache.Held(); held != 48 {
+		t.Fatalf("after a replacement charged 48 bytes evicted the other key the cache counts %d, want 48", held)
+	}
+	if _, held := cache.Get("other"); held {
+		t.Fatal("the key used least recently was kept though the replacement's new charge passed the limit")
+	}
+	if value, held := cache.Get("answer"); !held || len(value) != 8 {
+		t.Fatalf("the replaced key reads %d bytes held=%t, want its new 8", len(value), held)
+	}
+
+	// A replacement charged more than the whole cache is not kept, and the value it replaces goes.
+	cache.Replace("answer", []byte("[]"), 65)
+	requireConsistent(t, cache, "after a replacement charged past the whole cache")
+	if _, held := cache.Get("answer"); held || cache.Held() != 0 {
+		t.Fatalf("a key replaced with a value charged past the whole cache is held=%t and the cache counts %d, want neither",
+			held, cache.Held())
+	}
+}
+
+// Delete takes a key's entry away and gives back its charge, and leaves every other key and a key
+// it does not hold as they were.
+func TestDeletingAKeyGivesBackItsChargeAlone(t *testing.T) {
+	cache := New[string, []byte](64)
+	cache.PutSize("gone", make([]byte, 8), 24)
+	cache.Replace("kept", make([]byte, 8), 16)
+	cache.Delete("gone")
+	cache.Delete("never held")
+	requireConsistent(t, cache, "after a delete")
+	if _, held := cache.Get("gone"); held {
+		t.Fatal("a deleted key is still held")
+	}
+	if value, held := cache.Get("kept"); !held || len(value) != 8 || cache.Held() != 16 {
+		t.Fatalf("the other key reads %d bytes held=%t and the cache counts %d, want 8 bytes held and 16 counted",
+			len(value), held, cache.Held())
+	}
+}
+
 // An entry costs the heap no more after the cache has turned over for long than when the cache
 // was first full. A Go map keeps the slot of a deleted key as a tombstone and splits its tables
 // rather than reuse every one, so a map that is never made afresh (renewItems) grows under a

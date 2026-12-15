@@ -484,8 +484,9 @@ func TestBackfillProgressIsNotRecreatedAfterASettingsChange(t *testing.T) {
 	}
 }
 
-// TestBackfillRunsListsJobsOnlyForRunsWithoutStoredJobs: of hour A's three runs two already have
-// job rows, so the backfill lists jobs for the third alone, and the two keep their rows.
+// TestBackfillRunsListsJobsOnlyForRunsWithoutStoredJobs: of hour A's three runs, all at attempt 1,
+// two already hold a final listing of that attempt's jobs, so the backfill lists jobs for the third
+// alone, and the two keep their rows.
 func TestBackfillRunsListsJobsOnlyForRunsWithoutStoredJobs(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -494,18 +495,21 @@ func TestBackfillRunsListsJobsOnlyForRunsWithoutStoredJobs(t *testing.T) {
 	runs := []map[string]any{
 		backfillRun(100, hourA.Add(5*time.Minute)), backfillRun(101, hourA.Add(20*time.Minute)), backfillRun(102, hourA.Add(40*time.Minute)),
 	}
+	for _, run := range runs {
+		run["run_attempt"] = 1
+	}
 	completed := hourA.Add(10 * time.Minute)
 	for _, id := range []int64{100, 101} {
 		if err := UpsertRun(ctx, pool, DeliveryRun{
 			Repo: "acme/widgets", RunID: id, Kind: DeliveryRunKindDeploy, HeadSHA: "old",
 			HeadCommitAt: hourA, StartedAt: hourA, CompletedAt: &completed,
-			Conclusion: new(DeliveryRunConclusionSuccess), URL: "https://github.com/acme/widgets/actions/runs/100",
+			Conclusion: new(DeliveryRunConclusionSuccess), URL: "https://github.com/acme/widgets/actions/runs/100", RunAttempt: new(1),
 		}); err != nil {
 			t.Fatalf("seed run %d: %v", id, err)
 		}
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, []DeliveryRunJob{{
+		if err := upsertRunJobs(ctx, pool, "acme/widgets", id, []DeliveryRunJob{{
 			Repo: "acme/widgets", RunID: id, Name: "build", CompletedAt: &completed, Conclusion: new(DeliveryJobConclusionSuccess),
-		}}, true); err != nil {
+		}}, true, new(1), ""); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", id, err)
 		}
 	}
@@ -525,8 +529,48 @@ func TestBackfillRunsListsJobsOnlyForRunsWithoutStoredJobs(t *testing.T) {
 	}
 }
 
+// TestBackfillRunsListsTheJobsOfARerunsNewAttempt: run 103's attempt 1 has ended, and a final
+// listing of its jobs is stored. GitHub keeps a run's id and creation on a re-run, so the backfill
+// lists run 103 at attempt 2, ended: it lists the run's jobs, since the stored ones are attempt
+// 1's, and stores attempt 2's.
+func TestBackfillRunsListsTheJobsOfARerunsNewAttempt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	hourA := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+	created, ended := hourA.Add(5*time.Minute), hourA.Add(10*time.Minute)
+	if err := UpsertRun(ctx, pool, DeliveryRun{
+		Repo: "acme/widgets", RunID: 103, Kind: DeliveryRunKindDeploy, HeadSHA: "sha103",
+		HeadCommitAt: created, StartedAt: created, CreatedAt: &created, CompletedAt: &ended,
+		Conclusion: new(DeliveryRunConclusionFailure), URL: "https://github.com/acme/widgets/actions/runs/103", RunAttempt: new(1),
+	}); err != nil {
+		t.Fatalf("seed run 103's attempt 1: %v", err)
+	}
+	if err := upsertRunJobs(ctx, pool, "acme/widgets", 103, []DeliveryRunJob{{
+		Repo: "acme/widgets", RunID: 103, Name: "widgets-release / widgets-release", StartedAt: &created, CompletedAt: &ended,
+		Conclusion: new(DeliveryJobConclusionFailure),
+	}}, true, new(1), ""); err != nil {
+		t.Fatalf("seed the jobs of run 103's attempt 1: %v", err)
+	}
+	rerun := backfillRun(103, created)
+	rerun["run_attempt"] = 2
+	rerun["run_started_at"] = hourA.Add(30 * time.Minute).Format(time.RFC3339)
+	rerun["updated_at"] = hourA.Add(40 * time.Minute).Format(time.RFC3339)
+	fake, github := newBackfillFake(t, []map[string]any{rerun}, 10)
+	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
+	startBackfill(t, reconcile, hourA, hourA.Add(time.Hour))
+
+	reconcile.backfillDeploys(t, hourA.Add(time.Hour))
+	if got := fake.jobCalls(); !slices.Equal(got, []int64{103}) {
+		t.Fatalf("jobs listed for runs %v, want run 103's once: its stored jobs are attempt 1's", got)
+	}
+	// newBackfillFake lists every run's production job succeeded at 00:05.
+	requireStoredRunJob(t, ctx, pool, 103, "widgets-release / widgets-release", DeliveryJobConclusionSuccess, "2026-09-01T00:05:00Z")
+}
+
 // TestBackfillRunsLeavesTheRegularStepAlone: with the backfill finished, the regular runs/deploy
-// step lists from its own progress minus the overlap and lists every concluded run's jobs.
+// step lists from its own progress minus the overlap and lists the jobs of every concluded run
+// whose stored jobs may be missing some: those of runs 400 and 401 were read while each ran.
 func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -549,7 +593,8 @@ func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed run %d: %v", id, err)
 		}
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, []DeliveryRunJob{{Repo: "acme/widgets", RunID: id, Name: "build", CompletedAt: &completed}}, true); err != nil {
+		// The jobs read while the run ran: build, not yet finished.
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, []DeliveryRunJob{{Repo: "acme/widgets", RunID: id, Name: "build", StartedAt: &now}}, false); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", id, err)
 		}
 	}
@@ -575,7 +620,7 @@ func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 		t.Fatalf("the regular step listed from %v, want its own progress minus the overlap, %v", since, regularThrough.Add(-reconcileOverlap))
 	}
 	if got := fake.jobCalls(); !slices.Equal(slices.Sorted(slices.Values(got)), []int64{400, 401}) {
-		t.Fatalf("the regular step listed jobs for %v, want every concluded run, 400 and 401", got)
+		t.Fatalf("the regular step listed jobs for %v, want both concluded runs whose jobs were read while they ran, 400 and 401", got)
 	}
 }
 

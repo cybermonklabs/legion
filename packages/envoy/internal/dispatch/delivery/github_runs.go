@@ -97,12 +97,15 @@ type ReferencedWorkflow struct {
 // (`…/check-runs/<id>`), and zero where that URL names none: GitHub does not document that a job's
 // id is its check run's, so the check run is read from that URL alone. HeadSHA is the commit the
 // job ran at. Status is GitHub's status of the job (queued, in_progress, completed, ...), empty
-// where GitHub sent none.
+// where GitHub sent none. RunAttempt is the attempt of the run the job ran in (GitHub's
+// run_attempt), nil where GitHub named none: a listing of a run's latest jobs holds a job an earlier
+// attempt ran where a re-run did not run it again.
 type FetchedJob struct {
 	CheckRunID  int64
 	Name        string
 	HeadSHA     string
 	Status      string
+	RunAttempt  *int
 	StartedAt   *time.Time
 	CompletedAt *time.Time
 	Conclusion  *string
@@ -236,8 +239,9 @@ func nonEmpty(s string) *string {
 //
 // visit is called once per window with that window's own upper bound and its runs, so the caller
 // can record how far it has imported after each one rather than only at the end: maxRuns bounds
-// how much work one window is, and so how much a failed pass redoes. Every completed run costs
-// its own jobs request, so a window is far more work than its listing pages alone.
+// how much work one window is, and so how much a failed pass redoes. A completed run whose jobs no
+// final listing proves (ListRunIDsSkippingJobs) costs its own jobs request, so a window read for
+// the first time is far more work than its listing pages alone.
 //
 // beforePage, where it is not nil, is called before each page is asked for, so a caller can pace
 // the listing's requests and count them; an error it answers ends the walk with that error,
@@ -394,6 +398,7 @@ type jobItem struct {
 	Name        string     `json:"name"`
 	HeadSHA     string     `json:"head_sha"`
 	Status      string     `json:"status"`
+	RunAttempt  *int       `json:"run_attempt"`
 	Conclusion  *string    `json:"conclusion"`
 	StartedAt   *time.Time `json:"started_at"`
 	CompletedAt *time.Time `json:"completed_at"`
@@ -411,8 +416,30 @@ type stepItem struct {
 // a short listing taken as it stands. Named distinctly from store.go's ListRunJobs (a Postgres read
 // of already-stored jobs): this is the GitHub fetch that feeds it.
 func ListWorkflowRunJobs(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64) ([]FetchedJob, error) {
+	jobs, _, err := listWorkflowRunJobs(ctx, waits, client, owner, repo, runID)
+	return jobs, err
+}
+
+// listWorkflowRunJobs is ListWorkflowRunJobs, and whether the listing was whole: every page named
+// one total (total_count) and the pages held exactly that many jobs. A listing GitHub changed
+// between its pages, or whose pages ended short of or past its total, is not whole, since a job
+// may then be on neither page read or on both.
+func listWorkflowRunJobs(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64) ([]FetchedJob, bool, error) {
+	total, stable := -1, true
+	decode := func(body []byte) ([]FetchedJob, int, error) {
+		jobs, pageTotal, err := DecodeJobsPage(body)
+		if err == nil {
+			stable = stable && (total < 0 || pageTotal == total)
+			total = pageTotal
+		}
+		return jobs, pageTotal, err
+	}
 	path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d/jobs?filter=latest&", url.PathEscape(owner), url.PathEscape(repo), runID)
-	return readRunPages(ctx, waits, client, owner, repo, fmt.Sprintf("jobs of %s/%s run %d", owner, repo, runID), path, runJobsPageSize, false, DecodeJobsPage)
+	jobs, err := readRunPages(ctx, waits, client, owner, repo, fmt.Sprintf("jobs of %s/%s run %d", owner, repo, runID), path, runJobsPageSize, false, decode)
+	if err != nil {
+		return nil, false, err
+	}
+	return jobs, stable && len(jobs) == total, nil
 }
 
 // ListWorkflowRunAttemptJobs lists every job of one attempt of a run, whichever attempt is the
@@ -492,7 +519,7 @@ func DecodeJobsPage(body []byte) ([]FetchedJob, int, error) {
 			steps[n] = FetchedStep{Name: step.Name, Status: step.Status, Conclusion: step.Conclusion}
 		}
 		jobs[i] = FetchedJob{
-			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA, Status: j.Status,
+			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA, Status: j.Status, RunAttempt: j.RunAttempt,
 			StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Conclusion: j.Conclusion, Steps: steps,
 		}
 	}
@@ -720,4 +747,34 @@ func RunJobs(repo string, runID int64, fetched []FetchedJob, production Producti
 		}
 	}
 	return jobs
+}
+
+// jobsRule is what the job rows RunJobs makes of a listing take from production: the apply step it
+// records and the production jobs it records it on, "" where no apply step is configured, since
+// RunJobs then records none. A final listing made under another rule is read again
+// (ListRunIDsSkippingJobs), so a settings change reaches the rows it would change.
+func jobsRule(production Production) string {
+	if production.ApplyStep == nil {
+		return ""
+	}
+	return fmt.Sprintf("%q %q", *production.ApplyStep, slices.Sorted(slices.Values(production.JobNames)))
+}
+
+// finalListingAttempt is the attempt of run, ended, that fetched (listWorkflowRunJobs, whole as
+// whole says) lists the jobs of as a final listing: whole, each job named once, and every job run
+// in that attempt, as GitHub names on each job. It is nil where any of that fails or GitHub named no
+// attempt for the run, and the listing then proves nothing (upsertRunJobs). A listing of a re-run
+// that ran only some jobs again holds jobs an earlier attempt ran, so it proves nothing either.
+func finalListingAttempt(run FetchedRun, fetched []FetchedJob, whole bool) *int {
+	if run.CompletedAt == nil || run.RunAttempt == nil || !whole {
+		return nil
+	}
+	named := make(map[string]bool, len(fetched))
+	for _, job := range fetched {
+		if named[job.Name] || job.RunAttempt == nil || *job.RunAttempt != *run.RunAttempt {
+			return nil
+		}
+		named[job.Name] = true
+	}
+	return run.RunAttempt
 }

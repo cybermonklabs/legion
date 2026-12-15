@@ -512,6 +512,392 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 	}
 }
 
+// shippingRun is reconcile passes over deploy run 900 of acme/widgets, which ships #501 on
+// TestReconcileWritesTheDeployedEvent's fixture, and the GitHub they read: nothing new but the run
+// (answerGitHub), the deploy workflow's listing holding the run as list last set it, the run's
+// jobs listing holding the jobs list last set, and the compare answering that the run's commit
+// holds #501's merge. listings counts the reads of the run's jobs listing, each the read of its
+// first page.
+type shippingRun struct {
+	t         *testing.T
+	ctx       context.Context
+	pool      *store.Pool
+	reconcile *Reconcile
+	listings  atomic.Int32
+
+	mu sync.Mutex
+	// run is the run as the deploy workflow's listing holds it, and jobs what its jobs listing
+	// holds, which names total jobs in all (total_count).
+	run   map[string]any
+	jobs  []map[string]any
+	total int
+	// onListing, where not nil, runs as a read of the jobs listing reaches GitHub, before GitHub
+	// answers it with the jobs the listing held when the read reached it.
+	onListing func()
+}
+
+func newShippingRun(t *testing.T) *shippingRun {
+	t.Helper()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	seedDeployedIssues(t, ctx, pool)
+	seedMergedPullRequest(t, ctx, pool, "acme/widgets", 501, time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC), deployedIssue)
+	s := &shippingRun{t: t, ctx: ctx, pool: pool}
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, map[string]http.HandlerFunc{
+		deployRunsRoute: func(w http.ResponseWriter, _ *http.Request) {
+			s.mu.Lock()
+			run := s.run
+			s.mu.Unlock()
+			mustEncode(t, w, map[string]any{"total_count": 1, "workflow_runs": []map[string]any{run}})
+		},
+		"GET /repos/acme/widgets/actions/runs/900/jobs": func(w http.ResponseWriter, r *http.Request) {
+			s.mu.Lock()
+			jobs, total, onListing := s.jobs, s.total, s.onListing
+			s.mu.Unlock()
+			if r.URL.Query().Get("page") != "1" {
+				// The listing holds all its jobs on its first page, so a later page is empty, as
+				// GitHub answers a page past the jobs a listing holds.
+				mustEncode(t, w, map[string]any{"total_count": total, "jobs": []any{}})
+				return
+			}
+			s.listings.Add(1)
+			if onListing != nil {
+				onListing()
+			}
+			mustEncode(t, w, map[string]any{"total_count": total, "jobs": jobs})
+		},
+		"GET /repos/acme/widgets/compare/{spec}": func(w http.ResponseWriter, r *http.Request) {
+			if want := fmt.Sprintf("%040d...%040x", 900, 501); r.PathValue("spec") != want {
+				t.Errorf("the attribution compared %s, want %s", r.PathValue("spec"), want)
+			}
+			mustEncode(t, w, map[string]any{"status": "behind"})
+		},
+	})
+	s.reconcile = NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	return s
+}
+
+// list makes GitHub list run 900 at attempt, started at started and completed with success at
+// ended, or in progress where ended is empty, as shippedRun otherwise (a re-run keeps the run's id,
+// commit and creation); and makes the run's jobs listing hold jobs and name their number in all.
+func (s *shippingRun) list(attempt int, started, ended string, jobs ...map[string]any) {
+	run := shippedRun(900)
+	run["run_attempt"], run["run_started_at"], run["updated_at"] = attempt, started, ended
+	if ended == "" {
+		run["status"], run["conclusion"], run["updated_at"] = "in_progress", nil, started
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.run, s.jobs, s.total = run, jobs, len(jobs)
+}
+
+// nameJobs makes the run's jobs listing name total jobs in all, whatever its pages hold.
+func (s *shippingRun) nameJobs(total int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.total = total
+}
+
+// beforeListing makes each read of the run's jobs listing run f as it reaches GitHub.
+func (s *shippingRun) beforeListing(f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onListing = f
+}
+
+// pass runs one reconcile pass, fails the test unless the pass recorded no failure (so its listing
+// of the deploy workflow's runs, which always holds run 900, succeeded), and answers how many
+// times the pass read the run's jobs listing.
+func (s *shippingRun) pass(name string) int32 {
+	s.t.Helper()
+	before := s.listings.Load()
+	s.reconcile.runOnce(s.ctx)
+	settings, err := GetSettings(s.ctx, s.pool)
+	if err != nil {
+		s.t.Fatalf("read the settings after the %s: %v", name, err)
+	}
+	if settings.LastError != nil {
+		s.t.Fatalf("the %s recorded %q, want a pass with no failure", name, *settings.LastError)
+	}
+	return s.listings.Load() - before
+}
+
+// requireDeploy fails the test unless run 900's deploy names attempt and its production job's
+// completion at completed.
+func (s *shippingRun) requireDeploy(attempt int, completed string) {
+	s.t.Helper()
+	var gotAttempt *int
+	var gotCompleted *time.Time
+	if err := s.pool.QueryRow(s.ctx, `select run_attempt, run_completed_at from deploys where source = 'delivery_run' and run_id = 900`).
+		Scan(&gotAttempt, &gotCompleted); err != nil {
+		s.t.Fatalf("read run 900's deploy: %v", err)
+	}
+	if gotAttempt == nil || *gotAttempt != attempt || !sameTime(gotCompleted, *ptrTime(completed)) {
+		s.t.Fatalf("run 900's deploy names attempt %v, completed at %v; want attempt %d, completed at %s", gotAttempt, gotCompleted, attempt, completed)
+	}
+}
+
+// githubJob is a job as a run's jobs listing holds it: run in attempt, started at started and
+// finished with conclusion at completed.
+func githubJob(name string, attempt int, started, completed, conclusion string) map[string]any {
+	return map[string]any{"name": name, "run_attempt": attempt, "started_at": started, "completed_at": completed, "conclusion": conclusion, "steps": []any{}}
+}
+
+// productionJob is seedDeliverySettings' production job as githubJob holds it.
+func productionJob(attempt int, started, completed, conclusion string) map[string]any {
+	return githubJob("widgets-release / widgets-release", attempt, started, completed, conclusion)
+}
+
+// requireStoredRunJob fails t unless acme/widgets' run runID stores job name finished with
+// conclusion at completed.
+func requireStoredRunJob(t *testing.T, ctx context.Context, pool *store.Pool, runID int64, name string, conclusion DeliveryJobConclusion, completed string) {
+	t.Helper()
+	jobs, err := ListRunJobs(ctx, pool, "acme/widgets", runID)
+	if err != nil {
+		t.Fatalf("list the stored jobs of run %d: %v", runID, err)
+	}
+	for _, job := range jobs {
+		if job.Name != name {
+			continue
+		}
+		if job.Conclusion == nil || *job.Conclusion != conclusion || !sameTime(job.CompletedAt, *ptrTime(completed)) {
+			t.Fatalf("run %d stores job %q as %+v, want it finished with %s at %s", runID, name, job, conclusion, completed)
+		}
+		return
+	}
+	t.Fatalf("run %d stores the jobs %+v, none named %q", runID, jobs, name)
+}
+
+// TestAReconcilePassReadsTheJobsOfAShippedDeployRunOnce: the pass that lists deploy run 900
+// concluded reads its jobs, records its deploy and writes #501's issue.deployed. The next pass lists
+// the same attempt concluded and reads its jobs no more, since the first read them after the
+// attempt ended. A re-run keeps the run's id, so a later pass lists attempt 2 of the same run: once
+// attempt 2 has concluded, that pass reads the run's jobs again and moves the deploy to attempt 2's
+// production job, and the pass after it reads none.
+func TestAReconcilePassReadsTheJobsOfAShippedDeployRunOnce(t *testing.T) {
+	t.Parallel()
+	run := newShippingRun(t)
+	run.list(1, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z", productionJob(1, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z", "success"))
+	if got := run.pass("first pass over attempt 1"); got != 1 {
+		t.Fatalf("the first pass that lists attempt 1 concluded read run 900's jobs %d times, want once", got)
+	}
+	requireDeployedEvent(t, run.ctx, run.pool, deployedIssue, "acme/widgets", 501, 900, "2024-01-01T02:10:00Z")
+	run.requireDeploy(1, "2024-01-01T02:10:00Z")
+
+	if got := run.pass("second pass over attempt 1"); got != 0 {
+		t.Fatalf("the second pass that lists attempt 1 concluded read run 900's jobs %d times, want none: the first pass read them after the attempt ended", got)
+	}
+	requireDeployedEvent(t, run.ctx, run.pool, deployedIssue, "acme/widgets", 501, 900, "2024-01-01T02:10:00Z")
+	run.requireDeploy(1, "2024-01-01T02:10:00Z")
+
+	run.list(2, "2024-01-01T02:20:00Z", "2024-01-01T02:30:00Z", productionJob(2, "2024-01-01T02:20:00Z", "2024-01-01T02:29:00Z", "success"))
+	if got := run.pass("first pass over attempt 2"); got != 1 {
+		t.Fatalf("the first pass that lists attempt 2 concluded read run 900's jobs %d times, want once: the stored jobs are attempt 1's", got)
+	}
+	run.requireDeploy(2, "2024-01-01T02:29:00Z")
+	requireDeployedEvent(t, run.ctx, run.pool, deployedIssue, "acme/widgets", 501, 900, "2024-01-01T02:10:00Z")
+	if got := run.pass("second pass over attempt 2"); got != 0 {
+		t.Fatalf("the second pass that lists attempt 2 concluded read run 900's jobs %d times, want none: the pass before read them after the attempt ended", got)
+	}
+}
+
+// TestAReconcilePassReadsARerunItStoredRunningOnceItEnds: attempt 1 of deploy run 900 ends with its
+// production job failed, and a pass reads its jobs. Attempt 2 re-runs it, and a pass stores the run
+// as attempt 2 while it runs, so the stored run names attempt 2 while its stored jobs are attempt
+// 1's. The pass that lists attempt 2 concluded reads the run's jobs, records the deploy of attempt
+// 2's production job and writes #501's issue.deployed; the pass after it reads none.
+func TestAReconcilePassReadsARerunItStoredRunningOnceItEnds(t *testing.T) {
+	t.Parallel()
+	run := newShippingRun(t)
+	run.list(1, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z", productionJob(1, "2024-01-01T02:00:00Z", "2024-01-01T02:09:00Z", "failure"))
+	if got := run.pass("pass over attempt 1"); got != 1 {
+		t.Fatalf("the pass that lists attempt 1 concluded read run 900's jobs %d times, want once", got)
+	}
+	if found := deployedEvents(t, run.ctx, run.pool, deployedIssue); len(found) != 0 {
+		t.Fatalf("attempt 1, whose production job failed, wrote %d issue.deployed events, want none", len(found))
+	}
+
+	run.list(2, "2024-01-01T02:20:00Z", "")
+	if got := run.pass("pass over attempt 2 running"); got != 0 {
+		t.Fatalf("the pass that lists attempt 2 running read run 900's jobs %d times, want none: a pass reads the jobs of a concluded run alone", got)
+	}
+
+	run.list(2, "2024-01-01T02:20:00Z", "2024-01-01T02:30:00Z", productionJob(2, "2024-01-01T02:20:00Z", "2024-01-01T02:29:00Z", "success"))
+	if got := run.pass("first pass over attempt 2 concluded"); got != 1 {
+		t.Fatalf("the first pass that lists attempt 2 concluded read run 900's jobs %d times, want once: the stored jobs are attempt 1's", got)
+	}
+	requireDeployedEvent(t, run.ctx, run.pool, deployedIssue, "acme/widgets", 501, 900, "2024-01-01T02:29:00Z")
+	run.requireDeploy(2, "2024-01-01T02:29:00Z")
+	if got := run.pass("second pass over attempt 2 concluded"); got != 0 {
+		t.Fatalf("the second pass that lists attempt 2 concluded read run 900's jobs %d times, want none: the pass before read them after the attempt ended", got)
+	}
+}
+
+// TestAReconcilePassReadsARerunThatOvertookItsListing: attempt 1 of deploy run 900 has ended with
+// its production job failed, and attempt 2 re-runs it while a pass reads attempt 1's jobs: the
+// intake stores attempt 2's start before the pass stores that listing, every job of which has
+// finished. The listing is attempt 1's, so the pass that lists attempt 2 concluded reads the run's
+// jobs, records the deploy of attempt 2's production job and writes #501's issue.deployed; the
+// pass after it reads none.
+func TestAReconcilePassReadsARerunThatOvertookItsListing(t *testing.T) {
+	t.Parallel()
+	run := newShippingRun(t)
+	run.list(1, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z", productionJob(1, "2024-01-01T02:00:00Z", "2024-01-01T02:09:00Z", "failure"))
+	var rerun sync.Once
+	run.beforeListing(func() {
+		rerun.Do(func() {
+			// Attempt 2 starts: GitHub lists it running, and the intake stores its start.
+			run.list(2, "2024-01-01T02:20:00Z", "")
+			if err := UpsertRun(run.ctx, run.pool, DeliveryRun{
+				Repo: "acme/widgets", RunID: 900, Kind: DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040d", 900),
+				HeadCommitAt: *ptrTime("2024-01-01T01:55:00Z"), StartedAt: *ptrTime("2024-01-01T02:20:00Z"), CreatedAt: ptrTime("2024-01-01T02:00:00Z"),
+				URL: "https://github.com/acme/widgets/actions/runs/900", HeadBranch: new("main"), Event: new("push"), RunAttempt: new(2),
+			}); err != nil {
+				t.Errorf("store attempt 2's start: %v", err)
+			}
+		})
+	})
+	if got := run.pass("pass whose listing of attempt 1 attempt 2 overtook"); got != 1 {
+		t.Fatalf("the pass that lists attempt 1 concluded read run 900's jobs %d times, want once", got)
+	}
+	if found := deployedEvents(t, run.ctx, run.pool, deployedIssue); len(found) != 0 {
+		t.Fatalf("attempt 1, whose production job failed, wrote %d issue.deployed events, want none", len(found))
+	}
+
+	run.list(2, "2024-01-01T02:20:00Z", "2024-01-01T02:30:00Z", productionJob(2, "2024-01-01T02:20:00Z", "2024-01-01T02:29:00Z", "success"))
+	if got := run.pass("first pass over attempt 2 concluded"); got != 1 {
+		t.Fatalf("the first pass that lists attempt 2 concluded read run 900's jobs %d times, want once: the stored jobs are attempt 1's", got)
+	}
+	requireDeployedEvent(t, run.ctx, run.pool, deployedIssue, "acme/widgets", 501, 900, "2024-01-01T02:29:00Z")
+	run.requireDeploy(2, "2024-01-01T02:29:00Z")
+	if got := run.pass("second pass over attempt 2 concluded"); got != 0 {
+		t.Fatalf("the second pass that lists attempt 2 concluded read run 900's jobs %d times, want none: the pass before read them after the attempt ended", got)
+	}
+}
+
+// TestAShortJobsListingOfAConcludedRunIsReadAgain: GitHub's jobs listing of concluded deploy run 900
+// names two jobs in all (total_count) while its pages hold build alone. That listing holds no
+// production job and is no whole listing of the run's jobs, whatever the pass made of it, so a
+// later pass reads the jobs again: once GitHub lists both, that pass stores the production job,
+// records its deploy and writes #501's issue.deployed, and the pass after it reads none.
+func TestAShortJobsListingOfAConcludedRunIsReadAgain(t *testing.T) {
+	t.Parallel()
+	run := newShippingRun(t)
+	build := githubJob("build", 1, "2024-01-01T02:00:00Z", "2024-01-01T02:04:00Z", "success")
+	run.list(1, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z", build)
+	run.nameJobs(2)
+	// The pass may store the short listing as it stands or refuse it as a failed read, so neither
+	// its health nor what it stored is held here: only that it read the listing.
+	before := run.listings.Load()
+	run.reconcile.runOnce(run.ctx)
+	if run.listings.Load() == before {
+		t.Fatal("the pass that lists run 900 concluded never read its jobs listing")
+	}
+
+	run.list(1, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z", build, productionJob(1, "2024-01-01T02:05:00Z", "2024-01-01T02:09:00Z", "success"))
+	if got := run.pass("pass once the listing is whole"); got != 1 {
+		t.Fatalf("the pass once GitHub lists both jobs read run 900's jobs %d times, want once: the listing before named 2 jobs and held 1", got)
+	}
+	requireDeployedEvent(t, run.ctx, run.pool, deployedIssue, "acme/widgets", 501, 900, "2024-01-01T02:09:00Z")
+	run.requireDeploy(1, "2024-01-01T02:09:00Z")
+	if got := run.pass("pass after the whole listing"); got != 0 {
+		t.Fatalf("the pass after the whole listing was stored read run 900's jobs %d times, want none", got)
+	}
+}
+
+// TestThePreviousReleasesJobsMarkLeavesAConcludedRunToBeRead: the previous release marks a run's
+// jobs complete (jobs_complete) from any listing every job of which has finished, one made while
+// the run runs among them, and a replica of it may still write during a roll. Deploy run 900's
+// build finishes while the run runs, and such a write stores build and the mark before GitHub has
+// created the production job. The pass that lists the run concluded reads its jobs, stores the
+// production job, records its deploy and writes #501's issue.deployed; the pass after it reads
+// none.
+func TestThePreviousReleasesJobsMarkLeavesAConcludedRunToBeRead(t *testing.T) {
+	t.Parallel()
+	run := newShippingRun(t)
+	run.list(1, "2024-01-01T02:00:00Z", "")
+	if got := run.pass("pass over the running run"); got != 0 {
+		t.Fatalf("the pass that lists run 900 running read its jobs %d times, want none", got)
+	}
+	// The previous release's jobs write, its two statements as it ran them, of a listing that held
+	// build alone, finished.
+	previous, err := run.pool.Begin(run.ctx)
+	if err != nil {
+		t.Fatalf("begin the previous release's jobs write: %v", err)
+	}
+	defer func() { _ = previous.Rollback(run.ctx) }()
+	if _, err := previous.Exec(run.ctx, `
+		update delivery_runs set jobs_unfetchable_at = null, jobs_unfetchable_reason = null, jobs_complete = jobs_complete or true
+		where repo = 'acme/widgets' and run_id = 900`); err != nil {
+		t.Fatalf("mark run 900's jobs complete as the previous release does: %v", err)
+	}
+	if _, err := previous.Exec(run.ctx, `
+		insert into delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion)
+		values ('acme/widgets', 900, 'build', $1, $2, 'success', null, null)
+		on conflict (repo, run_id, name) do update set
+			started_at = excluded.started_at, completed_at = excluded.completed_at, conclusion = excluded.conclusion,
+			apply_step = excluded.apply_step, apply_step_conclusion = excluded.apply_step_conclusion
+		where delivery_run_jobs.completed_at is null or excluded.completed_at is not null`,
+		ptrTime("2024-01-01T02:00:00Z"), ptrTime("2024-01-01T02:04:00Z")); err != nil {
+		t.Fatalf("store build as the previous release does: %v", err)
+	}
+	if err := previous.Commit(run.ctx); err != nil {
+		t.Fatalf("commit the previous release's jobs write: %v", err)
+	}
+
+	run.list(1, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z",
+		githubJob("build", 1, "2024-01-01T02:00:00Z", "2024-01-01T02:04:00Z", "success"),
+		productionJob(1, "2024-01-01T02:05:00Z", "2024-01-01T02:09:00Z", "success"))
+	if got := run.pass("first pass over the concluded run"); got != 1 {
+		t.Fatalf("the first pass that lists run 900 concluded read its jobs %d times, want once: the stored mark came from a listing made while it ran", got)
+	}
+	requireDeployedEvent(t, run.ctx, run.pool, deployedIssue, "acme/widgets", 501, 900, "2024-01-01T02:09:00Z")
+	run.requireDeploy(1, "2024-01-01T02:09:00Z")
+	if got := run.pass("second pass over the concluded run"); got != 0 {
+		t.Fatalf("the second pass that lists run 900 concluded read its jobs %d times, want none: the pass before read them after the run ended", got)
+	}
+}
+
+// TestAJobsListingThatProvesNoFinalListingIsReadAgain: a pass reuses the stored jobs of concluded
+// deploy run 900 only after a listing every job of which the listed attempt ran, each named once. A
+// listing holding a job another attempt ran (as one of a re-run that ran some jobs again does), a
+// job GitHub names no attempt for, or one job twice proves nothing, so each later pass reads the
+// run's jobs again, until GitHub lists attempt 2's own jobs: that pass reads them once, records the
+// deploy and writes #501's issue.deployed, and the pass after it reads none.
+func TestAJobsListingThatProvesNoFinalListingIsReadAgain(t *testing.T) {
+	t.Parallel()
+	production := productionJob(2, "2024-01-01T02:20:00Z", "2024-01-01T02:29:00Z", "success")
+	noAttempt := maps.Clone(production)
+	delete(noAttempt, "run_attempt")
+	for name, jobs := range map[string][]map[string]any{
+		"a job another attempt ran": {productionJob(1, "2024-01-01T02:00:00Z", "2024-01-01T02:09:00Z", "failure")},
+		"a job with no attempt":     {noAttempt},
+		"one job twice":             {production, production},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			run := newShippingRun(t)
+			run.list(2, "2024-01-01T02:20:00Z", "2024-01-01T02:30:00Z", jobs...)
+			// The fixture lists the run in every window of the runs backfill as well, which reads the
+			// jobs of a run no final listing proves in each, so a pass here reads them at least once.
+			for _, pass := range []string{"first pass", "second pass"} {
+				if got := run.pass(pass); got == 0 {
+					t.Fatalf("the %s over attempt 2 concluded never read run 900's jobs, want them read: no listing before proved them", pass)
+				}
+			}
+			run.list(2, "2024-01-01T02:20:00Z", "2024-01-01T02:30:00Z", production)
+			if got := run.pass("pass once GitHub lists attempt 2's jobs"); got != 1 {
+				t.Fatalf("the pass once GitHub lists attempt 2's own jobs read run 900's jobs %d times, want once", got)
+			}
+			requireDeployedEvent(t, run.ctx, run.pool, deployedIssue, "acme/widgets", 501, 900, "2024-01-01T02:29:00Z")
+			if got := run.pass("pass after attempt 2's jobs were read"); got != 0 {
+				t.Fatalf("the pass after attempt 2's own jobs were read read them %d times, want none", got)
+			}
+		})
+	}
+}
+
 // TestReconcilePartialPullRequestsStopsOnRateLimitInsteadOfRetryingAtFullConcurrency proves the
 // errgroup.WithContext + SetLimit(8) rate-limit stop end to end: among several partial rows, the
 // one answering a 403 secondary-rate-limit response must stop every further completion from

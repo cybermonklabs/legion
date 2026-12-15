@@ -1,0 +1,19 @@
+-- 20261215035848_merge_group_cancel_asking_run.up.sql — the asking run a pass of a merge group's
+-- checks_requested event found, kept with the event.
+--
+-- INFRA-3663: a pass that found the group's own merge_group run (the asking run) by its branch and
+-- head, and then left the event waiting or released it as its process stopped, kept nothing of
+-- that read, so every later pass of the event listed the run again.
+-- asking_run_id and asking_created_at are that run's ID and its creation time as GitHub listed it,
+-- neither of which GitHub changes; a later pass of the same event decides on them in place of the
+-- listing (cancel.Persist, cancel.Wait, the pass's knownAsking). Both are null until a pass
+-- persists them, and are written together: the worker's one statement sets both or neither, and a
+-- repeated delivery that opens a decided event again clears both, as it clears the snapshots
+-- (cancel.RecordEvent).
+--
+-- Adding nullable columns with no default writes the catalog alone, so it holds the table's ACCESS
+-- EXCLUSIVE lock for milliseconds and rewrites no row. The release before this one names every
+-- column it reads and writes and never these, so it serves beside this one unchanged: an event it
+-- works lists its asking run as it always did, and an event it opens again keeps the asking run,
+-- which still names that event's own run.
+alter table merge_group_cancel_events add column asking_run_id bigint, add column asking_created_at timestamptz;

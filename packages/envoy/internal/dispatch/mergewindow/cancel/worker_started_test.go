@@ -198,6 +198,38 @@ var startedRows = []traceCase{
 			t.Fatalf("no hand-off line of guid-b:\n%s", r.logs.String())
 		}
 	}},
+	{"known-asking-run-not-listed-again", func(t *testing.T, r *rig) {
+		// Worker one lists the asking run, then its process stops while the fake holds its first
+		// listing of the unfinished runs, so the event is released, due at once. GitHub has
+		// already answered which run asks, and a run's ID and creation time never change, so
+		// worker two, another process, resumes the event with neither read again. Group c was
+		// created after the asking run, so only the asking run's own creation time keeps it.
+		a, b := r.olderAndAsking(1101, 1102)
+		c := groupRun(1103, 7, 3, 1103, ago(3))
+		r.gh.add(c)
+		id := r.record(startedOf("guid-b", b))
+		r.stopMidRequest(r.worker("one", r.db.Pool), "one", func(req request) bool { return req.Kind == "list" && req.Query.Has("status") })
+		r.requireReleased(id, "guid-b")
+		if lookups := r.lookups(); len(lookups) != 1 || lookups[0].Worker != "one" || lookups[0].Status != http.StatusOK {
+			t.Fatalf("before worker two the asking run was read by %v, want worker one's one listing, answered 200", lookups)
+		}
+		r.drain(r.worker("two", r.otherPool()))
+		if lookups := r.lookups(); len(lookups) != 1 {
+			t.Fatalf("the asking run was listed by %v, want worker one's listing alone: worker two resumes from the asking run worker one found", lookups)
+		}
+		if reads := r.runReads("two"); len(reads) != 0 {
+			t.Fatalf("worker two read runs %v by ID, want none: the asking run and its creation time are known", reads)
+		}
+		r.requirePosts(a.ID)
+		r.requireVerdicts("guid-b", map[int64]string{a.ID: "cancel", b.ID: "keep", c.ID: "keep"})
+		if why := r.why("guid-b", b.ID); why != "this is the asking run" {
+			t.Fatalf("run %d is kept because %q, want as the asking run", b.ID, why)
+		}
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+		if line := r.outcome("guid-b"); line["worker"] != "two" || line["asking_run_id"] != float64(b.ID) {
+			t.Fatalf("the outcome line is %v, want worker two's, naming asking run %d", line, b.ID)
+		}
+	}},
 	{"events-out-of-order", func(t *testing.T, r *rig) {
 		a := groupRun(1001, 7, 1, 1001, ago(10))
 		b := groupRun(1002, 7, 2, 1002, ago(5))

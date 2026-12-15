@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
@@ -502,6 +503,9 @@ type Client struct {
 	// installationRepos caches ListInstallationRepositoriesByID's own answer per installation id,
 	// for the same reason.
 	installationRepos *ttlCache[int64, []string]
+	// revalidated keeps the last answer GitHub gave each path ReadRevalidatingWithin read, with its
+	// ETag, by the token's installation scope and the path.
+	revalidated *bytelru.Cache[string, []byte]
 }
 
 // RequestDeadline is the end a test gave each API call the client sends (WithRequestDeadline): the
@@ -617,6 +621,7 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	c.installations = newTTLCache[string, []Installation](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	c.grants = newTTLCache[int64, map[string]string](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	c.installationRepos = newTTLCache[int64, []string](installationsCacheTTL, nowFunc, c.sharedFetchContext)
+	c.revalidated = bytelru.New[string, []byte](revalidatedReadsLimit)
 	return c, nil
 }
 
@@ -1014,6 +1019,74 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 		return nil, 0, nil, ErrNoAppKey
 	}
 	return c.request(ctx, c.TokenScope(token), http.MethodGet, c.base+path, "Bearer "+token, mediaTypeJSON, etag, nil, limit)
+}
+
+// revalidatedReadsLimit bounds the answers one client keeps for ReadRevalidatingWithin: 64 MiB, the
+// bound pmdoc keeps its display trees to (pmdoc.DisplayCacheBytes). An answer charged past it is
+// never kept, so each read of it is whole.
+const revalidatedReadsLimit = 64 << 20
+
+// revalidatedEntryBytes is what one kept answer costs beyond its array and its key's bytes:
+// bytelru's entry, its list element and its map slot, which pmdoc measured at 287 bytes at most
+// and charges 320 for (pmdoc's displayCacheEntryBytes).
+const revalidatedEntryBytes = 320
+
+// ReadRevalidatingWithin is ReadWithin for a list its caller pages by whether each page came back
+// full, never by GitHub's Link header: the pages of a pull request's commits (delivery's
+// readGitHubPageWithin). It keeps the last answer GitHub gave each path with an ETag, by the
+// token's installation scope, and sends that ETag as If-None-Match on the next read of the path
+// under the same scope. GitHub answers 304 Not Modified for a page that has not changed and charges
+// no rate-limit point for it
+// (https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests-if-appropriate),
+// and the 304 comes back as the kept body, status 200, with the 304's own header, which holds no
+// Link: a caller that pages by Link reads with Read or ReadConditionalWithin instead.
+//
+// Every read asks GitHub, and a kept body is answered only on GitHub's 304 to its own ETag. One
+// installation's ETag or body never serves another's read, and a token this client did not mint,
+// whose scope is empty (TokenScope), keeps nothing. A 200 without an ETag, or one charged past
+// revalidatedReadsLimit, takes the kept answer away, so the next read is whole, as without this
+// method; any other answer, and a read that failed, leaves it, since GitHub validates it again at
+// the next read. A kept body past limit is not sent as a validator, so the caller's own bound
+// holds. The answers are in this process alone, so after a restart each path's first read is
+// whole. The caller owns the body it gets, as ReadWithin's: one answered from a kept answer is a
+// copy, so no write of a caller reaches the kept bytes.
+func (c *Client) ReadRevalidatingWithin(ctx context.Context, token, path string, limit int64) ([]byte, int, http.Header, error) {
+	if c == nil {
+		return nil, 0, nil, ErrNoAppKey
+	}
+	scope := c.TokenScope(token)
+	if scope == "" {
+		return c.ReadConditionalWithin(ctx, token, path, "", limit)
+	}
+	key := scope + "\x00" + path
+	var etag string
+	var kept []byte
+	if value, held := c.revalidated.Get(key); held {
+		if end := bytes.IndexByte(value, '\n'); end > 0 && int64(len(value)-end-1) <= limit {
+			etag, kept = string(value[:end]), value[end+1:]
+		}
+	}
+	body, status, header, err := c.ReadConditionalWithin(ctx, token, path, etag, limit)
+	switch {
+	case err != nil:
+	case status == http.StatusNotModified && etag != "":
+		return bytes.Clone(kept), http.StatusOK, header, nil
+	case status == http.StatusOK:
+		c.keepRevalidated(key, header.Get("ETag"), body)
+	}
+	return body, status, header, err
+}
+
+// keepRevalidated keeps body under key as GitHub's latest answer with etag, encoded as the ETag, a
+// line feed, which no header value holds, and the body; an empty etag takes the kept answer away.
+func (c *Client) keepRevalidated(key, etag string, body []byte) {
+	if etag == "" {
+		c.revalidated.Delete(key)
+		return
+	}
+	value := append(slices.Grow([]byte(nil), len(etag)+1+len(body)), etag...)
+	value = append(append(value, '\n'), body...)
+	c.revalidated.Replace(key, value, int64(cap(value))+int64(len(key))+revalidatedEntryBytes)
 }
 
 // GraphQL posts query/variables to the API origin's /graphql endpoint with an installation token,

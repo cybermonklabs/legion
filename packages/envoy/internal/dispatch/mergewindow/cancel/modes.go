@@ -23,8 +23,9 @@ var namedRun = regexp.MustCompile(`^CI replacement: run ([0-9]+),`)
 // started works a checks_requested event: it finds the group's own merge_group run, the asking
 // run, by the group's branch (the event's head_ref less refs/heads/) and head, reading again
 // askingEvery after the start of each read that did not list it, through askingBound; with no
-// asking run by then the event is CI's. With it, the unfinished merge-group runs and the
-// unfinished replacement dispatches on queue branches, every status and every page, and each run a
+// asking run by then the event is CI's. An asking run an earlier pass of the event persisted is
+// read no more (knownAsking). With it, the unfinished merge-group runs and the unfinished
+// replacement dispatches on queue branches, every status and every page, and each run a
 // replacement names that those leave out, go to mergegroupcancel.DecideStarted, which cancels no
 // run created at or after the asking run's whole second.
 func (p *pass) started(ctx context.Context) result {
@@ -37,11 +38,14 @@ func (p *pass) started(ctx context.Context) result {
 	if err := p.readToken(ctx); err != nil {
 		return p.failed(err, result{})
 	}
-	runs, err := p.listRuns(ctx, "asking_lookup", runQuery{event: "merge_group", branch: branch, headSHA: p.ev.HeadSHA})
-	if err != nil {
-		return p.failed(err, result{})
+	asking, found := p.knownAsking(branch)
+	if !found {
+		runs, err := p.listRuns(ctx, "asking_lookup", runQuery{event: "merge_group", branch: branch, headSHA: p.ev.HeadSHA})
+		if err != nil {
+			return p.failed(err, result{})
+		}
+		asking, found = askingRun(runs, branch, p.ev.HeadSHA)
 	}
-	asking, found := askingRun(runs, branch, p.ev.HeadSHA)
 	if !found {
 		next := start.Add(askingEvery)
 		if next.After(bound) {
@@ -51,7 +55,7 @@ func (p *pass) started(ctx context.Context) result {
 		}
 		return result{disposition: dispositionWait, next: next, why: "the asking run is not listed yet"}
 	}
-	r := result{asking: &runSeen{ID: asking.ID, CreatedAt: asking.CreatedAt}}
+	r := result{asking: &AskingRun{ID: asking.ID, CreatedAt: asking.CreatedAt}}
 	listed, err := p.activeRuns(ctx)
 	if err != nil {
 		return p.failed(err, r)
@@ -63,6 +67,19 @@ func (p *pass) started(ctx context.Context) result {
 		return p.failed(err, r)
 	}
 	return p.act(ctx, mergegroupcancel.DecideStarted(mergegroupcancel.Asking{ID: asking.ID, HeadBranch: branch}, listed), r)
+}
+
+// knownAsking is the asking run an earlier pass of the event persisted (Event.Asking), as the
+// decision reads it, and false where none did: the merge_group run on branch at the event's head
+// that askingRun chose, by its ID and its creation time, neither of which GitHub changes. Its
+// status changes, so none is kept: the decision keeps the asking run whatever its status, and the
+// listing of the unfinished runs names it, with its status, while it is unfinished.
+func (p *pass) knownAsking(branch string) (mergegroupcancel.Run, bool) {
+	known := p.ev.Asking
+	if known == nil {
+		return mergegroupcancel.Run{}, false
+	}
+	return mergegroupcancel.Run{ID: known.ID, HeadBranch: branch, HeadSha: p.ev.HeadSHA, CreatedAt: known.CreatedAt, Event: "merge_group"}, true
 }
 
 // askingRun is the merge_group run of branch at head, the earliest created where GitHub lists more

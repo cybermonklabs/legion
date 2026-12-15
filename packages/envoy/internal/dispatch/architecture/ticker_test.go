@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -344,6 +345,177 @@ func TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 				if !strings.Contains(got[0].cause, text) {
 					t.Fatalf("the recorded cause %q does not name %q", got[0].cause, text)
 				}
+			}
+		})
+	}
+}
+
+// sourceHeads is each architecture source as its project, its repository and branch, and the
+// commit it records ("-" for none), by project and then id.
+func sourceHeads(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select concat_ws(' ', project_key, repo || '@' || branch, coalesce(last_commit, '-'))
+		from architecture_sources order by project_key, id
+	`)
+	if err != nil {
+		t.Fatalf("read the sources: %v", err)
+	}
+	heads, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the sources: %v", err)
+	}
+	return heads
+}
+
+// A push's successful import covers its source in the import pass: a pass within pushCover of that
+// import asks GitHub nothing of the source, in either process that serves the database, since the
+// cover is the source row's and not one process's memory. The same pass still imports every source
+// the push did not import: acme/infra, on another repository, and DEV's source on legion/arch's
+// release branch, which a push of main does not name. The branch's head moves after the push's
+// import with no push of its own, as when GitHub's delivery of a later push is lost: the covered
+// source keeps the push's commit through that pass while DEV's source on the same repository
+// records the new head, and the first pass once the importer's clock has moved pushCover past the
+// push's import records the new head for the covered source too. It fails where a pass right after
+// a push looks the pushed source up again, and where a push covers its source past pushCover.
+func TestAnImportPassRightAfterAPushAsksGitHubNothingOfThePushedSource(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// otherProcess runs the passes on a second importer over the same database and GitHub.
+		otherProcess bool
+	}{{"the pass of the process the push reached", false}, {"the pass of the other process", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := context.Background()
+			fake := &fakeSource{t: t, files: validFiles()}
+			importer, database := newImporterFixture(t, fake)
+			clock := clocktest.Held()
+			importer.Clock = clock
+			timer := importer
+			if row.otherProcess {
+				timer = NewImporter(database, importer.github, events.NewBroker())
+				timer.Clock = clock
+				t.Cleanup(timer.Close)
+			}
+			addSource(t, database, fake, infraRepo, commitInfraOne, infraFiles())
+			if _, err := database.Pool.Exec(ctx, `
+				insert into projects (key, name, default_assignee) values ('DEV', 'Development', 'alice');
+				insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
+				values ('DEV', 'legion/arch', 'release', 11, '{"kind":"user","id":"alice"}');
+			`); err != nil {
+				t.Fatalf("seed DEV's source: %v", err)
+			}
+			leases := architectureLeases(t, database)
+			syncAllLeased(ctx, timer, leases, clock.Now().Add(-SyncInterval))
+			pushMain(t, importer)
+			// Once the push's import has returned, no request to the fake is in flight, so its
+			// fields change under no reader.
+			fake.commit = commitTwo
+			installations, heads := fake.lookups()
+
+			syncAllLeased(ctx, timer, leases, clock.Now())
+			if moreInstallations, moreHeads := fake.lookups(); moreInstallations-installations != 2 || moreHeads-heads != 2 {
+				t.Fatalf("the pass right after the push made %d installation and %d head lookups; want 2 and 2, acme/infra's and DEV's, and none of the pushed source",
+					moreInstallations-installations, moreHeads-heads)
+			}
+			want := []string{
+				"CORE legion/arch@main " + commitOne,
+				"CORE acme/infra@main " + commitInfraOne,
+				"DEV legion/arch@release " + commitTwo,
+			}
+			if got := sourceHeads(t, database); !reflect.DeepEqual(got, want) {
+				t.Fatalf("after the pass right after the push the sources record\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+
+			clock.Advance(pushCover)
+			syncAllLeased(ctx, timer, leases, clock.Now())
+			want[0] = "CORE legion/arch@main " + commitTwo
+			if got := sourceHeads(t, database); !reflect.DeepEqual(got, want) {
+				t.Fatalf("after the pass pushCover after the push's import the sources record\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+		})
+	}
+}
+
+// saveOnRelease moves CORE's source from legion/arch to the release branch as the Settings save
+// writes a changed source (api's putArchitectureSourceFrom), which clears what it last recorded.
+func saveOnRelease(database *store.Store) error {
+	_, err := database.Pool.Exec(context.Background(), `
+		update architecture_sources
+		set branch = 'release', last_sync_at = null, last_commit = null, last_tree_sha = null, last_error = null
+		where project_key = 'CORE' and repo = $1
+	`, archRepo)
+	return err
+}
+
+// A push covers its source only while its own successful import of the branch it named is the
+// source's newest write, so the import pass right after a push still imports a source that push
+// leaves uncovered: one whose push import failed, here on a branch GitHub did not have as the
+// import ran; one a refresh found failing after its push import; one saved again on another branch
+// after its push import (saveOnRelease); and one saved on another branch as its push's import
+// began, before the import read the source, so that import read the configured branch, which the
+// push did not name. Each pass looks the source's head up once, and the source then records that
+// head with no error. It fails where a push keeps the pass off a source whose newest write is not
+// that push's successful import of the source's configured branch.
+func TestAnImportPassRightAfterAPushStillImportsWhatThePushNoLongerCovers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// arrange pushes and leaves the source as the row names it, with the fake answering its
+		// branch's head.
+		arrange func(t *testing.T, importer *Importer, database *store.Store, fake *fakeSource)
+	}{{
+		name: "a source whose push import failed",
+		arrange: func(t *testing.T, importer *Importer, _ *store.Store, fake *fakeSource) {
+			fake.branchMissing = true
+			pushMain(t, importer)
+			fake.branchMissing = false
+		},
+	}, {
+		name: "a source a refresh found failing after its push import",
+		arrange: func(t *testing.T, importer *Importer, _ *store.Store, fake *fakeSource) {
+			pushMain(t, importer)
+			fake.branchMissing = true
+			if _, err := importer.Sync(context.Background(), "CORE", archRepo); err == nil {
+				t.Fatal("the refresh over a missing branch answered nil; want the failure it records")
+			}
+			fake.branchMissing = false
+		},
+	}, {
+		name: "a source saved again on another branch after its push import",
+		arrange: func(t *testing.T, importer *Importer, database *store.Store, _ *fakeSource) {
+			pushMain(t, importer)
+			if err := saveOnRelease(database); err != nil {
+				t.Fatalf("save the source on release: %v", err)
+			}
+		},
+	}, {
+		name: "a source saved on another branch as its push's import began",
+		arrange: func(t *testing.T, importer *Importer, database *store.Store, _ *fakeSource) {
+			// The push worker's call runs the hook once it has stamped its call, before its flight
+			// loads the source; the hook is set before the worker starts and cleared after it
+			// returned, and the pass's calls find it cleared.
+			importer.afterCalledAt = func() {
+				if err := saveOnRelease(database); err != nil {
+					t.Errorf("save the source on release: %v", err)
+				}
+			}
+			pushMain(t, importer)
+			importer.afterCalledAt = nil
+		},
+	}} {
+		t.Run(row.name, func(t *testing.T) {
+			fake := &fakeSource{t: t, files: validFiles()}
+			importer, database := newImporterFixture(t, fake)
+			row.arrange(t, importer, database, fake)
+			_, heads := fake.lookups()
+
+			syncAllLeased(context.Background(), importer, architectureLeases(t, database), time.Now())
+			if _, moreHeads := fake.lookups(); moreHeads-heads != 1 {
+				t.Fatalf("the pass right after the push made %d head lookups; want 1, of the source", moreHeads-heads)
+			}
+			if recorded := recordedImport(t, database); recorded != commitOne {
+				t.Fatalf("after the pass the source records %s; want %s with no error", recorded, commitOne)
 			}
 		})
 	}

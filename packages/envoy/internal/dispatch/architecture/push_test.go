@@ -691,3 +691,39 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 		}
 	})
 }
+
+// pushMain hands importer a push of legion/arch's main, as the delivery intake hands it one, and
+// returns once the import that push started has returned.
+func pushMain(t *testing.T, importer *Importer) {
+	t.Helper()
+	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
+		t.Fatalf("Pushed answered %v; want nil", err)
+	}
+	waitForPushWorkers(t, importer)
+}
+
+// A refresh right after a push's import still asks GitHub for the source's head: the Settings
+// Refresh route and `dispatch architecture-sync` import through Sync and SyncProject, and a person
+// who asks for a refresh asks for the head as it is now, which a push's cover does not answer
+// (ListEnabled keeps it to the import pass). Each refresh makes one installation and one head
+// lookup. It fails where a push's cover keeps Sync or SyncProject from looking the source up.
+func TestARefreshRightAfterAPushStillAsksGitHub(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: validFiles()}
+	importer, _ := newImporterFixture(t, fake)
+	pushMain(t, importer)
+	installations, heads := fake.lookups()
+
+	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+		t.Fatalf("the refresh of CORE's source answered %v; want nil", err)
+	}
+	results, err := importer.SyncProject(ctx, "CORE")
+	if err != nil || len(results) != 1 || results[0].Err != nil {
+		t.Fatalf("the refresh of CORE answered %+v (err %v); want one source imported with no error", results, err)
+	}
+	if moreInstallations, moreHeads := fake.lookups(); moreInstallations-installations != 2 || moreHeads-heads != 2 {
+		t.Fatalf("a refresh of CORE's source and one of CORE right after the push made %d installation and %d head lookups; want 2 and 2, one of each per refresh",
+			moreInstallations-installations, moreHeads-heads)
+	}
+}

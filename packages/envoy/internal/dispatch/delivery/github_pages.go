@@ -67,12 +67,15 @@ func readGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Clie
 }
 
 // readGitHubPageWithin is readGitHubPage with the caller's own body limit in place of the
-// client's generic one (githubapp.Client.ReadWithin), for a list whose page can be larger and
-// whose caller decodes only part of it (commitPageLimit). Its waits between tries are on waits,
-// as readGitHubPage's are.
+// client's generic one, for a list whose page can be larger and whose caller decodes only part of
+// it (commitPageLimit), and that its caller pages by whether each page came back full. Each try is
+// conditional on the ETag of the answer GitHub last gave that page under the token's installation,
+// so a page that has not changed comes back as that answer at no cost to the rate limit
+// (githubapp.Client.ReadRevalidatingWithin). Its waits between tries are on waits, as
+// readGitHubPage's are.
 func readGitHubPageWithin(ctx context.Context, waits pageClock, client *githubapp.Client, token, path string, limit int64) ([]byte, int, http.Header, error) {
 	return askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
-		return client.ReadWithin(asked, token, path, limit)
+		return client.ReadRevalidatingWithin(asked, token, path, limit)
 	})
 }
 

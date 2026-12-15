@@ -258,16 +258,34 @@ const (
 // decideEnd binds a departure only to an exact-group failed_checks removal and
 // its unique prior failed required-CI attempt. Association and final outcome
 // stay fixed across cause-read and persistence retries. Other proved removals
-// are left_other at gone-at without an invented cause.
+// are left_other at gone-at without an invented cause. A merge Dispatch already
+// stores at the exact head lands it without a read of GitHub.
 func (b *Bot) decideEnd(ctx context.Context, repo string, h *endedHead, state *outcomeState, reads map[string]groupRunRead) (Outcome, endVerdict, error) {
 	if h.decision != nil && h.decision.ready {
 		return h.decision.outcome, endRecords, nil
 	}
 	outcome := Outcome{Repo: repo, Number: h.entry.Number, Head: h.entry.Head, GroupSHA: h.group, At: h.gone}
 	if h.decision == nil || !h.decision.associated {
+		mergedAt, stored, storeErr := b.Store.StoredMerge(ctx, repo, h.entry.Number, h.entry.Head)
+		if storeErr != nil {
+			b.log().Warn("dispatch: merge bot: read the stored merge", "repo", repo, "number", h.entry.Number, "head", h.entry.Head, "error", storeErr)
+		}
+		if stored {
+			outcome.Kind, outcome.At = OutcomeLanded, mergedAt
+			if h.unobserved {
+				// As for GitHub's answer below: no queue read names the group it ended in.
+				outcome.GroupSHA = ""
+			}
+			return outcome, endRecords, nil
+		}
 		pr, err := readOutcome(ctx, state, func(readCtx context.Context) (PullRequestState, error) {
 			return b.GitHub.PullRequest(readCtx, repo, h.entry.Number)
 		})
+		if storeErr == nil && err == nil && pr.Merged && pr.Head == h.entry.Head {
+			// The count of these lines is how often the store still lacks a merge, which decides
+			// when this read can go.
+			b.log().Info("dispatch: merge bot: GitHub proved a merge the store did not hold", "repo", repo, "number", h.entry.Number, "head", h.entry.Head)
+		}
 		if h.unobserved {
 			if err == nil && pr.Merged && pr.Head == h.entry.Head {
 				// The merge is proved, but no queue read identifies the group or run

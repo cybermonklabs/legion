@@ -1,0 +1,21 @@
+-- 20261215032557_architecture_sources_push_synced_at.up.sql — the moment a push's import last
+-- refreshed an architecture source.
+--
+-- INFRA-3663: the import pass that runs every five minutes (architecture.Run) leaves out, for up to
+-- an hour, a source that a push of its configured branch has just imported, in whichever process
+-- runs the pass, so the pass does not repeat that import's GitHub lookups. A successful import that
+-- such a push started sets this column to the now() it writes into last_sync_at (architecture's
+-- touch and project). The source is covered while the two are equal, it records no failure, and
+-- that moment is less than an hour old (architecture.Importer.ListEnabled). Every other write of
+-- last_sync_at, by this release or the one before (an import the pass or a refresh made, a recorded
+-- failure, the Settings save that clears it), leaves this column behind it and ends the cover. It is
+-- null until a push's import succeeds.
+--
+-- Adding a nullable column with no default writes the catalog alone, so it holds the table's ACCESS
+-- EXCLUSIVE lock for milliseconds and rewrites no row. The release before this one neither reads
+-- nor writes the column, so it serves beside it unchanged, and each of its writes of last_sync_at
+-- ends a cover as this release's do.
+--
+-- Its identifier is the UTC moment it was written, as `migrationid` requires of every migration
+-- past the numbered series, which closed at 0161.
+alter table architecture_sources add column push_synced_at timestamptz;

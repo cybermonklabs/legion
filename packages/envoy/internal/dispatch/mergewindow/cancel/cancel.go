@@ -2,8 +2,9 @@
 // merge-group events of the repositories DISPATCH_MERGE_GROUP_CANCELS lists, which the delivery
 // intake records before it acknowledges each message (RecordEvent), and the force-cancels the
 // cancel worker asks GitHub for (RecordAttempt, RecordAnswer). Its two tables are migration
-// 20261206044103's, merge_group_cancel_events and merge_group_cancel_calls, and no other package
-// sends a statement to either.
+// 20261206044103's, merge_group_cancel_events and merge_group_cancel_calls, with the asking run's
+// columns migration 20261215035848 adds to the events, and no other package sends a statement to
+// either.
 //
 // Every function but RecordEvent is one statement on the pool it is given, so a worker holds no
 // transaction and no connection across a GitHub request. Every time is an argument from the
@@ -176,6 +177,14 @@ type RefSnapshot struct {
 	Branch, Base string
 }
 
+// AskingRun is the asking run a pass of a checks_requested event found: the group's own
+// merge_group run on the event's branch and head, by its ID and its creation time as GitHub listed
+// it. GitHub changes neither, so a later pass of the same event decides on them with no read.
+type AskingRun struct {
+	ID        int64
+	CreatedAt time.Time
+}
+
 // Event is one row of merge_group_cancel_events.
 type Event struct {
 	ID          int64
@@ -195,6 +204,8 @@ type Event struct {
 	NextDueAt  time.Time
 	// First and Second are the persisted reads of the branch and its base, nil until persisted.
 	First, Second *RefSnapshot
+	// Asking is the persisted asking run, nil until a pass persists one.
+	Asking *AskingRun
 	// Owner is the token of the pass that holds the event, "" while none does; ClaimExpiresAt and
 	// RequestDeadline are zero then.
 	Owner           string
@@ -217,12 +228,13 @@ type Claimed struct {
 }
 
 // Progress is what a pass persists of its reads of an event (Persist, Wait): when the event is
-// next due, and the reads of its branch and base. A nil read leaves the event's as it stands, and
-// a read the event holds already is kept, so a later pass resumes from the reads an earlier one
-// made.
+// next due, the reads of its branch and base, and the asking run. A nil read leaves the event's as
+// it stands, and a read the event holds already is kept, so a later pass resumes from the reads an
+// earlier one made.
 type Progress struct {
 	NextDueAt     time.Time
 	First, Second *RefSnapshot
+	Asking        *AskingRun
 }
 
 // Call is one row of merge_group_cancel_calls: the force-cancel of a run.

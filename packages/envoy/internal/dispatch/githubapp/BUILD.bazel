@@ -27,6 +27,7 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/githubappjwt",

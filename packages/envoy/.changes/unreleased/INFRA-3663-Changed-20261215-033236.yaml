@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch reuses a complete job listing for a finished run attempt and revalidates
+  pull request commit pages. The merge bot uses a recorded merge at the exact head.
+  A cancellation worker keeps the run it found when another worker resumes its work.
+  After a push successfully imports an architecture source, the periodic pass skips
+  that source for an hour. Without another push, the next pass repairs a missed import.
+  Manual refresh still runs immediately.
+time: 2026-12-15T03:32:36Z
+custom:
+  Issue: INFRA-3663

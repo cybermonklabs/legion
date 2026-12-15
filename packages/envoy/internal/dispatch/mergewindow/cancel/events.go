@@ -18,6 +18,7 @@ var eventColumnNames = []string{
 	"issued_at", "received_at", "next_due_at",
 	"first_snapshot_at", "first_branch_sha", "first_base_sha",
 	"second_snapshot_at", "second_branch_sha", "second_base_sha",
+	"asking_run_id", "asking_created_at",
 	"owner_token", "claim_expires_at", "request_deadline", "waiting_worker", "decided_at", "outcome",
 }
 
@@ -31,6 +32,7 @@ func scanEvent(row pgx.Row, extra ...any) (Event, error) {
 		reason, owner, waiting, outcome   *string
 		claimExpires, deadline, decidedAt *time.Time
 		first, second                     nullableSnapshot
+		asking                            nullableAsking
 	)
 	dest := []any{
 		&e.ID, &e.DeliveryKey, &e.GUID, &e.Repo, &e.Workflow, &e.Action,
@@ -38,6 +40,7 @@ func scanEvent(row pgx.Row, extra ...any) (Event, error) {
 		&e.IssuedAt, &e.ReceivedAt, &e.NextDueAt,
 		&first.at, &first.branch, &first.base,
 		&second.at, &second.branch, &second.base,
+		&asking.id, &asking.createdAt,
 		&owner, &claimExpires, &deadline, &waiting, &decidedAt, &outcome,
 	}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
@@ -45,7 +48,7 @@ func scanEvent(row pgx.Row, extra ...any) (Event, error) {
 	}
 	e.Reason, e.Owner, e.WaitingWorker, e.Outcome = deref(reason), deref(owner), deref(waiting), Outcome(deref(outcome))
 	e.ClaimExpiresAt, e.RequestDeadline, e.DecidedAt = deref(claimExpires), deref(deadline), deref(decidedAt)
-	e.First, e.Second = first.snapshot(), second.snapshot()
+	e.First, e.Second, e.Asking = first.snapshot(), second.snapshot(), asking.run()
 	return e, nil
 }
 
@@ -72,6 +75,30 @@ func snapshotColumns(s *RefSnapshot) (at *time.Time, branch, base *string) {
 	return &s.At, &s.Branch, &s.Base
 }
 
+// nullableAsking is the asking run's two columns as scanned, both null until it is persisted.
+type nullableAsking struct {
+	id        *int64
+	createdAt *time.Time
+}
+
+// run is the asking run the columns hold, nil where they hold none. No check constraint holds the
+// two together, only persistEvent and reopenEvent, so a row holding one alone reads as none and
+// its pass lists the run again rather than decide on half a read.
+func (a nullableAsking) run() *AskingRun {
+	if a.id == nil || a.createdAt == nil {
+		return nil
+	}
+	return &AskingRun{ID: *a.id, CreatedAt: *a.createdAt}
+}
+
+// askingColumns are the asking run's two column values, each nil for none.
+func askingColumns(a *AskingRun) (id *int64, createdAt *time.Time) {
+	if a == nil {
+		return nil, nil
+	}
+	return &a.ID, &a.CreatedAt
+}
+
 func deref[T any](p *T) T {
 	var zero T
 	if p == nil {
@@ -94,6 +121,7 @@ const (
 		set issued_at = $3, received_at = $4, next_due_at = $4,
 			first_snapshot_at = null, first_branch_sha = null, first_base_sha = null,
 			second_snapshot_at = null, second_branch_sha = null, second_base_sha = null,
+			asking_run_id = null, asking_created_at = null,
 			decided_at = null, outcome = null
 		where delivery_key = $1 and workflow = $2 and outcome in ('` + string(OutcomeFailed) + `', '` + string(OutcomeHandedOff) + `')`
 )
@@ -203,10 +231,12 @@ func Renew(ctx context.Context, db DB, id int64, token string, now, claimUntil, 
 	return ownedWrite("renew the claim on merge group event", id, tag.RowsAffected(), err)
 }
 
-// persistEvent records, for owner token $2 of event $1, its next due time $3 and each read of its
-// branch and base ($4-$9) the event does not hold yet; with $10 and $11 it leaves the event
-// waiting for worker $11, its claim and request deadline lasting until $10 at least (Wait), and
-// with both null it leaves the claim as it stands, waiting for no worker (Persist).
+// persistEvent records, for owner token $2 of event $1, its next due time $3, each read of its
+// branch and base ($4-$9) the event does not hold yet, and the asking run ($12, $13) where the
+// event holds none, both columns on the one test of the ID it held, so they are set together; with
+// $10 and $11 it leaves the event waiting for worker $11, its claim and request deadline lasting
+// until $10 at least (Wait), and with both null it leaves the claim as it stands, waiting for no
+// worker (Persist).
 const persistEvent = `
 	update merge_group_cancel_events
 	set next_due_at = $3,
@@ -214,13 +244,15 @@ const persistEvent = `
 		first_base_sha = coalesce(first_base_sha, $6),
 		second_snapshot_at = coalesce(second_snapshot_at, $7), second_branch_sha = coalesce(second_branch_sha, $8),
 		second_base_sha = coalesce(second_base_sha, $9),
+		asking_run_id = coalesce(asking_run_id, $12),
+		asking_created_at = case when asking_run_id is null then $13 else asking_created_at end,
 		claim_expires_at = greatest(claim_expires_at, $10), request_deadline = greatest(request_deadline, $10),
 		waiting_worker = $11
 	where id = $1 and owner_token = $2`
 
-// Persist records what token's pass read of event id: when it is next due, and each read of its
-// branch and base the event does not hold yet. It leaves token's claim as it stands. It answers
-// ErrNotOwner where token no longer holds the event.
+// Persist records what token's pass read of event id: when it is next due, each read of its
+// branch and base the event does not hold yet, and the asking run where it holds none. It leaves
+// token's claim as it stands. It answers ErrNotOwner where token no longer holds the event.
 func Persist(ctx context.Context, db DB, id int64, token string, p Progress) error {
 	return persistProgress(ctx, db, "persist the reads of merge group event", id, token, p, nil, nil)
 }
@@ -239,8 +271,10 @@ func Wait(ctx context.Context, db DB, id int64, token, worker string, p Progress
 func persistProgress(ctx context.Context, db DB, what string, id int64, token string, p Progress, holdUntil *time.Time, worker *string) error {
 	firstAt, firstBranch, firstBase := snapshotColumns(p.First)
 	secondAt, secondBranch, secondBase := snapshotColumns(p.Second)
+	askingID, askingAt := askingColumns(p.Asking)
 	tag, err := db.Exec(ctx, persistEvent,
-		id, token, p.NextDueAt, firstAt, firstBranch, firstBase, secondAt, secondBranch, secondBase, holdUntil, worker)
+		id, token, p.NextDueAt, firstAt, firstBranch, firstBase, secondAt, secondBranch, secondBase, holdUntil, worker,
+		askingID, askingAt)
 	return ownedWrite(what, id, tag.RowsAffected(), err)
 }
 

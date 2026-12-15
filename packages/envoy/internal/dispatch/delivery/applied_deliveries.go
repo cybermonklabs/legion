@@ -82,6 +82,12 @@ func appliedOnce(ctx context.Context, pool *store.Pool, effect string, write fun
 	if deliveryIDOf(ctx) == "" {
 		return write(pool)
 	}
+	return appliedInTx(ctx, pool, effect, write)
+}
+
+// appliedInTx is appliedOnce for an effect of several statements, which commit together: write
+// runs in one transaction, with the claim of the delivery ctx carries where it carries one.
+func appliedInTx(ctx context.Context, pool *store.Pool, effect string, write func(q dbWriter) error) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err

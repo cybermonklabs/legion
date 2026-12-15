@@ -117,7 +117,8 @@ func (i *Importer) recordPush(source EnabledSource, branch string) {
 // importPushes is the push worker of source, whose entry in i.pushes is under its syncKey. It
 // runs on i.owner, as a flight does, because the caller that handed the push over does not wait
 // for the import. Each round reads the newest push the entry holds, imports the source as a caller
-// of Sync that asked at that push's moment, and drops every push the import covered
+// of Sync that asked at that push's moment and names its branch, so an import of the source at
+// that branch covers it in the import pass (ListEnabled), and drops every push the import covered
 // (coverPushes). The worker starts another round while a push is left, and returns when none is,
 // and when the process is stopping. A source deleted since the push answers ErrNoSource, which
 // covers the pushes as any answer does while the process runs, so the worker returns, unless a
@@ -141,7 +142,7 @@ func (i *Importer) importPushes(source EnabledSource) {
 		pending := i.pushes[key]
 		newest, branch := pending.at[len(pending.at)-1], pending.branch
 		i.pushMu.Unlock()
-		synced, servedAt, err := i.syncAfter(i.owner, source.Project, source.Repo, newest)
+		synced, servedAt, err := i.syncAfter(i.owner, source.Project, source.Repo, newest, branch)
 		covered, uncovered, stopping, again := i.coverPushes(key, servedAt, err == nil || errors.Is(err, ErrNoSource))
 		switch {
 		case err == nil:

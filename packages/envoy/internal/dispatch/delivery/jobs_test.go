@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -285,7 +286,7 @@ func TestAStaleJobsReadStaysForTheBackfill(t *testing.T) {
 	ended := started.Add(15 * time.Minute)
 	success := DeliveryRunConclusionSuccess
 	run := changeTestRun(500, DeliveryRunKindDeploy, started.Add(-time.Minute), started)
-	run.CompletedAt, run.Conclusion = &ended, &success
+	run.CompletedAt, run.Conclusion, run.RunAttempt = &ended, &success, new(1)
 	completed := make(chan error, 1)
 	fake.mu.Lock()
 	fake.production = map[string]any{
@@ -303,7 +304,7 @@ func TestAStaleJobsReadStaysForTheBackfill(t *testing.T) {
 	if err := testwait.Receive(t, "the run completion the job read's answer stores", completed); err != nil {
 		t.Fatalf("store the run completion: %v", err)
 	}
-	skip, err := ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", []int64{500})
+	skip, err := ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", []FetchedRun{{RunID: 500, RunAttempt: new(1), CompletedAt: &ended}}, Production{})
 	if err != nil {
 		t.Fatalf("ListRunIDsSkippingJobs after stale read: %v", err)
 	}
@@ -434,10 +435,76 @@ func TestAJobsReadThatFailsIsLoggedAndTheRunIsReadAtItsEnd(t *testing.T) {
 	if stored, err := ListRunJobs(ctx, pool, "acme/widgets", 500); err != nil || len(stored) != 0 {
 		t.Fatalf("jobs after a failed read = %+v, %v, want none", stored, err)
 	}
-	skip, err := ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", []int64{500})
+	// The run as a pass lists it once it has ended.
+	ended := time.Date(2026, 9, 3, 12, 15, 0, 0, time.UTC)
+	skip, err := ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", []FetchedRun{{RunID: 500, RunAttempt: new(1), CompletedAt: &ended}}, Production{})
 	if err != nil || skip[500] {
 		t.Fatalf("the backfill skips run 500 after a failed read (%v), want it listed", err)
 	}
+}
+
+// TestAJobsReadInALullIsNoFinalListing: GitHub creates a job's dependants a moment after that job
+// ends, so a job event's read can list every job of a running run finished while the run has jobs
+// still to create. Run 500's build ends, and the job intake's read lists build alone, finished; the
+// run then runs its production job and ends. A listing of the ended run, here the runs backfill's
+// over the hour GitHub created it in, reads its jobs again and stores the production job: the read
+// in the lull was made while the run ran, so it proves nothing of the jobs the run went on to make.
+func TestAJobsReadInALullIsNoFinalListing(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	seedRunningDeployRun(t, ctx, pool)
+	fake := newJobsFake(t)
+	fake.mu.Lock()
+	fake.answer = func(w http.ResponseWriter, _ *http.Request) bool {
+		mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []map[string]any{
+			{"name": "build", "started_at": "2026-09-03T12:00:00Z", "completed_at": "2026-09-03T12:04:00Z", "conclusion": "success"},
+		}})
+		return true
+	}
+	fake.mu.Unlock()
+	// GitHub's listing of the deploy workflow's runs, read once run 500 has ended at 12:15.
+	fake.handle(deployRunsRoute, func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"total_count": 1, "workflow_runs": []map[string]any{{
+			"id": 500, "run_attempt": 1, "head_sha": "sha500", "html_url": "https://github.com/acme/widgets/actions/runs/500",
+			"status": "completed", "conclusion": "success",
+			"created_at": "2026-09-03T12:00:00Z", "run_started_at": "2026-09-03T12:00:00Z", "updated_at": "2026-09-03T12:15:00Z",
+			"head_branch": "main", "event": "push",
+			"head_commit": map[string]any{"timestamp": "2026-09-03T11:59:00Z"}, "pull_requests": []any{},
+		}}})
+	})
+	clock, client := fakeIntakeClock(), fake.newTestClient()
+	jobs := newJobIntake(tuningFor(t), nil, pool, nil, client, clock, loadedSettingsCache(t, ctx, pool))
+	buildEnded, err := json.Marshal(map[string]string{
+		"kind": "job", "repo": "acme/widgets", "run_id": "500", "job_id": "9000",
+		"name": "build", "status": "completed", "conclusion": "success",
+	})
+	if err != nil {
+		t.Fatalf("encode build's job event: %v", err)
+	}
+	jobs.receive(ctx, string(buildEnded))
+	clock.Advance(jobQuiet)
+	if calls := fake.calls.Load(); calls != 1 {
+		t.Fatalf("build's job event read run 500's jobs %d times, want once", calls)
+	}
+	requireStoredRunJob(t, ctx, pool, 500, "build", DeliveryJobConclusionSuccess, "2026-09-03T12:04:00Z")
+
+	// The run creates its production job, which succeeds at 12:09, and ends: newJobsFake's own
+	// answer lists both jobs.
+	fake.mu.Lock()
+	fake.answer = nil
+	fake.mu.Unlock()
+	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
+	created := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
+	startBackfill(t, reconcile, created, created.Add(time.Hour))
+	reconcile.backfillDeploys(t, created.Add(time.Hour))
+	if through, _, _ := deployBackfill(t, reconcile); !through.Equal(created.Add(time.Hour)) {
+		t.Fatalf("the backfill stored the hour run 500 was created in through %v, want %v: it did not store that hour's runs", through, created.Add(time.Hour))
+	}
+	if calls := fake.calls.Load(); calls != 2 {
+		t.Fatalf("the backfill's listing of the ended run brought run 500's jobs reads to %d, want 2: the read in the lull must leave its jobs to be read again", calls)
+	}
+	requireStoredRunJob(t, ctx, pool, 500, "widgets-release / widgets-release", DeliveryJobConclusionSuccess, "2026-09-03T12:09:00Z")
 }
 
 // concurrentJobClock is a clocktest.Fake whose timers' functions all run at once, each on a

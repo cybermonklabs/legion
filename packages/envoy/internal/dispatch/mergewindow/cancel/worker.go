@@ -104,7 +104,8 @@ var errShutdown = errors.New("the process is stopping")
 // worker releases every event it left waiting (Run); a worker that stops with no release leaves
 // each to another worker once its claim and request deadline have passed.
 //
-// A checks_requested event finds its own merge_group run by its branch and head, lists the
+// A checks_requested event finds its own merge_group run by its branch and head, a run the event's
+// later passes read no more once one pass has persisted it (Progress.Asking), lists the
 // unfinished merge-group runs and the unfinished replacement dispatches on queue branches, and
 // hands them to mergegroupcancel.DecideStarted; a destroyed event reads the removed branch and its
 // base twice, ten seconds apart, once the branch no longer names the destroyed head, lists the
@@ -351,17 +352,12 @@ type result struct {
 	why     string
 	// next is the time the event is next due, where the pass leaves it waiting or releases it.
 	next time.Time
-	// first and second are the event's snapshots, persisted where the event does not hold them
-	// yet; last is a read of the branch alone that is no snapshot, kept for the outcome line.
+	// first and second are the event's snapshots, and asking its asking run, each persisted where
+	// the event does not hold it yet; last is a read of the branch alone that is no snapshot, kept
+	// for the outcome line.
 	first, second, last *RefSnapshot
-	asking              *runSeen
+	asking              *AskingRun
 	answers             []string
-}
-
-// runSeen is the asking run as the outcome line names it.
-type runSeen struct {
-	ID        int64
-	CreatedAt time.Time
 }
 
 // work works one claimed event and records what came of it.
@@ -439,7 +435,9 @@ func (p *pass) finish(ctx context.Context, r result) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 	defer cancel()
 	now := p.clock.Now()
-	progress := func(next time.Time) Progress { return Progress{NextDueAt: next, First: r.first, Second: r.second} }
+	progress := func(next time.Time) Progress {
+		return Progress{NextDueAt: next, First: r.first, Second: r.second, Asking: r.asking}
+	}
 	persist := func(next time.Time) error {
 		return Persist(ctx, p.w.DB, p.ev.ID, p.token, progress(next))
 	}

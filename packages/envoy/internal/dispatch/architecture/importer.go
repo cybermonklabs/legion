@@ -1,6 +1,7 @@
 package architecture
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -103,10 +104,10 @@ type Importer struct {
 	// runs records nothing. Nil records nothing.
 	GitHubReads githubreads.Recorder
 
-	// Clock is the clock each flight's deadline (syncTimeout) runs on. Nil, which every
-	// deployment leaves it, is clock.Real(); a test hands a clocktest.Fake and moves it past the
-	// deadline once the flight has armed it, rather than waiting the deadline out on the wall
-	// clock.
+	// Clock is the clock each flight's deadline (syncTimeout) runs on, and the one the import pass
+	// reads a push's cover against (ListEnabled). Nil, which every deployment leaves it, is
+	// clock.Real(); a test hands a clocktest.Fake and moves it past the deadline once the flight
+	// has armed it, or past a cover, rather than waiting either out on the wall clock.
 	Clock clock.Clock
 
 	// owner outlives every caller: the process stopping (Close) is the only
@@ -206,12 +207,21 @@ type EnabledSource struct {
 	Repo    string
 }
 
-// ListEnabled names every enabled architecture source, ordered by project and
-// then by the source's id: the ticker's work list.
+// ListEnabled names every enabled architecture source the import pass imports now, ordered by
+// project and then by the source's id: the ticker's work list. It leaves out a source a push's
+// import covers: one whose last_sync_at a successful import that a push of its configured branch
+// started wrote (push_synced_at, stamped by touch and project), with no failure recorded, less
+// than pushCover ago on the importer's clock. Every other write of last_sync_at, by any build (an
+// import the pass, a refresh or a push of another branch made, a recorded failure, the Settings
+// save that clears it), leaves push_synced_at behind it and so ends the cover.
 func (i *Importer) ListEnabled(ctx context.Context) ([]EnabledSource, error) {
+	coveredSince := cmp.Or[clock.Clock](i.Clock, clock.Real()).Now().Add(-pushCover)
 	rows, err := i.store.Pool.Query(ctx, `
-		select project_key, repo from architecture_sources where enabled order by project_key, id
-	`)
+		select project_key, repo from architecture_sources
+		where enabled
+		  and not coalesce(push_synced_at = last_sync_at and last_error is null and push_synced_at > $1, false)
+		order by project_key, id
+	`, coveredSince)
 	if err != nil {
 		return nil, fmt.Errorf("list enabled architecture sources: %w", err)
 	}
@@ -306,7 +316,7 @@ func (i *Importer) SyncProject(ctx context.Context, project string) ([]SyncResul
 // of GitHub calls between them, however late each looks again. That answer is
 // kept only while a call of the source runs (endedFlights).
 func (i *Importer) Sync(ctx context.Context, project, repo string) (model.ArchitectureSource, error) {
-	source, _, err := i.syncAfter(ctx, project, repo, time.Time{})
+	source, _, err := i.syncAfter(ctx, project, repo, time.Time{}, "")
 	return source, err
 }
 
@@ -318,17 +328,19 @@ func (i *Importer) Sync(ctx context.Context, project, repo string) (model.Archit
 // how fresh the answer is, and a push worker reads it to know which pushes the
 // import covered: every push recorded no later than it (push.go). A push
 // worker names the moment of the newest push it holds, which came before its
-// key is entered. A flight fresh for that push that ended before the worker
-// entered is recorded if a call of the key held the entry as it ended
-// (endedFlights.record), and fresh hands it, or a newer one, to the worker if
-// calls held the entry on until the worker entered. When no other call of the
-// key ran across that window, such a flight may be recorded nowhere, and then
-// the worker starts a flight of its own: one set of GitHub calls more, and
-// never a push left uncovered. A zero time is answered only when ctx is done
-// or the importer's process is stopping as syncAfter is called, or when ctx
-// ends before the flight answers. A flight that Close cut short answers like
-// any other flight: its own servedAt, beside the error that stopped it.
-func (i *Importer) syncAfter(ctx context.Context, project, repo string, after time.Time) (model.ArchitectureSource, time.Time, error) {
+// key is entered, and that push's branch as pushed, which a flight it starts
+// carries (syncFlight.pushed); Sync names no branch. A flight fresh for that
+// push that ended before the worker entered is recorded if a call of the key
+// held the entry as it ended (endedFlights.record), and fresh hands it, or a
+// newer one, to the worker if calls held the entry on until the worker
+// entered. When no other call of the key ran across that window, such a
+// flight may be recorded nowhere, and then the worker starts a flight of its
+// own: one set of GitHub calls more, and never a push left uncovered. A zero
+// time is answered only when ctx is done or the importer's process is
+// stopping as syncAfter is called, or when ctx ends before the flight
+// answers. A flight that Close cut short answers like any other flight: its
+// own servedAt, beside the error that stopped it.
+func (i *Importer) syncAfter(ctx context.Context, project, repo string, after time.Time, pushed string) (model.ArchitectureSource, time.Time, error) {
 	// A caller that has already hung up, and an importer whose process is
 	// stopping, start no flight: the work would outlive both of them.
 	if err := ctx.Err(); err != nil {
@@ -360,7 +372,7 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 			if ended := i.ended.fresh(key, calledAt); ended != nil {
 				return ended, ended.err
 			}
-			flight, err := i.flight(ctx, project, repo)
+			flight, err := i.flight(ctx, project, repo, pushed)
 			flight.err = err
 			i.ended.record(key, flight)
 			return flight, err
@@ -412,17 +424,19 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 // touch is the unchanged-model short-circuit's only write: last_sync_at (and
 // the moved head's commit), guarded by the repo/branch/state and the row
 // version the sync began from, so neither a concurrent PUT nor another sync
-// that recorded since is overstamped. No event either way.
-func (i *Importer) touch(ctx context.Context, source loadedSource, commit string) (model.ArchitectureSource, error) {
+// that recorded since is overstamped. No event either way. pushed stamps
+// push_synced_at with the same moment, the cover a push's import gives its
+// source (ListEnabled).
+func (i *Importer) touch(ctx context.Context, source loadedSource, commit string, pushed bool) (model.ArchitectureSource, error) {
 	var updated model.ArchitectureSource
 	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
 		var err error
 		updated, err = ScanSource(tx.QueryRow(ctx, `
 			update architecture_sources
-			set last_sync_at = now(), last_commit = $5
+			set last_sync_at = now(), last_commit = $5, push_synced_at = case when $7 then now() else push_synced_at end
 			where project_key = $1 and id = $2 and repo = $3 and branch = $4 and last_error is null
 			  and xmin::text = $6
-			returning `+SourceColumns, source.Project, source.ID, source.Repo, source.Branch, commit, source.version))
+			returning `+SourceColumns, source.Project, source.ID, source.Repo, source.Branch, commit, source.version, pushed))
 		return err
 	})
 	if err == nil {
@@ -751,11 +765,13 @@ func (i *Importer) project(
 		return model.ArchitectureSource{}, err
 	}
 
+	// A push's import of the branch it named also stamps its cover (ListEnabled, touch).
 	updated, err := ScanSource(tx.QueryRow(ctx, `
 		update architecture_sources
-		set last_sync_at = now(), last_commit = $3, last_error = null, last_tree_sha = $4
+		set last_sync_at = now(), last_commit = $3, last_error = null, last_tree_sha = $4,
+		    push_synced_at = case when $5 then now() else push_synced_at end
 		where project_key = $1 and id = $2
-		returning `+SourceColumns, source.Project, source.ID, commit, treeSHA))
+		returning `+SourceColumns, source.Project, source.ID, commit, treeSHA, flight.pushed == source.Branch))
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync: %w", err)
 	}

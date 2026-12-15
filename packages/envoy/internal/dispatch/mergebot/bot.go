@@ -84,6 +84,9 @@ type BotStore interface {
 	// ClaimOutcomeStep uses the database clock to allow at most one claim per
 	// interval across pods. It holds no connection while the outcome step runs.
 	ClaimOutcomeStep(ctx context.Context, repo string, interval time.Duration) (bool, error)
+	// StoredMerge answers when pull request number of repo merged at exactly head, where Dispatch
+	// already holds GitHub's merge of it with its time; false for any other stored state.
+	StoredMerge(ctx context.Context, repo string, number int, head string) (time.Time, bool, error)
 }
 
 // The bot's bounds.

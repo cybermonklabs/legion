@@ -2,6 +2,7 @@ package mergebotstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -303,6 +304,24 @@ func collectOutcomes(rows pgx.Rows, err error) ([]mergebot.Outcome, error) {
 func (s *Store) OutcomesBetween(ctx context.Context, repo string, from, to time.Time) ([]mergebot.Outcome, error) {
 	return collectOutcomes(s.pool.Query(ctx, outcomeSelect+` where repo = $1 and ended_at >= $2 and ended_at < $3
 		order by ended_at, number, head`, repo, from, to))
+}
+
+// StoredMerge answers merged_at where pull_request_heads holds a merge of exactly repo, number and
+// head with its time, and false for any other row or none. No write un-merges a merged row
+// (delivery.UpsertPullRequestHead), and a merged pull request's head never moves, so such a row is
+// GitHub's terminal answer. The table's primary key, (repo, number), serves it.
+func (s *Store) StoredMerge(ctx context.Context, repo string, number int, head string) (time.Time, bool, error) {
+	var mergedAt time.Time
+	err := s.pool.QueryRow(ctx, `select merged_at from pull_request_heads
+		where repo = $1 and number = $2 and head_sha = $3 and state = 'merged' and merged_at is not null`,
+		repo, number, head).Scan(&mergedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return mergedAt.UTC(), true, nil
 }
 
 // DayQueueReads answers repo's queue reads that began in the UTC day of day, oldest first, and an

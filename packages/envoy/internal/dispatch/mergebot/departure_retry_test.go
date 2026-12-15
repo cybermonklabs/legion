@@ -37,6 +37,9 @@ func (s *finalReviewStore) RecordOutcomes(_ context.Context, outcomes []Outcome)
 	return nil
 }
 func (s *finalReviewStore) RecordRunCause(context.Context, RunCause) (bool, error) { return true, nil }
+func (s *finalReviewStore) StoredMerge(context.Context, string, int, string) (time.Time, bool, error) {
+	return time.Time{}, false, nil
+}
 
 type finalReviewReads struct {
 	GitHubReads

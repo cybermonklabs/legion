@@ -11,24 +11,33 @@ import (
 )
 
 // SyncInterval is the longest the server waits between two passes that re-import every enabled
-// architecture source: each wait is more than 0.9 of it and at most it (duty.RunJittered). While
-// delivery settings are saved, a push of a source's branch imports that source at once
-// (Importer.Pushed, through the delivery intake, which runs only then), and the Refresh button and
-// the `dispatch architecture-sync` command are the impatient paths; this pass is the repair where
-// a push event never arrives (GitHub did not deliver it, or no process took it), and it keeps a
-// model honest on its own.
+// architecture source: each wait is more than 0.9 of it and at most it (duty.RunJittered). A push
+// of a source's branch imports that source at once (Importer.Pushed, through the delivery intake),
+// and the Refresh button and the `dispatch architecture-sync` command are the impatient paths;
+// this pass is the repair where a push event never arrives (GitHub did not deliver it, or no
+// process took it), and it keeps a model honest on its own.
 const SyncInterval = 5 * time.Minute
+
+// pushCover is the longest the import pass leaves a source to the push whose import last
+// refreshed it (ListEnabled). Nothing proves that each later push of the branch arrives: GitHub
+// sends a delivery once, the webhook redelivery sweep asks again only for a delivery the listener
+// refused and only for the three days GitHub keeps it, and a delivery GitHub never made reaches no
+// sweep. So a source a push imported is looked up again within pushCover and one SyncInterval of
+// that import, whether or not another push came, and a source no push has imported, as every
+// source is where no push reaches an importer, at every pass.
+const pushCover = time.Hour
 
 // architectureImportLease names the lease one import pass runs under. Every pass re-reads each
 // enabled source's tree from GitHub against one installation's rate limit, so N processes
 // importing is N times those calls for one result.
 const architectureImportLease = "architecture-import"
 
-// Run re-imports every enabled architecture source about every SyncInterval, one source at a time,
-// until ctx is cancelled. The first tick is jittered within one interval so a restart does not
-// stampede GitHub, each later one comes at most SyncInterval after the pass before it ended, and a
-// server without App credentials logs once and stops: no sync can be signed. Shares its
-// jittered-ticker loop with delivery.Reconcile.Run via duty.RunJittered.
+// Run re-imports every enabled architecture source a push's import does not cover (ListEnabled)
+// about every SyncInterval, one source at a time, until ctx is cancelled. The first tick is
+// jittered within one interval so a restart does not stampede GitHub, each later one comes at most
+// SyncInterval after the pass before it ended, and a server without App credentials logs once and
+// stops: no sync can be signed. Shares its jittered-ticker loop with delivery.Reconcile.Run via
+// duty.RunJittered.
 //
 // Each pass runs under architectureImportLease for one period of duty.LeasePeriod(SyncInterval),
 // so one process imports per period however many serve the database - the second process's tick,

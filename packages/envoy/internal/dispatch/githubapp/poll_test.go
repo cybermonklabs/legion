@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -343,5 +344,138 @@ func TestInstallationScopeNamesTheInstallationATokenWasMintedFor(t *testing.T) {
 	}
 	if got := client.TokenScope("ghs_someone_elses"); got != "" {
 		t.Fatalf("TokenScope of a token this client never minted = %q, want none", got)
+	}
+}
+
+// revalidatedPath is the page ReadRevalidatingWithin reads in the rows below: a page of a pull
+// request's commits, as delivery's commit-message read asks for it.
+const revalidatedPath = "/repos/acme/web/pulls/7/commits?per_page=100&page=1"
+
+// revalidatedPage is GitHub's answer to revalidatedPath: its body, and its ETag, none where etag
+// is empty. A read that sends that ETag as If-None-Match is answered 304 with no body.
+type revalidatedPage struct {
+	mu         sync.Mutex
+	body, etag string
+}
+
+func (p *revalidatedPage) set(body, etag string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.body, p.etag = body, etag
+}
+
+// startRevalidatingGitHub serves the grant and the token mint of any installation, its token
+// ghs_<installation>, and revalidatedPath from the page it answers.
+func startRevalidatingGitHub(t *testing.T) (*Client, *pollGitHub, *revalidatedPage) {
+	t.Helper()
+	page := &revalidatedPage{body: `[{"commit":{"message":"one"}}]`, etag: `W/"one"`}
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/app/installations/"):
+			fmt.Fprintf(w, `{"id":%s,"permissions":{"pull_requests":"read"}}`, strings.TrimPrefix(r.URL.Path, "/app/installations/"))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			installation := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/app/installations/"), "/access_tokens")
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"token":"ghs_%s","expires_at":%q}`, installation, time.Now().Add(time.Hour).Format(time.RFC3339))
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/web/pulls/7/commits":
+			page.mu.Lock()
+			body, etag := page.body, page.etag
+			page.mu.Unlock()
+			if etag != "" {
+				w.Header().Set("ETag", etag)
+				if r.Header.Get("If-None-Match") == etag {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+			}
+			fmt.Fprint(w, body)
+		default:
+			t.Errorf("GitHub was sent %s %s, which this stand-in does not answer", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	return client, fake, page
+}
+
+// lastPageRead is the read of revalidatedPath GitHub was sent most recently.
+func (f *pollGitHub) lastPageRead(t *testing.T) pollRequest {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := len(f.requests) - 1; i >= 0; i-- {
+		if f.requests[i].path == "/repos/acme/web/pulls/7/commits" {
+			return f.requests[i]
+		}
+	}
+	t.Fatal("GitHub was sent no read of the page")
+	return pollRequest{}
+}
+
+// A revalidating read sends the ETag of the answer it kept only with a token of the installation
+// it kept it for, and only within the caller's own bound, and GitHub's 304 comes back as that
+// answer. The caller owns every body it gets, so its writes reach no kept answer.
+func TestARevalidatingReadSendsAKeptETagOnlyUnderItsOwnInstallation(t *testing.T) {
+	client, fake, _ := startRevalidatingGitHub(t)
+	ctx := context.Background()
+	const one = `[{"commit":{"message":"one"}}]`
+	seven, err := client.Token(ctx, 7)
+	if err != nil {
+		t.Fatalf("mint installation 7's token: %v", err)
+	}
+	nine, err := client.Token(ctx, 9)
+	if err != nil {
+		t.Fatalf("mint installation 9's token: %v", err)
+	}
+	read := func(step, token string, limit int64, wantETag string) []byte {
+		t.Helper()
+		body, status, _, err := client.ReadRevalidatingWithin(ctx, token, revalidatedPath, limit)
+		if err != nil || status != http.StatusOK || string(body) != one {
+			t.Fatalf("%s: status=%d body=%q err=%v, want GitHub's page as a 200", step, status, body, err)
+		}
+		if sent := fake.lastPageRead(t); sent.sent != (wantETag != "") || sent.ifNoneMatch != wantETag {
+			t.Fatalf("%s sent If-None-Match %q (present=%v), want %q", step, sent.ifNoneMatch, sent.sent, wantETag)
+		}
+		return body
+	}
+
+	read("the first read", seven, PollResponseLimit, "")[0] = 'X'
+	read("the read after a write to the whole answer", seven, PollResponseLimit, `W/"one"`)[0] = 'X'
+	read("the read after a write to the kept answer", seven, PollResponseLimit, `W/"one"`)
+	read("installation 9's read", nine, PollResponseLimit, "")
+	read("a read with a token this client did not mint", "ghs_foreign", PollResponseLimit, "")
+	read("a second read with that token", "ghs_foreign", PollResponseLimit, "")
+
+	_, _, _, err = client.ReadRevalidatingWithin(ctx, seven, revalidatedPath, int64(len(one)-1))
+	var tooLarge *ResponseTooLargeError
+	if !errors.As(err, &tooLarge) {
+		t.Fatalf("a read bounded below the kept answer = %v, want GitHub's whole page refused as too large", err)
+	}
+	if sent := fake.lastPageRead(t); sent.sent {
+		t.Fatalf("a read bounded below the kept answer sent If-None-Match %q, want none", sent.ifNoneMatch)
+	}
+}
+
+// A page GitHub answers anew with no ETag takes the kept answer away, so the next read is whole,
+// as a read with no kept answer is.
+func TestARevalidatingReadIsWholeOnceGitHubAnswersWithNoValidator(t *testing.T) {
+	client, fake, page := startRevalidatingGitHub(t)
+	ctx := context.Background()
+	seven, err := client.Token(ctx, 7)
+	if err != nil {
+		t.Fatalf("mint installation 7's token: %v", err)
+	}
+	if _, _, _, err := client.ReadRevalidatingWithin(ctx, seven, revalidatedPath, PollResponseLimit); err != nil {
+		t.Fatalf("the first read: %v", err)
+	}
+	const two = `[{"commit":{"message":"two"}}]`
+	page.set(two, "")
+	for _, step := range []string{"the read of the changed page", "the read after it"} {
+		body, status, _, err := client.ReadRevalidatingWithin(ctx, seven, revalidatedPath, PollResponseLimit)
+		if err != nil || status != http.StatusOK || string(body) != two {
+			t.Fatalf("%s: status=%d body=%q err=%v, want the changed page as a 200", step, status, body, err)
+		}
+	}
+	if sent := fake.lastPageRead(t); sent.sent {
+		t.Fatalf("the read after GitHub answered with no ETag sent If-None-Match %q, want none", sent.ifNoneMatch)
 	}
 }

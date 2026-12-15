@@ -58,7 +58,8 @@ func TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne(t *test
 	notices = append(notices, notified())
 
 	failed := claim(t, pool, at(10))
-	if err := cancel.Persist(ctx, pool, failed.ID, failed.Owner, cancel.Progress{NextDueAt: at(15), First: &cancel.RefSnapshot{At: at(10), Base: "base-0"}}); err != nil {
+	if err := cancel.Persist(ctx, pool, failed.ID, failed.Owner, cancel.Progress{NextDueAt: at(15), First: &cancel.RefSnapshot{At: at(10), Base: "base-0"},
+		Asking: &cancel.AskingRun{ID: 101, CreatedAt: at(9)}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := cancel.Decide(ctx, pool, failed.ID, failed.Owner, at(11), cancel.OutcomeFailed); err != nil {
@@ -172,7 +173,8 @@ func TestTheDueEventsAndTheNextDueTime(t *testing.T) {
 
 	b := claim(t, pool, at(10))
 	firstRead := cancel.RefSnapshot{At: at(10), Base: "base-1"}
-	if err := cancel.Persist(ctx, pool, b.ID, b.Owner, cancel.Progress{NextDueAt: at(100), First: &firstRead}); err != nil {
+	firstAsking := cancel.AskingRun{ID: 201, CreatedAt: at(8)}
+	if err := cancel.Persist(ctx, pool, b.ID, b.Owner, cancel.Progress{NextDueAt: at(100), First: &firstRead, Asking: &firstAsking}); err != nil {
 		t.Fatal(err)
 	}
 	if err := cancel.Release(ctx, pool, b.ID, b.Owner); err != nil {
@@ -195,13 +197,14 @@ func TestTheDueEventsAndTheNextDueTime(t *testing.T) {
 	again := claim(t, pool, at(100))
 	secondRead := cancel.RefSnapshot{At: at(105), Branch: "moved", Base: "base-2"}
 	if err := cancel.Persist(ctx, pool, again.ID, again.Owner, cancel.Progress{NextDueAt: at(105),
-		First: &cancel.RefSnapshot{At: at(100), Branch: "other", Base: "base-9"}, Second: &secondRead}); err != nil {
+		First: &cancel.RefSnapshot{At: at(100), Branch: "other", Base: "base-9"}, Second: &secondRead,
+		Asking: &cancel.AskingRun{ID: 202, CreatedAt: at(99)}}); err != nil {
 		t.Fatal(err)
 	}
 	persisted := due(t, pool, at(105))
 	if len(persisted) != 1 || persisted[0].NextDueAt != at(105) || persisted[0].First == nil || *persisted[0].First != firstRead ||
-		persisted[0].Second == nil || *persisted[0].Second != secondRead {
-		t.Fatalf("guid-b after its second pass = %+v, want due at 105 s with its first read kept and its second persisted", persisted)
+		persisted[0].Second == nil || *persisted[0].Second != secondRead || persisted[0].Asking == nil || *persisted[0].Asking != firstAsking {
+		t.Fatalf("guid-b after its second pass = %+v, want due at 105 s with its first read and asking run kept and its second read persisted", persisted)
 	}
 	if err := cancel.Decide(ctx, pool, again.ID, again.Owner, at(106), cancel.OutcomeHandedOff); err != nil {
 		t.Fatal(err)

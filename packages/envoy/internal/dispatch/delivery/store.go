@@ -690,9 +690,12 @@ var ErrRunGone = errors.New("the run is not stored")
 // is its name, since GitHub does not number jobs and a run never repeats one within the attempt
 // intake and reconcile keep. The run's row must already be stored: where no delivery_runs row has
 // repo and runID, it writes nothing and answers ErrRunGone.
-// complete is whether this listing came from GitHub after every listed job finished: until a
-// complete listing lands, the backfill keeps listing the run's jobs (ListRunIDsSkippingJobs). A
+// complete is whether this listing came from GitHub after every listed job finished. It sets
+// jobs_complete, which the release before this one reads, and proves nothing to this one: a listing
+// made while the run ran can show every listed job finished before GitHub has created the rest. A
 // complete listing with a running job is a caller bug and is refused before anything is written.
+// This write records no final listing (upsertRunJobs), and a job row it changes leaves a final
+// listing recorded before it unproved (ListRunIDsSkippingJobs).
 // A read never undoes a later one: a finished job is never replaced by an unfinished one, and
 // jobs_complete never goes back to false, so a read taken while the run ran that lands after the
 // run's end changes nothing. Reaching here means ListWorkflowRunJobs just succeeded for this run,
@@ -707,6 +710,28 @@ var ErrRunGone = errors.New("the run is not stored")
 // Taking the run first keeps the order of the previous release.
 // Sorting by name also keeps this write from cycling with a transaction that locks job rows alone.
 func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, jobs []DeliveryRunJob, complete bool) error {
+	return upsertRunJobs(ctx, pool, repo, runID, jobs, complete, nil, "")
+}
+
+// runJobsDigest hashes the stored delivery_run_jobs rows of the run under the delivery_runs alias
+// r, ordered by name under the C collation: each job's name, started_at, completed_at, conclusion,
+// apply_step and apply_step_conclusion, as JSON arrays, which tell a null from a string. It is null
+// for a run with no job row.
+const runJobsDigest = `(select sha256(convert_to(jsonb_agg(jsonb_build_array(
+		j.name, extract(epoch from j.started_at), extract(epoch from j.completed_at),
+		j.conclusion, j.apply_step, j.apply_step_conclusion) order by j.name collate "C")::text, 'UTF8'))
+	from delivery_run_jobs j where j.repo = r.repo and j.run_id = r.run_id)`
+
+// upsertRunJobs is UpsertRunJobs, which also records the final listing of attempt finalAttempt
+// where that is not nil: the caller listed the jobs after it saw that attempt end, in one whole
+// listing every job of which that attempt ran (finalListingAttempt), and made the rows under rule
+// (jobsRule). The write records it, as jobs_final_attempt, jobs_final_rule and the digest of the
+// run's job rows as the write leaves them (jobs_final_digest, runJobsDigest), only where the listing
+// is complete and the stored run has ended at that same attempt: a re-run stored meanwhile, ended
+// or not, takes no proof from an earlier attempt's listing. The digest is taken in the write's
+// transaction, under the run's lock every jobs write takes first, so no other write of the run's
+// jobs lands between the two.
+func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, jobs []DeliveryRunJob, complete bool, finalAttempt *int, rule string) error {
 	if complete {
 		for _, job := range jobs {
 			if jobUnfinished(job) {
@@ -757,11 +782,12 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 	}
 	// An empty listing (GitHub has not created a running run's jobs yet) writes the run row alone:
 	// its arrays are empty, and the jobs' upsert inserts nothing.
-	var found bool
-	return appliedOnce(ctx, pool, effectRunJobs, func(q dbWriter) error {
+	var found, proves bool
+	write := func(q dbWriter) error {
 		if err := q.QueryRow(ctx, `
 		with locked as materialized (
-			select repo, run_id from delivery_runs where repo = $1 and run_id = $2 for no key update
+			select repo, run_id, $9 and completed_at is not null and run_attempt = $10::integer as proves
+			from delivery_runs where repo = $1 and run_id = $2 for no key update
 		), run as (
 			update delivery_runs r
 			set jobs_unfetchable_at = null, jobs_unfetchable_reason = null, jobs_complete = r.jobs_complete or $9
@@ -781,15 +807,26 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 				apply_step_conclusion = excluded.apply_step_conclusion
 			where delivery_run_jobs.completed_at is null or excluded.completed_at is not null
 		)
-		select exists (select 1 from locked)
-	`, repo, runID, names, started, completed, conclusions, steps, stepConclusions, complete).Scan(&found); err != nil {
+		select exists (select 1 from locked), coalesce((select proves from locked), false)
+	`, repo, runID, names, started, completed, conclusions, steps, stepConclusions, complete, finalAttempt).Scan(&found, &proves); err != nil {
 			return fmt.Errorf("write the jobs of run %d: %w", runID, err)
 		}
 		if !found {
 			return fmt.Errorf("write the jobs of run %d of %s: %w", runID, repo, ErrRunGone)
 		}
+		if !proves {
+			return nil
+		}
+		if _, err := q.Exec(ctx, `update delivery_runs r set jobs_final_attempt = $3, jobs_final_rule = $4, jobs_final_digest = `+runJobsDigest+`
+			where r.repo = $1 and r.run_id = $2`, repo, runID, *finalAttempt, rule); err != nil {
+			return fmt.Errorf("record the final listing of the jobs of run %d: %w", runID, err)
+		}
 		return nil
-	})
+	}
+	if finalAttempt == nil {
+		return appliedOnce(ctx, pool, effectRunJobs, write)
+	}
+	return appliedInTx(ctx, pool, effectRunJobs, write)
 }
 
 // JobsComplete reports whether one GitHub jobs listing proves that every listed job has finished.
@@ -855,51 +892,43 @@ func RunJobsUnfetchable(ctx context.Context, pool *store.Pool, repo string, runI
 	return unfetchableAt != nil, nil
 }
 
-// ListUnfetchableRunIDs reads, among runIDs, which ones already carry a MarkRunJobsUnfetchable
-// mark, in one query -- reconcileWorkflow calls this once per pass for every completed run its
-// window found, instead of reconcileRun's own RunJobsUnfetchable point query running once per
-// completed run on every pass: the overwhelming majority of runs are never marked unfetchable,
-// the same bulk-then-loop shape ListPartialPullRequests already gives reconcilePartialPullRequests
-// and ListRunJobsForRuns and listEveryRunJobForRuns give the delivery reads of a window's runs.
-func ListUnfetchableRunIDs(ctx context.Context, pool *store.Pool, repo string, runIDs []int64) (map[int64]bool, error) {
-	unfetchable := make(map[int64]bool, len(runIDs))
-	if len(runIDs) == 0 {
-		return unfetchable, nil
-	}
-	rows, err := pool.Query(ctx, `
-		select run_id from delivery_runs
-		where repo = $1 and run_id = any($2) and jobs_unfetchable_at is not null
-	`, repo, runIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
+// ListRunIDsSkippingJobs reads, among the concluded runs of a run listing, the runs whose jobs a
+// pass does not list, in one query: a run carrying a MarkRunJobsUnfetchable mark, and a run whose
+// final listing (upsertRunJobs) still stands for the attempt listed and production's rule: GitHub
+// named that attempt, the stored run and its jobs_final_attempt both name it, jobs_final_rule is
+// jobsRule(production), and the run's job rows still have the digest recorded with it, so no write
+// changed them since. A run listed with no attempt is never skipped, nor one listed at an attempt
+// other than its proved one, as a re-run is. jobs_complete proves nothing here, since a listing
+// made while the run ran sets it.
+//
+// The regular step (reconcileWorkflow) and the runs backfill (backfillWindow) both read it, once
+// per window of runs and before they store that window's runs.
+func ListRunIDsSkippingJobs(ctx context.Context, pool *store.Pool, repo string, runs []FetchedRun, production Production) (map[int64]bool, error) {
+	// attempts holds 0 for a run GitHub named no attempt for: GitHub numbers attempts from 1.
+	ids := make([]int64, 0, len(runs))
+	attempts := make([]int, 0, len(runs))
+	for _, run := range runs {
+		if run.CompletedAt == nil {
+			continue
 		}
-		unfetchable[id] = true
+		attempt := 0
+		if run.RunAttempt != nil {
+			attempt = *run.RunAttempt
+		}
+		ids, attempts = append(ids, run.RunID), append(attempts, attempt)
 	}
-	return unfetchable, rows.Err()
-}
-
-// ListRunIDsSkippingJobs reads, among runIDs, the runs whose jobs the backfill does not list, in
-// one query: a run carrying a MarkRunJobsUnfetchable mark, or one that already has a stored job
-// row read after it ended (jobs_complete). The regular step lists every concluded run's jobs; the
-// backfill exists for the run's own head_branch and event, so it lists jobs only for a run whose
-// stored jobs may still be missing some: none stored, or only those read while it ran.
-func ListRunIDsSkippingJobs(ctx context.Context, pool *store.Pool, repo string, runIDs []int64) (map[int64]bool, error) {
-	skip := make(map[int64]bool, len(runIDs))
-	if len(runIDs) == 0 {
+	skip := make(map[int64]bool, len(ids))
+	if len(ids) == 0 {
 		return skip, nil
 	}
 	rows, err := pool.Query(ctx, `
-		select r.run_id from delivery_runs r
-		where r.repo = $1 and r.run_id = any($2)
-			and (r.jobs_unfetchable_at is not null
-				or (r.jobs_complete and exists (select 1 from delivery_run_jobs j where j.repo = r.repo and j.run_id = r.run_id)))
-	`, repo, runIDs)
+		select r.run_id
+		from unnest($2::bigint[], $3::integer[]) as listed (run_id, attempt)
+		join delivery_runs r on r.repo = $1 and r.run_id = listed.run_id
+		where r.jobs_unfetchable_at is not null
+			or (listed.attempt > 0 and r.jobs_final_attempt = listed.attempt and r.run_attempt = listed.attempt
+				and r.jobs_final_rule = $4 and r.jobs_final_digest = `+runJobsDigest+`)
+	`, repo, ids, attempts, jobsRule(production))
 	if err != nil {
 		return nil, err
 	}

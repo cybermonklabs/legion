@@ -2,11 +2,13 @@ package delivery
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -2482,4 +2484,184 @@ func TestAHoldNothingStandsForIsDroppedAsItIsRead(t *testing.T) {
 	if got := len(branches.compares); got != 0 {
 		t.Fatalf("entries after reading a pair whose answer is older than the span = %d, want none", got)
 	}
+}
+
+// commitPageReads is how one page of a pull request's commit list was asked for: every request
+// (asked), those answered whole, with a body (whole), and those that sent an If-None-Match
+// (conditional).
+type commitPageReads struct{ asked, whole, conditional int }
+
+// pullRequestCommitPages is GitHub's commit list of one pull request of acme/widgets, served a
+// hundred to a page. Where validators is set, each page's answer carries an ETag of that page's
+// messages, and a request that sends it as If-None-Match is answered 304 with no body, as GitHub
+// answers a conditional request for a page that has not changed. Where it is not, no answer
+// carries one.
+type pullRequestCommitPages struct {
+	validators bool
+	mu         sync.Mutex
+	messages   []string
+	reads      map[int]commitPageReads
+}
+
+func servePullRequestCommitPages(t *testing.T, fake *fakeGitHub, number int, validators bool, messages []string) *pullRequestCommitPages {
+	t.Helper()
+	pages := &pullRequestCommitPages{validators: validators, messages: messages, reads: map[int]commitPageReads{}}
+	fake.handle(fmt.Sprintf("GET /repos/acme/widgets/pulls/%d/commits", number), func(w http.ResponseWriter, r *http.Request) {
+		page, err := strconv.Atoi(r.URL.Query().Get("page"))
+		if err != nil || page < 1 || r.URL.Query().Get("per_page") != "100" {
+			t.Errorf("a read of #%d's commits asked for %q, want per_page=100 and a page from 1", number, r.URL.RawQuery)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		pages.mu.Lock()
+		from := min((page-1)*100, len(pages.messages))
+		onPage := pages.messages[from:min(from+100, len(pages.messages))]
+		commits := []any{}
+		for _, message := range onPage {
+			commits = append(commits, map[string]any{"commit": map[string]any{"message": message}})
+		}
+		etag := ""
+		if pages.validators {
+			etag = fmt.Sprintf(`W/"%x"`, sha256.Sum256([]byte(strings.Join(onPage, "\x00"))))
+		}
+		read := pages.reads[page]
+		read.asked++
+		if _, sent := r.Header["If-None-Match"]; sent {
+			read.conditional++
+		}
+		notModified := etag != "" && r.Header.Get("If-None-Match") == etag
+		if !notModified {
+			read.whole++
+		}
+		pages.reads[page] = read
+		pages.mu.Unlock()
+		if etag != "" {
+			w.Header().Set("ETag", etag)
+		}
+		if notModified {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		mustEncode(t, w, commits)
+	})
+	return pages
+}
+
+func (p *pullRequestCommitPages) set(messages []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.messages = messages
+}
+
+func (p *pullRequestCommitPages) require(t *testing.T, step string, page int, want commitPageReads) {
+	t.Helper()
+	p.mu.Lock()
+	got := p.reads[page]
+	p.mu.Unlock()
+	if got != want {
+		t.Fatalf("after %s, commit page %d was asked for %d times, %d answered whole and %d sent If-None-Match; want %d, %d and %d",
+			step, page, got.asked, got.whole, got.conditional, want.asked, want.whole, want.conditional)
+	}
+}
+
+// A `pull_request` event whose title, body and branch name no issue above the commit trailers reads
+// the pull request's commit list (attributeHead), a hundred commits a page. GitHub answers a request
+// that sends a page's ETag as If-None-Match with 304 and no body, and charges no rate-limit point
+// for it. So an edit, which changes no commit, and a push that adds commits after the last full page
+// need no page answered whole again but the one that changed. Every page is still asked for at every
+// read: a push to the base can change the list under the same head and base branch, and the envelope
+// carries no base commit, so only GitHub's answer says a page is as it was. A page answered with no
+// ETag gives the next read nothing to send, so each read of it is whole, as before.
+func TestAPullRequestEventRevalidatesItsCommitPagesAndReadsAChangedPageWhole(t *testing.T) {
+	t.Parallel()
+	const (
+		headWas = "7101710171017101710171017101710171017101"
+		headNow = "7102710271027102710271027102710271027102"
+	)
+	opened := make([]string, 0, 101)
+	for step := 1; step <= 100; step++ {
+		opened = append(opened, fmt.Sprintf("Step %d", step))
+	}
+	opened = append(opened, "Finish the walk")
+	pushed := append(opened[:len(opened):len(opened)], "Count the steps\n\nDispatch: HEAD-71")
+
+	// event is the payload the listener's normalizer makes of GitHub's webhook for action on pull
+	// request number, open, from a branch of acme/widgets into main.
+	event := func(t *testing.T, number int, action, head, title, body, updated string) map[string]string {
+		t.Helper()
+		return envelopePayload(t, map[string]any{
+			"action": action, "repository": map[string]any{"full_name": "acme/widgets"},
+			"pull_request": map[string]any{
+				"number": number, "title": title, "body": body, "html_url": "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
+				"user": map[string]any{"login": "octocat"}, "state": "open", "merged": false, "updated_at": updated,
+				"head": map[string]any{
+					"ref": "topic/tidy", "sha": head,
+					"repo": map[string]any{"full_name": "acme/widgets"},
+				},
+				"base": map[string]any{"ref": "main"},
+			},
+		})
+	}
+	deliver := func(t *testing.T, ctx context.Context, intake *Intake, payload map[string]string) {
+		t.Helper()
+		if _, err := intake.handlePullRequestEnvelope(ctx, nil, payload); err != nil {
+			t.Fatalf("handle the %s envelope of #%s: %v", payload["action"], payload["number"], err)
+		}
+	}
+	requireHead := func(t *testing.T, ctx context.Context, pool *store.Pool, number int, step, issue, source, head string) {
+		t.Helper()
+		got := readHead(t, ctx, pool, "acme/widgets", number)
+		if creditedTo(got.IssueKey) != issue || got.AttributionSource != source || got.HeadSHA != head || got.CheckedAt == nil {
+			t.Fatalf("after %s, #%d = %+v; want %q from %s at %s, stamped read", step, number, got, issue, source, head)
+		}
+	}
+
+	t.Run("pages answered with a validator", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		trailer, mention := seedHeadIssue(t, ctx, pool, 71), seedHeadIssue(t, ctx, pool, 72)
+		const number = 7101
+		fake := newFakeGitHub(t)
+		pages := servePullRequestCommitPages(t, fake, number, true, opened)
+		intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, NewAttributor())
+
+		deliver(t, ctx, intake, event(t, number, "opened", headWas, "Tidy the walk", "", "2026-12-01T00:00:00Z"))
+		requireHead(t, ctx, pool, number, "the opening", "", "none", headWas)
+		pages.require(t, "the opening", 1, commitPageReads{asked: 1, whole: 1})
+		pages.require(t, "the opening", 2, commitPageReads{asked: 1, whole: 1})
+
+		// A new reference in the title, which outranks no commit trailer, so the pages are read.
+		deliver(t, ctx, intake, event(t, number, "edited", headWas, mention+": tidy the walk", "", "2026-12-01T00:01:00Z"))
+		requireHead(t, ctx, pool, number, "the title's edit", mention, "title_body", headWas)
+		pages.require(t, "the title's edit", 1, commitPageReads{asked: 2, whole: 1, conditional: 1})
+		pages.require(t, "the title's edit", 2, commitPageReads{asked: 2, whole: 1, conditional: 1})
+
+		// The push adds a commit to the last page alone, and its trailer outranks the title.
+		pages.set(pushed)
+		deliver(t, ctx, intake, event(t, number, "synchronize", headNow, mention+": tidy the walk", "", "2026-12-01T00:02:00Z"))
+		requireHead(t, ctx, pool, number, "the push", trailer, "commit_message", headNow)
+		pages.require(t, "the push", 1, commitPageReads{asked: 3, whole: 1, conditional: 2})
+		pages.require(t, "the push", 2, commitPageReads{asked: 3, whole: 2, conditional: 2})
+
+		deliver(t, ctx, intake, event(t, number, "edited", headNow, mention+": tidy the walk", "Counts the steps too.", "2026-12-01T00:03:00Z"))
+		requireHead(t, ctx, pool, number, "the body's edit", trailer, "commit_message", headNow)
+		pages.require(t, "the body's edit", 1, commitPageReads{asked: 4, whole: 1, conditional: 3})
+		pages.require(t, "the body's edit", 2, commitPageReads{asked: 4, whole: 2, conditional: 3})
+	})
+
+	t.Run("pages answered with no validator", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		mention := seedHeadIssue(t, ctx, pool, 72)
+		const number = 7102
+		fake := newFakeGitHub(t)
+		pages := servePullRequestCommitPages(t, fake, number, false, opened)
+		intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, NewAttributor())
+
+		deliver(t, ctx, intake, event(t, number, "opened", headWas, "Tidy the walk", "", "2026-12-01T00:00:00Z"))
+		deliver(t, ctx, intake, event(t, number, "edited", headWas, mention+": tidy the walk", "", "2026-12-01T00:01:00Z"))
+		requireHead(t, ctx, pool, number, "the title's edit", mention, "title_body", headWas)
+		pages.require(t, "the title's edit", 1, commitPageReads{asked: 2, whole: 2})
+		pages.require(t, "the title's edit", 2, commitPageReads{asked: 2, whole: 2})
+	})
 }

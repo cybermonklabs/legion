@@ -17,13 +17,15 @@ import (
 )
 
 // TestJobsReadBeforeARunEndsLeaveItForTheBackfill: jobs read while the run was still running leave
-// the run on the backfill's list, so the rest of its jobs are read; jobs read after it ended take
-// it off.
+// the run on the backfill's list, so the rest of its jobs are read; a final listing of the attempt,
+// read after it ended, takes it off while GitHub lists the run at that attempt.
 func TestJobsReadBeforeARunEndsLeaveItForTheBackfill(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
-	if err := UpsertRun(ctx, pool, changeTestRun(800, DeliveryRunKindDeploy, started, started)); err != nil {
+	run := changeTestRun(800, DeliveryRunKindDeploy, started, started)
+	run.RunAttempt = new(1)
+	if err := UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("UpsertRun: %v", err)
 	}
 	build := DeliveryRunJob{Repo: "acme/widgets", RunID: 800, Name: "build", StartedAt: &started}
@@ -37,18 +39,24 @@ func TestJobsReadBeforeARunEndsLeaveItForTheBackfill(t *testing.T) {
 	if len(jobs) != 1 || jobs[0].CompletedAt != nil {
 		t.Fatalf("jobs while running = %+v, want build without completed_at", jobs)
 	}
-	skip, err := ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", []int64{800})
+	finished := started.Add(4 * time.Minute)
+	// The run as a pass lists it once attempt 1 has ended.
+	listed := []FetchedRun{{RunID: 800, RunAttempt: new(1), CompletedAt: &finished}}
+	skip, err := ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", listed, Production{})
 	if err != nil {
 		t.Fatalf("ListRunIDsSkippingJobs: %v", err)
 	}
 	if skip[800] {
 		t.Fatal("a run whose jobs were read while it ran is skipped, want it listed")
 	}
-	finished := started.Add(4 * time.Minute)
 	success := DeliveryJobConclusionSuccess
+	run.CompletedAt, run.Conclusion = &finished, new(DeliveryRunConclusionSuccess)
+	if err := UpsertRun(ctx, pool, run); err != nil {
+		t.Fatalf("UpsertRun once ended: %v", err)
+	}
 	build.CompletedAt, build.Conclusion = &finished, &success
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 800, []DeliveryRunJob{build}, true); err != nil {
-		t.Fatalf("UpsertRunJobs once ended: %v", err)
+	if err := upsertRunJobs(ctx, pool, "acme/widgets", 800, []DeliveryRunJob{build}, true, new(1), ""); err != nil {
+		t.Fatalf("upsertRunJobs once ended: %v", err)
 	}
 	jobs, err = ListRunJobs(ctx, pool, "acme/widgets", 800)
 	if err != nil {
@@ -57,12 +65,12 @@ func TestJobsReadBeforeARunEndsLeaveItForTheBackfill(t *testing.T) {
 	if len(jobs) != 1 || jobs[0].CompletedAt == nil || !jobs[0].CompletedAt.Equal(finished) {
 		t.Fatalf("jobs once ended = %+v, want build completed at %v", jobs, finished)
 	}
-	skip, err = ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", []int64{800})
+	skip, err = ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", listed, Production{})
 	if err != nil {
 		t.Fatalf("ListRunIDsSkippingJobs: %v", err)
 	}
 	if !skip[800] {
-		t.Fatal("a run whose jobs were read after it ended is listed, want it skipped")
+		t.Fatal("a run whose final listing of attempt 1 is stored is listed at attempt 1, want it skipped")
 	}
 }
 
@@ -85,7 +93,7 @@ func TestACompleteJobsWriteRefusesARunningJob(t *testing.T) {
 	if err != nil || len(jobs) != 0 {
 		t.Fatalf("jobs after refused complete write = %+v, %v; want none", jobs, err)
 	}
-	skip, err := ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", []int64{802})
+	skip, err := ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", []FetchedRun{{RunID: 802, RunAttempt: new(1), CompletedAt: &started}}, Production{})
 	if err != nil || skip[802] {
 		t.Fatalf("backfill skips run after refused complete write (%v), want it listed", err)
 	}
