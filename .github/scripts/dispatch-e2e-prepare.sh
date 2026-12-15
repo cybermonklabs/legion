@@ -1,66 +1,56 @@
 #!/usr/bin/env bash
-# Prepare the checkout and host inputs for a test-x86_64 or test-browser leg's Playwright targets.
+# Prepare the checkout and host inputs for the Playwright targets of a test leg's part.
 #
-#   .github/scripts/dispatch-e2e-prepare.sh <part-file>
+#   .github/scripts/dispatch-e2e-prepare.sh <selection.json> <job> <leg>
 #
-# A part with no //packages/dispatch:e2e_* target and no //docs/site:build needs none of these
-# inputs. For a part with a dispatch browser target, the checkout needs node_modules, the assembled
-# OpenAPI documents and the contracts bundle Playwright's Node runner reads. Host dispatch targets
-# also need Chromium and the pinned Postgres image. Container targets use their browser container's
-# tools. Each shard owns its store. //docs/site:build runs docs/site/media/shots.ts on the host, so
-# it needs the same pinned Chromium; it reads its contracts from Bazel runfiles and its database
-# from the leg's own Postgres (ci.yaml's LEGION_TEST_PG_DSN), so it needs neither the contracts
-# bundle nor the Postgres image pull.
-#
-# Each target receives the web dist and Go binaries through its Bazel runfiles, via
-# dispatch-browser-built-inputs.sh; that script also supplies DISPATCH_E2E_PG_CONNECTIONS.
-# DISPATCH_E2E_PG_IMAGE is appended to GITHUB_ENV for host targets in later steps.
+# It reads the leg's entry in the targets job's manifest (.github/scripts/ci-targets/targets.py),
+# never its labels, so a target gets a preparation by declaring it in the graph:
+#   playwright     a test of the part reaches //packages/dispatch:e2e_data, as every Dispatch
+#                  Playwright target does: the checkout needs node_modules, the assembled OpenAPI
+#                  documents and the contracts bundle Playwright's Node runner reads. A target in
+#                  the browser container needs nothing more: it uses that container's tools.
+#   dispatch_host  a test of the part carries leg-prepare:dispatch-host, a Dispatch Playwright
+#                  target that runs on the host: it needs the contracts bundle too, and
+#                  packages/dispatch's Chromium and the pinned Postgres image, whose reference
+#                  DISPATCH_E2E_PG_IMAGE is appended to GITHUB_ENV for the later steps.
+#   docs_chromium  a test of the part carries leg-prepare:docs-chromium, as //docs/site:build does:
+#                  its screenshots (docs/site/media/shots.ts) launch headless Chromium on the host
+#                  from HOME, so it needs the Chromium of docs/site's @playwright/test. It reads its
+#                  contracts from Bazel runfiles and its database from the leg's own Postgres
+#                  (ci.yaml's LEGION_TEST_PG_DSN), so it needs neither the bundle nor the image.
+# A part with none of them needs none of these inputs. Each shard owns its store. Each target
+# receives the web dist and Go binaries through its Bazel runfiles, via
+# dispatch-browser-built-inputs.sh, which also supplies DISPATCH_E2E_PG_CONNECTIONS.
+# Exit codes: 0 done, 1 a failure (a missing or malformed entry, named, or a failed step), 2 usage.
 set -euo pipefail
 
-if (($# != 1)); then
-  echo "usage: .github/scripts/dispatch-e2e-prepare.sh <part-file>" >&2
+if (($# != 3)); then
+  echo "usage: .github/scripts/dispatch-e2e-prepare.sh <selection.json> <job> <leg>" >&2
   exit 2
 fi
-part=$1
-[[ -f "$part" ]] || {
-  echo "dispatch-e2e-prepare: the part file $part does not exist" >&2
+manifest=$1 job=$2 leg=$3
+fail() {
+  echo "::error::dispatch-e2e-prepare: $job leg $leg: $*" >&2
   exit 1
 }
+[[ -f "$manifest" ]] || fail "the selection manifest $manifest does not exist"
+entry=$(jq -c --arg job "$job" --arg leg "$leg" '.legs[$job][$leg] // null' "$manifest") ||
+  fail "$manifest is not a selection manifest"
+[[ $entry != null ]] || fail "$manifest holds no entry for $job leg $leg"
+facts=$(jq -r '[.playwright, .dispatch_host, .docs_chromium] | if all(type == "boolean") then map(tostring) | join(" ") else empty end' <<<"$entry")
+[[ -n $facts ]] ||
+  fail "the entry for $job leg $leg holds no boolean playwright, dispatch_host and docs_chromium: $entry"
+read -r playwright dispatch_host docs_chromium <<<"$facts"
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 readonly root
 readonly pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
 
-container=0
-host=0
-docs_site=0
-while IFS= read -r label || [[ -n "$label" ]]; do
-  label=${label#@@}
-  label=${label#@}
-  case "$label" in
-  //packages/dispatch:e2e_multiprocess | //packages/dispatch:e2e_embedder | \
-    //packages/dispatch:e2e_visual | //packages/dispatch:e2e_ask_card | \
-    //packages/dispatch:e2e_cross_build_previous | //packages/dispatch:e2e_cross_build_first_rollout)
-    host=$((host + 1))
-    ;;
-  //docs/site:build)
-    docs_site=1
-    ;;
-  //packages/dispatch:e2e_*)
-    container=$((container + 1))
-    ;;
-  esac
-done <"$part"
-
-if ((container + host + docs_site == 0)); then
-  echo "dispatch-e2e-prepare: $part holds no Playwright consumer, so the leg needs none of this"
+if [[ $playwright != true && $dispatch_host != true && $docs_chromium != true ]]; then
+  echo "dispatch-e2e-prepare: $job leg $leg holds no Playwright target, so the leg needs none of this"
   exit 0
 fi
-docs_note=""
-if ((docs_site)); then
-  docs_note=" and the docs site build"
-fi
-echo "dispatch-e2e-prepare: $part holds $container container and $host host dispatch Playwright target(s)$docs_note"
+echo "dispatch-e2e-prepare: $job leg $leg: playwright=$playwright dispatch_host=$dispatch_host docs_chromium=$docs_chromium"
 
 cd "$root"
 if [[ -d node_modules ]]; then
@@ -68,15 +58,16 @@ if [[ -d node_modules ]]; then
 else
   bun install --frozen-lockfile --ignore-scripts
 fi
-# The dispatch e2e targets' Node runner reads the generated OpenAPI documents and the contracts
-# bundle. //docs/site:build gets its contracts through Bazel runfiles, so it needs neither.
-if ((container + host > 0)); then
+# The Dispatch Playwright targets' Node runner reads the generated OpenAPI documents and the
+# contracts bundle. //docs/site:build gets its contracts through Bazel runfiles, so it needs neither.
+if [[ $playwright == true || $dispatch_host == true ]]; then
   bun packages/contracts/scripts/gen-api.ts
   (cd packages/contracts && bun run build:dispatch)
 fi
 
-if ((host > 0)); then
+if [[ $dispatch_host == true ]]; then
   (cd packages/dispatch && bunx playwright install chromium)
+  # By its literal reference, which .github/scripts/check-ci-images.sh reads.
   docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
   export DISPATCH_E2E_PG_IMAGE=$pg_image
   echo "dispatch-e2e-prepare: DISPATCH_E2E_PG_IMAGE=$DISPATCH_E2E_PG_IMAGE"
@@ -85,11 +76,10 @@ if ((host > 0)); then
   fi
 fi
 
-# //docs/site:build runs docs/site/media/shots.ts, which launches headless Chromium on the host and
-# reads the browser from HOME. Install the pinned copy @playwright/test resolves in the lockfile,
-# from docs/site, as docs-site.yaml installs it for the Pages publish. `bunx playwright install
-# chromium` is idempotent, so a leg that also holds a dispatch host target installs it once.
-if ((docs_site)); then
+# Install the pinned copy @playwright/test resolves in the lockfile, from docs/site, as
+# docs-site.yaml installs it for the Pages publish. `bunx playwright install chromium` is
+# idempotent, so a leg that also holds a Dispatch host target installs it once.
+if [[ $docs_chromium == true ]]; then
   (cd docs/site && bunx playwright install chromium)
 fi
 echo "dispatch-e2e-prepare: done"

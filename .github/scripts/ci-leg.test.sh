@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # Tests for .github/scripts/ci-leg.sh, the steps of one leg of a test job of ci.yaml:
+#   - restores, the leg's first step: empty=true for an empty part, which ci.yaml's restore,
+#     install and setup steps skip on, and empty=false otherwise; the leg numbers the manifest
+#     gives accepted and one it does not hold refused by name;
+#   - the registry range: a merge group's, a dispatch of main's and the merge bot's group route on
+#     its two refs is the merged range, and every other run's the head;
 #   - a valid empty part passes and runs no Bazel command, and an empty part whose validation left
 #     no record fails, so a validated empty part is told apart from missing selection evidence;
 #   - a missing, malformed or incomplete manifest, a manifest of another run or another head, or
@@ -31,9 +36,12 @@
 #     holds a ci-inner go_test, never a shell harness or the inner; its second Postgres, started
 #     where a test uses it and also by every arm64 service step so the identity is stable;
 #     a wrong service setting is refused;
-#     the shared listener image, loaded only for its inheritors and the held-port image's
-#     inheritors; a missing artifact and a failed held-port build fail; each variable reaches
-#     the ordinary run; natsd,
+#     the listener image, built in the leg (uncached) only for its inheritors and the held-port
+#     image's, before the held-port image built on it, each built once (the ordinary run builds
+#     neither again) and read back by its ID and its linux/amd64 platform; a part with no
+#     inheritor, in an x86_64 leg or a browser leg, builds neither; a failed build of either, a
+#     build that leaves no image of its tag, an image of another platform, and a part that holds
+#     an image target itself fail by name; each variable reaches the ordinary run; natsd,
 #     fixturebuckets and the listener, built through Bazel where a test inherits
 #     LEGION_ENVOY_STACK_BIN, and exported to the ordinary run; gh_read_test's
 #     real Runner.Worker case, run where the part holds that target and not otherwise, a failure
@@ -77,7 +85,7 @@ head_sha=0123456789abcdef0123456789abcdef01234567
 base_sha=89abcdef0123456789abcdef0123456789abcdef
 root="$work/root"
 mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/tools" "$root/packages/envoy"
-cp "$script_dir/ci-leg.sh" "$script_dir/ci-smoke-image.sh" "$script_dir/leg-evidence.sh" "$script_dir/edited-migrations-base.sh" \
+cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/edited-migrations-base.sh" \
   "$script_dir/fetch-depth-if-shallow.sh" "$root/.github/scripts/"
 printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
 printf 'images: {}\n' > "$root/.github/ci-images.yaml"
@@ -249,7 +257,9 @@ case "$command" in
 esac
 STUB
 # The stand-in Docker: logs each call to $STUB_DOCKER_LOG and answers the second Postgres's start,
-# its readiness and its two settings, shared_preload_libraries from $STUB_PRELOAD where set.
+# its readiness and its two settings, shared_preload_libraries from $STUB_PRELOAD where set, and an
+# `image inspect` of a built image: its ID and platform, linux/amd64 unless $STUB_IMAGE_PLATFORM
+# names another, and no such image (exit 1) where $STUB_IMAGE_MISSING is set.
 cat > "$work/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -259,8 +269,13 @@ case "$*" in
   "exec pg-stat-statements pg_isready "*) ;;
   *"show shared_preload_libraries") echo "${STUB_PRELOAD:-pg_stat_statements,pg_textsearch}" ;;
   *"show pg_textsearch.compress_segments") echo off ;;
-  "image load --input "*) [ "${STUB_LOAD_FAIL:-0}" = 0 ] || exit 1; echo "Loaded image: legion-envoy-smoke:$GITHUB_SHA" ;;
-  "image inspect "*) echo "${STUB_IMAGE_ID:-sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa} linux/amd64" ;;
+  "image inspect --format {{.Id}} {{.Os}}/{{.Architecture}} "*)
+    if [ -n "${STUB_IMAGE_MISSING:-}" ]; then
+      echo "Error response from daemon: No such image: ${!#}" >&2
+      exit 1
+    fi
+    printf 'sha256:%064d %s\n' 7 "${STUB_IMAGE_PLATFORM:-linux/amd64}"
+    ;;
   *) echo "stand-in docker: no answer for $*" >&2; exit 2 ;;
 esac
 STUB
@@ -287,9 +302,9 @@ set -euo pipefail
 printf '%s %s\n' "$(basename "$PWD")" "$*" >> "$STUB_GO_LOG"
 STUB
 chmod +x "$work/bin/bazel" "$work/bin/docker" "$work/bin/git" "$work/bin/go"
-# The stand-in gh-read.test.sh (--runner-worker) logs its name and arguments to
-# $STUB_SCRIPT_LOG, one line, and exits 1 when its name is $STUB_FAILING_SCRIPT, else 0.
-for name in gh-read.test.sh; do
+# The stand-in gh-read.test.sh (--runner-worker) and dispatch-e2e-prepare.sh log their name and
+# arguments to $STUB_SCRIPT_LOG, one line, and exit 1 when its name is $STUB_FAILING_SCRIPT, else 0.
+for name in gh-read.test.sh dispatch-e2e-prepare.sh; do
   cat > "$root/.github/scripts/$name" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -309,8 +324,8 @@ new_case() {
   mkdir -p "$temp/ci-targets/parts"
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_PRELOAD STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
-    STUB_TEST_WORK_JSON STUB_LOAD_FAIL STUB_IMAGE_ID CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
-    CI_LEG_MACHINE_SNAPSHOT
+    STUB_TEST_WORK_JSON CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
+    CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING
   event=pull_request
   ref=refs/pull/7/merge
   first_parent=$base_sha
@@ -325,8 +340,10 @@ select_leg() {
   jq -n --arg head "$head_sha" --arg job "$job" --arg leg "$leg" --argjson labels "$labels" --argjson daily "$daily" '
     {run_id: "4711", run_attempt: "2", head_sha: $head, route: "pull_request", complete: true,
      legs: {($job): {
-       ($leg): {labels: $labels, bun_checkout: false, playwright: false, machine_watch: false, dispatch_build_cache: false, daily: $daily},
-       "9": {labels: [], bun_checkout: false, playwright: false, machine_watch: false, dispatch_build_cache: false, daily: []}}}}' |
+       ($leg): {labels: $labels, bun_checkout: false, playwright: false, dispatch_host: false, docs_chromium: false,
+                machine_watch: false, dispatch_build_cache: false, daily: $daily},
+       "9": {labels: [], bun_checkout: false, playwright: false, dispatch_host: false, docs_chromium: false,
+             machine_watch: false, dispatch_build_cache: false, daily: []}}}}' |
     jq "$edit" > "$temp/ci-targets/selection.json"
   jq -r '.[]' <<<"$labels" > "$temp/ci-targets/parts/$job-$leg.txt"
   printf '%s\n' "$base_sha" > "$temp/ci-targets/base.txt"
@@ -542,6 +559,32 @@ event=workflow_dispatch ref=refs/heads/feature
 leg ordinary test-arm64 1
 check "a branch dispatch checks its head" \
   "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+# The merge bot's dispatch takes the group route (the manifest's route) on its two refs: a group's
+# merged range, as a merge group's. A named job on such a ref checks its head.
+route_to() {
+  jq --arg route "$1" '.route = $route' "$temp/ci-targets/selection.json" > "$temp/routed.json"
+  mv "$temp/routed.json" "$temp/ci-targets/selection.json"
+}
+route_to group
+for ref in refs/heads/automation/merge-bot/0193b6c4-0000-7000-8000-000000000001/1 \
+  "refs/heads/gh-readonly-queue/main/pr-7-$head_sha"; do
+  rm -f "$temp/bazel.log"
+  leg ordinary test-arm64 1
+  check "the merge bot's group route on $ref checks the merged range" \
+    "$(has "$calls" "registry REGISTRY_MODE=merged-range REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+done
+route_to named
+rm -f "$temp/bazel.log"
+leg ordinary test-arm64 1
+check "a named job on the bot's ref checks its head" \
+  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+route_to group
+ref=refs/heads/force-march/train-1
+rm -f "$temp/bazel.log"
+leg ordinary test-arm64 1
+check "the group route on the train's ref checks its head" \
+  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+route_to pull_request
 actions=false
 printf 'CI_COMPARISON_KIND=none\n' > "$temp/ci-targets/base.txt"
 export REGISTRY_BASE_SHA=stale
@@ -995,73 +1038,124 @@ check "exits 1" "$(is "$status" 1)"
 check "names the setting" "$(contains "$err" "the Postgres on port 5433 preloads \"pg_stat_statements\", not pg_stat_statements,pg_textsearch")"
 check "records no second Postgres" "$(is "$(test -e "$temp/leg/pg-stat-statements" && echo yes || echo no)" no)"
 
-# The image cases use arm64 only to avoid the unrelated browser preparation harness; preparation
-# follows the image inheritors independently of the job name.
-smoke_artifact() {
-  local digest
-  mkdir -p "$temp/ci-smoke-image"
-  printf 'fixture image archive\n' > "$temp/ci-smoke-image/image.tar"
-  digest=$(sha256sum "$temp/ci-smoke-image/image.tar")
-  digest=${digest%% *}
-  jq -n --arg head "$head_sha" --arg digest "$digest" \
-    '{run_id:"4711", run_attempt:"1", head_sha:$head, tag:("legion-envoy-smoke:" + $head),
-      image_id:"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      archive_sha256:$digest}' > "$temp/ci-smoke-image/manifest.json"
-}
+# The image cases run in test-x86_64's image leg, its last (15 here, the job's most), where
+# targets.py puts every reader; prepare follows the part's inheritors whatever its job and leg.
+listener_build="test --config=ci --nocache_test_results --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE //packages/envoy:smoke_image"
+held_port_build="test --config=ci --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE //packages/envoy/infra/host/heldportwrapper:heldport_image"
 
-new_case "prepare loads the shared listener image for a reader and exports it to ordinary"
-select_leg test-arm64 1 "[\"//:pass_test\", \"$smoke_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+new_case "prepare builds the listener image in the leg for a reader and exports it to ordinary"
+select_leg test-x86_64 15 "[\"//:pass_test\", \"$smoke_test\"]" '[]' '.legs["test-x86_64"]["15"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
-smoke_artifact
-leg prepare test-arm64 1
+leg prepare test-x86_64 15
 check "exits 0" "$(is "$status" 0)"
-check "loads the artifact" "$(contains "$docker_calls" "image load --input $temp/ci-smoke-image/image.tar")"
-check "never builds the listener image" "$(is "$(count "$calls" "//packages/envoy:smoke_image")" 0)"
+check "builds the listener image once, with no cached result, and no held-port image" \
+  "$(is "$(grep '^test ' <<<"$calls")" "$listener_build")"
+check "the build receives the head's tag" \
+  "$(is "$(grep '^images ' <<<"$calls")" "images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=unset")"
+check "loads no archive: Docker only reads the built image's ID and platform" \
+  "$(is "$docker_calls" "image inspect --format {{.Id}} {{.Os}}/{{.Architecture}} $smoke_tag")"
+check "names the image's ID and platform" "$(contains "$out" "ENVOY_SMOKE_IMAGE=$smoke_tag is sha256:0*7, linux/amd64")"
 check "records the tag and reader" "$(is "$(cat "$temp/leg/images")" "ENVOY_SMOKE_IMAGE=$smoke_tag $smoke_test")"
-leg service test-arm64 1
+leg service test-x86_64 15
 rm -f "$temp/bazel.log"
 export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
-leg ordinary test-arm64 1
+leg ordinary test-x86_64 15
 check "ordinary receives the tag" \
   "$(is "$(grep '^images ' <<<"$calls")" "images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=unset")"
+check "ordinary builds no image again" "$(is "$(count "$calls" "//packages/envoy:smoke_image")" 0)"
 
-new_case "prepare loads the base before building the held-port image"
-select_leg test-arm64 1 "[\"$held_port_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+new_case "prepare builds the listener image, then the held-port image on it"
+select_leg test-x86_64 15 "[\"$held_port_test\"]" '[]' '.legs["test-x86_64"]["15"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
-smoke_artifact
-leg prepare test-arm64 1
+leg prepare test-x86_64 15
 check "exits 0" "$(is "$status" 0)"
-check "loads the base" "$(contains "$docker_calls" "image load --input $temp/ci-smoke-image/image.tar")"
-check "builds only held-port" \
-  "$(is "$(grep '^test ' <<<"$calls")" "test --config=ci --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE //packages/envoy/infra/host/heldportwrapper:heldport_image")"
+check "builds the listener image, then the held-port image" \
+  "$(is "$(grep '^test ' <<<"$calls")" "$listener_build
+$held_port_build")"
 check "the held-port build receives both tags" \
-  "$(is "$(grep '^images ' <<<"$calls")" "images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag")"
+  "$(is "$(grep '^images ' <<<"$calls")" "images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=unset
+images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag")"
 check "records both images" "$(is "$(cat "$temp/leg/images")" "ENVOY_SMOKE_IMAGE=$smoke_tag $held_port_test
 ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag $held_port_test")"
-leg service test-arm64 1
+check "reads each built image's ID and platform" \
+  "$(is "$docker_calls" "image inspect --format {{.Id}} {{.Os}}/{{.Architecture}} $smoke_tag
+image inspect --format {{.Id}} {{.Os}}/{{.Architecture}} $held_port_tag")"
+leg service test-x86_64 15
 rm -f "$temp/bazel.log"
 export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
-leg ordinary test-arm64 1
+leg ordinary test-x86_64 15
 check "ordinary receives both tags" \
   "$(is "$(grep '^images ' <<<"$calls")" "images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag")"
+check "ordinary builds neither image again" "$(is "$(count "$calls" "_image")" 0)"
 
-new_case "a missing shared image fails before a held-port build"
-select_leg test-arm64 1 "[\"$held_port_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all
-leg prepare test-arm64 1
+new_case "a failed listener image build fails the leg before a held-port build"
+select_leg test-x86_64 15 "[\"$held_port_test\"]" '[]' '.legs["test-x86_64"]["15"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all STUB_FAILING_BUILD=//packages/envoy:smoke_image
+leg prepare test-x86_64 15
 check "exits 1" "$(is "$status" 1)"
-check "names the shared image failure" "$(contains "$err" "loading the shared image")"
+check "names the listener build" \
+  "$(contains "$err" "building the image ENVOY_SMOKE_IMAGE=$smoke_tag (//packages/envoy:smoke_image) failed")"
 check "builds no held-port image" "$(is "$(count "$calls" "heldport_image")" 0)"
 check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
 
 new_case "a failed held-port image build fails the leg"
-select_leg test-arm64 1 "[\"$held_port_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+select_leg test-x86_64 15 "[\"$held_port_test\"]" '[]' '.legs["test-x86_64"]["15"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all STUB_FAILING_BUILD=//packages/envoy/infra/host/heldportwrapper:heldport_image
-smoke_artifact
-leg prepare test-arm64 1
+leg prepare test-x86_64 15
 check "exits 1" "$(is "$status" 1)"
 check "names the held-port build" "$(contains "$err" "building the image ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag")"
 check "records only the listener image" "$(is "$(cat "$temp/leg/images")" "ENVOY_SMOKE_IMAGE=$smoke_tag $held_port_test")"
+
+new_case "a built image on another platform than linux/amd64 fails the leg by name"
+select_leg test-x86_64 15 "[\"$smoke_test\"]" '[]' '.legs["test-x86_64"]["15"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all STUB_IMAGE_PLATFORM=linux/arm64
+leg prepare test-x86_64 15
+check "exits 1" "$(is "$status" 1)"
+check "names the image, its platform and the platform its readers run" \
+  "$(contains "$err" "the image $smoke_tag that //packages/envoy:smoke_image built is \"sha256:0*7 linux/arm64\", not one image ID on linux/amd64")"
+check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
+
+new_case "a build after which Docker holds no image of the tag fails the leg by name"
+select_leg test-x86_64 15 "[\"$smoke_test\"]" '[]' '.legs["test-x86_64"]["15"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all STUB_IMAGE_MISSING=1
+leg prepare test-x86_64 15
+check "exits 1" "$(is "$status" 1)"
+check "names the image target and the missing tag" \
+  "$(contains "$err" "//packages/envoy:smoke_image built, but Docker holds no image $smoke_tag")"
+check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
+
+# The held-port image target inherits both image variables, so a part that held it would have
+# prepare build it for itself, and the ordinary run build it again: the image targets carry
+# ci-shared-image, which no route selects, and a part that holds one fails before any build.
+held_port_image=//packages/envoy/infra/host/heldportwrapper:heldport_image
+new_case "a part that holds an image target prepare builds fails by name, before any build"
+for image in "$held_port_image" //packages/envoy:smoke_image; do
+  new_case "  $image"
+  select_leg test-x86_64 15 "[\"$held_port_test\", \"$image\"]" '[]' '.legs["test-x86_64"]["15"].bun_checkout = true'
+  export STUB_INHERITS="$inherits_all
+ENVOY_SMOKE_IMAGE $image
+ENVOY_SMOKE_HELD_PORT_IMAGE $image"
+  leg prepare test-x86_64 15
+  check "exits 1" "$(is "$status" 1)"
+  check "names the image target" \
+    "$(contains "$err" "the part holds $image, an image target this step builds for the tests that read its image, so the ordinary run would build it again")"
+  check "builds no image" "$(is "$(grep -c '^test ' <<<"$calls" || true)" 0)"
+  check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
+done
+
+new_case "a part with no image reader builds no image, in an x86_64 leg or a browser leg"
+for job in test-x86_64 test-browser; do
+  new_case "  $job"
+  select_leg "$job" 1 '["//:pass_test"]' '[]' ".legs[\"$job\"][\"1\"].bun_checkout = true"
+  export STUB_INHERITS=$inherits_all
+  leg prepare "$job" 1
+  check "exits 0" "$(is "$status" 0)"
+  check "runs no Bazel test, so builds no image" "$(is "$(grep -c '^test ' <<<"$calls" || true)" 0)"
+  check "runs no Docker command" "$(is "$docker_calls" "")"
+  check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
+  check "runs the class's Playwright preparation over the leg's manifest entry" \
+    "$(is "$script_calls" "dispatch-e2e-prepare.sh $temp/ci-targets/selection.json $job 1")"
+done
 
 new_case "prepare materializes the Bazel-built Envoy stack once for inheriting tests"
 select_leg test-arm64 1 "[\"//:pass_test\", \"$smoke_role_test\", \"$nats_stall_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
@@ -1192,6 +1286,7 @@ select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy/infra:plugin_schema
 GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes go-envoy-infra=true" "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
+check "writes empty=false, so the leg sets up" "$(has "$(cat "$temp/output")" "empty=false")"
 check "runs no Bazel command" "$(is "$calls" "")"
 select_leg test-arm64 2 '["//packages/envoy/infra/gcp:gcp_test"]'
 GITHUB_OUTPUT="$temp/output-arm" leg restores test-arm64 2
@@ -1203,11 +1298,35 @@ GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes go-envoy-infra=false" "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
 
-new_case "restores writes go-envoy-infra=false for a validated empty part"
+new_case "restores writes empty=true and go-envoy-infra=false for a validated empty part"
 select_leg test-arm64 1 '[]'
 GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
 check "exits 0" "$(is "$status" 0)"
+check "writes empty=true, which every restore, install and setup step of ci.yaml's legs skips on" \
+  "$(has "$(cat "$temp/output")" "empty=true")"
+check "writes no empty=false" "$(is "$(has "$(cat "$temp/output")" "empty=false")" false)"
 check "writes go-envoy-infra=false" "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
+check "says the leg skips its setup" "$(contains "$out" "an empty part, so the leg skips its restores, installs and setup")"
+check "runs no Bazel command" "$(is "$calls" "")"
+
+# targets.py writes each job's legs 1 to the count its selection needs, and the job's matrix is
+# those numbers: restores, the leg's first step after the download, accepts each and refuses
+# any other.
+new_case "restores accepts the leg numbers the manifest gives and refuses one it does not"
+select_leg test-x86_64 1 '["//:pass_test"]' '[]' \
+  '.legs["test-x86_64"] |= {"1": .["1"], "2": (.["1"] | .labels = ["//:reports_test"])}'
+printf '//:reports_test\n' > "$temp/ci-targets/parts/test-x86_64-2.txt"
+for number in 1 2; do
+  GITHUB_OUTPUT="$temp/output-$number" leg restores test-x86_64 "$number"
+  check "leg $number of two exits 0" "$(is "$status" 0)"
+  check "leg $number of two writes empty=false" "$(has "$(cat "$temp/output-$number")" "empty=false")"
+done
+GITHUB_OUTPUT="$temp/output-3" leg restores test-x86_64 3
+check "leg 3 of two exits 1" "$(is "$status" 1)"
+check "names the leg the manifest does not hold" "$(contains "$err" "no entry for test-x86_64 leg 3 in the selection manifest")"
+check "writes no output for it" "$(is "$(test -e "$temp/output-3" && echo yes || echo no)" no)"
+leg validate test-x86_64 3
+check "validate refuses it too" "$(is "$status" 1)"
 
 new_case "restores names whether this part needs earlier Dispatch builds"
 select_leg test-x86_64 1 '["//packages/dispatch:e2e_multiprocess"]' '[]' '.legs["test-x86_64"]["1"].dispatch_build_cache = true'

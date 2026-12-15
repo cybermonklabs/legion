@@ -7,8 +7,9 @@
 #   selection.json         the run's manifest, which targets writes after every check and the
 #                          partition: run_id, run_attempt, head_sha, route, complete: true, and
 #                          legs.<job>.<leg> for every leg of every test job, each {labels: [...],
-#                          bun_checkout, playwright, machine_watch, daily: [...]}; daily is the
-#                          leg's labels tagged daily-compare, attr(tags, '\bdaily-compare\b', part);
+#                          bun_checkout, playwright, dispatch_host, docs_chromium, machine_watch,
+#                          dispatch_build_cache, daily: [...]}; daily is the leg's labels tagged
+#                          daily-compare, attr(tags, '\bdaily-compare\b', part);
 #   parts/<job>-<leg>.txt  the leg's labels, one a line, in the manifest's order; empty for a leg
 #                          that takes none;
 #   base.txt               the change base targets computed, one commit id, which the script
@@ -27,17 +28,24 @@
 # is called from.
 #
 # The job's steps call the subcommands in this order (every job condition of ci.yaml reads only
-# the event; one step condition reads what restores writes, and the script decides the rest):
+# the event; the step conditions read what restores writes, and the script decides the rest):
 #
-#   restores  Reads the part, after its download and before any restore, and appends
-#             go-envoy-infra=true to $GITHUB_OUTPUT where it holds a test of the infra module
-#             (a label under //packages/envoy/infra), else go-envoy-infra=false: the leg restores
-#             that 1.2 GB entry only where a test reads it. It runs no Bazel command.
+#   restores  Validates the manifest and reads the part, after its download and before any
+#             restore, and appends to $GITHUB_OUTPUT: empty=true where the part holds no label, a
+#             class that selected nothing (targets.py gives such a class one leg, since GitHub
+#             fails a job whose matrix has no row), else empty=false, so an empty leg skips every
+#             restore, install and setup step and runs only this script's steps; go-envoy-infra=true
+#             where it holds a test of the infra module (a label under //packages/envoy/infra), else
+#             go-envoy-infra=false, so the leg restores that 1.2 GB entry only where a test reads
+#             it; and dispatch-build-cache, the entry's fact. A leg number the manifest does not
+#             hold fails here, first, as validate says. It runs no Bazel command.
 #   validate  Reads selection.json, the part file and base.txt and fails, naming the reason, on: no
 #             manifest; a manifest that is not one JSON object; complete other than true; a manifest
 #             of another run or another head (run_id and head_sha against GITHUB_RUN_ID and
 #             GITHUB_SHA), or of a later attempt (run_attempt above GITHUB_RUN_ATTEMPT); no entry
-#             for this job and leg, or a malformed one; no part file; an entry whose labels differ
+#             for this job and leg, which refuses a leg number the manifest does not hold (targets
+#             writes each job's legs 1 to the count its selection needs, and the job's matrix is
+#             those numbers), or a malformed one; no part file; an entry whose labels differ
 #             from the part file's lines; a daily set holding a label the part does not, or one
 #             twice; no base.txt, or one that is neither one 40-hex commit id nor, outside
 #             Actions, the no-base fact. A manifest of an earlier
@@ -71,12 +79,20 @@
 #             the container pg-stat-statements, failing the leg unless it answers and holds its two
 #             settings, recorded in leg/pg-stat-statements; where a test of the part inherits
 #             ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE (the same query), the listener
-#             image loaded from this run's ci-smoke-image artifact by ci-smoke-image.sh; the
-#             held-port image is built on that base by its Bazel image target where needed. The
+#             image, built in this leg by its Bazel image target //packages/envoy:smoke_image
+#             (with --nocache_test_results: a cached result would load no image into this
+#             runner's Docker), and the held-port image built on it by its own image target,
+#             //packages/envoy/infra/host/heldportwrapper:heldport_image, where needed;
+#             targets.py puts every such test in test-x86_64's image leg, so one leg of a run
+#             builds them, and no other waits for it. Each image target is built here once: both
+#             carry ci-shared-image, which every route leaves out of the selection, so a part that
+#             holds one, whose ordinary run would build it again, fails the leg by name. The
 #             tags are legion-envoy-smoke:<GITHUB_SHA> and legion-envoy-smoke-heldport:<GITHUB_SHA>.
-#             Loading or building fails the leg by name, and the images are recorded with the
-#             tests that read them in leg/images, one `<variable>=<tag> <label>...` line each;
-#             every later subcommand exports each recorded variable, so the ordinary and daily
+#             A failed build fails the leg by name, and so does a build after which Docker holds
+#             no image of the tag, or one whose platform is not linux/amd64, the platform the
+#             readers run (`docker image inspect`, its ID and platform). The images are recorded
+#             with the tests that read them in leg/images, one `<variable>=<tag> <label>...` line
+#             each; every later subcommand exports each recorded variable, so the ordinary and daily
 #             runs pass it to the tests that inherit it; where a test of the part inherits LEGION_ENVOY_STACK_BIN
 #             (the same query), natsd, fixturebuckets and the listener, built by Bazel as
 #             //packages/envoy:envoy_stack_binaries and copied once into
@@ -99,8 +115,9 @@
 #             leg/go-tests, the part's Go tests, one label a line (go_tests: each go_test, and
 #             each wrapper whose data holds a ci-inner go_test), whose executed results the
 #             evidence step converts to test2json events; and, in a test-x86_64 or test-browser
-#             leg, dispatch-e2e-prepare.sh over the part, which prepares only what the part's
-#             Playwright tests read and uses the node_modules already there.
+#             leg, dispatch-e2e-prepare.sh over the leg's entry in the manifest, which makes only
+#             the browser preparations its playwright, dispatch_host and docs_chromium facts name,
+#             never reading a label, and uses the node_modules already there.
 #   service   Writes $RUNNER_TEMP/runtime.bazelrc once, after the leg's services started, as
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
 #             test:ci --test_env=NAME after every plain test line): LEGION_SERVICE_IMAGES and
@@ -196,6 +213,10 @@ legdir=$RUNNER_TEMP/leg
 rc=$RUNNER_TEMP/runtime.bazelrc
 rc_lines=$RUNNER_TEMP/runtime.bazelrc.d
 rc_record=$legdir/runtime.bazelrc.sha256
+# The image targets prepare builds for the tests that read their images, each tagged
+# ci-shared-image so that no route selects it and no ordinary run builds it again.
+SMOKE_IMAGE_TARGET=//packages/envoy:smoke_image
+HELD_PORT_IMAGE_TARGET=//packages/envoy/infra/host/heldportwrapper:heldport_image
 
 fail() {
   echo "::error::ci-leg: $job leg $leg: $*" >&2
@@ -292,8 +313,13 @@ validate_selection() {
   fi
   unset REGISTRY_BASE_SHA
   export REGISTRY_MODE=head REGISTRY_HEAD_SHA="$GITHUB_SHA"
+  # A merge group checks each commit of its merged range, and so does a dispatch of main and the
+  # merge bot's group route (a staging or a merge group's final tree, which merge members as a
+  # group does).
   if [ "$GITHUB_EVENT_NAME" = merge_group ] ||
-     { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; }; then
+     { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; } ||
+     { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$(field route)" = group ] &&
+       [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* || ${GITHUB_REF:-} == refs/heads/gh-readonly-queue/main/* ]]; }; then
     export REGISTRY_MODE=merged-range
   fi
   if [ -n "${LEGION_BASE_SHA:-}" ]; then
@@ -389,25 +415,27 @@ cmd_prepare() {
     mkdir -p "$legdir"
     printf '%s\n' "$pg_stat" > "$legdir/pg-stat-statements"
   fi
-  # The shared listener image is also the base of the held-port image.
-  local smoke held_port readers named
+  # The listener image, which is also the base of the held-port image: built here, in the one leg
+  # whose part holds its readers, and only here. A cached result of its image target would load
+  # no image. Both image targets carry ci-shared-image, which no route selects, so a part holding
+  # one would build it twice: once here and once in the ordinary run.
+  local image
+  for image in "$SMOKE_IMAGE_TARGET" "$HELD_PORT_IMAGE_TARGET"; do
+    ! holds "$image" ||
+      fail "the part holds $image, an image target this step builds for the tests that read its image, so the ordinary run would build it again: tag it ci-shared-image, which targets.py leaves out of every selection"
+  done
+  local smoke held_port readers
   smoke=$(inheritors ENVOY_SMOKE_IMAGE)
   held_port=$(inheritors ENVOY_SMOKE_HELD_PORT_IMAGE)
   if [ -n "$smoke$held_port" ]; then
     readers=$(printf '%s\n' "$smoke" "$held_port" | sed '/^$/d' | sort -u)
-    named=$(paste -sd ' ' - <<<"$readers")
-    echo "ci-leg: $job leg $leg: loading the shared image for:"
-    sed 's/^/  /' <<<"$readers"
-    bash "$script_dir/ci-smoke-image.sh" consume ||
-      fail "loading the shared image failed, so the tests that read it cannot run: $named"
-    export ENVOY_SMOKE_IMAGE="legion-envoy-smoke:$GITHUB_SHA"
-    mkdir -p "$legdir"
-    printf 'ENVOY_SMOKE_IMAGE=%s %s\n' "$ENVOY_SMOKE_IMAGE" "$named" >> "$legdir/images"
+    build_image ENVOY_SMOKE_IMAGE "legion-envoy-smoke:$GITHUB_SHA" "$readers" \
+      --nocache_test_results --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE "$SMOKE_IMAGE_TARGET"
   fi
   if [ -n "$held_port" ]; then
     build_image ENVOY_SMOKE_HELD_PORT_IMAGE "legion-envoy-smoke-heldport:$GITHUB_SHA" "$held_port" \
       --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE \
-      //packages/envoy/infra/host/heldportwrapper:heldport_image
+      "$HELD_PORT_IMAGE_TARGET"
   fi
   # The tests that start an Envoy stack (packages/envoy-client/test/envoy-stack.ts) and the role
   # takeover smoke start natsd, fixturebuckets and the listener from the directory
@@ -440,7 +468,7 @@ cmd_prepare() {
   mkdir -p "$legdir"
   go_tests > "$legdir/go-tests"
   case "$job" in
-    test-x86_64 | test-browser) bash "$script_dir/dispatch-e2e-prepare.sh" "$part" ;;
+    test-x86_64 | test-browser) bash "$script_dir/dispatch-e2e-prepare.sh" "$manifest" "$job" "$leg" ;;
   esac
 }
 
@@ -528,18 +556,25 @@ stamp_leg() {
 
 # build_image <variable> <tag> <labels, one a line> <bazel test argument>...: builds the image the
 # labels read through the variable, by a run of its image target (the last argument), and fails
-# the leg by name when the build fails. It exports the variable to the builds after it, and records
-# it with the labels in leg/images, from which each later subcommand exports it (export_prepared).
+# the leg by name when the build fails, or when Docker then holds no image of the tag, or one of a
+# platform other than linux/amd64, which every reader runs. It exports the variable to the builds
+# after it, and records it with the labels in leg/images, from which each later subcommand exports
+# it (export_prepared).
 build_image() {
   local variable=$1 tag=$2 readers=$3
   shift 3
-  local target=${!#} named
+  local target=${!#} named identity
   named=$(paste -sd ' ' - <<<"$readers")
   echo "ci-leg: $job leg $leg: building the image $variable=$tag ($target), for:"
   sed 's/^/  /' <<<"$readers"
   export "$variable=$tag"
   bazel test --config=ci "$@" ||
     fail "building the image $variable=$tag ($target) failed, so the tests that read it cannot run: $named"
+  identity=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$tag") ||
+    fail "$target built, but Docker holds no image $tag, so the tests that read $variable cannot run: $named"
+  [[ $identity =~ ^sha256:[0-9a-f]{64}\ linux/amd64$ ]] ||
+    fail "the image $tag that $target built is \"$identity\", not one image ID on linux/amd64, the platform the tests that read $variable run: $named"
+  echo "ci-leg: $job leg $leg: $variable=$tag is ${identity% *}, ${identity##* }"
   mkdir -p "$legdir"
   printf '%s=%s %s\n' "$variable" "$tag" "$named" >> "$legdir/images"
 }
@@ -873,15 +908,20 @@ cmd_verdict() {
 }
 
 cmd_restores() {
-  local infra=false label
+  local empty=false infra=false label
+  [ "${#labels[@]}" -gt 0 ] || empty=true
   for label in "${labels[@]}"; do
     case "$label" in
       //packages/envoy/infra:* | //packages/envoy/infra/*) infra=true ;;
     esac
   done
-  echo "go-envoy-infra=$infra" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
+  echo "empty=$empty" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
+  echo "go-envoy-infra=$infra" >> "$GITHUB_OUTPUT"
   echo "dispatch-build-cache=$dispatch_build_cache" >> "$GITHUB_OUTPUT"
-  echo "ci-leg: $job leg $leg: go-envoy-infra=$infra"
+  if [ "$empty" = true ]; then
+    echo "ci-leg: $job leg $leg: an empty part, so the leg skips its restores, installs and setup (empty=true)"
+  fi
+  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra"
 }
 
 validate_selection

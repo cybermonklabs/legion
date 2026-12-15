@@ -1,18 +1,28 @@
 name: CI
+# The merge bot binds a run it dispatched by this title (mergebot's IntentRuns reads
+# "merge-bot check <intent>"). Every other run evaluates it to nothing, and GitHub then gives the
+# run its event's own title, as with no run-name.
+run-name: ${{ inputs.merge-bot-intent && format('merge-bot check {0}', inputs.merge-bot-intent) || '' }}
 
 # What a run tests, and where, is the Bazel graph's. `targets` validates the run's route
 # (.github/scripts/ci-route.sh), finds the commit the change is measured against, the tests the
 # change reaches and each test's machine class, and splits each class across the legs of its test
-# job (.github/scripts/ci-targets/targets.py). Each leg runs `bazel test` over its part
-# (.github/scripts/ci-leg.sh), and ci-ok is the verdict over every job. Every job's `if:` reads the
-# event alone (the event, the ref, the actor and the dispatch's inputs), never a job's output;
-# ci-route.test.sh holds those conditions to the routes ci-route.sh admits. ALL, below, stands for
+# job (.github/scripts/ci-targets/targets.py), which writes each job's leg numbers: as many as its
+# selection needs, at least one, so each test job builds its matrix from that output. Each leg
+# runs `bazel test` over its part (.github/scripts/ci-leg.sh), and ci-ok is the verdict over every
+# job. Every job's `if:` reads the event alone (the event, the ref, the actor and the dispatch's
+# inputs), never a job's output; ci-route.test.sh holds those conditions to the routes ci-route.sh
+# admits. ALL, below, stands for
 #   github.event_name != 'workflow_dispatch'
 #   || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '')
 #   || (startsWith(github.ref, 'refs/heads/force-march/')
 #       && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))
+#   || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == ''
+#       && inputs.two-builds-previous == ''
+#       && (startsWith(github.ref, 'refs/heads/automation/merge-bot/')
+#           || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))
 # which each job writes out in full: every run but a dispatch that names a job or a release.
-# The graph checks run exactly once per admitted route: last in test-arm64 leg 3 wherever that
+# The graph checks run exactly once per admitted route: last in test-arm64 leg 1 wherever that
 # job runs; otherwise in targets, on release and named non-arm64 routes. The latter placement
 # reads the validator's route step output, not another event selector, and changes no population.
 
@@ -58,16 +68,35 @@ on:
         type: choice
         options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
         default: default
+      # The merge bot's two inputs (seven inputs in all, of GitHub's 25). With either and no job,
+      # on a refs/heads/automation/merge-bot/ or refs/heads/gh-readonly-queue/main/ ref, the run is
+      # the bot's merge group: the group route, tested once (ci-route.sh).
+      # why: .github/ci-notes/ci-job-targets.md#routes-and-events
+      merge-bot-staging:
+        description: >-
+          Set by the merge bot alone: test its staged group, measured from migration-base, as a
+          merge group. Only on a refs/heads/automation/merge-bot/ or
+          refs/heads/gh-readonly-queue/main/ ref, and not beside job or two-builds-previous.
+        type: boolean
+        default: false
+      merge-bot-intent:
+        description: >-
+          Set by the merge bot alone: the identity (a UUID) the bot binds this run by, which the
+          run's title carries as "merge-bot check <intent>". Same refs and limits as
+          merge-bot-staging.
+        type: string
+        required: false
   # why: .github/ci-notes/ci-job-targets.md#routes-and-events
   schedule:
     - cron: "37 16 * * *"
 
 # A newer push to a pull request, and a newer dispatch of the same ref, job and release, cancel the
-# run before them; a merge group, the daily run and a dispatch of main are never cancelled.
+# run before them; a merge group, the merge bot's dispatch, the daily run and a dispatch of main
+# are never cancelled.
 # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (inputs.merge-bot-staging || inputs.merge-bot-intent) && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.merge-bot-staging && !inputs.merge-bot-intent }}
 
 permissions:
   contents: read
@@ -92,7 +121,11 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#the-remote-cache
       id-token: write
     outputs:
-      # Each leg's timeout-minutes, by `<job>-<leg>`; read by timeout-minutes alone, never by an if:.
+      # Each test job's leg numbers, 1 to as many as its selection needs (at least one, since
+      # GitHub fails a job whose matrix has no row): read by that job's strategy.matrix alone.
+      legs: ${{ steps.select.outputs.legs }}
+      # Each leg's timeout-minutes, by `<job>-<leg>`; read by timeout-minutes alone. No if: reads
+      # either output.
       timeouts: ${{ steps.select.outputs.timeouts }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -103,6 +136,8 @@ jobs:
         env:
           CI_JOB: ${{ inputs.job }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
+          MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
+          MERGE_BOT_INTENT: ${{ inputs.merge-bot-intent }}
         run: |
           mkdir -p "$RUNNER_TEMP/ci-targets"
           .github/scripts/ci-route.sh > "$RUNNER_TEMP/route"
@@ -347,8 +382,10 @@ jobs:
   # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
   private-names:
     # why: .github/ci-notes/ci-job-targets.md#routes-and-events
-    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
-    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'
+    # On the merge bot's dispatch (its first attempt, as on a merge group) it runs as
+    # private-names (dispatch), the name the bot reads; workflow_paths.py holds this name and if:.
+    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || (github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) && 'private-names (dispatch)' || 'private-names (not run)' }}
+    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
@@ -366,19 +403,23 @@ jobs:
 
   # The arm64 class: every test with neither the x86_64 nor the browser tag. Each leg's steps run
   # in the order .github/scripts/ci-leg.sh's header gives; the leg steps below are shared with the
-  # other two test jobs, which name them by their anchors. One step condition reads the part,
-  # through `ci-leg.sh restores`: the go-envoy-infra restore (about 1.2 GB) runs only in a leg
-  # whose part holds a test of the infra module. Every other restore and install runs in every
-  # leg, and where a leg's part needs nothing a step provides, the script decides.
+  # other two test jobs, which name them by their anchors. Its matrix is the legs targets says the
+  # selection needs (at most 12, at least one). Step conditions read the part, through
+  # `ci-leg.sh restores`, this job's own step: a leg whose part is empty (empty=true, a class
+  # that selected nothing) skips every restore, install and setup and runs only the leg's
+  # validate and verdict; the go-envoy-infra restore (about 1.2 GB) runs only in a leg whose part
+  # holds a test of the infra module. Where a leg's part needs nothing else a step provides, the
+  # script decides.
+  # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
   test-arm64:
     needs: targets
-    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-arm64' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-arm64' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-arm64-{0}', matrix.leg)] }}
     strategy:
       fail-fast: false
       matrix:
-        leg: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        leg: ${{ fromJSON(needs.targets.outputs.legs)['test-arm64'] }}
     permissions: &leg-permissions
       contents: read
       # why: .github/ci-notes/ci-caches.md#the-remote-cache
@@ -425,12 +466,16 @@ jobs:
         with:
           name: ci-targets
           path: ${{ runner.temp }}/ci-targets
+      # The leg's part, read before any restore: empty=true where it holds no test, which skips
+      # every restore, install and setup below, and the Go caches it needs.
+      # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
       - &restores
         id: restores
-        name: Read which Go caches this leg's part needs
+        name: Read what this leg's part needs
         run: bash .github/scripts/ci-leg.sh restores "$GITHUB_JOB" "${{ matrix.leg }}"
       - &setup-go
         id: setup-go
+        if: steps.restores.outputs.empty != 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
@@ -443,7 +488,8 @@ jobs:
       # setup-bazel and any module download, and passed at one fixed path (GOCACHE in the leg's
       # runtime.bazelrc).
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: steps.restores.outputs.empty != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -455,9 +501,11 @@ jobs:
       # log "Cannot open: File exists" for each module both entries hold, and read as a miss.
       - &writable-go-modules
         name: Make the module cache writable for the go-envoy-test restore
+        if: steps.restores.outputs.empty != 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary
       - &restore-go-envoy-test
+        if: steps.restores.outputs.empty != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -472,8 +520,10 @@ jobs:
       # comes first, for the modules the earlier entries left read-only.
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
       - name: Make the module cache writable for the go-envoy-race restore
+        if: steps.restores.outputs.empty != 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: steps.restores.outputs.empty != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -502,27 +552,38 @@ jobs:
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
           restore-keys: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-
       # why: .github/ci-notes/ci-caches.md#the-elan-home
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: steps.restores.outputs.empty != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/elan
           key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
       - &setup-bun
+        if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/setup-bun
       # The host tools the arm64 class's tests run, each from its pinned install action.
       - &install-jj
+        if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-jj
-      - uses: ./.github/actions/install-zsh
+      - if: steps.restores.outputs.empty != 'true'
+        uses: ./.github/actions/install-zsh
       - &install-changie
+        if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-changie
-      - uses: ./.github/actions/install-crane
+      - if: steps.restores.outputs.empty != 'true'
+        uses: ./.github/actions/install-crane
       - &install-claude-code
+        if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-claude-code
-      - uses: ./.github/actions/install-codex
-      - uses: ./.github/actions/install-elan
-      - uses: ./.github/actions/install-model-tools
+      - if: steps.restores.outputs.empty != 'true'
+        uses: ./.github/actions/install-codex
+      - if: steps.restores.outputs.empty != 'true'
+        uses: ./.github/actions/install-elan
+      - if: steps.restores.outputs.empty != 'true'
+        uses: ./.github/actions/install-model-tools
         with:
           java: 'true'
       - name: Pull the test container images
+        if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -536,6 +597,7 @@ jobs:
             ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
       - &setup-bazel
         name: Set up Bazel
+        if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/setup-bazel
         with:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
@@ -548,6 +610,7 @@ jobs:
           export-go-env: 'true'
       - &postgres-settings
         name: Read the service's settings back
+        if: steps.restores.outputs.empty != 'true'
         timeout-minutes: 2
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
@@ -555,6 +618,7 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - &postgres-ceiling
         name: Check the service allows the tests' Dispatch processes
+        if: steps.restores.outputs.empty != 'true'
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       - &validate
         name: Validate this leg's selection
@@ -603,55 +667,51 @@ jobs:
         name: Judge this leg
         if: always()
         run: bash .github/scripts/ci-leg.sh verdict "$GITHUB_JOB" "${{ matrix.leg }}"
-      # On routes that admit this job, one leg runs the graph checks after its tests, beside the
-      # other legs, so they do not hold every leg back. Other routes run the command in targets.
+      # On routes that admit this job, leg 1, which every such route starts, runs the graph checks
+      # after its tests, beside the other legs, so they do not hold every leg back. Other routes run
+      # the command in targets. An empty leg 1 skipped the setup above, so it sets up the Go and the
+      # Bazel the checks run here (and so does a leg 1 whose restores step failed).
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
+      - name: Set up Go for the graph checks
+        if: ${{ !cancelled() && matrix.leg == 1 && steps.restores.outputs.empty != 'false' }}
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Set up Bazel for the graph checks
+        if: ${{ !cancelled() && matrix.leg == 1 && steps.restores.outputs.empty != 'false' }}
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          export-go-env: 'true'
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
-        if: ${{ !cancelled() && matrix.leg == 3 }}
+        if: ${{ !cancelled() && matrix.leg == 1 }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
-  # Build the listener image once when selected tests need it. The artifact is a marker when
-  # none do; a consumer that needs the image requires the matching archive and tested head.
-  smoke-image:
-    needs: targets
-    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-x86_64' || inputs.job == 'test-browser' || (inputs.two-builds-previous != '' && inputs.job == '') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions: *leg-permissions
-    steps:
-      - *checkout
-      - *selection
-      - *setup-go
-      - *setup-bun
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          cleanup: false
-          driver-opts: |
-            provenance-add-gha=false
-            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
-      - *setup-bazel
-      - name: Build the shared smoke image when selected
-        run: bash .github/scripts/ci-smoke-image.sh produce
-      - name: Keep the shared smoke image
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: ci-smoke-image
-          path: ${{ runner.temp }}/ci-smoke-image
-          if-no-files-found: error
-          retention-days: 7
-          overwrite: true
-
   # The x86_64 class: the tests tagged x86_64 and not browser, among them the release route's
-  # release-comparison population and the six Playwright consumers that run on the host.
+  # release-comparison population and the six Playwright consumers that run on the host. Its
+  # matrix is the legs targets says the selection needs (at most 15, at least one). Where the
+  # selection holds a test that reads the listener image, its last leg, the image leg, holds every
+  # such test and builds that image for them in its prepare step, so no other leg, nor any job,
+  # waits for the build. A leg whose part is empty skips its setup, as on the arm64 legs.
+  # why: .github/ci-notes/ci-job-test-x86_64.md#the-listener-image
   test-x86_64:
-    needs: [targets, smoke-image]
-    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '') }}
+    needs: targets
+    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '') }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-x86_64-{0}', matrix.leg)] }}
     strategy:
       fail-fast: false
       matrix:
-        leg: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        leg: ${{ fromJSON(needs.targets.outputs.legs)['test-x86_64'] }}
     permissions: *leg-permissions
     services:
       postgres: *postgres
@@ -679,12 +739,6 @@ jobs:
     steps:
       - *checkout
       - *selection
-      - &smoke-image-artifact
-        name: Download the shared smoke image or no-image marker
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: ci-smoke-image
-          path: ${{ runner.temp }}/ci-smoke-image
       - *restores
       - *setup-go
       # go-daemon, then go-envoy-test, for the x86_64 tests that build Go with the host go: the
@@ -693,7 +747,8 @@ jobs:
       # Restored before setup-bazel and any module download; setup-bazel's export-go-env hands
       # their GOCACHE and GOMODCACHE to the tests (.bazelrc's test:ci --test_env=GOCACHE).
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-parsers-closure-under--trimpath
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: steps.restores.outputs.empty != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -709,6 +764,7 @@ jobs:
       # The two-build wrappers resolve the earlier Dispatch builds from main's history and the
       # release tags, and copy a verified cache entry instead of building.
       - name: Fetch main's history and the release tags, without their files
+        if: steps.restores.outputs.empty != 'true'
         timeout-minutes: 2
         run: .github/scripts/fetch-main-history.sh
       - name: Resolve the earlier Dispatch builds
@@ -755,28 +811,38 @@ jobs:
           key: dispatch-base-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.base }}
       - *setup-bun
       # The docs site's build runs on Node 24.
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - if: steps.restores.outputs.empty != 'true'
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
       # The host tools the x86_64 class's tests run: Oh My Pi ships linux-x64 alone.
       - *install-jj
-      - uses: ./.github/actions/install-tmux
-      - uses: ./.github/actions/install-omp
-      - uses: ./.github/actions/install-uv
+      - if: steps.restores.outputs.empty != 'true'
+        uses: ./.github/actions/install-tmux
+      - if: steps.restores.outputs.empty != 'true'
+        uses: ./.github/actions/install-omp
+      - if: steps.restores.outputs.empty != 'true'
+        uses: ./.github/actions/install-uv
       - *install-claude-code
       - *install-changie
-      - uses: ./.github/actions/install-helm
-      - uses: ./.github/actions/install-pulumi
+      - if: steps.restores.outputs.empty != 'true'
+        uses: ./.github/actions/install-helm
+      - if: steps.restores.outputs.empty != 'true'
+        uses: ./.github/actions/install-pulumi
       - id: docker-plugin
+        if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-docker-plugin
       - name: Hand the live tests the docker provider plugin
+        if: steps.restores.outputs.empty != 'true'
         run: echo "ENVOY_INFRA_DOCKER_PLUGIN=${{ steps.docker-plugin.outputs.tarball }}" >> "$GITHUB_ENV"
       # The deploy tests' URL cases run under en_US.UTF-8.
       - name: Generate en_US.UTF-8 where the runner lacks it
+        if: steps.restores.outputs.empty != 'true'
         run: LC_ALL=en_US.UTF-8 bash -c '[[ "ä" =~ ^[a-z]$ ]]' 2>/dev/null || sudo locale-gen en_US.UTF-8
       # The launcher's TestPGDisk tests run a host PostgreSQL 18 with pgvector and pg_textsearch.
       # why: .github/ci-notes/ci-job-daemon-go.md#why-the-postgresql-installer-avoids-the-llvm-dependency-chain
       - name: Install PostgreSQL 18, pgvector and pg_textsearch
+        if: steps.restores.outputs.empty != 'true'
         timeout-minutes: 5
         run: |
           dockerfile=packages/daemon/docker/worker.Dockerfile
@@ -806,7 +872,8 @@ jobs:
           bash packages/daemon/docker/legion-testpg check
       # The image builds' builder: the docker-container driver on the pinned BuildKit, with no
       # GitHub provenance staged into a predicate.
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: steps.restores.outputs.empty != 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # why: .github/ci-notes/ci-job-worker-image.md#why-the-builder-skips-its-teardown
           cleanup: false
@@ -814,6 +881,7 @@ jobs:
             provenance-add-gha=false
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
       - name: Pull the test container images
+        if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -828,6 +896,7 @@ jobs:
       # before setup-bazel so runtime-inputs hashes this exact strace into LEGION_RUNNER_TOOLS.
       # why: .github/ci-notes/ci-job-daemon-go.md#why-the-push-recorder-is-built-before-bazel-setup
       - name: Install the prepush strace recorder
+        if: steps.restores.outputs.empty != 'true'
         timeout-minutes: 5
         uses: ./.github/actions/install-strace
       - *setup-bazel
@@ -843,9 +912,11 @@ jobs:
       - *verdict
 
   # The browser class runs its tests in the browser image's container; each shard owns its store.
+  # Its matrix is the legs targets says the selection needs (at most 7, at least one); a leg whose
+  # part is empty skips its setup, as on the arm64 legs.
   test-browser:
-    needs: [targets, smoke-image]
-    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-browser' }}
+    needs: targets
+    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-browser' }}
     runs-on: ubuntu-24.04
     container:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
@@ -854,7 +925,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [1, 2, 3, 4, 5, 6, 7]
+        leg: ${{ fromJSON(needs.targets.outputs.legs)['test-browser'] }}
     permissions: *leg-permissions
     env:
       GOPROXY: https://proxy.golang.org|direct
@@ -863,7 +934,7 @@ jobs:
     steps:
       - *checkout
       - *selection
-      - *smoke-image-artifact
+      - *restores
       - *setup-go
       - *setup-bun
       - *setup-bazel
@@ -882,7 +953,7 @@ jobs:
   envoy-go-legs:
     name: envoy-go
     needs: targets
-    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'envoy-go-legs' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'envoy-go-legs' }}
     permissions:
       contents: read
     uses: ./.github/workflows/ci-job-envoy-go.yaml
@@ -894,19 +965,22 @@ jobs:
   # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-this-package-keeps-the-race-and-cleanup-detectors
   envoy-go-race-docs:
     needs: targets
-    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'envoy-go-race-docs' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'envoy-go-race-docs' }}
     permissions:
       contents: read
     uses: ./.github/workflows/ci-job-envoy-go-race-docs.yaml
 
   # The verdict: success only where every job it needs succeeded, or was skipped while `targets`
   # succeeded, so that its skip came from its own `if:`, which reads the event alone. It runs on
-  # every route that starts every job, and on no dispatch that names a job or a release.
+  # every route that starts every job, and on no dispatch that names a job or a release. A
+  # re-run attempt of a merge group, the queue's or the merge bot's, fails it: a failed-only
+  # re-run keeps the jobs attempt 1 passed, so without the refusal attempt 2 could pass a group
+  # the queue already dropped.
   # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
   ci-ok:
     name: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}
-    needs: [targets, pr-title, smoke-image, test-arm64, test-x86_64, test-browser, envoy-go-legs, envoy-go-race-docs]
-    if: ${{ always() && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}
+    needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, envoy-go-legs, envoy-go-race-docs]
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
@@ -916,8 +990,15 @@ jobs:
       # The browser rows' reader downloads this run's artifacts.
       actions: read
     steps:
+      - name: Refuse a re-run attempt of a merge-group run
+        if: ${{ (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '')) && github.run_attempt != '1' }}
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the jobs of it did: a merge group, the queue's or the merge bot's, is tested once, the queue builds a new group rather than re-running one, the bot reads attempt 1, and this attempt judges a tree neither is waiting on."
+          exit 1
       - *checkout
-      - *setup-bun
+      - uses: ./.github/actions/setup-bun
       - name: Account for every browser target's rows
         if: github.event_name != 'pull_request' || !github.event.pull_request.draft
         env:

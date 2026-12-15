@@ -124,7 +124,8 @@ check "and says what rules 12 to 14, 18 and 19 held" \
   "$(contains "$out" '^.github/workflows/ci.yaml and the workflows it calls gate no job or step on a push')"
 
 # router <root>: the fixture's ci.yaml with the router job `targets` and the private-names job a
-# merge group gets the check from, as the real ci.yaml holds them.
+# merge group, the scheduled run and the merge bot's dispatch get the check from, as the real
+# ci.yaml holds them.
 router() {
   cat >> "$1/.github/workflows/ci.yaml" <<'YAML'
   targets:
@@ -133,8 +134,8 @@ router() {
       - name: Select the tests
         run: echo select
   private-names:
-    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
-    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'
+    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || (github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) && 'private-names (dispatch)' || 'private-names (not run)' }}
+    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))
     runs-on: ubuntu-24.04
     steps:
       - name: Check the public rules
@@ -154,8 +155,10 @@ echo "case: a router ci.yaml without a private-names job"
 root=$(fixture router-no-private-names)
 router "$root"
 replace "$root/.github/workflows/ci.yaml" "  private-names:" "  public-names:"
-replace "$root/.github/workflows/ci.yaml" "'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)'" \
-  "'public-names' || github.event_name == 'schedule' && 'public-names (schedule)' || 'public-names (not run)'"
+replace "$root/.github/workflows/ci.yaml" "'private-names' || github.event_name == 'schedule' && 'private-names (schedule)'" \
+  "'public-names' || github.event_name == 'schedule' && 'public-names (schedule)'"
+replace "$root/.github/workflows/ci.yaml" "'private-names (dispatch)' || 'private-names (not run)'" \
+  "'public-names (dispatch)' || 'public-names (not run)'"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the missing job" \
@@ -168,15 +171,19 @@ check "exits 0" "$(is "$status" 0)"
 check "and names no private-names job" "$(is "$(has "$out" "no private-names job")" false)"
 
 echo "case: a private-names job that drifted from its shape"
-for drift in name if needs secret verdict; do
+bot_if="(github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))"
+for drift in name if bot-arm needs secret verdict; do
   root=$(fixture "router-drift-$drift")
   router "$root"
   case $drift in
     name) replace "$root/.github/workflows/ci.yaml" "'private-names (not run)'" "'private-names (skipped)'"
-          want="job private-names carries \`name: \${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (skipped)' }}\`: give it" ;;
-    if) replace "$root/.github/workflows/ci.yaml" "    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'" \
+          want="job private-names carries \`name: \${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || $bot_if && 'private-names (dispatch)' || 'private-names (skipped)' }}\`: give it" ;;
+    if) replace "$root/.github/workflows/ci.yaml" "    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || $bot_if" \
           "    if: \${{ (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}"
         want="job private-names carries \`if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\`: give it" ;;
+    # The shape before the merge bot's route: no run of the bot's dispatch would post the check.
+    bot-arm) replace "$root/.github/workflows/ci.yaml" " || $bot_if"$'\n' $'\n'
+             want="job private-names carries \`if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'\`: give it" ;;
     needs) replace "$root/.github/workflows/ci.yaml" "  private-names:" $'  private-names:\n    needs: targets'
            want="job private-names needs targets: it needs no job" ;;
     secret) replace "$root/.github/workflows/ci.yaml" "          PRIVATE_NAME_PUBLIC_ONLY: 'yes'" \

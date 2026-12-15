@@ -35,7 +35,9 @@ bun_script_test(
 # app's build inputs (not its target, whose data would fetch Bazel's Bun and install: this target
 # builds it with the leg's own), the six commands' go_srcs (each command's whole Go closure, with
 # no binary compiled, since Bazel runs none), and the files of other packages the generator and the
-# screenshot harness read.
+# screenshot harness read. leg-prepare:docs-chromium: before the leg's tests,
+# .github/scripts/dispatch-e2e-prepare.sh installs the Chromium of this directory's
+# @playwright/test, which the screenshots launch on the host (the leg's docs_chromium fact).
 step_test(
     name = "build",
     timeout = "eternal",
@@ -82,6 +84,7 @@ step_test(
         "LEGION_TEST_PG_DSN",
     ],
     tags = [
+        "leg-prepare:docs-chromium",
         "no-sandbox",
         "requires-network",
         "x86_64",

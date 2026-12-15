@@ -422,8 +422,9 @@ _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 # The shard legs: six a lane, each running
 # .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <legs> with four
 # Playwright workers, whose own --shard=<shard>/<legs> splits the lane's rows, so a spec added
-# later lands in some leg with no edit here. The references lane's legs are targets of their own
-# (.github/ci-notes/dispatch-browser.md#the-third-lane-references).
+# later lands in some leg with no edit here. The loop below builds two lanes, full and
+# pull-request; the references lane has no target of its own, since the full lane's rows cover it
+# (and the pull-request lane's) on merge groups.
 _SHARDS = 6
 
 sh_binary(
@@ -549,6 +550,10 @@ sh_binary(
 # release, the retention build and the stall directory (RUNNER_TEMP reaches the target), it reads
 # theirs; otherwise it prepares all three under its own $TEST_TMPDIR, the previous release with
 # //packages/envoy/scripts:dispatch_build_prepare, so it needs no other test to run first.
+# leg-prepare:dispatch-host, on it and on each target below that runs Playwright on the host:
+# before the leg's tests, .github/scripts/dispatch-e2e-prepare.sh installs this package's Chromium
+# and pulls the pinned Postgres image (DISPATCH_E2E_PG_IMAGE) for it (the leg's dispatch_host fact,
+# which .github/scripts/ci-targets/targets.py reads from the tag).
 step_test(
     name = "e2e_multiprocess",
     timeout = "long",
@@ -569,6 +574,7 @@ step_test(
     ],
     tags = [
         "exclusive",
+        "leg-prepare:dispatch-host",
         "no-sandbox",
         "requires-network",
         "x86_64",
@@ -610,6 +616,7 @@ step_test(
         ],
         tags = [
             "exclusive",
+            "leg-prepare:dispatch-host",
             "merge-group-placement",
             "no-sandbox",
             "release-comparison",
@@ -653,6 +660,7 @@ step_test(
     ],
     tags = [
         "exclusive",
+        "leg-prepare:dispatch-host",
         "no-sandbox",
         "requires-network",
         "x86_64",
@@ -682,6 +690,7 @@ step_test(
     ],
     tags = [
         "exclusive",
+        "leg-prepare:dispatch-host",
         "merge-group-excluded",
         "no-sandbox",
         "requires-network",
@@ -711,6 +720,7 @@ step_test(
     ],
     tags = [
         "exclusive",
+        "leg-prepare:dispatch-host",
         "no-sandbox",
         "requires-network",
         "x86_64",

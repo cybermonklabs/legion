@@ -7,10 +7,10 @@ The validator exposes its already-written route as a step output for `targets`' 
 
 ## The intermediate job layout
 
-The workflow has ten job definitions. The graph-selected test jobs are `test-arm64` (12 legs), `test-x86_64` (15) and `test-browser` (7).
+The workflow has nine job definitions. The graph-selected test jobs are `test-arm64`, `test-x86_64` and `test-browser`, each with the legs its selection needs, at most 12, 15 and 7 ([legs from the selection](#legs-from-the-selection)).
 The native callers `envoy-go-legs` and `envoy-go-race-docs` remain temporarily: five unit legs and three document-service race legs, with only race-docs leg 3 admitted on a pull request.
-The other jobs are `targets`, `pr-title`, `private-names`, `smoke-image` and `ci-ok`.
-`smoke-image` builds the listener image once when the selection needs it and passes it to the test legs.
+The other jobs are `targets`, `pr-title`, `private-names` and `ci-ok`.
+No job builds the listener image: `test-x86_64`'s image leg builds it for the tests that read it ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 `pr-title` holds the pull-request quality report as well as the text check; `targets` neither produces nor waits for that report.
 The two native calls are not evidence that the native-to-Bazel port is complete.
 
@@ -20,12 +20,12 @@ The [test guide](../../docs/solutions/github/join-a-job-to-the-ci-router.md) giv
 ## Routes and events
 
 `.github/scripts/ci-route.sh` validates the event, ref, actor and dispatch inputs before any other work.
-Its `WORK_JOBS`, `TRAIN_PREFIX` and `TRAIN_ACTORS` declarations define the named jobs and authorized train dispatches.
+Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIXES` declarations define the named jobs, the authorized train dispatches and the refs the merge bot dispatches.
 
 | Route | Trigger | Selected population |
 | --- | --- | --- |
 | `pull_request` | Ready pull request | Impacted tests, except `slow` and `merge-group-placement` |
-| `group` | Merge group or authorized train dispatch | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
+| `group` | Merge group, authorized train dispatch, or the merge bot's dispatch | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
 | `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
 | `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement`; a native caller selects no Bazel tests |
@@ -44,7 +44,12 @@ The bypass checker dispatches main with `migration-base` when a push has no pass
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
 
-An off-main dispatch must name a work job or `two-builds-previous`, unless it is an authorized train.
+An off-main dispatch must name a work job or `two-builds-previous`, unless it is an authorized train or the merge bot's dispatch.
+The merge bot dispatches ci.yaml with `merge-bot-intent` (a UUID), `migration-base`, and, in its dispatch CI mode, `merge-bot-staging: true`, naming no job, on `refs/heads/automation/merge-bot/<UUIDv7>/<n>` (a staging) or on a merge group's `refs/heads/gh-readonly-queue/main/` branch (a final tree no staging tested).
+ci-route.sh routes either as `group` on those refs alone, and refuses either input beside a job or `two-builds-previous`, or on any other ref.
+The run's title is `merge-bot check <intent>`, which the bot binds its run by; every other run's `run-name` evaluates to nothing, so GitHub gives it the event's own title.
+The run is a merge group of the bot's: `private-names (dispatch)` runs on its first attempt, ci-ok refuses its re-run attempts, its legs check the merged registry range, and its concurrency group is its own, never cancelled.
+The queue's own merge group on `gh-readonly-queue/main/` still arrives as a `merge_group` event and routes as before.
 `gh workflow run ci.yaml --ref <branch> -f job=test-x86_64 -f fresh=true` runs that complete class with `--nocache_test_results`.
 This changes test-cache reuse, not selection or route.
 A dispatch that names a job or release comparison has no aggregate `ci-ok` verdict.
@@ -53,9 +58,11 @@ Release and named runs are evidence for that workload, not full CI passes; runni
 ## Graph selection and partitioning
 
 `.github/scripts/ci-targets/targets.py#select` queries tests in the impacted universe on pull requests, and `//...` on every other route.
-A merge group and the train request every required test, and Bazel's test cache answers the tests the change did not touch (root R6), so bazel-diff serves pull requests alone.
+A merge group, the train and the merge bot's dispatch request every required test, and Bazel's test cache answers the tests the change did not touch (root R6), so bazel-diff serves pull requests alone.
 The impacted universe comes from bazel-diff over the base and head, each hashed in the current run.
 A base with no MODULE.bazel or a different .bazelversion uses `//...` instead.
+On a pull request an empty answer is UNKNOWN, not green: every tracked file is data of a `//:tree` check, so a change always reaches a test.
+The selector refuses an impacted file whose lines name no target of this repository, and a change between the base and the head whose impacted targets hold no test; a pull request with no change selects nothing and passes.
 
 A change to a file that a run of ci.yaml executes also selects `//...` on a pull request.
 Those files are not inputs of the individual tests, so ordinary graph reach cannot select from them.
@@ -66,26 +73,39 @@ Bazel's test cache still decides whether a selected test executes.
 
 Tags choose machine classes: `browser` first, then `x86_64` without `browser`, otherwise arm64.
 Class selection precedes partitioning, which changes where a test runs, never whether it runs.
+One placement precedes the packing: where the selection holds a reader of the listener image, every reader goes to `test-x86_64`'s last leg, the image leg, which builds the image for them, and the class's other tests pack into the legs before it; with no reader there is no image leg ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 With `.github/ci/test-times.json`, longest-processing-time packing uses each test's `uncached_seconds`, the measured sum of its uncached test-attempt times.
 A selected test with no row still runs: its estimate is the selected job's nearest-rank 90th percentile, or the whole table's where the job has no measured test, or 60 seconds where the table has no measurements.
 The `targets` job names every such test in a notice.
-Without the table, sorted labels are dealt to the fixed legs in turn, each estimated at 60 seconds and named in a notice.
+Without the table, each test is estimated at 60 seconds and named in a notice, so the packing deals the sorted labels to the legs in turn.
 The table records each row's measurement runs; `head` names its original runs and `supplemental_heads` names later runs used for replacement rows. `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from leg artifacts. It is committed deliberately; there is no scheduled writer.
 Each test leg logs its predicted serial test work, its actual uncached test-attempt work from the build-event file, and the ordinary Bazel command's wall time separately. Cached attempts contribute no executed work, and tests may run in parallel, so neither number is a prediction of wall time.
 
 The selector writes `parts/<job>-<leg>.txt`, `selection.json`, `browser-expected.json` and `base.txt` into `ci-targets`.
 The manifest records the run, attempt, head, route, completeness and each leg's exact labels.
 The browser file records each selected browser target's lane and shard or project identity.
-Per-leg preparation facts describe the required Bun checkout, Playwright data, user namespaces and `daily-compare` set.
-The sole job output, `timeouts`, is read only by each leg's `timeout-minutes`, never by a condition.
+Per-leg preparation facts describe the required Bun checkout, Playwright data, the host browser preparations a target declares by tag (`leg-prepare:dispatch-host`, `leg-prepare:docs-chromium`), user namespaces, earlier Dispatch builds and `daily-compare` set; the leg reads these facts, never its labels ([Playwright preparation](ci-job-test-x86_64.md)).
+Only a `test-x86_64` or `test-browser` leg makes a `leg-prepare` preparation, so the selector refuses, by name, an arm64 test that carries such a tag.
+`targets` has two job outputs, `legs` and `timeouts`; each test job's `strategy.matrix` reads `legs` and each leg's `timeout-minutes` reads `timeouts`, and no condition reads either.
 A measured family limit includes setup, and a longer target deadline plus setup raises that leg's limit within GitHub's cap.
+
+## Legs from the selection
+
+Each test job's matrix is the leg numbers `targets` writes for it, 1 to the count its selection needs, so a run starts no leg beyond what its tests fill.
+A class takes one leg for each 600 seconds of estimated work (`LEG_SECONDS`, developing-ci's ten-minute bar), or for each of its longest test's where that is longer, since no leg ends before its longest test.
+It takes at least one leg, no more legs than tests, and no more than its job's maximum, 12, 15 and 7, the fixed counts every run took before.
+A class that selected nothing still takes one leg: GitHub fails a job whose matrix has no row ("Matrix vector 'leg' does not contain any values", `actions/runner`'s `WorkflowTemplateConverter.cs`), and no job's `if:` may read a selection, so the job cannot skip itself.
+That leg's part is empty: `ci-leg.sh restores`, its first step after the download, writes `empty=true`, and every restore, install and setup step of the leg skips on that step output, so the leg runs only its checkout, its download, `ci-leg.sh`'s validate and verdict, which pass a validated empty part, and its upload.
+On an empty `test-arm64` leg 1 two steps set up Go and Bazel for the graph checks, which run there.
+A tiny pull request starts 12 jobs: `targets`, `pr-title`, one leg a class, five envoy-go legs, race-docs leg 3 and `ci-ok`.
+`.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (43 on a pull request, 46 on a merge group's first attempt), so a change that starts more jobs is seen.
 
 ## Slow tests and placements
 
 The graph's `slow` tag keeps a test out of pull requests; merge groups and the daily run still request it.
-The tag is declared on the test target, not generated from the timing table.
-A single uncached measurement gives no pull-request percentile and does not change a test's placement.
-The selector refuses a target tagged both `slow` and `merge-group-placement`.
+A suite leaves pull requests only when it runs longer than ten minutes, so the tag rests on a measurement: `targets.py slow`, a step of `targets`, refuses by name a test tagged `slow` whose `.github/ci/test-times.json` row is 600 seconds or less uncached, or that has no row.
+The table never places a test: the selector reads the tags alone, and the check only holds the tag to the table.
+The check also refuses a target tagged both `slow` and `merge-group-placement`.
 
 The `merge-group-placement` tag keeps the full browser shards, the two-build work, the worker image build, and the real-cluster sandbox rigs that need a head-built image on the merge group and daily run rather than on pull requests.
 The pull-request and references browser shards are selected by graph reach on ready pull requests and included in the scheduled full run, but excluded from groups, trains and manual-main full dispatches.
@@ -96,7 +116,7 @@ The repository-cache fill still fetches it, and no target carries it yet.
 ## The graph checks
 
 Every admitted route runs `.github/scripts/graph-checks.sh` exactly once, using the same command and arguments.
-The last step of `test-arm64` leg 3 runs it on `pull_request`, `group` and `full` routes, plus a dispatch naming `test-arm64`.
+The last step of `test-arm64` leg 1 runs it on `pull_request`, `group` and `full` routes, plus a dispatch naming `test-arm64`; every such route starts leg 1, since each class takes at least one leg, and an empty leg 1 sets up Go and Bazel for the checks first.
 That placement runs after the leg's tests, beside the other legs, so the graph checks do not hold every leg back.
 On `release` and dispatches naming `test-x86_64`, `test-browser`, `envoy-go-legs` or `envoy-go-race-docs`, no arm64 leg is admitted, so `targets` runs the command after selection and the slow-tag check instead.
 The `targets` step reads the validator's route output and `inputs.job`, not another event selector.
@@ -104,7 +124,7 @@ Refused routes invoke no graph check.
 A local caller runs the same command with no list of its own.
 Both workflow placements read `ci-executed.json`, which `targets` wrote before its selection and keeps in the `ci-targets` artifact.
 `.github/scripts/ci-route.test.sh` reuses every route and refusal fixture and the shared workflow-expression evaluator to check job admission, actual matrix rows and exactly one invocation in the correct job and leg.
-Its controls remove or duplicate either placement, remove job and leg gates, omit merge-group admission, and duplicate the `targets` gate only on release; each changes the observed invocation list.
+Its controls remove or duplicate either placement, remove job and leg gates, omit merge-group admission, duplicate the `targets` gate only on release, and gate the checks on a leg a one-leg selection does not start; each changes the observed invocation list.
 The command runs three checks, each to its end and each under its own ceiling, and fails when any fails:
 
 - the image trigger check, `.github/scripts/check-image-trigger-paths.sh`, 600 seconds;
@@ -139,7 +159,7 @@ They refuse any other value, or that fact together with an explicit base.
 
 A newer pull-request push cancels the older run by pull-request number; tests-closed.yaml uses that same key when the pull request closes.
 An off-main dispatch keys on its ref, named job and previous-build input and replaces an older dispatch of the same key.
-A merge group or main dispatch keys on its commit and is not cancelled; scheduled runs have their own run-id key.
+A merge group or main dispatch keys on its commit and is not cancelled; scheduled runs have their own run-id key, and so does the merge bot's dispatch (`ci-merge-bot-<run id>`), which is never cancelled, so a later copy of the bot's dispatch cannot cancel the run the bot bound.
 GitHub can still replace a pending run in the same concurrency group even when `cancel-in-progress` is false.
 
 An off-main dispatch names its verdict `ci-ok (dispatch)`.
@@ -149,7 +169,7 @@ A main dispatch keeps the plain `ci-ok`: it is the bypass verdict on main's tip.
 On a schedule pr-title is named `pr-title (schedule)` and checks no pull-request text.
 On a draft pull request `pr-title` runs the quality report but skips text validation; a ready pull request validates its text before starting the report.
 A skipped job's check is a pass, so the required-check name must not be attached to an event that checks nothing.
-The independent private-names check keeps the [merge-group shape](private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request) rather than joining the aggregate verdict.
+The independent private-names check keeps the [merge-group shape](private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request) rather than joining the aggregate verdict; on the merge bot's dispatch it runs as `private-names (dispatch)`, on the first attempt alone.
 
 ## Reading a scheduled run's coverage
 
@@ -179,6 +199,7 @@ It uses arm64 because querying the graph does not need x86_64 and the runner poo
 The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate.
 It fails when `targets` fails or is skipped, or any needed job fails or is cancelled.
 A skipped work job is accepted only with successful `targets`, so the skip came from its event condition rather than a failed selection.
+Its first step fails it on any attempt but the first of a merge group, the queue's or the merge bot's: a failed-only re-run keeps the jobs attempt 1 passed, and the queue and the bot read attempt 1.
 A retained native caller's result aggregates its legs, including any failed or cancelled leg; race-docs legs excluded by their own event condition do not fail the caller.
 
 Except on drafts, before judging job results, ci-ok downloads `ci-targets` and the `bazel-bep-test-browser-<leg>` artifacts.

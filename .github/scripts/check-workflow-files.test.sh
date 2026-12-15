@@ -564,6 +564,57 @@ for drift in widened merge-group-only; do
   check "refuses that one and nothing else" "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 done
 
+echo "case: a required check's name of four arms, beside the if: of its three conditions"
+# ci.yaml's private-names job runs on a merge group's first attempt, on the scheduled run and on
+# the merge bot's dispatch, named for each: rule 9 reads any number of conditioned arms, and the
+# three-arm form above still passes.
+dispatch_if="(github.event_name == 'workflow_dispatch' && github.run_attempt == '1')"
+four_arm_if="($merge_group_if) || github.event_name == 'schedule' || $dispatch_if"
+four_arm_file() {
+  cat > "$1/.github/workflows/ci.yaml" <<YAML
+name: CI
+on: [pull_request, merge_group, workflow_dispatch]
+jobs:
+  lint:
+    if: \${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo changes
+  private-names:
+    name: \${{ $merge_group_if && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || $2 && 'private-names (dispatch)' || 'private-names (not run)' }}
+    if: $3
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo names
+YAML
+}
+root=$(fixture merge-group-check-four-arms)
+four_arm_file "$root" "$dispatch_if" "$four_arm_if"
+run_check "$root"
+check "four arms beside the if: of their three conditions: exits 0" "$(is "$status" 0)"
+for drift in three-arm-if other-order; do
+  case $drift in
+    three-arm-if) drift_if=$merge_group_job_if label="an if: without the fourth arm's condition" ;;
+    other-order) drift_if="($merge_group_if) || $dispatch_if || github.event_name == 'schedule'" label="an if: of the conditions in another order" ;;
+  esac
+  root=$(fixture "merge-group-check-four-arms-$drift")
+  four_arm_file "$root" "$dispatch_if" "$drift_if"
+  run_check "$root"
+  check "$label: exits 1" "$(is "$status" 1)"
+  check "$label: names every arm, the if: and the one it must be" \
+    "$(has_text "$out" ".github/workflows/ci.yaml: job 'private-names' is named private-names, a check main's ruleset requires, where \`$merge_group_if\` holds, and private-names (schedule) where \`github.event_name == 'schedule'\` holds, and private-names (dispatch) where \`$dispatch_if\` holds, and runs where \`$drift_if\` holds. GitHub evaluates the name only where the job runs, so its \`if:\` must be \`$four_arm_if\`")"
+  check "$label: refuses that one and nothing else" "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows$')"
+done
+# A required check's name in an arm between the first and the last is still a form the rule
+# cannot read.
+root=$(fixture merge-group-check-middle-arm)
+four_arm_file "$root" "$dispatch_if" "$four_arm_if"
+replace_text() { local file=$1 text; text=$(<"$file"); printf '%s\n' "${text/"$2"/"$3"}" > "$file"; }
+replace_text "$root/.github/workflows/ci.yaml" "'private-names (dispatch)'" "'private-names'"
+run_check "$root"
+check "the check's name in a middle arm: exits 1" "$(is "$status" 1)"
+check "names the form it cannot read" "$(contains "$out" "in a form this rule does not read")"
+
 echo "case: a job of another workflow that can carry the private-names name"
 posting_file() {
   printf 'name: Names\non: pull_request\njobs:\n%s    runs-on: ubuntu-latest\n    steps:\n      - run: echo names\n' "$3" \
