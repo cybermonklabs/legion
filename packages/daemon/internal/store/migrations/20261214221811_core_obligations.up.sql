@@ -24,10 +24,6 @@
 -- delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'core-obligation-controller';
 -- drop table if exists core_live_obligations;
 -- drop table if exists core_outage_origins;
--- drop table if exists core_notice_payloads;
--- drop table if exists core_outage_effects;
--- drop table if exists core_outage_items;
--- drop table if exists core_notice_receipts;
 -- drop table if exists core_obligation_points;
 -- drop table if exists core_obligation_tables;
 -- delete from schema_version where version = 20261214221811;
@@ -83,50 +79,5 @@ create table core_outage_origins (
   foreign key (core, project) references core_obligation_tables (core, project)
 );
 
--- A stop's original words are materialized before delivery publishes them;
--- binding identity and delivery state remain in the project state.
-create table core_notice_payloads (
-  core text not null,
-  project text not null,
-  notice text not null,
-  issue text not null,
-  payload jsonb not null,
-  primary key (core, project, notice),
-  foreign key (core, project) references core_obligation_tables (core, project)
-);
 create index core_obligation_points_due on core_obligation_points (core, due);
-
-create table core_notice_receipts (
-  project text not null check (project <> ''),
-  notice_key text not null check (notice_key <> ''),
-  recipient_claim text not null check (recipient_claim <> ''),
-  session text not null check (session <> ''),
-  issue text not null check (issue <> ''),
-  kind text not null check (kind <> ''),
-  subject text not null check (subject <> ''),
-  episode bigint not null check (episode > 0),
-  shown_at timestamptz,
-  primary key (project, notice_key, session)
-);
-
-create table core_outage_items (
-  project text not null,
-  item bigint not null check (item > 0),
-  assignee text not null,
-  dispatch_issue text not null default '',
-  ended boolean not null default false,
-  primary key (project, item)
-);
-
-create table core_outage_effects (
-  project text not null,
-  item bigint not null,
-  effect bigint not null check (effect > 0),
-  operation text not null check (operation in ('join', 'end')),
-  kind text not null default '',
-  subject text not null default '',
-  episode bigint not null default 0,
-  primary key (project, item, effect),
-  foreign key (project, item) references core_outage_items (project, item)
-);
 

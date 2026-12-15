@@ -16,7 +16,7 @@ import (
 func TestTheEntrySweepsTickSweepsTheCoreWithinTheSmallestWorkLimit(t *testing.T) {
 	t.Parallel()
 	limits := coredaemon.DefaultLimits()
-	smallest := time.Duration(min(limits.WorkStart, limits.WorkDeliver, limits.WorkNotice)) * time.Millisecond
+	smallest := time.Duration(min(limits.WorkStart, limits.WorkDeliver)) * time.Millisecond
 	if got := entrySweepPeriod(0); got <= 0 || got > smallest {
 		t.Fatalf("the entry sweep's period with no override = %s, want more than zero and at most the smallest work limit %s: a due work point would wait longer for its sweep",
 			got, smallest)

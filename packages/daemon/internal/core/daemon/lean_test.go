@@ -18,7 +18,8 @@ type stepFunc func(daemon.Limits, daemon.Table, daemon.TableEvent) (daemon.Table
 
 // The Go table and its Lean copy (Cores/Daemon/Table.lean) agree on the whole next table and every
 // effect after each event of the fixed sequences, from each start; each planted fault in the Go step
-// makes them differ first at the first event where the fault answers otherwise than the step.
+// makes them differ first at the first event where the fault answers otherwise than the step, and a
+// change to the step that alters no behaviour makes them differ nowhere.
 func TestStepAgreesWithLean(t *testing.T) {
 	if !leanlink.Available {
 		t.Skip("built without the tags leancopy and cgo, so no Lean copy is linked")
@@ -40,8 +41,19 @@ func TestStepAgreesWithLean(t *testing.T) {
 				t.Fatalf("seed %d from %+v: the faulted step first differs from the copy at event %d, want event %d, the first it changes\n%s",
 					seed, start, got, want, diff)
 			}
+			t.Logf("the comparison failed as planted: %s", diff)
 		})
 	}
+	t.Run("a change of no behaviour", func(t *testing.T) {
+		for _, start := range starts {
+			for _, seed := range comparisonSeeds {
+				l, evs := sequence(seed, start)
+				if i, diff := firstDifference(t, l, start, evs, inFreshLists); i >= 0 {
+					t.Fatalf("seed %d from %+v: a step that answers in lists of its own differs from the copy at %s", seed, start, diff)
+				}
+			}
+		}
+	})
 }
 
 // The deep run's target: the comparison over sequences that new seeds draw.
@@ -63,7 +75,8 @@ func FuzzStepAgreesWithLean(f *testing.F) {
 // firstDifference runs evs through step and through the Lean copy, both from start, and compares the
 // bytes of the whole next table and of the effects after each event. The bytes cannot tell a nil list
 // from an empty one, so a Go list that is empty and not nil counts as a difference too. It answers the
-// index of the first event at which they differ, -1 where none does, and both sides there.
+// index of the first event at which they differ, -1 where none does, and there the first field of the
+// table, or else of an effect, where they differ.
 func firstDifference(t *testing.T, l daemon.Limits, start daemon.Table, evs []daemon.TableEvent, step stepFunc) (int, string) {
 	t.Helper()
 	h, err := leancopy.Table.Load(leancopy.EncodeRun(l, start))
@@ -81,10 +94,13 @@ func firstDifference(t *testing.T, l daemon.Limits, start daemon.Table, evs []da
 		if list := emptyNotNil(next, effects); list != "" {
 			return i, fmt.Sprintf("event %d, %+v: the Go step answered %s as an empty list that is not nil", i, e, list)
 		}
-		if !bytes.Equal(got, leancopy.EncodeStep(next, effects)) {
-			leanNext, leanEffects, err := leancopy.DecodeStep(got)
-			return i, fmt.Sprintf("event %d, %+v, under %+v:\nGo   %+v\n     %+v\nLean %+v\n     %+v (%v)",
-				i, e, l, next, effects, leanNext, leanEffects, err)
+		if want := leancopy.EncodeStep(next, effects); !bytes.Equal(got, want) {
+			d, err := stepDiffer(leancopy.DecodeStep, "Table", want, got)
+			if err != nil {
+				t.Fatalf("event %d, %+v: %v", i, e, err)
+			}
+			return i, fmt.Sprintf("event %d (%s): %s is %s in Go and %s in the copy, after %+v under %+v",
+				i, e.Kind, d.field, d.goValue, d.leanValue, e, l)
 		}
 		tab = next
 	}
@@ -166,7 +182,7 @@ func plantedFaults() []plantedFault {
 		}},
 		{"an open of no work limit makes an entry", func(l daemon.Limits, tab daemon.Table, e daemon.TableEvent) (daemon.Table, []daemon.TableEffect) {
 			if _, named := l.Work(e.Open.WorkLimit); e.Kind == daemon.TableOpen && e.Open.Until == 0 && !named {
-				e.Open.WorkLimit = core.NoticeBound
+				e.Open.WorkLimit = core.DeliverBound
 			}
 			return daemon.StepTable(l, tab, e)
 		}},
@@ -246,6 +262,14 @@ func plantedFaults() []plantedFault {
 			return next, effects
 		}},
 	}
+}
+
+// inFreshLists answers StepTable's answer in lists of its own, each nil where StepTable's is: unlike
+// the planted empty list that is not nil, it alters no behaviour.
+func inFreshLists(l daemon.Limits, tab daemon.Table, e daemon.TableEvent) (daemon.Table, []daemon.TableEffect) {
+	next, effects := daemon.StepTable(l, tab, e)
+	next.Entries, next.Highest = slices.Clone(next.Entries), slices.Clone(next.Highest)
+	return next, slices.Clone(effects)
 }
 
 // Each value of the table's types that the fixed sequences reach crosses to the copy and back marked

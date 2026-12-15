@@ -56,7 +56,7 @@ theorem chain_moves_through_gate (A : Stepping) (h : SettleChain openGateCase A)
   obtain ⟨B, hBF, hB, hMF⟩ := hm.1 (Or.inr hopen)
   have hk : 0 < B.s.tasks.length := by
     rw [length_of_frame hBF, length_of_frame hAF]; decide
-  have := (movesFrom_task hMF hB hk).2 (by decide +kernel) (by decide +kernel)
+  have := (movesFrom_task hMF hB hk).2 (by decide +kernel)
   rw [← hend, this]
   decide
 

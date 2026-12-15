@@ -217,15 +217,15 @@ func noDeadEndSequences() []sequence {
 					againAt1End(7, "coder", cCoder))}},
 		},
 		{
-			name:    "a failed fix with a step of the type implementation before it returns there, as any failed step does, and counts no round",
-			control: "every failed fix returns to itself",
+			name:    "a failed fix with a step of the type implementation before it returns there, as any failed step does, and counts a review round",
+			control: "every failed fix returns to itself; or the return to the step before the fix counts no round",
 			start:   refixing(),
 			steps: []step{{NewReport(200, fixerFails), with(refixing(), func(s *State) {
 				s.Applied = []Applied{{Key: "fixer-fail"}}
 				s.Rows = []Row{{Task: "b", Place: 1, Role: "coder", Claim: cCoder},
 					{Task: "b", Place: 2, Role: "fixer", Claim: cFixer, Commit: "h2", Verdict: VerdictFail, Summary: "fix fails", Completed: 200}}
 				s.MovedAt = 200
-				s.Tasks[0].At, s.Tasks[0].Pass = 1, 1
+				s.Tasks[0].At, s.Tasks[0].Pass, s.Tasks[0].Rounds = 1, 1, 1
 				s.Runs = []Run{{Task: "b", Place: 1, Role: "coder", Claim: cCoder, Entry: 1, Given: true},
 					{Task: "b", Place: 1, Role: "coder", Claim: cCoder, Entry: 2, MovedBack: true, Given: true},
 					{Task: "b", Place: 2, Role: "fixer", Claim: cFixer, Entry: 1, Given: true}}
@@ -240,13 +240,22 @@ func noDeadEndSequences() []sequence {
 			}}},
 		},
 		{
-			name:    "a failed first step with no type runs again itself, and the same failure sent again changes nothing",
-			control: "the auditor's failure stops its task; or the step does not run again; or the retry is taken a second time",
-			start:   auditing(),
+			name: "a failed first step with no type runs again itself; the same failure sent again changes nothing, and another report of the ended run is refused as stale",
+			control: "the auditor's failure stops its task; or the step does not run again; or the retry is taken a second time; " +
+				"or a report of the run the failure ended is taken as current",
+			start: auditing(),
 			steps: []step{
 				{NewReport(200, auditorReport(VerdictFail)), againAt1(auditing(), "auditor-fail", "auditor", cAuditor, 1, 4),
 					append(againAt1Owed("auditor", cAuditor, "audited", 1), againAt1End(4, "auditor", cAuditor))},
 				{NewReport(300, auditorReport(VerdictFail)), againAt1(auditing(), "auditor-fail", "auditor", cAuditor, 1, 4), nil},
+				{NewReport(400, func() Report { r := auditorReport(VerdictPass); r.Key = "auditor-late"; return r }()),
+					with(againAt1(auditing(), "auditor-fail", "auditor", cAuditor, 1, 4), func(s *State) { s.LastEffect = 6 }), []Effect{
+						{ID: 5, Kind: EffectOweEntry, Owe: Owe{Claim: cAuditor, Role: "auditor", Task: "b", Place: 1, Phase: StepPhase, Entry: 2, MovedBack: true, Resent: true}},
+						refuse(6, 409, "HANDOFF_STALE_ENTRY", "LEG-7 handed the auditor phase step again: this completion is of entry 1, which is 1 behind the entry 2 the phase is on, "+
+							"and this phase ends with no handoff record this role writes, so nothing this completion names says which entry's work it is; nothing was recorded. "+
+							"End this turn without completing. The daemon has queued the task of the entry the phase is on to this claim, and it comes as your next prompt. "+
+							"That task is work of its own: do what it asks at the head it names and complete it with a report of its own, never this completion's report, commit or verdict"),
+					}},
 			},
 		},
 		{

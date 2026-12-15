@@ -391,11 +391,6 @@ theorem Kept.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reas
   kept_unfold [Workflow.enterReady]
   repeat' kept_step
 
-theorem Kept.stopLost {st : Stepping} {ti : Nat} {lost : Int64} {w : StepRecord} (h : Kept a st) :
-    Kept a (stopLost st ti lost w) := by
-  kept_unfold [Workflow.stopLost]
-  repeat' kept_step
-
 theorem Kept.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Kept a st) : Kept a (enter st t mb c reason n) := by
   kept_unfold [Workflow.enter]

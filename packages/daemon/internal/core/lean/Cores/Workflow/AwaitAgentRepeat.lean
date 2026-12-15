@@ -282,11 +282,10 @@ theorem held_holds (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
     have hcl3 : claimOf (waitAgent q t step start since).s { t with wait := WaitAgent, state := TaskRunning } t.«at» =
         start.claim := by
       rw [← hrun]; rw [← hat] at hcl2; exact hcl2
-    have hS : (TaskRunning = TaskStopped) = False := by simp only [eq_iff_iff, iff_false]; decide
     unfold staleWait
     rw [taskWithId_eq]
     simp only [newWait, hgen, hqg, ne_eq, not_true_eq_false, ↓reduceIte, hti3, hget]
-    simp only [KeepsWaitAt, WantsWait, hrun, hS, hsa, hcl3, true_or, not_true_eq_false, ↓reduceIte, and_self,
+    simp only [KeepsWaitAt, WantsWait, hrun, hsa, hcl3, true_or, not_true_eq_false, ↓reduceIte, and_self,
       implies_true, true_and, and_true, not_false_eq_true, Bool.not_true, Bool.false_eq_true]
   · intro f hf hk
     rw [hW] at hf

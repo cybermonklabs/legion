@@ -585,3 +585,9 @@ type Refusal struct {
 // The obligation kind this core opens beside the start obligation of a busy agent's held start
 // (agent_wait.go). Outcomes and withdrawals come from the shared leaf.
 const ObligationStep = "step"
+
+// OpenedKinds is every obligation kind this core opens: the step obligation of an owed task and the
+// start obligation of a busy agent's held start. The composed step holds each until the core closes
+// or withdraws it, so each needs a production event that ends it (the adapter's closing-event check,
+// corerun/workflowcore TestEveryKindTheCoreOpensHasAProductionCloser).
+var OpenedKinds = []string{ObligationStep, "start"}

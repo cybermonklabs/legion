@@ -38,6 +38,10 @@ import Cores.Workflow.Faults.ReleaseKeepsOwed
 import Cores.Workflow.C5Answers
 import Cores.Workflow.Faults.SilentAnswers
 import Cores.Workflow.Faults.AwaitDropsOwed
+import Cores.Workflow.Faults.DeliveredDiscards
+import Cores.Workflow.Faults.WithdrawalSilent
+import Cores.Workflow.C5Starts
+import Cores.Workflow.C5Points
 import Cores.Workflow.Faults.OweAgain
 import Cores.Workflow.Faults.OpenOnResend
 import Cores.Workflow.Faults.ReturnOweFailure
@@ -48,6 +52,7 @@ import Cores.Workflow.Faults.SettleReleaseFirst
 import Cores.Workflow.Faults.SettleLeavesComplete
 import Cores.Workflow.Faults.Compare
 import Cores.Workflow.Faults.SettleGateFaults
+import Cores.Workflow.Faults.FailReturns
 import Cores.Workflow.Witnesses.StationaryMove
 import Cores.Workflow.Faults.RoundStuckOpened
 import Cores.Workflow.Faults.AttestNamesOnly

@@ -74,7 +74,7 @@ func wfCompare(lean leanlink.Module, step wfStepFunc, l daemon.Limits, start dae
 			return nil, fmt.Errorf("events[%d] (%s %s): %w", i, e.Part, wfEventKind(e), err)
 		}
 		if want := leancopy.EncodeWorkflowStep(next, effects); !bytes.Equal(got, want) {
-			d, err := wfDiffer(want, got)
+			d, err := stepDiffer(leancopy.DecodeWorkflowStep, "State", want, got)
 			if err != nil {
 				return nil, fmt.Errorf("events[%d] (%s %s): %w", i, e.Part, wfEventKind(e), err)
 			}
@@ -89,16 +89,18 @@ func wfCompare(lean leanlink.Module, step wfStepFunc, l daemon.Limits, start dae
 	return nil, nil
 }
 
-func wfDiffer(goBytes, leanBytes []byte) (wfDisagreement, error) {
-	goState, goEffects, err := leancopy.DecodeWorkflowStep(goBytes)
+// stepDiffer decodes Go's answer and the copy's with decode and walks the two, the next state as state
+// and then the effects, to the first field where they differ.
+func stepDiffer[S, E any](decode func([]byte) (S, []E, error), state string, goBytes, leanBytes []byte) (wfDisagreement, error) {
+	goState, goEffects, err := decode(goBytes)
 	if err != nil {
 		return wfDisagreement{}, fmt.Errorf("Go's encoding of its own answer does not decode: %w", err)
 	}
-	leanState, leanEffects, err := leancopy.DecodeWorkflowStep(leanBytes)
+	leanState, leanEffects, err := decode(leanBytes)
 	if err != nil {
 		return wfDisagreement{field: "the copy's encoding", goValue: "a step", leanValue: err.Error()}, nil
 	}
-	if d, ok := wfFirstDifference("State", reflect.ValueOf(goState), reflect.ValueOf(leanState)); ok {
+	if d, ok := wfFirstDifference(state, reflect.ValueOf(goState), reflect.ValueOf(leanState)); ok {
 		return d, nil
 	}
 	if d, ok := wfFirstDifference("effects", reflect.ValueOf(goEffects), reflect.ValueOf(leanEffects)); ok {
@@ -143,7 +145,12 @@ func wfFirstDifference(path string, g, l reflect.Value) (wfDisagreement, bool) {
 // and events drawn against the state Go's step leaves: reports of the steps' workers (most of them
 // taken, some broken in one field), deliveries, point events of the table's entries at and around
 // their points, restarts of a core, and the events the route refuses or holds no part for, the words
-// of a carried notice and of a table restart among them.
+// of a carried notice and of a table restart among them. On a stream of its own, so those draws stay
+// as they were, it draws what the runner loads of a busy agent's held start and of the runs the
+// record holds open (wfGen.agentWaits), and the core events of both: the engine's hand-off of a
+// start its busy agent holds, the agent's word that it may be free, the withdrawal of a generation's
+// waits at a run end, a backlog move or a project pause, and the settles after a fact and before a
+// start (wfGen.agentEvent).
 
 var (
 	wfIssueKeys = []string{"LEG-7", "LEG-8", "LEG-9"}
@@ -153,9 +160,9 @@ var (
 )
 
 // wfLineOf is one of the lines a task runs, its claims the issue's: the default steps; a first step
-// that implements nothing, so its fail stops the task; one ending in the owner's acceptance; and two
+// that implements nothing, so its fail runs it again; one ending in the owner's acceptance; and two
 // steps of the type step, the first implementing half the time, so that the second's fail either
-// returns the work or stops the task and withdraws the first's task still owed.
+// returns the work to the first or runs the second again, the first's task still owed.
 func wfLineOf(r *rand.Rand, issue string) []workflow.LineStep {
 	claim := func(role string) string { return issue + "/" + role }
 	step := func(p workflow.Phase, role string, implements bool) workflow.LineStep {
@@ -194,7 +201,9 @@ func wfWriter(p workflow.Phase) string {
 }
 
 type wfGen struct {
-	r    *rand.Rand
+	r *rand.Rand
+	// a draws the held starts, the open runs and their events, so the draws of r stay as they were.
+	a    *rand.Rand
 	l    daemon.Limits
 	s    daemon.WorkflowState
 	at   core.Time
@@ -204,9 +213,9 @@ type wfGen struct {
 // generateWorkflow draws seed's limits, start and events.
 func generateWorkflow(seed uint64) (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) {
 	r := rand.New(rand.NewPCG(seed, seed^0x6532))
-	g := &wfGen{r: r, at: core.Time(1_700_000_000_000 + r.Int64N(1_000_000))}
+	g := &wfGen{r: r, a: rand.New(rand.NewPCG(seed, seed^0x6533)), at: core.Time(1_700_000_000_000 + r.Int64N(1_000_000))}
 	g.l = genLimits(r)
-	start := g.start()
+	start := g.agentWaits(g.start())
 	g.s = start
 	n := 120 + r.IntN(120)
 	evs := make([]daemon.WorkflowEvent, 0, n)
@@ -214,8 +223,178 @@ func generateWorkflow(seed uint64) (daemon.Limits, daemon.WorkflowState, []daemo
 		e := g.event()
 		evs = append(evs, e)
 		g.s, _ = daemon.StepWorkflow(g.l, g.s, e)
+		if e, ok := g.agentEvent(); ok {
+			evs = append(evs, e)
+			g.s, _ = daemon.StepWorkflow(g.l, g.s, e)
+		}
 	}
 	return g.l, start, evs
+}
+
+// wfAgentWaitSubject is the subject of the start obligation of w, a wait of issue for its agent.
+func wfAgentWaitSubject(issue string, w workflow.AgentWaiter) string {
+	return fmt.Sprintf("%s/%s/%d/%s/agent-wait", issue, w.Task, w.Place, w.Role)
+}
+
+// wfStartable is the step t's start would make, where the engine may find its agent busy: a running
+// task of the plan, its step waiting for nothing, at a step place neither the owner's nor the merge.
+func wfStartable(is workflow.State, t workflow.Task) (workflow.LineStep, string, bool) {
+	if t.ID == "" || t.State != workflow.TaskRunning || t.Wait != "" || t.At < 1 || t.At > int64(len(t.Line)) {
+		return workflow.LineStep{}, "", false
+	}
+	step := t.Line[t.At-1]
+	if step.Owner || step.Phase == workflow.Accepting || step.Phase == workflow.Merging {
+		return workflow.LineStep{}, "", false
+	}
+	claim := step.Claim
+	if step.Phase == workflow.Retro && t.OwnersRetro {
+		claim = is.OwnArchitect
+	}
+	return step, claim, true
+}
+
+// agentWaits draws, on the stream a, what the runner loads of each issue of s beside its tasks: now
+// and then a busy agent's held start the core keeps, with its start obligation in the table, and the
+// runs the record holds open, one for most tasks still owed. A held start is of a task that waits at
+// its place for its agent, its task owed there withdrawn as the core's wait withdraws it; or one a
+// plan change left, of a task gone from the plan or of a step whose claim changed while its task
+// waits; or one of an earlier generation of the issue.
+func (g *wfGen) agentWaits(s daemon.WorkflowState) daemon.WorkflowState {
+	a := g.a
+	for i := range s.Issues {
+		is := &s.Issues[i]
+		for range a.IntN(3) {
+			s.Table = g.heldStart(s.Table, is)
+		}
+		for _, o := range is.Owed {
+			if a.IntN(3) != 0 {
+				is.OpenRuns = append(is.OpenRuns, workflow.OpenRun{Generation: is.Generation, Task: o.Task, Place: o.Place,
+					Role: o.Role, Claim: o.Claim, Entry: o.Entry})
+			}
+		}
+		slices.SortFunc(is.OpenRuns, func(x, y workflow.OpenRun) int {
+			return cmp.Or(cmp.Compare(x.Generation, y.Generation), cmp.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place),
+				cmp.Compare(x.Role, y.Role), cmp.Compare(x.Entry, y.Entry))
+		})
+	}
+	return s
+}
+
+// heldStart adds to is one held start the core keeps, of a shape drawn on the stream a, and opens its
+// start obligation in t at the time it began, as the core's await_agent and its open do.
+func (g *wfGen) heldStart(t daemon.Table, is *workflow.State) daemon.Table {
+	a := g.a
+	episode := is.LastEffect + 1
+	if episode <= 0 {
+		return t
+	}
+	since := g.at - core.Time(a.Int64N(200_000))
+	w := workflow.AgentWaiter{Generation: is.Generation, Since: since, Episode: episode}
+	if shape := a.IntN(4); shape == 0 {
+		// The plan no longer holds the task.
+		w.Task, w.Place, w.Role, w.Claim = "gone", 1, workflow.Implementer, is.Issue+"/"+workflow.Implementer
+		w.ClaimAgent = w.Claim
+		w.Start = workflow.Owe{Claim: w.Claim, Role: w.Role, Task: w.Task, Place: w.Place, Phase: workflow.Implementing}
+	} else {
+		var startable []int
+		for ti, task := range is.Tasks {
+			if _, _, ok := wfStartable(*is, task); ok {
+				startable = append(startable, ti)
+			}
+		}
+		if len(startable) == 0 {
+			return t
+		}
+		ti := startable[a.IntN(len(startable))]
+		task := is.Tasks[ti]
+		step, claim, _ := wfStartable(*is, task)
+		switch shape {
+		case 2:
+			// The plan moved the step to another claim while the task waited.
+			claim += "-2"
+		case 3:
+			// A wait of an earlier run of the issue, which the runner keeps until it ends.
+			w.Generation--
+		}
+		w.Task, w.Place, w.Role, w.Claim, w.Agent, w.ClaimAgent = task.ID, task.At, step.Role, claim, step.Agent, step.ClaimAgent
+		if w.ClaimAgent == "" {
+			w.ClaimAgent = claim
+		}
+		w.Start = workflow.Owe{Claim: claim, Role: step.Role, Task: task.ID, Place: task.At, Phase: step.Phase}
+		if shape != 3 {
+			is.Tasks[ti].Wait = workflow.WaitAgent
+			var kept []workflow.Owed
+			for _, o := range is.Owed {
+				if o.Task != task.ID || o.Place != task.At || o.Role != step.Role {
+					kept = append(kept, o)
+					continue
+				}
+				id := daemon.ID{Kind: workflow.ObligationStep, Subject: wfSubject(is.Issue, o.Task, o.Place, o.Role, o.Entry),
+					Episode: int64(o.Effect)}
+				if _, held := wfFind(t, id); held {
+					t, _ = daemon.StepTable(g.l, t, daemon.MootEvent(since, core.Moot{Kind: id.Kind, Subject: id.Subject,
+						Episode: id.Episode, By: core.EntrySuperseded}))
+				}
+			}
+			is.Owed = kept
+		}
+	}
+	is.LastEffect = episode
+	is.AgentWaiters = append(is.AgentWaiters, w)
+	slices.SortFunc(is.AgentWaiters, func(x, y workflow.AgentWaiter) int {
+		return cmp.Or(cmp.Compare(x.Since, y.Since), cmp.Compare(x.Task, y.Task), cmp.Compare(x.Episode, y.Episode))
+	})
+	t, _ = daemon.StepTable(g.l, t, daemon.OpenEvent(since, core.Open{Kind: "start", Subject: wfAgentWaitSubject(is.Issue, w),
+		Episode: int64(episode), Owner: is.Owner, WorkLimit: core.StartBound}))
+	return t
+}
+
+// agentEvent draws on the stream a, after one in four events, a core event of an issue's held starts
+// and open runs: the engine's hand-off of the start of a task's step it found the agent busy for,
+// now and then at a place the task does not stand at; the agent's word after a run ends or a task
+// changes, now and then of an earlier generation; the withdrawal of a held start's generation by a
+// run end, a backlog move or a project pause; the settle after a fact; and the settle before a start
+// of a task, most often at the place it stands at.
+func (g *wfGen) agentEvent() (daemon.WorkflowEvent, bool) {
+	a := g.a
+	if a.IntN(4) != 0 {
+		return daemon.WorkflowEvent{}, false
+	}
+	g.at += core.Time(1 + a.Int64N(2_000))
+	is := g.s.Issues[a.IntN(len(g.s.Issues))]
+	t := is.Tasks[a.IntN(len(is.Tasks))]
+	switch k := a.IntN(10); {
+	case k < 3:
+		if step, claim, ok := wfStartable(is, t); ok {
+			start := workflow.Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase,
+				MovedBack: a.IntN(4) == 0}
+			if a.IntN(8) == 0 {
+				start.Place = 1 + a.Int64N(int64(len(t.Line)))
+			}
+			return daemon.WorkflowCoreEvent(is.Issue, workflow.NewAwaitAgent(g.at, start)), true
+		}
+		fallthrough
+	case k < 6:
+		generation := is.Generation
+		if a.IntN(8) == 0 {
+			generation--
+		}
+		return daemon.WorkflowCoreEvent(is.Issue, workflow.NewAgentAvailable(g.at, generation)), true
+	case k < 8:
+		generation := is.Generation
+		if len(is.AgentWaiters) > 0 {
+			generation = is.AgentWaiters[a.IntN(len(is.AgentWaiters))].Generation
+		}
+		by := []core.Withdrawal{core.RunEnd, core.Backlog, core.ProjectPause}[a.IntN(3)]
+		return daemon.WorkflowCoreEvent(is.Issue, workflow.NewAgentWaitsWithdrawn(g.at, generation, by)), true
+	case k < 9:
+		return daemon.WorkflowCoreEvent(is.Issue, workflow.NewSettle(g.at)), true
+	}
+	place := t.At
+	if a.IntN(4) == 0 {
+		place = 1 + a.Int64N(int64(len(t.Line)))
+	}
+	return daemon.WorkflowCoreEvent(is.Issue, workflow.NewSettleStart(g.at, t.ID, place)), true
 }
 
 func (g *wfGen) start() daemon.WorkflowState {
@@ -299,8 +478,9 @@ func (g *wfGen) issue(key string) workflow.State {
 		}
 		s.Runs = append(s.Runs, runs...)
 		cur := runs[len(runs)-1]
-		// A first step that implements nothing gives a later fail no step to return to: the stop then
-		// withdraws this task, so it is kept owed there every time.
+		// A first step that implements nothing gives a later fail no step before it to return to: the
+		// fail then runs its own step again, which keeps the first place's task owed, so it is owed there
+		// every time.
 		if t.At > 1 && runs[0].Given && (!line[0].Implements || r.IntN(2) == 0) {
 			owe(runs[0])
 		}
@@ -309,7 +489,7 @@ func (g *wfGen) issue(key string) workflow.State {
 		}
 		switch r.IntN(10) {
 		case 0:
-			t.State, t.StoppedReason = workflow.TaskStopped, "the plan changed"
+			t.State = workflow.TaskHeld
 		case 1:
 			t.State = workflow.TaskPassed
 		}
@@ -516,9 +696,9 @@ func (g *wfGen) report(is workflow.State) workflow.Report {
 // reaches the table, each way a point event goes, and each event the route refuses or holds no part
 // for. A rule no seed reaches is a route the copy is not compared on.
 var wfRules = []string{
-	"open step makes its entry", "open notice makes no entry",
+	"open step makes its entry",
 	"close delivered ends its entry", "close advanced ends its entry", "close of no entry",
-	"moot entry_superseded ends its entry", "moot task_stopped ends its entry",
+	"moot entry_superseded ends its entry",
 	"table refuse_end", "table ask_point", "table owner_notice", "table controller_notice", "table outage_join",
 	"table outage_end",
 	"work point of a step obligation",
@@ -568,15 +748,11 @@ func wfReached(seen map[string]bool) func(daemon.WorkflowState, daemon.WorkflowE
 				switch f.Kind {
 				case workflow.EffectOpen:
 					id, name = daemon.ID{Kind: f.Open.Kind, Subject: f.Open.Subject, Episode: f.Open.Episode}, "open "+f.Open.Kind
-					_, made := wfFind(after.Table, id)
-					switch {
-					case made:
+					if _, made := wfFind(after.Table, id); made {
 						seen[name+" makes its entry"] = true
 						if e.Workflow.Kind == workflow.EventPullRequest {
 							seen["pull request event whose open makes its entry"] = true
 						}
-					case f.Open.Kind == workflow.ObligationNotice:
-						seen["open notice makes no entry"] = true
 					}
 					continue
 				case workflow.EffectClose:
@@ -687,7 +863,7 @@ func TestWorkflowStepAgreesWithLean(t *testing.T) {
 		witness(before, e, after, effects)
 	}
 	for name, run := range map[string]func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent){
-		"the planted faults' run": wfFaultRun, "a fail that stops its task": wfStopRun,
+		"the planted faults' run": wfFaultRun, "a fail with no step before it runs again": wfRunAgainRun,
 		"busy start work point": func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(false) },
 		"free start work point": func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(true) },
 	} {
@@ -777,10 +953,11 @@ func wfFaultRun() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) 
 	}
 }
 
-// wfStopRun is an auditor's fail at the second of two steps neither of which implements, with the
-// first step's task still owed and its obligation in the table: the fail stops the task, and the
-// stop withdraws that task, whose obligation then leaves the table.
-func wfStopRun() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) {
+// wfRunAgainRun is an auditor's fail at the second of two steps neither of which implements, with
+// the first step's task still owed and its obligation in the table: the fail has no step of the type
+// implementation before it, so the auditor's step runs again, which supersedes only its own place's
+// task, and the first step's obligation stays in the table.
+func wfRunAgainRun() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) {
 	l := daemon.DefaultLimits()
 	issue := wfAt(2, []workflow.LineStep{{Phase: workflow.StepPhase, Role: "builder", Claim: wfClaim("builder")},
 		{Phase: workflow.StepPhase, Role: "auditor", Claim: wfClaim("auditor")}})

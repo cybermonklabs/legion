@@ -87,7 +87,9 @@
 //     model a registered plan uses. AgentHeldByChildren says the issue's children
 //     wait holds the task's current start (record.StartHeldByChildren). Steps stand first on a line;
 //     the retro and the merge, where a line holds them, stand
-//     after its last step. A place whose phase is neither retro nor merging is a step place. An
+//     after its last step. A place whose phase is neither retro nor merging is a step place. A step
+//     place and a retro place each wait for their own agent while it is busy, never for another
+//     agent of the issue (the agent wait, below). An
 //     issue with no plan rows is one task, ID "", whose line is the default steps.
 //   - Runs, by (Task, Place, Role, Entry): each start of a step: its Claim, the Entry it raised, one
 //     above the highest entry its role held on the issue, whether the move that raised it moved the
@@ -573,9 +575,11 @@
 // To return: a failure of an attesting step of a task that implements nothing, where no return can
 // take its work back, records a defect instead (below). Where Attests, T implements nothing and its
 // step attests inputs, the work goes back to the inputs instead (below). Otherwise to place
-// ReturnTo; else to the first step place before T's whose step Implements; else, where no such step
-// stands before it, to T's place itself: the step runs again, which counts a review round. A failed
-// fix, or a failed first step, with no step of the type implementation before it so runs again. T
+// ReturnTo, a return that does not count; else to the first step place before T's whose step
+// Implements, a return that counts a review round where T's own step Implements (a failed fix);
+// else, where no such step stands before it, to T's place itself: the step runs again, which
+// counts a review round. A failed fix, or a failed first step, with no step of the type
+// implementation before it so runs again. T
 // stands at the place, Pass rises by one, the place is entered moved back with the move's reason, a
 // return that counts a review round counts it (below), and notice (phase-finished) tells Owner as a
 // move on does. So every fail has a place to return to, and no task stops.
@@ -599,9 +603,11 @@
 // row's Record) with Result passed for a move on and a held pass, failed otherwise, ReturnedTo the
 // place a return goes to (0 for a recorded defect and a return of the inputs), and Commit row's
 // Commit, or the Head of row's review Decision where T left reviewing on a decision.
-// A step place, not the owner's and not the merge, of a task of a plan waits for its agent instead
-// of being entered where another task runs under either the same logical agent or the same claim
-// agent, or already waits for one. Its old completion is cleared, T's Wait becomes "agent",
+// A step or retro place, not the owner's and not the merge, of a task of a plan waits for its own
+// agent instead of being entered where another task runs under either the same logical agent or the
+// same claim agent, or already waits for one; it never waits for another agent of the issue, and a
+// retro's agent is the implementer (R13), who does one step at a time.
+// Its old completion is cleared, T's Wait becomes "agent",
 // await_agent keeps the start and opens its bounded start obligation, and the move's phase-finished
 // notice follows; no entry rises and no task is owed until the agent is free.
 // To enter a place, where the move holds no start there: its role's row there loses its completion

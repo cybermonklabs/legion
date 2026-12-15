@@ -52,19 +52,17 @@ func PutLimits(w *leancodec.Writer, l daemon.Limits) {
 	w.Int64(int64(l.Start))
 	w.Int64(int64(l.WorkStart))
 	w.Int64(int64(l.WorkDeliver))
-	w.Int64(int64(l.WorkNotice))
 }
 
 func GetLimits(r *leancodec.Reader) daemon.Limits {
 	return daemon.Limits{Runner: core.Time(r.Int64()), Turn: core.Time(r.Int64()), Start: core.Time(r.Int64()),
-		WorkStart: core.Time(r.Int64()), WorkDeliver: core.Time(r.Int64()), WorkNotice: core.Time(r.Int64())}
+		WorkStart: core.Time(r.Int64()), WorkDeliver: core.Time(r.Int64())}
 }
 
 func MarkLimits(p int64, l daemon.Limits) daemon.Limits {
 	return daemon.Limits{
 		Runner: markTime(p+1, l.Runner), Turn: markTime(p+2, l.Turn), Start: markTime(p+3, l.Start),
 		WorkStart: markTime(p+4, l.WorkStart), WorkDeliver: markTime(p+5, l.WorkDeliver),
-		WorkNotice: markTime(p+6, l.WorkNotice),
 	}
 }
 

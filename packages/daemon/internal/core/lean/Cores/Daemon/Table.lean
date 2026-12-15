@@ -41,8 +41,8 @@ deriving DecidableEq, Repr, Inhabited
 
 /-- `withdrawing`: whether a Moot's By is one of the shared leaf's withdrawals (`core.Withdrawal`). -/
 def withdrawing (by_ : Withdrawal) : Bool :=
-  by_ = TaskStopped || by_ = EntrySuperseded || by_ = TaskWithdrawn || by_ = NoLongerWanted ||
-    by_ = Backlog || by_ = ProjectPause || by_ = RunEnd || by_ = NothingToTell
+  by_ = EntrySuperseded || by_ = TaskWithdrawn || by_ = NoLongerWanted || by_ = Backlog ||
+    by_ = ProjectPause || by_ = RunEnd || by_ = NothingToTell
 
 structure Entry where
   id : ID

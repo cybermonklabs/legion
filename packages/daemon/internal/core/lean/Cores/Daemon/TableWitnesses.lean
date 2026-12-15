@@ -153,7 +153,8 @@ theorem restartInItem_kept :
     (stateAt stepTable defaultLimits restartInItem 3).outage = 1 := by
   decide
 
-/-- One obligation of each kind a core opens, a notice among them, each opened at 1000. -/
+/-- One obligation of each kind a core opens (`OpenedKind`), and a notice, which no core opens at
+this head but the table still takes (`table.go:83-84`), each opened at 1000. -/
 def eachKindOpens : List TableEvent :=
   [openEvent 1000 ⟨"step", "s1", 1, architect, DeliverBound, 0⟩,
    openEvent 1000 ⟨"step", "s2", 1, architect, DeliverBound, 0⟩,
