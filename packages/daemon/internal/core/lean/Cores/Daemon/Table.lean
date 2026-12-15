@@ -39,8 +39,6 @@ structure ID where
   episode : Int64
 deriving DecidableEq, Repr, Inhabited
 
-def noticeKind : String := "notice"
-
 /-- `withdrawing`: whether a Moot's By is one of the shared leaf's withdrawals (`core.Withdrawal`). -/
 def withdrawing (by_ : Withdrawal) : Bool :=
   by_ = TaskStopped || by_ = EntrySuperseded || by_ = TaskWithdrawn || by_ = NoLongerWanted ||
@@ -96,11 +94,8 @@ def closeEvent (at_ : Time) (c : Core.Close) : TableEvent := { kind := "close", 
 def mootEvent (at_ : Time) (m : Core.Moot) : TableEvent := { kind := "moot", at_ := at_, moot := m }
 def pointEvent (at_ : Time) (ref : ID) (p : String) : TableEvent :=
   { kind := "point", at_ := at_, ref := ref, point := p }
-def noticeCarriedEvent (at_ : Time) (ref : ID) : TableEvent :=
-  { kind := "notice_carried", at_ := at_, ref := ref }
 def ownerCheckEvent (at_ : Time) (ref : ID) : TableEvent :=
   { kind := "owner_check", at_ := at_, ref := ref }
-def restartEvent (at_ : Time) : TableEvent := { kind := "restart", at_ := at_ }
 
 structure TableEffect where
   id : EffectID := 0
@@ -212,11 +207,6 @@ def stepMoot (t : Table) (m : Core.Moot) : Table × List TableEffect :=
     | none => stepUnheld t (mootID m)
   else emit t [] { kind := "refuse_moot", ref := mootID m }
 
-def stepCarried (t : Table) (id : ID) : Table × List TableEffect :=
-  match find? id t.entries with
-  | some e => if id.kind = noticeKind || e.ownerTold || e.controllerTold then prune t id else (t, [])
-  | none => (t, [])
-
 /-- The outage item a joining entry takes: the open one, else the next, never 0. -/
 def nextOutage (t : Table) : Table :=
   if t.outage = 0 then
@@ -255,7 +245,6 @@ def stepTable (l : Limits) (t : Table) (e : TableEvent) : Table × List TableEff
   if e.kind = "open" then stepOpen l t e.at_ e.open_
   else if e.kind = "close" then stepClose t e.close
   else if e.kind = "moot" then stepMoot t e.moot
-  else if e.kind = "notice_carried" then stepCarried t e.ref
   else if e.kind = "point" then stepPoint t e.at_ e.ref e.point
   else if e.kind = "owner_check" then stepOwnerCheck t e.ref
   else (t, [])

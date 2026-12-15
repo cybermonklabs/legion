@@ -25,11 +25,13 @@
 //     table an owner check; an owner check of an entry whose work point came tells its owner, once.
 //     So a wait that its core ends at its work point, such as a declared wait's wake, tells no one.
 //   - A Close must have an outcome valid for its kind; invalid outcomes are refused. Notice
-//     obligations have no valid Close: they end on carry or withdrawal. Other entries can end
-//     by a valid Close, a withdrawing Moot, or a carry after a notice was sent. When the last
-//     entry of an outage ends, the item ends. A valid Close or withdrawing Moot of an unheld ID
-//     is late at or below its Highest and refused above it. An invalid Moot is refused.
-//   - A restart changes nothing: no field lives only in memory.
+//     obligations have no valid Close: they end only by withdrawal in this slice, since no event
+//     carries a notice until the session feed returns with the stop route. Other entries end by a
+//     valid Close or a withdrawing Moot. When the last entry of an outage ends, the item ends. A
+//     valid Close or withdrawing Moot of an unheld ID is late at or below its Highest and refused
+//     above it. An invalid Moot is refused.
+//   - The table takes no restart: no field lives only in memory, so the runner's restart gives it
+//     nothing.
 //
 // No event moves an entry's deadline or a point, and no event lowers a Highest, so an episode that
 // ended is never opened again. Every list keeps the order of its appends, StepTable returns nil for
@@ -96,9 +98,6 @@ type ID struct {
 	Episode int64
 }
 
-// NoticeKind names obligations that end only on a carried notice or withdrawal.
-const NoticeKind = "notice"
-
 // withdrawing says whether a Moot's By is one of the shared leaf's withdrawals.
 func withdrawing(by core.Withdrawal) bool {
 	switch by {
@@ -156,17 +155,14 @@ const (
 type TableEventKind string
 
 const (
-	TableOpen          TableEventKind = "open"
-	TableClose         TableEventKind = "close"
-	TableMoot          TableEventKind = "moot"
-	TablePoint         TableEventKind = "point"
-	TableNoticeCarried TableEventKind = "notice_carried"
-	TableOwnerCheck    TableEventKind = "owner_check"
-	TableRestart       TableEventKind = "restart"
+	TableOpen       TableEventKind = "open"
+	TableClose      TableEventKind = "close"
+	TableMoot       TableEventKind = "moot"
+	TablePoint      TableEventKind = "point"
+	TableOwnerCheck TableEventKind = "owner_check"
 )
 
-// TableEvent is one input of the table. Ref names the entry of a point, a carried notice (a turn of
-// the owner's or the controller's session carried its notice) or an owner check.
+// TableEvent is one input of the table. Ref names the entry of a point or an owner check.
 type TableEvent struct {
 	Kind  TableEventKind
 	At    core.Time
@@ -193,16 +189,8 @@ func PointEvent(at core.Time, ref ID, p Point) TableEvent {
 	return TableEvent{Kind: TablePoint, At: at, Ref: ref, Point: p}
 }
 
-func NoticeCarriedEvent(at core.Time, ref ID) TableEvent {
-	return TableEvent{Kind: TableNoticeCarried, At: at, Ref: ref}
-}
-
 func OwnerCheckEvent(at core.Time, ref ID) TableEvent {
 	return TableEvent{Kind: TableOwnerCheck, At: at, Ref: ref}
-}
-
-func RestartEvent(at core.Time) TableEvent {
-	return TableEvent{Kind: TableRestart, At: at}
 }
 
 // TableEffectKind names the kind of a TableEffect.
@@ -261,10 +249,6 @@ func StepTable(l Limits, t Table, e TableEvent) (Table, []TableEffect) {
 			st.end(id)
 		} else {
 			st.emit(TableEffect{Kind: RefuseMoot, Ref: id})
-		}
-	case TableNoticeCarried:
-		if i := st.find(e.Ref); i >= 0 && (e.Ref.Kind == NoticeKind || st.t.Entries[i].OwnerTold || st.t.Entries[i].ControllerTold) {
-			st.prune(e.Ref)
 		}
 	case TablePoint:
 		st.point(e.At, e.Ref, e.Point)

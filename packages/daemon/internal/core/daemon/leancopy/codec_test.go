@@ -21,7 +21,7 @@ func TestDecodeStepReadsWhatEncodeStepWrote(t *testing.T) {
 		daemon.PointEvent(121_000, daemon.ID{Kind: "step", Subject: "LEG-7", Episode: 3}, daemon.PointWork),
 		daemon.OwnerCheckEvent(121_000, daemon.ID{Kind: "step", Subject: "LEG-7", Episode: 3}),
 		daemon.MootEvent(130_000, core.Moot{Kind: "wait", Subject: "w1", Episode: 1, By: core.Backlog}),
-		daemon.RestartEvent(140_000),
+		{Kind: "restart", At: 140_000},
 	} {
 		next, effects := daemon.StepTable(l, tab, e)
 		gotTable, gotEffects, err := DecodeStep(EncodeStep(next, effects))

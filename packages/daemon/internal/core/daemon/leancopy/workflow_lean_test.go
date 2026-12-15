@@ -17,7 +17,7 @@ var workflowProofs = leanlink.NewTheorems("../../lean", "Cores.Daemon.WorkflowPr
 	"Daemon.workflow_controller_told", "Daemon.workflow_forwards",
 	"Daemon.workflow_obligation_created_points_coverage", "Daemon.workflow_controller_told_coverage",
 	"Daemon.workflow_outage_item_holds_effects_coverage", "Daemon.workflow_forwards_coverage",
-	"Daemon.workflow_obligation_kept_carry_coverage",
+	"Daemon.workflow_obligation_kept_untaken_coverage",
 )
 
 func TestLean_workflow_obligation_created(t *testing.T) {
@@ -92,8 +92,8 @@ func TestLean_workflow_forwards_coverage(t *testing.T) {
 	workflowProofs.Check(t, "Daemon.workflow_forwards_coverage")
 }
 
-func TestLean_workflow_obligation_kept_carry_coverage(t *testing.T) {
-	workflowProofs.Check(t, "Daemon.workflow_obligation_kept_carry_coverage")
+func TestLean_workflow_obligation_kept_untaken_coverage(t *testing.T) {
+	workflowProofs.Check(t, "Daemon.workflow_obligation_kept_untaken_coverage")
 }
 
 var workflowRun = leanlink.NewTheorems("../../lean", "Cores.Daemon.WorkflowRun",

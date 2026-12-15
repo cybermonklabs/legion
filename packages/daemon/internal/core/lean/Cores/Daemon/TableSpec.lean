@@ -34,28 +34,26 @@ deadline. -/
 def Entry.fixed (x : Entry) : ID × String × Time × Time × Time × Time × Time :=
   (x.id, x.owner, x.created, x.workPoint, x.controllerPoint, x.outagePoint, x.deadline)
 
-/-- The copy's own reading of a permitted end: a Close with the copy's `validOutcome`, a Moot with
-the copy's `withdrawing`, or a carry of a notice (or of an escalated non-notice). A proof device for
-the routed proofs (`WorkflowProofs.run_persist`); `Kept` states the rule as `RuleEnd`. -/
+/-- The copy's own reading of a permitted end: a Close with the copy's `validOutcome`, or a Moot
+with the copy's `withdrawing`. A proof device for the routed proofs (`WorkflowProofs.run_persist`);
+`Kept` states the rule as `RuleEnd`. -/
 def PermittedEnd (x : Entry) (e : TableEvent) : Prop :=
   (e.kind = "close" ∧ closeID e.close = x.id ∧ validOutcome x.id.kind e.close.outcome = true) ∨
-    (e.kind = "moot" ∧ mootID e.moot = x.id ∧ withdrawing e.moot.by_ = true) ∨
-    (e.kind = "notice_carried" ∧ e.ref = x.id ∧
-      (x.id.kind = noticeKind ∨ x.ownerTold = true ∨ x.controllerTold = true))
+    (e.kind = "moot" ∧ mootID e.moot = x.id ∧ withdrawing e.moot.by_ = true)
 
-/-- `notice_discharge`: a held notice obligation leaves the table only at its carry, a
-`notice_carried` naming it, or at a Moot naming it by one of the shared leaf's withdrawals
-(`LeafWithdrawal`, `core.go:98-119`). R7's table of kinds gives a notice no work outcome ("none:
-only telling closes it"), and R7 "Discharge" adds the withdrawals ("closed as moot when the event
-that created it is undone by a named withdrawing event of its producer"); `table.go:27-29`: "Notice
-obligations have no valid Close: they end on carry or withdrawal". Tests: `TestStepTable` "notice
-close is refused and its carry ends it without escalation" (`table_test.go:152`) and "notice can
-end by withdrawal" (`table_test.go:165`). -/
+/-- `notice_discharge`: a held notice obligation leaves the table only at a Moot naming it by one of
+the shared leaf's withdrawals (`LeafWithdrawal`, `core.go:98-119`). R7's table of kinds gives a
+notice no work outcome ("none: only telling closes it"), and R7 "Discharge" adds the withdrawals
+("closed as moot when the event that created it is undone by a named withdrawing event of its
+producer"). R7's telling, a turn that carries the notice, is no event of this slice:
+`table.go:27-30`, "Notice obligations have no valid Close: they end only by withdrawal in this
+slice, since no event carries a notice until the session feed returns with the stop route". Tests:
+`TestStepTable` "a notice's close is refused and no other event ends it, so it ends only by
+withdrawal" (`table_test.go:152`) and "notice can end by withdrawal" (`table_test.go:166`). -/
 def NoticeDischarge (step : StepFn) : Prop :=
-  ∀ l t e id x, id.kind = noticeKind → find? id t.entries = some x →
+  ∀ l t e id x, id.kind = "notice" → find? id t.entries = some x →
     find? id (step l t e).1.entries = none →
-    (e.kind = "notice_carried" ∧ e.ref = id) ∨
-      (e.kind = "moot" ∧ mootID e.moot = id ∧ LeafWithdrawal e.moot.by_)
+    e.kind = "moot" ∧ mootID e.moot = id ∧ LeafWithdrawal e.moot.by_
 
 /-- R7's permitted ends of entry `x` at event `e`, from the rules, not from the copy (INFRA-6532
 R7, "Discharge": "The obligation closes at one of its work outcomes, or when a turn of its owner's or
@@ -66,18 +64,13 @@ that created it is undone by a named withdrawing event of its producer"):
   names none for a notice ("only telling closes it") and none for a kind no core opens;
 - a Moot naming it by one of the shared leaf's withdrawals, `LeafWithdrawal` (`core.go:98-119`: "The
   composed step ends a Moot's entry by it, so each core maps its own reasons onto these words and on
-  no other");
-- a `notice_carried` naming it (a turn of the owner's or the controller's session carried its
-  notice, `table.go:168-169`) of a notice obligation, whose carry is its telling, or of an entry
-  whose owner or controller the table told, the only notices the table sends of it
-  (`table.go:20-25`, `table.go:27-29`; test `TestStepTable` "a carried notice ends its entry only
-  once a notice went", `table_test.go:222`, and "notice close is refused and its carry ends it
-  without escalation", `table_test.go:152`). -/
+  no other").
+
+R7's carried notice is no event of this slice (`table.go:27-30`: "no event carries a notice until
+the session feed returns with the stop route"), so it ends no entry here. -/
 def RuleEnd (x : Entry) (e : TableEvent) : Prop :=
   (e.kind = "close" ∧ closeID e.close = x.id ∧ R7Outcome x.id.kind e.close.outcome) ∨
-  (e.kind = "moot" ∧ mootID e.moot = x.id ∧ LeafWithdrawal e.moot.by_) ∨
-  (e.kind = "notice_carried" ∧ e.ref = x.id ∧
-    (x.id.kind = noticeKind ∨ x.ownerTold = true ∨ x.controllerTold = true))
+  (e.kind = "moot" ∧ mootID e.moot = x.id ∧ LeafWithdrawal e.moot.by_)
 
 instance (x : Entry) (e : TableEvent) : Decidable (RuleEnd x e) := by
   unfold RuleEnd; infer_instance
@@ -94,6 +87,16 @@ def HighestKept (t t' : Table) : Prop :=
 def EpisodesBelow (t : Table) : Prop :=
   ∀ x ∈ t.entries, ∃ h, highestOf x.id.kind x.id.subject t.highest = some h ∧ x.id.episode ≤ h
 
+/-- The kinds of event the table takes (`table.go:154-163`, `TableEventKind`): a core's Open, Close
+and Moot, the runner's point event and the composed step's owner check. The runner's restart is none
+of them (`table.go:33-34`: "The table takes no restart: no field lives only in memory, so the
+runner's restart gives it nothing"; R8: "A restart is an event that drops what lives only in
+memory"). -/
+def TableTakes (k : String) : Prop :=
+  k = "open" ∨ k = "close" ∨ k = "moot" ∨ k = "point" ∨ k = "owner_check"
+
+instance (k : String) : Decidable (TableTakes k) := by unfold TableTakes; infer_instance
+
 /-- `obligation_kept` (R9: "each obligation keeps its identity, deadline and points until a
 permitted outcome that names it"), with R7's permitted ends stated by `RuleEnd`. It takes no
 hypothesis (R9: "These theorems need no assumption"); each clause's premises are the cases of its
@@ -105,23 +108,26 @@ said of its outcome.
    "Time": "No event moves a deadline or a point"), or leaves at an event that is a `RuleEnd` of it
    or a Close of it of a kind no core opens (R7: "No other event removes an obligation"); and a
    `RuleEnd` of it removes it.
-2. No event lowers or drops a Highest (`table.go:34-35`: "no event lowers a Highest, so an episode
+2. No event lowers or drops a Highest (`table.go:36-37`: "no event lowers a Highest, so an episode
    that ended is never opened again").
 3. A Moot whose By is none of the leaf's withdrawals changes no entry and no Highest, and is answered
-   `refuse_moot` (R7: "no other event closes an obligation as moot"; `table.go:31`; test
+   `refuse_moot` (R7: "no other event closes an obligation as moot"; `table.go:32`; test
    `TestStepTable` "a moot ends its entry only when a withdrawing event made it",
-   `table_test.go:173`).
+   `table_test.go:174`).
 4. A Close of a kind a core opens whose outcome is none of that kind's work outcomes changes no
    entry and no Highest, and is answered `refuse_close` (`table.go:27-28`; test
-   `TestCloseRequiresKindSpecificOutcome`, `table_test.go:327`).
+   `TestCloseRequiresKindSpecificOutcome`, `table_test.go:329`).
 5. A Close with a work outcome, or a Moot by a withdrawal, of an identity with no entry is late and
-   changes nothing at or below its Highest, and is answered `refuse_end` above it (`table.go:30-31`;
+   changes nothing at or below its Highest, and is answered `refuse_end` above it (`table.go:30-32`;
    test `TestStepTable` "a close or moot of an episode never opened is refused, and one at or below
    its Highest with no entry is late", `table_test.go:140`).
 6. From the empty table, each entry's episode is at or below its Highest.
-7. A restart removes no entry and changes none (R7: "No other event removes an obligation, a restart
-   included"; `table.go:32`: "A restart changes nothing: no field lives only in memory"; test
-   `TestStepTable` "a restart keeps every entry", `table_test.go:235`). -/
+7. An event of a kind the table does not take (`TableTakes`), the runner's restart among them,
+   changes no entry (R7: "No other event removes an obligation, a restart included"; R8: "A restart
+   is an event that drops what lives only in memory", and the table keeps nothing only in memory,
+   `table.go:33-34`; tests `TestStepTable` "an event the table does not take changes nothing, also
+   after the owner was told", `table_test.go:223`, and "a restart reaches no table: an event of that
+   word keeps every entry", `table_test.go:237`). -/
 def Kept (step : StepFn) : Prop :=
   (∀ l t e id x, find? id t.entries = some x →
     ((∃ x', find? id (step l t e).1.entries = some x' ∧ x'.fixed = x.fixed) ∨
@@ -143,7 +149,7 @@ def Kept (step : StepFn) : Prop :=
       (step l t e).1.highest = t.highest ∧
       (step l t e).2 = [{ id := t.lastEffect + 1, kind := "refuse_end", ref := id }])) ∧
   (∀ l evs, EpisodesBelow (runOf step l Table.empty evs)) ∧
-  (∀ l t e, e.kind = "restart" → (step l t e).1.entries = t.entries)
+  (∀ l t e, ¬ TableTakes e.kind → (step l t e).1.entries = t.entries)
 
 /-- An entry of `id` is made at event `i`: before it the table holds none, after it one. -/
 def MadeAt (step : StepFn) (l : Limits) (evs : List TableEvent) (i : Nat) (id : ID) : Prop :=
@@ -193,28 +199,29 @@ an obligation that is still open joins the project's outage item ... The outage 
 obligation of it is open. The next outage point after that opens a new item"). It takes no
 hypothesis: R9 lists it among the theorems that need no assumption. The table's open item is
 `Table.outage`, 0 none, and `Table.lastOutage` the last item opened; an entry's item is
-`Entry.outage`, 0 none (`table.go:112-113`, `table.go:135-137`). The item's executor writes the
+`Entry.outage`, 0 none (`table.go:111-112`, `table.go:134-136`). The item's executor writes the
 Dispatch item from `outage_join` and `outage_end` (README, "What this copy does not cover").
 
 - (a) From the empty table, every entry in an item is in the item open now.
 - (b) At its outage point event, at or after the point, an entry in no item joins the open item, or
   opens one where none is open (`table.go:20-22`; test `TestStepTable` "each entry open at its
   outage point joins the open outage item, which ends when none of it is open",
-  `table_test.go:282`). Its premise that the entry is in no item yet is the rule's case: an entry
+  `table_test.go:284`). Its premise that the entry is in no item yet is the rule's case: an entry
   already in an item keeps it by (c) and (d).
 - (c) From the empty table, once an entry's outage point event was applied at or after its point, at
   every later state where the entry is still open it is in the item open then, whatever events came
-  between, a restart included (R7: "The outage item does not close it"; `table.go:32`).
+  between, events the table does not take among them (R7: "The outage item does not close it";
+  `table.go:33-34`).
 - (d) At every event, an entry in an item that stays keeps that item.
 - (e) A step answers `outage_end` of item k only when k was the open item before it, no entry is in
   k after it, and k is no longer open; and the open item stops being open only when no entry is in
-  it after the step, which then answers `outage_end` of it (`table.go:29-30`: "When the last entry of
+  it after the step, which then answers `outage_end` of it (`table.go:30`: "When the last entry of
   an outage ends, the item ends").
 - (f) A step after which no entry is in the open item k, where one was before, answers
   `outage_end` of k and leaves no item open.
 - (g) An entry that joins an item when none is open opens an item that is not 0 (0 names none) and
   not the last item opened, and that item is then the last item opened (R14: "opens a new item";
-  test `TestStepTable` "the outage item count skips zero when it wraps", `table_test.go:248`). -/
+  test `TestStepTable` "the outage item count skips zero when it wraps", `table_test.go:250`). -/
 def OutageHolds (step : StepFn) : Prop :=
   (∀ l evs, OutageInv (runOf step l Table.empty evs)) ∧
   (∀ l t e x, e.kind = "point" → e.point = pointOutage → find? e.ref t.entries = some x →
@@ -283,8 +290,8 @@ before the entry existed. R7, "Escalation points": "At the work point the compos
 the core that opened the obligation a work-point event naming it, and applies that core's step, its
 `Close` or `Moot` included; only then, if the obligation is still open, it tells its owner";
 `table.go:23-26`. Tests: `TestStepTable` "the work point goes to the core first, and its owner check
-tells the owner once" (`table_test.go:184`) and "an entry its core closes at the work point leaves
-its owner untold" (`table_test.go:199`). Per the ruling on kinds, the work outcomes are stated only
+tells the owner once" (`table_test.go:185`) and "an entry its core closes at the work point leaves
+its owner untold" (`table_test.go:200`). Per the ruling on kinds, the work outcomes are stated only
 for the kinds a core opens. That the opening core's step comes between the work point and the owner
 check is the composed step's, which gives the table both. -/
 def OwnerToldAtCheck (step : StepFn) : Prop :=
@@ -326,15 +333,15 @@ its effect:
 - `refuse_open` only at an Open above its Highest that names no work limit (`table.go:18-19`).
 - `refuse_close` only at a Close whose outcome is none of its kind's work outcomes (`R7Outcome`;
   `table.go:27`).
-- `refuse_moot` only at a Moot by none of the leaf's withdrawals (`LeafWithdrawal`; `table.go:31`).
+- `refuse_moot` only at a Moot by none of the leaf's withdrawals (`LeafWithdrawal`; `table.go:32`).
 - `refuse_end` only at a Close, or a Moot by a withdrawal, of an identity with no entry above its
-  Highest (`table.go:30-31`); per the ruling on kinds, a Close of a kind a core opens names one of
+  Highest (`table.go:30-32`); per the ruling on kinds, a Close of a kind a core opens names one of
   its work outcomes.
 
 Tests: `TestStepTable` (`table_test.go:89`), whose cases compare every effect, among them "the work
-point goes to the core first, and its owner check tells the owner once" (`table_test.go:184`), "the
-controller point tells the controller once" (`:210`) and "a point of an entry that ended does
-nothing" (`:241`). -/
+point goes to the core first, and its owner check tells the owner once" (`table_test.go:185`), "the
+controller point tells the controller once" (`:211`) and "a point of an entry that ended does
+nothing" (`:243`). -/
 def EffectJustified (l : Limits) (t t' : Table) (e : TableEvent) (a : TableEffect) : Prop :=
   (a.kind = "ask_point" ∧ e.kind = "open" ∧ above t.highest (openID e.open_) = true ∧
     OpenValid l e.open_ ∧ a.ref = openID e.open_) ∨
@@ -375,7 +382,7 @@ effect but those its rules give, each act once.
 6. A step answers each act at most once (`table.go:20-21`: "A point event at or after its point, of
    an entry, acts once"; `table.go:25`: "tells its owner, once").
 7. From the empty table, no two steps answer the same act of the same entry (the same lines; test
-   `TestStepTable` "the controller point tells the controller once", `table_test.go:210`). -/
+   `TestStepTable` "the controller point tells the controller once", `table_test.go:211`). -/
 def EffectsEmitted (step : StepFn) : Prop :=
   (∀ l t e x, e.kind = "point" → e.point = pointWork → find? e.ref t.entries = some x →
     x.workDue = false → x.workPoint ≤ e.at_ →

@@ -48,6 +48,8 @@ import Cores.Workflow.Faults.SettleLeavesComplete
 import Cores.Workflow.Faults.Compare
 import Cores.Workflow.Faults.SettleGateFaults
 import Cores.Workflow.Witnesses.StationaryMove
+import Cores.Workflow.Faults.RoundStuckOpened
+import Cores.Workflow.Faults.AttestNamesOnly
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

@@ -15,10 +15,15 @@ At the acceptance (`origin/infra-6532/accept-join` 406e842f) it satisfied `Outag
 event, and its item-end clause read the membership the step itself rewrote; only `deadline_met`,
 which assumes the runner allowance, rejected it. `OutageHolds` now keeps an entry in its item at
 every later state from its outage point event on (clause (c)) and at every event (clause (d)), and
-`Kept` says a restart changes no entry. `forget_rejected` is the old `forget_outage_holds` negated,
+`Kept` said a restart changes no entry. `forget_rejected` is the old `forget_outage_holds` negated,
 and `forget_rejected_by_kept` the same step against `Kept`; `forgetOnRestart` is the registered
 fault `stepForgetOnRestart` (`forget_eq`). `forget_breaks_deadline_met` stays as the control that
 `deadline_met` rejects it too.
+
+Since then the table takes no restart (`table.go:33-34`: "no field lives only in memory, so the
+runner's restart gives it nothing"), so `forgetOnRestart` forgets the item at an event of the
+restart's word, which the table does not take, and `Kept` rejects it by its clause that such an
+event changes no entry.
 -/
 
 namespace AcceptDaemon.OutageForgotOnRestart
@@ -60,9 +65,10 @@ theorem forget_rejected_by_kept : ¬ Kept forgetOnRestart := by
   rw [forget_eq]
   exact Daemon.Faults.forgot_on_restart_breaks_obligation_kept
 
-/-- The outage point event comes on time, the entry joins item 1, then a restart. -/
+/-- The outage point event comes on time, the entry joins item 1, then an event of the restart's
+word. -/
 def forgetRun : List TableEvent :=
-  [openEvent 1000 (deliver task), pointEvent 3881000 task pointOutage, restartEvent 3881500]
+  [openEvent 1000 (deliver task), pointEvent 3881000 task pointOutage, restartWord 3881500]
 
 def askedOutage : TableEffect :=
   { id := 3, kind := "ask_point", ref := task, point := pointOutage, at_ := 3881000 }

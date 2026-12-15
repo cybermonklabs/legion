@@ -168,7 +168,7 @@ theorem route_outage_lands (l : Limits) (s : WorkflowState) (e : WorkflowEvent) 
     (hy : find? e.table.ref s.table.entries = some y) (hat : y.outagePoint ≤ e.table.at_) :
     ∃ y', find? e.table.ref (stepWorkflow l s e).1.table.entries = some y' ∧ y'.fixed = y.fixed ∧
       y'.outage ≠ 0 := by
-  rw [(plain_route l s e hp (Or.inl hk) (Or.inr (by rw [hpo]; decide))).1]
+  rw [(plain_route l s e hp hk (Or.inr (by rw [hpo]; decide))).1]
   exact outage_point_lands l s.table e.table y hk hpo hy hat
 
 theorem workflow_deadline_met : WorkflowDeadlineMet stepWorkflow := by
@@ -240,15 +240,14 @@ theorem latest_delays_reach_outage_by_deadline :
     (3890200 : Time) ≤ 3880200 + defaultLimits.runner := by
   decide
 
-/-- Past the allowance: the runner is down from the deadline (a restart at 3890200) and sends the
-outage point event r + 1 after the outage point, so at the deadline the obligation is open in no
-outage item, and the event comes after the deadline. -/
+/-- Past the allowance: the runner is down from before the outage point to past the deadline and
+sends the outage point event r + 1 after the outage point, so up to that event, the deadline
+included, the obligation is open in no outage item, and the event comes after the deadline. -/
 def pastAllowance : List WorkflowEvent :=
-  [passed, workflowTableEvent (restartEvent 3890200),
-   workflowTableEvent (pointEvent 3890201 passedRef pointOutage)]
+  [passed, workflowTableEvent (pointEvent 3890201 passedRef pointOutage)]
 
 theorem past_allowance_breaks_deadline :
-    (find? passedRef (wfStateAt stepWorkflow defaultLimits opening pastAllowance 2).table.entries).map
+    (find? passedRef (wfStateAt stepWorkflow defaultLimits opening pastAllowance 1).table.entries).map
         (fun x => (x.deadline, x.outage)) = some (3890200, 0) ∧
     (3880200 : Time) + defaultLimits.runner < 3890201 ∧ (3890200 : Time) < 3890201 := by
   decide

@@ -974,8 +974,8 @@ theorem finished_rest {s a : State} (h : Rest s a) : finished a = finished { s w
   have hc := complete_upd s ts T L t
   unfold finished
   by_cases hp : t.state = TaskPassed ∧ AttestationComplete { s with tasks := ts } t
-  · rw [if_pos ⟨hp.1, hc.mpr hp.2⟩, if_pos hp]
-  · rw [if_neg (fun h => hp ⟨h.1, hc.mp h.2⟩), if_neg hp]
+  · rw [ite_eq_left ⟨hp.1, hc.mpr hp.2⟩, ite_eq_left hp]
+  · rw [ite_eq_right (fun h => hp ⟨h.1, hc.mp h.2⟩), ite_eq_right hp]
 
 /-- `b` is `a` but for its tasks, its told messages and its last effect id. -/
 def Keeps3 (a b : State) : Prop := b = { a with tasks := b.tasks, told := b.told, lastEffect := b.lastEffect }

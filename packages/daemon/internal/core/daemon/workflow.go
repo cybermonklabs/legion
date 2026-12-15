@@ -57,9 +57,9 @@ type WorkflowEffect struct {
 //     same step, at the event's time and in the order the core emitted them (C5), but the Open of a
 //     stop's notice, which makes no entry: in this slice today's notice path tells a stop's notice,
 //     and the stop passes on as an effect. Every other effect of the core is an effect of the step.
-//   - The runner gives the table only point events, carried notices and restarts: an obligation is
-//     opened, closed or withdrawn only by its core's effect, and its owner is checked only after its
-//     core's step. Every effect of the table is an effect of the step, but AtWorkPoint.
+//   - The runner gives the table only point events: an obligation is opened, closed or withdrawn
+//     only by its core's effect, and its owner is checked only after its core's step. Every effect
+//     of the table is an effect of the step, but AtWorkPoint.
 //   - At the work point of a step or held start the workflow core opened, the core of that issue
 //     gets workflow.NewWorkPoint first, and its Open, Close and Moot go to the table; then the table
 //     gets the owner check, so a wait the core ends at its work point tells no one.
@@ -126,9 +126,7 @@ func (st *workflowRouting) give(e TableEvent) {
 }
 
 func (st *workflowRouting) table(e TableEvent) {
-	switch e.Kind {
-	case TablePoint, TableNoticeCarried, TableRestart:
-	default:
+	if e.Kind != TablePoint {
 		return
 	}
 	next, effects := StepTable(st.l, st.s.Table, e)
