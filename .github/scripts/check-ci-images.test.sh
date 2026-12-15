@@ -31,7 +31,7 @@
 # the stand-in for the network never, and the package mode passes a tree the tree mode refuses.
 #
 # Run from anywhere: .github/scripts/check-ci-images.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as the Bazel test //.github/scripts:check_ci_images_test.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -45,11 +45,6 @@ trap 'rm -rf "$work"' EXIT
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
-
-# colon is the colon of a path:line that the check under test prints. It is built at run
-# time so that this file's text holds no path followed by a colon and a line number, which
-# ci_citations.py refuses wherever it stands under .github.
-colon=':'
 
 # The digests the fixtures use. Made up: nothing pulls them, and what each case reads is the row
 # they match.
@@ -171,20 +166,6 @@ jobs:
       - uses: ./.github/actions/pull-test-images
       - run: docker pull $REGISTRY@$NATS
 YAML
-  # The stale-entry check rejects a fixture that leaves either smoke-job entry unused.
-  cat > "$root/.github/workflows/ci-job-envoy-smoke.yaml" <<'YAML'
-name: CI job envoy-smoke
-on: [workflow_call]
-jobs:
-  envoy-smoke:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: docker run --rm "$ENVOY_SMOKE_IMAGE" ls
-      - uses: ./.github/actions/pull-test-images
-        with:
-          images: |
-            ${{ steps.base-images.outputs.images }}
-YAML
   cat > "$root/.github/actions/pull-test-images/action.yml" <<'YAML'
 name: Pull the images tests start
 description: Pull the images the tests start.
@@ -259,6 +240,12 @@ YAML
   cat > "$root/.github/scripts/dispatch-browser-visual-suite.sh" <<YAML
 #!/usr/bin/env bash
 export DISPATCH_E2E_PG_IMAGE=$REGISTRY@$NATS
+YAML
+  # The shape of the real dispatch-e2e-prepare.sh, which CI's reach names: the host legs'
+  # Postgres image, pulled by its literal reference.
+  cat > "$root/.github/scripts/dispatch-e2e-prepare.sh" <<YAML
+#!/usr/bin/env bash
+docker pull $REGISTRY@$NATS
 YAML
   cat > "$root/packages/pi-legion/scripts/skill-scenarios/rig.sh" <<YAML
 #!/usr/bin/env bash
@@ -683,7 +670,7 @@ echo "case: rule 10 — a built row whose image was built by another build workf
 # recipe: the workflow's own `labels:`, `outputs:`, `platforms:`, `provenance:`, build-args and
 # action pin decide the bytes that get pushed, so a change to the build step with the
 # Dockerfile untouched is a change the published image does not carry. The
-# `.github/workflows/ci.yaml#browser-image` caller runs the whole native job without a
+# `.github/workflows/image-publish.yaml#browser-image` caller runs the whole native job without a
 # reached-target gate, but a build that read only the Dockerfile's hash would find it unchanged
 # and push nothing.
 root=$(fixture built-label-workflow-moved)
@@ -844,7 +831,7 @@ sed -i "s|image: $REGISTRY@$NATS|image: $REGISTRY:nats-2.10-0a1b2c3d|" "$root/.g
 run_check tree "$root"
 check "a tagged reference fails" "$(is "$status" 1)"
 check "says a tag can move" "$(contains "$out" 'a name the registry can move')"
-check "names the service and its line" "$(contains "$out" "ci.yaml${colon}8: the nats service")"
+check "names the service and its line" "$(contains "$out" "ci.yaml:8: the nats service")"
 
 root=$(fixture action-images-tag-not-digest)
 cat >> "$root/.github/workflows/ci.yaml" <<YAML
@@ -857,7 +844,7 @@ YAML
 run_check tree "$root"
 check "a tagged literal in the action's images input fails" "$(is "$status" 1)"
 check "names the action input and the unpinned line" \
-  "$(contains "$out" "ci.yaml${colon}16: this pull-test-images action's images input")"
+  "$(contains "$out" "ci.yaml:16: this pull-test-images action's images input")"
 check "says a tag can move" "$(contains "$out" 'a name the registry can move')"
 
 root=$(fixture action-images-unreadable)
@@ -869,7 +856,7 @@ YAML
 run_check tree "$root"
 check "an unreadable image supplied through an expression fails" "$(is "$status" 1)"
 check "names the action input and asks for a digest" \
-  "$(contains "$out" "ci.yaml${colon}14: this pull-test-images action's images input .*Write $REGISTRY@<digest>")"
+  "$(contains "$out" "ci.yaml:14: this pull-test-images action's images input .*Write $REGISTRY@<digest>")"
 
 echo "case: rule 6 — a reference whose digest no row holds"
 root=$(fixture digest-unknown)
@@ -877,7 +864,7 @@ sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
 run_check tree "$root"
 check "a digest outside the file fails" "$(is "$status" 1)"
 check "names the file to add it to" "$(contains "$out" 'names a digest no row of .github/ci-images.yaml holds')"
-check "and the line to edit" "$(contains "$out" "nats-server.ts${colon}1:")"
+check "and the line to edit" "$(contains "$out" "nats-server.ts:1:")"
 
 # A job's container is read from the parsed YAML, like a service's image, and rule 6 reads its
 # digest against the rows whatever kind of row holds it.
@@ -900,7 +887,7 @@ check "a FROM on the other golang row fails" "$(is "$status" 1)"
 check "names the row and the Go it copies" \
   "$(contains "$out" 'the row for docker.io/library/golang:1.26.3-alpine on line .*, which copies Go 1.26.3-alpine')"
 check "and the ARG it disagrees with" "$(contains "$out" 'pins ARG GO_VERSION=1.25.0')"
-check "and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile${colon}1:")"
+check "and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile:1:")"
 
 root=$(fixture golang-from-moved-with-the-arg)
 golang_next_row "$root"
@@ -936,7 +923,7 @@ root=$(fixture not-published)
 MISSING=$GOLANG run_check package "$root"
 check "a row ghcr.io answers 404 for fails" "$(is "$status" 1)"
 check "names the row and the status" "$(contains "$out" 'is not in the package: a manifest HEAD answered 404')"
-check "and says what copies it" "$(contains "$out" "ci.yaml's ci-images job copies a row")"
+check "and says what copies it" "$(contains "$out" "image-publish.yaml's ci-images job copies a row")"
 
 root=$(fixture published)
 MISSING=$UNKNOWN run_check package "$root"
@@ -1149,15 +1136,48 @@ check "fails" "$(is "$status" 1)"
 check "names the variable" "$(contains "$out" 'IMAGE_FROM names image here')"
 check "says what to delete" "$(contains "$out" 'Delete the entry')"
 
-echo "case: an IMAGE_FROM expression is only part of the pull input"
-root=$(fixture image-from-step-input-stale)
-printf '            %s\n' "$REGISTRY@$NATS" >> "$root/.github/workflows/ci-job-envoy-smoke.yaml"
+echo "case: an expression is only part of the pull input"
+# No IMAGE_FROM entry names a step input any more (the two it held were the deleted envoy-smoke
+# workflow's), so this case's own workflow holds the input: an expression line beside a literal is
+# read line by line, and the expression line is no image this check can read.
+root=$(fixture image-from-step-input-part)
+cat > "$root/.github/workflows/pull-images.yaml" <<YAML
+name: Pull images
+on: [workflow_call]
+jobs:
+  pull:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: ./.github/actions/pull-test-images
+        with:
+          images: |
+            \${{ steps.base-images.outputs.images }}
+            $REGISTRY@$NATS
+YAML
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
 check "rejects the expression line as an unreadable image" \
   "$(contains "$out" "this pull-test-images action's images input is .*steps\.base-images\.outputs\.images.*cannot read")"
-check "names the unused step input, its source, and what to delete" \
-  "$(contains "$out" "ci-job-envoy-smoke\.yaml${colon}1: IMAGE_FROM names steps\.base-images\.outputs\.images here,.*step input uses it .*packages/envoy/docker/Dockerfile.*Delete the entry\.")"
+check "and takes the literal line beside it for the row it names" \
+  "$(is "$(contains "$out" "$NATS.*cannot read")" false)"
+
+echo "case: a whole pull input that is an expression IMAGE_FROM does not record"
+root=$(fixture image-from-step-input-unrecorded)
+cat > "$root/.github/workflows/pull-images.yaml" <<'YAML'
+name: Pull images
+on: [workflow_call]
+jobs:
+  pull:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: ./.github/actions/pull-test-images
+        with:
+          images: ${{ steps.base-images.outputs.images }}
+YAML
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "rejects the expression as an unreadable image" \
+  "$(contains "$out" "this pull-test-images action's images input is .*steps\.base-images\.outputs\.images.*cannot read")"
 
 echo "case: a FROM that is neither a stage nor an ARG"
 root=$(fixture from-undeclared)
@@ -1194,7 +1214,7 @@ YAML
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
 check "says a CI job runs it" "$(contains "$out" 'a CI job runs this file and it names mirror.gcr.io')"
-check "and names the line" "$(contains "$out" "stage1-skeleton.sh${colon}2:")"
+check "and names the line" "$(contains "$out" "stage1-skeleton.sh:2:")"
 
 echo "case: a file of the \`it fetches nothing\` ground, moved into CI's reach"
 # packages/envoy/scripts/dev-postgres.test.sh may name mirror.gcr.io, because the job that runs
@@ -1224,7 +1244,7 @@ root=$(fixture exception-stale)
 printf '#!/usr/bin/env bash\n' > "$root/scripts/e2e/controller-sweep-kind.sh"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
-check "names the file" "$(contains "$out" "scripts/e2e/controller-sweep-kind.sh${colon}1:")"
+check "names the file" "$(contains "$out" "scripts/e2e/controller-sweep-kind.sh:1:")"
 check "says what to delete" "$(contains "$out" 'Delete its line from EXCEPTIONS')"
 
 echo "case: a file of CI's reach that is gone"
@@ -1277,13 +1297,12 @@ set -e
 check "both modes in one call fails" "$(is "$status" 1)"
 check "naming them" "$(contains "$out" 'this check takes one mode')"
 
-# The package mode alone. ci.yaml's lint job runs `check-ci-images.sh tree` over this
-# repository on every change (.github/workflows/ci-job-lint.yaml, "Check every image a CI job
-# fetches is a row of .github/ci-images.yaml"), so a tree-mode case here would run that same
-# check a second time in the same CI run. The package mode runs in a CI run too: ci.yaml's
-# ci-images job runs `check-ci-images.sh package` (.github/workflows/ci-job-ci-images.yaml,
-# "Check the package holds every row of .github/ci-images.yaml") on every event ci.yaml runs
-# on, whenever the changes job selects it, and there it reads ghcr.io itself. This case runs
+# The package mode alone. The Bazel test //.github/scripts:check_ci_images_tree runs
+# `check-ci-images.sh tree` over this repository on every change, so a tree-mode case here would
+# run that same check a second time in the same CI run. The package mode runs in a CI run too:
+# the Bazel test //.github/scripts:check_ci_images_package runs `check-ci-images.sh package`
+# wherever a change reaches its data, and there it reads ghcr.io itself.
+# This case runs
 # that mode over this tree's rows against a stand-in for the registry instead
 # (CI_IMAGES_MANIFEST_HEAD and LABELS below), so the mode's own reading of the rows is held in
 # every run of this suite, which reaches no registry.

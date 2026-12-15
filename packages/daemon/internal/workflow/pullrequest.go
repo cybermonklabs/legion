@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -79,7 +80,15 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	// A pull request new to the record is a new pull request of its issue, and it ends the slot
 	// binding of an approval of another pull request (endsSlotBinding). A row found is this pull
 	// request's own, since the row is read by its repository and number, and it ends nothing.
+	// A row found under neither name of its pair is a recording: the facts intake kept for the pull
+	// request apply after this fact's handlers (intake.NoteRecorded).
+	recording := false
 	if recorded == nil {
+		other, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, pr.Repo, pr.Number)
+		if err != nil {
+			return err
+		}
+		recording = other == nil
 		issue, err := e.store.Issue(ctx, tx, pr.Issue)
 		if err != nil {
 			return err
@@ -99,10 +108,67 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}
+	if recording {
+		if err := e.noteRecorded(ctx, tx, pr); err != nil {
+			return err
+		}
+	}
 	if recorded != nil && !pullRequestNews(*recorded, pr) {
 		return nil
 	}
 	return e.store.MarkIssueMoved(ctx, tx, pr.Issue, e.now())
+}
+
+// noteRecorded tells intake that this fact recorded pr as a new row, under both names of its pair
+// (intake.NoteRecorded), so the facts kept for it apply after this fact's handlers.
+func (e *Engine) noteRecorded(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
+	return intake.NoteRecorded(ctx, tx, e.PullRequestNames(pr.Repo), pr.Number)
+}
+
+// PullRequestNames is intake's ReviewResolver's: repo and the other name of its configured rename
+// pair, the names a pull request of repo can be kept under (intake.PullRequestNamesOf).
+func (e *Engine) PullRequestNames(repo string) []string {
+	return intake.PullRequestNamesOf(e.cfg.RepositoryRenames, repo)
+}
+
+// Logger is intake's ReviewResolver's: the engine's log, where a recording writes the give-up of a
+// kept review GitHub reports gone.
+func (e *Engine) Logger() *slog.Logger { return e.log }
+
+// Project is intake's ReviewResolver's: the project this engine records pull requests for, whose
+// kept reviews alone a recording reads before it applies them.
+func (e *Engine) Project() string { return e.cfg.Project }
+
+// GiveUpGoneReview is intake's ReviewResolver's: it gives up the kept review id GitHub reports gone
+// through the engine's records (record.Store.GiveUpGoneKeptReview), in the recording's transaction
+// tx, at the engine's clock, so the daemon's records wake the notice that counts it on commit.
+func (e *Engine) GiveUpGoneReview(ctx context.Context, tx pgx.Tx, id int64, lastError string) (record.IntakeFailure, bool, error) {
+	return e.store.GiveUpGoneKeptReview(ctx, tx, id, lastError, e.now())
+}
+
+// ResolveKeptReview is intake's ReviewResolver: a review kept while its pull request was not
+// recorded, with the reads its webhook would have taken had the pull request been recorded made
+// now, before the transaction that records the pull request applies it (Config.ResolveReview). With
+// no reader configured the review is answered as it was kept.
+func (e *Engine) ResolveKeptReview(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error) {
+	if e.cfg.ResolveReview == nil {
+		return review, nil
+	}
+	return e.cfg.ResolveReview(ctx, review)
+}
+
+// KeptFact is intake's Keeper: a close or a merge of a pull request the record holds no row of,
+// kept for the path that records it, still queues the read of the link that names it, as its
+// handler does for such a pull request (closed, merged, readUnrecordedLink). Every other kept fact
+// does nothing here.
+func (e *Engine) KeptFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
+	switch f := fact.(type) {
+	case intake.PullRequestClosed:
+		return e.readUnrecordedLink(ctx, tx, f.Repo, f.Number, "closed")
+	case intake.PullRequestMerged:
+		return e.readUnrecordedLink(ctx, tx, f.Repo, f.Number, "merged")
+	}
+	return nil
 }
 
 // endsSlotBinding compares a new pull request with the binding's approval. Different numbers

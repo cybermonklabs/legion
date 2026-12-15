@@ -111,6 +111,8 @@ const BODY_WRITING_TOOLS = [
 const validCalls = {
   dispatch_issue: { project: "DSP", title: "Native workspace" },
   dispatch_issue_update: { issue: "DSP-1", status: "in_progress" },
+  dispatch_issue_blocker_add: specFor("dispatch_issue_blocker_add").example,
+  dispatch_issue_blocker_remove: specFor("dispatch_issue_blocker_remove").example,
   dispatch_claim: { issue: "DSP-1" },
   dispatch_ask: specFor("dispatch_ask").example,
   dispatch_edit_ask: { ...specFor("dispatch_edit_ask").example, multiple: false, urgency: "high" },
@@ -168,6 +170,7 @@ const validCalls = {
   dispatch_deploy: { repo: "acme/widgets", program: "renderer", commit: "a".repeat(40) },
   dispatch_deploys: { repo: "acme/widgets", program: "renderer" },
   dispatch_merge_bot_shadow: specFor("dispatch_merge_bot_shadow").example,
+  dispatch_merge_bot_staging: specFor("dispatch_merge_bot_staging").example,
   dispatch_results: { issue: "DSP-1" },
   dispatch_artifact: { issue: "DSP-1", name: "design.pdf", path: "design.pdf" },
   dispatch_artifact_delete: { project: "CORE", artifact: "runbook-md" },
@@ -285,6 +288,8 @@ describe("dispatchToolSpecs", () => {
     expect(dispatchToolSpecs.map((spec) => spec.name)).toEqual([
       "dispatch_issue",
       "dispatch_issue_update",
+      "dispatch_issue_blocker_add",
+      "dispatch_issue_blocker_remove",
       "dispatch_claim",
       "dispatch_ask",
       "dispatch_edit_ask",
@@ -315,6 +320,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_deploy",
       "dispatch_deploys",
       "dispatch_merge_bot_shadow",
+      "dispatch_merge_bot_staging",
       "dispatch_results",
       "dispatch_artifact",
       "dispatch_artifact_delete",
@@ -1174,8 +1180,6 @@ describe("dispatchToolSpecs", () => {
       { issue: "DSP-1", parent: "DSP-2" },
       { issue: "DSP-1", parent: null },
       { issue: "DSP-1", parent: "" },
-      { issue: "DSP-1", blocked_by: ["DSP-2"] },
-      { issue: "DSP-1", blocked_by: [] },
       { issue: "DSP-1", advances: ["ship-the-daemon"] },
       { issue: "DSP-1", advances: [] },
       { issue: "DSP-1", components: { mode: "inherit" } },
@@ -1207,6 +1211,31 @@ describe("dispatchToolSpecs", () => {
     }
     expect(schema.safeParse({ issue: "DSP-1", repo: 42 }).success).toBe(false);
     expect(schema.safeParse({ issue: "DSP-1", before: 42 }).success).toBe(false);
+  });
+
+  test("dispatch_issue_update takes no blocked_by, and the blocker tools take one key to the bound", () => {
+    const update = schemaFor("dispatch_issue_update");
+    for (const blocked_by of [["DSP-2"], []]) {
+      const args = { issue: "DSP-1", blocked_by };
+      expect(update.safeParse(args).success, JSON.stringify(args)).toBe(false);
+    }
+    const keys = Array.from({ length: MAX_ISSUE_BLOCKERS }, (_, index) => `DSP-${index + 2}`);
+    for (const name of ["dispatch_issue_blocker_add", "dispatch_issue_blocker_remove"] as const) {
+      const schema = schemaFor(name);
+      expect(schema.safeParse({ issue: "DSP-1", blocked_by: keys }).success, name).toBe(true);
+      for (const args of [
+        { issue: "DSP-1", blocked_by: [] },
+        { issue: "DSP-1", blocked_by: [...keys, "DSP-99"] },
+        { issue: "DSP-1", blocked_by: [""] },
+        { blocked_by: ["DSP-2"] },
+        { issue: "DSP-1", blocked_by: ["DSP-2"], status: "todo" },
+      ]) {
+        expect(schema.safeParse(args).success, `${name} ${JSON.stringify(args)}`).toBe(false);
+      }
+    }
+    const commands = ["dispatch issue blocker add", "dispatch issue blocker remove"];
+    expect(namesMissing(specFor("dispatch_issue_update").description, commands)).toEqual([]);
+    expect(namesMissing(argumentDescription("dispatch_issue", "blocked_by"), commands)).toEqual([]);
   });
 
   test("dispatch_issue_update takes one non-empty remove_external_link without additions or a close", () => {
@@ -2591,7 +2620,13 @@ describe("the bounds and refusals each tool states beside its arguments", () => 
     ["dispatch_issue", "advances", [`Max:${MAX_ISSUE_ADVANCES}`], ["Min:1"]],
     ["dispatch_issue_update", "advances", [`Max:${MAX_ISSUE_ADVANCES}`], ["Min:1"]],
     ["dispatch_issue", "blocked_by", [`Max:${MAX_ISSUE_BLOCKERS}`], ["Min:1"]],
-    ["dispatch_issue_update", "blocked_by", [`Max:${MAX_ISSUE_BLOCKERS}`], ["Min:1"]],
+    ["dispatch_issue_blocker_add", "blocked_by", ["Min:1", `Max:${MAX_ISSUE_BLOCKERS}`], ["Min:1"]],
+    [
+      "dispatch_issue_blocker_remove",
+      "blocked_by",
+      ["Min:1", `Max:${MAX_ISSUE_BLOCKERS}`],
+      ["Min:1"],
+    ],
     ["dispatch_issue", "labels", [`Max:${MAX_ISSUE_LABELS}`], ["Min:1", `Max:${ISSUE_LABEL_MAX}`]],
     [
       "dispatch_issue_update",

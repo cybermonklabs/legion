@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"slices"
 	"strconv"
@@ -27,6 +28,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/pgdsn"
 )
+
+// Endpoint identifies the server adminURL names, without its credentials or database.
+// A Unix socket server is identified by its socket directory and port.
+func Endpoint(adminURL string) string {
+	config, err := pgconn.ParseConfig(adminURL)
+	if err != nil || config.Host == "" {
+		return ""
+	}
+	return net.JoinHostPort(config.Host, strconv.FormatUint(uint64(config.Port), 10))
+}
 
 // DatabaseOn creates a database of this test's own on the server adminURL names, drops it when the
 // test ends, and returns a URL of that database with each of set added (DatabaseURL: adminURL with

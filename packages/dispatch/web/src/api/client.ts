@@ -286,7 +286,9 @@ const readsAsks: RequestInit = { headers: [[DISPATCH_ASKS_HEADER, "1"]] };
 /** How many references one `getReferenceTargets` may name: `REFERENCE_TARGETS_MAX`, the literal in
  *  `@legion/contracts` that is generated into Go and that the server reads as its own cap
  *  (`referenceTargetsMax` in `packages/envoy/internal/dispatch/api/reference_targets.go`). Past
- *  it the read is refused `400 CAP_EXCEEDED`, so a caller holding more reads them in batches. */
+ *  it the read is refused `400 CAP_EXCEEDED`, so a caller holding more reads them in batches.
+ *  `getReferenceReads` takes the same cap, as does its route, and its batches keep the query
+ *  budget below too (`fullBatches` in `features/refs/reference-reads-together.ts`). */
 export { REFERENCE_TARGETS_MAX };
 
 /** The budget, in characters of query string, that the batches of `referenceTargetsQuery` keep
@@ -1052,13 +1054,20 @@ function artifactUploadBody(
   return form;
 }
 
-/** The wait `Retry-After` names, in milliseconds: its delta-seconds form, which is the one
- *  Dispatch sends. An HTTP-date (Dispatch never sends one) or any other value is no delay. */
-function retryAfterMs(response: Response): number | undefined {
-  const retryAfter = response.headers.get("Retry-After")?.trim();
+/** The wait a `Retry-After` value names, in milliseconds: its delta-seconds form, which is the
+ *  one Dispatch sends. An HTTP-date (Dispatch never sends one), any other value or none is no
+ *  delay. A member of a read of several records carries its single read's value as
+ *  `retry_after`, read here too (`features/refs/reference-reads-together.ts`). */
+export function retryAfterDelayMs(value: string | null | undefined): number | undefined {
+  const retryAfter = value?.trim();
   return retryAfter !== undefined && /^\d+$/.test(retryAfter)
     ? Number(retryAfter) * 1_000
     : undefined;
+}
+
+/** The wait a response's `Retry-After` names (`retryAfterDelayMs`). */
+function retryAfterMs(response: Response): number | undefined {
+  return retryAfterDelayMs(response.headers.get("Retry-After"));
 }
 
 async function errorFrom(response: Response): Promise<ApiError> {
@@ -1806,8 +1815,33 @@ export class DispatchApiClient {
     return this.read("/api/v1/priorities/{id}/history", { id });
   }
 
-  getInbox(project?: string) {
-    return this.read("/api/v1/inbox", {}, { project });
+  /** `GET /api/v1/inbox`: every open ask the caller's Inbox lists, unpaged. The Inbox page and its
+   *  drawer read it (`inboxQuery`) and no other surface does: a count reads the count reads
+   *  below. */
+  getInbox() {
+    return this.read("/api/v1/inbox", {});
+  }
+
+  /** `GET /api/v1/me/asks/waiting-count`: how many open asks wait on the caller, by the rule
+   *  `waitingOnYou` applies to the Inbox's rows, and no ask row: the asks part of the Inbox
+   *  number (`useInboxCount`). Needs the `person` scope, like the Inbox itself. */
+  getAsksWaitingCount() {
+    return this.read("/api/v1/me/asks/waiting-count", {});
+  }
+
+  /** `GET /api/v1/projects/{key}/asks/waiting-count`: the same count over one project's asks,
+   *  which the project page's Blocked on you draws. A project that does not exist is 404
+   *  `PROJECT_NOT_FOUND`. Needs the `person` scope. */
+  getProjectAsksWaitingCount(key: string) {
+    return this.read("/api/v1/projects/{key}/asks/waiting-count", { key });
+  }
+
+  /** `GET /api/v1/me/asks/by-session`: for each session that wrote an ask the Inbox lists, its
+   *  asks waiting on the caller, its asks whose turn is the agent's and the keys of the issues
+   *  its asks are on, ordered by session id, and no ask row: what the Agents page and a machine
+   *  page count per session. Needs the `person` scope. */
+  getSessionAskCounts() {
+    return this.read("/api/v1/me/asks/by-session", {});
   }
 
   /** `PUT /api/v1/me/asks/{id}/snooze`: fold this inbox row away for the caller until
@@ -1831,8 +1865,24 @@ export class DispatchApiClient {
     return this.send(askHandOnRequest(id, askedOf), bounds);
   }
 
+  /** `GET /api/v1/agents`: every session the Envoy listener lists, each with what the Agents page,
+   *  the machines' pages and the pickers draw. Only a reader of every session reads it, and only
+   *  while it is open (`useAgentRows` in `features/refs/agent-registry.ts`). */
   listAgents() {
     return this.read("/api/v1/agents", {});
+  }
+
+  /** `GET /api/v1/agents/states`: the state of each session `sessions` names and of the session
+   *  holding each role `roles` names, one `id=` and one `role=` per value, 1 to 100 values in
+   *  all, ordered by session id. A live session's `last_seen` is null, so a heartbeat changes no
+   *  answer. `features/refs/agent-registry.ts` asks it in chunks of the page's values. */
+  async listAgentStates(sessions: readonly string[], roles: readonly string[]) {
+    const page = await this.read(
+      "/api/v1/agents/states",
+      {},
+      { id: [...sessions], role: [...roles] }
+    );
+    return page.items ?? [];
   }
 
   /** `GET /api/v1/agents/known`: which of `sessions` Dispatch holds any record of - listed in its
@@ -2510,6 +2560,16 @@ export class DispatchApiClient {
    *  past that the server answers `400 CAP_EXCEEDED`. */
   getReferenceTargets(refs: readonly string[]) {
     return this.read("/api/v1/reference-targets", {}, { ref: [...refs] });
+  }
+
+  /** The single reads of several records in one request (`GET /api/v1/reference-reads`): `reads`
+   *  names each single read by the path and query this client sends it at (`routeUrl`), and the
+   *  answer holds one member per read, in order, each the status and the JSON body that single
+   *  read's route answers this caller, its refusal included. At most `REFERENCE_TARGETS_MAX`
+   *  reads: past that the server answers `400 CAP_EXCEEDED`. A page reads its references through
+   *  it in batches that keep both bounds (`features/refs/reference-reads-together.ts`). */
+  getReferenceReads(reads: readonly string[]) {
+    return this.read("/api/v1/reference-reads", {}, { read: [...reads] });
   }
 
   /** The edges at a node; `kind` keeps those of one kind - `part_of` lists a document's blocks,

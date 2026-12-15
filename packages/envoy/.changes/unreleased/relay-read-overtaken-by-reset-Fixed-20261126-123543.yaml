@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   Dispatch's event stream relay no longer publishes a reset event log's rows as the events after
-  the ones it published. A reset of the log (the browser suite's e2e/seed.ts deletes it and
+  the ones it published. A reset of the log (the browser suite's e2e/reset.ts deletes it and
   restarts its ids between scenarios; `truncate events restart identity` does the same) could
   commit between a read's reset check and its page of the log, or before a gap re-read, which skips
   that check. Once the new log held rows above the old cursor, the page read them. The relay

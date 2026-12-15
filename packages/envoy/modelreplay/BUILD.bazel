@@ -31,7 +31,6 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":modelreplay"],
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     tags = ["daily-compare"],  # keep
     tools = ["quint"],  # keep
     deps = [

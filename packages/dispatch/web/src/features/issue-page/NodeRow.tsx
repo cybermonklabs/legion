@@ -10,7 +10,6 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-
 import type { Artifact } from "../../api/types";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
@@ -42,6 +41,7 @@ import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { namesBlockByLine, useKnownReferences } from "../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../refs/routes";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { agentRoleWord } from "./agent-role";
 import { type Clamp, clampRedrawn, sameClamp, watchClamp } from "./clamp-measurer";
@@ -770,7 +770,7 @@ export function RowMargin({
   const stateGlyph = node.state === undefined ? undefined : stateGlyphs[node.type]?.[node.state];
   const time = node.at === undefined ? "" : shortDay(node.at);
   const authored = author.kind !== "unknown";
-  const agentText = useAgentText();
+  const agentText = useAgentText(node, context);
   if (node.child !== undefined) {
     // A child issue's tag is its key, a link to its own page; its row names no author, no time
     // and no state, which its facts after its title say (ruling 5, the prototype's `.kr`).
@@ -929,6 +929,7 @@ export function NodeOptions({
             <span className="min-w-0 break-words">
               <span {...authorText}>
                 <MarkdownBody
+                  taskComments={WHOLE_TEXT}
                   markdown={option.label}
                   source={node.source}
                   surface="ask-option-text"
@@ -942,6 +943,7 @@ export function NodeOptions({
                   <span {...pageChrome}> — </span>
                   <span {...authorText}>
                     <MarkdownBody
+                      taskComments={WHOLE_TEXT}
                       markdown={option.description}
                       source={node.source}
                       surface="ask-option-text"
@@ -1198,6 +1200,7 @@ function AnswerChoices({
           {...authorText}
         >
           <MarkdownBody
+            taskComments={WHOLE_TEXT}
             markdown={option}
             source={source}
             surface="answers-chosen-options"
@@ -1320,7 +1323,7 @@ function NodeReference({
   // A post by its citation, its actors named by the page's rule as its row names them, and a
   // deleted one's deleted line beside it. Each is cut on its own by the chip's word rule, never by
   // a block's first-line rule: a citation names a post and is no block's prose.
-  const { author } = useAgentText();
+  const { author } = useAgentText(chip, cited.get(chip.ref), ambiguous, gone, blockLine);
   const actors = { author, label: author };
   const deleted = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
   const citation =
@@ -1364,7 +1367,7 @@ function NodeReference({
       ? undefined
       : address,
     undefined,
-    { issue, surface: "node-row-chip" }
+    { issue, surface: "node-row-chip", taskComments: WHOLE_TEXT }
   );
   // Named only where the projection wrote its target's name in place of the address, which a
   // chip never draws (`MarkdownHeadline.named`).

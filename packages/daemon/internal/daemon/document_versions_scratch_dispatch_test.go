@@ -233,7 +233,9 @@ func emptyMarkdownUpload(t *testing.T) ([]byte, string) {
 // version 2.
 func convertPlanFile(t *testing.T, baseURL, issueKey, plan, contentType string, body []byte) {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodPost, baseURL+"/api/v1/issues/"+issueKey+"/artifacts", bytes.NewReader(body))
+	replies, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(replies, http.MethodPost, baseURL+"/api/v1/issues/"+issueKey+"/artifacts", bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("seed: build the upload onto %s: %v", issueKey, err)
 	}
@@ -269,7 +271,9 @@ func convertPlanFile(t *testing.T, baseURL, issueKey, plan, contentType string, 
 // Dispatch d as its agent token, as Dispatch answers it: the status, the headers and the body.
 func scratchVersionAnswer(t *testing.T, d *scratchDispatch, artifactID string, number int) (int, http.Header, []byte) {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/api/v1/artifacts/%s/versions/%d", d.base, artifactID, number), nil)
+	replies, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(replies, http.MethodGet, fmt.Sprintf("%s/api/v1/artifacts/%s/versions/%d", d.base, artifactID, number), nil)
 	if err != nil {
 		t.Fatalf("build the read of version %d of %s: %v", number, artifactID, err)
 	}

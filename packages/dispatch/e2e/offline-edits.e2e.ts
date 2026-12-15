@@ -75,6 +75,9 @@ async function waitForPersistedTyping(
     .toBeGreaterThanOrEqual(text.length);
 }
 
+// SLOW(>=2s): it makes two document loads with a Yjs sync each: it severs the socket, types and
+// polls IndexedDB until it holds the typing, reloads, then polls the server's text until the edit
+// lands.
 // @webkit @firefox: IndexedDB-backed recovery, here an edit the store holds across a reload.
 test("an edit typed while the document transport is down survives a reload @webkit @firefox", async ({
   browser,
@@ -87,6 +90,8 @@ test("an edit typed while the document transport is down survives a reload @webk
     const transport = await documentTransport(page);
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(connectedDot(page)).toHaveText("connected");
+    // The editor is drawn only once the socket has synced: severed before that, it never is.
+    await expect(documentEditor(page)).toBeVisible();
 
     transport.hold();
     await transport.sever();
@@ -119,6 +124,8 @@ test("unsent edits are named, then cleared after acknowledgement and a connected
     await page.clock.install();
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(connectedDot(page)).toHaveText("connected");
+    // The editor is drawn only once the socket has synced: severed before that, it never is.
+    await expect(documentEditor(page)).toBeVisible();
 
     transport.hold();
     await transport.sever();
@@ -158,9 +165,13 @@ test("two disconnected tabs restore each browser-held edit once @webkit @firefox
       firstPage.goto(`/issues/${issue.key}/spec`),
       secondPage.goto(`/issues/${issue.key}/spec`),
     ]);
+    // The dot reads connected once a socket opens, and each editor is drawn only once its socket
+    // has synced and been admitted: a tab severed before that never draws one to type in.
     await Promise.all([
       expect(connectedDot(firstPage)).toHaveText("connected"),
       expect(connectedDot(secondPage)).toHaveText("connected"),
+      expect(documentEditor(firstPage)).toBeVisible(),
+      expect(documentEditor(secondPage)).toBeVisible(),
     ]);
 
     firstTransport.hold();
@@ -203,6 +214,8 @@ test("read-only admission preserves edits until a later read-write reload @pr", 
     const transport = await documentTransport(page);
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(connectedDot(page)).toHaveText("connected");
+    // The editor is drawn only once the socket has synced: severed before that, it never is.
+    await expect(documentEditor(page)).toBeVisible();
 
     transport.hold();
     await transport.sever();

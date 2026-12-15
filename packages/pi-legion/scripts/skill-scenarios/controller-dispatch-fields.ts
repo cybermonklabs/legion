@@ -33,7 +33,7 @@ const BODY = exclusions(
     "routing or membership",
   ],
   [
-    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] parent project project.[]",
+    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[]",
     "references to other records",
   ],
   [
@@ -259,6 +259,20 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/_test/artifacts/{id}/hold-persistence"],
     ]),
     fields: exclusions(["duration", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/artifacts/{id}/_test/block-cut"],
+      ["POST", "/api/v2/_test/artifacts/{id}/block-cut"],
+    ]),
+    fields: exclusions(["block_id excerpt text", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/artifacts/{id}/_test/stored-version"],
+      ["POST", "/api/v2/_test/artifacts/{id}/stored-version"],
+    ]),
+    fields: exclusions(["markdown task_progress yjs_update_v1_b64", "test-only control input"]),
   },
   {
     match: routes([

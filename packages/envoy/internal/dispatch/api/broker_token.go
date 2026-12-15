@@ -105,6 +105,12 @@ var brokerSignInApproveScopes = []string{model.ScopePerson, model.ScopeApprove}
 // it: every daemon's credential shares this one slice.
 var daemonTokenScopes = []string{model.ScopeLegionStatus}
 
+// issueCreateScopes is the scopes of a marked project controller's own broker token:
+// model.ScopeIssueCreate alone. It is a slice of its own, as brokerPersonScopes is, so no request
+// allocates one and nothing appends to another credential's scopes. Read it, never write it:
+// every marked controller's credential shares this one slice.
+var issueCreateScopes = []string{model.ScopeIssueCreate}
+
 // brokerTokenActor authenticates a caller presenting an access token the secrets broker issued,
 // under the DPoP scheme: the broker is asked whether the token is live and the caller is held to
 // the key that token is bound to (internal/ciphertoken). A verified caller is the session the
@@ -154,7 +160,8 @@ var daemonTokenScopes = []string{model.ScopeLegionStatus}
 // and on GET /ws/live, ahead of the scope gate, the sign-in check, an account entry's write as its
 // account and everything else the route does. A token that carries a cut is answered as of its
 // cut on every read of kind answers (asOfGate); GET /api/v1/whoami and GET /api/v2/me name the cut
-// (asOfCaller), and caller-introspection routes answer with no cut. Every other read and GET
+// (asOfCaller), caller-introspection routes answer with no cut, and the reads of several records
+// (asOfMemberReads) leave each single read's own layers to answer it. Every other read and GET
 // /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. On a read it serves, it is the session it names,
 // reading as that session does.
 //
@@ -296,6 +303,13 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// the test for the one project the token may write (actor.Project, below), for a named token
 	// or a results token, so the scope and project checks cannot drift apart. A results token
 	// never holds legion-status.
+	//
+	// A token scoped to one project whose answer holds issue-create gets issueCreateScopes alone.
+	// The broker grants it only to an account entry marked by
+	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS. A named token that names no project, including the
+	// shared public-session account's token, gets no scope because oneProject is false. The
+	// broker never grants issue-create beside legion-status; an answer that held both would get
+	// daemonTokenScopes alone, since that case comes first below.
 	oneProject := (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
 	var scopes []string
 	switch {
@@ -312,6 +326,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		scopes = brokerPersonScopes
 	case caller.LegionStatus && oneProject:
 		scopes = daemonTokenScopes
+	case caller.IssueCreate && oneProject:
+		scopes = issueCreateScopes
 	}
 	actor := model.Actor{
 		Kind: "session",
@@ -353,8 +369,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	}
 	// Only a token an operator's entry mapped to one project names that project, and a job's
 	// named token, whose entry names one project, names it the same way, so the project check
-	// judges the two alike. Such a token writes every project's objects that a token naming no
-	// project may write. The one exception is a private project it does not name
+	// judges the two alike. Such a token cannot reach a private project it does not name
 	// (access.CredentialCovers). A target that resolves to no project or to nothing is still
 	// refused it (withinProjectScope). A named token naming none (the shared public-session
 	// account's, and an account entry's naming no person) writes wherever Dispatch's own rules let

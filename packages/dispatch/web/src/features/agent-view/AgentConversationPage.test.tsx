@@ -44,7 +44,6 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
-
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import {
@@ -54,6 +53,7 @@ import {
   installFakeLiveSockets,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { answerAgentMessages, answerAgentStates, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
@@ -229,23 +229,18 @@ function mockDispatch({
   putAgentState,
 }: {
   agentState: UserAgentStates;
-  /** The live sessions, or an Error the agent registry read rejects with. */
+  /** The live sessions, or an Error the agent registry's reads reject with. */
   agents: Agent[] | Error;
   messages: () => AgentConversationRead[] | Promise<AgentConversationRead[]>;
   putAgentState: Mock<typeof api.putAgentState>;
 }): void {
-  const listAgents = spyOn(api, "listAgents");
-  if (agents instanceof Error) {
-    listAgents.mockRejectedValue(agents);
-  } else {
-    listAgents.mockResolvedValue(agents);
-  }
+  const { listAgentStates, listAgents } = answerRegistry(agents);
   spies.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
     listAgents,
+    listAgentStates,
     spyOn(api, "listAgentMessages").mockImplementation(async () => messages()),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState),
-    spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     putAgentState
@@ -1161,17 +1156,13 @@ describe("Stop", () => {
   });
 });
 
-/** The agent registry's next read, as the shell's poller makes it every 15 s: `agents` the live
- *  sessions it lists, or the Error it fails with. */
 async function nextRegistryRead(queryClient: QueryClient, agents: Agent[] | Error): Promise<void> {
-  const listAgents = api.listAgents as Mock<typeof api.listAgents>;
-  if (agents instanceof Error) {
-    listAgents.mockRejectedValue(agents);
-  } else {
-    listAgents.mockResolvedValue(agents);
-  }
+  answerRegistry(agents, {
+    listAgentStates: api.listAgentStates as Mock<typeof api.listAgentStates>,
+    listAgents: api.listAgents as Mock<typeof api.listAgents>,
+  });
   await act(async () => {
-    await queryClient.refetchQueries({ exact: true, queryKey: ["agents"] });
+    await queryClient.refetchQueries({ queryKey: ["agent-states"] });
   });
 }
 
@@ -4934,6 +4925,68 @@ test("Enter sends while the session is mid-turn", async () => {
       { body: "stop after this file", delivery: "steer" },
       keyedAttempt,
       DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+    ])
+  );
+});
+
+// Send sends the message as written, so an opening indent stays indented code; a box of
+// whitespace alone sends nothing.
+test("Send carries a message that opens with indented code with its indent, and whitespace alone sends nothing", async () => {
+  const user = userEvent.setup();
+  const createAgentMessage = acceptSends();
+  renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+  const input = await modeSettled("steer");
+
+  await type(user, input, " \n\t\n ");
+  await user.click(sendButton());
+  await type(user, input, "\n    code\n1) b  \n");
+  await user.click(sendButton());
+  await waitFor(() =>
+    expect(sentAttempts(createAgentMessage)).toEqual([
+      [
+        SESSION,
+        { body: "\n    code\n1) b  \n", delivery: "steer" },
+        keyedAttempt,
+        DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+      ],
+    ])
+  );
+});
+
+// The session's host runs a `/` command or a `!` shell command only from the start of the body,
+// so a message that opens with one after whitespace goes trimmed, and still acts as that command.
+test("Send carries a command or a shell command that opens after whitespace without the whitespace", async () => {
+  const user = userEvent.setup();
+  const createAgentMessage = acceptSends();
+  renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+  const input = await modeSettled("steer");
+
+  await type(user, input, " /compact");
+  await user.click(sendButton());
+  await type(user, input, " !ls");
+  await user.click(sendButton());
+  await waitFor(() =>
+    expect(sentAttempts(createAgentMessage)).toEqual([
+      [
+        SESSION,
+        { body: "/compact", delivery: "steer" },
+        keyedAttempt,
+        DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+      ],
+      [
+        SESSION,
+        { body: "!ls", delivery: "steer" },
+        keyedAttempt,
+        DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+      ],
     ])
   );
 });

@@ -16,6 +16,7 @@ import (
 // and the same line for a move of one it does not. A field the daemon's block gains, as it gained
 // `p0Holders`, fails here until it is named on one side.
 func TestSameLineComparesTheFieldsTheLineReads(t *testing.T) {
+	t.Parallel()
 	capOf := func(slots int) *int { return &slots }
 	block := Admission{
 		Cap: capOf(3), P0Holders: capOf(1), Active: []string{"A-1"}, Trees: []string{"A-1"},

@@ -24,7 +24,8 @@ import (
 // holds no prompt at all, and one launched with any other text, are neither arm's, so the run
 // must stop rather than count that pane's outcome for the base arm: a base run judged on a pane
 // with another prompt would make the control bite for a reason the prompts under test do not
-// give. A file that opens with the base commit's own role text is the base arm's, and passes.
+// give. A file that opens with the base commit's own role text is the base arm's, and passes; one
+// that opens with the head's role text is the head arm's, and fails.
 //
 // checkArm ends the run through its testing.T, so each case runs it in a child of this test
 // binary and reads whether that child failed.
@@ -34,6 +35,9 @@ func TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText(t *testing.T) {
 		runPromptFileChild(t)
 		return
 	}
+	// head is the head arm's reviewer role text, as the run composes it from this checkout
+	// (sessionsRun.roleText).
+	head := roleProofText(t, roleProofComposer(t), claim.RoleReviewer, false)
 	for _, tc := range []struct {
 		name string
 		// prompt is the text the pane's prompt file holds, from the role text the base checkout
@@ -45,6 +49,7 @@ func TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText(t *testing.T) {
 		{"a file holding only whitespace", func(string) string { return "\n\n" }, true},
 		{"a file holding another role text", func(string) string { return "# Another reviewer\n\nReview the pull request.\n" }, true},
 		{"a file holding the base commit's role text", func(text string) string { return text + "\n\nYou are the reviewer of AS0001-2." }, false},
+		{"a file holding the head's role text", func(string) string { return head + "\n\nYou are the reviewer of AS0001-2." }, true},
 	} {
 		for _, layout := range []string{"", "legacy"} {
 			t.Run(tc.name+"/"+layout, func(t *testing.T) {
@@ -53,8 +58,8 @@ func TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText(t *testing.T) {
 				if err := os.WriteFile(file, []byte(tc.prompt(writeBaseRoleText(t, dir, layout))), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				child := exec.Command(os.Args[0], "-test.run", "^TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText$", "-test.count=1")
-				child.Env = append(os.Environ(), promptFileChildEnv+"="+dir)
+				evidence := t.TempDir()
+				child := promptFileChildCommand(dir, append(os.Environ(), stepModelsEvidenceEnv+"="+evidence))
 				out, err := child.CombinedOutput()
 				if failed := err != nil; failed != tc.fails {
 					t.Fatalf("the base arm's check of a pane launched with %s failed %t, want %t; the child said:\n%s", tc.name, failed, tc.fails, out)
@@ -65,6 +70,13 @@ func TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText(t *testing.T) {
 }
 
 const promptFileChildEnv = "APPROVED_VERSION_NEWS_PROMPT_FILE_CHILD"
+
+// The child checks one pane, not the outer chain that must write passed.txt.
+func promptFileChildCommand(directory string, environ []string) *exec.Cmd {
+	child := exec.Command(os.Args[0], "-test.run", "^TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText$", "-test.count=1")
+	child.Env = append(environ, promptFileChildEnv+"="+directory, stepModelsEvidenceEnv+"=")
+	return child
+}
 
 // promptFileParts gives each part of the base reviewer's legacy composition a distinct text.
 var promptFileParts = map[string]string{

@@ -153,7 +153,7 @@ import {
   sleep,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
-import type { MergeBotShadowV2 } from "@legion/contracts/dispatch-api-v2";
+import type { MergeBotShadowV2, MergeBotStagingsV2 } from "@legion/contracts/dispatch-api-v2";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
@@ -166,7 +166,7 @@ import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
-import { rowStores, WRITE_ROWS } from "./dispatch-write-rows";
+import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
 import { LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
@@ -1983,6 +1983,12 @@ export interface DispatchClientOptions {
   readonly onRunWait?: ((wait: DispatchRunWait) => void) | undefined;
 }
 
+/** The members of `PATCH /api/v1/issues/{key}` that add and remove blocked-by links of the issue,
+ *  each a list of issue keys Dispatch merges into the links the issue holds when the write commits
+ *  (`dispatch issue blocker add` and `dispatch issue blocker remove`). A Dispatch older than them
+ *  ignores both, and its answer then carries no `needs_change` (`WRITE_ROWS.updateIssue`). */
+export type IssueNeedsMember = "needs_add" | "needs_remove";
+
 /**
  * JSON HTTP client for Dispatch's native-tool API. Reads, PUTs, DELETEs and `sendRoute`'s write
  * go through `#send` with no key, and one is sent again only after an answer Dispatch asks the
@@ -2351,12 +2357,13 @@ export class DispatchClient {
     );
   }
 
-  /** `PATCH /api/v1/issues/{key}`: the server replaces every field the body names. A call that
-   *  writes `components` reads them back, so its answer is held to the row that requires them. */
+  /** `PATCH /api/v1/issues/{key}`: the server replaces every field the body names, and merges the
+   *  keys of `needs_add` and `needs_remove` into the issue's links. A call that writes
+   *  `components` reads them back, so its answer is held to the row that requires them. */
   async updateIssue(
     issue: string,
     input: UpdateIssueInput
-  ): Promise<WithWriteRecipients<Advised<Issue>>> {
+  ): Promise<WithWriteRecipients<Advised<Issue>> & IssueNeedsAnswer> {
     return this.#write(
       "PATCH",
       ["api", "v1", "issues", await this.#resolveIssue(issue)],
@@ -3051,6 +3058,11 @@ export class DispatchClient {
    *  /api/v2 alone. */
   async mergeBotShadow(repo: string, day: string): Promise<MergeBotShadowV2> {
     return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
+  }
+
+  /** Stagings begun on one UTC day, including unsent pushes and issue departures. */
+  async mergeBotStaging(repo: string, day: string): Promise<MergeBotStagingsV2> {
+    return this.#json("GET", ["api", "v2", "merge-bot", "staging"], undefined, { repo, day });
   }
 
   /**

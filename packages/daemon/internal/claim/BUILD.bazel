@@ -7,12 +7,14 @@ go_library(
         "branch.go",
         "claim.go",
         "sessionwork.go",
+        "slotvolume.go",
         "token.go",
         "tree.go",
         "wire.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/claim",
     visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/fault"],
 )
 
 go_test(
@@ -30,6 +32,8 @@ go_test(
         "//packages/contracts:fixtures/project-tokens.json",  # keep
         "//packages/envoy/internal/contracts:generated.go",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":claim"],
+    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
 )

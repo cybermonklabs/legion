@@ -49,7 +49,6 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 		DispatchURL: "http://127.0.0.1:18766", DispatchTokenFile: "/state/secrets/" + runtime.DispatchTokenFileName,
 		GHOwnersDir: runtime.GHConfigDir("/state", spec.Claim), GHDefault: "acme", GH: "/usr/bin/gh",
 		LeakCheckManifestSHA256: strings.Repeat("5e", 32),
-		GitHubSessionRESTBudget: 731,
 	}
 	pairs := panePairs(spec, in, secretFiles("/state", spec))
 	told := map[string]string{}
@@ -62,9 +61,6 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 	}
 	if value, ok := told["LEGION_SLACK_CHANNELS"]; !ok || value != "" {
 		t.Errorf("LEGION_SLACK_CHANNELS = %q (set %v), want it set and empty", value, ok)
-	}
-	if got := told[ghconfig.SessionRESTBudgetVariable]; got != "731" {
-		t.Errorf("%s = %q, want 731", ghconfig.SessionRESTBudgetVariable, got)
 	}
 	want := map[string]bool{}
 	for name := range runtimeOwned {
@@ -131,18 +127,18 @@ func TestTheControllerWorksInADirectoryAndAWindowOfItsOwn(t *testing.T) {
 func TestAControllerWithNoGitHubOwnerRunsWithGhActingAsNobody(t *testing.T) {
 	ctx := context.Background()
 	var logs strings.Builder
-	noOwner := func(_ context.Context, role claim.Role, _ ghrepo.Repository) (ghconfig.Bundle, error) {
+	noOwner := func(_ context.Context, _ string, role claim.Role, _ ghrepo.Repository) (ghconfig.Bundle, error) {
 		return ghconfig.Bundle{}, fmt.Errorf("the review App for %s: %w", role, runtime.ErrNoGitHubOwner)
 	}
 	f := newFakeServerRuntimeWith(t, noOwner, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
 		func(o *Options) {
 			o.ControllerCredential = func(context.Context, string) (ghconfig.Bundle, error) {
-				return noOwner(ctx, claim.RoleController, ghrepo.Repository{})
+				return noOwner(ctx, "", claim.RoleController, ghrepo.Repository{})
 			}
 		})
 	spec := controllerSpec(t, "omp")
 	root := runtime.GHConfigDir(f.stateDir, spec.Claim)
-	stale, _ := staticCredential(ctx, claim.RoleController, ghrepo.MustParse("acme/widgets"))
+	stale, _ := staticCredential(ctx, "", claim.RoleController, ghrepo.MustParse("acme/widgets"))
 	if _, err := ghconfig.WriteBundle(root, stale, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}

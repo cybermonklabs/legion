@@ -7,10 +7,13 @@ import type { Subprocess } from "bun";
 import { z } from "zod";
 
 // Destructured: claude-envoy's typecheck, which compiles this file, forbids `process.env.X`.
-// LEGION_ENVOY_STACK_BIN names an absolute directory holding natsd, fixturebuckets and listener
-// built from this checkout. The stall job links them once before its Bazel step, which passes the
-// directory to each target it runs (--test_env=LEGION_ENVOY_STACK_BIN). Each stack uses those
-// binaries without running Go, so none links them beside rows that read real clocks.
+// LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding natsd,
+// fixturebuckets and listener built from this checkout (`go build -o <dir>/
+// ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener` in
+// packages/envoy): each stack uses those three binaries without running Go. In CI the test-arm64
+// leg's prepare step (.github/scripts/ci-leg.sh prepare) builds the three once, before any test
+// runs, and passes LEGION_ENVOY_STACK_BIN, their directory, to the targets that inherit it, so no
+// suite links them beside rows that read real clocks.
 const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
 
 /**
@@ -55,15 +58,14 @@ export interface EnvoyStack {
  * that makes the directory where it is called, and Bun evaluates an imported module once per
  * process, so a hook here would take the scope of whichever test file imported this one first.
  *
- * The `afterAll` hands the directory to a removal in a process of its own and does not wait for it
- * (`removeInBackground`): the directory can hold the stack's built binaries, and on a slow disk their
- * removal can outlast Bun's default hook limit of 5 s, which Bun reports as a hook that timed out
- * and a failed file. So no removal of it runs under a time limit of the runner. The hook is
- * registered at module scope so that it runs after every `describe` of the file has stopped the
- * processes writing into the directory.
+ * The `afterAll` waits for the removal, so the directory is gone before the `bun test` process
+ * ends (`temporaryDirectory` says why that matters). Bun gives the hook no time limit, and a file
+ * that states none through `fileLimit` gives the removal none either, so a slow disk's removal of
+ * the stack's built binaries fails no such file. The hook is registered at module scope so that it
+ * runs after every `describe` of the file has stopped the processes writing into the directory.
  */
 export function useEnvoyStackDirectory(): string {
-  return temporaryDirectory("envoy-stack", { removeInBackground: true });
+  return temporaryDirectory("envoy-stack");
 }
 
 /**

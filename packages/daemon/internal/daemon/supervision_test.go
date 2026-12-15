@@ -450,7 +450,8 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 // wall clock, or at when set, so a deadline the daemon names as a time is armed as an exact wait
 // from at; advance moves at, so a lease or a backoff the daemon measured from it lapses. A timer
 // armed for a moment (At) keeps that moment, which fireAt fires it by; fire matches it by the wait
-// from the clock's time at the arm.
+// from the clock's time at the arm. A machine tells it each timer's kind (supervise.KindClock),
+// which fireKind fires it by: two kinds can be armed for one wait or one moment.
 type heldClock struct {
 	mu     sync.Mutex
 	at     time.Time
@@ -462,8 +463,10 @@ type heldTimer struct {
 	after time.Duration
 	// moment is the time an At timer was armed for, zero for an AfterFunc one.
 	moment time.Time
-	f      func()
-	done   bool
+	// kind is the kind of a machine's timer (supervise.KindClock), "" for any other timer.
+	kind supervise.TimerKind
+	f    func()
+	done bool
 }
 
 func (c *heldClock) Now() time.Time {
@@ -510,17 +513,25 @@ func (c *heldClock) armed(after time.Duration) (live, total int) {
 func (c *heldClock) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 
 func (c *heldClock) AfterFunc(d time.Duration, f func()) supervise.Cancel {
+	return c.AfterFuncKind("", d, f)
+}
+
+func (c *heldClock) AfterFuncKind(kind supervise.TimerKind, d time.Duration, f func()) supervise.Cancel {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	timer := &heldTimer{clock: c, after: d, f: f}
+	timer := &heldTimer{clock: c, after: d, kind: kind, f: f}
 	c.timers = append(c.timers, timer)
 	return timer
 }
 
 func (c *heldClock) At(at time.Time, f func()) supervise.Cancel {
+	return c.AtKind("", at, f)
+}
+
+func (c *heldClock) AtKind(kind supervise.TimerKind, at time.Time, f func()) supervise.Cancel {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	timer := &heldTimer{clock: c, after: max(0, at.Sub(c.nowLocked())), moment: at, f: f}
+	timer := &heldTimer{clock: c, after: max(0, at.Sub(c.nowLocked())), moment: at, kind: kind, f: f}
 	c.timers = append(c.timers, timer)
 	return timer
 }
@@ -545,6 +556,24 @@ func (c *heldClock) fire(after time.Duration) int {
 // the arm made of it.
 func (c *heldClock) fireAt(at time.Time) int {
 	return c.run(func(timer *heldTimer) bool { return !timer.moment.IsZero() && timer.moment.Equal(at) })
+}
+
+// liveOfKind counts the timers of kind that have neither fired nor been stopped.
+func (c *heldClock) liveOfKind(kind supervise.TimerKind) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	live := 0
+	for _, timer := range c.timers {
+		if !timer.done && timer.kind == kind {
+			live++
+		}
+	}
+	return live
+}
+
+// fireKind is fire for the timers of kind, whatever wait or moment they were armed for.
+func (c *heldClock) fireKind(kind supervise.TimerKind) int {
+	return c.run(func(timer *heldTimer) bool { return timer.kind == kind })
 }
 
 // run runs, once each, every timer due matches that has neither fired nor been stopped, and
@@ -1356,6 +1385,10 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 		// no turn because the agent was busy carries both, and neither is dropped for the other.
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy}},
+		// The bridge's turn report number orders the result against the claim's reports; a result
+		// that loses it ends or counts the provider-error run as though it named none.
+		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Status: "completed", TurnSequence: 7},
+			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Status: "completed", TurnSequence: 7}},
 		{stream.LateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
 			Outcome: runtime.OutcomeAgentBusy},
 			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
@@ -1378,11 +1411,12 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 			t.Errorf("superviseEvent(%#v) = %#v, %v; want %#v", testCase.in, got, err, testCase.want)
 		}
 	}
-	// The pump takes two events itself and maps neither (pump). A Drained is no agent fact, and the
-	// pump puts it behind the claim's events. A FinalTotals is what a launch counted, which no
-	// machine decides on.
-	if sealed := streamEventTypes(t); len(sealed) != len(mapped)+2 || !slices.Contains(sealed, "Drained") || !slices.Contains(sealed, "FinalTotals") {
-		t.Fatalf("internal/stream seals %d event types %v; this test maps %d and the pump keeps Drained and FinalTotals — map the new one", len(sealed), sealed, len(mapped))
+	// The pump takes three events itself and maps none (pump). A Drained and a Passed are no agent
+	// fact: the pump puts a Drained behind the claim's events and closes a Passed. A FinalTotals is
+	// what a launch counted, which no machine decides on.
+	kept := []string{"Drained", "FinalTotals", "Passed"}
+	if sealed := streamEventTypes(t); len(sealed) != len(mapped)+len(kept) || slices.ContainsFunc(kept, func(name string) bool { return !slices.Contains(sealed, name) }) {
+		t.Fatalf("internal/stream seals %d event types %v; this test maps %d and the pump keeps %v — map the new one", len(sealed), sealed, len(mapped), kept)
 	}
 }
 
@@ -1518,6 +1552,53 @@ func TestRunRelaunchesAStaleAddressChargingNothing(t *testing.T) {
 	}
 	if c := d.claim(token); c.Budgets.LaunchFailures != 0 {
 		t.Errorf("the stale address was charged: %+v", c.Budgets)
+	}
+}
+
+// Every architect's addressing joins the models a role of its plan can name (ModelsFragment): the
+// deployment's listed models, each in the file's order, or the fragment of a deployment that lists
+// none. The fragment follows the rest of the addressing; a root architect's addressing then ends
+// with its design gate's line, then the project's production check, and a sub-architect's with the
+// production check alone. No other launch is told the models.
+func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := DesignGateFragment(config.DesignGateRootIssues.Steps())
+	addressing := func(models []string, issue string, role claim.Role) string {
+		t.Helper()
+		token, err := claim.NewToken("s1", issue, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, models: models,
+			designSteps: config.DesignGateRootIssues.Steps(), appOwners: noAppOwners}
+		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: issue, Tree: "S1-1", Role: role})
+		if err != nil {
+			t.Fatalf("the %s's spawn spec on %s: %v", role, issue, err)
+		}
+		return spec.Prompt.Addressing
+	}
+
+	root := addressing([]string{"m-one", "m-two"}, "S1-1", claim.RoleArchitect)
+	if want := " " + ModelsFragment([]string{"m-one", "m-two"}) + " " + gate + " " + ProductionCheckFragment(""); !strings.HasSuffix(root, want) {
+		t.Errorf("the root architect's addressing = %q, want it to end with %q: the models, then the design gate's line and the production check", root, want)
+	}
+	reversed := addressing([]string{"m-two", "m-one"}, "S1-2", claim.RoleArchitect)
+	if want := " " + ModelsFragment([]string{"m-two", "m-one"}) + " " + ProductionCheckFragment(""); !strings.HasSuffix(reversed, want) {
+		t.Errorf("a sub-architect's addressing under models [m-two m-one] = %q, want it to end with %q", reversed, want)
+	}
+	if two, one := strings.Index(reversed, "m-two"), strings.Index(reversed, "m-one"); two < 0 || one < two {
+		t.Errorf("a sub-architect's addressing under models [m-two m-one] = %q, want both models in the file's order", reversed)
+	}
+	if unlisted := addressing(nil, "S1-2", claim.RoleArchitect); !strings.Contains(unlisted, ModelsFragment(nil)) {
+		t.Errorf("an architect's addressing under a deployment that lists no model = %q, want it to hold %q", unlisted, ModelsFragment(nil))
+	}
+	tester := addressing([]string{"m-one", "m-two"}, "S1-2", claim.RoleTester)
+	if strings.Contains(tester, "m-one") || strings.Contains(tester, "m-two") || strings.Contains(tester, ModelsFragment(nil)) {
+		t.Errorf("a tester's addressing = %q, want no sentence of the models", tester)
 	}
 }
 

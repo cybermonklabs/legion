@@ -322,6 +322,7 @@ FORWARDED_FOR_INVALID 400 # #5550, a request from a trusted proxy whose X-Forwar
 INSERT_DOES_NOT_FIT 400 # #6307, a doc-edit insert lands inside its anchor's parent, and Markdown that parent cannot hold is refused
 INVALID_AS_OF 400 # #4639, read routes answer as they stood at a past time
 INVALID_ATTRIBUTE_VALUE 400 # #4193, a node state or visibility value not admitted by its attribute
+INVALID_CHECK_BRANCHES 400 # #6335, a check names the branches it belongs to
 INVALID_COMMENT 409 # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread
 INVALID_POINTER 400 # #4193, a pointer tuple at a node its type rule does not admit
 INVALID_REPOSITORY 400 # #4457, each project has an optional default repository, and Dispatch writes no repository mapping
@@ -368,6 +369,7 @@ SEARCH_RECORDS_WINDOW_OVER_24_HOURS 400 # INFRA-5536, a read of the search recor
 SEARCH_RECORD_NOT_FOUND 404 # INFRA-5536, the command bar records the hit a person opens from a search
 SEARCH_RECORD_NOT_YOURS 403 # INFRA-5536, the command bar records the hit a person opens from a search
 SEARCH_TIMEOUT 503 # #5293, search bounds each statement at 15 s
+SERVICE_CALLER_REQUIRED 403 # INFRA-7392, only a verified service-account token or a personless, projectless account entry's broker token reads the covered repositories
 SETTLE_NOT_PERMITTED 403 # #4193, only a person or the proposal's own author may settle a proposed node
 SPEC_FILES_REFUSED 409 # #4184, a CI run's token writes its project's results and nothing else
 SPEC_FORM 409 # #4179, refuse an approval request that breaks the form of The Spec

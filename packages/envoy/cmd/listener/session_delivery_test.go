@@ -63,6 +63,13 @@ func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, obse
 
 // newSessionConsumerRigOnHarness is newSessionConsumerRigWithConnections over harness, a delivery
 // harness its caller opened (newListenerDeliveryHarnessWith), and that harness's client.
+//
+// Its routes' bounds and its consumer calls' bounds are held (holdRouteBounds): a registration's
+// 3.5 s budget (sendRequestBudget) and each consumer call's bound would otherwise be armed on the
+// machine's clock, and the rows on this rig and the rigs built on it (the relay, edge,
+// known-session and sweep rigs) assert what the routes do, not how soon. A row that asserts one of
+// those bounds puts a clock of its own in rig.deps.clock and rig.deps.consumers.clock
+// (TestTheSessionConsumerRigsRegistrationOutlastsAStallPastItsBudget).
 func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarness, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption) *sessionConsumerRig {
 	t.Helper()
 	client := harness.client
@@ -84,10 +91,42 @@ func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarnes
 	delivery.relay = &recordingRelay{}
 	// Registered after t.Cleanup(delivery.close) above, so it runs before that close.
 	awaitConsumerDeletesAtEnd(t, delivery)
-	deps := &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "test-machine", harness.config.logger)
 	return &sessionConsumerRig{harness: harness, deps: deps, mux: mux, consumers: observer}
+}
+
+// A registration on the session-consumer rig that the machine stalls past its budget is answered
+// 200 and leaves the session its consumer, since the rig holds its routes' bounds
+// (newSessionConsumerRigOnHarness). The stall falls between the registration's consumer call and
+// its row write (afterRegisterFilter), and on the machine's clock it ends the budget there, which
+// answers 503. The budget is a tenth of a second, so the stall that outlasts it costs the row as
+// little.
+func TestTheSessionConsumerRigsRegistrationOutlastsAStallPastItsBudget(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_rig_stalled_past_budget"
+	const budget = 100 * time.Millisecond
+	rig := newSessionConsumerRig(t)
+	rig.deps.registrationBudget = budget
+	stalls := 0
+	var once sync.Once
+	rig.deps.consumers.afterRegisterFilter = func() {
+		// The budget was armed when the route took the request, before this hook, so a stall of
+		// the whole budget ends past it on the machine's clock.
+		once.Do(func() {
+			stalls++
+			time.Sleep(budget)
+		})
+	}
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	rig.deps.consumers.afterRegisterFilter = nil
+	if stalls == 0 {
+		t.Fatal("the registration ran no stall after its consumer call, so this row stalled nothing past the budget")
+	}
+	if filters := rig.filters(t, sessionID); len(filters) == 0 {
+		t.Fatalf("the registration answered 200 and %s has a consumer with no filter", sessionID)
+	}
 }
 
 // subscribeAnswer is what a test reads of a registration's answer.
@@ -927,14 +966,45 @@ func TestSessionConsumerRoleClaimKeepsConsumerDelivery(t *testing.T) {
 // never receives it after the heartbeat.
 func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T) {
 	t.Parallel()
+	roleClaimOverMissingRecord(t, false)
+}
+
+// A handover returns an earlier frame whose done reply has not yet been processed. Force that
+// state and check its redelivery precedes the message held during the missing record.
+func TestARoleClaimOverAMissingRecordReturnsAnUnacknowledgedEarlierFrame(t *testing.T) {
+	t.Parallel()
+	roleClaimOverMissingRecord(t, true)
+}
+
+func roleClaimOverMissingRecord(t *testing.T, holdFirst bool) {
 	rig := newRelayRig(t)
 	const sessionID = "ses_claim_over_missing"
 	agent := contracts.LegacyAgentSubject(sessionID)
-	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	answer := answerDone
+	if holdFirst {
+		first := true
+		answer = func(frame relayedFrame) []string {
+			if first {
+				first = false
+				return []string{relayReplyReceived}
+			}
+			return answerDone(frame)
+		}
+	}
+	standIn := startSessionStandIn(t, rig.url, sessionID, answer)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	// The relay is pulling: a message stored now reaches the session, which answers it.
 	first, firstSeq := rig.storeEvent(t, agent)
 	requireFrames(t, standIn.collect(t, 1, 5*time.Second), first)
+	if holdFirst {
+		// Receipt alone does not acknowledge the first frame. Keep it outstanding across the
+		// role-claim handover to force the at-least-once redelivery seen in CI.
+		awaitAckState(t, rig.consumers, sessionID, 1, 0)
+	} else {
+		// The stand-in's flush only puts done on the bus; it does not wait for the relay and
+		// consumer to process it. Settle it before the handover so only the later event is held.
+		awaitAcked(t, rig.consumers, sessionID, firstSeq)
+	}
 
 	// The record leaves the bucket with no delete marker, as the bucket's maximum age removes one
 	// (a purge of the key's subject on the bucket's stream, which a KV bucket's DenyDelete leaves
@@ -965,7 +1035,11 @@ func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T
 
 	sent, _ := rig.storeEvent(t, agent)
 	standIn.none(t, time.Second)
-	rig.awaitPending(t, sessionID, 1)
+	if holdFirst {
+		rig.awaitHeld(t, sessionID, 2)
+	} else {
+		rig.awaitPending(t, sessionID, 1)
+	}
 
 	// The heartbeat, carrying the resume point of the last frame the session received.
 	rig.subscribe(t, `{"session_id":"`+sessionID+`","self_subscribed":true,"topics":[],
@@ -973,7 +1047,11 @@ func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T
 	if entry := rig.entry(t, sessionID); entry.Delivery != session.DeliveryConsumer {
 		t.Fatalf("the heartbeat left the record %+v, want consumer delivery", entry)
 	}
-	requireFrames(t, standIn.collect(t, 1, 5*time.Second), sent)
+	if holdFirst {
+		requireFrames(t, standIn.collect(t, 2, 5*time.Second), first, sent)
+	} else {
+		requireFrames(t, standIn.collect(t, 1, 5*time.Second), sent)
+	}
 	standIn.none(t, time.Second)
 }
 

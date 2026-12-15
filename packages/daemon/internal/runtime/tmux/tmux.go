@@ -83,10 +83,11 @@ type Options struct {
 	DispatchURL       string
 	DispatchTokenFile string
 	// GitHubBundles is the daemon's source of a role's gh bundle (appauth.GitHubBundles): each call
-	// is a fresh memo (appauth.Bundles) of the bundles appauth.GitHubCredential builds, whose doc
-	// says what a bundle holds. A launch takes one and asks it for the pane's role and repository,
-	// and writes the bundle under the claim's root (runtime.GHConfigDir), the pane's
-	// LEGION_GH_OWNERS_DIR, whose default owner's directory is the pane's GH_CONFIG_DIR; the
+	// is a fresh memo (appauth.Bundles) over the mint appauth.GitHubCredential wraps, whose doc
+	// says what a bundle holds. A launch takes one and asks it for the pane's role and repository on
+	// the claim's issue, whose plan can define the role and then decides its App
+	// (appauth.RoleApps.Of), and writes the bundle under the claim's root (runtime.GHConfigDir), the
+	// pane's LEGION_GH_OWNERS_DIR, whose default owner's directory is the pane's GH_CONFIG_DIR; the
 	// refresher started by Observe (refreshGitHubCredentials) takes one per walk and asks it again
 	// for every tracked tree pane's own repository, and rewrites each directory's hosts.yml when its
 	// render changed. The controller's pane is no caller of it at all: its launch and its refresh
@@ -103,9 +104,6 @@ type Options struct {
 	// as LEGION_GH_PATH: the `legion gh` wrapper first on the pane's PATH runs it with the gh
 	// directory of the repository a command names, or of its owner. Required with GitHubBundles.
 	GH string
-	// GitHubSessionRESTBudget is every pane's hourly REST allowance per agent session, including
-	// the controller's. Zero uses ghconfig.DefaultSessionRESTBudget.
-	GitHubSessionRESTBudget int
 	// ClaimRepository is the repository a claim's issue works, from the daemon's own state (its
 	// claims, then the issue's record, or the project's default repository for an issue the
 	// workflow does not record): the repository a pane's gh bundle is built for, whose directory
@@ -279,8 +277,6 @@ type Runtime struct {
 	takeOver string
 	// leakCheckManifestSHA256 is Options.LeakCheckManifestSHA256, the digest every pane is told.
 	leakCheckManifestSHA256 string
-	// gitHubSessionRESTBudget is Options.GitHubSessionRESTBudget, rendered by panePairs.
-	gitHubSessionRESTBudget int
 
 	// run executes one tmux argv. A field so an in-package test can record every argv the
 	// runtime hands tmux; New sets it to runTmux.
@@ -464,7 +460,6 @@ func New(opts Options) (*Runtime, error) {
 		roleConfigFiles:         opts.RoleConfigFiles,
 		takeOver:                takeOver,
 		leakCheckManifestSHA256: opts.LeakCheckManifestSHA256,
-		gitHubSessionRESTBudget: opts.GitHubSessionRESTBudget,
 		readProc:                os.ReadFile,
 		writeBundle:             ghconfig.WriteBundle,
 		tracked:                 map[string]*trackedProcess{},

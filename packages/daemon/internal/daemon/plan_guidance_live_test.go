@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
 // planGuidancePlanted is the text of the run's guidance file, which no prompt part holds.
@@ -187,7 +188,8 @@ func (g *planGuidanceLive) settingsServeTheKey() (string, error) {
 
 // checkConfigNamesIt: `legion config check`, built from this checkout, on a legion.yaml
 // that names the run's guidance file as the deployment does, exits 0 and prints the line that
-// names the file and who carries it.
+// names the file and who carries it. The check's PATH leads with the state directory's launcher
+// directory, as `legion config check` requires of the daemon's own PATH.
 func (g *planGuidanceLive) checkConfigNamesIt() (string, error) {
 	t := g.t
 	t.Helper()
@@ -214,7 +216,9 @@ projects:
 		}
 	}
 	check := exec.Command(legion, "config", "check", "--config", file)
-	check.Env = append(os.Environ(), "LEGION_OMP_PATH="+legion, "LEGION_GH_PATH="+legion, "XDG_STATE_HOME="+t.TempDir())
+	check.Env = append(os.Environ(),
+		"LEGION_OMP_PATH="+legion, "LEGION_GH_PATH="+legion, "XDG_STATE_HOME="+t.TempDir(),
+		"PATH="+workerbin.LauncherDir(filepath.Join(dir, "state"))+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var stdout, stderr bytes.Buffer
 	check.Stdout, check.Stderr = &stdout, &stderr
 	code := 0

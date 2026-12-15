@@ -9,7 +9,6 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -40,9 +39,10 @@ type Tmux struct {
 	PaneUser string
 	// PiConfigFiles is `runtime.tmux.pi_config_files`: Oh My Pi settings overlays every pane names
 	// in PI_CONFIG_FILES, in file order and before the pane's own role overlays
-	// (`role_config_files`), so the later of them outranks the earlier; Legion names no overlay of
-	// its own, so these and the role's own are the whole of the list. A relative path is resolved
-	// against the file's directory.
+	// (`role_config_files`), so the later of them outranks the earlier. Legion names no overlay of
+	// its own: the list is these, then the role's own, then those of each experiment arm the pane's
+	// unit was drawn into (tmux's panePairs). A relative path is resolved against the file's
+	// directory.
 	PiConfigFiles []string
 	// TakeOver is `runtime.tmux.take_over`: the runtime whose claims this daemon takes over from
 	// the project's store, "" for none, and TakeOverKubernetes the one value accepted. With it, a
@@ -148,9 +148,7 @@ func readTmux(value *yaml.Node) (*Tmux, error) {
 // named with its reason and never its value. What only the runtime knows — the names it sets on
 // every pane, the git identity, the provider keys — tmux.New refuses at boot, and PATH, which a
 // pane may be given here, is held to the launcher directory first by boot and by
-// `legion config check` (daemon's readTmux, tmux.CheckLauncherFirst). The session REST budget is
-// refused here too, so `legion config check` catches overrides of github_session_rest_budget
-// before boot.
+// `legion config check` (daemon's readTmux, tmux.CheckLauncherFirst).
 //
 // One variable is read for its content and not its name alone: runtime.SpendAttributesVariable,
 // the operator's own resource attributes, which the runtime appends the launch's issue and role
@@ -171,8 +169,6 @@ func readPaneEnv(value *yaml.Node, key string) (map[string]string, error) {
 		switch {
 		case nameNode.Kind != yaml.ScalarNode || !envVarName.MatchString(name):
 			return nil, envNameRefusal(key, i/2+1)
-		case name == ghconfig.SessionRESTBudgetVariable:
-			return nil, fmt.Errorf("%s entry %d: the daemon sets it from github_session_rest_budget on every pane itself", key, i/2+1)
 		case runtime.HoldsSecretValue(name):
 			return nil, fmt.Errorf("%s entry %d names a credential-shaped variable: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line", key, i/2+1)
 		}

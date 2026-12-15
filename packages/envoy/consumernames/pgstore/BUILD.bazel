@@ -25,6 +25,7 @@ go_test(
     tags = [
         "daily-compare",
         "external",
+        "requires-network",
     ],  # keep
     deps = [
         "//packages/envoy/consumernames",

@@ -61,6 +61,7 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws/doc/" + artifactID
 
 	stop := make(chan struct{})
+	stopPeerAndWriter := sync.OnceFunc(func() { close(stop) })
 	var peers sync.WaitGroup
 	peers.Add(1)
 	go func() {
@@ -97,10 +98,12 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 		err    error
 	}
 	written := make(chan writerResult, 1)
+	writerDone := make(chan struct{})
 	// writes counts the writer's rounds as they land, so the readers run until there are enough of
 	// them to judge, not for a fixed time.
 	var writes atomic.Int64
 	go func() {
+		defer close(writerDone)
 		var result writerResult
 		for round := 0; ; round++ {
 			select {
@@ -133,7 +136,7 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 		_, err = service.SnapshotVersion(joined, artifactID, alice)
 		return err
 	}
-	var rounds, sockets atomic.Int64
+	var rounds atomic.Int64
 	var refusalsMu sync.Mutex
 	var refusals []string
 	refuse := func(format string, args ...any) {
@@ -141,20 +144,34 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 		defer refusalsMu.Unlock()
 		refusals = append(refusals, fmt.Sprintf(format, args...))
 	}
-	// Three seconds, forty rounds and twenty writes, whichever comes later, within thirty seconds: a
-	// loaded machine takes longer over each round and each write, and a fixed window gave a pod as
-	// few as twelve writes.
-	start := time.Now()
-	running := func() bool {
-		elapsed := time.Since(start)
-		return elapsed < 30*time.Second && (elapsed < 3*time.Second || rounds.Load() < 40 || writes.Load() < 20)
-	}
+	// The readers stop once there are two hundred rounds and fifty writes to judge, about what a
+	// fast machine does in three seconds, however long the machine takes over them. With fewer, a
+	// read that meets a write halfway through goes unseen more often; and a span of the clock that
+	// ends in time on a fast machine leaves a loaded one too few writes to judge, with nothing
+	// wrong. The wait gives up only near the test binary's deadline (testwait.Until).
+	enough := make(chan struct{})
+	haveEnough := sync.OnceFunc(func() { close(enough) })
 	var readers sync.WaitGroup
+	// When a wait below gives up, this cleanup tells the readers, the peer and the writer to stop,
+	// and then asks once whether they have, in that order: the give-up leaves only the binary's
+	// last 30 s, so it cannot wait for them, and the first still running fails the test by name.
+	testcleanup.Add(t, func() {
+		haveEnough()
+		stopPeerAndWriter()
+		testwait.Returns(t, "the four readers to stop", readers.Wait)
+		testwait.Returns(t, "the peer that joins and leaves to stop", peers.Wait)
+		testwait.Receive(t, "the writer to stop", writerDone)
+	})
 	for range 4 {
 		readers.Add(1)
 		go func() {
 			defer readers.Done()
-			for running() {
+			for {
+				select {
+				case <-enough:
+					return
+				default:
+				}
 				round := rounds.Add(1)
 				if _, _, err := service.TextWithToken(context.Background(), artifactID); err != nil {
 					refuse("read %d: %v", round, err)
@@ -175,12 +192,22 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 					refuse("socket %d: first frame %v", round, err)
 				}
 				_ = connection.Close()
-				sockets.Add(1)
 			}
 		}()
 	}
+	testwait.Until(t, "two hundred rounds of reads and versions and fifty writes", func() (string, bool) {
+		select {
+		case <-writerDone:
+			// A writer that stopped on an error ends the wait; its error is reported below.
+			return "the writer stopped", true
+		default:
+		}
+		done, landed := rounds.Load(), writes.Load()
+		return fmt.Sprintf("%d rounds and %d writes", done, landed), done >= 200 && landed >= 50
+	})
+	haveEnough()
 	readers.Wait()
-	close(stop)
+	stopPeerAndWriter()
 	peers.Wait()
 	result := <-written
 	if result.err != nil {
@@ -192,19 +219,9 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	if missed := loads.missedWrites(); len(missed) != 0 {
 		t.Errorf("%d of %d loads of the room started without a write another instance of it had taken: %s", len(missed), loads.count(), strings.Join(missed, "; "))
 	}
-	if rounds.Load() < 20 || result.writes < 20 {
-		t.Fatalf("%d rounds of reads and versions, %d sockets and %d writes, too few to say anything", rounds.Load(), sockets.Load(), result.writes)
-	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
-		t.Fatalf("wait for the room's updates to reach persistence: %v", err)
-	}
-	if err := service.waitForDurableAppends(ctx, artifactID); err != nil {
-		t.Fatalf("wait for the room's durable appends: %v", err)
-	}
-	stored, err := service.persistence.Load(ctx, artifactID)
+	waitForLandedAppends(t, service, artifactID)
+	stored, err := service.persistence.Load(testwait.Context(t), artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,14 +307,8 @@ func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
 		t.Fatalf("second write: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
-		t.Fatalf("wait for the room's updates to reach persistence: %v", err)
-	}
-	if err := service.waitForDurableAppends(ctx, artifactID); err != nil {
-		t.Fatalf("wait for the room's durable appends: %v", err)
-	}
+	waitForLandedAppends(t, service, artifactID)
+	ctx := testwait.Context(t)
 	if text, err := service.Text(ctx, artifactID); err != nil || text != "second\n" {
 		t.Errorf("the room after both writes = %q (%v), want \"second\\n\"", text, err)
 	}
@@ -435,8 +446,7 @@ func (w *roomLoads) count() int {
 // projecting comment records.
 // Under -race the walk of the live tree is a data race with the other writers.
 func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
-	// Not parallel: its fixed 2 s window gets too few projections beside other tests: 198 peer
-	// writes and 4 projections, under its bound of 5, in a run beside 25 others under -race.
+	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
@@ -457,13 +467,27 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 	}
 	ctx := context.Background()
 	bob := model.Actor{Kind: "user", ID: "bob"}
-	deadline := time.Now().Add(2 * time.Second)
+	// The writers stop once the peers have written 1,200 times and the service has projected 75
+	// marks, about what a fast machine does in two seconds, however long the machine takes over
+	// them: a span of the clock that ends in time on a fast machine leaves a loaded one too few
+	// projections to judge, with nothing wrong. The wait gives up only near the test binary's
+	// deadline (testwait.Until).
+	enough := make(chan struct{})
+	haveEnough := sync.OnceFunc(func() { close(enough) })
+	writing := func() bool {
+		select {
+		case <-enough:
+			return false
+		default:
+			return true
+		}
+	}
 	failures := make(chan error, 3)
 	var writes, projections atomic.Int64
 	var writers sync.WaitGroup
 	peer := func(first int) {
 		defer writers.Done()
-		for round := first; time.Now().Before(deadline); round++ {
+		for round := first; writing(); round++ {
 			tree := trees[round%len(trees)]
 			var updateErr error
 			err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
@@ -478,11 +502,18 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 		}
 	}
 	writers.Add(3)
+	// When a wait below gives up, this cleanup tells the writers to stop and asks once whether they
+	// have: the give-up leaves only the binary's last 30 s, so it cannot wait for them, and writers
+	// still running fail the test by name.
+	testcleanup.Add(t, func() {
+		haveEnough()
+		testwait.Returns(t, "the two peers and the projector to stop", writers.Wait)
+	})
 	go peer(0)
 	go peer(1)
 	go func() {
 		defer writers.Done()
-		for round := 0; time.Now().Before(deadline); round++ {
+		for round := 0; writing(); round++ {
 			if err := joinedProjectMark(service, artifactID, fmt.Sprintf("projection-%d", round), MarkRecord{
 				Kind: "comment", By: "user:bob", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), Text: "note",
 			}, bob); err != nil {
@@ -492,13 +523,16 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 			projections.Add(1)
 		}
 	}()
+	testwait.Until(t, "1,200 peer writes and 75 projections", func() (string, bool) {
+		done, projected := writes.Load(), projections.Load()
+		// A writer that stopped on an error ends the wait; its error is reported below.
+		return fmt.Sprintf("%d peer writes and %d projections", done, projected), len(failures) > 0 || done >= 1200 && projected >= 75
+	})
+	haveEnough()
 	writers.Wait()
 	close(failures)
 	for err := range failures {
 		t.Fatal(err)
-	}
-	if writes.Load() < 20 || projections.Load() < 5 {
-		t.Fatalf("%d peer writes and %d projections, too few to say anything", writes.Load(), projections.Load())
 	}
 
 	if logged := logs.String()[mark:]; logged != "" {
@@ -508,14 +542,7 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 	// (consumeUpdateClass), so a peer write applied before this one could still be assigned a
 	// later version if it is still draining. Waiting for every earlier write to settle first
 	// guarantees this one's version, once assigned, is the newest.
-	drained, cancelDrain := context.WithTimeout(ctx, 30*time.Second)
-	defer cancelDrain()
-	if err := service.waitForPendingUpdates(drained, artifactID); err != nil {
-		t.Fatal(err)
-	}
-	if err := service.waitForDurableAppends(drained, artifactID); err != nil {
-		t.Fatal(err)
-	}
+	waitForLandedAppends(t, service, artifactID)
 	// The observer's last rendering is the room's: an update that changes nothing a rendering
 	// carries, made once the writers have stopped, is recorded as no content change.
 	if err := joinedProjectMark(service, artifactID, "after-the-writers", MarkRecord{
@@ -523,14 +550,7 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 	}, bob); err != nil {
 		t.Fatal(err)
 	}
-	stored, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	if err := service.waitForPendingUpdates(stored, artifactID); err != nil {
-		t.Fatal(err)
-	}
-	if err := service.waitForDurableAppends(stored, artifactID); err != nil {
-		t.Fatal(err)
-	}
+	waitForLandedAppends(t, service, artifactID)
 	var changed bool
 	if err := service.store.Pool.QueryRow(ctx, `
 		select content_changed from doc_updates where artifact_id = $1 order by version desc limit 1

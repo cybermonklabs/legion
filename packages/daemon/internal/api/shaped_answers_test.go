@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -705,10 +706,11 @@ func valueStripCases() map[string]valueStripCase {
 		},
 		// A pod recording the contract before shapedAnswersContract and the cyber-policy entry's
 		// number is served every claim view whose failure cause or pending cause is `cyber_policy`
-		// with `provider_error` in its place: the word arrived at that entry, after the field, and
-		// the pod's older process reads both with a `z.enum` of the seven words before it. The
-		// failure record's other keys stay, its `detail` naming cyber_policy among them, and so
-		// does every view naming another word. The pod's claim at the entry's number states its
+		// with `provider_error` in its place, and every one whose cause is `assigned_head_moved`
+		// (reviewAssignmentContract) with `launch_refused`: each word arrived at its entry, after the
+		// field, and the pod's older process reads both fields with a `z.enum` of the seven words
+		// before. The failure record's other keys stay, its `detail` naming the word among them, and
+		// so does every view naming another word. The pod's claim at the entry's number states its
 		// own contract and is in no pod's reckoning (podContracts), so the pod alone at it is
 		// served this daemon's own body. The field is older than the floor's records of it only
 		// through recordFieldsContract's band, which the low contract is above, so the case names
@@ -727,8 +729,11 @@ func valueStripCases() map[string]valueStripCase {
 				served := failureCausesServed(t, mixed)
 				for at, cause := range failureCausesServed(t, whole) {
 					want := cause
-					if cause == string(supervise.CauseCyberPolicy) {
+					switch cause {
+					case string(supervise.CauseCyberPolicy):
 						want = string(supervise.CauseProviderError)
+					case string(supervise.CauseAssignedHeadMoved):
+						want = string(supervise.CauseLaunchRefused)
 					}
 					if served[at] != want {
 						t.Errorf("the {%d, %d} pod is served %s as %q, want %q: the strip rewrites the word the pod's %d process refuses and nothing else",
@@ -741,6 +746,31 @@ func valueStripCases() map[string]valueStripCase {
 				Session: "ses_architect_shapes_5", State: "failed", PendingCause: undeclaredValue,
 				Failure: &ClaimFailureView{Cause: undeclaredValue, Detail: "a cause no row declares"},
 			}},
+		},
+		// The strip of the gone-review-give-ups entry reads a mixed pod recording the contract
+		// before shapedAnswersContract and the entry's number, and no pod reading counts the
+		// entry's claim (podContracts leaves out a claim at shapedAnswersContract or above). So the
+		// pod is served as its older process alone, and `intakeGiveUps` arrived at
+		// intakeGiveUpsContract, above that process: the band of that contract takes the whole key
+		// first, and the strip finds nothing left to take on this pod. A caller that states a
+		// contract between the two holds the strip itself (TestACallerBelowTheGoneEntryIsServedNoGoneGiveUp),
+		// and the value no row declares holds its half below. The field's arrival is no contract a
+		// pod reading can place above, so the case names no value that arrived with it.
+		droppedGiveUpReason: {
+			state: stateCarryingEveryDeclaredValue, low: shapedAnswersContract - 1, high: entryNumber(goneReviewGiveUpsContract),
+			carries: func(t *testing.T, body []byte) bool {
+				return slices.Contains(slices.Collect(maps.Values(giveUpReasonsServed(t, body))), string(record.GiveUpGone))
+			},
+			stays: func(t *testing.T, _, mixed []byte) {
+				if served := giveUpReasonsServed(t, mixed); len(served) != 0 {
+					t.Errorf("the {%d, %d} pod is served the open give-ups %v, want none: the pod's %d process knows no intakeGiveUps",
+						shapedAnswersContract-1, entryNumber(goneReviewGiveUpsContract), served, shapedAnswersContract-1)
+				}
+			},
+			// An open give-up whose reason no row declares.
+			undeclaredState: State{IntakeGiveUps: IntakeGiveUpsView{Newest: []IntakeGiveUpView{
+				{ID: 7, Consumer: "legion-go-SHAPES-github", Reason: record.IntakeGiveUpReason(undeclaredValue)},
+			}}},
 		},
 	}
 }
@@ -784,6 +814,31 @@ func failureCausesServed(t *testing.T, body []byte) map[string]string {
 		}
 	}
 	return causes
+}
+
+// giveUpReasonsServed is the reason of every open give-up a served body lists in
+// `intakeGiveUps.newest`, keyed by its record id; a body that carries no `intakeGiveUps` lists none.
+func giveUpReasonsServed(t *testing.T, body []byte) map[string]string {
+	t.Helper()
+	var state struct {
+		IntakeGiveUps *struct {
+			Newest []struct {
+				ID     int64  `json:"id"`
+				Reason string `json:"reason"`
+			} `json:"newest"`
+		} `json:"intakeGiveUps"`
+	}
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode the state %s: %v", body, err)
+	}
+	reasons := map[string]string{}
+	if state.IntakeGiveUps == nil {
+		return reasons
+	}
+	for _, given := range state.IntakeGiveUps.Newest {
+		reasons[strconv.FormatInt(given.ID, 10)] = given.Reason
+	}
+	return reasons
 }
 
 // onBasisStatus is whether status is one of the two words a step on an ancestor's basis reads.
@@ -1504,7 +1559,7 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 		{
 			name: "a claim whose launch installs no plugin",
 			harness: func(t *testing.T) *harness {
-				return newNoInstallHarness(t, func(c supervise.Claim) bool { return c.Role == claim.RoleImplementer })
+				return newNoInstallHarness(t, func(_ context.Context, c supervise.Claim) (bool, error) { return c.Role == claim.RoleImplementer, nil })
 			},
 		},
 		{

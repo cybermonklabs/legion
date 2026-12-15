@@ -21,12 +21,25 @@ go_binary(
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
+# keep
+go_binary(
+    name = "natsd_test_plain",
+    basename = "natsd",
+    embed = [":natsd_lib"],
+    race = "off",
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/testbuild:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
+)
+
 go_test(
     name = "natsd_test",
     srcs = ["main_test.go"],
     data = [":commands_go_srcs"],  # keep
     embed = [":natsd_lib"],
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
+    # Its tests build natsd with the host go in the checkout (cmdtest), with the runner's module cache.
     tags = [
         "daily-compare",
         "no-sandbox",

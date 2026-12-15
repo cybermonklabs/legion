@@ -1,7 +1,6 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
-
 import type { Actor, DisplayTree } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { PAGE_LOOKS } from "../../components/RefusableButton";
@@ -37,6 +36,7 @@ import { useAgentText } from "../refs/AgentName";
 import type { TextExtent } from "../refs/code-ranges";
 import { usePlainHeadline } from "../refs/plain-text";
 import { Timestamp } from "../refs/Timestamp";
+import { blockTextScope } from "../refs/task-comments";
 import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { type KeptSurfaceWrite, keptNote } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
@@ -296,6 +296,7 @@ function StatementLink({
 }): ReactNode {
   const tones = TONES[palette];
   const { reads, text } = usePlainHeadline(link.text_tree, link.text, {
+    taskComments: blockTextScope(link.text_tree),
     firstLine: true,
     surface: "decision-statement-line",
   });
@@ -354,7 +355,7 @@ export function DecisionCard({
   renderText,
 }: DecisionCardProps): ReactNode {
   const tones = TONES[palette];
-  const agentText = useAgentText();
+  const agentText = useAgentText(decision, authorLine);
   const level = levelWord(decision, authorLine);
   // The level the read holds is a value; "Unsure" is the card's own word.
   const levelMark = level === decision.uncertainty ? marks?.authorText : marks?.pageChrome;

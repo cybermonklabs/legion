@@ -945,9 +945,10 @@ var callerCodes = []apicode.Code{
 //     refuseUnstorableParameters), and the server's own fault (INTERNAL);
 //   - a route without CallerIntrospection that is outside the read class: READ_ONLY_TOKEN;
 //     a read without that mark that holds no history (asOfNoHistory), which refuses a token
-//     that carries a cut: AS_OF_TOKEN_NOT_SERVED; a route without the mark that does not state
-//     ResultsScope: RESULTS_ONLY_TOKEN; a route without the mark that the approve list does not
-//     name whole: APPROVE_ONLY_TOKEN;
+//     that carries a cut: AS_OF_TOKEN_NOT_SERVED (the read of several records, asOfMemberReads,
+//     leaves that refusal in each member's body, not the envelope's code list); a route without
+//     the mark that does not state ResultsScope: RESULTS_ONLY_TOKEN; a route without the mark
+//     that the approve list does not name whole: APPROVE_ONLY_TOKEN;
 //   - a route that is not public, and one whose scope gate or authority gate resolves the caller:
 //     every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
@@ -1597,10 +1598,11 @@ type openAPIAnswer struct {
 // that status too (at 400, a body it cannot decode, a value outside its form). Each refusal status
 // of a /api/v2 row's operation answers errorBody beside the richer bodies it declares, since other
 // refusals share that status: the v2 document's schemas are closed (closeObject), so a status that
-// named the richer body alone would refuse every errorBody answered at it. A /api/v2 GET that the
-// conditional-read layer serves (apiRoute.tagsItsAnswers) and whose success is JSON at 200 answers
-// a 304 with no body too, whether the layer tags its answer or its handler sets an ETag of its own
-// (conditional_reads.go).
+// named the richer body alone would refuse every errorBody answered at it. A GET that the
+// conditional-read layer serves (apiRoute.tagsItsAnswers) - a /api/v2 one, or a /api/v1 one whose
+// row names TaggedAtV1 - and whose success is JSON at 200 answers a 304 with no body too, in the
+// document of its version, whether the layer tags its answer or its handler sets an ETag of its
+// own (conditional_reads.go).
 func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31.Responses, error) {
 	answers := map[int]*openAPIAnswer{}
 	var order []int

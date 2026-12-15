@@ -2041,6 +2041,38 @@ function withoutLines(entries: readonly string[]): string[] {
   return entries.map((entry) => entry.replace(/^([^:]*:)\d+(?=: )/, "$1")).sort();
 }
 
+/** The text of an array refusal that comes before the words that reach the array, as
+ *  readCommand writes it: `"$x": an array whose words come at run time, from "$a" "${!b}"`. */
+const arrayOrigins = ": an array whose words come at run time, from ";
+
+/** `entry` with the words its array refusal names after `from` (arrayOrigins) sorted, and every
+ *  other byte kept; an entry with no such list stays as it is. The reader keeps those words in a
+ *  set (Taint.unread), in the order its rounds reached them, so their order says nothing about
+ *  the checkout, and an edit to another file can move it. Sorting both sides of a comparison
+ *  drops only that order: a word added or removed, or named a second time, still changes the
+ *  entry. The list is read as the arguments of `:`, each one shell word as shfmt parses it, and a
+ *  list that is not those words joined by one space each throws, naming the entry, rather than
+ *  lose a word. */
+function withOriginsSorted(entry: string): string {
+  const at = entry.indexOf(arrayOrigins);
+  if (at === -1) return entry;
+  const head = entry.slice(0, at + arrayOrigins.length);
+  const list = entry.slice(head.length);
+  const source = `: ${list}`;
+  const parsed = parseShellText(`start-settings-origins:${list}`, source);
+  if ("error" in parsed)
+    throw new Error(`the words of ${entry} are not shell words: ${parsed.error}`);
+  const text = Buffer.from(source);
+  const statements = nodes(parsed.tree, "Stmts");
+  const call = child(statements[0], "Cmd");
+  const origins = nodes(call, "Args")
+    .slice(1)
+    .map((word) => sourceOf(text, word));
+  if (statements.length !== 1 || call?.Type !== "CallExpr" || origins.join(" ") !== list)
+    throw new Error(`the words of ${entry} are not shell words joined by one space each`);
+  return `${head}${origins.sort().join(" ")}`;
+}
+
 /** A fresh tree for each control, laid out as the checkout is. A control written in the checkout
  *  is read by every scan of it that runs beside it on another worker, as a script of the tree: the
  *  rows above would report its planted leak or its refused source as real ones, or fail on a file
@@ -2131,7 +2163,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // A new refusal, or an exception no longer refused, fails this row. All files share one
   // namespace, so each group names where its unread words originate.
   // A refusal matches by its file, word and reason (withoutLines): a line written below says
-  // where it was found when it was named, and the row does not check it.
+  // where it was found when it was named, and the row does not check it. In an array's refusal,
+  // the words named after `from` match in any order, each as many times as it is named
+  // (withOriginsSorted).
   test("every start's settings can be read, but for the words named here", () => {
     const exceptions: { why: string; refused: string[] }[] = [
       {
@@ -2197,6 +2231,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         why: "plan-pointer-drive.sh:414-416 gives start_process bash and packages/dispatch/e2e/run-server.sh, with DATABASE_URL and its other settings as prefix environment assignments. start_process runs its remaining arguments at rig.sh:438. The reader retains bash in the combined arguments but does not bind its script operand; no secret-named setting is in these command arguments.",
         refused: [
           'scripts/e2e/lib/rig.sh:438: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
+        why: "dispatch_driver_log_check shifts a step label and runs the remaining arguments. dispatch_task_form_check and dispatch_witness_check pass dispatch_driver_in_dir, dispatch_driver_fetch_history, dispatch_driver_playwright, dispatch_driver_keep_results, dispatch_task_form_playwright, dispatch_task_form_keep_results, dispatch_task_form_archive_base, dispatch_task_form_strict, dispatch_task_form_start_pg, dispatch_task_form_no_go_skips, dispatch_witness_prepare_source, go_tests_passed, cp, pg_ctl, env with bun and lib/witness-closure.ts, or bash with packages/envoy/scripts/build-dispatch-build.sh. These programs and functions run bun, bunx, go, git, jq, tar, find and cp with paths, revisions, test names and non-secret settings; no secret-named setting is in those arguments. The reader combines the forwarded positions rather than reconstructing the shell program they may name. dispatch_driver_in_dir's forwarding is read through its callers' literal bun, bunx, go and env programs and needs no exception entry.",
+        refused: [
+          'scripts/e2e/lib/dispatch-driver.sh:49: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
       },
       {
@@ -2555,8 +2595,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       },
     ];
     expect(exceptions.every(({ why }) => why.length > 0)).toBe(true);
-    expect(withoutLines(unreadableStarts())).toEqual(
-      withoutLines(exceptions.flatMap(({ refused }) => refused))
+    expect(withoutLines(unreadableStarts().map(withOriginsSorted))).toEqual(
+      withoutLines(exceptions.flatMap(({ refused }) => refused).map(withOriginsSorted))
     );
   });
 

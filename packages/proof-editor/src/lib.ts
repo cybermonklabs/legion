@@ -98,6 +98,7 @@ import type * as Y from "yjs";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
+import { autolinkHandlers } from "./autolink-address";
 import {
   assertCreatable,
   type BlockSchema,
@@ -114,6 +115,7 @@ import { clipboardPastePlugin } from "./clipboard-paste";
 import type { CodeHighlighter } from "./code-highlighting";
 import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
+import { copySelectionPlugin } from "./copy-selection";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import {
   commentOnSelection,
@@ -124,10 +126,11 @@ import {
 import { configureDispatchLinks } from "./dispatch-links";
 import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
-import { dispatchMarkPlugins } from "./dispatch-marks";
+import { dispatchMarkHandler, dispatchMarkPlugins } from "./dispatch-marks";
 import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
+import { type DocumentLoadOptions, loadDocument } from "./document-load";
 import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
@@ -142,7 +145,7 @@ import {
   setActiveHighlights,
 } from "./editor-highlights";
 import { menuKeyDown } from "./editor-menu";
-import { sublistOnMarkerLineSchema } from "./empty-list-paragraph";
+import { nonInterruptingSublistJoin, sublistOnMarkerLineSchema } from "./empty-list-paragraph";
 import {
   type EditorInsertHost,
   fileIntakePlugin,
@@ -154,10 +157,10 @@ import {
   setEditorInsertHost,
 } from "./file-insertion";
 import { foldAnchor } from "./fold-anchor";
+import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
 import { linkBoxPlugin } from "./link-box";
 import { configureListTab, listTabPlugin } from "./list-tab";
-import { markdownWriterOptions } from "./markdown-writer-options";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
 import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
@@ -170,6 +173,7 @@ import {
   type ProsemirrorMapping,
   readThePage,
 } from "./progressive-build";
+import { proofMarkHandler } from "./proof-mark-writer";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
 import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 import {
@@ -204,12 +208,14 @@ import {
   noneInHeaderCells,
   withNullAlignmentsAsNone,
 } from "./table-cell-alignment";
-import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
+import { proofTableEditingPlugin } from "./table-editing";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
+import { taskFormCommentPlugin } from "./task-form-comment-plugin";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 import { keepTheEditableInItsBox } from "./view-container";
+import { wholeTextInputPlugin } from "./whole-text-input";
 
 export { TextSelection } from "@milkdown/kit/prose/state";
 export type {
@@ -426,15 +432,17 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   view: EditorView;
   /** Serialize the current document to markdown via the configured serializer. */
   getMarkdown(): string;
-  /** Replace the current document with parsed markdown. An editor with `'edit'` access writes
-   *  it, so it throws for content the editor may not create yet; one that takes no edits only
-   *  shows it. */
-  setMarkdown(markdown: string): void;
+  /** Replace the current document with parsed markdown, as a load that no Undo takes back
+   *  (./document-load.ts), or as an undo step where the person chose the text (`undoable`). An
+   *  editor with `'edit'` access writes it, so it throws for content the editor may not create
+   *  yet; one that takes no edits only shows it. */
+  setMarkdown(markdown: string, options?: DocumentLoadOptions): void;
   /** Replace the current document with `tree`, a document another reader of the same text has
    *  already built - Dispatch's Go reader of a stored text (`pmdoc.ReadForDisplay`) - as JSON,
-   *  so no parser of this editor's runs. Tolerant of the attributes those readers write, where
-   *  `Schema.nodeFromJSON` is not (./document-json.ts); throws for a node or mark type this
-   *  editor has no schema for, which the host draws in place of the document. */
+   *  so no parser of this editor's runs, as a load that no Undo takes back (./document-load.ts).
+   *  Tolerant of the attributes those readers write, where `Schema.nodeFromJSON` is not
+   *  (./document-json.ts); throws for a node or mark type this editor has no schema for, which
+   *  the host draws in place of the document. */
   setDocumentJSON(tree: DocumentJSON): void;
   /** Top offset of each mark's first span relative to the library root. */
   markOffsets(): Map<string, number>;
@@ -907,14 +915,21 @@ async function theConstruction(
   const editor = await builder
     .use(findHighlightsPlugin)
     .use(taskCheckboxesPlugin)
+    // A task's comment alone in its first paragraph draws as nothing, and as a caret-wide mark
+    // while a selection covers it in an editable view
+    .use(taskFormCommentPlugin)
     .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.scrollerLabels))
     .use(codeHighlightingPlugin(opts.highlightCode))
+    .use(copySelectionPlugin)
     .use(scrollerNamesPlugin(opts.scrollerLabels))
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin
     .use(marksPlugins)
     // Allow Backspace to delete empty table rows
     .use(tableKeyboardPlugin)
+    // Keep line breaks of text inserted whole, put one-line input over selections across blocks
+    // or the whole document, and start a composition over the whole document at a caret
+    .use(wholeTextInputPlugin)
     // Text typed over the line after a block's last line break, or over all of a task's words,
     // goes in through ProseMirror: Firefox and Chromium edit those selections wrongly
     .use(trailingNewlineInputPlugin)
@@ -947,8 +962,23 @@ async function theConstruction(
     .use(fileIntakePlugin)
     .use(sharedUndo ? sharedUndoBatchPlugin : [])
     .config((ctx) => {
-      // Both Markdown writers take their handlers and joins from ./markdown-writer-options.ts.
-      ctx.update(remarkStringifyOptionsCtx, markdownWriterOptions);
+      ctx.update(remarkStringifyOptionsCtx, (prev) => ({
+        ...prev,
+        handlers: {
+          ...(prev.handlers ?? {}),
+          // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
+          proofMark: proofMarkHandler,
+          dispatchMark: dispatchMarkHandler,
+          // A hard break keeps its line ending before inline HTML, and after a backslash is two
+          // spaces and a line ending, as the Go renderer writes it (./hard-break-before-html.ts).
+          ...hardBreakHandlers,
+          // An autolink's address is written without escapes (./autolink-address.ts).
+          ...autolinkHandlers,
+        },
+        // A blank line goes between an item's paragraph holding text and a sublist right after it
+        // that cannot interrupt it (./empty-list-paragraph.ts).
+        join: [...(prev.join ?? []), nonInterruptingSublistJoin],
+      }));
       ctx.set(heatmapCtx.key, { mode: heatMapMode });
     })
     .create();
@@ -1037,7 +1067,7 @@ async function theConstruction(
       const serializer = editor.ctx.get(serializerCtx);
       return serializer(view.state.doc);
     },
-    setMarkdown(markdown: string): void {
+    setMarkdown(markdown: string, options?: DocumentLoadOptions): void {
       if (view.isDestroyed) return;
       // Markdown import, through a processor of its own over the parse list
       // (./remark-plugins.ts) with the headless engine's document policy: soft line breaks become
@@ -1064,14 +1094,7 @@ async function theConstruction(
       const parsed = withoutLeafMarks(importParser(markdown));
       if (opts.blockSchema && currentAccess === "edit")
         assertCreatable(opts.blockSchema, parsed.content);
-      const { state } = view;
-      // Marked as a load, which repairs no table: `fixTables` waits for the table's first edit
-      // (./table-editing.ts).
-      view.dispatch(
-        state.tr
-          .replaceWith(0, state.doc.content.size, parsed.content)
-          .setMeta(DOCUMENT_LOAD_META, true)
-      );
+      loadDocument(editor.ctx, view, parsed.content, options);
     },
     setDocumentJSON(tree: DocumentJSON): void {
       // No parser runs: the tree is a document already, and this only rebuilds it against this
@@ -1082,13 +1105,7 @@ async function theConstruction(
       const document = withNullAlignmentsAsNone(
         withoutLeafMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree))
       );
-      const { state } = view;
-      // A load too, which repairs no table (./table-editing.ts).
-      view.dispatch(
-        state.tr
-          .replaceWith(0, state.doc.content.size, document.content)
-          .setMeta(DOCUMENT_LOAD_META, true)
-      );
+      loadDocument(editor.ctx, view, document.content);
     },
     markOffsets(): Map<string, number> {
       const offsets = new Map<string, number>();

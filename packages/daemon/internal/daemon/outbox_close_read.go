@@ -36,8 +36,9 @@ import (
 // The read is:
 //   - the issue's results (dispatch.Client.IssueResults);
 //   - the results at the recorded merge's final head (IssueResultsAt, the record's Merge.Head),
-//     only where an unscoped before_merge check has subjects and none is at that head in the
-//     merge's repository: another pull request's pass cannot replace the recorded primary proof;
+//     only where a due before_merge check that carries no ci_repo and names no branch has
+//     subjects and none is at that head in the merge's repository: another pull request supplies
+//     its subjects, but its pass cannot replace the recorded primary proof (needsReadAtHead);
 //   - the issue's children (IssueChildren), which the close reads beside its record;
 //   - the Verification document's newest approved version and its latest version, each version's
 //     blocks as Dispatch reads them from its own text (Approval, ApprovedVersionBefore and
@@ -237,28 +238,12 @@ func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, resu
 	return ancestry, nil
 }
 
-// needsReadAtHead retains the primary-head supplement for unscoped before_merge checks.
-// Scoped checks are read at their own repository's heads, never at the primary's instead.
+// needsReadAtHead says whether a check of results has subjects and is one the close judges by its
+// state at the recorded merge's final head (record.CloseFacts.ReadAtMergeHead), so that the state
+// at that head is read with ?at=.
 func needsReadAtHead(results dispatch.IssueResults, facts record.CloseFacts) bool {
-	if facts.Merge.Head == "" {
-		return false
-	}
 	for _, check := range results.Checks {
-		if check.When != dispatch.CheckBeforeMerge || strings.TrimSpace(check.CIRepo) != "" || len(check.PassStands.Subjects) == 0 {
-			continue
-		}
-		atHead := false
-		for _, subject := range check.PassStands.Subjects {
-			repo := subject.Basis.Repo
-			if repo == "" {
-				repo = facts.Repo
-			}
-			if strings.EqualFold(subject.Basis.Commit, facts.Merge.Head) && facts.Renames.Same(repo, facts.Merge.Repo) {
-				atHead = true
-				break
-			}
-		}
-		if !atHead {
+		if len(check.PassStands.Subjects) > 0 && facts.ReadAtMergeHead(check) {
 			return true
 		}
 	}

@@ -1,5 +1,7 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
+
+_STORM = ["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]
 
 go_library(
     name = "natscallout",
@@ -22,6 +24,7 @@ go_library(
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/natshold",
         "//packages/envoy/internal/cipher/oauth",
@@ -66,6 +69,7 @@ go_test(
         "operator_unknown_test.go",
         "ossv_find_test.go",
         "parallel_rule_test.go",
+        "proof_frontier_test.go",
         "publishers_test.go",
         "queue_test.go",
         "race_disabled_test.go",
@@ -80,10 +84,16 @@ go_test(
         "storm_test.go",
         "tokens_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_STORM),
+    ],  # keep
     data = [
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
     ],
+    deadline = 1800,  # keep
     embed = [":natscallout"],
+    race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -119,6 +129,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -160,6 +171,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -201,6 +213,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -242,6 +255,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -283,6 +297,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -324,6 +339,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -365,6 +381,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -406,6 +423,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -447,6 +465,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -488,6 +507,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -529,6 +549,7 @@ go_test(
             "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/clock/clocktest",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
@@ -550,18 +571,51 @@ go_test(
     }),
 )
 
+# The tests of natscallout_test's //go:build natslive files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "natscallout_natslive_test",
+    of = "natscallout_test",
+    deadline = 600,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The storm in the race build, in a part of its own: natscallout_test skips it (-test.skip).
+# keep
+go_test_part(
+    name = "natscallout_storm_race_test",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(_STORM),
+    ],
+    deadline = 1800,
+    race = "on",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # The auth service's storm at its full 500 connections, alone on a runner (envoy-go's alone unit).
-# The legs' natscallout_test runs it too.
+# The native unit leg runs it on routes other than pull requests.
 # keep
 go_test_part(
     name = "natscallout_alone_test",
     of = "natscallout_test",
     args = [
         "-test.run",
-        anchored(["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]),
+        anchored(_STORM),
     ],
+    deadline = 600,
     tags = [
         "exclusive",
+        "native-envoy-go",
         "no-sandbox",
         "requires-network",
     ],

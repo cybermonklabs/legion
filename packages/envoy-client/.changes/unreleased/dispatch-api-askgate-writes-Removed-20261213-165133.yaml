@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  `dispatch api` no longer refuses a write in a session whose AskGate reviews Dispatch writes.
+  `--method POST`, `PUT`, `PATCH` or `DELETE` sends its request in every session, under a host and
+  with none, as it already did in a session without AskGate. AskGate still reviews the named
+  `dispatch` commands, and no `dispatch api` call.
+time: 2026-12-13T16:51:33Z
+custom:
+  Issue: dispatch-api-askgate-writes

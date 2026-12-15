@@ -42,6 +42,7 @@ go_test(
     tags = [
         "daily-compare",
         "external",
+        "requires-network",
     ],  # keep
     tools = ["postgresql"],  # keep
     deps = [

@@ -26,7 +26,7 @@ import (
 // runnerTools are the programs whose bytes the runner's value holds, by the name each is run by.
 var runnerTools = [...]string{
 	"ar", "as", "bash", "cat", "cc", "chmod", "cp", "curl", "dirname", "docker", "env",
-	"find", "fish", "flock", "gcc", "git", "grep", "jq", "ld", "ln", "mkdir", "mktemp", "mv", "nice",
+	"find", "fish", "flock", "gcc", "git", "gofmt", "grep", "jq", "ld", "ln", "mkdir", "mktemp", "mv", "nice",
 	"pgrep", "pkg-config", "python3", "readlink", "rm", "sed", "seq", "sh",
 	"sha256sum", "sleep", "sort", "strace", "tar", "true", "uname", "unzip", "xargs", "zsh",
 }

@@ -38,8 +38,7 @@ type counts struct {
 	gaveUp int
 	// waiting counts the heads the pass read whose record carries nothing after the read -- no
 	// webhook writes it, as for a fork's head, or it holds no check run -- which it left unread to
-	// read again (waits.go): after a wait beside a listener that marks records, and at the next pass
-	// beside the older listener. held counts the heads it left out of this pass because they wait
+	// read again (waits.go). held counts the heads it left out of this pass because they wait
 	// still.
 	waiting int
 	held    int
@@ -128,8 +127,8 @@ func (c *counts) mark(head pullHead) {
 // read_request_requests). Read requests another process answers are on that process's verify
 // lines ("ci verify read a held head from GitHub", requests). A process that answers read requests
 // and runs no pass writes no pass line, so each answer's requests are also on its own INFO line.
-// The hourly check of the App's installations (checkApp) is counted only in the rate reading
-// under ci_reconcile, not in this pass line.
+// The hourly check of the App's installations (checkApp) is counted in the rate reading under
+// ci_reconcile, not in this pass line.
 func (r *Reconciler) report(c *counts, at *stop, took time.Duration) {
 	attrs := []any{
 		"heads_unread", c.unread,

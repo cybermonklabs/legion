@@ -26,18 +26,54 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ───── messages and subscription settings ───────────────────────────────────
 
-// settingsPolls is two of the delivery intake's settings polls (delivery.settingsPollInterval,
-// 30 s, unexported) and a margin: the window a standby of the build before generations compares
-// the consumers' settings with its own, twice.
-const settingsPolls = 2*30*time.Second + 5*time.Second
+// settingsPollsAfter is how many settings polls of durable p logged after the byte cursor. A
+// standby of a build before holds compares the durable's settings with its own and updates them in
+// place under the durable's consumer lease, at most every 30 s (consumerReconcileInterval in those
+// builds), and logs each pass. A build whose intake holds the hold, legion-envoy-v30.21.0 on,
+// stands by without touching the durable.
+func settingsPollsAfter(p *dispatchProcess, cursor int, durable string) int {
+	polls := 0
+	for line := range strings.Lines(p.Output.String()[cursor:]) {
+		line = strings.TrimRight(line, "\n")
+		message, _ := horizontest.Field(line, "msg")
+		lease, _ := horizontest.Field(line, "lease")
+		if message == "dispatch duty: leased pass ran" && lease == "delivery-consumer-"+durable {
+			polls++
+		}
+	}
+	return polls
+}
+
+// previousBuildPollsSettings reports whether the previous build is a build before holds: its
+// server_processes row is at the defaults of the fleet columns (schema_version 0), which
+// legion-envoy-v30.21.0 is the first release to write (firstRolloutRelease). It first waits for
+// both builds' processes to be registered.
+func previousBuildPollsSettings(t *testing.T, builds *twoBuilds) bool {
+	t.Helper()
+	ctx := testwait.Context(t)
+	type registry struct{ processes, beforeHolds int }
+	return testwait.Until(t, "both builds' processes registered in server_processes", func() (registry, bool) {
+		var read registry
+		if err := builds.database.Pool.QueryRow(ctx, `
+			select count(*), count(*) filter (where schema_version = 0) from server_processes
+		`).Scan(&read.processes, &read.beforeHolds); err != nil {
+			t.Fatalf("read the registered server processes: %v", err)
+		}
+		return read, read.processes >= 2
+	}).beforeHolds > 0
+}
 
 // consumerGenerationKey is the consumer metadata key this tree stamps its generation under
 // (delivery.consumerGenerationKey, unexported).
@@ -194,6 +230,21 @@ func (f *pullRequestFake) serve(t *testing.T, build string) string {
 	return server.URL
 }
 
+// requireNoEligiblePartialPullRequests requires that the reconcile's counted FetchPullRequest
+// producer has no work. The fake lists no App installations, so the reconcile's merged-PR search
+// has none to search, and the unlabelled deploy pull requests fail classification before the
+// intake writes a row.
+func requireNoEligiblePartialPullRequests(t *testing.T, pool *store.Pool, when string) {
+	t.Helper()
+	partials, err := delivery.ListPartialPullRequests(testwait.Context(t), pool)
+	if err != nil {
+		t.Fatalf("%s, read eligible partial pull requests: %v", when, err)
+	}
+	if len(partials) > 0 {
+		t.Fatalf("%s, %d eligible partial pull requests leave the reconcile's counted handling producer active, so no handling snapshot can be taken", when, len(partials))
+	}
+}
+
 // handled is each pull request's done handlings, by number, in the order they were done, and how
 // many times a stopping process abandoned it.
 func (f *pullRequestFake) handled() (done map[int][]handling, abandoned map[int]int) {
@@ -280,11 +331,115 @@ func waitForBound(t *testing.T, p *dispatchProcess, name, durable string, before
 	}
 }
 
-// standbyWindow is how long a restarted process of this tree is watched while a process of the
-// build before holds delivers from a durable: a hold's whole TTL (delivery.intakeHoldTTL, 15 s),
-// two bind attempts (delivery.durableBindInterval, 2 s each) and a margin. A hold the process left
-// behind when it stopped has lapsed within it, so a take-over that waits for that lapse is seen.
-const standbyWindow = 15*time.Second + 2*2*time.Second + 3*time.Second
+// intakeHoldTTL is the production hold's TTL (delivery.intakeHoldTTL). The observation waits for
+// the database to record a renewal beyond the first expiry plus this TTL, not for a quiet span.
+const intakeHoldTTL = 15 * time.Second
+
+// bindingCheckEvery is how often a wait reads whether the restarted current build changed the
+// durable's binding: each read copies and scans the process's output and asks NATS for the
+// consumer, so a wait makes it at this pace rather than at testwait's.
+const bindingCheckEvery = 200 * time.Millisecond
+
+// readIntakeDecision reports whether p logged a terminal events-intake decision in a complete line
+// after the byte cursor. It advances the cursor past each complete line and leaves an unfinished
+// line for the next read. A cursor inside a line skips that line even once it is finished: it did
+// not begin after the observation boundary.
+func readIntakeDecision(p *dispatchProcess, cursor *int) bool {
+	output := p.Output.String()
+	for *cursor < len(output) {
+		end := strings.IndexByte(output[*cursor:], '\n')
+		if end < 0 {
+			break
+		}
+		start := *cursor
+		*cursor += end + 1
+		if start > 0 && output[start-1] != '\n' {
+			continue
+		}
+		line := output[start : *cursor-1]
+		if name, _ := horizontest.Field(line, "name"); name != bus.DispatchDeliveryDurable {
+			continue
+		}
+		switch message, _ := horizontest.Field(line, "msg"); message {
+		case "dispatch delivery: NATS consumer held by another process; standing by",
+			"dispatch delivery: NATS consumer bound to a process that holds no hold; standing by until it lets go",
+			"dispatch delivery: NATS consumer bound":
+			return true
+		}
+	}
+	return false
+}
+
+// waitForIntakeDecision waits for this process's next terminal events-intake decision, a forbidden
+// bind among them, so the caller's ownership assertion judges it. A changed binding, read every
+// bindingCheckEvery, also ends the wait rather than hiding a failed ownership assertion behind the
+// missing next refusal.
+func waitForIntakeDecision(t *testing.T, p *dispatchProcess, cursor int, when string, bindingChanged func() bool) {
+	t.Helper()
+	var lastBindingCheck time.Time
+	testwait.Until(t, fmt.Sprintf("a terminal %s intake decision %s", bus.DispatchDeliveryDurable, when), func() (*cmdtest.LockedBuffer, bool) {
+		if readIntakeDecision(p, &cursor) {
+			return nil, true
+		}
+		if bindingChanged != nil && time.Since(lastBindingCheck) >= bindingCheckEvery {
+			lastBindingCheck = time.Now()
+			if bindingChanged() {
+				return nil, true
+			}
+		}
+		return p.Output, false
+	})
+}
+
+// waitForIntakeHoldRenewal observes one holder/token until its expiry advances a whole TTL.
+// Ownership changes return to the caller's original assertion first; a vanished or replaced
+// hold that assertion cannot explain is an error, never an observation of renewal.
+func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, bindingChanged func() bool) error {
+	t.Helper()
+	ctx := testwait.Context(t)
+	read := func() (holder, token string, expiresAt time.Time, err error) {
+		err = pool.QueryRow(ctx, `
+			select holder::text, token, expires_at from duty_holds where name = $1
+		`, "delivery-intake-"+bus.DispatchDeliveryDurable).Scan(&holder, &token, &expiresAt)
+		return
+	}
+	holder, token, expiry, err := read()
+	if err != nil {
+		return fmt.Errorf("read the events intake's hold before its renewal: %w", err)
+	}
+	var observationErr error
+	var lastBindingCheck time.Time
+	previousExpiry := expiry
+	renewedPast := expiry.Add(intakeHoldTTL)
+	testwait.Until(t, "the same events intake hold renewed beyond its first expiry plus its TTL", func() (time.Time, bool) {
+		nowHolder, nowToken, expiresAt, err := read()
+		now := time.Now()
+		if lastBindingCheck.IsZero() || !expiresAt.Equal(previousExpiry) || now.Sub(lastBindingCheck) >= bindingCheckEvery {
+			lastBindingCheck = now
+			if bindingChanged() {
+				return time.Time{}, true
+			}
+		}
+		previousExpiry = expiresAt
+		if err != nil {
+			observationErr = fmt.Errorf("read the events intake's hold during its renewal: %w", err)
+			return time.Time{}, true
+		}
+		if nowHolder != holder || nowToken != token {
+			observationErr = fmt.Errorf("the events intake's hold changed from holder %s token %q to holder %s token %q before its renewal", holder, token, nowHolder, nowToken)
+			return time.Time{}, true
+		}
+		return expiresAt, !expiresAt.Before(renewedPast)
+	})
+	return observationErr
+}
+
+func twoBuildsBuffers(builds *twoBuilds) func() string {
+	return func() string {
+		return fmt.Sprintf("the %s:\n%s\nthe %s:\n%s",
+			builds.previousName(), builds.previous().Output.String(), builds.currentName(), builds.current().Output.String())
+	}
+}
 
 // consumerBinding is where the durable delivers and whether a subscriber is bound there.
 func consumerBinding(t *testing.T, js natsgo.JetStreamContext, durable string) string {
@@ -619,15 +774,27 @@ func pullRequestNumbers(first, count int) []int {
 // (messagesRow.logOnFailure).
 //
 // The delivery durables' filter, ack wait, ack bound and generation, and the stream's age,
-// duplicate window, subjects and replicas, stay as they are across two settings polls with both
-// builds running, and across a restart of each build in turn. While a process of the previous
-// build delivers from the durable, a restarted process of this tree stands by rather than take
-// the durable from it. From legion-envoy-v30.21.0 on, the previous build holds the durable's
-// hold, and the restarted process stands by because takeHold refuses a live hold. A build before
-// holds, such as the first-rollout build, delivers under no hold, and the restarted process
-// stands by because it finds the durable bound to a subject no hold recorded (boundElsewhere).
+// duplicate window, subjects and replicas, stay as they are with both builds running, and across a
+// restart of each build in turn. A previous build before holds, such as the first-rollout build,
+// polls the durables' settings while it stands by, and the settings are read after two of its
+// polls of each durable; a build that holds the hold polls nothing, so there is nothing to wait for.
+// While a process of the previous build delivers from the durable, a restarted process of this
+// tree stands by rather than take the durable from it. From legion-envoy-v30.21.0 on, the previous
+// build holds the durable's hold, and the restarted process stands by because takeHold refuses a
+// live hold. A build before holds delivers under no hold, and the restarted process stands by
+// because it finds the durable bound to a subject no hold recorded (boundElsewhere).
+//
+// Reconcile stays enabled, with no eligible partial rows after both builds boot or after either
+// hand-over drains. The final handling snapshot follows the drained durable and the restarted
+// previous process's terminal events-intake decision.
+//
+// The restarted current process must stand by on its first terminal decision and on a fresh one
+// after the same holder/token's expiry advances by a full 15-second hold TTL. These checks cover
+// the observed attempts and published work, not every future poll of a running process.
 func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	seedPullRequestSettings(t, builds)
 	// One App key for both builds; each build calls its own server of the one fake, so each
 	// handling is recorded with the build that did it.
@@ -650,7 +817,9 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	row.started(builds.previousName(), builds.startPrevious(t, previousEnv))
 
 	head := streamHead(t, js)
+	settingsCursor := builds.previous().Output.Len()
 	baseline := readBusSettings(t, js)
+	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "before publishing")
 	t.Logf("bus settings with both builds running: %+v", baseline)
 
 	t.Run("outbox events", func(t *testing.T) {
@@ -673,8 +842,17 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 		}
 	})
 
-	time.Sleep(settingsPolls)
-	requireBusSettings(t, js, baseline, "after two settings polls with both builds running")
+	if previousBuildPollsSettings(t, builds) {
+		for _, durable := range deliveryDurables {
+			testwait.Until(t, fmt.Sprintf("two settings polls of %s by the %s", durable, builds.previousName()), func() (int, bool) {
+				polls := settingsPollsAfter(builds.previous(), settingsCursor, durable)
+				return polls, polls >= 2
+			})
+		}
+		requireBusSettings(t, js, baseline, "after two settings polls of each durable by the previous build")
+	} else {
+		t.Logf("the %s holds the intake's hold, so its standby polls no durable's settings", builds.previousName())
+	}
 
 	if boundLines(builds.previous(), bus.DispatchDeliveryDurable) != 0 {
 		t.Fatalf("the %s bound %s while the %s held it:\n%s", builds.previousName(), bus.DispatchDeliveryDurable,
@@ -682,6 +860,8 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	}
 	half := pullRequestMessages / 2
 	currentHandOver := row.publishAcrossStop(t, pullRequestNumbers(1001, half), builds.current(), builds.previous())
+	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the first hand-over", 60*time.Second)
+	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "after the first hand-over")
 
 	// This tree, stopped above, comes back while the previous build delivers from the durable: it
 	// stands by and never takes the binding from it. A previous build from legion-envoy-v30.21.0 on
@@ -689,11 +869,27 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	// delivers under no hold, and the restarted build finds the durable bound elsewhere.
 	binding := consumerBinding(t, js, bus.DispatchDeliveryDurable)
 	row.started(builds.currentName(), builds.startCurrent(t, currentEnv))
-	time.Sleep(standbyWindow)
-	if bound, now := boundLines(builds.current(), bus.DispatchDeliveryDurable), consumerBinding(t, js, bus.DispatchDeliveryDurable); bound > 0 || now != binding {
-		t.Errorf("the restarted %s took %s from the %s, which delivers from it under no hold: the durable was %s and is %s, and the restarted build logged %d binds:\n%s",
-			builds.currentName(), bus.DispatchDeliveryDurable, builds.previousName(), binding, now, bound, builds.current().Output.String())
+	waitForIntakeDecision(t, builds.current(), 0, "after the current build restarted", nil)
+	bindingChanged := func() bool {
+		return boundLines(builds.current(), bus.DispatchDeliveryDurable) > 0 || consumerBinding(t, js, bus.DispatchDeliveryDurable) != binding
 	}
+	requireStandby := func() {
+		t.Helper()
+		if bindingChanged() {
+			bound, now := boundLines(builds.current(), bus.DispatchDeliveryDurable), consumerBinding(t, js, bus.DispatchDeliveryDurable)
+			t.Fatalf("the restarted %s took %s from the %s, which delivers from it under no hold: the durable was %s and is %s, and the restarted build logged %d binds:\n%s",
+				builds.currentName(), bus.DispatchDeliveryDurable, builds.previousName(), binding, now, bound, builds.current().Output.String())
+		}
+	}
+	requireStandby()
+	renewalErr := waitForIntakeHoldRenewal(t, builds.database.Pool, bindingChanged)
+	requireStandby()
+	if renewalErr != nil {
+		t.Fatal(renewalErr)
+	}
+	cursor := builds.current().Output.Len()
+	waitForIntakeDecision(t, builds.current(), cursor, "after the events intake's hold renewed past its original expiry", bindingChanged)
+	requireStandby()
 	requireBusSettings(t, js, baseline, "after the current build restarted")
 
 	// The previous build, now the holder, stops with the second half part handled; this tree
@@ -706,7 +902,9 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	// handled again is counted. A handling a stopping process abandoned is one of them: it is
 	// counted at its read of the first commit, which it made, and NATS delivers that message again,
 	// so the build that took the durable over handles it once more.
-	time.Sleep(5 * time.Second)
+	waitForIntakeDecision(t, builds.previous(), 0, "after the previous build restarted", nil)
+	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the second hand-over", 60*time.Second)
+	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "before the handling snapshot")
 	done, abandoned := fake.handled()
 	handOvers := []handOver{currentHandOver, previousHandOver}
 	for index := range handOvers {

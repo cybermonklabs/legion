@@ -13,6 +13,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/clock",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/volumestat",
@@ -37,7 +38,9 @@ go_test(
         "reap_linux_test.go",
         "server_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":repocache"],
+    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     # Its tests start NATS containers through the runner's Docker (testnats).
     tags = [
         "no-sandbox",

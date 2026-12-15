@@ -248,17 +248,18 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		assertIssuePhase(t, h, phase.Testing)
 	})
 
-	// The record holds the implementer's ask made in implementing, of the head the pull request
-	// stands at and not landed, while the issue stands in testing: that ask covers implementing
-	// alone (record.MergeForwardOwedAt) and holds no later phase, so the tester owes testing and
-	// its completion at that head is taken. Entry to testing now withdraws the ask, so this
+	// The record holds the implementer's ask made in implementing, the implementation step of
+	// today's steps (record.MergeForward.Own, as the workflow records it), of the head the pull
+	// request stands at and not landed, while the issue stands in testing: that ask covers that
+	// step alone (record.MergeForwardOwedAt) and holds no later phase, so the tester owes testing
+	// and its completion at that head is taken. Entry to testing now withdraws the ask, so this
 	// case seeds the unwithdrawn record directly.
 	t.Run("merge forward asked in implementing, issue now in testing", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
 		recordMergeForward(t, h, record.MergeForward{Head: headSHA, Base: "main", Role: claim.RoleImplementer, Phase: phase.Implementing,
-			Why: record.ConflictRulesUnread, AskedAt: time.Now()})
+			Own: true, Why: record.ConflictRulesUnread, AskedAt: time.Now()})
 		tester.owes(t, "the testing phase of LEGION-208")
 		completion(t, h.complete(completionOf(t, tester, "test", headSHA, 1)))
 		assertIssuePhase(t, h, phase.Reviewing)
@@ -742,7 +743,7 @@ func mergeForwardAsked(t *testing.T, h *harness, engine *workflow.Engine, in pha
 			HeadSHA: headSHA, Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: at})
 	}
 	assertIssuePhase(t, h, in)
-	// Written out rather than read from record.MergeForwardAsker, so an asker that routes wrong
+	// Written out rather than read from the code under test, so an asker that routes wrong
 	// fails here instead of setting the expectation it is checked against.
 	asker := claim.RoleImplementer
 	if in == phase.Merging {
@@ -1048,9 +1049,9 @@ func TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed(t *testing
 	}
 }
 
-// The route never answers another claim's work: another claim's token, a wrong secret and a claim
-// the daemon does not hold are each claim.InvalidSecret, and a body naming no claim is a 400
-// naming the field. It also holds the session to the claim's session, which activity does not.
+// The route never answers another live claim's work: another claim's token, a wrong secret and
+// an unknown claim are each claim.InvalidSecret, and a body naming no claim is a 400 naming the
+// field. It also holds the session to the claim's session, which activity does not.
 func TestClaimOwedRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)

@@ -78,13 +78,13 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	machine.Wait()
 
 	live := slices.DeleteFunc(slices.Clone(claims), func(c supervise.Claim) bool { return c.Token == token })
-	s.refreshStalePlugins(live, "sweep")
+	s.refreshStalePlugins(ctx, live, "sweep")
 	mu.Lock()
 	if len(admitted) != 0 {
 		t.Errorf("a refresh handed the live claims alone admitted %v, want nothing: this case proves nothing", admitted)
 	}
 	mu.Unlock()
-	s.refreshStalePlugins(claims, "sweep")
+	s.refreshStalePlugins(ctx, claims, "sweep")
 	mu.Lock()
 	defer mu.Unlock()
 	if !slices.Equal(admitted, []claim.Token{token}) {
@@ -96,8 +96,7 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 // read restored (outbox.go's start of a claim it supervises), resuming the claim's kept session,
 // not a fresh admission: over the fixture's history of 10,000 retired claims of other issues and
 // trees, the store the restart reads with traces each statement, and from the end of the restore
-// to the retry no statement reads every claim of the project and every statement of claims is a
-// line of the inventory.
+// to the retry the trace sees no call to a known project-wide claims read.
 func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

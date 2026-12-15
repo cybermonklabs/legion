@@ -65,7 +65,8 @@ import (
 // (packages/pi-shared/src/daemon-client.ts) parses each completion with, refuses null, so no
 // plugin sends one. ReturnTo is the step of the issue's running task that a failed
 // step names as the one its task returns to, by its place in the task, 1 for its first: only
-// the completion of a tester or of a role of the deployment with the verdict fail names one (returnToRefusal), and it is a pointer for
+// the completion of a tester or of a role of the deployment or of the issue's plan with the
+// verdict fail names one (returnToRefusal), and it is a pointer for
 // the reason PlanRating is, so a completion naming 0 is refused rather than read as naming none.
 // Which step it may name is the workflow's to judge against the task's steps (RETURN_REFUSED).
 type HandoffCompleteRequest struct {
@@ -285,10 +286,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	// A role the deployment defines reports its step as a tester does: with the verdict pass or
-	// fail and the commit it read, and with no handoff record (the phase step ends with none). The
-	// rules read the role, never the settings: a role outside Legion's six is a role of the
-	// deployment, and the claim's token was derived for it.
+	// A role the deployment or the issue's plan defines reports its step as a tester does: with the
+	// verdict pass or fail and the commit it read, and with no handoff record (the phase step ends
+	// with none). The rules read the role, never the settings or the plan: a role outside Legion's
+	// six is a role of the deployment or of the issue's plan, and the claim's token was derived for
+	// it.
 	deploymentRole := claim.IsDeploymentRole(grant.Role)
 	if (grant.Role == claim.RoleImplementer || grant.Role == claim.RoleMerger || deploymentRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
 		return
@@ -302,12 +304,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	if grant.Role != claim.RoleTester && !deploymentRole && req.Verdict != "" {
-		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", "only a tester or a role of the deployment reports a verdict")
+		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", "only a tester, a role of the deployment or a role of the issue's plan reports a verdict")
 		return
 	}
 	// The step a failed step's task returns to is named by a fail alone, the tester's or a role of
-	// the deployment's (returnToRefusal), refused here on every other completion before anything is
-	// read or recorded.
+	// the deployment's or of the issue's plan's (returnToRefusal), refused here on every other
+	// completion before anything is read or recorded.
 	if refusal := returnToRefusal(req, req.Verdict == "fail", fmt.Sprintf("this completion of phase %s of %s", issue.Phase, grant.Issue)); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
@@ -564,8 +566,9 @@ func completionWho(grant credential.Grant) string {
 
 // returnToRefusal holds a completion's returnTo to its rule, and is nil when the completion
 // names none or names one it may. failsAStep is whether the completion fails a step (the verdict
-// fail of a tester or of a role of the deployment, the roles VERDICT_ROLE_FORBIDDEN leaves a
-// verdict to), and what names the completion in a refusal. Every refusal is a 400 its caller
+// fail of a tester or of a role of the deployment or of the issue's plan, the roles
+// VERDICT_ROLE_FORBIDDEN leaves a verdict to), and what names the completion in a refusal. Every
+// refusal is a 400 its caller
 // writes before anything is recorded, so the same completion sent again, corrected, is taken:
 //
 //   - INVALID_RETURN_TO: returnTo below 1, which names no step of a task.
@@ -972,6 +975,16 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	// base repository, a fork under the same owner, is not the branch's
 	// (githubrest.OpenPullRequestsOn). Of the open pull requests on the branch it takes the task's
 	// own (taskPullRequest), by the record's rule and not by the order GitHub lists them in.
+	// The stream's position just before the list is the point at which each opened this read
+	// applies records its pull request (intake.PullRequestOpened.StreamAt), so the facts intake kept
+	// for it apply in stream order; a position that cannot be read is a failed read, as a failed list
+	// is. A server with no reader of it (Options.StreamPoint nil: a test's) records at no known point.
+	var at intake.StreamPoint
+	if s.streamPoint != nil {
+		if at, err = s.streamPoint(ctx); err != nil {
+			return goesOnUnread(fmt.Errorf("read the notification stream's position before the read of %s's open pull requests on %s: %w", repository, branch, err))
+		}
+	}
 	pulls, err := github.OpenPullRequestsOn(ctx, repository.Owner(), branch)
 	if err != nil {
 		return goesOnUnread(err)
@@ -1020,18 +1033,19 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		return false, false
 	}
 	if recorded != nil && recorded.State == record.PullRequestOpen && recorded.Number == pull.Number {
-		return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number), false
+		return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), false
 	}
 	// The completion that follows in this request decides the issue, so the opened its read
 	// stands for tells nothing of a completion held at another head: OpenedRead marks it for the
 	// completion (intake.PullRequestOpened.ForCompletion).
 	fact, read := intake.OpenedRead(issue.Project, issue.GitHubRepo, branch, pull, issue.Generation, recorded)
+	fact.StreamAt = at
 	if _, err := s.apply(ctx, "github", read, fact); err != nil {
 		s.logRequestFailure(r, err, "api: apply the open pull request a completing implementer's branch shows", "issue", issue.Key, "pullRequest", pull.Number)
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the open pull request read from GitHub; this completion changed nothing")
+		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", openedApplyFailure(err, "could not apply the open pull request read from GitHub", "this completion changed nothing"))
 		return false, false
 	}
-	return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number), false
+	return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), false
 }
 
 // taskPullRequest is the task's own pull request among pulls, the open pull requests GitHub lists
@@ -1067,8 +1081,10 @@ func taskPullRequest(pulls []githubrest.PullRequest, base string) githubrest.Pul
 // no record), so a retried completion applies it once. It reads nothing where pulls holds the
 // task's own alone, and answers whether the completion goes on, false where it wrote a failure:
 // RECORD_UNAVAILABLE where the record could not be read, FACT_APPLY_FAILED where an apply failed,
-// each with the completion not applied.
-func (s *server) recordOtherPullRequests(ctx context.Context, w http.ResponseWriter, r *http.Request, issue *record.Issue, branch string, pulls []githubrest.PullRequest, own int) bool {
+// each with the completion not applied. at is the stream's position the read began at, each
+// opened's recording point (intake.PullRequestOpened.StreamAt).
+func (s *server) recordOtherPullRequests(ctx context.Context, w http.ResponseWriter, r *http.Request, issue *record.Issue, branch string, pulls []githubrest.PullRequest, own int,
+	at intake.StreamPoint) bool {
 	if len(pulls) < 2 {
 		return true
 	}
@@ -1097,13 +1113,28 @@ func (s *server) recordOtherPullRequests(ctx context.Context, w http.ResponseWri
 	}
 	for _, other := range unrecorded {
 		_, read := intake.OpenedRead(issue.Project, issue.GitHubRepo, branch, other, issue.Generation, nil)
-		if _, err := s.apply(ctx, "github", read, intake.OpenedOn(issue.GitHubRepo, branch, other)); err != nil {
+		opened := intake.OpenedOn(issue.GitHubRepo, branch, other)
+		opened.StreamAt = at
+		if _, err := s.apply(ctx, "github", read, opened); err != nil {
 			s.logRequestFailure(r, err, "api: apply an open pull request a completing implementer's branch shows beside the task's own", "issue", issue.Key, "pullRequest", other.Number)
-			s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", fmt.Sprintf("could not apply the open pull request #%d read from GitHub; the completion was not applied", other.Number))
+			s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", openedApplyFailure(err,
+				fmt.Sprintf("could not apply the open pull request #%d read from GitHub", other.Number), "the completion was not applied"))
 			return false
 		}
 	}
 	return true
+}
+
+// openedApplyFailure is the sentence of a FACT_APPLY_FAILED for an opened read the route could not
+// apply: failed, then outcome. A recording that a review kept for the pull request held back
+// (intake.KeptReviewHold) names the kept review and its read's error, so the implementer can tell
+// it from a fault of the database; the review stays kept and a later completion records it.
+func openedApplyFailure(err error, failed, outcome string) string {
+	var held *intake.KeptReviewHold
+	if errors.As(err, &held) {
+		return fmt.Sprintf("%s: %v. The review stays kept; %s. Complete again once GitHub answers the review's read.", failed, held, outcome)
+	}
+	return failed + "; " + outcome
 }
 
 // handoffPullRequestCaller is the caller kind of implementationPullRequest's GitHub calls, which
