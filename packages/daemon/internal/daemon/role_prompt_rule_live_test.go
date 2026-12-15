@@ -670,6 +670,24 @@ func (r *rolePromptRuleLive) operatorControllerRuns() {
 		start.Process.Pid, pid, pid, len(read.prompt), composition, len(guidance))
 }
 
+// subOwnerComposition is the sub-owner of a role's task, a composition no launch starts at this
+// head, and the name a step gives it.
+type subOwnerComposition struct {
+	role        claim.Role
+	composition string
+}
+
+// subOwnerCompositions are the sub-owners of each role a task's owner can name.
+func subOwnerCompositions() []subOwnerComposition {
+	return []subOwnerComposition{
+		{claim.RoleArchitect, "sub-owner of an architect's task"},
+		{claim.RolePlanner, "sub-owner of a planner's task"},
+		{claim.RoleImplementer, "sub-owner of an implementer's task"},
+		{claim.RoleTester, "sub-owner of a tester's task"},
+		{claim.RoleReviewer, "sub-owner of a reviewer's task"},
+	}
+}
+
 // unlaunchedCompositionsRun starts an Oh My Pi process for each composition no launch starts at
 // this head, the sub-owner of each role a task's owner can name, with the composition the composer
 // gives in the file its one `--append-system-prompt` word names, reads that file back from the
@@ -677,31 +695,14 @@ func (r *rolePromptRuleLive) operatorControllerRuns() {
 func (r *rolePromptRuleLive) unlaunchedCompositionsRun() {
 	t := r.t
 	t.Helper()
-	type unlaunched struct {
-		composition string
-		paths       func() ([]string, error)
-	}
-	subOwner := func(role claim.Role) func() ([]string, error) {
-		return func() ([]string, error) {
-			parts, err := r.composer.ComposeSubOwner(role)
-			return parts.RolePromptPaths, err
-		}
-	}
-	compositions := []unlaunched{
-		{"sub-owner of an architect's task", subOwner(claim.RoleArchitect)},
-		{"sub-owner of a planner's task", subOwner(claim.RolePlanner)},
-		{"sub-owner of an implementer's task", subOwner(claim.RoleImplementer)},
-		{"sub-owner of a tester's task", subOwner(claim.RoleTester)},
-		{"sub-owner of a reviewer's task", subOwner(claim.RoleReviewer)},
-	}
 	home := r.bareHome()
 	dir := t.TempDir()
-	for i, c := range compositions {
-		paths, err := c.paths()
+	for i, c := range subOwnerCompositions() {
+		parts, err := r.composer.ComposeSubOwner(c.role)
 		if err != nil {
 			t.Fatalf("compose the %s: %v", c.composition, err)
 		}
-		text, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: paths})
+		text, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: parts.RolePromptPaths})
 		if err != nil {
 			t.Fatalf("compose the %s: %v", c.composition, err)
 		}
@@ -856,8 +857,38 @@ func descendantCarrying(root int, word string) int {
 	return 0
 }
 
+// everyCompositionPrintsItsSize prints each composition's size and fails where a composition the
+// composer gives ran in no process: a role of prompts.ComposedRoles with no seeded claim that ran
+// (an architect needs one at a root and one at a child), or a role ComposeSubOwner takes with no
+// sub-owner composition that ran. Steps 2 to 8 hold each composition the proof names; this step
+// holds the proof's names to the composer's own lists.
 func (r *rolePromptRuleLive) everyCompositionPrintsItsSize() {
 	r.t.Helper()
+	ran := func(composition string) bool {
+		_, ok := r.sizes[composition]
+		return ok
+	}
+	for _, role := range prompts.ComposedRoles() {
+		roots := []bool{false}
+		if role == claim.RoleArchitect {
+			roots = []bool{true, false}
+		}
+		for _, root := range roots {
+			if !slices.ContainsFunc(r.seededRoles(), func(seeded ruleRole) bool {
+				return seeded.role == role && claim.IsTreeArchitect(seeded.role, seeded.issue, r.issue) == root && ran(seeded.composition)
+			}) {
+				r.fails("composition-ran", "the composer composes %s (root %t), and no process of this proof ran that composition", role, root)
+			}
+		}
+		if _, err := r.composer.ComposeSubOwner(role); err != nil {
+			continue
+		}
+		if !slices.ContainsFunc(subOwnerCompositions(), func(c subOwnerComposition) bool {
+			return c.role == role && ran(c.composition)
+		}) {
+			r.fails("composition-ran", "the composer composes the sub-owner of a %s's task, and no process of this proof ran that composition", role)
+		}
+	}
 	names := slices.Sorted(maps.Keys(r.sizes))
 	for _, name := range names {
 		size := r.sizes[name]
