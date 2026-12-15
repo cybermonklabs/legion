@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# //bazel/postgres:server keeps password authentication over TCP, by SCRAM, with the superuser's
-# verifier stored at one iteration (pg_server.sh's scram_iterations=1): the host rule's method is
-# scram-sha-256, the stored verifier names one iteration, the password the service's URL names
-# connects, and another is refused as a failed password. So a wrong password still fails, and a
-# server that stored the default 4096 iterations, or trusted every host, fails this harness.
+# //bazel/postgres:server keeps password authentication over TCP, by SCRAM, with every verifier
+# stored at one iteration (pg_server.sh's scram_iterations=1): the host rule's method is
+# scram-sha-256, the superuser's stored verifier names one iteration, so does that of a role made
+# after initdb (the setting initdb writes into postgresql.conf), the password the service's URL
+# names connects, and another is refused as a failed password. So a wrong password still fails,
+# and a server that stored the default 4096 iterations, or trusted every host, fails this harness.
+# The one-iteration verifier serves pgx and libpq clients only (this harness's psql among them):
+# Bun 1.4.4's SQL client refuses fewer than 4,096 iterations, so bazel/bun/defs.bzl refuses
+# services on a Bun target.
 #
 # The harness runs psql, the file beside bin/postgres in the runfiles (POSTGRES, as pg_server.sh
 # finds initdb), against the service's URL (DISPATCH_TEST_DATABASE_URL).
@@ -11,7 +15,7 @@ set -euo pipefail
 url=${DISPATCH_TEST_DATABASE_URL:?server-auth.test.sh: the postgres service gives DISPATCH_TEST_DATABASE_URL}
 postgres=${POSTGRES:?server-auth.test.sh: POSTGRES names bin/postgres in the runfiles}
 psql=
-for candidate in "../$postgres" "${RUNFILES_DIR:-}/$postgres" "${TEST_SRCDIR:-}/$postgres"; do
+for candidate in "${RUNFILES_DIR:-}/$postgres" "${TEST_SRCDIR:-}/$postgres"; do
   if [ -x "$(dirname -- "$candidate")/psql" ]; then
     psql=$(dirname -- "$candidate")/psql
     break
@@ -31,6 +35,20 @@ case $verifier in
   'SCRAM-SHA-256$1:'*) echo "the superuser's stored verifier names one iteration" ;;
   *)
     echo "server-auth.test.sh: the superuser's stored verifier begins '${verifier%%:*}:', want 'SCRAM-SHA-256\$1:'" >&2
+    exit 1
+    ;;
+esac
+
+# A role made after initdb takes its verifier's iterations from postgresql.conf, where initdb's -c
+# wrote scram_iterations=1.
+later=$("$psql" "$url" -Atq -v ON_ERROR_STOP=1 \
+  -c "create role server_auth_later login password 'later'" \
+  -c "select rolpassword from pg_authid where rolname = 'server_auth_later'" \
+  -c "drop role server_auth_later")
+case $later in
+  'SCRAM-SHA-256$1:'*) echo "a role made after initdb stores a verifier of one iteration" ;;
+  *)
+    echo "server-auth.test.sh: a role made after initdb stores a verifier beginning '${later%%:*}:', want 'SCRAM-SHA-256\$1:'" >&2
     exit 1
     ;;
 esac
