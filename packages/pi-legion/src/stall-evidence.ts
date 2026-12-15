@@ -575,7 +575,7 @@ export interface StallNoticeInput {
  *   above it, else the tree root's — and the tree's architect when the daemon named none;
  * - a root architect's session reports only that its ladder stopped short, and not to a role: on
  *   the daemon's typed `stall/stopped` route (`StallTellerDeps.reportStopped`), which raises the
- *   daemon's own alert, since the controller's inbound filter drops an agent's message. Its
+ *   daemon's own alert, and sends no Envoy message to the controller. Its
  *   overdue notice goes to nobody, since until then the session recovers the call itself and the
  *   daemon relaunches a process the ladder ends;
  * - the controller's own session tells nobody: it is the owner, and its evidence is in its
