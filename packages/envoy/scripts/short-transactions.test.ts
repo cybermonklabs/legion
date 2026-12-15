@@ -72,6 +72,7 @@ import {
   firstAdmitted,
   historyReplacedClosed,
   holdOutboxPublisher,
+  hookName,
   intendedWaiters,
   invocationWitness,
   type LoadSpanRead,
@@ -124,6 +125,7 @@ import {
   searchTransactions,
   setupSite,
   shutdownProblems,
+  siteBootId,
   siteBounds,
   siteCaller,
   siteEndpoint,
@@ -776,15 +778,28 @@ function pacedSamples(
 }
 
 /**
- * The application name a fixture drive takes as its site's writer's: the head's ("separate") name
- * for a site that names one, as the drive records it (writerName). Each waiter carries it, and
- * its writes, unless it carries a name of its own (Tx.application).
+ * The name a fixture drive takes as its site's writer's: the head's ("separate") name for a site
+ * that names one, as the drive records it (writerName), in the auxiliary server of boot
+ * FIXTURE_BOOT.
  */
 function writerNameOf(site: PlannedSite, pairing: "separate" | "shared"): string | null {
   const declared = SITES.find((candidate) => candidate.id === site.id);
   return declared === undefined
     ? null
     : writerName(declared, pairing === "separate" ? "head" : "base");
+}
+
+/** The boot id of the fixture's auxiliary server (BootedServer.bootId). */
+const FIXTURE_BOOT = "st-boot";
+
+/**
+ * The application name a fixture waiter shows, and its writes: its own (Tx.application), else at
+ * the head of a named site its writer's test-hook name, `<name>:<boot>:<seq>`, one invocation for
+ * each waiter (its pid as the seq).
+ */
+function applicationOf(site: PlannedSite, pairing: "separate" | "shared", tx: Tx): string {
+  const name = writerNameOf(site, pairing);
+  return tx.application ?? (name === null ? "" : `${name}:${FIXTURE_BOOT}:${tx.pid}`);
 }
 
 /**
@@ -801,7 +816,6 @@ function contentionOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "s
     site.lock === "cursor" ||
     site.lock === "claim" ||
     (site.lock in ROW_TABLES && !(site.lock === "watermark-row" && pairing === "separate"));
-  const name = writerNameOf(site, pairing);
   return {
     samples: 600,
     first_us: LOAD_END + 0.5 * S,
@@ -818,7 +832,7 @@ function contentionOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "s
         classid: cursor ? null : 1,
         objid: cursor ? null : 2,
         objsubid: cursor ? null : 1,
-        application_name: tx.application ?? name ?? "",
+        application_name: applicationOf(site, pairing, tx),
         query: tx.query,
         first_us: tx.from,
         last_us: tx.to,
@@ -836,7 +850,7 @@ function contentionOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "s
             relation: cursor ? "suggestion_outcome_cursor" : "events",
             operation: cursor ? "UPDATE" : "INSERT",
             advisory: cursor ? [] : [[1, 2, 1]],
-            application_name: tx.application ?? name ?? "",
+            application_name: applicationOf(site, pairing, tx),
           })),
     problems: [] as string[],
   };
@@ -905,7 +919,7 @@ function rowLockOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "shar
       relation: table,
       operation: "UPDATE",
       row: { project: "LWHELD" },
-      application_name: tx.application ?? writerNameOf(site, pairing) ?? "",
+      application_name: applicationOf(site, pairing, tx),
     })),
   };
 }
@@ -928,7 +942,7 @@ function deliveryOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "sha
       relation: "comment_deliveries",
       operation: "UPDATE",
       row: { comment_id: "c-1", target: "session:s" },
-      application_name: tx.application ?? writerNameOf(site, pairing) ?? "",
+      application_name: applicationOf(site, pairing, tx),
     })),
   };
 }
@@ -1087,7 +1101,7 @@ function wait(
               backend_start_us: BACKEND_START,
               vxid: first.vxid,
               query: first.query,
-              application_name: first.application ?? writerNameOf(site, pairing) ?? "",
+              application_name: applicationOf(site, pairing, first),
             },
           }
         : {}),
@@ -1098,7 +1112,7 @@ function wait(
       pid: tx.pid,
       backend_start_us: BACKEND_START,
       vxid: tx.vxid,
-      application_name: tx.application ?? writerNameOf(site, pairing) ?? "",
+      application_name: applicationOf(site, pairing, tx),
       wait_event: "Lock:advisory",
       query: tx.query,
       query_start_us: tx.from,
@@ -1107,6 +1121,7 @@ function wait(
       sightings: 10,
     })),
     writer_name: writerNameOf(site, pairing),
+    writer_boot: writerNameOf(site, pairing) === null ? null : FIXTURE_BOOT,
     polls: 100,
     answer: {
       status: mode === "contention" ? 200 : (site.expected_answer?.status ?? 200),
@@ -4078,31 +4093,45 @@ async function withBootWork<T>(dir: string, body: () => Promise<T>): Promise<T> 
   }
 }
 
-test("S1: a second boot under the test hooks holds the decisions step and is named in the record; a boot without the hooks keeps it", async () => {
+test("S1: a second boot under the test hooks holds the decisions step, takes a boot id of its own and is named in the record; a boot without the hooks keeps the step and takes none", async () => {
   const dir = join(work, `second-boots-${runs++}`);
   const script = fakeBootScript(dir);
-  await withBootWork(dir, async () => {
+  const booted = await withBootWork(dir, async () => {
     const held = bootServer(
       script,
       "boot-hooked",
       { DISPATCH_TEST_HOOKS: "1", PGAPPNAME: "a" },
       10
     );
+    const again = bootServer(
+      script,
+      "boot-hooked-again",
+      { DISPATCH_TEST_HOOKS: "1", PGAPPNAME: "c" },
+      10
+    );
     const kept = bootServer(script, "boot-plain", { PGAPPNAME: "b" }, 10);
     try {
       expect((await held.answer).status).toBe(200);
+      expect((await again.answer).status).toBe(200);
       expect((await kept.answer).status).toBe(200);
     } finally {
       await held.stop();
+      await again.stop();
       await kept.stop();
     }
+    return { held, again, kept };
   });
-  expect(readFileSync(join(dir, "boot-hooked.args"), "utf8").split("\n")).toContain(
-    "DISPATCH_TEST_HOLD_DECISIONS_STEP=1"
-  );
-  expect(readFileSync(join(dir, "boot-plain.args"), "utf8")).not.toContain(
-    "DISPATCH_TEST_HOLD_DECISIONS_STEP"
-  );
+  const hooked = readFileSync(join(dir, "boot-hooked.args"), "utf8").split("\n");
+  expect(hooked).toContain("DISPATCH_TEST_HOLD_DECISIONS_STEP=1");
+  // The boot id is the one the record keeps, in the form the server takes, and no other boot's.
+  expect(booted.held.bootId).toMatch(/^[a-z0-9-]{1,12}$/);
+  expect(hooked).toContain(`DISPATCH_TEST_BOOT_ID=${booted.held.bootId}`);
+  expect(booted.again.bootId).toMatch(/^[a-z0-9-]{1,12}$/);
+  expect(booted.again.bootId).not.toBe(booted.held.bootId);
+  expect(booted.kept.bootId).toBeUndefined();
+  const plain = readFileSync(join(dir, "boot-plain.args"), "utf8");
+  expect(plain).not.toContain("DISPATCH_TEST_HOLD_DECISIONS_STEP");
+  expect(plain).not.toContain("DISPATCH_TEST_BOOT_ID");
   expect(DECISIONS_STEP_HELD).toContain("boot-hooked");
   expect(DECISIONS_STEP_HELD).not.toContain("boot-plain");
   // backfill-asks' drive is the decisions step itself: its boot runs without the hooks.
@@ -15732,13 +15761,14 @@ test("R9-2: a parked-lane site's reach is only its intended writer's own stateme
   const taken =
     "\n\t\tupdate comment_deliveries set claimed_at = now()\n\t\twhere comment_id = $1 and target = $2 and attempt = $3\n\t\treturning claimed_at";
   const atBase = (site: typeof refresh, query: string) =>
+    writerReach(site, { query, application_name: "short-transactions-aux" }, null);
+  const atHead = (site: typeof refresh, query: string, application: string) =>
     writerReach(
       site,
-      { query, application_name: "short-transactions-aux" },
-      writerName(site, "base")
+      { query, application_name: application },
+      { name: writerName(site, "head") ?? "", boot: FIXTURE_BOOT }
     );
-  const atHead = (site: typeof refresh, query: string, application: string) =>
-    writerReach(site, { query, application_name: application }, writerName(site, "head"));
+  expect(writerName(refresh, "base")).toBeNull();
   expect(atBase(refresh, refreshed)).toBe(true);
   expect(atBase(release, released)).toBe(true);
   expect(atBase(queued, claimed)).toBe(true);
@@ -15748,11 +15778,19 @@ test("R9-2: a parked-lane site's reach is only its intended writer's own stateme
     "dispatch-comment-claim-queued",
   ];
   for (const [index, site] of [refresh, release, queued].entries()) {
-    expect(site.writerName).toBe(names[index]);
-    expect(atHead(site, hold, names[index] ?? "")).toBe(true);
-    // Another caller of the same hold, unnamed or another writer's, is not this site's writer;
-    // nor is the base's statement or the hold without a name at the base.
-    for (const other of ["short-transactions-aux", ...names.filter((_, at) => at !== index)])
+    const name = names[index] ?? "";
+    expect(site.writerName).toBe(name);
+    expect(atHead(site, hold, `${name}:${FIXTURE_BOOT}:7`)).toBe(true);
+    // Another caller of the same hold, unnamed or another writer's, the same writer of another
+    // boot, or one with no invocation, is not this site's writer; nor is the base's statement or
+    // the hold without a name at the base.
+    for (const other of [
+      "short-transactions-aux",
+      ...names.filter((_, at) => at !== index).map((one) => `${one}:${FIXTURE_BOOT}:7`),
+      `${name}:b-other:7`,
+      `${name}:${FIXTURE_BOOT}`,
+      name,
+    ])
       expect(atHead(site, hold, other)).toBe(false);
     expect(atBase(site, hold)).toBe(false);
     for (const other of [renewed, taken, "commit"]) expect(atBase(site, other)).toBe(false);
@@ -15762,10 +15800,10 @@ test("R9-2: a parked-lane site's reach is only its intended writer's own stateme
   expect(atBase(release, refreshed)).toBe(false);
   expect(atBase(refresh, claimed)).toBe(false);
   // A site that names no statement takes any blocked backend at the base, and at the head only
-  // its writer's name.
+  // its writer's test-hook name.
   const resolution = named("delivery-resolution");
   expect(atBase(resolution, "commit")).toBe(true);
-  expect(atHead(resolution, hold, "dispatch-comment-resolution")).toBe(true);
+  expect(atHead(resolution, hold, `dispatch-comment-resolution:${FIXTURE_BOOT}:7`)).toBe(true);
   expect(atHead(resolution, hold, "short-transactions-aux")).toBe(false);
   // Every watermark site pairs with its own delivery to the site's listener session.
   const c = {
@@ -15874,7 +15912,7 @@ test("R9-3: a watermark row wait pairs only with its own backend's write of the 
     row: { comment_id: "c-1", target: "session:s" },
   });
   const unpaired = (name: string) =>
-    `the advisory request of pid 901 (9/1) has no write of its delivery on its own backend in a later transaction carrying ${name}`;
+    `the advisory request of pid 901 (9/1) has no write of its delivery on its own backend in a later transaction carrying ${name}:${FIXTURE_BOOT}:901`;
   for (const [id, name] of [
     ["delivery-resolution", "dispatch-comment-resolution"],
     ["mention-claim-refresh", "dispatch-comment-claim-refresh"],
@@ -15923,7 +15961,7 @@ test("R9-3: a watermark row wait pairs only with its own backend's write of the 
     verdict: null,
     problems: [
       "its intended writer, pid 950, is among no waiters seen, so whether it came after its probe's send parked is unknown",
-      "the reach, pid 950, carried no name, not its writer's name, dispatch-comment-claim-refresh",
+      `the reach, pid 950, carried no name, not its writer's name, dispatch-comment-claim-refresh, of boot ${FIXTURE_BOOT}`,
       "the intended writer that reached the site, pid 950, has no protected write paired",
     ],
   });
@@ -16071,7 +16109,7 @@ test("R10-3: the keyed repeat's wait has a verdict only where its writer reached
     verdict: null,
     pairs: [],
     problems: [
-      "the advisory request of pid 901 (9/1) has no write of its delivery on its own backend in a later transaction carrying dispatch-comment-claim-queued",
+      `the advisory request of pid 901 (9/1) has no write of its delivery on its own backend in a later transaction carrying dispatch-comment-claim-queued:${FIXTURE_BOOT}:901`,
       "the intended writer that reached the site, pid 901, has no protected write paired",
     ],
   });
@@ -16179,7 +16217,7 @@ test("R11a-3: a parked-lane drive has a verdict only where its intended writer c
         backend_start_us: BACKEND_START,
         vxid: "9/1",
         query: w1.query,
-        application_name: "dispatch-comment-claim-refresh",
+        application_name: `dispatch-comment-claim-refresh:${FIXTURE_BOOT}:901`,
       };
     return one;
   };
@@ -16776,7 +16814,7 @@ test("R11f-2: an attempt row's or an ownerless watermark row's wait pairs with i
     verdict: null,
     pairs: [],
     problems: [
-      "the transactionid request of pid 901 (9/1) has no write of the watermark row and of its delivery in one transaction of its own backend carrying dispatch-comment-resolution",
+      `the transactionid request of pid 901 (9/1) has no write of the watermark row and of its delivery in one transaction of its own backend carrying dispatch-comment-resolution:${FIXTURE_BOOT}:901`,
     ],
   });
   const undelivered = record("delivery-attempt-row", "separate");
@@ -16785,7 +16823,7 @@ test("R11f-2: an attempt row's or an ownerless watermark row's wait pairs with i
     verdict: null,
     pairs: [],
     problems: [
-      "the transactionid request of pid 901 (9/1) has no write of the attempt row and of its delivery in one transaction of its own backend carrying dispatch-comment-resolution",
+      `the transactionid request of pid 901 (9/1) has no write of the attempt row and of its delivery in one transaction of its own backend carrying dispatch-comment-resolution:${FIXTURE_BOOT}:901`,
     ],
   });
 });
@@ -17151,8 +17189,13 @@ test(`${R11H_1}: at the head duty's long renewal is the census's other, and a pa
   const parked = {
     id: "mention-claim-refresh",
     writer_name: "dispatch-comment-claim-refresh",
+    writer_boot: FIXTURE_BOOT,
     waiters: [
-      { ...dutyWaiter(duty), query: hold, application_name: "dispatch-comment-claim-refresh" },
+      {
+        ...dutyWaiter(duty),
+        query: hold,
+        application_name: `dispatch-comment-claim-refresh:${FIXTURE_BOOT}:961`,
+      },
       { ...dutyWaiter(duty), pid: 962, query: hold, application_name: "short-transactions-aux" },
     ],
   };
@@ -17273,8 +17316,8 @@ test("R11i-1: a parked lane pairs only its named writer: another caller's wait i
       verdict: null,
       pairs: [],
       problems: [
-        `no read of pg_locks saw a request carrying its writer's name, ${name}, so no protected write of the same call is known`,
-        `the reach, pid 960, carried ${AUX_APPLICATION}, not its writer's name, ${name}`,
+        `no read of pg_locks saw a request carrying its writer's name, ${name}, of boot ${FIXTURE_BOOT}, so no protected write of the same call is known`,
+        `the reach, pid 960, carried ${AUX_APPLICATION}, not its writer's name, ${name}, of boot ${FIXTURE_BOOT}`,
         "the intended writer that reached the site, pid 960, has no protected write paired",
       ],
     });
@@ -17412,8 +17455,9 @@ test("R11j-1: at the head a named site's writer is its name alone: an unnamed wa
   expect(report?.other_waiting_transactions.map((one) => one.pid)).toEqual([963]);
 });
 
-test("R11j-2: a named wait pairs only with a named write of its own backend that no other call came between: a reused session, an intervening call whose own work aborted, or another's committed write between them leaves the drive without a verdict", () => {
+test("R11j-2: a named wait pairs only with a write of its own invocation, by its whole test-hook name, on its own backend in a later transaction: a reused session, a later call of the same writer, a write in the waiting transaction or under another name leaves the drive without a verdict", () => {
   const name = "dispatch-comment-claim-refresh";
+  const invocation = (seq: number) => `${name}:${FIXTURE_BOOT}:${seq}`;
   const writer: Tx = {
     pid: 901,
     vxid: "9/1",
@@ -17429,9 +17473,13 @@ test("R11j-2: a named wait pairs only with a named write of its own backend that
     if (one.contention === null) throw new Error("the drive records its contention");
     return one.contention;
   };
+  // One invocation's wait and its write carry the same whole name: they pair.
   const ok = { verdict: "separate" as const, pairs: ["901 9/1 9/11"], problems: [] as string[] };
-  expect(judgedPairs(drive([writer]))).toEqual(ok);
-  // The hold's own later waits carry the writer's name too, between its owner wait and its write.
+  const one = drive([writer]);
+  expect(evidence(one).requests[0]?.application_name).toBe(invocation(901));
+  expect(one.delivery_rows?.rows[0]?.application_name).toBe(invocation(901));
+  expect(judgedPairs(one)).toEqual(ok);
+  // The hold's own later waits carry the same whole name, between its owner wait and its write.
   const ownLater = drive([writer]);
   const request = evidence(ownLater).requests[0];
   if (request === undefined) throw new Error("the drive records its request");
@@ -17440,53 +17488,25 @@ test("R11j-2: a named wait pairs only with a named write of its own backend that
   // A reused session: another caller waited on it unnamed and ended; the writer, which never
   // waited, borrowed it later and wrote its delivery under its name.
   const reused = drive([{ ...writer, application: AUX_APPLICATION }]);
-  for (const row of reused.delivery_rows?.rows ?? []) row.application_name = name;
+  for (const row of reused.delivery_rows?.rows ?? []) row.application_name = invocation(902);
   expect(judgedPairs(reused)).toEqual({
     verdict: null,
     pairs: [],
     problems: [
-      `no read of pg_locks saw a request carrying its writer's name, ${name}, so no protected write of the same call is known`,
+      `no read of pg_locks saw a request carrying its writer's name, ${name}, of boot ${FIXTURE_BOOT}, so no protected write of the same call is known`,
     ],
   });
-  // An intervening call: the writer's call that waited aborted with nothing written, another
-  // caller borrowed the session and waited unnamed, and a later call of the writer wrote.
-  const between = drive([writer]);
-  evidence(between).requests.push({
-    ...request,
-    vxid: "9/5",
-    application_name: AUX_APPLICATION,
-    first_us: LOAD_END + 4 * S,
-    last_us: LOAD_END + 5 * S,
-  });
-  const unproved = (what: string) =>
-    `the advisory request of pid 901 (9/1) carried ${name}, but its backend ran ${what} in 9/5 under another name before its write in 9/11, so that write may be another call's`;
-  expect(judgedPairs(between)).toEqual({
-    verdict: null,
-    pairs: [],
-    problems: [unproved("a request (advisory)")],
-  });
-  // Another call's committed write on the session between them.
-  const written = drive([writer]);
-  evidence(written).writes.push({
-    at_us: LOAD_END + 4 * S,
-    pid: 901,
-    backend_start_us: BACKEND_START,
-    vxid: "9/5",
-    relation: "events",
-    operation: "INSERT",
-    advisory: [],
-    application_name: AUX_APPLICATION,
-  });
-  expect(judgedPairs(written)).toEqual({
-    verdict: null,
-    pairs: [],
-    problems: [unproved("a write of events")],
-  });
-  // A write under the name in the waiting transaction itself, or an earlier one, is no write
-  // after the wait.
+  // An aborted named call followed by a same-named call on the session, with only work between
+  // them that neither blocks nor writes (a read-only reread): the second invocation's write
+  // carries another seq, so it is no write of the call that waited.
+  const aborted = drive([writer]);
+  for (const row of aborted.delivery_rows?.rows ?? []) row.application_name = invocation(902);
+  const later = `the advisory request of pid 901 (9/1) has no write of its delivery on its own backend in a later transaction carrying ${invocation(901)}`;
+  expect(judgedPairs(aborted)).toEqual({ verdict: null, pairs: [], problems: [later] });
+  // A write under the whole name in the waiting transaction itself, or an earlier one, is no
+  // write after the wait.
   const same = drive([writer]);
   for (const row of same.delivery_rows?.rows ?? []) row.vxid = "9/1";
-  const later = `the advisory request of pid 901 (9/1) has no write of its delivery on its own backend in a later transaction carrying ${name}`;
   expect(judgedPairs(same).problems).toEqual([later]);
   // A later write of the delivery on the same session under another name is another call's.
   const unnamed = drive([writer]);
@@ -17494,12 +17514,12 @@ test("R11j-2: a named wait pairs only with a named write of its own backend that
   expect(judgedPairs(unnamed).problems).toEqual([later]);
 });
 
-test("R11j-3: a boot's drain covers its backends in a writer's named wait, by pid and start recorded across its life, and no other server's named backend or a reused pid", async () => {
+test("R11j-3: a boot's drain covers its backends in a writer's named wait, by its boot id or by pid and start recorded across its life, and no other boot's named backend or a reused pid", async () => {
   // pg_stat_activity as the reads see it: 41 and 43 idle under the auxiliary server's name, 42
-  // another server's backend in a named wait.
+  // another boot's backend in a named wait.
   let activity = [
     { pid: 41, start_us: "1000", application_name: AUX_APPLICATION },
-    { pid: 42, start_us: "2000", application_name: "dispatch-comment-claim-refresh" },
+    { pid: 42, start_us: "2000", application_name: "dispatch-comment-claim-refresh:b-other:3" },
     { pid: 43, start_us: "3000", application_name: AUX_APPLICATION },
   ];
   let reads = 0;
@@ -17517,29 +17537,34 @@ test("R11j-3: a boot's drain covers its backends in a writer's named wait, by pi
       .map(Number);
     return activity.filter(
       (row) =>
-        row.application_name === application || (text.includes("any(") && pids.includes(row.pid))
+        row.application_name === application ||
+        (text.includes("like '%:%:%'") && row.application_name.split(":").length >= 3) ||
+        (text.includes("any(") && pids.includes(row.pid))
     );
   }) as unknown as Parameters<typeof recordCohort>[0];
   const cohort: BootCohort = recordCohort(watch, AUX_APPLICATION, 60_000);
+  cohort.bootId = "b-aux";
   await cohort.read();
   expect([...cohort.backends]).toEqual([
     [41, "1000"],
     [43, "3000"],
   ]);
-  // At the stop 41 is in the drain's named release, and 43's pid is another backend's, named.
+  // At the stop 41 is in the drain's named release, 43's pid is another boot's backend, and 47,
+  // which no read saw under the boot's own name, waits named with the boot's id.
   cohort.stop();
   activity = [
     { pid: 41, start_us: "1000", application_name: "dispatch-comment-claim-release" },
-    { pid: 42, start_us: "2000", application_name: "dispatch-comment-claim-refresh" },
-    { pid: 43, start_us: "4000", application_name: "dispatch-comment-claim-refresh" },
+    { pid: 42, start_us: "2000", application_name: "dispatch-comment-claim-refresh:b-other:3" },
+    { pid: 43, start_us: "4000", application_name: "dispatch-comment-claim-refresh:b-other:4" },
+    { pid: 47, start_us: "9000", application_name: "dispatch-comment-claim-release:b-aux:6" },
   ];
-  expect(await cohortBackends(watch, AUX_APPLICATION, cohort)).toEqual([41]);
+  expect(await cohortBackends(watch, AUX_APPLICATION, cohort)).toEqual([41, 47]);
   expect(await cohortBackends(watch, AUX_APPLICATION)).toEqual([]);
-  // The drain waits for 41, which ends after a few reads, and terminates nothing.
+  // The drain waits for 41 and 47, which end after a few reads, and terminates nothing.
   const drained = { retired: [] as NonNullable<WaitRecord["retired"]> };
   const phase = {
     watch: (async (strings: TemplateStringsArray, ...values: unknown[]) => {
-      if (reads >= 8) activity = activity.filter((row) => row.pid !== 41);
+      if (reads >= 8) activity = activity.filter((row) => row.pid !== 41 && row.pid !== 47);
       return (watch as unknown as typeof phase.watch)(strings, ...values);
     }) as unknown as Parameters<typeof retireCohort>[0]["watch"],
     stage: (async () => {
@@ -17552,8 +17577,9 @@ test("R11j-3: a boot's drain covers its backends in a writer's named wait, by pi
     { application: AUX_APPLICATION, cohort: [41], terminated: [], drained: true },
   ]);
   expect(reads).toBeGreaterThanOrEqual(8);
-  // cohortBoot's stop reads the cohort once more while the boot runs, then stops the boot: a
-  // backend no earlier read saw is recorded then.
+  // cohortBoot gives the cohort the boot's id, and its stop reads the cohort once more while the
+  // boot runs, then stops the boot: a backend no earlier read saw is recorded then, under the
+  // boot's name or in a test-hook name of its id.
   activity = [{ pid: 44, start_us: "5000", application_name: AUX_APPLICATION }];
   const late = recordCohort(watch, AUX_APPLICATION, 60_000);
   await late.read();
@@ -17564,15 +17590,20 @@ test("R11j-3: a boot's drain covers its backends in a writer's named wait, by pi
       stop: async () => {
         order.push(`stopped with ${[...late.backends.keys()].join(",")} recorded`);
       },
+      bootId: "b-late",
     },
     late
   );
+  expect(late.bootId).toBe("b-late");
+  expect(booted.bootId).toBe("b-late");
   activity = [
     { pid: 44, start_us: "5000", application_name: AUX_APPLICATION },
     { pid: 45, start_us: "6000", application_name: AUX_APPLICATION },
+    { pid: 48, start_us: "8000", application_name: "dispatch-comment-claim-refresh:b-late:2" },
+    { pid: 49, start_us: "8500", application_name: "dispatch-comment-claim-refresh:b-other:2" },
   ];
   await booted.stop();
-  expect(order).toEqual(["stopped with 44,45 recorded"]);
+  expect(order).toEqual(["stopped with 44,45,48 recorded"]);
   // A restart of the auxiliary server and the intake's retirement drain the stopped server by
   // its recorded cohort: a backend in the release's named wait still stands at the stop, and
   // setup goes on only once it has ended.
@@ -17693,4 +17724,91 @@ test("R11j-4: at the base a named site's writer is its own statement, or its COM
   ) as unknown as WaitRecord;
   if (lone.delivery_rows) lone.delivery_rows.rows = [];
   expect(intendedWaiters(lone)).toEqual([]);
+});
+
+test("R11k-1: a head writer is its name and the boot of the server serving its site, in a test-hook name: the same writer in another boot, the intake's beside the auxiliary server's, a name with no number or a malformed boot, or a drive with no boot read is never the writer", () => {
+  expect(hookName("dispatch-comment-claim-refresh:b1a2-c:17")).toEqual({
+    name: "dispatch-comment-claim-refresh",
+    boot: "b1a2-c",
+    seq: "17",
+  });
+  // Unset, the boot is the process's pid.
+  expect(hookName("dispatch-settlement:4242:3")?.boot).toBe("4242");
+  for (const malformed of [
+    "dispatch-comment-claim-refresh",
+    "dispatch-comment-claim-refresh:b1",
+    ":b1:3",
+    "dispatch-comment-claim-refresh:b1:",
+    "dispatch-comment-claim-refresh:b1:3a",
+    "dispatch-comment-claim-refresh:B1:3",
+    "dispatch-comment-claim-refresh:b123456789abc:3",
+    AUX_APPLICATION,
+  ])
+    expect(hookName(malformed)).toBeNull();
+  const refresh = SITES.find((candidate) => candidate.id === "mention-claim-refresh");
+  if (refresh === undefined) throw new Error("no mention-claim-refresh site");
+  const hold = "select pg_advisory_lock($1, hashtext($2::text)) as owner_lock_hold";
+  const writer = { name: "dispatch-comment-claim-refresh", boot: "b-aux" };
+  const reach = (application: string, boot: string | null = writer.boot) =>
+    writerReach(refresh, { query: hold, application_name: application }, { ...writer, boot });
+  expect(reach("dispatch-comment-claim-refresh:b-aux:5")).toBe(true);
+  expect(reach("dispatch-comment-claim-refresh:b-intake:5")).toBe(false);
+  expect(reach("dispatch-comment-claim-refresh")).toBe(false);
+  expect(reach("dispatch-comment-claim-refresh:b-aux:5", null)).toBe(false);
+  // The boot a drive records is the one of the server serving its site as the holder takes the
+  // lock; the measured server, or no server serving, has none.
+  const servers = {
+    aux: { booted: { bootId: "b-aux" } },
+    intake: { booted: { bootId: "b-intake" } },
+  } as unknown as Parameters<typeof siteBootId>[0];
+  expect(siteBootId(servers, refresh)).toBe("b-aux");
+  expect(siteBootId(servers, { on: "spec" })).toBe("b-aux");
+  expect(siteBootId(servers, { on: "intake" })).toBe("b-intake");
+  expect(siteBootId(servers, { on: "window-intake" })).toBe("b-intake");
+  expect(siteBootId(servers, {})).toBeNull();
+  expect(siteBootId({ aux: null, intake: null }, refresh)).toBeNull();
+  // At the head the intake's same writer on the site's issue, in another boot, waits 8 s beside
+  // the auxiliary server's short wait: listed apart, with no moved path and no control count.
+  const id = "delivery-resolution";
+  const n = sites().findIndex((planned) => planned.id === id);
+  const intake: Tx = {
+    pid: 964,
+    vxid: "9/964",
+    from: LOAD_END + 2 * S,
+    to: LOAD_END + 10 * S,
+    query: "select 1",
+    waitType: "Lock",
+    application: "dispatch-comment-resolution:b-intake:2",
+  };
+  const own = () => {
+    const record = wait(site(id), [headTry(n) as Tx, intake]);
+    const rows = record.delivery_rows?.rows.filter((row) => row.pid !== intake.pid) ?? [];
+    return { ...record, delivery_rows: { ...record.delivery_rows, rows } };
+  };
+  expect(intendedWaiters(own() as unknown as WaitRecord).map((one) => one.pid)).toEqual([1000 + n]);
+  expect(judgedPairs(own() as unknown as WaitRecord)).toEqual({
+    verdict: "separate",
+    pairs: [`${1000 + n} 5/${10 + n} 5/${10 + n}1`],
+    problems: [],
+  });
+  const head = analyze(
+    writeRun({
+      transactions: [...headTries(), intake],
+      waits: headWaits().map((record, index) => (index === n ? own() : record)),
+    }),
+    "head"
+  );
+  expect(head.failures.join("\n")).not.toContain("964");
+  expect(head.census.transactions).toContainEqual(
+    expect.objectContaining({ pid: 964, path: "other" })
+  );
+  const report = (
+    head.lock_waits as unknown as {
+      id: string;
+      sampled_over_5s: number;
+      other_waiting_transactions: { pid: number }[];
+    }[]
+  ).find((one) => one.id === id);
+  expect(report?.sampled_over_5s).toBe(0);
+  expect(report?.other_waiting_transactions.map((one) => one.pid)).toEqual([964]);
 });
