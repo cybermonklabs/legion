@@ -41,6 +41,17 @@ const (
 	// whatever the backlog of waits.
 	CapWaitPostsPerMinute = PostsPerMinute / 2
 	CapWaitPostsPerHour   = PostsPerHour / 2
+	// postSendBy bounds each post's request from its reservation (merge_window_post_attempts'
+	// attempted_at): post sends the request under a context that ends then, so no write of an
+	// attempt reaches GitHub later. It is well past githubapp.RequestTimeout, the client's own bound
+	// on a request, so it ends only a request sent long after its reservation.
+	postSendBy = time.Minute
+	// postSettled is how long after its reservation an attempt's write can no longer change GitHub:
+	// postSendBy, then the ten seconds GitHub works on a request at most, and room for two
+	// replicas' clocks. A complete read of the head that starts later shows whatever the write did,
+	// so it settles the attempt (observePublications). It is less than PassInterval, so the read
+	// that follows one too early to settle an attempt settles it.
+	postSettled = 2 * time.Minute
 	// questionsPerRequest is the most questions one request to the worker carries, its own bound.
 	questionsPerRequest = 64
 	// requestsAtOnce is the most requests to the worker one repository's pass has open at once.
@@ -1429,7 +1440,8 @@ func (e *Evaluator) renew(p *publication) {
 // reservation, a lost journal, GitHub's rate limit and a token GitHub no longer takes end p's
 // posting (stop); any other failure leaves p incomplete and goes on. An acknowledged GitHub create
 // is logged with the run's id and why the head got a new run (change.reason), so a churn of runs
-// at a head shows in the log even if recording the verdict fails.
+// at a head shows in the log even if recording the verdict fails. The request is sent only until
+// postSendBy after the reservation, so a read postSettled after it shows whatever it did.
 func (e *Evaluator) post(p *publication, c change) {
 	ctx, lease, log, repo := p.ctx, p.lease, p.log, p.repo
 	group := c.verdict.mergeGroup()
@@ -1442,7 +1454,8 @@ func (e *Evaluator) post(p *publication, c change) {
 	if c.capWait {
 		perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
 	}
-	reservation, due, err := e.reservePost(ctx, e.GitHub.TokenScope(p.token), e.clock().Now(), perMinute, perHour)
+	reservedAt := e.clock().Now()
+	reservation, due, err := e.reservePost(ctx, e.GitHub.TokenScope(p.token), reservedAt, perMinute, perHour)
 	if err != nil {
 		log.Error("dispatch: merge window: reserve a check-write attempt", "error", err)
 		p.stop(time.Time{})
@@ -1463,15 +1476,17 @@ func (e *Evaluator) post(p *publication, c change) {
 		p.stop(time.Time{})
 		return
 	}
+	send, cancel := e.clock().WithDeadline(ctx, reservedAt.Add(postSendBy))
 	id := c.row.id
 	if c.create {
-		id, err = e.GitHub.CreateCheckRun(ctx, p.token, p.owner, p.name, githubapp.CheckRunPost{
+		id, err = e.GitHub.CreateCheckRun(send, p.token, p.owner, p.name, githubapp.CheckRunPost{
 			Name: CheckRunName, HeadSHA: c.verdict.Head, Conclusion: c.verdict.Conclusion,
 			Title: c.verdict.Title, Summary: c.verdict.Summary, ExternalID: createExternalID(c.verdict.Head, reservation),
 		})
 	} else {
-		err = e.GitHub.UpdateCheckRunOutput(ctx, p.token, p.owner, p.name, id, c.verdict.Title, c.verdict.Summary)
+		err = e.GitHub.UpdateCheckRunOutput(send, p.token, p.owner, p.name, id, c.verdict.Title, c.verdict.Summary)
 	}
+	cancel()
 	at := e.clock().Now()
 	limited, isLimited := githubapp.AsRateLimit(err)
 	if isLimited && limited.Held {

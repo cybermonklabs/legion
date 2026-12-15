@@ -971,6 +971,9 @@ GitHub's check-run API takes no idempotency key, so each create sends `external_
 A create whose answer was lost (no answer, one that cannot be read, a 5xx, or a 408, which says GitHub could not answer in time) leaves its attempt unresolved, and the window's next read of that head's runs looks for that `external_id` before it plans anything for the head.
 The run found is that attempt's, and where it is GitHub's latest run at the head, it becomes the head's posted run, so the pass patches it rather than make a second run of the same verdict.
 The window logs each run it finds as `dispatch: merge window: found the run of a lost create`, with `repository`, `head`, `attempt`, `check_run` and `adopted`, whether the run became the head's posted run.
+A create or a patch is sent only until a minute after its attempt's reservation (`mergewindow.postSendBy`), so two minutes after the reservation (`postSettled`) GitHub holds whatever the write did.
+The first complete read of the head that starts that late settles each attempt of the head whose answer was lost: a create whose `external_id` the read does not list made no run, which the window logs as `dispatch: merge window: a lost create made no run`, with `repository`, `head` and `attempt`, and a patch's run shows whatever the patch did.
+So a write whose answer was lost costs at most two reads of its head: the next pass's, and, where that pass came within two minutes of the write, one more five minutes later (`mergewindow.PassInterval`).
 Create and patch attempts share limits of 60 per rolling minute and 400 per rolling hour across every repository and replica on one App installation.
 Reservations are atomic in Postgres; refused requests count, but requests held locally before sending do not.
 Failures post first among planned new runs, which post before every patch.

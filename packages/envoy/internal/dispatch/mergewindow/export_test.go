@@ -16,3 +16,6 @@ var (
 	FingerprintOf = fingerprintOf
 	AdmissionLog  = admissionLog
 )
+
+// PostSendBy is postSendBy, for those tests.
+const PostSendBy = postSendBy

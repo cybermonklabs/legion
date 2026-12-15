@@ -563,3 +563,105 @@ func TestALostCreateThatIsNotGitHubsLatestGetsOnlyItsReceipt(t *testing.T) {
 	again := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
 	requireCreatedLines(t, logged, createdLine(x.p, "conclusion changed", again.ID))
 }
+
+// A write whose answer GitHub did not give leaves its attempt unresolved, since GitHub may have
+// taken it. post sends a write only until a minute after its reservation (postSendBy), so a
+// complete read of the head two minutes after it (postSettled) shows whatever the write did: that
+// read settles the attempt, and the head is read no more for it. A create whose external_id the read
+// does not list made no run, and the pass posts the verdict once. Rows: a create GitHub answered 502,
+// or 408, without taking it, and a patch it answered 502 without applying. Negative control:
+// settling only a create whose run a read lists leaves each row's attempt unresolved, and the head
+// is read again every PassInterval for as long as the window judges it.
+func TestAWriteGitHubNeverTookIsSettledByOneRead(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		method string
+		status int
+	}{
+		{"a create answered 502", http.MethodPost, http.StatusBadGateway},
+		{"a create answered 408", http.MethodPost, http.StatusRequestTimeout},
+		{"a patch answered 502", http.MethodPatch, http.StatusBadGateway},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			x := newPair(t)
+			h, w := x.h, x.w
+			posted := create(x.p, "success", freeTitle(1))
+			var noRun []string
+			if row.method == http.MethodPatch {
+				h.Pass()
+				w.require(t, "P's run", posted)
+				h.Issue("ACME-1", "ACME", 3, "M")
+				posted = patch(x.p)
+			} else {
+				noRun = []string{x.p}
+			}
+			h.GitHub.RefuseWrites(row.method, row.status, 1)
+			h.Pass()
+			w.require(t, "the write GitHub did not take")
+			h.Clock.Advance(mergewindow.PassInterval)
+			reads := h.GitHub.PublicationReads()
+			logged := logJSON(h.Evaluator)
+
+			h.Pass()
+
+			if h.GitHub.PublicationReads() == reads {
+				t.Fatal("the pass after the write did not read P's runs, so it proves nothing")
+			}
+			w.require(t, "the pass that settles the write", posted)
+			requireNoRunLines(t, logged, noRun...)
+			var unresolved int
+			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha = $1 and unresolved`, x.p).Scan(&unresolved); err != nil || unresolved != 0 {
+				t.Fatalf("P's unresolved check writes = %d (%v), want the write GitHub did not take settled", unresolved, err)
+			}
+			reads = h.GitHub.PublicationReads()
+			h.Clock.Advance(mergewindow.PassInterval)
+			h.Pass()
+			w.require(t, "the next pass")
+			if got := h.GitHub.PublicationReads() - reads; got != 0 {
+				t.Fatalf("the next pass made %d reads of P's runs, want none", got)
+			}
+		})
+	}
+}
+
+// requireNoRunLines fails the test unless the heads of the lines logged for lost creates that made
+// no run are exactly want, in any order.
+func requireNoRunLines(t *testing.T, logged *logtest.Buffer, want ...string) {
+	t.Helper()
+	var got []string
+	for _, record := range logtest.JSONLines(t, logged.String()) {
+		if record["msg"] == "dispatch: merge window: a lost create made no run" {
+			got = append(got, fmt.Sprint(record["head"]))
+		}
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("the lost creates logged as making no run are at\n  %s\nwant\n  %s\nlog:\n%s", strings.Join(got, "\n  "), strings.Join(want, "\n  "), logged.String())
+	}
+}
+
+// post sends a write only until PostSendBy after its reservation, so that a read PostSettled after
+// the reservation shows whatever the write did. Here GitHub holds P's create unanswered past that
+// minute: the pass gives the request up and ends, and the create's attempt stays unresolved.
+// Negative control: sending the create under the pass's own context leaves the pass waiting on
+// GitHub, and the test fails at its give-up.
+func TestAWriteIsSentOnlyUntilPostSendByAfterItsReservation(t *testing.T) {
+	x := newPair(t)
+	h := x.h
+	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
+	arrived, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", Before: func() { close(arrived); <-release }})
+	go func() { defer close(done); h.Evaluator.Pass(t.Context()) }()
+	testwait.Receive(t, "P's create at GitHub", arrived)
+
+	h.Clock.Advance(mergewindow.PostSendBy)
+
+	testwait.Receive(t, "the pass once its create's send ended", done)
+	var unresolved int
+	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha = $1 and creates_run and unresolved`, x.p).Scan(&unresolved); err != nil || unresolved != 1 {
+		t.Fatalf("P's unresolved creates = %d (%v), want the create GitHub still holds", unresolved, err)
+	}
+}

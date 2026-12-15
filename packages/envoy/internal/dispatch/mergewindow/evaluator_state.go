@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -309,7 +310,7 @@ func confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64,
 
 // A result from a lost session can record its own receipt and request observation, but cannot
 // overwrite a successor's verdict or completed input. A crash or a lost receipt leaves the
-// intent unresolved and periodically observed instead.
+// intent unresolved and observed instead, until a read of its head settles it.
 func (e *Evaluator) publicationReceipt(attempt, id int64) {
 	ctx, cancel := duty.LeaseCall()
 	defer cancel()
@@ -353,27 +354,31 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 		e.log().Error("dispatch: merge window: defer inactive publication intents", "error", err)
 		return allUnread(heads), false
 	}
+	// settled holds each attempt whose write can no longer change GitHub (postSettled), but for a
+	// create with a receipt, which the read of its run settles.
 	type observation struct {
 		head          string
 		receipts      []int64
 		knownReceipts []int64
 		unanswered    []int64
+		settled       []int64
 	}
 	rows, err := lease.Query(ctx, `select head_sha,
 		coalesce(array_agg(id) filter (where received_run_id>0 and creates_run),'{}'::bigint[]),
 		coalesce(array_agg(id) filter (where received_run_id>0),'{}'::bigint[]),
-		coalesce(array_agg(id) filter (where received_run_id=0 and creates_run),'{}'::bigint[])
+		coalesce(array_agg(id) filter (where received_run_id=0 and creates_run),'{}'::bigint[]),
+		coalesce(array_agg(id) filter (where attempted_at<=$5 and not(creates_run and received_run_id>0)),'{}'::bigint[])
 		from merge_window_post_attempts
 		where repo=$1 and head_sha=any($2::text[]) and unresolved and (observe_after is null or observe_after<=$3)
 		group by head_sha order by min(coalesce(observe_after,'-infinity'::timestamptz)),head_sha limit $4`,
-		repo, heads, now, publicationReadsPerPass)
+		repo, heads, now, publicationReadsPerPass, now.Add(-postSettled))
 	if err != nil {
 		e.log().Error("dispatch: merge window: read unresolved publications", "error", err)
 		return allUnread(heads), false
 	}
 	pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (observation, error) {
 		var o observation
-		err := row.Scan(&o.head, &o.receipts, &o.knownReceipts, &o.unanswered)
+		err := row.Scan(&o.head, &o.receipts, &o.knownReceipts, &o.unanswered, &o.settled)
 		return o, err
 	})
 	if err != nil {
@@ -465,17 +470,24 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 			}
 			posted[head] = row
 		}
-		// Retire only captured create receipts whose exact run was observed. IDs detect
-		// uncertainty; they do not stand in for GitHub's completion/admission ordering.
-		// A lost-session PATCH has no new id to order its output and remains observable.
+		// Retire a create whose receipt names a run this read lists, and every settled attempt: none
+		// of its writes can reach GitHub after this read began, so the read shows whatever they did,
+		// a create's run found above by its external_id or none. IDs detect uncertainty; they do not
+		// stand in for GitHub's completion/admission ordering. Until it settles, a PATCH, which has no
+		// new id to order its output, and a create GitHub may still take stay observable.
 		if _, err := lease.Exec(ctx, `update merge_window_post_attempts set
-			unresolved=not(id=any($4::bigint[]) and received_run_id=any($5::bigint[])),
+			unresolved=not((id=any($4::bigint[]) and received_run_id=any($5::bigint[])) or id=any($6::bigint[])),
 			observe_after=case when creates_run and received_run_id>0 and not(id=any($4::bigint[])) then null else $3::timestamptz end
-			where repo=$1 and head_sha=$2 and unresolved`, repo, head, now.Add(PassInterval), o.receipts, observation.ids); err != nil {
+			where repo=$1 and head_sha=$2 and unresolved`, repo, head, now.Add(PassInterval), o.receipts, observation.ids, o.settled); err != nil {
 			e.log().Error("dispatch: merge window: schedule publication observation", "head", head, "error", err)
 			unread[head], all = true, false
 		} else {
 			delete(unread, head)
+			for _, attempt := range o.unanswered {
+				if slices.Contains(o.settled, attempt) && !slices.Contains(found, attempt) {
+					e.log().Info("dispatch: merge window: a lost create made no run", "repository", repo, "head", head, "attempt", attempt)
+				}
+			}
 		}
 	}
 	return unread, all && len(unread) == 0
