@@ -202,17 +202,22 @@ class Expressions(workflow_expression_unit_cases.Expressions):
                            '{"Action":"skip","Test":"TestSkipped"}\n'
                            '{"Action":"pass"}\n')
             labels = {
-                "plain": "go_test rule",
-                "wrapped": "service_test rule",
-                "shell": "service_test rule",
-                "cached": "service_test rule",
-                "local": "service_test rule",
+                "plain": ("go_test rule", None),
+                "wrapped": ("service_test rule", None),
+                "shell": ("service_test rule", None),
+                "cached": ("service_test rule", None),
+                "local": ("service_test rule", None),
+                "tools": ("sh_test rule", ["no-sandbox", "wraps-go-test"]),
+                "script": ("sh_test rule", ["no-sandbox"]),
             }
             bep = []
-            for name, kind in labels.items():
+            for name, (kind, tags) in labels.items():
                 label = f"//packages/example:{name}"
+                configured = {"targetKind": kind}
+                if tags is not None:
+                    configured["tag"] = tags
                 bep.append({"id": {"targetConfigured": {"label": label}},
-                            "configured": {"targetKind": kind}})
+                            "configured": configured})
                 result = {"testActionOutput": [{"name": "test.log", "uri": log.as_uri()}],
                           "testAttemptDurationMillis": "1200"}
                 if name == "cached":
@@ -242,7 +247,8 @@ class Expressions(workflow_expression_unit_cases.Expressions):
             self.assertEqual(run.returncode, 0, run.stderr)
             rows = [json.loads(line) for line in (index / "executed.jsonl").read_text().splitlines()]
             self.assertEqual({row["id"]["label"] for row in rows},
-                             {"//packages/example:plain", "//packages/example:wrapped"})
+                             {"//packages/example:plain", "//packages/example:wrapped",
+                              "//packages/example:tools"})
             for row in rows:
                 events = [json.loads(line) for line in
                           (root / "go-test-events" / row["events"]).read_text().splitlines()]
@@ -250,12 +256,20 @@ class Expressions(workflow_expression_unit_cases.Expressions):
                 self.assertIn({"Action": "pass", "Elapsed": 1.2}, events)
             self.assertEqual((index / "go-targets.txt").read_text().splitlines(),
                              ["//packages/example:cached", "//packages/example:local",
-                              "//packages/example:plain", "//packages/example:wrapped"])
+                              "//packages/example:plain", "//packages/example:tools",
+                              "//packages/example:wrapped"])
+            # A reused Go result's events go outside the execution stream, for the results step.
+            self.assertEqual(sorted(path.name for path in (root / "go-test-reused").iterdir()),
+                             ["bazel-unit-1-packages-example-cached-1-0-1.jsonl",
+                              "bazel-unit-1-packages-example-local-1-0-1.jsonl"])
+            self.assertFalse(set(path.name for path in (root / "go-test-reused").iterdir())
+                             & set(row["events"] for row in rows))
             query = query_log.read_text()
             self.assertIn("query --output=label kind('go_test rule', deps(set(", query)
             for name in ("wrapped", "shell", "cached", "local"):
                 self.assertIn(f"//packages/example:{name}", query)
-            self.assertNotIn("//packages/example:plain", query)
+            for name in ("plain", "tools", "script"):
+                self.assertNotIn(f"//packages/example:{name}", query)
 
             build = root / "bazel-test/job-build-1"
             build.mkdir()
