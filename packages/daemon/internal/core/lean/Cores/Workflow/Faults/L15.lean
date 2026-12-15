@@ -223,10 +223,10 @@ theorem refutes : ¬ ValidReportAdvances step := by
       ¬ (Case.task twoTesters (tester VerdictPass)).«at» + 1 >
         Int64.ofNat (Case.task twoTesters (tester VerdictPass)).line.length := by
     decide
-  have h7 := (((h twoTesters 200 (tester VerdictPass) (by decide +kernel)).2.2.2.2.2.2.2.2.2.2.2.2.1 hcase.1 hcase.2.2.1).1
+  have h7 := (((h twoTesters 200 (tester VerdictPass)).2.2.2.2.2.2.2.2.2.2.2.2.1 hcase.1 hcase.2.2.1).1
     hcase.2.1).2.2.2 hcase.2.2.2 (by decide)
   have hentry := h7.2.2.2.2.2.2 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-  obtain ⟨⟨last, hs⟩, _, _, _⟩ := hentry
+  obtain ⟨⟨last, ws, ra, hs⟩, _, _, _⟩ := hentry
   have htasks := congrArg State.tasks hs
   dsimp only at htasks
   exact absurd htasks (by decide +kernel)

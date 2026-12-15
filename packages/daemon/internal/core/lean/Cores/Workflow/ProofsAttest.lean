@@ -321,6 +321,113 @@ theorem mootAgentTask_eq (q : Stepping) (task : String) (by_ : Core.Withdrawal) 
     ∃ ws L m, mootAgentTask q task by_ = { q with s.agentWaiters := ws, s.lastEffect := L, effects := q.effects ++ m } :=
   agentMoots_eq_of (mootAgentTask_moots q task by_)
 
+/-- The withdrawals of `task`'s held starts, numbered after `last`: one for each of its waits with an episode, in
+order, by `by_`, or by `RunEnd` for a wait of another generation. -/
+def startWithdrawals (issue : String) (generation : Int64) (task : String) (by_ : Core.Withdrawal) :
+    Core.EffectID → List AgentWaiter → List Effect
+  | _, [] => []
+  | last, w :: ws =>
+    if (w.task == task && w.episode != 0) = true then
+      { (default : Effect) with
+        id := last + 1, kind := EffectMoot,
+        moot := { kind := "start", subject := agentWaitSubject issue w, episode := w.episode,
+                  by_ := if w.generation != generation then Core.RunEnd else by_ } } ::
+        startWithdrawals issue generation task by_ (last + 1) ws
+    else startWithdrawals issue generation task by_ last ws
+
+abbrev agentTaskStep (task : String) (by_ : Core.Withdrawal) (_ : AgentWaiter) (p : Stepping × Nat) :
+    Id (ForInStep (Stepping × Nat)) :=
+  let w := p.1.s.agentWaiters.getD p.2 default
+  if (w.task != task) = true then pure (ForInStep.yield (p.1, p.2 + 1))
+  else if (w.episode == 0) = true then pure (ForInStep.yield (removeAgentWait p.1 p.2, p.2))
+  else pure (ForInStep.yield
+    (mootAgentWait p.1 p.2 (if (w.generation != p.1.s.generation) = true then Core.RunEnd else by_), p.2))
+
+/-- `mootAgentTask`'s loop runs once per wait of the list it started on, whatever it iterates, and the index it
+carries is the number of waits it kept. -/
+theorem mootAgentTask_loop (task : String) (by_ : Core.Withdrawal) :
+    ∀ (rest xs pre : List AgentWaiter) (q : Stepping), xs.length = rest.length → q.s.agentWaiters = pre ++ rest →
+      let ms := startWithdrawals q.s.issue q.s.generation task by_ q.s.lastEffect rest
+      (forIn (m := Id) xs (q, pre.length) (agentTaskStep task by_)).1 =
+        { q with
+          s.agentWaiters := pre ++ rest.filter (·.task != task),
+          s.lastEffect := q.s.lastEffect + Int64.ofNat ms.length,
+          effects := q.effects ++ ms }
+  | [], xs, pre, q, hl, hq => by
+    obtain rfl : xs = [] := List.length_eq_zero_iff.mp hl
+    rcases q with ⟨qs, qe, qa⟩
+    simp only at hq
+    simp [startWithdrawals, ← hq]
+    rfl
+  | w :: rest, xs, pre, q, hl, hq => by
+    obtain ⟨x, xs, rfl⟩ : ∃ x xs', xs = x :: xs' := List.exists_cons_of_length_eq_add_one hl
+    simp only [List.length_cons, Nat.add_right_cancel_iff] at hl
+    have hw : q.s.agentWaiters.getD pre.length default = w := by simp [hq]
+    have hrm : q.s.agentWaiters.take pre.length ++ q.s.agentWaiters.drop (pre.length + 1) = pre ++ rest := by
+      simp [hq]
+    by_cases ht : (w.task != task) = true
+    · have hs : agentTaskStep task by_ x (q, pre.length) = pure (ForInStep.yield (q, pre.length + 1)) := by
+        simp only [agentTaskStep, hw, ht, ↓reduceIte]
+      rw [List.forIn_cons, hs]
+      simp only [pure_bind]
+      have ih := mootAgentTask_loop task by_ rest xs (pre ++ [w]) q hl (by simp [hq])
+      simp only [List.length_append, List.length_singleton] at ih
+      rw [ih]
+      have hc : (w.task == task && w.episode != 0) = false := by
+        simp only [bne_iff_ne, ne_eq] at ht ⊢
+        simp [ht]
+      simp [startWithdrawals, hc, ht]
+    · have ht' : w.task = task := by simpa using ht
+      by_cases he : (w.episode == 0) = true
+      · have hs : agentTaskStep task by_ x (q, pre.length) =
+            pure (ForInStep.yield (removeAgentWait q pre.length, pre.length)) := by
+          simp only [agentTaskStep, hw, ht, he, Bool.false_eq_true, ↓reduceIte]
+        rw [List.forIn_cons, hs]
+        simp only [pure_bind]
+        have ih := mootAgentTask_loop task by_ rest xs pre (removeAgentWait q pre.length) hl
+          (by simp only [removeAgentWait, hrm])
+        rw [ih]
+        have hc : (w.task == task && w.episode != 0) = false := by
+          simp only [beq_iff_eq] at he
+          simp [he]
+        have hsw : startWithdrawals q.s.issue q.s.generation task by_ q.s.lastEffect (w :: rest) =
+            startWithdrawals q.s.issue q.s.generation task by_ q.s.lastEffect rest := by
+          rw [startWithdrawals, ite_eq_right (by simp [hc])]
+        simp [hsw, ht', removeAgentWait]
+      · have hs : agentTaskStep task by_ x (q, pre.length) =
+            pure (ForInStep.yield (mootAgentWait q pre.length
+              (if (w.generation != q.s.generation) = true then Core.RunEnd else by_), pre.length)) := by
+          simp only [agentTaskStep, hw, ht, he, Bool.false_eq_true, ↓reduceIte]
+        rw [List.forIn_cons, hs]
+        simp only [pure_bind]
+        have ih := mootAgentTask_loop task by_ rest xs pre
+          (mootAgentWait q pre.length (if (w.generation != q.s.generation) = true then Core.RunEnd else by_)) hl
+          (by simp only [mootAgentWait, removeAgentWait, emit, hw]; exact hrm)
+        rw [ih]
+        have hc : (w.task == task && w.episode != 0) = true := by
+          simp only [beq_iff_eq] at he
+          simp [he, ht']
+        rw [startWithdrawals, ite_eq_left hc]
+        simp only [List.length_cons, mootAgentWait, removeAgentWait, emit, hw,
+          List.filter_cons, ht', bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, List.append_assoc,
+          List.cons_append, List.nil_append, Int64.ofNat_add, Int64.add_assoc]
+        rw [Int64.add_comm 1]
+        rfl
+
+/-- `mootAgentTask` drops every wait of `task` and withdraws, in order, the held start of each that has one. -/
+theorem mootAgentTask_spec (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
+    let ms := startWithdrawals st.s.issue st.s.generation task by_ st.s.lastEffect st.s.agentWaiters
+    mootAgentTask st task by_ = { st with
+      s.agentWaiters := st.s.agentWaiters.filter (·.task != task),
+      s.lastEffect := st.s.lastEffect + Int64.ofNat ms.length,
+      effects := st.effects ++ ms } := by
+  intro ms
+  unfold mootAgentTask
+  exact mootAgentTask_loop task by_ st.s.agentWaiters st.s.agentWaiters [] st rfl rfl
+
+/-- info: 'Workflow.mootAgentTask_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms mootAgentTask_spec
+
 /-- `setAgentWaitFailure` changes only the agent waits. -/
 theorem setAgentWaitFailure_eq (q : Stepping) (ep : Core.EffectID) (f : FailedInput) :
     ∃ ws, setAgentWaitFailure q ep f = { q with s.agentWaiters := ws } := by
