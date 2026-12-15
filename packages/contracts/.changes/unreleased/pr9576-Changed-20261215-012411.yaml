@@ -6,4 +6,4 @@ body: |-
   `session` from any other credential that may write the project is 403 `ROLE_HOLDER_FORBIDDEN`.
 time: 2026-12-15T01:24:11Z
 custom:
-  Issue: dispatch-controller-binding-clear
+  Issue: pr9576
