@@ -2807,14 +2807,14 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 // it again for the row's own issue (readNoticeTree, workflow.TreeCatchUp: a root's whole tree, a
 // child's own issue and every issue under it), and its record half (record.CatchUpTree) is
 // replaced whole with what that read states, as the notice's Reason is, so a gate registered or an
-// issue added while the row waited reaches the architect with the catch-up
-// (dispatch://INFRA-2819). A later attempt of the row does not compose it again and sends what the
-// first sent (firstPublish), so the retry of a publish the listener may have stored is the same
-// message and wakes the architect no second time. The Reason keeps in front of it the sentence of
-// what the architect's last process ended that the row was queued with (record.CatchUp.Relaunch),
-// which stays the row's. Decided is written again in that read from the decisions the row claimed,
-// each asked of the gates as they stand then (workflow.SupersedingApproval), so a decision that
-// stopped being the person's word while the row waited is not named. The order is the fence's:
+// issue added while the row waited reaches the architect with the catch-up. A later attempt of
+// the row does not compose it again and sends what the first sent (firstPublish), so the retry of
+// a publish the listener may have stored is the same message and wakes the architect no second
+// time. The Reason keeps in front of it the sentence of what the architect's last process ended
+// that the row was queued with (record.CatchUp.Relaunch), which stays the row's. Decided is written
+// again in that read from the decisions the row claimed, each asked of the gates as they stand then
+// (workflow.SupersedingApproval), so a decision that stopped being the person's word while the row
+// waited is not named. The order is the fence's:
 // whether a newer catch-up supersedes this one (catchUpSuperseded) is read on the payload as the
 // row holds it, before anything is replaced, because the fence compares the row's Generation and
 // Launch with the row's issue and its architect's claim as they are now, and a payload composed
