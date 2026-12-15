@@ -306,7 +306,7 @@ func newReadBackOn(t *testing.T, raw *pgxpool.Pool) *readBack {
 	pool := &refusingClearPool{TxPool: store.NewPool(raw)}
 	return &readBack{t: t, raw: raw, pool: pool, logs: logs, feed: feed, facts: &factsHandler{},
 		run: consumerRun{spec: spec, repositories: spec.Repositories, pool: pool, maxAge: notificationStreamMaxAge, names: &issueNames{},
-			remade: &remadeFailures{}, dropped: newDroppedSettlements()}}
+			remade: &remadeFailures{}, refused: NewRecentKeys[string](DroppedSettlementsKept)}}
 }
 
 // message is the first delivery to the rig's durable of data on subject, stored as stream sequence
