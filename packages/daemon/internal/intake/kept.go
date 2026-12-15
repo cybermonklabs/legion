@@ -89,12 +89,11 @@ type streamMessageKey struct{}
 // (record.IntakeMessage), which a kept row keeps so a kept review GitHub reports gone is given up
 // whole: a function, so a delivery that keeps nothing builds no header block.
 type streamMessage struct {
-	project   string
-	point     StreamPoint
-	renames   ghrepo.Renames
-	at        time.Time
-	message   func() record.IntakeMessage
-	clearHold func(context.Context) error
+	project string
+	point   StreamPoint
+	renames ghrepo.Renames
+	at      time.Time
+	message func() record.IntakeMessage
 }
 
 func withStreamMessage(ctx context.Context, m streamMessage) context.Context {

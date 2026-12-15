@@ -409,17 +409,6 @@ func IntakeHeldReviewWithinBound(ctx context.Context, tx pgx.Tx, failureID int64
 	return held, nil
 }
 
-// ClearIntakeHeldReview clears the hold of a delivery once its kept-review reads succeed.
-func ClearIntakeHeldReview(ctx context.Context, tx pgx.Tx, message IntakeMessage) error {
-	_, err := tx.Exec(ctx, `update intake_failures set held_review_id = null where project = $1 and consumer = $2
-		and stream_seq = $3 and stored_at = $4 and held_review_id is not null`,
-		message.Project, message.Consumer, int64(message.StreamSeq), message.StoredAt.Truncate(time.Microsecond))
-	if err != nil {
-		return fmt.Errorf("clear the kept review holding %s's message %d: %w", message.Consumer, message.StreamSeq, err)
-	}
-	return nil
-}
-
 // GiveUpIntakeMessage is the whole of a give-up's step in the record, in the transaction that
 // decides it: the open failure id of project is marked given up at now for reason, with lastError
 // as storetext.FarSideError keeps it, and, where a controller is registered, counted in a notice
@@ -609,12 +598,22 @@ func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project str
 }
 
 // ClearIntakeFailure deletes project's open failure of the message consumer delivered at
-// streamSeq, stored at storedAt, once a delivery of it succeeded. A record given up stays. It
-// answers whether it deleted one.
+// streamSeq, stored at storedAt, once a delivery of it succeeded, its hold with it. A record given
+// up stays. It answers whether it deleted one. It takes the row of the kept review the failure's
+// hold names first, for key share, as LockHeldReview does: the fact's transaction that deletes the
+// failure goes on to take that review at its recording, and a delete of the review beside it takes
+// the review's row and then, through the hold's on delete set null, the failure's, so both take them
+// in one order.
 func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, consumer string, streamSeq uint64, storedAt time.Time) (bool, error) {
+	storedAt = storedAt.Truncate(time.Microsecond)
+	if _, err := tx.Exec(ctx, `select 1 from kept_pull_request_facts where id = (select held_review_id from intake_failures
+		where project = $1 and consumer = $2 and stream_seq = $3 and stored_at = $4 and given_up_at is null) for key share`,
+		project, consumer, int64(streamSeq), storedAt); err != nil {
+		return false, fmt.Errorf("lock the kept review holding %s's message %d: %w", consumer, streamSeq, err)
+	}
 	tag, err := tx.Exec(ctx, `delete from intake_failures
 		where project = $1 and consumer = $2 and stream_seq = $3 and stored_at = $4 and given_up_at is null`,
-		project, consumer, int64(streamSeq), storedAt.Truncate(time.Microsecond))
+		project, consumer, int64(streamSeq), storedAt)
 	if err != nil {
 		return false, fmt.Errorf("clear the open failure of %s's message %d: %w", consumer, streamSeq, err)
 	}

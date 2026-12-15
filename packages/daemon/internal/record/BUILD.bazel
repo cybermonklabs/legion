@@ -142,6 +142,7 @@ go_test(
         "holds_start_test.go",
         "hook_prompt_pairs_test.go",
         "intake_failures_test.go",
+        "intake_held_review_test.go",
         "intake_notice_test.go",
         "issue_roles_test.go",
         "judged_tables_test.go",

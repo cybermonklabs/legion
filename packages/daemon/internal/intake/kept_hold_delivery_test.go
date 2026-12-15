@@ -15,17 +15,23 @@ import (
 )
 
 // holdDeliveryHandler gives ApplyFact a real kept-review resolver and a controllable apply window.
-// It stops or crashes a delivery only after the review has actually been kept.
+// It stops or crashes a delivery only after the review has actually been kept: in the read
+// (cancel), or in the apply's transaction once the reads succeeded (stopApply, crash).
 type holdDeliveryHandler struct {
-	fail   bool
-	cancel context.CancelFunc
-	crash  bool
-	reads  int
+	fail      bool
+	cancel    context.CancelFunc
+	stopApply context.CancelFunc
+	crash     bool
+	reads     int
 }
 
 func (h *holdDeliveryHandler) Apply(context.Context, pgx.Tx, Fact) (Result, error) {
 	if h.crash {
 		panic("the apply window crashed")
+	}
+	if h.stopApply != nil {
+		h.stopApply()
+		return Result{}, context.Canceled
 	}
 	return Result{}, nil
 }
@@ -68,28 +74,49 @@ func keepReviewRow(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessag
 	return id
 }
 
-// A held recorder stays retryable after a stop or a crash in its next read. The review resolver
-// fails before ApplyFact opens its transaction; the test stops the first held read, stops a later
-// one, or simulates a crash after redelivery was noted. A later delivery must retry. Removing the
-// marker lookup makes the crash cases give up; omitting the stop-time write loses the first hold.
-// The expired review, deleted review and crash after successful reads must still give up, and so
-// must a crash loop: a second delivery in a row that did not end (the deep audit's Minor at
-// 8732f79d, https://github.com/cybermonklabs/legion/pull/9402#issuecomment-7722502154). Control:
-// exempt every delivery that did not end while the hold stands (no gap rule in noteRedelivery),
-// and the crash loop retries.
+// An interruption of a held recorder's delivery after its hold was recorded, as the test plays it:
+// a crash in the read (the delivery noted and never handled), a stop in the read, and a crash or a
+// stop in the apply's transaction once the reads succeeded.
+type holdInterruption int
+
+const (
+	crashInRead holdInterruption = iota
+	stopInRead
+	crashInApply
+	stopInApply
+)
+
+// A held recorder stays retryable after one delivery a stop or a crash interrupted, wherever it
+// lands: in its first held read, in a later read, or in the apply's transaction after the reads
+// succeeded, where the hold stays until that transaction commits and deletes the open failure. The
+// delivery after it must retry. It is given up as did-not-end where the review passed its bound,
+// where the review was deleted, and at a second delivery in a row that did not end, in the read or
+// in the apply (the deep audit's Minors at 8732f79d and 1c66a50f,
+// https://github.com/cybermonklabs/legion/pull/9402#issuecomment-7722502154 and
+// #issuecomment-7725125650).
+//
+// Controls: remove the marker lookup, and the crash and first-stop runs give up; omit the
+// stop-time write, and the first stop's hold is lost; exempt every delivery that did not end while
+// the hold stands (no gap rule in noteRedelivery), and both crash loops retry; clear the hold in a
+// transaction of its own once the reads succeed (c15ddf9c's clearHold), and the stop in the apply
+// gives the recorder up.
 func TestAHeldRecorderSurvivesAStoppedOrCrashedDelivery(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                                                     string
-		firstStop, stop, expired, deleted, applyCrash, crashLoop bool
+		name                        string
+		firstStop, expired, deleted bool
+		interrupted                 []holdInterruption
+		givenUp                     bool
 	}{
-		{name: "stop during the first held read", firstStop: true},
-		{name: "stop during the read", stop: true},
-		{name: "crash during the read"},
-		{name: "a crash loop during held reads", crashLoop: true},
-		{name: "the review passed its bound", expired: true},
-		{name: "the kept review is deleted", deleted: true},
-		{name: "crash after the reads succeeded", applyCrash: true},
+		{name: "stop during the first held read", firstStop: true, interrupted: []holdInterruption{crashInRead}},
+		{name: "stop during the read", interrupted: []holdInterruption{stopInRead}},
+		{name: "crash during the read", interrupted: []holdInterruption{crashInRead}},
+		{name: "a crash loop during held reads", interrupted: []holdInterruption{crashInRead, crashInRead}, givenUp: true},
+		{name: "the review passed its bound", expired: true, interrupted: []holdInterruption{crashInRead}, givenUp: true},
+		{name: "the kept review is deleted", deleted: true, interrupted: []holdInterruption{crashInRead}, givenUp: true},
+		{name: "crash in the apply after the reads succeeded", interrupted: []holdInterruption{crashInApply}},
+		{name: "stop in the apply after the reads succeeded", interrupted: []holdInterruption{stopInApply}},
+		{name: "a crash loop in the apply", interrupted: []holdInterruption{crashInApply, crashInApply}, givenUp: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -134,51 +161,53 @@ func TestAHeldRecorderSurvivesAStoppedOrCrashedDelivery(t *testing.T) {
 					t.Fatalf("deleting the kept review cleared its hold = %t, error %v", cleared, err)
 				}
 			}
-			final := uint64(31)
-			if tc.stop || tc.applyCrash {
-				second := first.deliveredAgain(30)
-				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
-				if tc.stop {
-					h.cancel = cancel
-				}
-				if tc.applyCrash {
-					h.fail, h.crash = false, true
-				}
-				crashed := false
-				func() { defer func() { crashed = recover() != nil }(); consumeDelivery(ctx, second, run, h) }()
-				if tc.applyCrash && !crashed {
-					t.Fatal("the apply window was not reached")
-				}
-				h.cancel, h.crash, h.fail = nil, false, true
-			} else {
-				decoded, err := decodeMessage(subject, "CAPTURE", run.repositories, run.links, data, run.spec.RankWatch)
-				if err != nil {
-					t.Fatal(err)
-				}
-				crashes := uint64(1)
-				if tc.crashLoop {
-					crashes = 2
-				}
-				for delivered := uint64(30); delivered < 30+crashes; delivered++ {
-					crashed := first.deliveredAgain(delivered)
-					metadata, _ := crashed.Metadata()
-					if decided, _ := run.noteRedelivery(context.Background(), crashed, metadata, decoded); decided {
+			decoded, err := decodeMessage(subject, "CAPTURE", run.repositories, run.links, data, run.spec.RankWatch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			delivered := uint64(30)
+			for _, interruption := range tc.interrupted {
+				d := first.deliveredAgain(delivered)
+				if interruption == crashInRead {
+					metadata, _ := d.Metadata()
+					if decided, _ := run.noteRedelivery(context.Background(), d, metadata, decoded); decided {
 						t.Fatalf("delivery %d was given up before its simulated crash", delivered)
 					}
+				} else {
+					ctx, cancel := context.WithCancel(context.Background())
+					switch interruption {
+					case stopInRead:
+						h.cancel = cancel
+					case crashInApply:
+						h.fail, h.crash = false, true
+					case stopInApply:
+						h.fail, h.stopApply = false, cancel
+					}
+					crashed := false
+					func() { defer func() { crashed = recover() != nil }(); consumeDelivery(ctx, d, run, h) }()
+					cancel()
+					if (interruption == crashInApply) != crashed {
+						t.Fatalf("delivery %d crashed %t, want %t", delivered, crashed, interruption == crashInApply)
+					}
+					if _, terms, _ := d.asked(); terms != 0 {
+						t.Fatalf("delivery %d was terminated; want it interrupted", delivered)
+					}
+					h.cancel, h.stopApply, h.crash, h.fail = nil, nil, false, true
 				}
-				final = 30 + crashes
+				delivered++
 			}
-			third := first.deliveredAgain(final)
-			consumeDelivery(context.Background(), third, run, h)
-			_, terms, naks := third.asked()
+			last := first.deliveredAgain(delivered)
+			consumeDelivery(context.Background(), last, run, h)
+			_, terms, naks := last.asked()
 			got, found := intakeRecordOf(t, pool, consumer, 100)
-			if tc.expired || tc.deleted || tc.applyCrash || tc.crashLoop {
+			if tc.givenUp {
 				if !found || !got.GivenUp() || got.GiveUpReason != record.GiveUpDidNotEnd || terms != 1 {
-					t.Fatalf("unheld delivery: found=%t given=%t reason=%q terms=%d naks=%v", found, got.GivenUp(), got.GiveUpReason, terms, naks)
+					t.Fatalf("delivery %d: found=%t given=%t reason=%q terms=%d naks=%v; want it given up as did not end", delivered, found, got.GivenUp(),
+						got.GiveUpReason, terms, naks)
 				}
 			} else if !found || got.GivenUp() || terms != 0 || len(naks) != 1 || h.reads < 2 {
-				t.Fatalf("held delivery: found=%t given=%t reason=%q reads=%d terms=%d naks=%v; want retry", found, got.GivenUp(), got.GiveUpReason, h.reads, terms, naks)
+				t.Fatalf("delivery %d: found=%t given=%t reason=%q reads=%d terms=%d naks=%v; want retry", delivered, found, got.GivenUp(), got.GiveUpReason,
+					h.reads, terms, naks)
 			}
 		})
 	}
