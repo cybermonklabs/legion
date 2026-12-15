@@ -19,12 +19,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // The proofs of dispatch://INFRA-3320's checks k1 and k2 on the person-handover rig
@@ -1278,16 +1280,30 @@ func TestBasisGateRefusals(t *testing.T) {
 	// The daemon's record of P in merging, written as mergeClosesTheIssue writes one, once the
 	// daemon has applied every event of P made so far: a close of P applied after the write
 	// (the "P set done" case's) leaves the tree and writes P's record at done (workflow's leave),
-	// so the case would read a P the daemon no longer records as accepted.
+	// so the case would read a P the daemon no longer records as accepted. P's tree is opened in
+	// the same transaction, as it stands open while the daemon merges P: an admission pass
+	// releases a root at a running status that no live tree holds (admit's releaseUnslotted).
 	r.quiet(parent.Key)
-	putOutboxIssue(t, r.pool, record.NewStore(), record.Issue{Key: parent.Key, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Tree: parent.Key, Project: r.cfg.Project, Title: parent.Key, Phase: phase.Merging, Generation: 1,
-		Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"})
+	project, err := claim.ProjectToken(r.cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.PutIssue(ctx, tx, record.Issue{Key: parent.Key, Repo: "acme/widgets", DefaultBranch: "main",
+			GitHubRepo: "acme/widgets", Tree: parent.Key, Project: r.cfg.Project, Title: parent.Key, Phase: phase.Merging, Generation: 1,
+			Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"}); err != nil {
+			return err
+		}
+		_, err := records.OpenTreeLifecycle(ctx, tx, project, parent.Key, treelifecycle.AuthorityWorkflow)
+		return err
+	}); err != nil {
+		t.Fatalf("write %s's record in merging and open its tree: %v", parent.Key, err)
+	}
 	written := time.Now()
-	// An admission pass reads every record, P's among them, and releases a root at a running
-	// status that no live tree holds (admit's releaseUnslotted). The daemon runs passes on its own
-	// wakes, so one can land between the write and the registration; the person's edit of P owes
-	// one, and the registration waits until a pass that began after the write has ended.
+	// The daemon runs passes on its own wakes, so one can land between the write and the
+	// registration; the person's edit of P owes one, and the registration waits until a pass that
+	// began after the write has ended.
 	r.patch(parent.Key, asPerson, map[string]any{"title": parent.Key + " in merging"})
 	r.quiet(parent.Key)
 	testwait.Eventually(t, "an admission pass that began after P's record in merging was written", func() bool {
