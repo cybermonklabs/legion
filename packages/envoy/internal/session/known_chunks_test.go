@@ -56,6 +56,7 @@ func heartbeatDay(t *testing.T, purge bool) (int, int) {
 	conn := bustest.Fixture(bustest.HeldClient(t, uri).Connection())
 	clock := &knownClock{at: time.Now()}
 	known := openKnownOn(t, conn, clock.Now, WithKnownSessionTimers(clocktest.New(clock.Now())))
+	requireKnownBucket(t, known)
 	topics := []string{"notifications.dispatch.issue.K-0.>"}
 	for i := range 300 {
 		topics = append(topics, fmt.Sprintf("notifications.dispatch.issue.K-0.t%04d-%s", i, strings.Repeat("x", 3900)))
@@ -207,7 +208,8 @@ func newMarkerRig(t *testing.T, deny ...string) markerRig {
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(context.Background()); err != nil {
+	requireKnownBucket(t, known)
+	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the known-session cache did not become ready: %v", err)
 	}
 	replaced := 0
@@ -303,22 +305,54 @@ func TestTheChunkMarkerPassSendsTheKnownSessionPurgeItsGrantMustAllow(t *testing
 	}
 }
 
+// purgeAnswer is what a marker pass answered: how many markers it purged, and its error.
+type purgeAnswer struct {
+	purged int
+	err    error
+}
+
 // The negative control is the refusal path a listener whose grant predates this pass must survive:
 // a pass the server refuses purges nothing, keeps every marker for the next pass, logs one WARN
-// however many passes run, and the store keeps answering its records.
+// however many passes run, and the store keeps answering its records. A purge the server refuses
+// draws no answer on a connection no client owns, so each pass ends on the event it stands for:
+// the server's log line refusing that purge, or the pass's own answer if one comes first, after
+// which the pass's context is cancelled. No clock of the row's ends a pass.
 func TestAChunkMarkerPassTheGrantRefusesPurgesNothingWarnsOnceAndTheStoreServes(t *testing.T) {
 	t.Parallel()
 	purgeSubject := "$JS.API.STREAM.PURGE.KV_" + bus.KnownSessionBucket
 	rig := newMarkerRig(t, purgeSubject)
 	subjects := chunkSubjects(t, rig.conn)
+	refusals := func() int {
+		return strings.Count(rig.srv.Log(), "Permissions Violation for Publish to \""+purgeSubject)
+	}
 	for pass := range 2 {
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		purged, err := rig.known.purgeChunkMarkers(ctx)
+		before := refusals()
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		answered := make(chan purgeAnswer, 1)
+		go func() {
+			purged, err := rig.known.purgeChunkMarkers(ctx)
+			answered <- purgeAnswer{purged: purged, err: err}
+		}()
+		var answer purgeAnswer
+		got := false
+		testwait.Until(t, fmt.Sprintf("pass %d's purge refused in the server's log, or the pass's own answer", pass), func() (int, bool) {
+			select {
+			case answer = <-answered:
+				got = true
+				return refusals() - before, true
+			default:
+			}
+			seen := refusals() - before
+			return seen, seen > 0
+		})
 		cancel()
-		if err == nil || purged != 0 {
-			t.Fatalf("pass %d under a grant that denies the purge purged %d markers (%v), want none and the error", pass, purged, err)
+		if !got {
+			answer = testwait.Receive(t, fmt.Sprintf("pass %d's answer once its context was cancelled", pass), answered)
 		}
-		t.Logf("pass %d: %v", pass, err)
+		if answer.err == nil || answer.purged != 0 {
+			t.Fatalf("pass %d under a grant that denies the purge purged %d markers (%v), want none and the error", pass, answer.purged, answer.err)
+		}
+		t.Logf("pass %d: %v", pass, answer.err)
 	}
 	rig.known.mu.RLock()
 	kept := len(rig.known.markers.Due(rig.clock.Now()))
@@ -403,10 +437,20 @@ func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...K
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(context.Background()); err != nil {
+	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the known-session cache did not become ready: %v", err)
 	}
 	return known
+}
+
+// requireKnownBucket fails the test unless known's first bucket lookup opened the bucket: a lookup
+// that ran to the give-up leaves the store with no watcher (known.watch() is nil), whose writes
+// would then fail a later step under that step's own text.
+func requireKnownBucket(t *testing.T, known *KnownSessions) {
+	t.Helper()
+	if known.watch() == nil {
+		t.Fatal("the store's first bucket lookup did not open the bucket")
+	}
 }
 
 // rawKnown is the known-session bucket on conn as a raw handle, which reads what is stored with no
@@ -434,7 +478,7 @@ func useKnownKV(t *testing.T, known *KnownSessions, kv nats.KeyValue) {
 	base := known.watch()
 	base.Stop()
 	known.startWatch(bus.NewKeyValue(kv, watchHandleFor(kv, base.KV().WatchHandle()), base.KV().Streams()))
-	if err := known.WaitForCacheReady(context.Background()); err != nil {
+	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the rebuilt watcher: %v", err)
 	}
 }
@@ -717,7 +761,7 @@ func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitClosed(t, gate.reached, "the manifest to reach Apply")
+	testwait.Receive(t, "the manifest to reach Apply", gate.reached)
 	if !known.watch().Following() {
 		t.Fatal("the stalled copy no longer reports Following")
 	}
