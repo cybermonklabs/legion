@@ -9,4 +9,4 @@ body: |-
   and a requirement's text keep bare URLs and autolinks as written.
 time: 2026-12-15T16:52:44Z
 custom:
-    Issue: unhide-theorem
+    Issue: pr9740

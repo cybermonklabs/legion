@@ -15,4 +15,4 @@ body: |-
   starts now also redacts a Dispatch personal agent token, from the same table of shapes.
 time: 2026-12-15T16:52:44Z
 custom:
-    Issue: unhide-theorem
+    Issue: pr9740

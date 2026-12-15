@@ -7,4 +7,4 @@ body: |-
   is read. `replay-manifest` keeps the seed check's `*_list` fields.
 time: 2026-12-15T16:54:45Z
 custom:
-    Issue: unhide-theorem
+    Issue: pr9740
