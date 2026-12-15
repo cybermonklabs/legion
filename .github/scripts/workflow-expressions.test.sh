@@ -180,6 +180,91 @@ class Expressions(unittest.TestCase):
         self.assertEqual(evaluated_env(step, evaluator),
                          {"LEG": "2", "OUT": "/runner/temp/bazel-test/daemon-go-legs-2", "UNIT": "legs"})
 
+    def test_go_event_collector_handles_service_wrappers_and_cache(self):
+        action = yaml.safe_load((REPO / ".github/actions/bazel-test/action.yml").read_text())
+        step = next(step for step in action["runs"]["steps"]
+                    if step.get("name") == "Keep each Go test target's test2json events")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workspace = root / "workspace"
+            package = workspace / "packages/example"
+            package.mkdir(parents=True)
+            (package / "go.mod").write_text("module example.org/example\n")
+            out = root / "bazel-test/job-unit-1"
+            out.mkdir(parents=True)
+            index = root / "go-test-events/bazel/job-unit-1"
+            index.mkdir(parents=True)
+            (index / "executed.jsonl").write_text("")
+            log = root / "test.log"
+            log.write_text('{"Action":"pass","Test":"TestRuns"}\n'
+                           '{"Action":"skip","Test":"TestSkipped"}\n'
+                           '{"Action":"pass"}\n')
+            labels = {
+                "plain": "go_test rule",
+                "wrapped": "service_test rule",
+                "shell": "service_test rule",
+                "cached": "service_test rule",
+                "local": "service_test rule",
+            }
+            bep = []
+            for name, kind in labels.items():
+                label = f"//packages/example:{name}"
+                bep.append({"id": {"targetConfigured": {"label": label}},
+                            "configured": {"targetKind": kind}})
+                result = {"testActionOutput": [{"name": "test.log", "uri": log.as_uri()}],
+                          "testAttemptDurationMillis": "1200"}
+                if name == "cached":
+                    result["executionInfo"] = {"cachedRemotely": True}
+                if name == "local":
+                    result["cachedLocally"] = True
+                bep.append({"id": {"testResult": {"label": label}}, "testResult": result})
+            (out / "bep.json").write_text("\n".join(map(json.dumps, bep)) + "\n")
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            bazel = bin_dir / "bazel"
+            query_log = root / "bazel-args.txt"
+            bazel.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$BAZEL_ARGS\"\n"
+                             "printf '%s\\n' "
+                             "'@@//packages/example:wrapped_inner' "
+                             "'//packages/example:cached_inner' "
+                             "'//packages/example:local_inner'\n")
+            bazel.chmod(0o755)
+            go = bin_dir / "go"
+            go.write_text("#!/bin/sh\ncat\n")
+            go.chmod(0o755)
+            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ.get('PATH', '')}",
+                       RUNNER_TEMP=str(root), GITHUB_WORKSPACE=str(workspace),
+                       OUT=str(out), UNIT="unit", LEG="1", BAZEL_ARGS=str(query_log))
+            run = subprocess.run(["bash", "-c", step["run"]], cwd=workspace,
+                                 env=env, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            rows = [json.loads(line) for line in (index / "executed.jsonl").read_text().splitlines()]
+            self.assertEqual({row["id"]["label"] for row in rows},
+                             {"//packages/example:plain", "//packages/example:wrapped"})
+            for row in rows:
+                events = [json.loads(line) for line in
+                          (root / "go-test-events" / row["events"]).read_text().splitlines()]
+                self.assertIn({"Action": "skip", "Test": "TestSkipped"}, events)
+                self.assertIn({"Action": "pass", "Elapsed": 1.2}, events)
+            self.assertEqual((index / "go-targets.txt").read_text().splitlines(),
+                             ["//packages/example:cached", "//packages/example:local",
+                              "//packages/example:plain", "//packages/example:wrapped"])
+            query = query_log.read_text()
+            self.assertIn("query --output=label kind('go_test rule', deps(set(", query)
+            for name in ("wrapped", "shell", "cached", "local"):
+                self.assertIn(f"//packages/example:{name}", query)
+            self.assertNotIn("//packages/example:plain", query)
+
+            build = root / "bazel-test/job-build-1"
+            build.mkdir()
+            (build / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in bep
+                                                    if "targetConfigured" in event["id"]))
+            build_env = dict(env, OUT=str(build), UNIT="build")
+            built = subprocess.run(["bash", "-c", step["run"]], cwd=workspace,
+                                   env=build_env, capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            self.assertFalse((root / "go-test-events/bazel/job-build-1").exists())
+
     def test_interpolation_preserves_native_types(self):
         evaluator = Evaluator({})
         for expression, expected in [("${{ false }}", False), ("${{ 2.5 }}", 2.5),
@@ -646,7 +731,7 @@ class RetainedStepGates(unittest.TestCase):
         rest_steps = [step for step in document["jobs"]["daemon-go-race-rest"]["steps"] if FAIL_OPEN in str(step.get("if", ""))]
         self.assertGreaterEqual(len(rest_steps), 5)
         failed = self.daemon_go(document, "merge_group", changes_input("failure"))
-        self.assertEqual(failed, {"daemon-go-legs": (1, 2, 3), "daemon-go-race-legs": (1, 2, 3),
+        self.assertEqual(failed, {"daemon-go-legs": (1, 2, 3), "daemon-go-race-legs": (1, 2, 3, 4),
                                   "daemon-go-race-rest": (True,) * len(rest_steps)})
         no_units = self.daemon_go(document, "merge_group", changes_input("success", {}))
         self.assertEqual(no_units, {"daemon-go-legs": None, "daemon-go-race-legs": None, "daemon-go-race-rest": None})
@@ -721,19 +806,39 @@ class RetainedStepGates(unittest.TestCase):
                                  "        uses: ./.github/actions/ci-unit-result\n        with:\n          proof: workflow-regression")
         self.assertTrue(plan_runs(broken, "failure"))
 
-    def test_fail_open_text_checks_sub_job(self):
+    def text_checks(self, document, event, changes):
+        ctx = called_context(event, {"ci-ok-changes": changes})
+        return {job: runs(document["jobs"][job], Evaluator(ctx), job)
+                for job in ("text-checks", "text-checks-daemon-textcheck")}
+
+    def test_fail_open_text_checks_sub_jobs(self):
         document = yaml.safe_load(workflow_text("ci-job-text-checks.yaml"))
-        job = document["jobs"]["text-checks"]
-        for changes, expected in ((changes_input("failure"), True), (changes_input("success", {}), False),
-                                  (changes_input("success", {"text-checks": {"text-checks": [1]}}), True)):
-            ctx = called_context("merge_group", {"ci-ok-changes": changes})
-            self.assertEqual(runs(job, Evaluator(ctx), "text-checks"), expected, changes)
-        broken = broken_workflow("ci-job-text-checks.yaml",
-                                 "    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || ",
-                                 "    if: ")
-        self.assertFalse(runs(broken["jobs"]["text-checks"],
-                              Evaluator(called_context("merge_group", {"ci-ok-changes": changes_input("failure")})),
-                              "broken text-checks"))
+        both = {"text-checks": True, "text-checks-daemon-textcheck": True}
+        neither = {"text-checks": False, "text-checks-daemon-textcheck": False}
+        held = {"text-checks": True, "text-checks-daemon-textcheck": False}
+        daemon = {"text-checks": False, "text-checks-daemon-textcheck": True}
+        for changes, expected in ((changes_input("failure"), both), (changes_input("success", {}), neither),
+                                  (changes_input("success", {"text-checks": {"text-checks": [1]}}), held),
+                                  (changes_input("success", {"text-checks": {"daemon-textcheck": [1]}}), daemon)):
+            self.assertEqual(self.text_checks(document, "merge_group", changes), expected, changes)
+        # A pull request runs the daemon's text checks alone: the held job skips whether changes
+        # failed or reached its unit.
+        for changes in (changes_input("failure"),
+                        changes_input("success", {"text-checks": {"text-checks": [1], "daemon-textcheck": [1]}})):
+            self.assertEqual(self.text_checks(document, "pull_request", changes), daemon, changes)
+        # Broken copies: each job's fail-open term, and the held job's pull-request guard.
+        held_if = ("    if: github.event_name != 'pull_request' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
+                   " || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null)")
+        no_held_term = broken_workflow("ci-job-text-checks.yaml", held_if,
+                                       "    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null")
+        self.assertFalse(self.text_checks(no_held_term, "merge_group", changes_input("failure"))["text-checks"])
+        no_daemon_term = broken_workflow("ci-job-text-checks.yaml",
+                                         "    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || ",
+                                         "    if: ")
+        self.assertFalse(self.text_checks(no_daemon_term, "merge_group", changes_input("failure"))["text-checks-daemon-textcheck"])
+        no_guard = broken_workflow("ci-job-text-checks.yaml", held_if,
+                                   held_if.replace("github.event_name != 'pull_request' && ", ""))
+        self.assertTrue(self.text_checks(no_guard, "pull_request", changes_input("failure"))["text-checks"])
 
 
 class BrowserProducerAdmission(unittest.TestCase):
@@ -742,81 +847,166 @@ class BrowserProducerAdmission(unittest.TestCase):
         cls.path = REPO / ".github/workflows/dispatch-browser.yaml"
         cls.document = yaml.safe_load(cls.path.read_text())
 
-    def context(self, lane, unit=None, *, direct=False):
+    def context(self, lane, unit=None, *, direct=False, event=None):
         caller = "dispatch-browser-pr" if lane == "pull-request" else "dispatch-browser"
         units = {caller: {unit: [1]}} if unit else {}
-        return {
-            "github": {"event_name": "pull_request" if lane == "pull-request" else "merge_group"},
+        context = {
+            "github": {"event_name": event or ("pull_request" if lane == "pull-request" else "merge_group")},
             "inputs": {"job": caller, "lane": lane,
                        "ci-ok-changes": "" if direct else json.dumps({"result": "success", "outputs": {"bazel_units": json.dumps(units)}})},
-            "needs": {name: {"result": "success", "outputs": {}} for name in self.document["jobs"]},
+            "needs": {name: {"result": "skipped", "outputs": {}} for name in self.document["jobs"]},
             "steps": Succeeded(),
         }
+        for name in self.document["jobs"]["merge"]["needs"]:
+            job = self.document["jobs"][name]
+            if runs(job, Evaluator(context), f"browser producer {name}"):
+                context["needs"][name]["result"] = "success"
+        return context
 
     def admitted(self, document, context):
         return {name for name, job in document["jobs"].items()
                 if runs(job, Evaluator(context), f"browser job {name}")}
 
-    def test_each_consumer_keeps_only_its_producers_and_merge(self):
+    def test_each_consumer_keeps_only_its_jobs_and_merge(self):
         for lane, unit, expected in (
             ("pull-request", None, set()),
-            ("pull-request", "ask-card", {"dashboard", "ask-card"}),
-            ("pull-request", "embedder", {"dashboard", "embedder"}),
-            ("pull-request", "shard", {"binaries", "dashboard", "shard", "merge"}),
-            ("pull-request", "references", {"binaries", "dashboard", "shard", "merge-references"}),
-            ("full", "visual", {"dashboard", "visual"}),
-            ("full", "multiprocess", {"dashboard", "multiprocess"}),
-            ("full", "alone", {"binaries", "dashboard", "alone", "merge"}),
-            ("full", "shard", {"binaries", "dashboard", "shard", "merge"}),
-            ("full", "embedder", {"dashboard", "embedder"}),
-            ("full", "references", set()),
+            ("pull-request", "ask-card", {"ask-card"}),
+            ("pull-request", "embedder", {"embedder"}),
+            ("pull-request", "shard", {"shard", "merge"}),
+            ("full", "visual", {"visual"}),
+            ("full", "multiprocess", {"multiprocess"}),
+            ("full", "alone", {"alone", "merge"}),
+            ("full", "shard", {"shard", "merge"}),
+            ("full", "embedder", {"embedder"}),
             ("full", "ask-card", set()),
             ("pull-request", "alone", set()),
         ):
             with self.subTest(lane=lane, unit=unit):
                 self.assertEqual(self.admitted(self.document, self.context(lane, unit)), expected)
         for lane, expected in (
-            ("pull-request", {"binaries", "dashboard", "shard", "embedder", "ask-card", "merge"}),
-            ("full", {"binaries", "dashboard", "shard", "alone", "multiprocess", "embedder", "visual", "merge"}),
+            ("pull-request", {"shard", "embedder", "ask-card", "merge"}),
+            ("full", {"shard", "alone", "multiprocess", "embedder", "visual", "merge"}),
         ):
             self.assertEqual(self.admitted(self.document, self.context(lane, direct=True)), expected)
 
-    def test_references_keep_their_step_but_not_normal_shard_artifacts(self):
+    def test_catching_jobs_remain_admitted_on_pull_requests_and_groups(self):
+        for unit in ("alone", "visual", "multiprocess"):
+            for event in ("pull_request", "merge_group", "workflow_dispatch"):
+                with self.subTest(unit=unit, event=event):
+                    context = self.context("full", unit, event=event)
+                    self.assertIn(unit, self.admitted(self.document, context))
+            broken = yaml.safe_load(self.path.read_text())
+            broken["jobs"][unit]["if"] = (
+                "github.event_name != 'pull_request' && (" + broken["jobs"][unit]["if"] + ")"
+            )
+            self.assertNotIn(unit, self.admitted(broken, self.context("full", unit, event="pull_request")))
+
+    def test_redundant_full_jobs_wait_for_group_events(self):
+        for unit in ("embedder",):
+            with self.subTest(unit=unit):
+                pr = self.context("full", unit, event="pull_request")
+                self.assertNotIn(unit, self.admitted(self.document, pr))
+                for event in ("merge_group", "workflow_dispatch"):
+                    self.assertIn(unit, self.admitted(self.document, self.context("full", unit, event=event)))
+                broken = yaml.safe_load(self.path.read_text())
+                guard = "(inputs.job != 'dispatch-browser' || github.event_name != 'pull_request') && "
+                self.assertIn(guard, broken["jobs"][unit]["if"])
+                broken["jobs"][unit]["if"] = broken["jobs"][unit]["if"].replace(guard, "", 1)
+                self.assertIn(unit, self.admitted(broken, pr))
+
+    def test_admitted_shard_runs_its_steps_and_uploads(self):
         steps = self.document["jobs"]["shard"]["steps"]
         normal = [step for step in steps if (step.get("with") or {}).get("unit") == "shard"]
-        uploads = [step for step in steps if str(step.get("uses", "")).startswith("actions/upload-artifact@")
-                   and "references-" not in str((step.get("with") or {}).get("name", ""))]
-        record = next(step for step in steps if step.get("name") == "What the run left behind")
-        reference = next(step for step in steps if step.get("id") == "references")
+        direct_step = next(step for step in steps if "the leg's target by name" in step.get("name", ""))
+        uploads = [step for step in steps if str(step.get("uses", "")).startswith("actions/upload-artifact@")]
+        record = next(step for step in steps if step.get("name") == "Restore the shard's test outputs")
         self.assertEqual(len(normal), 2)
         self.assertEqual(len(uploads), 3)
-        refs = self.context("pull-request", "references")
-        self.assertTrue(runs(reference, Evaluator(refs), "reference browser step"))
-        self.assertFalse(any(runs(step, Evaluator(refs), "normal shard step") for step in normal))
-        self.assertFalse(any(runs(step, Evaluator(refs), "normal upload") for step in uploads))
-        self.assertFalse(runs(record, Evaluator(refs), "normal record"))
-        shards = self.context("pull-request", "shard")
-        self.assertEqual(sum(runs(step, Evaluator(shards), "normal shard step") for step in normal), 1)
-        self.assertTrue(all(runs(step, Evaluator(shards), "normal upload") for step in uploads))
+        for lane in ("pull-request", "full"):
+            for direct in (False, True):
+                with self.subTest(lane=lane, direct=direct):
+                    context = self.context(lane, "shard", direct=direct)
+                    self.assertIn("shard", self.admitted(self.document, context))
+                    self.assertEqual(sum(runs(step, Evaluator(context), "normal shard step") for step in normal),
+                                     0 if direct else 1)
+                    self.assertEqual(runs(direct_step, Evaluator(context), "direct shard step"), direct)
+                    self.assertTrue(runs(record, Evaluator(context, failure=True), "shard record"))
+                    self.assertTrue(all(runs(step, Evaluator(context, failure=True), "shard upload")
+                                        for step in uploads))
+            self.assertNotIn("shard", self.admitted(self.document, self.context(lane, "visual")))
 
-    def test_missing_producer_and_widened_merge_controls(self):
-        units = "fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]"
-        no_dashboard = yaml.safe_load(self.path.read_text())
-        gate = no_dashboard["jobs"]["dashboard"]["if"]
-        old = f"{units}['references'] != null || {units}['ask-card'] != null"
-        self.assertEqual(gate.count(old), 1)
-        no_dashboard["jobs"]["dashboard"]["if"] = gate.replace(old, f"{units}['references'] != null")
-        admitted = self.admitted(no_dashboard, self.context("pull-request", "ask-card"))
-        self.assertNotIn("dashboard", admitted)
-        self.assertIn("ask-card", admitted)
-        no_selection = yaml.safe_load(self.path.read_text())
-        gate = no_selection["jobs"]["merge"]["if"]
-        old = f"(needs.shard.result != 'skipped' && (inputs.ci-ok-changes == '' || {units}['shard'] != null))"
-        self.assertEqual(gate.count(old), 1)
-        no_selection["jobs"]["merge"]["if"] = gate.replace(old, "needs.shard.result != 'skipped'")
-        refs = self.context("pull-request", "references")
-        self.assertNotIn("merge", self.admitted(self.document, refs))
-        self.assertIn("merge", self.admitted(no_selection, refs))
+    def test_shard_runtime_projection_builds_its_own_program(self):
+        # A job with no remote cache, a fork's or the nightly's, gets no runtime-inputs from
+        # setup-bazel, so $RUNNER_TEMP holds none here: the step must build the program itself.
+        step = next(step for step in self.document["jobs"]["shard"]["steps"]
+                    if step.get("id") == "browser-inputs")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "runner-temp").mkdir()
+            execution_root = root / "execroot"
+            program = execution_root / "bazel-out/bin/runtime-inputs"
+            program.parent.mkdir(parents=True)
+            program.write_text(
+                "#!/bin/bash\nset -eu\n"
+                "case \"$1\" in\n"
+                "browser) printf '%s\\n' \"$@\" > \"$CALLS\"; "
+                "printf 'LEGION_SERVICE_IMAGES=images-key\\nLEGION_SERVICE_SETTINGS=settings-key\\n' ;;\n"
+                "*) exit 1 ;;\nesac\n")
+            program.chmod(0o755)
+            fake_bin = root / "fake-bin"
+            fake_bin.mkdir()
+            bazel = fake_bin / "bazel"
+            bazel.write_text(
+                "#!/bin/bash\nset -eu\n"
+                "printf '%s\\n' \"$*\" >> \"$BAZEL_CALLS\"\n"
+                "case \"$1\" in\n"
+                "build) ;;\n"
+                "info) printf '%s\\n' \"$EXECUTION_ROOT\" ;;\n"
+                "cquery) printf 'bazel-out/bin/runtime-inputs\\n' ;;\n"
+                "*) exit 1 ;;\nesac\n")
+            bazel.chmod(0o755)
+            output, environment, calls, bazel_calls = (
+                root / name for name in ("output", "environment", "calls", "bazel-calls"))
+            command = interpolate(step["run"], Evaluator(self.context("full", direct=True)))
+            shell = step.get("shell", "sh")
+            shell_flags = ["-euo", "pipefail"] if shell == "bash" else ["-eu"]
+            result = subprocess.run([shell, *shell_flags, "-c", command],
+                                    env={**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}",
+                                         "RUNNER_TEMP": str(root / "runner-temp"),
+                                         "GITHUB_OUTPUT": str(output), "GITHUB_ENV": str(environment),
+                                         "CALLS": str(calls), "BAZEL_CALLS": str(bazel_calls),
+                                         "EXECUTION_ROOT": str(execution_root)},
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("build --config=ci //tools/bazelci/cmd/runtime-inputs",
+                          bazel_calls.read_text().splitlines())
+            self.assertEqual(calls.read_text().splitlines(), ["browser", "full"])
+            self.assertEqual(environment.read_text(),
+                             "LEGION_SERVICE_IMAGES=images-key\nLEGION_SERVICE_SETTINGS=settings-key\n")
+
+    def test_browser_calls_only_current_bazel_test_inputs(self):
+        action = yaml.safe_load((REPO / ".github/actions/bazel-test/action.yml").read_text())
+        for job in self.document["jobs"].values():
+            for step in job.get("steps", []):
+                if step.get("uses") == "./.github/actions/bazel-test":
+                    self.assertLessEqual(set(step.get("with", {})), set(action["inputs"]))
+
+    def test_merge_uses_producer_results_and_obeys_cancellation(self):
+        merge = self.document["jobs"]["merge"]
+        unselected = self.context("pull-request", "embedder")
+        self.assertEqual(unselected["needs"]["shard"]["result"], "skipped")
+        self.assertEqual(unselected["needs"]["alone"]["result"], "skipped")
+        self.assertFalse(runs(merge, Evaluator(unselected), "merge with skipped producers"))
+        for status in ("success", "failure", "cancelled"):
+            with self.subTest(status=status):
+                selected = self.context("pull-request", "shard")
+                selected["needs"]["shard"]["result"] = status
+                self.assertTrue(runs(merge, Evaluator(selected), "merge with admitted shard"))
+                self.assertFalse(runs(merge, Evaluator(selected, cancelled=True), "cancelled merge"))
+        alone = self.context("full", "alone")
+        self.assertTrue(runs(merge, Evaluator(alone), "merge with admitted alone"))
+        alone["needs"]["alone"]["result"] = "skipped"
+        self.assertFalse(runs(merge, Evaluator(alone), "merge with skipped alone"))
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

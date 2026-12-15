@@ -528,18 +528,40 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		}
 	}
 	written := map[string]int{}
-	for _, record := range warnLinesNaming(logs, sessionID) {
+	for _, record := range warnLinesNaming(logs[:pulledBefore], sessionID) {
 		message, _ := record["msg"].(string)
 		failure, _ := record["error"].(string)
-		switch {
-		case message == answerFailed, message == handOverFailed:
+		if message == answerFailed || message == handOverFailed {
 			written[message]++
 			if !strings.Contains(failure, reconnectingReason) {
 				t.Errorf("the relay logged %q with error %q, want it naming %q", message, failure, reconnectingReason)
 			}
-		case message == pullEnded:
-			if !strings.Contains(failure, reconnectingReason) && !strings.Contains(failure, serverShutdown) {
-				t.Errorf("the relay logged %q with error %q, want it naming %q or the server's %q", message, failure, reconnectingReason, serverShutdown)
+		}
+	}
+	for _, record := range warnLinesNaming(logs, sessionID) {
+		message, _ := record["msg"].(string)
+		failure, _ := record["error"].(string)
+		if message == pullEnded && !strings.Contains(failure, reconnectingReason) && !strings.Contains(failure, serverShutdown) {
+			t.Errorf("the relay logged %q with error %q, want it naming %q or the server's %q", message, failure, reconnectingReason, serverShutdown)
+		}
+	}
+	// Check every answer failure in the second outage too. A hand-over there may also observe a
+	// reconnect across its inbox drain, but a failed return must still name the reconnect.
+	for _, record := range warnLinesNaming(logs[pulledBefore:], sessionID) {
+		message, _ := record["msg"].(string)
+		failure, _ := record["error"].(string)
+		if message == answerFailed {
+			written[message]++
+			if !strings.Contains(failure, reconnectingReason) {
+				t.Errorf("the relay logged %q with error %q, want it naming %q", message, failure, reconnectingReason)
+			}
+		}
+		if message == handOverFailed {
+			if strings.Contains(failure, "could not return") && !strings.Contains(failure, reconnectingReason) {
+				t.Errorf("the second outage's hand-over logged a failed return with error %q, want it naming %q", failure, reconnectingReason)
+			}
+			if !strings.Contains(failure, reconnectingReason) && !strings.Contains(failure, "reconnected while its inbox subscription drained") {
+				t.Errorf("the second outage's hand-over logged error %q, want the reconnect or the interrupted drain", failure)
 			}
 		}
 	}

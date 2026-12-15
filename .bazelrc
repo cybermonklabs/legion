@@ -13,6 +13,11 @@
 # No bazel-* symlinks in the workspace: the tree holds the sources only.
 build --symlink_prefix=/
 
+# A test whose go_test starts services (bazel/go/defs.bzl) runs under rules_itest's svcinit, which
+# by default sets TMPDIR to TEST_TMPDIR for the test and its servers. With this flag it leaves the
+# TMPDIR the test was given (rules_itest's //:allow_configuring_tmpdir, which cmd/svcinit reads).
+build --@rules_itest//:allow_configuring_tmpdir
+
 # The two workspaces tools/bazelci/cmd/bazel-capture copies and runs Bazel in to write the fixtures
 # of tools/bazelci/testdata, each with a MODULE.bazel of its own. --deleted_packages makes their
 # files plain files of //tools, so //... holds none of their targets (one fails and one times out on
@@ -47,6 +52,10 @@ build:ci --verbose_failures
 # `general`, which Bazel writes for an extension whose result depends on no OS or architecture),
 # so a run that would change it found a lock its change did not update.
 build:ci --lockfile_mode=error
+# CI's sandbox (linux-sandbox, the host's sockets blocked) is not part of --config=ci: setup-bazel
+# adds the option lines of .github/actions/setup-bazel/sandbox.bazelrc to a job's ~/.bazelrc, so
+# that --config=ci runs on a machine without linux-sandbox, and a Bazel command over an older tree
+# takes them too (.github/ci-notes/ci-caches.md#the-sandbox).
 # Reuse Bazel's test results when their action inputs match. The test macros add external to
 # no-sandbox and requires-network targets, whose undeclared inputs cannot justify a cached pass.
 # A failing test's whole log in the job's log, and not only in its job's bazel-bep-* artifact:
@@ -59,30 +68,27 @@ test:ci --experimental_ui_max_stdouterr_bytes=-1
 # that count skips (database-skips.sh --report) and store-form passes (backend-count.sh) read the
 # events go tool test2json makes of that test.log.
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
-# The environment the tests read to decide whether a missing tool fails or skips the test, and
-# the databases and NATS servers a job starts for its tests. A bare --test_env passes a variable
-# only where the job sets it.
+# The environment the tests read to decide whether a missing tool fails or skips the test. A bare
+# --test_env passes a variable only where the job sets it. The URLs of the databases and NATS
+# servers a job starts reach no test from here: the test macros add them to the env_inherit of an
+# external test and of a service owner's job_services alone (bazel/go/services.bzl#JOB_URLS), so a
+# test whose result may be reused reads none.
 test:ci --test_env=CI
 test:ci --test_env=GITHUB_ACTIONS
 test:ci --test_env=LEGION_TEST_OMP
 test:ci --test_env=LEGION_TEST_CLAUDE
 test:ci --test_env=LEGION_TEST_UV
-test:ci --test_env=LEGION_TEST_PG_DSN
-test:ci --test_env=DISPATCH_TEST_DATABASE_URL
-test:ci --test_env=BROKER_TEST_DATABASE_URL
-test:ci --test_env=LEGION_TEST_NATS_URL
-test:ci --test_env=LEGION_TEST_NATS_MONITOR_URL
 # bazel-test sets this to the hash of .github/ci-images.yaml and .github/ci-tools.yaml, the pins of
 # the service images and runtime tools, and of this file's option lines; a change to any of them
 # invalidates test results.
 test:ci --test_env=LEGION_TEST_RUNTIME_ID
 # Versioned hashes of actual runner executable/shared-library bytes, service image digests and
 # effective service settings. setup-bazel writes LEGION_RUNNER_TOOLS, and the identities of no
-# services for the two service keys. Those hold a job's own services only where a step writes them
-# with `runtime-inputs services --bazelrc $RUNNER_TEMP/runtime.bazelrc` and the test step reads
-# that file (`bazel --bazelrc=... test --config=ci`, whose test:ci lines come after these); at this
-# tree no workflow step does. Addresses are not service identities. These are declared inputs
-# only: job-service tests remain external.
+# services for the two service keys. Browser shards replace those service keys in GITHUB_ENV
+# through runtime-inputs before their configured run; these lines forward the client's values.
+# A caller can instead use `runtime-inputs services --bazelrc` and read its test:ci lines after
+# these. Addresses are not service identities. These are declared inputs only:
+# job-service tests remain external.
 test:ci --test_env=LEGION_RUNNER_TOOLS
 test:ci --test_env=LEGION_SERVICE_IMAGES
 test:ci --test_env=LEGION_SERVICE_SETTINGS

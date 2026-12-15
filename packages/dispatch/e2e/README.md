@@ -13,6 +13,12 @@ plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
 showed that it passed. A run of one stack writes none, since that stack's
 servers write to the run's own stderr.
+The hook also makes one directory for the run under the temporary directory,
+once its preflight has passed, or as it returns for servers you started. Bun
+keeps the compiled modules of each `dispatch` command a row starts there, in
+place of each row's own HOME, and the directory and its variable go when the
+run ends (`e2e/cli-transpiler-cache.ts`). A run of the stubbed layer alone
+makes none.
 
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
@@ -53,10 +59,12 @@ publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
 Before starting Dispatch with a caller-supplied bus, start the Envoy listener on that bus and wait for `/readyz` to answer 200, or start the test `natsd` with `-envoy-stream` and wait for `natsd: provisioned ENVOY_NOTIFICATIONS`.
+`e2e/run-server.sh` serves this tree's web dist: `DISPATCH_E2E_WEB_DIST`, an absolute path or one from `packages/envoy`, which each Bazel browser target sets to its `//packages/dispatch:web_dist`, or `web/dist`, which `bun run e2e` builds, where that variable is unset or empty.
+Every spec and the stubbed layer's file server read the same dist through `webDistOf("a")` in `e2e/harness-processes.ts`, and a `DISPATCH_E2E_SERVER_WEB_DIST` the harness hands one server takes its place for that server alone.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
-loopback database: `e2e/seed.ts` empties it before every row by default (the paragraph of the
+loopback database: `e2e/reset.ts` empties it before every row by default (the paragraph of the
 reset, below, names the one file that empties it once for its rows) and never selects a shared
 default, and the dev sign-in flag refuses a non-loopback host. psql runs without
 `PGHOSTADDR` (`e2e/psql.ts`), which would otherwise send it somewhere the server
@@ -67,7 +75,7 @@ server serves on a port the OS chooses and holds until it serves: the Dispatch
 server on a socket `scripts/e2e/lib/held-port.py` hands it, each Bun listener by
 binding port 0. Each reports its port on its listening line, and
 `e2e/global-setup.ts` writes them into the `DISPATCH_E2E_STACKS` manifest every
-worker inherits, which is the only variable that hook writes, so
+worker inherits, which is the only stack variable that hook writes, so
 no run shares a port with another and
 none empties the database behind a server it did not start. Set, a port is
 used as given, and an occupied one fails with `address already in use`.
@@ -114,7 +122,7 @@ DISPATCH_E2E_EMBEDDER=fake bun run e2e -- --project=chromium --project=iphone se
 The package script `bun run e2e:embedder` builds `@legion/contracts` and the SPA, and then runs `bun run e2e:embedder:run`.
 `e2e:embedder:run` sets `DISPATCH_E2E_EMBEDDER=fake` and runs the `search-tiers` rows in the `chromium` project.
 
-The reset before each row (`resetDatabase`, `e2e/seed.ts`) accounts for every table of the
+The reset before each row (`resetDatabase`, `e2e/reset.ts`) accounts for every table of the
 schema in one of four groups: the tables its list names and every table whose foreign key
 reaches one of those, directly or through another such table; the store's tables it deletes a
 scenario's rows from; the rows it writes back; and the tables it keeps, each with its reason
@@ -274,7 +282,7 @@ Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack
 per worker before the first row. A stack is a whole harness of its own — a
 Dispatch server, the three fakes, the plain-HTTP proxy, a file-store bucket and
-ports the OS chose — and a Postgres of its own, because `e2e/seed.ts` empties
+ports the OS chose — and a Postgres of its own, because `e2e/reset.ts` empties
 its stack's database before every row by default. A worker finds its stack by
 `TEST_PARALLEL_INDEX`, which Playwright gives it and a restarted worker keeps;
 `e2e/harness-ports.ts` resolves it against the `DISPATCH_E2E_STACKS` manifest
@@ -398,8 +406,8 @@ DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443
 ```
 
 It builds the contracts and the dashboard (`web/dist`), then runs Playwright with `DISPATCH_E2E_PROCESSES=2`.
-`bun run e2e:multiprocess:run` is that last part alone, over a dashboard that is already built, which CI runs after building `web/dist` (`dispatch-two-builds`) or downloading the `dashboard` job's artifact (`dispatch-browser.yaml`'s multiprocess job).
-The run is: Dispatch A on `DISPATCH_E2E_PORT_A` serving `web/dist`, Dispatch B on `DISPATCH_E2E_PORT_B` serving `DISPATCH_E2E_WEB_DIST_B` (A's dist where it is unset), and `e2e/round-robin-proxy.ts` on `DISPATCH_E2E_PORT`, which alternates requests and websockets between them.
+`bun run e2e:multiprocess:run` is that last part alone, over a dashboard that is already built, which CI's Bazel browser targets run over `//packages/dispatch:web_dist`, the dist they name in `DISPATCH_E2E_WEB_DIST`.
+The run is: Dispatch A on `DISPATCH_E2E_PORT_A` serving this tree's web dist (`DISPATCH_E2E_WEB_DIST`, else `web/dist`), Dispatch B on `DISPATCH_E2E_PORT_B` serving `DISPATCH_E2E_WEB_DIST_B` (A's dist where it is unset), and `e2e/round-robin-proxy.ts` on `DISPATCH_E2E_PORT`, which alternates requests and websockets between them.
 As every harness port, each is used as given when set and chosen by the OS when unset.
 The proxy starts before the servers, since both serve its origin, so A's and B's ports are held first (a `held-port.py keep` each) and each server serves on its keeper's port.
 Both servers sign cookies with one key the run generates, so a person stays signed in whichever answers.
@@ -414,7 +422,7 @@ That id appears on the matching `/_proxy/requests` entry.
 The proxy sets this test-only header after the upstream answers; neither a proxy-owned response nor an unreachable upstream gets one.
 A row stops, kills and starts one process through its stack's control: `stopProcess`, `killProcess`, `startProcess` and `restoreProcesses` (`e2e/process-control.ts`) call the control server the harness pool runs beside each stack (`e2e/harness-pool.ts`).
 While a process is stopped, the proxy sends every request and websocket meant for it to the one still serving, as a load balancer does for a pod that has gone.
-`startProcess` can start a process on another web dist, and the reset before each row (`resetDatabase`, `e2e/seed.ts`) restores both processes with the builds the run gave them, so a row that failed leaves the next row the run's own pair.
+`startProcess` can start a process on another web dist, and the reset before each row (`resetDatabase`, `e2e/reset.ts`) restores both processes with the builds the run gave them, so a row that failed leaves the next row the run's own pair.
 `stopProcess` sends SIGTERM and lets in-flight answers drain; `killProcess` uses `POST /kill/{a|b}`, marks the exit as expected, sends SIGKILL to that exact process group and waits for its exit without draining.
 Both tell the proxy to route around the process before signaling it, and both leave its kept socket available for `startProcess` or the next reset's restore.
 `e2e/define-lost-answer.multiprocess.e2e.ts` pins the browser to A with `dispatch-e2e-process`, holds the committed Define's answer in a `request_keys` update trigger, proves the row committed without answering, kills A, drops the trigger and requires B to return that definition without another model call (check df2038f1, case g).
@@ -488,6 +496,11 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
 reaches through it; any value other than `oidc` or unset is refused.
 
+The Inbox tests compute their expected order with `sortedIds` (`e2e/inbox-view.ts`).
+It compares server timestamps with `newestTimeFirst` (`web/src/lib/timestamps.ts`), not as text.
+The server writes them through Go's `time.RFC3339Nano`, which drops a fraction's trailing zeros, so as text `…00.12Z` sorts after the later `…00.123456Z`.
+`e2e/__tests__/inbox-view-order.test.ts` holds that case.
+
 The rows `k-one-row`, `k-bar` and `k-no-growth` of `e2e/table-controls.stub.e2e.ts` each attach `table-controls coverage`: a JSON record of every check the row completed, each by its page, its size, the state or act it read, and the check (`e2e/table-controls-coverage.ts`).
 `k-one-row` and `k-no-growth` open each page once at each size for the checks they make on it, `k-one-row` reading the header line of the Inbox and of its drawer on that visit, but where a state needs a page of its own: both open the priorities page's two fault tabs, and `k-no-growth` reads the priority page under two narrowings, a word in its search box and its Unclaimed flag, each with its own acts on a page opened afresh.
 `e2e/__tests__/fixtures/table-controls-base-inventory.tsv` lists the checks those rows ran in `stub` and `stub-phone` at the commit its header names, read from that commit's code, with a fork wherever the page decides which checks follow: the bar's layout, narrow under 640 px, and whether its chips line draws a `+N more`.
@@ -550,12 +563,12 @@ The schema is `dispatch-browser-consumption/v1`:
 | `invocation` | Worker-invocation UUID, PID, working directory, the base directory for envoy-relative inputs, and an allowlisted `environment` object preserving original variable names and values, including `null` for unset values. |
 | `test` | Playwright `id`, `file`, `title_path`, `project`, `retry`, `repeat_each_index`, `worker_index`, `parallel_index` and `output_directory`. |
 | `page` | Browser-page UUID, named `side`, proxy `origin`, and the requested `page_process`, `asset_process` and `api_process`. Actual document and entry answerers are recorded separately below. |
-| `artifact` | Original and resolved web-dist directory, absolute index and entry paths, and `source_binding`, what ties that dist to a build (`sourceBindingOf`): `native-test-spawn-declared-input-digests` for this tree's `web/dist`, a declared input of the test spawn whose file digests Bazel records; `build-dispatch-build-directory-commit-file` for a `build-dispatch-build.sh` directory, known only by the `COMMIT` beside its `web/`, a label that claims no build spawn and no receipt; and `none` for any other dist. |
+| `artifact` | Original and resolved web-dist directory, absolute index and entry paths, and `source_binding`, what ties that dist to a build (`sourceBindingOf`): `native-test-spawn-declared-input-digests` for this tree's dist, in a Bazel browser target `//packages/dispatch:web_dist`, a build output and a declared input of the test spawn whose file digests Bazel records; `build-dispatch-build-directory-commit-file` for a `build-dispatch-build.sh` directory, known only by the `COMMIT` beside its `web/`, a label that claims no build spawn and no receipt; and `none` for any other dist. |
 | `document`, `entry` | Response `url`, `status`, `body_bytes`, raw `sha256`, `component_sha256`, `expected_component_sha256`, receipt-relative `receipt_component_path`, proxy `attribution` (`id`, `origin`, `process`) and the matching `proxy_request`. The document also retains `body_base64` and `named_entry`. These document-only fields are `null` on the entry. |
 | `document.runtime_insertion` | `null`, or the exact RUM insertion's `format`, byte `offset` and `bytes_base64`, as described below. The entry's insertion is always `null`. |
 | `valid`, `problems` | Whether every required measurement passed, and each refusal. A failed or absent response remains visible in an invalid record; a missing response object is `null`. |
 
-The environment object keeps `DISPATCH_PREVIOUS_BUILD`, `DISPATCH_FIRST_ROLLOUT_BUILD`, `FIRST_ROLLOUT_COMMIT`, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT`, `DISPATCH_E2E_BINARY_B`, `DISPATCH_E2E_SERVER_BIN`, `DISPATCH_E2E_WEB_DIST_B` and `DISPATCH_E2E_RETENTION_BUILD`.
+The environment object keeps `DISPATCH_PREVIOUS_BUILD`, `DISPATCH_FIRST_ROLLOUT_BUILD`, `FIRST_ROLLOUT_COMMIT`, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT`, `DISPATCH_E2E_BINARY_B`, `DISPATCH_E2E_SERVER_BIN`, `DISPATCH_E2E_WEB_DIST`, `DISPATCH_E2E_WEB_DIST_B` and `DISPATCH_E2E_RETENTION_BUILD`.
 It also keeps the available Bazel test target/run/attempt/shard/output identifiers and GitHub run/attempt/job/SHA.
 It never copies the stack manifest, which contains database credentials.
 Directory and component paths are join keys for the native expectation, not permission for a downstream reader to open them.
@@ -597,8 +610,9 @@ A downstream proof must require the expected row/side coverage from a freshly ex
 
 These records identify consumed component bytes, not a source commit or equivalence to a fresh build.
 For a build-directory side, the native consumer must still match the original test-spawn input names/directories to the captured build spawn and its receipt, preserve the existing build/cache source-identity evidence, and check each component hash.
-This tree's `web/dist` has no build spawn: the job's dashboard step builds it before Bazel, and the browser target declares it as input (`e2e_inputs` in `packages/dispatch/BUILD.bazel`).
-For that side, the native consumer compares each component hash with the digest of the same file among that test spawn's declared inputs, and takes the expected commit from the `GITHUB_SHA` Bazel records in the same spawn's environment.
+This tree's dist is `//packages/dispatch:web_dist` in a Bazel browser target, a build output the target declares as input, so one execution log holds both the build spawn that wrote it and the test spawn that read it.
+For that side, the native consumer compares each component hash with the digest of the same file among that test spawn's declared inputs, and follows that file to the build spawn that wrote it, whose inputs are the sources it was built from.
+No browser target inherits `GITHUB_SHA`, so no expected commit comes from the test spawn's environment.
 A side whose binding is `none` fills no required side.
 A role label, `GITHUB_SHA`, a sibling `COMMIT` file or equal hashes alone supplies no such source binding.
 This measurement adds no cache rule, restore change or fresh-compilation requirement.
@@ -662,7 +676,7 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
 ```
 
 Build the contracts once with `bun run build:contracts` and install Chromium before this command; it builds no web bundle.
-Give the harness a prebuilt `web/dist`, or set `DISPATCH_E2E_SERVER_WEB_DIST` to an absolute path to the web build to prove.
+Give the harness a prebuilt `web/dist`, or set `DISPATCH_E2E_WEB_DIST` to the web build to prove, an absolute path or one from `packages/envoy`, which the server and the specs then both read.
 Run this same test unchanged against the pre-change build and the head build.
 Its selectors use the existing PR identity, not the new reason, so the pre-change failure must be the missing explanation after fixture, navigation and pin assertions have passed.
 Use the PostgreSQL 18 provider above with `DATABASE_URL` unset, or replace that provider with an isolated loopback `DATABASE_URL`; the harness empties its database.
@@ -948,9 +962,11 @@ Its by-name `bazel test --config=ci` steps upload no BEP artifact and retain no 
 Native browser commands outside Bazel print their output in the GitHub job log.
 The `ask-card` job's `bun run e2e:ask-card:run` command has no early preload and remains outside complete collector coverage.
 
-The Bazel browser targets with an early timing preload inherit five CI identity fields through `env_inherit` in `packages/dispatch/BUILD.bazel`.
-The fields are `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `RUNNER_NAME` and `GITHUB_SHA`.
-They come from the real Bazel client environment.
+The Bazel browser targets with an early timing preload label CI evidence with five CI identity fields: `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `RUNNER_NAME` and `GITHUB_SHA`.
+No target inherits them, since a per-run value in a test's environment is in its action key and would make every run's key unique.
+Each job's "Set up Bazel" step (`.github/actions/setup-bazel`) writes them to `$RUNNER_TEMP/run-identity.env`, which is no input of any test.
+Each such target in `packages/dispatch/BUILD.bazel` starts its command with `.github/scripts/dispatch-browser-run-identity.sh`, which exports the five fields from that file when the test runs and ignores every other line.
+A result the cache serves keeps the identity of the run that executed it, which is the run its timing evidence describes.
 The `.bazelrc` CI configuration passes `CI` and `GITHUB_ACTIONS`, but not the five identity fields.
 
 The sequence ledger, worker-fork inventory, process completions, span pairs, module-load pairs and final counts make missing or killed imports unknown rather than empty successful observations.
@@ -1103,11 +1119,11 @@ the report.json artifact of 201 ci.yaml runs between 2026-11-05T08:56:19Z and
 The population is the one this number governs, and the filter is the point of it: the results
 that passed, in that window, on rows of the spec files this tree has that ran under the
 inherited budget rather than one of their own. The filter is per row, not per file, because
-29 of the tree's 32 `test.setTimeout`/`test.slow()` calls sit inside a single row: a file is
+29 of the tree's 32 `test.setTimeout`/`test.slow()` calls sat inside a single row: a file is
 not out of the population, a row is, and the other rows of `keyed-writes`, `live-socket`,
 `phone`, `refetch-budget`, `claim-refilling`, `composer-body-cap`, `machine-login` and
-`threads-order` are governed by this budget whatever their one slow neighbour asks for. Only
-`prefix-links`, `reference-cards` and `reference-titles` set a timeout for every row they hold.
+`threads-order` were governed by this budget whatever their one slow neighbour asked for. Only
+`prefix-links`, `reference-cards` and `reference-titles` set a timeout for every row they held.
 Derive it from the measurement rather than from the sources: a report carries, per row, the
 timeout that row ran under, so a result taken at its project's own timeout is one this budget
 governed, and the filter cannot age. A source-level filter cannot be written as one line - a
@@ -1125,7 +1141,7 @@ Over that population: 320,101 results, median 2,543 ms, 95th percentile 6,773 ms
 in deep-links.e2e.ts's "emitted document item hrefs select and scroll their anchored thread" on
 WebKit. Over the whole of what this tree has, rows with their own timeout included, the
 maximum is 126,560 ms, and the 21 results above this budget are all in three rows of
-agent-list-refilling.e2e.ts, whose rows ask for 150 s to 300 s themselves.
+agent-list-refilling.e2e.ts, whose rows asked for 150 s to 300 s themselves that day.
 What the window bounds, and what it does not. The population is passing results, and every
 governed row of the window ran under Playwright's 30 s default, so a row that wanted longer was
 killed rather than measured: 27 governed results timed out at that cap and are not in the
@@ -1153,8 +1169,8 @@ this one and stays 0 (node_modules/.bun/playwright@1.64.1/node_modules/playwrigh
 coreBundle.js:64256-64257). It is the context's default timeout as well (`actionTimeout || 0`,
 node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/index.js:360), so a
 `waitForResponse` or `waitForFunction` that names no timeout of its own takes it too. The
-longest such wait this change read is `replayed()` (e2e/keyed-writes.ts), which answers the
-18 s server hold of keyed-send.e2e.ts:411, well inside this.
+`replayed()` wait in `e2e/keyed-writes.ts` receives the keyed comment after the row
+disarms the slow-write hook, once Dispatch has answered the repeat with `409 KEY_IN_FLIGHT`.
 Derived from the population the paragraph of `testTimeout` measures, not asserted: over those 320,101
 passing results of 201 ci.yaml runs the slowest WHOLE row is 29,856 ms, so no single action in
 any of them reached 30 s. An action a governed row can afford at all is under that row's 60 s,
@@ -1743,9 +1759,10 @@ configuration prints (`timingFile`) and the one in "Projects" name `--workers=1`
 `retries: 0`: a switch that misses its bound on the first attempt and meets it on a second would
 be reported `flaky` and leave the run green, which is the paragraph of `aloneProjects`'s reason
 too.
-`trace: "off"`, where the run's own setting is `retain-on-first-failure`: a trace records DOM
-snapshots on the page's main thread around each action and `expect`, so it would add work
-inside the interaction a case times.
+`trace: "off"`, whatever the run's own `trace` holds: a trace with DOM snapshots, which a
+local run turns on to read a failure (the paragraph of `trace`), records them on the page's
+main thread around each action and `expect`, so it would add work inside the interaction a
+case times.
 No `dependencies`: a filter narrows a project it selects and never a project selected to run
 before it, so a dependency would pull the rest of the suite in behind any command that names
 this file, as the paragraph of `aloneProjects` says of the projects that once had them.
@@ -1828,7 +1845,7 @@ that finds a row running twice in one configuration lists `e2e/playwright.config
 environment is cut to `HOME`, `PATH` and `DISPATCH_E2E_PROCESSES`
 (e2e/__tests__/row-configurations.test.ts), so a project declared only when a variable is set
 would be invisible to it.
-Its origin is its own, a static file server over `web/dist` rather than a Dispatch server
+Its origin is its own, a static file server over this tree's web dist rather than a Dispatch server
 (e2e/stub/origin.ts), which is also what gives it a configuration key of its own: `chromium`
 runs the same engine at the same viewport, and the origin is what tells the two apart.
 Each names a `testIgnore` of its own because `e2e/playwright.config.ts`'s own `testIgnore` holds
@@ -1866,9 +1883,8 @@ invert. Those rows used to say it in their own bodies instead, with a `test.skip
 The layout rows of the stubbed layer (`layout-rule.stub.e2e.ts`, which `layoutRuleSpecs`
 names), with `stub`'s browser, origin, `grepInvert` and `retries: 0`, plus `workers: 1`.
 `stub` ignores that file and this project selects no other, so its rows run here alone; none
-of them carries `@phone`, so `stub-phone` runs none of them either. A layout row loads the
-whole app fresh for each reading, and `layoutRowTimeoutMs` (e2e/layout-check.ts) gives a row
-6 s for each reading it takes, and never less than 60 s.
+of them carries `@phone`, so `stub-phone` runs none of them either. `layoutRowTimeoutMs`
+(e2e/layout-check.ts) gives a row 6 s for each reading it takes, and never less than 60 s.
 Measured in build Jobs with a 4-CPU limit and four Playwright workers, a layout row run alone
 read in a median of 1.1 to 2.0 s and at most 3.7 s. Four heavy layout rows run at once on the
 four workers, as one CI shard leg ran them, read in medians of 3.3 to 5.2 s and at most
@@ -1887,7 +1903,7 @@ rows reach it.
 
 `fullyParallel`:
 Every row is independent: it empties its stack's database and fake listeners itself
-(e2e/seed.ts), and a worker never runs two rows at once, so rows of one file may run in
+(e2e/reset.ts), and a worker never runs two rows at once, so rows of one file may run in
 different stacks. A file whose rows must run in order says so itself, with
 `test.describe.configure({ mode: "serial" })` and the reason.
 
@@ -1935,13 +1951,49 @@ which is the one that explains it. `on-first-retry` records on the retry alone (
 `retry === 1`), and a row is flaky exactly when its retry passed, so that mode would keep
 a trace of a green run and leave the failure none. Locally, with `retries: 0`, the first
 attempt is the only attempt, so this is the `retain-on-failure` the suite had before.
+The trace records every action, the console and the sources, and leaves out three things:
+the screencast, a stream of JPEG frames of the page (`screenshots: false`), the DOM snapshot
+Playwright takes before and after each action (`snapshots: false`), and the network, which
+Playwright 1.64.1 records only beside the DOM snapshots (its tracing starts the HAR tracer
+`if (options.snapshotDom)`, node_modules/.bun/playwright-core@1.64.1/node_modules/
+playwright-core/lib/coreBundle.js:26932-26933). So a failed row's trace lists what the row
+did with no view of the page and no request; the `screenshot` below is the page's view. A
+trace is recorded on every first attempt and kept for the few that fail, so what recording
+costs, every row pays, and the shard machines are CPU-bound, so that CPU is the lane's
+machine time. Measured in the shard job's CI image on 4 CPUs, over one leg of the full lane
+(`--shard=1/24`, 158 rows): with the screencast and the DOM snapshots, three runs took 331 to
+342 s and 842 to 885 CPU-seconds; with neither, 277 s and 621 CPU-seconds, and Chromium's GPU
+process used 17 CPU-seconds against 87 to 92; with only the screencast left out, 303 s; with only
+the DOM snapshots left out, 297 s.
+Playwright 1.64.1 applies one `snapshots` value to every attempt it records, so recording
+DOM snapshots on a retry alone would take a fixture of our own, and the suite has none.
+The full trace of a failure, with the screencast, the DOM and the network, comes from a local
+run of the row with `screenshots: true` and `snapshots: true` set in the `trace` of
+`e2e/playwright.config.ts`, from packages/dispatch: `bunx playwright test --config
+e2e/playwright.config.ts --project=<project> e2e/<file>:<line> --retries=0 --trace on`.
+`--trace on` alone, without that edit, replaces the option's mode and keeps the rest of it
+(node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/common/index.js:583-585).
 Recording every first attempt leaves each worker's trace files in its artifacts directory
-(`<outputDir>/.playwright-artifacts-<n>/traces`) until the worker exits: about 5,500 files
-after a hundred rows. Playwright 1.64.1's runner removed them before it let the worker's
-stop end, and timed that wait by heartbeats of a worker that had already exited, so a slow
-disk printed "worker-<n> process did not exit within 300000ms after stop" for a worker that
-had exited. patches/playwright@1.64.1.patch removes them in the background instead, and
-e2e/__tests__/playwright-worker-exit.test.ts holds that.
+(`<outputDir>/.playwright-artifacts-<n>/traces`) until the worker exits, with no screencast
+frames among them (`screenshots: false`). The same directory holds the temporary pictures of
+the `screenshot` below: one for each page open at a context's close, taken in every row, moved
+into a failed row's results and left there by a passing one (`_createTemporaryArtifact` and
+`_snapshotPage`, node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/index.js:611-626).
+Playwright 1.64.1's runner removed them before it
+let the worker's stop end, and timed that wait by heartbeats of a worker that had already
+exited, so a slow disk printed "worker-<n> process did not exit within 300000ms after stop"
+for a worker that had exited. patches/playwright@1.64.1.patch removes them in the background
+instead, and e2e/__tests__/playwright-worker-exit.test.ts holds that.
+
+`screenshot`:
+The one picture of the page when a row fails: the trace records neither screencast
+frames (`screenshots: false`) nor DOM snapshots (`snapshots: false`). Each time a context
+closes during a row, Playwright 1.64.1 takes a temporary picture of every page still open
+in it, and keeps those pictures only when the row failed (`captureTemporary` and
+`persistTemporary`, node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/
+index.js:585-600); a failed row's pages still open when its function ends are pictured
+then. So a passing row still pays one picture for each page open at each context's close,
+and keeps none of them.
 
 `globalSetup`:
 Starts this run's stacks and checks each of them before any row (e2e/global-setup.ts), and

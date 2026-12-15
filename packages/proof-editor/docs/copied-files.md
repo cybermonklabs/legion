@@ -322,6 +322,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     It calls that carry's `adopted` in the build's `adopt`, once the collab service has connected, and its `destroy` in `destroy`, right after the popover hook is unregistered.
     It re-exports the `DeliberateDeleteCase` and `DeliberateDeleteReporter` types from that module.
 
+87. `src/lib.ts` installs `copySelectionPlugin` from `./copy-selection`, the plugin that reads the browser selection before a read-only copy, right after `codeHighlightingPlugin`.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

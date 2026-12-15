@@ -112,7 +112,7 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
       # The suite runs on Bazel's own Bun with no install (the target's install = False), and reads
-      # LEGION_TEST_PG_DSN, which .bazelrc's ci configuration passes to it.
+      # LEGION_TEST_PG_DSN, which the Bun macros give the target, an external one.
       - name: Run the reached session message-wait script targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
