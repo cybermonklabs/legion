@@ -125,7 +125,7 @@ fixture() {
     "$root/.github/actions/pull-test-images" \
     "$root/.github/pgvector-textsearch" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
-    "$root/packages/daemon/docker" "$root/packages/daemon/internal/testnats" \
+    "$root/packages/daemon/docker" \
     "$root/packages/daemon/internal/ompsessions" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \

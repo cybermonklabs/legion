@@ -7,8 +7,8 @@
 // pool serves it. The package never looks for a nats-server anywhere else, since a test whose
 // server is no input of its key could pass on a server no rerun gets.
 //
-// A server listens at a loopback address of its own (LoopbackIP), on ports the kernel picks there,
-// which the server's log says once it listens, as the rig's nats-server does
+// A server listens at a loopback address of its own (testport.LoopbackIP), on ports the kernel
+// picks there, which the server's log says once it listens, as the rig's nats-server does
 // (internal/daemon/rig_nats_live_test.go): no port is probed and freed for another process to take
 // first, and a client that another test left dialing an earlier server's address cannot reach
 // this one. Its store, its configuration and its log are in a directory of its own, and it runs
@@ -32,6 +32,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 // Release is the nats-server release the package's pool and its nkey servers run: 2.15.3, the
@@ -162,13 +164,13 @@ func startRelease(release, dir string, ownsDir bool, config string) (*ReleaseSer
 }
 
 // startBinary runs binary, nats-server release, with JetStream, its debug and protocol trace (-DV)
-// and its monitoring endpoint, at an address LoopbackIP picks and on ports the kernel picks there,
-// with its store, its configuration and its log in dir. It returns once the server is ready
-// (awaitReady). A server that never got ready is ended before startBinary returns, and dir removed
-// if ownsDir.
+// and its monitoring endpoint, at an address testport.LoopbackIP picks and on ports the kernel
+// picks there, with its store, its configuration and its log in dir. It returns once the server is
+// ready (awaitReady). A server that never got ready is ended before startBinary returns, and dir
+// removed if ownsDir.
 func startBinary(release, binary, dir string, ownsDir bool, config string) (*ReleaseServer, error) {
 	s := &ReleaseServer{release: release, dir: dir, ownsDir: ownsDir, log: filepath.Join(dir, "nats-server.log"), exited: make(chan struct{})}
-	args := []string{"-DV", "-js", "-sd", filepath.Join(dir, "jetstream"), "-a", LoopbackIP().String(), "-p", "-1", "-m", "-1"}
+	args := []string{"-DV", "-js", "-sd", filepath.Join(dir, "jetstream"), "-a", testport.LoopbackIP().String(), "-p", "-1", "-m", "-1"}
 	if config != "" {
 		path := filepath.Join(dir, "nats-server.conf")
 		if err := os.WriteFile(path, []byte(config), 0o644); err != nil {

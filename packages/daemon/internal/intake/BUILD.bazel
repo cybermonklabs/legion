@@ -156,8 +156,9 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":intake"],
-    # testnats's private containers, not the job's NATS: that is core-only nats 2.15.1, shared by
-    # every test process of the leg, and testnats needs JetStream on 2.15.3 for one binary at a time.
+    # testnats's own nats-server processes, not the job's NATS: that is core-only nats 2.15.1,
+    # shared by every test process of the leg, and testnats needs JetStream on 2.15.3 for one binary
+    # at a time.
     # The test binaries its tests start come from Bazel, named here.
     env = {
         "LEGION_TEST_BUILD_BAZEL": "1",

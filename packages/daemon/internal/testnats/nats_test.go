@@ -13,7 +13,7 @@ import (
 // the child of TestAKilledTestBinaryLeavesNoServerRunning (release_test.go) and runs no test.
 func TestMain(m *testing.M) {
 	if dir := os.Getenv(childServerDirEnv); dir != "" {
-		os.Exit(runChildServer(dir))
+		os.Exit(runChildServer(dir, os.Args[1:]))
 	}
 	os.Exit(Main(m))
 }

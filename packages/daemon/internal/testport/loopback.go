@@ -1,4 +1,4 @@
-package testnats
+package testport
 
 import (
 	"math/rand/v2"
@@ -17,9 +17,8 @@ import (
 // The leftover client dials the address its own listener had, so a listener on an address of its
 // own is out of its reach, whichever port it gets.
 //
-// It is a copy of packages/envoy/internal/testport's LoopbackIP, for the reason
-// packages/envoy/internal/testtmp gives: Go's internal rule keeps each module from importing the
-// other's. Change one and change the other.
+// It is a copy of packages/envoy/internal/testport's LoopbackIP and ListenLoopback (loopback.go),
+// as testport.go says of this package.
 func LoopbackIP() net.IP {
 	if runtime.GOOS != "linux" {
 		return net.IPv4(127, 0, 0, 1).To4()

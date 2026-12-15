@@ -566,17 +566,14 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":workflow"],
-    # Its tests read neither LEGION_E2E_PG_DSN nor LEGION_RUN_FUZZ_ITERS: no Go file of the
-    # repository reads the first, and only classify's fuzz tests read the second, which a pull
-    # request's run sets and a merge group's leaves empty. So its cache key is one for both.
-    env_inherit = [],
+    # It inherits no variable: no Go file reads LEGION_E2E_PG_DSN, and only classify's fuzz tests
+    # read LEGION_RUN_FUZZ_ITERS, which a pull request's run sets and a merge group's leaves empty,
+    # so its cache key is one for both.
     # Its tests use a Postgres server of the target's own (services) and the nats-server processes
-    # testnats starts from the declared releases, and reach no server a job runs.
+    # testnats starts from the declared releases, and reach no server a job runs. Both have arm64
+    # builds, so it needs no x86_64 runner.
     services = ["postgres"],
-    tags = [
-        "slow",
-        "x86_64",
-    ],  # keep
+    tags = ["slow"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",
