@@ -61,7 +61,7 @@ async function nameFromDispatch(artifactId: string): Promise<string | undefined>
  * stamped below its count of deletes or rows that park. Rows that wait only because their
  * document is read-only are left out: the document's read-only notice alone reaches them.
  */
-export function useKeptDocuments(): { documents: readonly KeptDocument[]; loaded: boolean } {
+function useKeptDocuments(): { documents: readonly KeptDocument[]; loaded: boolean } {
   const login = useSignedInLogin();
   const query = useQuery({
     enabled: login !== undefined,
