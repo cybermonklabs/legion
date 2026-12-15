@@ -248,15 +248,16 @@ Some writes reach no bus event at all; each has its ruling:
 - the events with no owner the copy keeps: copied up to the copy's start, and none after it
   reaches the store;
 
-- a pull request's credited issue, which Dispatch re-resolves with no event until its attribution
-  fix deploys: copied as it stands at the copy, as `pull_requests`, one row a pull request stamped
-  with the copy's start and written again at every run, so a reader takes each pull request's
-  newest row; it is keyed by its repository in lower case, `#` and its number; the credit is the
-  one Dispatch's issue read answers, `pull_request_heads.issue_key`, where Dispatch holds a head
-  row (the one it heard of last, then the repository's exact name, among several), else
-  `delivery_pull_requests.issue_key`, the two matched without case; a credit from
-  `delivery_pull_requests` is marked `events_keep_current: false`, since no attribution event keeps
-  it current; a move after the copy reaches the store only as an event.
+- a pull request's credited issue, which Dispatch re-resolved with no event until its attribution
+  fix: copied as it stands at the copy, as `pull_requests`, one row a pull request stamped with the
+  copy's start and written again at every run, so a reader takes each pull request's newest row; it
+  is keyed by its repository in lower case, `#` and its number; the credit is the one Dispatch's
+  issue read answers, `pull_request_heads.issue_key`, where Dispatch holds a head row (the one it
+  heard of last, then the repository's exact name, among several), else
+  `delivery_pull_requests.issue_key`, the two matched without case; the attribution fix appends an
+  event for every later move, of a head row or of a merged pull request's row with no head row, and
+  the copy runs in production only once that fix is deployed, so each move after the copy reaches
+  the store as an event.
 
 A row written before its cut can change after it, and the bus carries what changes then, so the
 copy writes the fields whose changes Dispatch times as they stood at the cut: a step or plan node's
@@ -265,12 +266,13 @@ attribute's text as it is, another's text read as JSON, as Dispatch's writer mak
 none where every setting is at or after it; and an event without its `published_at` when that is
 at or after the cut.
 A step's or a plan's write after its cut reaches the store through the bus alone.
-The other fields that change keep no time of their own, so the moment they changed cannot be known
-and they are copied as they stand at the copy: an event's outbox bookkeeping (`attempt_count`,
-`next_attempt_at`, `published_destinations`, `refused_destinations`, `publish_error`, `owed_keys`,
-`owed_seq`) and an approval's digest Dispatch adds to its payload, and a document version's
-`summary`, `renamed_by_delete`, `accepted_from` and render stamp (`head_version`, `doc_update_row`,
-`document_token`, `renderer_version`).
+An event's outbox delivery state (`attempt_count`, `next_attempt_at`, `published_destinations`,
+`refused_destinations`, `publish_error`, `owed_keys`, `owed_seq`) is left out: Dispatch sets it
+after the row is written and keeps no time of its change, and no reader of the store reads it.
+The other fields that change keep no time of their own, so the moment they changed cannot be known,
+and they are values at the copy: an approval's digest Dispatch adds to an event's payload, and a
+document version's `summary`, `renamed_by_delete`, `accepted_from` and render stamp
+(`head_version`, `doc_update_row`, `document_token`, `renderer_version`).
 The observations, the handoffs and the tuples never change.
 
 It refuses to start while any captured family, any state message, any message on Dispatch's

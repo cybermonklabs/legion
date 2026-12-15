@@ -198,6 +198,13 @@ func nodeAttributesAt(cut string) string {
 	WHERE held.value IS NOT NULL)`
 }
 
+// eventDeliveryColumns are the columns of an event that hold its outbox's delivery state: its
+// attempts, its next attempt, the destinations it reached and was refused, its last publish error
+// and the keys it still owes. Dispatch sets them after the row is written and keeps no time of their
+// change, so the copy leaves them out, as a jsonb text[] of keys.
+const eventDeliveryColumns = "ARRAY['attempt_count', 'next_attempt_at', 'published_destinations', 'refused_destinations', " +
+	"'publish_error', 'owed_keys', 'owed_seq']::text[]"
+
 // historyTables are the tables the copy reads, in the order it copies them, each cut where the bus
 // began carrying its writes. Dispatch publishes each owned event on its lanes, the event log
 // itself; a handoff with handoff.recorded and a document version with artifact.version, both on
@@ -219,23 +226,25 @@ func nodeAttributesAt(cut string) string {
 //
 // A row written before its cut can still change after it, and the bus carries what changes then.
 // So the copy writes a step or plan node's attributes as they stood at its cut (nodeAttributesAt)
-// and leaves out an event's published_at when it is at or after the cut. The other fields that
-// change keep no time of their own and are copied as they stand at the copy: an event's outbox
-// bookkeeping (attempts, the next attempt, destinations, refusals, owed keys) and a payload Dispatch
-// adds to later (an approval's digest), and a document version's summary, rename and acceptance by
-// a comment and its render stamp. The observations, the handoffs and the tuples never change.
+// and leaves out an event's published_at when it is at or after the cut. It leaves out the rest of
+// an event's outbox state too (eventDeliveryColumns): Dispatch's delivery bookkeeping, which keeps
+// no time of its own and which no reader of the store reads. The other fields that change keep no
+// time of their own and are values at the copy: a payload Dispatch adds to later (an approval's
+// digest), and a document version's summary, rename and acceptance by a comment and its render
+// stamp. The observations, the handoffs and the tuples never change.
 //
-// A pull request's credited issue is the one table here no bus event carries the history of:
-// Dispatch re-resolves it with no event until its attribution fix deploys. So the copy writes, as
+// A pull request's credited issue is the one source here no bus event carried the history of:
+// Dispatch re-resolved it with no event until its attribution fix, which appends an event for every
+// move, of a head row or of a merged pull request's row with no head row. So the copy writes, as
 // pull_requests, one row a pull request with the issue it is credited to as it stands at the copy,
 // stamped with the copy's start, at every run, so a reader takes each pull request's newest row; a
-// move after the copy reaches the store only as an event. The credit is the one Dispatch's issue
-// read answers, pull_request_heads.issue_key, where Dispatch holds a head row, and
-// delivery_pull_requests.issue_key for a merged pull request it holds no head row of, which no
-// attribution event keeps current. Each table keeps GitHub's spelling of the repository, so the two
-// are matched without case, a pull request's key is its repository in lower case, '#', and its
-// number, and among several rows of one key the head row Dispatch heard of last, then the
-// repository's exact name, decides.
+// move after the copy reaches the store as an event, since the copy runs in production only once
+// that fix is deployed. The credit is the one Dispatch's issue read answers,
+// pull_request_heads.issue_key, where Dispatch holds a head row, and
+// delivery_pull_requests.issue_key for a merged pull request it holds no head row of. Each table
+// keeps GitHub's spelling of the repository, so the two are matched without case, a pull request's
+// key is its repository in lower case, '#', and its number, and among several rows of one key the
+// head row Dispatch heard of last, then the repository's exact name, decides.
 func historyTables(ctx context.Context, db *dispatchDB) ([]historyTable, error) {
 	owned := "coalesce(e.issue_key, e.project_key, e.artifact_id::text) IS NOT NULL"
 	eventCut := "(CASE WHEN " + owned + " THEN @" + dispatchLanesCut + "::timestamptz ELSE @" + copyStartCut + "::timestamptz END)"
@@ -254,7 +263,7 @@ func historyTables(ctx context.Context, db *dispatchDB) ([]historyTable, error) 
 				"(e.type IN ('priority.updated', 'access_group.changed') OR (e.type = 'references.published' AND referenced.project_key IS NOT NULL))))",
 			historyLine("events", "e.id::text", "e.created_at",
 				"coalesce(e.project_key, i.project_key, ar.project_key, '')", "coalesce(e.issue_key, ar.issue_key, '')",
-				"(to_jsonb(e) - CASE WHEN e.published_at >= "+eventCut+" THEN 'published_at' ELSE '' END)"),
+				"(to_jsonb(e) - "+eventDeliveryColumns+" - CASE WHEN e.published_at >= "+eventCut+" THEN 'published_at' ELSE '' END)"),
 			"events e LEFT JOIN issues i ON i.key = e.issue_key LEFT JOIN artifacts ar ON ar.id = e.artifact_id "+
 				"LEFT JOIN artifacts referenced ON referenced.id = CASE WHEN e.type = 'references.published' AND e.payload ->> 'artifact_id' ~ "+
 				"'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (e.payload ->> 'artifact_id')::uuid END",
@@ -300,8 +309,7 @@ func historyTables(ctx context.Context, db *dispatchDB) ([]historyTable, error) 
 		name: "pull_requests", args: []string{copyStartCut}, start: "",
 		page: historyPage("p.key", "@"+copyStartCut+"::timestamptz", "'infinity'::timestamptz", "true",
 			historyLine("pull_requests", "p.key", "@"+copyStartCut+"::timestamptz", "coalesce(i.project_key, '')", "coalesce(p.issue_key, '')",
-				"json_build_object('repo', p.repo, 'number', p.number, 'url', p.url, 'issue_key', p.issue_key, "+
-					"'credited_by', p.credited_by, 'events_keep_current', p.credited_by = 'pull_request_heads')"),
+				"json_build_object('repo', p.repo, 'number', p.number, 'url', p.url, 'issue_key', p.issue_key, 'credited_by', p.credited_by)"),
 			`(SELECT DISTINCT ON (key) lower(coalesce(h.repo, d.repo)) || '#' || coalesce(h.number, d.number) AS key,
 				coalesce(h.repo, d.repo) AS repo, coalesce(h.number, d.number) AS number, coalesce(nullif(h.url, ''), d.url) AS url,
 				CASE WHEN h.repo IS NOT NULL THEN h.issue_key ELSE d.issue_key END AS issue_key,

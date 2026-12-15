@@ -616,14 +616,14 @@ func TestHistoryAcceptance(t *testing.T) {
 	// Each pull request once, credited as Dispatch's issue read credits it: the head row's issue
 	// where a head row exists, matched without case, the newest-heard head row among several, else
 	// the merged population row's; stamped at the copy's start.
-	credits := admin(first, "SELECT source_id, issue_key, project, JSONExtractString(row, 'credited_by'), JSONExtractBool(row, 'events_keep_current'), at >= toDateTime64('"+
+	credits := admin(first, "SELECT source_id, issue_key, project, JSONExtractString(row, 'credited_by'), at >= toDateTime64('"+
 		rowCuts["start"].UTC().Truncate(time.Millisecond).Format("2006-01-02 15:04:05.000")+"', 3, 'UTC') FROM "+historyTarget+
 		" FINAL WHERE source_table = 'pull_requests' ORDER BY source_id FORMAT TSVRaw")
-	if want := "acme/gadgets#3\tHIST-2\tHIST\tpull_request_heads\t1\t1\n" +
-		"acme/tools#5\tHIST-5\tHIST\tpull_request_heads\t1\t1\n" +
-		"acme/widgets#1\tHIST-1\tHIST\tpull_request_heads\t1\t1\n" +
-		"acme/widgets#2\t\t\tpull_request_heads\t1\t1\n" +
-		"acme/widgets#4\tHIST-3\tHIST\tdelivery_pull_requests\t0\t1"; credits != want {
+	if want := "acme/gadgets#3\tHIST-2\tHIST\tpull_request_heads\t1\n" +
+		"acme/tools#5\tHIST-5\tHIST\tpull_request_heads\t1\n" +
+		"acme/widgets#1\tHIST-1\tHIST\tpull_request_heads\t1\n" +
+		"acme/widgets#2\t\t\tpull_request_heads\t1\n" +
+		"acme/widgets#4\tHIST-3\tHIST\tdelivery_pull_requests\t1"; credits != want {
 		t.Errorf("pull requests stored as\n%s\nwant\n%s", credits, want)
 	}
 
@@ -904,6 +904,11 @@ func checkRows(t *testing.T, dispatch *pgx.Conn, cuts map[string]time.Time, quer
 					delete(row, column)
 				}
 			case "events":
+				// The outbox's delivery state is left out of every event.
+				for _, column := range []string{"attempt_count", "next_attempt_at", "published_destinations", "refused_destinations",
+					"publish_error", "owed_keys", "owed_seq"} {
+					delete(row, column)
+				}
 				// An event with no owner is cut at the copy's start, after every time the seed
 				// writes; an owned one at the dispatch cut.
 				owned := row["issue_key"] != nil || row["project_key"] != nil || row["artifact_id"] != nil
