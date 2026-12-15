@@ -9,8 +9,8 @@
 # tests (--output=streamed_jsonproto) from the case's rules, each a line as Bazel prints it, cut to
 # the attributes the script asks for; and the lock checks' queries (--query_file) from the case's
 # Bun test targets and the targets its `missing` file says miss a label; it keeps each of those
-# queries in the case's `queries`, and each test-file query in its `label-queries`. The pins, the
-# ignored directories and the tree aggregates are .github/scripts/graph-inputs.test.sh's.
+# queries in the case's `queries`, and each test-file query in its `label-queries`. The pins and the
+# ignored directories are .github/scripts/graph-inputs.test.sh's.
 #
 # The rules are a wrapper, //pkg:x_test, and its inner test, //pkg:x_test_inner, each with every
 # attribute the script compares set, the wrapper's holding the inner's. Cases:

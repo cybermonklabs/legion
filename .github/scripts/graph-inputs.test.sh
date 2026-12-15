@@ -2,9 +2,8 @@
 # Harness for .github/scripts/graph_inputs.py over a scratch checkout and a stand-in Bazel. The
 # checkout holds what the cases read: an ExecutedByCI file (a workflow, a script, a test file and a
 # data file), a file in each directory a step reads whole, the three pins, a shell pin (.omp-pin)
-# that the executed script names, REPO.bazel, go.work and
-# bazel-diff's answer for its go line, beside copies of the checker, bazel/bazel_patterns.py and
-# bazel/tree_aggregates.py and a stand-in bazel/tree-aggregates.sh. The stand-in Bazel answers each
+# that the executed script names, REPO.bazel, go.work and bazel-diff's answer for its go line,
+# beside copies of the checker and bazel/bazel_patterns.py. The stand-in Bazel answers each
 # --query_file query from the case's directory: the step files' query (`let f = set(...)`) prints
 # its `unread` file, the shell pins' query (`let p = set(...)`) its `pins-unread` file, a
 # `kind("source file", deps(<target>))` query the labels its `sources` file
@@ -26,7 +25,6 @@
 #                         the pin; the good case's shell pins' query names only that pin, not one
 #                         git does not track or no executed file names;
 #   answer lost a test    bazel-diff's go.work answer that no longer names its expected test fails;
-#   aggregate incomplete  bazel/tree-aggregates.sh --check failing fails, naming its writer;
 #   query fails           a failed query fails the check, naming the query and Bazel's error;
 #   unreadable execution  a missing ExecutedByCI file fails before any case.
 #
@@ -50,11 +48,7 @@ make_tree() {
   mkdir -p "$tree/bazel/testdata/f1" "$tree/.github/scripts" "$tree/.github/workflows" "$tree/.github/actions/a" \
     "$tree/scripts" "$tree/.dispatch/architecture" "$tree/pkg"
   cp "$script_dir/graph_inputs.py" "$tree/.github/scripts/"
-  cp "$repo_root/bazel/bazel_patterns.py" "$repo_root/bazel/tree_aggregates.py" "$tree/bazel/"
-  # The stand-in bazel/tree-aggregates.sh: fails where its case's directory holds aggregates-fail.
-  printf '#!/usr/bin/env bash\n[ ! -e "$STUB_DIR/aggregates-fail" ] || { echo "the stand-in aggregates lack a package" >&2; exit 1; }\n' \
-    > "$tree/bazel/tree-aggregates.sh"
-  chmod +x "$tree/bazel/tree-aggregates.sh"
+  cp "$repo_root/bazel/bazel_patterns.py" "$tree/bazel/"
   touch "$tree/.github/scripts/BUILD.bazel" "$tree/pkg/BUILD.bazel"
   echo 'on: push' > "$tree/.github/workflows/ci.yaml"
   echo 'runs: {using: composite, steps: []}' > "$tree/.github/actions/a/action.yml"
@@ -145,7 +139,7 @@ echo "good"
 case_dir good > /dev/null
 run good
 check "it passes" "$(is "$(cat "$work/good.status")" 0)"
-check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/good.out")" 5)"
+check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/good.out")" 4)"
 step_query=$(grep '^let f = set(' "$work/good/queries")
 check "the step files' query names the workflow, the script and the data file" \
   "$(is "$(grep -o '"//[^"]*"' <<< "$step_query" | LC_ALL=C sort | paste -sd ' ' -)" '"//.github/scripts:s.sh" "//:.github/ci-images.yaml" "//:.github/workflows/ci.yaml"')"
@@ -213,14 +207,6 @@ check "it fails" "$(is "$(cat "$work/f1.status")" 1)"
 check "it names the fixture and the test its answer lost" \
   "$(contains "$(cat "$work/f1.out")" "::error::bazel/testdata/f1/go-work-go-line.txt: bazel-diff's answer for the change to go.work does not name //pkg:x_test")"
 
-echo "aggregate incomplete"
-touch "$(case_dir aggregates)/aggregates-fail"
-run aggregates
-check "it fails" "$(is "$(cat "$work/aggregates.status")" 1)"
-check "it names the script that writes what they lack" \
-  "$(contains "$(cat "$work/aggregates.out")" "::error::a tree aggregate does not list every package under its directory; run bazel/tree-aggregates.sh")"
-check "the other cases still pass" "$(is "$(grep -c '^PASS: ' "$work/aggregates.out")" 4)"
-
 echo "query fails"
 touch "$(case_dir query)/query-fails"
 run query
@@ -239,4 +225,4 @@ check "it fails" "$(is "$status" 1)"
 check "it names the file it could not read" "$(contains "$(cat "$work/missing_execution.out")" 'cannot read the ExecutedByCI JSON')"
 check "it asks Bazel nothing" "$(is "$([ -e "$work/missing_execution/queries" ] && echo asked || echo none)" none)"
 
-summary "graph_inputs.py holds what CI executes, the directories steps read whole, the pins, the ignored directories and the tree aggregates to the graph"
+summary "graph_inputs.py holds what CI executes, the directories steps read whole, the pins and the ignored directories to the graph"

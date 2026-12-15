@@ -1,4 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":defs.bzl", "go_sdk_tool")
 
 # with-tools.sh: the program of every with_tools_test (defs.bzl). bun-checkout.sh: the declared Bun
@@ -30,8 +31,5 @@ go_sdk_tool(
     visibility = ["//visibility:public"],
 )
 
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

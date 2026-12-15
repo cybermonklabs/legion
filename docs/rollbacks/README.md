@@ -24,6 +24,6 @@ A change that adds a store migration adds these files; it edits no shared list o
 
 From the repository root, run `bazel run //:gazelle` and include any `BUILD.bazel` changes it writes, as `AGENTS.md` requires.
 The migration SQL and store test sources use Gazelle-preserved globs, so a new migration and its tests need no shared list edit.
-If the change adds a Go package, also run `bash bazel/tree-aggregates.sh` and include the aggregate changes it writes.
+A new Go package needs no other edit either: its own `BUILD.bazel` puts it in the tree aggregates above it (`bazel/go/defs.bzl`, `all_files`).
 
 A new outbox kind takes its constant of `record.OutboxKind` in `packages/daemon/internal/record/outbox.go`, beside its lane and its decode there, and no migration: the store holds no list of the kinds.

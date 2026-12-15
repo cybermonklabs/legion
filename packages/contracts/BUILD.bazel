@@ -1,5 +1,5 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
+load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "all_files")  # keep
 
 # The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
 # outputs and the Go side's tables, each read by relative path.
@@ -253,6 +253,9 @@ filegroup(
     ),
     visibility = ["//visibility:public"],
 )
+
+# This package's go_files and its aggregates (bazel/go/defs.bzl, all_files).
+all_files()
 
 # The inventory the consumer packages' own scans read through envoy-client:test_support, the
 # daemon's dispatch_test reads beside its scan of //packages/daemon:tree, and the envoy api tests

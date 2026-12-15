@@ -1,6 +1,7 @@
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_build", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "step_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":web_build.bzl", "dispatch_web_build")
@@ -845,12 +846,8 @@ exports_files(
     visibility = ["//:__pkg__"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
 
 # The typeface the Dispatch web app ships, whose package.json and license
 # scripts/third-party-notices.test.ts of //scripts reads.

@@ -29,26 +29,20 @@ Each case prints one PASS or FAIL line, and one ::error:: line for each problem 
                                  answer for a change to go.work's go
                                  line (bazel/testdata/f1/go-work-go-line.txt) names the tests its
                                  expect lines list.
-  tree-aggregates-complete       bazel/tree_aggregates.py's nested() gives each row of NESTED, and
-                                 bazel/tree-aggregates.sh --check passes: each tree aggregate lists
-                                 the packages under its directory.
 Each graph question is one query (rdeps or deps of a whole list at once); only where a target
 misses a file does one more query name which.
 """
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path[:0] = ["bazel"]
 from bazel_patterns import QueryFailed, path_of, query  # noqa: E402
-from tree_aggregates import nested  # noqa: E402
 
 BUN_RUNNER = "//bazel/bun:runner.sh"
 BUN_TARGETS = f'attr(srcs, "{re.escape(BUN_RUNNER)}", tests(//...))'
@@ -63,15 +57,6 @@ STEP_DIRECTORIES = {
     "//packages/envoy/cmd/spec-check:guard_repository": [
         ".github/workflows/", ".github/actions/", ".github/scripts/", "scripts/"],
 }
-# bazel/tree_aggregates.py's nested() over a scratch tree in which d holds a go.mod (the module
-# whose directory the aggregate is for), d/n holds one (a module of its own below d), and d/a/b
-# holds none: each row is a package, its answer and why.
-NESTED = [
-    ("d", False, "the directory itself, whose go.mod is its own module's"),
-    ("d/a/b", False, "a package with no go.mod between it and the directory"),
-    ("d/n", True, "a package that holds a go.mod of its own"),
-    ("d/n/p", True, "a package below a go.mod under the directory"),
-]
 
 problems = []
 tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
@@ -233,21 +218,6 @@ def pin_inputs(execution):
     f1("go-work-go-line.txt")
 
 
-def tree_aggregates_complete():
-    with tempfile.TemporaryDirectory() as root:
-        for directory in ("d/a/b", "d/n/p"):
-            Path(root, directory).mkdir(parents=True)
-        for module in ("d", "d/n"):
-            Path(root, module, "go.mod").write_text("module example.com/m\n")
-        for package, want, what in NESTED:
-            got = nested(f"{root}/d", f"{root}/{package}")
-            if got != want:
-                problems.append(f"bazel/tree_aggregates.py: nested(d, {package}) is {got}, not {want}: {what}")
-    if subprocess.run(["bazel/tree-aggregates.sh", "--check"], env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1")).returncode != 0:
-        problems.append("a tree aggregate does not list every package under its directory; run bazel/tree-aggregates.sh, "
-                        "which writes what they lack")
-
-
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     parser.add_argument("--execution", required=True, help="the JSON bazel run //tools/bazelci/cmd/ci-executed printed")
@@ -262,7 +232,6 @@ def main(argv):
         ("step-directories-declared", step_directories_declared),
         ("ignored-directories-untracked", ignored_directories_untracked),
         ("pin-inputs", lambda: pin_inputs(execution)),
-        ("tree-aggregates-complete", tree_aggregates_complete),
     ]
     failed = False
     for name, case in cases:

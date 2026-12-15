@@ -1,3 +1,4 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "job_steps_test")
 
@@ -8,12 +9,8 @@ load("//bazel/sh:defs.bzl", "job_steps_test")
 # file is checked again. The test (bazel/sh/job-steps.sh) checks each file: an action parses and
 # names files that exist, a shell script passes bash -n, and a Python script compiles.
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
 
 # The tool list every install action reads, and the script that fetches from it.
 filegroup(
