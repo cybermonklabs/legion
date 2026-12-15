@@ -65,9 +65,7 @@ const (
 	createLands = githubWorks + clockSkew
 	// createHeld is the longest after its reservation that a create can still become a run at
 	// GitHub: its send ends postSendBy after the reservation, and GitHub's work createLands after
-	// that. post holds the head of a create of a success until then from before it sends it, and a
-	// head that comes back to the judged heads is held until then for each create with no receipt
-	// (observePublications).
+	// that. post holds the head of a create of a success until then from before it sends it.
 	createHeld = postSendBy + createLands
 	// questionsPerRequest is the most questions one request to the worker carries, its own bound.
 	questionsPerRequest = 64

@@ -683,11 +683,10 @@ func TestAFastLostCreateHoldsBackOnlyASuccessForFifteenSeconds(t *testing.T) {
 // The hold after a lost success lasts its fifteen seconds whatever else happens at the head in
 // them: P leaving the judged heads and coming back, or a second lost create there, a failure, which
 // makes the head due for a read. Five seconds after the lost success the pass makes no success at
-// P, and the read after the hold makes it once. Where P came back, the hold lasts until 75 seconds
-// after the lost create's reservation (createHeld), so a read at 30 seconds, which a lost failure
-// at P brings, makes no success either. Negative controls: without the hold after the answer, the
-// second row makes P's success at five seconds; without the hold on P's return, the first makes it
-// at 30 seconds.
+// P, and the read after the hold makes it once. Where P came back, a lost failure at seven seconds
+// brings a read at ten, which the hold P's absence kept leaves without a success too. Negative
+// controls: without the hold after the answer, the second row makes P's success at five seconds;
+// with the hold dropped in P's absence, the first does.
 func TestAHoldOnALostSuccessOutlastsItsHeadsAbsenceAndASecondLostCreate(t *testing.T) {
 	for _, absent := range []bool{true, false} {
 		t.Run(fmt.Sprintf("P leaves the window %t", absent), func(t *testing.T) {
@@ -737,19 +736,19 @@ func TestAHoldOnALostSuccessOutlastsItsHeadsAbsenceAndASecondLostCreate(t *testi
 				t.Fatalf("five seconds after P's lost success the pass made %d successes at P, want none", n)
 			}
 			if absent {
-				h.Clock.Advance(15 * time.Second)
+				h.Clock.Advance(2 * time.Second)
 				h.Settle(2, x.q)
 				h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
 				h.Pass()
 				h.Settle(2, x.q, "ci-ok")
-				h.Clock.Advance(10 * time.Second)
+				h.Clock.Advance(3 * time.Second)
 				reads := h.GitHub.PublicationReads()
 				h.Pass()
 				if h.GitHub.PublicationReads() == reads {
 					t.Fatal("the pass after P's lost failure did not read P's runs, so it proves nothing")
 				}
 				if n := successes(); n != 0 {
-					t.Fatalf("30 seconds after P's lost success, P back in the window, the pass made %d successes at P, want none", n)
+					t.Fatalf("ten seconds after P's lost success, P back in the window, the pass made %d successes at P, want none", n)
 				}
 			}
 			h.Clock.Advance(mergewindow.PassInterval)
@@ -759,6 +758,48 @@ func TestAHoldOnALostSuccessOutlastsItsHeadsAbsenceAndASecondLostCreate(t *testi
 			}
 		})
 	}
+}
+
+// Only a lost success holds a head that comes back to the judged heads: a lost failure holds no
+// success there. Here GitHub takes P's failure create but answers 502, and P leaves the window two
+// seconds later; three seconds after that P comes back, free. The pass reads P, adopts the lost
+// failure's run, and makes P's success at once. Negative control: a hold on P's return until 75
+// seconds after the failure's reservation leaves P unread, and the pass makes no success.
+func TestALostFailureHoldsNoSuccessAtAReturningHead(t *testing.T) {
+	x := newPair(t)
+	h, w := x.h, x.w
+	draft := false
+	load := h.Evaluator.Load
+	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		s, err := load(ctx, repo, now)
+		for i := range s.PullRequests {
+			if s.PullRequests[i].Number == 1 {
+				s.PullRequests[i].Draft = draft
+			}
+		}
+		return s, err
+	}
+	h.Approve(2, x.q)
+	h.Pass()
+	w.require(t, "P held by Q", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
+	h.Settle(2, x.q, "ci-ok")
+	h.Pass()
+	w.require(t, "P free", create(x.p, "success", freeTitle(1)), patch(x.q))
+	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "failure", Status: http.StatusBadGateway})
+	h.Settle(2, x.q)
+	h.Pass()
+	w.require(t, "Q holds P again, P's failure taken and answered 502", create(x.p, "failure", "Held by #2"), patch(x.q))
+	h.Clock.Advance(2 * time.Second)
+	draft = true
+	h.Pass()
+	draft = false
+	w.require(t, "P a draft")
+	h.Settle(2, x.q, "ci-ok")
+	h.Clock.Advance(3 * time.Second)
+
+	h.Pass()
+
+	w.require(t, "P back, free", create(x.p, "success", freeTitle(1)), patch(x.q))
 }
 
 // A read of a head that is due again later holds no success there, however soon that read falls

@@ -974,7 +974,7 @@ A create of a success holds its head from before it is sent until 75 seconds aft
 An answer ends the hold, and where the answer was lost, the hold moves to 15 seconds after it (`mergewindow.createLands`).
 While a hold lasts, the head gets no new success, so a second success does not race GitHub's work on the first; a failure still posts at once.
 The attempt's `success_held_until` holds that time, apart from `observe_after`, which schedules the head's next read and which the head's absence and a retry rewrite.
-A head that leaves the judged heads and comes back is held until 75 seconds after the reservation of each of its creates that has no answer and was reserved less than 75 seconds before (`createHeld` again).
+A head's absence from the judged heads keeps the hold, so a head that comes back is held for what is left of it; a lost failure holds no success there or anywhere else.
 A hold ends at its time, but the head's success waits as well for the head's next complete read, since only a read can show the lost create's run absent.
 That read is due when the hold ends; where another lost write at the head brought a read during the hold, that read leaves the head unread for its pass, and the head's next read is five minutes later (`mergewindow.PassInterval`).
 The window logs each run it finds as `dispatch: merge window: found the run of a lost create`, with `repository`, `head`, `attempt`, `check_run` and `adopted`, whether the run became the head's posted run.

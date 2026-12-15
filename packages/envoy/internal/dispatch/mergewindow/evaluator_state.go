@@ -355,20 +355,17 @@ func (b *publicationReadBudget) take() error {
 // No receipt is forgotten merely because a draft, dismissed approval or closure hid its head.
 // A head is held, and stays unread for the pass, while an unresolved create with no receipt has a
 // success_held_until ahead: post sets it before it sends a create of a success and moves it after
-// a lost answer, and the head's absence keeps it. A head that comes back is held, and its next read
-// waits, until createHeld after the reservation of each create with no receipt reserved less than
-// that ago, the longest such a create can still become a run.
+// a lost answer, and the head's absence keeps it, so a head that comes back has its next read when
+// the hold ends.
 func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn, repo, owner, name, token string, heads []string, posted map[string]verdictRow, now time.Time, reads *publicationReadBudget) (map[string]bool, bool) {
 	if _, err := lease.Exec(ctx, `update merge_window_post_attempts set
 		observe_after=case when not(head_sha=any($2::text[])) then 'infinity'::timestamptz
-			when creates_run and received_run_id=0 and attempted_at+make_interval(secs=>$4)>$3 then attempted_at+make_interval(secs=>$4)
-			else null::timestamptz end,
-		success_held_until=case when head_sha=any($2::text[]) and creates_run and received_run_id=0 and attempted_at+make_interval(secs=>$4)>$3
-			then greatest(success_held_until,attempted_at+make_interval(secs=>$4)) else success_held_until end
+			when received_run_id=0 and success_held_until>$3 then success_held_until
+			else null::timestamptz end
 		where repo=$1 and unresolved and (
 			(head_sha=any($2::text[]) and observe_after='infinity'::timestamptz)
 			or (not(head_sha=any($2::text[])) and observe_after is distinct from 'infinity'::timestamptz))`,
-		repo, heads, now, createHeld.Seconds()); err != nil {
+		repo, heads, now); err != nil {
 		e.log().Error("dispatch: merge window: defer inactive publication intents", "error", err)
 		return allUnread(heads), false
 	}
