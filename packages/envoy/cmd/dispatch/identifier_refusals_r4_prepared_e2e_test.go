@@ -787,13 +787,7 @@ func (s *r4PreparedStack) launch(t *testing.T) {
 	s.FrontDoor = startTLSFrontDoor(t, s.Rig.serving, backendURL)
 	s.HTTPClient = newFrontDoorClient(t, s.Rig.pool, s.FrontDoor, nil)
 	if s.DirectHTTP == nil {
-		direct := &http.Client{
-			Transport:     &http.Transport{DisableCompression: true},
-			Timeout:       30 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
-		t.Cleanup(func() { direct.Transport.(*http.Transport).CloseIdleConnections() })
-		s.DirectHTTP = direct
+		s.DirectHTTP = identifierDirectClient()
 	}
 }
 
