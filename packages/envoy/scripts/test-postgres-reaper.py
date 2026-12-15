@@ -4,19 +4,23 @@ Usage: TEST_POSTGRES_SCRATCH=<directory> TEST_POSTGRES_HANDSHAKE=<line> python3
            test-postgres-reaper.py <name> <owner label> <removal seconds>
            <docker run argument>...
 
-Its input's first line must be the handshake, which only the launcher's end of that input carries:
-it makes nothing until it has read that line, so an input that is not the launcher's lifeline ends
-the run before any directory or container exists. It then makes the launcher's scratch directory,
-starts the container as <name> with <owner label>, and reports on its output, one line each:
-`made`, then the start's status. A line on its input, or the input's end, asks it to remove the
-containers that carry the label; it then reports `reaped <status>`. The launcher holds the input's
-other end until it ends, so the input's end says that the launcher has ended, whatever process is
-this one's parent: a child of the reaper waits for it and then removes the directory. The
-directory comes from the environment, which only its owner can read, so another user cannot learn
-the name and take it first in a shared temporary directory.
+Its first input line must be the handshake, the line in TEST_POSTGRES_HANDSHAKE, which the
+launcher sets to a random line: it makes nothing until it has read that line, so an input whose
+first line is not the handshake, such as the /dev/null a shell with no job control gives a
+background job, ends the run before any directory or container exists. It then makes the
+launcher's scratch directory, starts the container as <name> with <owner label>, and reports on
+its output, one line each: `made`, then the start's status. A line on its input, or the input's
+end, asks it to remove the containers that carry the label; it then reports `reaped <status>`.
+When its input is the launcher's pipe, whose other end the launcher holds until it ends, or a
+wrapper passes that pipe's input on to its end, the input's end says that the launcher has ended,
+whatever process is this one's parent: a child of the reaper waits for it and then removes the
+directory. The directory comes from the environment, which only its owner can read, so another
+user cannot learn the name and make it first in a shared temporary directory; the launcher
+refuses a temporary directory in which another user may rename this user's entries.
 """
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -34,15 +38,19 @@ def tell(line):
     try:
         print(line, flush=True)
     except BrokenPipeError:
-        os.dup2(devnull, sys.stdout.fileno())
+        os.dup2(devnull, 1)
 
 
-# An error output nobody reads drops these messages; the reaper still reaches its report.
+# An error output nobody reads drops these messages; the reaper still reaches its report. Python
+# sets sys.stderr to None when it starts with descriptor 2 closed, and print would then write to
+# the report.
 def note(line):
+    if sys.stderr is None:
+        return
     try:
         print(line, file=sys.stderr, flush=True)
     except OSError:
-        os.dup2(devnull, sys.stderr.fileno())
+        os.dup2(devnull, 2)
 
 
 def reaped(code):
@@ -55,18 +63,21 @@ def remove_scratch():
     launcher's cleanup can hold a file in it for up to 12 s after the launcher ends, and NFS keeps
     an open file as a hidden entry, so the removal is repeated until the path is gone. It removes
     the path only while the path still names the directory this process made: the launcher removes
-    that directory as it ends, and whatever another user puts at the name after that is not this
-    run's to remove."""
+    that directory as it ends, and what this user puts at the name after that is not this run's to
+    remove."""
     while os.read(0, 65536):
         pass
     # The removal opens the directory: the descriptor no longer needed leaves it one.
     os.close(0)
     deadline = time.monotonic() + removal_seconds
     while True:
+        # What the name holds now, without following a link: the directory this process made, or
+        # nothing of this run's.
         try:
-            if not os.path.samestat(os.stat(scratch), made):
-                return
+            current = os.lstat(scratch)
         except OSError:
+            return
+        if not stat.S_ISDIR(current.st_mode) or not os.path.samestat(current, made):
             return
         shutil.rmtree(scratch, ignore_errors=True)
         if not os.path.lexists(scratch) or time.monotonic() >= deadline:
@@ -74,15 +85,20 @@ def remove_scratch():
         time.sleep(0.1)
 
 
-if sys.stdin.buffer.readline().rstrip(b"\n") != handshake.encode():
-    note("test-postgres: the Docker reaper made nothing: its first input line is not the "
-         "launcher's handshake, so its input is not the launcher's lifeline and its end would not "
-         "say that the launcher has ended (a python3 on PATH that gives it another input, such as "
-         "one that runs it as a background job, does this)")
+first = sys.stdin.buffer.readline()
+if first.rstrip(b"\n") != handshake.encode():
+    if not first:
+        why = ("its input ended before its first line: the launcher ended before it sent its "
+               "handshake, or a python3 on PATH gave the reaper another input, such as one that "
+               "runs it as a background job")
+    else:
+        why = ("its first input line is not the launcher's handshake, so its input is not the "
+               "launcher's lifeline, and its end would not say that the launcher has ended")
+    note(f"test-postgres: the Docker reaper made nothing: {why}")
     sys.exit(1)
 try:
     os.mkdir(scratch, 0o700)
-    made = os.stat(scratch)
+    made = os.lstat(scratch)
 except OSError as error:
     note(f"test-postgres: cannot make the scratch directory {scratch}: {error.strerror}")
     sys.exit(1)
@@ -131,11 +147,22 @@ finally:
         child = 0
     if child == 0:
         try:
-            os.dup2(devnull, sys.stdout.fileno())
-            os.dup2(devnull, sys.stderr.fileno())
+            os.dup2(devnull, 1)
+            os.dup2(devnull, 2)
             # A wrapper can leave this child another writer of the report, which would hold the
-            # launcher's drain until the launcher's own end.
-            os.closerange(3, os.sysconf("SC_OPEN_MAX"))
+            # launcher's drain, and so the launcher, until a second interrupt stops its cleanup.
+            # It closes what /proc lists, one by one: closing each number up to the limit takes
+            # long where close_range(2) is missing and the limit is high, as in some containers.
+            try:
+                inherited = [int(fd) for fd in os.listdir("/proc/self/fd")]
+            except OSError:
+                inherited = range(3, min(os.sysconf("SC_OPEN_MAX"), 1 << 16))
+            for fd in inherited:
+                if fd > 2:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
             remove_scratch()
         finally:
             os._exit(0)

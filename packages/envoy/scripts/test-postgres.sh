@@ -6,7 +6,8 @@
 #   packages/envoy/scripts/test-postgres.sh -- <command> [<argument>...]
 #
 # docs/testing/the-server-dispatch_test_database_url-names.md explains server selection,
-# lifecycle and recovery. The script needs Docker, setsid, timeout and Python 3 with PyYAML.
+# lifecycle and recovery. The script runs on Linux and needs Docker, setsid, timeout and Python 3
+# with PyYAML.
 set -euo pipefail
 shopt -s inherit_errexit
 # Job control, which SHELLOPTS=monitor in the environment turns on, starts each job in a process
@@ -52,15 +53,16 @@ readonly workflow=.github/workflows/ci-job-envoy-go-race-api.yaml
 readonly job=envoy-go-race-api-legs
 readonly settings_script=.github/scripts/postgres-service-settings.sh
 readonly health_seconds=180
-# Each Docker call of cleanup has docker_call_seconds to answer, and timeout kills it 2 s after
-# that. Cleanup sends a removal again until relist_seconds after its first one answered or was cut
-# off.
+# Each Docker call of cleanup has docker_call_seconds to answer, and timeout kills it
+# kill_grace_seconds after that. Cleanup sends a removal again until relist_seconds after its
+# first one answered or was cut off.
 readonly docker_call_seconds=10
+readonly kill_grace_seconds=2
 readonly relist_seconds=10
 # How long the reaper repeats its removal of the scratch directory after the launcher ends: one of
-# cleanup's Docker calls can hold a file there for docker_call_seconds plus the 2 s before timeout
-# kills it, and the rest is margin.
-readonly scratch_removal_seconds=$((docker_call_seconds + 5))
+# cleanup's Docker calls can hold a file there for docker_call_seconds plus kill_grace_seconds,
+# and the rest is margin.
+readonly scratch_removal_seconds=$((docker_call_seconds + kill_grace_seconds + 3))
 # The API race job shares a four-vCPU runner (internal/dispatch/api/server_test.go).
 readonly cpu_limit=4
 # The 7 GiB bound is 2.17 times the higher sampled peak, measured with the data directory on the
@@ -159,8 +161,9 @@ except ValueError as error:
     refuse(f"{where}.options cannot be parsed: {error}")
 allowed = {"--shm-size", "--tmpfs", "--health-cmd", "--health-start-period",
            "--health-start-interval", "--health-interval", "--health-timeout", "--health-retries"}
-units = {"b": 1, "k": 1 << 10, "m": 1 << 20, "g": 1 << 30, "t": 1 << 40}
+units = {"k": 1 << 10, "m": 1 << 20, "g": 1 << 30, "t": 1 << 40, "p": 1 << 50, "e": 1 << 60}
 tmpfs_bytes = 0
+tmpfs_directories = set()
 while words:
     word = words.pop(0)
     flag, sep, value = word.partition("=")
@@ -172,41 +175,58 @@ while words:
         value = words.pop(0)
     if flag == "--tmpfs":
         # The container's memory holds what a tmpfs holds, so the memory limit adds its size. The
-        # kernel reads the last size= of the list and takes k, m, g and t as powers of 1024; a size
-        # of 0, a percentage of the host's memory, no size= at all, and an nr_blocks= that can
-        # outrank the size are each no number of bytes this script can add, so each is refused.
-        directory, colon, settings = value.partition(":")
-        if not directory.startswith("/") or ":" in settings:
+        # kernel reads the last size= of the list as memparse does: a number, read as octal after
+        # a leading 0 and as hex after 0x, and then k, m, g, t, p or e as powers of 1024. A size
+        # of 0, a percentage of the host's memory, no size= at all (half of the host's memory), a
+        # leading 0, and an nr_blocks= that can outrank the size are each refused, as is a second
+        # --tmpfs for one directory, of which Docker keeps one.
+        directory, _, mount_options = value.partition(":")
+        if not directory.startswith("/") or ":" in mount_options:
             refuse(f"{where}.options has a --tmpfs that is not <directory>[:<options>]: {value!r}")
-        words_of = settings.split(",")
-        if any(word.startswith("nr_blocks=") for word in words_of):
+        if directory.rstrip("/") in tmpfs_directories:
+            refuse(f"{where}.options has a second --tmpfs for {directory}: {value!r}")
+        tmpfs_directories.add(directory.rstrip("/"))
+        settings = mount_options.split(",")
+        if any(setting.startswith("nr_blocks=") for setting in settings):
             refuse(f"{where}.options has a --tmpfs with an nr_blocks=, which the kernel can read "
                    f"in place of its size=: {value!r}")
-        sizes = [word[len("size="):] for word in words_of if word.startswith("size=")]
+        sizes = [setting[len("size="):] for setting in settings if setting.startswith("size=")]
         if not sizes:
-            refuse(f"{where}.options has a --tmpfs with no size=, which the kernel reads as the "
-                   f"host's memory: {value!r}")
-        size = re.fullmatch(r"([0-9]+)([bkmgt]?)", sizes[-1], re.I)
-        if not size or int(size.group(1)) == 0 or size.group(2).lower() == "b":
-            refuse(f"{where}.options has a --tmpfs whose last size= is not a number above 0 with "
-                   f"an optional k, m, g or t: {sizes[-1]!r}")
-        tmpfs_bytes += int(size.group(1)) * units[size.group(2).lower() or "b"]
+            refuse(f"{where}.options has a --tmpfs with no size=, which the kernel sizes at half "
+                   f"of the host's memory: {value!r}")
+        size = re.fullmatch(r"([1-9][0-9]*)([kmgtpe]?)", sizes[-1], re.I)
+        if not size:
+            refuse(f"{where}.options has a --tmpfs whose last size= is not a number above 0, with "
+                   f"no leading 0 and an optional k, m, g, t, p or e: {sizes[-1]!r}")
+        tmpfs_bytes += int(size.group(1)) * units.get(size.group(2).lower(), 1)
     elif not value or (flag != "--health-cmd" and not re.fullmatch(r"[0-9]+(?:ns|us|ms|s|m|h|b|k|g)?", value, re.I)):
         refuse(f"{where}.options has invalid value for {flag}: {value!r}")
     print("option=" + word)
     if not sep:
         print("option=" + value)
 print(f"tmpfs_bytes={tmpfs_bytes}")
-# The step that reads the settings back, as CI's rule 7 (.github/scripts/postgres_service_steps.py)
-# finds it: a line of its run:, outside a comment, that runs postgres-service-settings.sh with the
-# service's id as its first argument. The launcher reads its own checkout's settings list, so the
+# The step that reads the settings back, as CI's rule 7 finds it: a line of its run:, outside a
+# comment, that runs postgres-service-settings.sh with the service's id as its first argument.
+# Both patterns are rule 7's own, the first from .github/scripts/postgres_service_steps.py and the
+# second from runs_any's COMMAND_PLACE, SOURCED and ASSIGNED in .github/scripts/
+# check-workflow-files.sh; a line that only names the script, in an echo or after a comment's #,
+# is no read-back step for either. The launcher reads its own checkout's settings list, so the
 # revision the step names is left out. Rule 7 allows several such steps; this script refuses them,
 # since only one DATA_TMPFS can reach its read-back.
-reads_back = re.compile(re.escape("postgres-service-settings.sh")
+settings_name = "postgres-service-settings.sh"
+reads_back = re.compile(re.escape(settings_name)
                         + r"[\"']?\s+[\"']?\$\{\{\s*job\.services\.postgres\.id\s*\}\}[\"']?(?=\s|$)")
+command_place = (r"(?:^|[;&|!]|\$\(|\(\s|\b(?:then|do|else|if|while|until|exec|time)\s"
+                 r"|\b(?:bash|sh)(?:\s+-\w+)*\s|\btimeout\s+\S+\s|\benv(?:\s+\w+=\S*)*\s)"
+                 r"\s*[\"']?(?:\$\{\{[^}]*\}\})?[^\s\"';&|()]*/")
+sourced = r"(?:^|[\s;&|\"'])(?:source|\.)\s+[\"']?(?:.*/)?"
+assigned = r"(?:^|[\s;&|])[A-Za-z_]\w*=.*/"
+runs_it = [re.compile(place + re.escape(settings_name) + r"(?![\w.-])")
+           for place in (command_place, sourced, assigned)]
 read_backs = [step for step in job.get("steps") or []
               if isinstance(step, dict) and isinstance(step.get("run"), str)
               and any(reads_back.search(line) and not line.lstrip().startswith("#")
+                      and any(runs.search(line) for runs in runs_it)
                       for line in step["run"].splitlines())]
 if len(read_backs) > 1:
     refuse(f"job {job_id} has {len(read_backs)} steps that read the settings back, and this script "
@@ -264,12 +284,66 @@ for variable in DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL; do
 done
 
 
+# The scratch directory's parent: TMPDIR, or /tmp, in its canonical form, which the run uses from
+# here on. A user who may rename this user's entries in a directory of that path could rename
+# another of this user's directories over the scratch directory before the launcher takes it, and
+# cleanup would then write into that directory, read from it the container ids it removes, and
+# remove it. So, as OpenSSH and sudo require of their own paths, each directory of the path must be
+# owned by this user or by root, and sticky wherever its group or others may write it: then only
+# this user and root may rename this user's entries in it. Inside a user namespace, such as Bazel's
+# linux-sandbox, an owner the namespace does not map shows as the overflow uid, and root is one;
+# the check counts that uid as root there, and so cannot tell root from another unmapped owner.
+temporary_root="$(
+  python3 - "${TMPDIR:-/tmp}" <<'PY'
+import os
+import stat
+import sys
+
+given = sys.argv[1]
+
+
+def refuse(why):
+    sys.exit(f"test-postgres: TMPDIR {given!r} is unsafe for the scratch directory: {why}. Another "
+             "user who may rename your entries there could put another of your directories in "
+             "place of the scratch directory, and cleanup would write into it and remove it. Set "
+             "TMPDIR to a directory that only you can write, or leave it unset for /tmp")
+
+
+path = os.path.realpath(given)
+trusted = {os.geteuid(), 0}
+try:
+    with open("/proc/self/uid_map") as uid_map:
+        if uid_map.read().split() != ["0", "0", "4294967295"]:
+            with open("/proc/sys/kernel/overflowuid") as overflow:
+                trusted.add(int(overflow.read()))
+except OSError:
+    pass
+parts = [part for part in path.split("/") if part]
+for depth in range(len(parts) + 1):
+    component = "/" + "/".join(parts[:depth])
+    try:
+        status = os.lstat(component)
+    except OSError as error:
+        refuse(f"{component} cannot be read ({error.strerror})")
+    if not stat.S_ISDIR(status.st_mode):
+        refuse(f"{component} is not a directory")
+    if status.st_uid not in trusted:
+        refuse(f"{component} is owned by uid {status.st_uid}, neither you nor root, and its owner "
+               "may rename any entry in it")
+    if status.st_mode & 0o022 and not status.st_mode & stat.S_ISVTX:
+        refuse(f"{component} has mode {stat.S_IMODE(status.st_mode):04o}: its group or others may "
+               "write it, and with no sticky bit they may rename any entry in it")
+print(path)
+PY
+)"
+readonly temporary_root
+
 name="test-postgres-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 owner="legion.test-postgres.pid=$$-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 # The random part after the container's name reaches the reaper in its environment, which only its
-# owner can read, so no other user can take the name before the reaper makes it.
-scratch="${TMPDIR:-/tmp}/$name.$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
-# The reaper's first line must be this, which only the launcher's end of its input carries.
+# owner can read, so no other user can make the name before the reaper does.
+scratch="$temporary_root/$name.$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+# The reaper's first input line must be this, which the launcher sets in its environment.
 handshake="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 readonly name owner scratch handshake
 
@@ -280,62 +354,79 @@ readonly name owner scratch handshake
 # with the input's end.
 #
 # The reaper also makes the scratch directory, in its own session, before it starts the container,
-# and reports that first. The launcher holds the reaper's input open until it ends, closing it
-# nowhere, and the reaper makes nothing until it has read the handshake line from it, so an input
-# that is not the launcher's lifeline ends the run before anything exists. A python3 on PATH that
-# passes its own input on, in the foreground or as a child, gives the reaper the lifeline. After
+# and reports that first. It makes nothing until its first input line is the handshake, the line
+# it gets in its environment, so an input whose first line is not that line, such as the /dev/null
+# a shell with no job control gives a background job, ends the run before anything exists. The
+# launcher holds the reaper's input open until it ends, closing it nowhere, so that input's end
+# says that the launcher has ended; a python3 on PATH that passes its own input on, in the
+# foreground or as a child, gives the reaper that input, and one that passes the handshake on and
+# then closes it gives the reaper an input whose end says nothing of the kind. After
 # its last report, or an error once it made the directory, a child of the reaper waits for the
 # input's end and then removes the directory: the launcher removes it as it ends, and after a
 # SIGKILL of the launcher the reaper's child does, once the reaper's own Docker calls have
 # answered. No scratch directory exists before a process that would remove it has left the
 # launcher's process group.
 #
-# cleanup keeps its files in that directory, through a descriptor of it that the launcher takes as
-# soon as the reaper reports it made: a wrapper that ends the input early, such as one that gives
-# the reaper /dev/null and passes the handshake on, would let the child remove the directory under
-# a live launcher, and another user could then take the name. Through the descriptor, cleanup's
-# writes and the container ids it reads back reach only the directory the reaper made; once that
-# directory is gone, each of them fails and cleanup says so. It removes the name only while the
-# name still holds that directory. It waits for the reaper's report that it made the directory,
-# unless the run read that report. It then reads the reaper's output to its end, which also waits
-# for a start in flight when the reaper has died, since that start holds the pipe too. It looks
-# the label up again itself, with its Docker clients in a session of their own as well, and
-# removes what the reaper left. It ignores HUP and TERM. Until its last report it runs every other
-# program in the background, where an interrupt cannot kill it, and waits for it there: the first
-# interrupt says how to stop waiting, the second one stops and names the label. It reads files
-# with mapfile, since Bash 5.2 ends a shell under set -e when $(<file) cannot read the file,
-# whatever follows it.
+# cleanup keeps three files in that directory: report, out and err. The launcher opens them as soon
+# as the reaper reports the directory made, with a descriptor of the directory itself, and from
+# then on reaches them only through those descriptors, never through the name: a directory that
+# goes while the run lasts takes nothing from cleanup. A wrapper that passes the handshake line on
+# and then closes the reaper's input, such as head -n1 | python3 "$@", lets the reaper's child do
+# that. The launcher removes the name only while the name still holds the directory the reaper
+# made. cleanup waits for the reaper's report that it made the directory, unless the run read that
+# report. It then reads the reaper's output to its end, which also waits for a start in flight
+# when the reaper has died, since that start holds the pipe too. It looks the label up again
+# itself, with its Docker clients in a session of their own as well, and removes what the reaper
+# left. It ignores HUP and TERM. Until its last report it runs every other program in the
+# background, where an interrupt cannot kill it, and waits for it there: the first interrupt says
+# how to stop waiting, the second one stops and names the label. It reads files with mapfile, since
+# Bash 5.2 ends a shell under set -e when $(<file) cannot read the file, whatever follows it.
 
-# The descriptor of the directory the reaper made, and the path through it that cleanup uses.
-scratch_fd=""
-work=""
-# take_scratch: takes that descriptor, once, and succeeds while the name still holds a directory of
-# this user. A name another user has taken, or one that is gone, fails here and is never used.
+# The descriptors of the directory the reaper made and of cleanup's three files, and the paths
+# through those of the files. Bash cannot open a descriptor close-on-exec, so each program the
+# launcher starts once they are open is started without them: by closed, or as a job of start_job.
+scratch_fd="" report_fd="" out_fd="" err_fd=""
+report_file="" out_file="" err_file=""
+# take_scratch: opens them. The first call that succeeds keeps them, and every call after it
+# succeeds at once without looking at the name again. A call opens them when the name is a
+# directory of this user, not a link, and the descriptor and the name reach the same directory, in
+# which the three files open; anything else at the name fails, and the launcher then uses nothing
+# in it.
 # shellcheck disable=SC2329 # cleanup, run by the EXIT trap, calls it
 take_scratch() {
-  local fd=""
-  [ -z "$work" ] || return 0
-  # The group keeps both redirections off the shell's own descriptors, which a bare exec would
+  local fd="" report="" out="" err="" opened
+  [ -z "$scratch_fd" ] || return 0
+  # Each group keeps its redirection off the shell's own descriptors, which a bare exec would
   # change for good, and command keeps a failed one from ending a POSIX-mode shell.
-  if { command exec {fd}<"$scratch"; } 2>/dev/null; then
-    # A link at the name would leave cleanup writing into whatever it points at, so the name itself
-    # must be the directory this descriptor holds, and that directory must be this user's.
-    if [ -d "/dev/fd/$fd" ] && [ -O "/dev/fd/$fd" ] && [ ! -L "$scratch" ] \
-      && [ "$scratch" -ef "/dev/fd/$fd" ]; then
-      scratch_fd=$fd
-      work="/dev/fd/$fd"
-      return 0
-    fi
-    { command exec {fd}<&-; } 2>/dev/null
+  { command exec {fd}<"$scratch"; } 2>/dev/null || return 1
+  if [ -d "/dev/fd/$fd" ] && [ -O "/dev/fd/$fd" ] && [ ! -L "$scratch" ] \
+    && [ "$scratch" -ef "/dev/fd/$fd" ] \
+    && { command exec {report}<>"/dev/fd/$fd/report"; } 2>/dev/null \
+    && { command exec {out}<>"/dev/fd/$fd/out"; } 2>/dev/null \
+    && { command exec {err}<>"/dev/fd/$fd/err"; } 2>/dev/null; then
+    scratch_fd=$fd report_fd=$report out_fd=$out err_fd=$err
+    report_file=/dev/fd/$report out_file=/dev/fd/$out err_file=/dev/fd/$err
+    return 0
   fi
+  for opened in "$fd" "$report" "$out" "$err"; do
+    [ -z "$opened" ] || { command exec {opened}<&-; } 2>/dev/null
+  done
   return 1
 }
-# remove_scratch: removes the name, while it still holds the directory the reaper made.
+# closed <command>...: runs <command>, a program, without those descriptors.
+closed() {
+  (
+    [ -z "$scratch_fd" ] || command exec {scratch_fd}<&- {report_fd}<&- {out_fd}<&- {err_fd}<&-
+    exec "$@"
+  )
+}
+# remove_scratch: removes the name, while it still holds the directory the reaper made. An rm that
+# fails, as it can only on a directory whose rights changed, leaves it to the reaper's child.
 # shellcheck disable=SC2329 # cleanup, run by the EXIT trap, calls it
 remove_scratch() {
   [ -n "$scratch_fd" ] || return 0
   [ "$scratch" -ef "/dev/fd/$scratch_fd" ] 2>/dev/null || return 0
-  rm -rf "$scratch"
+  closed rm -rf -- "$scratch" 2>/dev/null || true
 }
 
 # shellcheck disable=SC2034 # cleanup's INT trap counts in it
@@ -353,14 +444,19 @@ readonly cleanup_int='interrupts=$((interrupts + 1))
 # with those files as its standard input, output and error output, and sets <variable> to its PID.
 # INT is ignored while Bash forks it, so that an interrupt in that instant cannot kill the job
 # before it ignores INT, as a background job does, and until <variable> is set, so that an
-# interrupt that stops cleanup finds the PID.
+# interrupt that stops cleanup finds the PID. A redirection that fails ends the job with 126
+# before <command> runs, and Bash's message for it goes nowhere: <command> never runs on the
+# launcher's own input and output. The job closes the scratch directory's descriptors after its
+# redirections, which reach cleanup's files through them.
 # shellcheck disable=SC2329 # cleanup, run by the EXIT trap, calls it
 start_job() {
   local variable=$1
   shift
   trap '' INT
   {
-    exec <"$1" >"$2" 2>"$3" || exit 126
+    command exec 2>/dev/null
+    command exec <"$1" >"$2" 2>"$3" || exit 126
+    [ -z "$scratch_fd" ] || command exec {scratch_fd}<&- {report_fd}<&- {out_fd}<&- {err_fd}<&-
     shift 3
     exec "$@"
   } &
@@ -385,16 +481,28 @@ cleanup_wait() {
     fi
   done
 }
+# drain_reaper <output> <command>...: runs <command> on the reaper's output as a job of cleanup's,
+# waits for it there, and gives its status. Its PID is forgotten once it is waited for, since the
+# PID can then belong to another process, which the abandon would kill.
+# shellcheck disable=SC2329 # cleanup, run by the EXIT trap, calls it
+drain_reaper() {
+  local output=$1 status=0
+  shift
+  start_job drain "/dev/fd/$reaper_out" "$output" /dev/null "$@"
+  cleanup_wait "$drain" || status=$?
+  drain=""
+  return "$status"
+}
 # docker_bounded <argument>...: one Docker call of cleanup, in a session of its own so that a
-# group signal cannot cancel it, given docker_call_seconds; its output is in the work directory's
-# out and err. A write that fails, as after the scratch directory was removed, fails the call.
+# group signal cannot cancel it, given docker_call_seconds; its output is in cleanup's out and err.
 # shellcheck disable=SC2329 # cleanup, run by the EXIT trap, calls it
 docker_bounded() {
   local status=0 job_pid
-  start_job job_pid /dev/null "$work/out" "$work/err" setsid -w timeout -k 2 "$docker_call_seconds" docker "$@"
+  start_job job_pid /dev/null "$out_file" "$err_file" \
+    setsid -w timeout -k "$kill_grace_seconds" "$docker_call_seconds" docker "$@"
   cleanup_wait "$job_pid" || status=$?
   case $status in
-    124 | 137) printf 'docker %s gave no answer within %s seconds\n' "$1" "$docker_call_seconds" >"$work/err" || true ;;
+    124 | 137) { printf 'docker %s gave no answer within %s seconds\n' "$1" "$docker_call_seconds" >"$err_file"; } 2>/dev/null || true ;;
   esac
   return "$status"
 }
@@ -402,7 +510,7 @@ docker_bounded() {
 # shellcheck disable=SC2329 # cleanup, run by the EXIT trap, calls it
 docker_detail() {
   local lines=()
-  mapfile -t lines <"$work/err" || true
+  { mapfile -t lines <"$err_file"; } 2>/dev/null || true
   detail="${lines[*]}"
 }
 # remove_owned: removes the containers that carry this run's label. It sends the removal again on
@@ -415,7 +523,7 @@ docker_detail() {
 remove_owned() {
   local deadline="" ids=() job_pid
   while docker_bounded ps -aq --filter "label=$owner"; do
-    mapfile -t ids <"$work/out" || break
+    { mapfile -t ids <"$out_file"; } 2>/dev/null || break
     [ "${#ids[@]}" -ne 0 ] || return 0
     if [ -n "$deadline" ] && [ "$SECONDS" -ge "$deadline" ]; then
       problem="could not remove $name (Docker may still finish a removal already sent; an empty listing means it has)"
@@ -477,24 +585,28 @@ cleanup() {
       # A run interrupted while it read that line leaves the rest of it. No BASH_ENV script runs
       # first, which could read the line itself.
       # shellcheck disable=SC2016 # expanded by the job's own bash
-      start_job drain "/dev/fd/$reaper_out" /dev/null /dev/null \
-        env -u BASH_ENV "$BASH" -c 'IFS= read -r line && [[ made == *"$line" ]]'
-      if cleanup_wait "$drain"; then scratch_made=made; fi
-      drain=""
+      if drain_reaper /dev/null env -u BASH_ENV "$BASH" -c 'IFS= read -r line && [[ made == *"$line" ]]'; then
+        scratch_made=made
+      fi
     fi
-    # A reaper that ended before it made the scratch directory started no container. A directory
-    # removed since the launcher took its descriptor can hold no file of cleanup's either, which
-    # the first write tells.
-    if [ "$scratch_made" = made ] && take_scratch && { : >"$work/report"; } 2>/dev/null; then
-      start_job drain "/dev/fd/$reaper_out" "$work/report" /dev/null cat
-      cleanup_wait "$drain" || true
-      # Once waited for, the drain's PID can belong to another process, which the abandon would kill.
-      drain=""
-      mapfile -t report <"$work/report" || true
-      [ "${report[*]: -1}" != "reaped 0" ] || reaped=yes
+    # A reaper that ended before it made the scratch directory started no container.
+    if [ "$scratch_made" = made ] && take_scratch; then
+      local drained=0 kept=yes
+      drain_reaper "$report_file" cat || drained=$?
+      if [ "$drained" -eq 126 ] || ! { mapfile -t report <"$report_file"; } 2>/dev/null; then
+        # The report could not be written or read back, so the rest of it is drained unread, which
+        # still waits for the reaper's end; the launcher's own lookup decides.
+        kept=no
+        drain_reaper /dev/null cat || true
+      fi
+      [ "$kept" = no ] || [ "${report[*]: -1}" != "reaped 0" ] || reaped=yes
       remove_owned
       if [ "$reaped" = no ]; then
-        say "the Docker reaper did not complete its cleanup; the launcher looked up $owner itself"
+        if [ "$kept" = no ]; then
+          say "cleanup could not keep the Docker reaper's report; the launcher looked up $owner itself"
+        else
+          say "the Docker reaper did not complete its cleanup; the launcher looked up $owner itself"
+        fi
         [ "$result" -ne 0 ] || result=1
       fi
       if [ -n "$problem$unconfirmed" ]; then
@@ -503,11 +615,15 @@ cleanup() {
         [ -z "$problem" ] || [ "$result" -ne 0 ] || result=1
       fi
     elif [ "$scratch_made" = made ]; then
-      # The reaper still has the removal this cleanup asked for; the drain waits for its report.
-      start_job drain "/dev/fd/$reaper_out" /dev/null /dev/null cat
-      cleanup_wait "$drain" || true
-      drain=""
-      say "$scratch is gone or is no directory of this user, so cleanup kept no files and looked nothing up; inspect with: docker ps -a --filter label=$owner"
+      # When cleanup took the name it held no directory of this user, or the files would not open
+      # in it, and cleanup keeps its files nowhere else: it looks nothing up and removes nothing
+      # itself. It still waits for the reaper's report, and tells whether it ends in the removal.
+      # shellcheck disable=SC2016 # expanded by the job's own bash
+      if drain_reaper /dev/null env -u BASH_ENV "$BASH" -c 'last=""; while IFS= read -r line; do last=$line; done; [ "$last" = "reaped 0" ]'; then
+        say "$scratch was gone, or no directory of this user, when cleanup took it, so cleanup kept no files and looked nothing up; the Docker reaper reported its removal of $name"
+      else
+        say "$scratch was gone, or no directory of this user, when cleanup took it, so cleanup kept no files, looked nothing up and removed nothing, and the Docker reaper reported no removal of $name; inspect with: docker ps -a --filter label=$owner"
+      fi
       [ "$result" -ne 0 ] || result=1
     fi
   fi
@@ -532,7 +648,7 @@ trap 'trap "" "${ending_signals[@]}"' ERR
 
 not_started() {
   say "$name did not come up: $1; its last log lines:"
-  docker logs --tail 40 "$name" >&2 2>&1 || true
+  closed docker logs --tail 40 "$name" >&2 2>&1 || true
   leave 1
 }
 
@@ -549,9 +665,11 @@ reaper_pid=$REAPER_PID
 # reaper ends. Both are close-on-exec, so no program the launcher starts holds them.
 exec {reaper_out}<&"${REAPER[0]}"
 exec {reaper_in}>&"${REAPER[1]}"
-# The handshake, which the reaper waits for before it makes anything. A write that fails, as to a
-# reaper that has died, leaves the reads below to report it; SIGPIPE is ignored for it alone, so
-# that it cannot end the launcher before its EXIT trap.
+# The handshake, which the reaper waits for before it makes anything. SIGPIPE is ignored around
+# this one write and set back to its default after it: a write to a reaper that has died then
+# fails here, where the read below reports the reaper's end, instead of killing the launcher,
+# which would run its EXIT trap and end with 141. The command inherits the default, as it would
+# without these lines.
 trap '' PIPE
 printf '%s\n' "$handshake" 1>&"$reaper_in" 2>/dev/null || true
 trap - PIPE
@@ -560,14 +678,14 @@ trap - PIPE
 disown "$reaper_pid"
 IFS= read -r -u "$reaper_out" scratch_made || die "the Docker reaper ended before it made $scratch"
 [ "$scratch_made" = made ] || die "the Docker reaper returned '$scratch_made', not made"
-take_scratch || die "the Docker reaper reported $scratch made, and it is no directory of this user now"
+take_scratch || die "the Docker reaper reported $scratch made, and it is no directory of this user now, or cleanup's files would not open in it"
 IFS= read -r -u "$reaper_out" run_status || die "the Docker reaper ended before reporting the start"
 [[ $run_status =~ ^[0-9]+$ ]] || die "the Docker reaper returned invalid status: $run_status"
 [ "$run_status" -eq 0 ] || leave "$run_status"
 
 deadline=$((SECONDS + health_seconds))
 while :; do
-  state="$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$name")"
+  state="$(closed docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$name")"
   case $state in
     'running healthy') break ;;
     'running starting') ;;
@@ -577,10 +695,10 @@ while :; do
   if ((SECONDS >= deadline)); then
     not_started "it was not healthy ${health_seconds} s after it started"
   fi
-  sleep 1
+  closed sleep 1
 done
 
-published="$(docker port "$name" 5432/tcp)"
+published="$(closed docker port "$name" 5432/tcp)"
 port=""
 while IFS= read -r address; do
   if [[ $address =~ ^127\.0\.0\.1:([0-9]+)$ ]]; then
@@ -594,7 +712,7 @@ done <<<"$published"
 # checkout's list, and with the step's DATA_TMPFS; it prints the values it read.
 read_back_env=(-u WORKFLOW_REPOSITORY -u WORKFLOW_SHA -u DATA_TMPFS)
 [ -z "$data_tmpfs" ] || read_back_env+=("DATA_TMPFS=$data_tmpfs")
-if ! env "${read_back_env[@]}" bash "$root/$settings_script" "$name" postgres >&2; then
+if ! closed env "${read_back_env[@]}" bash "$root/$settings_script" "$name" postgres >&2; then
   die "$name does not run with the settings CI's list asks for (the read-back above names each one)"
 fi
 
@@ -603,5 +721,5 @@ BROKER_TEST_DATABASE_URL=${broker_url/@localhost:5432\//@127.0.0.1:$port/}
 export DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL
 say "$name serves 127.0.0.1:$port; DISPATCH_TEST_DATABASE_URL and BROKER_TEST_DATABASE_URL name it for: $*"
 status=0
-env -- "$@" || status=$?
+closed env -- "$@" || status=$?
 leave "$status"

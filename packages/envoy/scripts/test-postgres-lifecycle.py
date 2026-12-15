@@ -22,10 +22,12 @@ parser.add_argument("--at", choices=["setsid", "session"], default="setsid",
                     help="where the coprocess that becomes the reaper waits: before setsid, or after it")
 parser.add_argument("--bash-env", action="store_true",
                     help="start the launcher with a BASH_ENV script that reads a line in a bash -c that reads one")
+parser.add_argument("--posix", action="store_true", help="start the launcher in POSIX mode")
 parser.add_argument("--run", type=int, help="the number of this run, for a case the harness runs more than once")
 args = parser.parse_args()
 case = " ".join([args.case] + ([args.signal] if args.signal else []) + ([f"to {args.to}"] if args.to else [])
                 + ([f"at {args.at}"] if args.at != "setsid" else []) + (["bash-env"] if args.bash_env else [])
+                + (["posix"] if args.posix else [])
                 + [f"sigpipe {args.sigpipe}"] + ([f"run {args.run}"] if args.run is not None else []))
 
 # The directory of the run: the fake's state, the launcher's TMPDIR, which holds its scratch
@@ -46,6 +48,8 @@ gated_command = ["python3", "-c", "import os, pathlib, sys, time\n"
 def start(command, stderr=None, **overrides):
     env = dict(os.environ, PATH=str(args.root / "bin") + os.pathsep + os.environ["PATH"],
                FAKE_STATE=str(state), FAKE_CALLS=str(where / "calls"), TMPDIR=str(tmp))
+    if args.posix:
+        env["POSIXLY_CORRECT"] = "1"
     env.update(overrides)
     ignore_sigpipe = args.sigpipe == "ignored"
     return subprocess.Popen(["bash", args.script, "--", *command], env=env, stdout=subprocess.DEVNULL,
@@ -347,11 +351,11 @@ try:
         if args.case == "removal-retried" and len((where / "rmtree-passes").read_text().splitlines()) < 2:
             raise RuntimeError(f"{case}: the reaper's removal ran {(where / 'rmtree-passes').read_text()!r}, not twice")
     elif args.case == "scratch-name-replaced":
-        # Another user takes the scratch name while the command runs: the directory the reaper made
-        # is removed and a directory of symbolic links stands in its place. Cleanup keeps its files
-        # through the descriptor it took of the directory the reaper made, so it writes none of
-        # them through the name: it reports that it could look nothing up, the link's target keeps
-        # its text, and the launcher removes no path it did not make.
+        # The scratch name is taken while the command runs: the directory the reaper made is
+        # removed and a directory of symbolic links stands in its place. Cleanup opened its files
+        # through a descriptor of the directory the reaper made before the command ran, so it
+        # reaches none of them through the name: its cleanup goes on as if nothing happened, the
+        # links' target keeps its text, and no process of the run removes the directory put there.
         victim = where / "victim.txt"
         victim.write_text("precious\n")
         proc = start(gated_command)
@@ -364,24 +368,147 @@ try:
         for name in ("report", "out", "err"):
             (made[0] / name).symlink_to(victim)
         command_gate.touch()
-        # Cleanup keeps no file in a directory that is gone, so it waits for the reaper's report
-        # and then says it looked nothing up.
         status = proc.wait(timeout=60)
         if victim.read_text() != "precious\n":
             raise RuntimeError(f"{case}: the launcher wrote through the name: victim holds {victim.read_text()!r}")
-        if status != 1:
-            raise RuntimeError(f"{case}: status {status}, want 1")
-        stderr = (where / "stderr").read_bytes()
-        require(stderr, "so cleanup kept no files and looked nothing up",
-                absent=["No such file or directory", "did not complete its cleanup", "cannot list "])
+        if status != 0:
+            raise RuntimeError(f"{case}: status {status}, want 0")
+        require((where / "stderr").read_bytes(), absent=["No such file or directory", "did not complete",
+                                                         "cannot list ", "was gone", "test-postgres.sh: line "])
         until("the reaper's removal", lambda: not (state / "exists").exists(), None)
         reaper_session_ends_keeping(made[0])
         if victim.read_text() != "precious\n":
             raise RuntimeError(f"{case}: a process of the run wrote through the name: victim holds {victim.read_text()!r}")
         if sorted(path.name for path in made[0].iterdir()) != ["err", "out", "report"]:
-            raise RuntimeError(f"{case}: the launcher changed the directory another user put there")
+            raise RuntimeError(f"{case}: the launcher changed the directory put at the name")
         shutil.rmtree(made[0])
         no_scratch_left()
+        foreign_kept()
+    elif args.case == "scratch-gone-during-cleanup":
+        # The scratch directory is removed while cleanup's own lookup, held, has its output open
+        # there: cleanup reads that output and its error output through its descriptors all the
+        # same, and reports nothing false.
+        ps_gate = where / "ps-gate"
+        proc = start(gated_command, FAKE_PS_GATE=str(ps_gate), FAKE_PS_GATE_FOR="launcher")
+        until("the command", lambda: (where / "command-started").exists(), proc)
+        command_gate.touch()
+        until("the launcher's held lookup", lambda: ps_gate.with_suffix(".ready").exists(), proc)
+        made = [path for path in tmp.iterdir() if path.is_dir()]
+        if len(made) != 1:
+            raise RuntimeError(f"{case}: the launcher's TMPDIR holds {[p.name for p in made]}, not one directory")
+        shutil.rmtree(made[0])
+        ps_gate.touch()
+        require(finish(proc, 0), absent=["No such file or directory", "did not complete", "cannot list ",
+                                          "the lookup that confirms it failed", "was gone",
+                                          "test-postgres.sh: line "])
+    elif args.case == "reaper-input-ends-after-handshake":
+        # A python3 first on PATH that passes the reaper only its input's first line, the
+        # handshake, and then ends it: the reaper takes that end for the launcher's, removes the
+        # container and reports it, and its child removes the scratch directory under the live
+        # launcher. The reaper's start is held until the launcher holds the directory, so the
+        # directory goes after the launcher opened its files. Cleanup then reads the reaper's
+        # report, makes its own lookup and reports nothing false, whatever the launcher's status.
+        wrapper, run_gate = where / "wrapper", where / "run-gate"
+        wrapper.mkdir()
+        python = shutil.which("python3", path=os.environ["PATH"])
+        python = subprocess.run([python, "-c", "import sys; print(sys.executable)"],
+                                capture_output=True, text=True, check=True).stdout.strip()
+        (wrapper / "python3").write_text(
+            "#!/bin/sh\n"
+            "case $* in\n"
+            f"  *test-postgres-reaper.py*) head -n1 | '{python}' \"$@\" ;;\n"
+            f"  *) exec '{python}' \"$@\" ;;\n"
+            "esac\n")
+        (wrapper / "python3").chmod(0o755)
+        proc = start(["true"], FAKE_RUN_GATE=str(run_gate),
+                     PATH=os.pathsep.join([str(wrapper), str(args.root / "bin"), os.environ["PATH"]]))
+
+        def holds_scratch():
+            for link in pathlib.Path(f"/proc/{proc.pid}/fd").iterdir():
+                try:
+                    if os.readlink(link).startswith(str(tmp) + "/test-postgres-"):
+                        return True
+                except OSError:
+                    pass
+            return False
+
+        until("the launcher's descriptor of the scratch directory", holds_scratch, proc)
+        run_gate.touch()
+        proc.wait(timeout=60)
+        stderr = (where / "stderr").read_bytes()
+        require(stderr, absent=["No such file or directory", "did not complete", "cannot list ",
+                                "was gone", "test-postgres.sh: line "])
+        lookups = (where / "calls").read_text().splitlines().count(f"ps -aq --filter label={owner()}")
+        if lookups < 2:
+            raise RuntimeError(f"{case}: {lookups} lookups of the label, want the reaper's and the launcher's own")
+        until("the reaper's removal", lambda: not (state / "exists").exists(), None)
+        reaper_session_ends()
+        foreign_kept()
+    elif args.case == "scratch-name-is-a-link":
+        # The moment the reaper makes the scratch directory, a symbolic link to another directory
+        # of the user's takes its place (a sitecustomize on PYTHONPATH does it): the launcher takes
+        # no descriptor of what the link reaches, writes nothing there, and says why.
+        victim, hook = where / "victim", where / "hook"
+        victim.mkdir()
+        (victim / "kept").write_text("precious\n")
+        hook.mkdir()
+        (hook / "sitecustomize.py").write_text(
+            "import os\n"
+            "real_mkdir = os.mkdir\n"
+            "def mkdir(path, *rest, **options):\n"
+            "    real_mkdir(path, *rest, **options)\n"
+            "    if os.path.basename(os.fspath(path)).startswith('test-postgres-'):\n"
+            "        os.rmdir(path)\n"
+            f"        os.symlink({str(victim)!r}, path)\n"
+            "os.mkdir = mkdir\n")
+        proc = start(["true"], PYTHONPATH=str(hook))
+        if proc.wait(timeout=60) != 1:
+            raise RuntimeError(f"{case}: status {proc.returncode}, want 1")
+        require((where / "stderr").read_bytes(), "is no directory of this user now",
+                absent=["test-postgres.sh: line "])
+        until("the reaper's removal", lambda: not (state / "exists").exists(), None)
+        until("the end of the reaper's session",
+              lambda: not session_members(int((state / "reaper-session").read_text())), None)
+        if sorted(path.name for path in victim.iterdir()) != ["kept"] or (victim / "kept").read_text() != "precious\n":
+            raise RuntimeError(f"{case}: the run wrote into the link's target: {sorted(p.name for p in victim.iterdir())}")
+        links = [path for path in tmp.iterdir() if path.is_symlink()]
+        if len(links) != 1:
+            raise RuntimeError(f"{case}: the launcher's TMPDIR holds {[p.name for p in tmp.iterdir()]}, not the link")
+        links[0].unlink()
+        no_scratch_left()
+        foreign_kept()
+    elif args.case == "removal-locks-lookup-output":
+        # The reaper dies, and the launcher's removal leaves the file its output goes to unwritable:
+        # the job of the next lookup ends at its redirection, before Docker runs on the launcher's
+        # own input and output, and the lookup counts as failed.
+        proc = reaper_dead_after_command(FAKE_RM_LOCKS_OUT="yes")
+        stderr = finish(proc, 1)
+        require(stderr, f"test-postgres: cannot list {owner()}; inspect with:", absent=["test-postgres.sh: line "])
+        lookups = (where / "calls").read_text().splitlines().count(f"ps -aq --filter label={owner()}")
+        if lookups != 1 or removals() != 1:
+            raise RuntimeError(f"{case}: {lookups} lookups and {removals()} removals reached Docker, want one each")
+    elif args.case == "child-interrupted-after-report":
+        # The reaper has reported its removal and its child waits for the launcher's end, with the
+        # launcher's confirming lookup held. A SIGINT to that child ends it, as Python raises
+        # KeyboardInterrupt in its read; a SIGKILL of the launcher then leaves the scratch
+        # directory, since nothing is left to remove it. The testing page says so.
+        ps_gate = where / "ps-gate"
+        proc = start(["true"], FAKE_PS_GATE=str(ps_gate), FAKE_PS_GATE_FOR="launcher")
+        until("the launcher's held lookup", lambda: ps_gate.with_suffix(".ready").exists(), proc)
+        session = int((state / "reaper-session").read_text())
+        waiting = session_members(session)
+        if not waiting:
+            raise RuntimeError(f"{case}: no process of the reaper's session waits, so the case shows nothing")
+        for pid in waiting:
+            os.kill(pid, signal.SIGINT)
+        until("the end of the reaper's session", lambda: not session_members(session), None)
+        os.kill(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=30)
+        ps_gate.touch()
+        left = sorted(path.name for path in tmp.iterdir())
+        if len(left) != 1:
+            raise RuntimeError(f"{case}: the interrupted child left {left}, want the scratch directory")
+        shutil.rmtree(tmp / left[0])
         foreign_kept()
     elif args.case == "reaper-stopped-after-report":
         # The reaper has reported its removal, the launcher's confirming lookup is held, and every

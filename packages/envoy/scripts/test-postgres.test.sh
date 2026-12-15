@@ -127,8 +127,9 @@ case $1 in
     fi
     # FAKE_PS_GATE holds each lookup until the gate exists, as a daemon that does not answer would,
     # or with FAKE_PS_GATE_FOR=reaper or launcher only that one's lookups; FAKE_PS_DELAY slows each
-    # lookup; FAKE_PS_FAIL_AFTER fails every lookup after that many; FAKE_PS_UNREADABLE=yes removes
-    # the file a lookup's output went to, when it went to one, so it cannot be read back.
+    # lookup; FAKE_PS_FAIL_AFTER fails every lookup after that many; FAKE_PS_UNREADABLE=yes takes
+    # every right from the file a lookup's output went to, when it went to one, so it cannot be
+    # read back, also through a descriptor the launcher holds.
     reaper=$(cat "$state/reaper" 2>/dev/null || true)
     if [ -n "${FAKE_PS_GATE:-}" ] && [ ! -e "$FAKE_PS_GATE" ] \
       && case ${FAKE_PS_GATE_FOR:-all} in
@@ -152,7 +153,7 @@ case $1 in
       fi
     done
     if [ "${FAKE_PS_UNREADABLE:-no}" = yes ] && [ -f "/proc/$$/fd/1" ]; then
-      rm -f -- "$(readlink "/proc/$$/fd/1")"
+      chmod 000 "/proc/$$/fd/1"
     fi
     ;;
   logs) echo "fake server: its last log line" ;;
@@ -193,6 +194,11 @@ case $1 in
         rm -f "$state/exists"
       fi
     done
+    # FAKE_RM_LOCKS_OUT=yes takes every right from the file a removal's output goes to, when it
+    # goes to one, so the next call cannot write its output there.
+    if [ "${FAKE_RM_LOCKS_OUT:-no}" = yes ] && [ -f "/proc/$$/fd/1" ]; then
+      chmod 000 "/proc/$$/fd/1"
+    fi
     printf '%s\n' "$@"
     ;;
   *) echo "fake docker: unexpected command: $*" >&2; exit 2 ;;
@@ -293,6 +299,11 @@ run_case() {
     if [ -s "$state/reaper-pipes" ] && [ -f "$state/command-fds" ] \
       && grep -qxFf "$state/reaper-pipes" "$state/command-fds"; then
       fail "the command holds none of the reaper's pipes"
+    fi
+    # Nor the scratch directory or its files, which the launcher holds descriptors of.
+    if [ -f "$state/command-fds" ] \
+      && grep -qE '/test-postgres-[0-9a-f]{16}\.[0-9a-f]{16}(/| |$)' "$state/command-fds"; then
+      fail "the command holds no descriptor of the scratch directory or its files"
     fi
   fi
 }
@@ -435,7 +446,7 @@ else
 fi
 cp "$workflow" "$tree_workflow"
 cp "$settings" "$tree/.github/scripts/postgres-service-settings.sh"
-for drift in name volume privileged port docker_host path extra_service volumes credentials ports command bad_quote tmpfs_size tmpfs_zero tmpfs_last_zero tmpfs_percent tmpfs_blocks step_env; do
+for drift in name volume privileged port docker_host path extra_service volumes credentials ports command bad_quote tmpfs_size tmpfs_zero tmpfs_last_zero tmpfs_percent tmpfs_octal tmpfs_twice tmpfs_blocks step_env read_back_twice; do
   cp "$workflow" "$tree_workflow"
   python3 - "$tree_workflow" "$drift" <<'PY'
 import sys
@@ -472,9 +483,16 @@ elif drift == "tmpfs_percent":
     service["options"] += " --tmpfs /var/run/postgresql:rw,size=50%"
 elif drift == "tmpfs_blocks":
     service["options"] += " --tmpfs /var/run/postgresql:rw,size=4g,nr_blocks=0"
+elif drift == "tmpfs_octal":
+    service["options"] += " --tmpfs /var/run/postgresql:rw,size=010g"
+elif drift == "tmpfs_twice":
+    service["options"] += " --tmpfs /var/lib/postgresql:rw,size=1g"
 elif drift == "step_env":
     step = next(s for s in job["steps"] if "postgres-service-settings.sh" in s.get("run", ""))
     step["env"]["PGHOST"] = "/fixture"
+elif drift == "read_back_twice":
+    step = next(s for s in job["steps"] if "postgres-service-settings.sh" in s.get("run", ""))
+    job["steps"].append(dict(step))
 else:
     service[drift] = ["fixture"] if drift == "volumes" else {"username": "fixture"}
 with open(path, "w", encoding="utf-8") as f:
@@ -490,9 +508,11 @@ PY
     extra_service) needle=other ;;
     bad_quote) needle=services.postgres.options ;;
     tmpfs_size) needle="a --tmpfs with no size=" ;;
-    tmpfs_zero | tmpfs_last_zero | tmpfs_percent) needle="whose last size= is not a number above 0" ;;
+    tmpfs_zero | tmpfs_last_zero | tmpfs_percent | tmpfs_octal) needle="whose last size= is not a number above 0" ;;
+    tmpfs_twice) needle="a second --tmpfs for /var/lib/postgresql" ;;
     tmpfs_blocks) needle="a --tmpfs with an nr_blocks=" ;;
     step_env) needle="read-back step's env has unsupported name 'PGHOST'" ;;
+    read_back_twice) needle="has 2 steps that read the settings back" ;;
     *) needle=$drift ;;
   esac
   run_case "$tree/packages/envoy/scripts/test-postgres.sh" -- bash -c "$record"
@@ -523,9 +543,9 @@ else
 fi
 cp "$workflow" "$tree_workflow"
 
-# The sizes the memory limit adds are the ones the kernel reads: an upper-case unit, a terabyte,
-# and the last size= of a repeated list.
-for sizes in 'rw,size=4G:11' 'rw,size=1t:1031' 'rw,size=1g,size=2g:9'; do
+# The sizes the memory limit adds are the ones the kernel reads: an upper-case unit, a terabyte, a
+# petabyte, and the last size= of a repeated list.
+for sizes in 'rw,size=4G:11' 'rw,size=1t:1031' 'rw,size=1g,size=2g:9' 'rw,size=1p:1048583'; do
   python3 - "$workflow" "$tree_workflow" "${sizes%%:*}" <<'PY'
 import sys
 import yaml
@@ -546,6 +566,49 @@ PY
 done
 cp "$workflow" "$tree_workflow"
 
+# A step whose run: only names the read-back, in a comment, in an echo or after a trailing #, or
+# runs the script with another first argument, is no read-back step, as rule 7 reads it: its env,
+# which the launcher would refuse, is not read, and the run goes on with the read-back step's
+# DATA_TMPFS.
+for extra in comment command echo trailing; do
+  python3 - "$workflow" "$tree_workflow" "$extra" <<'PY'
+import sys
+import yaml
+source, path, extra = sys.argv[1:]
+with open(source, encoding="utf-8") as f:
+    workflow = yaml.safe_load(f)
+read_back = '.github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres'
+run = {
+    "comment": "# " + read_back + "\ntrue",
+    "command": ".github/scripts/postgres-service-settings.sh --command",
+    "echo": "echo " + read_back,
+    "trailing": "true # " + read_back,
+}[extra]
+workflow["jobs"]["envoy-go-race-api-legs"]["steps"].append({"run": run, "env": {"PGHOST": "/fixture"}})
+with open(path, "w", encoding="utf-8") as f:
+    yaml.safe_dump(workflow, f)
+PY
+  run_case "$tree/packages/envoy/scripts/test-postgres.sh" -- bash -c "$record"
+  if [ "$status" -ne 0 ] || ! removed_after_command; then
+    fail "a step that names the read-back in a $extra: no read-back step, and the run goes on"
+  else
+    pass "a step that names the read-back in a $extra: no read-back step, and the run goes on"
+  fi
+done
+cp "$workflow" "$tree_workflow"
+
+# A POSIX-mode shell, which POSIXLY_CORRECT in the environment makes, ends at a special builtin
+# that fails on a redirection: every exec and : of the launcher that may fail runs through
+# command, which takes that away. A plain run passes, and so does one whose scratch directory is
+# gone when cleanup opens its files, where those redirections fail.
+run_case "$script" POSIXLY_CORRECT=1 -- bash -c "$record"
+if [ "$status" -ne 0 ] || ! removed_after_command; then
+  fail "a POSIX-mode shell: the run passes"
+else
+  pass "a POSIX-mode shell: the run passes"
+fi
+cp "$workflow" "$tree_workflow"
+
 # A path the reaper did not make is never removed. A stand-in od fixes the random parts, so the
 # scratch path is known, and a directory already there with a file in it makes the reaper's mkdir
 # fail: the run stops before docker runs, and the directory keeps its file.
@@ -559,7 +622,7 @@ for ((i = 0; i < count; i++)); do printf ' %02x' $((i * 17 % 256)); done
 echo
 EOF
 chmod +x "${temporary_dir}/fixed-od/od"
-taken="${temporary_dir}/taken/test-postgres-0011223344556677.0011223344556677"
+taken="$(cd "${temporary_dir}/taken" && pwd -P)/test-postgres-0011223344556677.0011223344556677"
 mkdir "$taken"
 : >"$taken/kept"
 run_case "$script" PATH="${temporary_dir}/fixed-od:${temporary_dir}/bin:${PATH}" TMPDIR="${temporary_dir}/taken" \
@@ -612,6 +675,96 @@ if [ "$status" -eq 0 ] || [ -e "$state/run" ] || [ -n "$(ls -A "${temporary_dir}
 else
   pass "a python3 that gives the reaper another input: the run makes no directory and no container"
 fi
+
+# The temporary directory's path. A directory of it in which another user may rename this user's
+# entries is refused before the reaper starts, by name and with the reason: one that its group or
+# others may write without the sticky bit, the TMPDIR itself or one above it. In such a directory
+# a sitecustomize on PYTHONPATH stands in for the other user: the moment the reaper makes its
+# directory, it renames another directory of the user's over it, which a run that went on would
+# write into and remove. A sticky directory of the user's, one only the user may write, and /tmp
+# pass.
+mkdir -p "${temporary_dir}/rename-hook"
+cat >"${temporary_dir}/rename-hook/sitecustomize.py" <<'EOF'
+import os
+
+real_mkdir = os.mkdir
+
+
+def mkdir(path, *rest, **options):
+    real_mkdir(path, *rest, **options)
+    if os.path.basename(os.fspath(path)).startswith("test-postgres-") and os.environ.get("RENAME_OVER"):
+        os.rename(os.environ["RENAME_OVER"], path)
+
+
+os.mkdir = mkdir
+EOF
+for layout in 'tmpdir 0777' 'tmpdir 0770' 'parent 0777' 'parent 0775'; do
+  read -r which mode <<<"$layout"
+  base="${temporary_dir}/unsafe-$which-$mode"
+  mkdir -p "$base/tmp/keepme"
+  printf 'precious\n' >"$base/tmp/keepme/kept"
+  base=$(cd "$base" && pwd -P)
+  if [ "$which" = tmpdir ]; then unsafe="$base/tmp"; else unsafe=$base; fi
+  chmod "$mode" "$unsafe"
+  run_case "$script" TMPDIR="$base/tmp" PYTHONPATH="${temporary_dir}/rename-hook" RENAME_OVER="$base/tmp/keepme" \
+    -- bash -c "$record"
+  if [ "$status" -ne 1 ] || [ -e "$state/run" ] || [ "$(cat "$base/tmp/keepme/kept" 2>/dev/null)" != precious ] \
+    || [ "$(ls -A "$base/tmp")" != keepme ] \
+    || ! grep -qF "TMPDIR '$base/tmp' is unsafe for the scratch directory: $unsafe has mode $mode: its group or others may write it, and with no sticky bit they may rename any entry in it" "$err"; then
+    fail "a TMPDIR whose $which has mode $mode: refused before the reaper starts, naming it"
+  else
+    pass "a TMPDIR whose $which has mode $mode: refused before the reaper starts, naming it"
+  fi
+  chmod 0700 "$unsafe"
+done
+mkdir -p "${temporary_dir}/sticky"
+chmod 1777 "${temporary_dir}/sticky"
+for safe in "${temporary_dir}/sticky" "$(mktemp -d "${temporary_dir}/private.XXXXXX")" /tmp; do
+  run_case "$script" TMPDIR="$safe" -- bash -c "$record"
+  name=$(started_name)
+  if [ "$status" -ne 0 ] || ! removed_after_command || [ -z "$name" ] \
+    || compgen -G "$safe/$name.*" >/dev/null; then
+    fail "a TMPDIR of $safe: the run passes and leaves no scratch directory there"
+  else
+    pass "a TMPDIR of $safe: the run passes and leaves no scratch directory there"
+  fi
+done
+
+# The reaper makes nothing unless its first input line is the launcher's handshake, and says why:
+# an input that ended first, as a launcher that ended before it wrote the handshake leaves, or
+# another first line. Started with its error output closed, it writes nothing to its report. The
+# interpreter runs itself: a version manager's shim can open a descriptor that fills the closed 2.
+reaper="${project_root}/packages/envoy/scripts/test-postgres-reaper.py"
+interpreter=$(python3 -c 'import sys; print(sys.executable)')
+for input in ended other closed; do
+  : >"$calls"
+  rm -rf "${temporary_dir}/reaper-alone"
+  mkdir "${temporary_dir}/reaper-alone"
+  status=0
+  case $input in
+    ended) printf '' ;;
+    *) printf 'another line\n' ;;
+  esac | if [ "$input" = closed ]; then
+    env PATH="${temporary_dir}/bin:${PATH}" FAKE_CALLS="$calls" FAKE_STATE="$state" \
+      TEST_POSTGRES_SCRATCH="${temporary_dir}/reaper-alone/scratch" TEST_POSTGRES_HANDSHAKE=expected \
+      "$interpreter" "$reaper" name owner 15 >"$out" 2>&-
+  else
+    env PATH="${temporary_dir}/bin:${PATH}" FAKE_CALLS="$calls" FAKE_STATE="$state" \
+      TEST_POSTGRES_SCRATCH="${temporary_dir}/reaper-alone/scratch" TEST_POSTGRES_HANDSHAKE=expected \
+      "$interpreter" "$reaper" name owner 15 >"$out" 2>"$err"
+  fi || status=$?
+  case $input in
+    ended) why="its input ended before its first line" ;;
+    other) why="its first input line is not the launcher's handshake" ;;
+    closed) why="" ;;
+  esac
+  if [ "$status" -ne 1 ] || [ -s "$out" ] || [ -s "$calls" ] || [ -n "$(ls -A "${temporary_dir}/reaper-alone")" ] \
+    || { [ -n "$why" ] && ! grep -qF "test-postgres: the Docker reaper made nothing: $why" "$err"; }; then
+    fail "a reaper whose input is $input: it makes nothing, says why, and reports nothing"
+  else
+    pass "a reaper whose input is $input: it makes nothing, says why, and reports nothing"
+  fi
+done
 
 sed -i "s|^\( *image: \).*|\1example.invalid/postgres:18|" "$tree_workflow"
 run_case "$tree/packages/envoy/scripts/test-postgres.sh" -- bash -c "$record"
@@ -702,6 +855,12 @@ launcher-killed-after-reaper-reports
 reaper-stopped-after-report
 removal-retried
 scratch-name-replaced
+scratch-gone-during-cleanup
+reaper-input-ends-after-handshake
+scratch-gone-during-cleanup --posix
+reaper-input-ends-after-handshake --posix
+child-interrupted-after-report
+scratch-name-is-a-link
 reaper-fails-after-launcher-killed
 reaper-fails-launcher-alive
 job-control-inherited
@@ -726,6 +885,7 @@ confirming-lookup-gets-no-answer
 interrupt-to-cleanup-docker --to client
 interrupt-to-cleanup-docker --to timeout
 lookup-output-unreadable
+removal-locks-lookup-output
 second-interrupt-abandons-cleanup
 interrupt-while-stderr-blocks
 CASES
