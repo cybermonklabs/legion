@@ -482,7 +482,7 @@ _SHARDS = 6
 # stub_layout is its longest shard, since its shards run side by side. Balancing these also
 # balances the pull-request lane, where each group's time is mostly its start (run
 # 49460531350): modelled longest leg 1,064 s full and 275 s pull-request, against 1,701 s and
-# 476 s with the legs in name order. Re-measure when a group's specs change much.
+# 355 s with the legs in name order. Re-measure when a group's specs change much.
 _GROUP_SECONDS = {
     "long_0": 192,
     "long_1": 440,
