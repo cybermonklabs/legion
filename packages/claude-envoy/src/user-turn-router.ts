@@ -1302,7 +1302,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       handle: receiptBridge ? state.handleAwaitingTake : state.handle,
       handoffEnds,
       handled: state.handled,
-      handledSends: { unwritten: sendUnwritten },
+      handledSends: {
+        handledBeforeReceipts: state.handledBeforeReceipts,
+        unwritten: sendUnwritten,
+      },
       rendered,
       receiptConfirmed: state.receiptConfirmed,
       reservations: state,

@@ -63,6 +63,50 @@ test("a handled attempt is on disk before the write resolves, and a new reader f
   }
 })
 
+// A release before write receipts records each attempt handled and saves no reservation, so a
+// frame of one may be of a Send it accepted and never handed over (`handledBeforeReceipts`). An
+// attempt this release handles is never such a one: not while it holds the reservation, not once
+// it retired it or refused the attempt before any accept, and not after a restart, also where no
+// release before write receipts handled anything.
+for (const [start, earlier] of [
+  ["a file a release before write receipts wrote", ["earlier#1"]],
+  ["no file", []],
+] as const) {
+  test(`only an attempt a release before write receipts handled is handled before receipts, across restarts: ${start}`, async () => {
+    const file = userTurnStateFile(commandState(), "handled-before-receipts")
+    if (earlier.length > 0) {
+      await mkdir(dirname(file), { recursive: true })
+      await writeFile(file, `${JSON.stringify({ handled: earlier, commands: [], rows: [] })}\n`)
+    }
+    const state = userTurnState(file, await readUserTurnState(file))
+    await state.handle("retired#1")
+    await state.retireReservation("retired#1")
+    await state.handleWithoutReservation("refused#1")
+    await state.handle("reserved#1")
+    const restarted = userTurnState(file, await readUserTurnState(file))
+    await restarted.handle("later#1")
+    const again = userTurnState(file, await readUserTurnState(file))
+    for (const current of [state, restarted, again]) {
+      const keys = ["earlier#1", "retired#1", "refused#1", "reserved#1", "later#1", "unhandled#1"]
+      expect(keys.filter((key) => current.handledBeforeReceipts(key))).toEqual([...earlier])
+    }
+  })
+}
+
+test("an attempt the bounded handled history drops is handled before receipts no more", async () => {
+  const file = userTurnStateFile(commandState(), "handled-before-receipts-bound")
+  const older = Array.from({ length: HANDLED_ATTEMPTS_MAX - 1 }, (_, index) => `older-${index}#1`)
+  const state = userTurnState(file, { handled: ["earlier#1", ...older], commands: [], rows: [] })
+  await state.handle("later#1")
+  const restarted = userTurnState(file, await readUserTurnState(file))
+  for (const current of [state, restarted]) {
+    expect(current.handled("earlier#1")).toBe(false)
+    expect(current.handledBeforeReceipts("earlier#1")).toBe(false)
+    expect(current.handledBeforeReceipts("older-0#1")).toBe(true)
+  }
+  expect((await readUserTurnState(file)).handled_before_receipts).toEqual(older)
+})
+
 test("both callers see the failure to persist the same delivered row", async () => {
   const directory = commandState()
   const blocker = join(directory, "turns")
@@ -1506,6 +1550,21 @@ test("a file with withdrawal times stays readable to a release that parses only 
   expect(earlierSchema.parse(onDisk).withdrawn).toEqual([[key, "withdrawn by a stop of turn t1"]])
   const tripled = { ...reservedAttempt(key), withdrawn: [[key, "", 1]] }
   expect(earlierSchema.safeParse(tripled).success).toBe(false)
+})
+
+// A release before write receipts parses only the handled, command and delivered-row lists, and
+// reads a file holding this release's mark of the attempts it handled as it reads its own.
+test("a file marking the attempts handled before receipts stays readable to a release before write receipts", async () => {
+  const file = userTurnStateFile(commandState(), "handled-before-receipts-older-reader")
+  const state = userTurnState(file, { handled: ["earlier#1"], commands: [], rows: [] })
+  await state.handle("later#1")
+  const earlierSchema = UserTurnStateSchema.pick({ handled: true, commands: true, rows: true })
+  const onDisk: unknown = JSON.parse(await readFile(file, "utf8"))
+  expect(earlierSchema.parse(onDisk)).toEqual({
+    handled: ["earlier#1", "later#1"],
+    commands: [],
+    rows: [],
+  })
 })
 
 // A withdrawal no answer of its Stop names is owed its answer at once, and the file then gives it

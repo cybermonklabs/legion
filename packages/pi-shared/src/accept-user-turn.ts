@@ -41,9 +41,10 @@ import {
  *     whoever publishes it and every session on the bus holds that token, so a frame saying a
  *     person wrote it proves nothing: the host's own checks can only keep a card.
  *   - an attempt this session has not already handled, as a card or as a turn. A frame of a
- *     handled attempt makes no accept: it becomes a turn only from this session's existing
- *     acceptance, which recovery reads, where that acceptance predates write receipts and
- *     Dispatch and the host show the Send never reached the host (`handledTurn`).
+ *     handled attempt makes no accept: it becomes a turn only where a release before write
+ *     receipts handled the attempt, from this session's existing acceptance, which recovery
+ *     reads, where that acceptance predates write receipts and Dispatch and the host show the
+ *     Send never reached the host (`handledTurn`).
  *   - the attempt recorded as handled **before** Dispatch is asked, so no later frame can make
  *     a fresh accept for it. A definite refusal keeps its card; an unresolved accept keeps its
  *     reservation and leaves the frame for listener redelivery through recovery only, which
@@ -260,6 +261,12 @@ export interface UserTurnAcceptOptions {
 /** What a host reads before a frame of an attempt it already handled, and holds no reservation
  *  of, becomes the person's own turn (`handledTurn`). */
 export interface HandledSendRecovery {
+  /** Whether a release before write receipts recorded the attempt `key` names handled. Such a
+   *  release saves no reservation, so the attempt may be a Send it accepted and never handed
+   *  over. An attempt this release handled never is: it saved a reservation of it, then retired
+   *  or settled it, or refused the attempt before any accept, and a frame of it asks Dispatch
+   *  nothing. */
+  readonly handledBeforeReceipts: (key: string) => boolean;
   /** Whether the host's own record holds no write of the person's words `body`, which Dispatch
    *  stored at `createdAt` (milliseconds since the epoch). It resolves false where the record
    *  holds one, and where the record cannot be read. */
@@ -908,13 +915,13 @@ export function acceptUserTurn(
 /** A frame's accept of the attempt `key` names, holding the attempt (`acceptUserTurn`). A frame
  *  that would recover an attempt whose handoff another frame still owns leaves it to that frame:
  *  it rejects as unresolved, saying nothing. A frame of an attempt already handled and holding no
- *  reservation keeps its card, but where the host's read and Dispatch show the turn an earlier
- *  release accepted never reached the host (`handledTurn`). The host's record of its Stops'
- *  withdrawals is read before a fresh accept and again once Dispatch answered: a frame of an
- *  attempt a Stop withdrew makes no fresh accept and keeps no card, and one whose withdrawal's
- *  answer was owed when its request started finishes it (`finishWithdrawal`), or refuses it where
- *  Dispatch refused the unaccepted path's accept as stale (`refuseStaleWithdrawal`), before the
- *  host reads the withdrawal again. */
+ *  reservation keeps its card, but where a release before write receipts handled the attempt and
+ *  the host's read and Dispatch show the turn it accepted never reached the host (`handledTurn`).
+ *  The host's record of its Stops' withdrawals is read before a fresh accept and again once
+ *  Dispatch answered: a frame of an attempt a Stop withdrew makes no fresh accept and keeps no
+ *  card, and one whose withdrawal's answer was owed when its request started finishes it
+ *  (`finishWithdrawal`), or refuses it where Dispatch refused the unaccepted path's accept as
+ *  stale (`refuseStaleWithdrawal`), before the host reads the withdrawal again. */
 async function frameAccept(
   options: UserTurnAcceptOptions,
   delivery: DispatchDelivery,
@@ -940,10 +947,11 @@ async function frameAccept(
   } else if (withdrawn()) {
     return "withdrawn";
   } else if (alreadyHandled) {
+    const { handledSends } = options;
     accepted =
-      options.handledSends === undefined
-        ? undefined
-        : await handledTurn(options, options.handledSends, delivery);
+      handledSends?.handledBeforeReceipts(key) === true
+        ? await handledTurn(options, handledSends, delivery)
+        : undefined;
     if (accepted === undefined) {
       options.warn({ delivery, reason: "handled" });
       return undefined;
@@ -1035,15 +1043,15 @@ async function freshUserTurn(
 }
 
 /**
- * A frame of an attempt this session already handled and holds no reservation of: the person's
- * turn where Dispatch holds this session's acceptance of the attempt made without a write receipt,
- * which only a release before write receipts makes, and shows the Send never reached the host;
- * else undefined, and the frame keeps its card as before. Such a release, whose bridge kept no
- * journal, records each attempt handled before it asks Dispatch, so the frame a restart brings
- * back may be of a Send it accepted and then never handed over. Dispatch is asked to recover the
- * acceptance and never to accept: that release kept an attempt whose accept failed as a card, and
- * an accept inside the minute would deliver it a second time. A failure to read Dispatch keeps
- * the card, as every such frame kept it before.
+ * A frame of an attempt a release before write receipts handled, of which this session holds no
+ * reservation: the person's turn where Dispatch holds this session's acceptance of the attempt
+ * made without a write receipt, which only such a release makes, and shows the Send never reached
+ * the host; else undefined, and the frame keeps its card as before. Such a release, whose bridge
+ * kept no journal, records each attempt handled before it asks Dispatch, so the frame a restart
+ * brings back may be of a Send it accepted and then never handed over. Dispatch is asked to
+ * recover the acceptance and never to accept: that release kept an attempt whose accept failed as
+ * a card, and an accept inside the minute would deliver it a second time. A failure to read
+ * Dispatch keeps the card, as every such frame kept it before.
  */
 async function handledTurn(
   options: UserTurnAcceptOptions,

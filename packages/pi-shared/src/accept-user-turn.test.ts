@@ -1888,6 +1888,10 @@ const movedReply = {
   in_reply_to: MESSAGE,
 };
 
+/** The host's word that a release before write receipts handled MESSAGE's attempt 1, and no other
+ *  attempt (`HandledSendRecovery.handledBeforeReceipts`). */
+const handledBeforeReceipts = (key: string): boolean => key === `${MESSAGE}#1`;
+
 // An earlier release, beside a bridge that kept no journal, records each attempt handled before
 // it accepts, and posts the moved-Send reply for a frame its closing relay never handed over: the
 // frame that comes back to the restarted session is of a Send that never reached the host. It is
@@ -1904,6 +1908,7 @@ test("a handled attempt an earlier release accepted and answered only with this 
       replies: [movedReply],
     }),
     handledSends: {
+      handledBeforeReceipts,
       unwritten: async (...args) => {
         unwritten.push(args);
         return false;
@@ -1931,6 +1936,7 @@ test("a handled attempt an earlier release accepted that Dispatch holds no answe
       ...session,
       dispatch: handledDispatch(session.order, { acceptance: "legacy" }),
       handledSends: {
+        handledBeforeReceipts,
         unwritten: async (...args) => {
           unwritten.push(args);
           return !written;
@@ -1975,7 +1981,7 @@ test("a handled attempt answered by anything but this session's moved-Send reply
         attempt: row.attempt,
         replies: row.replies ?? [],
       }),
-      handledSends: { unwritten: async () => true },
+      handledSends: { handledBeforeReceipts, unwritten: async () => true },
     });
 
     expect(accepted).toBeUndefined();
@@ -1993,10 +1999,38 @@ test("a handled attempt Dispatch holds no legacy acceptance of keeps its card an
       rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
       ...session,
       dispatch: handledDispatch(session.order, { acceptance }),
-      handledSends: { unwritten: async () => true },
+      handledSends: { handledBeforeReceipts, unwritten: async () => true },
     });
 
     expect(accepted).toBeUndefined();
     expect(session.order).toEqual([`recover:${MESSAGE}#1`, "warn:handled"]);
   }
+});
+
+// This release saves a reservation of each attempt it handles, then retires or settles it, or
+// records one it refuses before any accept: a frame of such an attempt keeps its card, as before
+// the S2 case, and Dispatch is asked nothing, even where Dispatch would show that case.
+test("a handled attempt no release before write receipts handled keeps its card and asks Dispatch nothing", async () => {
+  const asked: string[] = [];
+  const session = host({ handledAlready: [`${MESSAGE}#1`] });
+  const accepted = await acceptUserTurn({
+    rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+    ...session,
+    dispatch: handledDispatch(session.order, {
+      acceptance: "legacy",
+      attempt: { reply_id: movedReply.id },
+      replies: [movedReply],
+    }),
+    handledSends: {
+      handledBeforeReceipts: (key) => {
+        asked.push(key);
+        return false;
+      },
+      unwritten: async () => true,
+    },
+  });
+
+  expect(accepted).toBeUndefined();
+  expect(asked).toEqual([`${MESSAGE}#1`]);
+  expect(session.order).toEqual(["warn:handled"]);
 });

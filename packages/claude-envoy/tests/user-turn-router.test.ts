@@ -599,10 +599,7 @@ for (const refusal of [
       expect(await current.router.route(frame(personSends("forged later words")))).toBe(false)
       expect(current.replies).toEqual([])
     }
-    // Each process's frame of the handled attempt asks Dispatch only to recover an acceptance
-    // a release before write receipts may hold (`handledTurn`), never to accept it, and the
-    // refusal keeps its card.
-    expect(requests).toEqual(["recover", "recover"])
+    expect(requests).toEqual([])
     expect(mod.calls).toEqual([])
   })
 }
@@ -2601,8 +2598,7 @@ test("a Send whose accept never reached Dispatch before the process died still r
 test("Dispatch's word that another attempt was accepted retires a died process's reservation, and its frame stays a card", async () => {
   // A reservation the died process left, built as the row above builds it, whose recover
   // Dispatch answers with 409 ACCEPT_ALREADY_ACCEPTED: another attempt of the message was
-  // accepted, so this attempt never becomes the session's turn and no accept is asked for. Its
-  // frame, of an attempt now handled with no reservation, asks recovery once more.
+  // accepted, so this attempt never becomes the session's turn and no accept is asked for.
   const requests: string[] = []
   const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
   const client = {
@@ -2626,7 +2622,7 @@ test("Dispatch's word that another attempt was accepted retires a died process's
   await resumed.recover()
   expect(resumed.state.receiptAttempts()).toEqual([])
   expect(await resumed.router.route(frame(personSends("words of a refused attempt")))).toBe(false)
-  expect(requests).toEqual(["recover", "recover"])
+  expect(requests).toEqual(["recover"])
   expect(mod.madeOf("session.message")).toEqual([])
 })
 

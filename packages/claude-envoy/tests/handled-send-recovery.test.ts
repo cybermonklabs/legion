@@ -4,7 +4,8 @@
  * records each attempt handled before it asks Dispatch and saves no reservation, its bridge kept no
  * journal, and its closing relay posts the moved-Send reply for a frame it never handed over. The
  * frame is taken from Dispatch's existing acceptance as the person's own turn where nothing
- * reached Claude Code, and keeps its card otherwise; no path makes an ordinary accept of it.
+ * reached Claude Code, and keeps its card otherwise; no path makes an ordinary accept of it. A
+ * frame of an attempt this release handled keeps its card and asks Dispatch nothing.
  */
 import { afterEach, expect, test } from "bun:test"
 import { once } from "node:events"
@@ -29,7 +30,12 @@ import { createInboxNotifier } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import { createUserTurnRouter, type UserTurnRouter } from "../src/user-turn-router"
-import { type UserTurnState, userTurnStateFile } from "../src/user-turn-state"
+import {
+  readUserTurnState,
+  type UserTurnState,
+  userTurnState,
+  userTurnStateFile,
+} from "../src/user-turn-state"
 import {
   liveRow,
   openDelivery,
@@ -193,18 +199,26 @@ interface RestartedPane {
 }
 
 /**
- * The pane restarted under this release over the earlier release's turn file, which holds S2's
- * attempt handled and no reservation, beside a guarded bridge that kept no journal of it. Its
+ * The pane restarted under this release over a turn file that holds S2's attempt handled and no
+ * reservation, beside a guarded bridge that kept no journal of it: the earlier release's file, or
+ * one this release wrote when it kept the attempt as its card and retired its reservation. Its
  * router reads `sends` as the person's words Claude Code's transcript holds.
  */
 async function restartedPane(
   fake: DispatchFake,
   sends: readonly NativeSendText[],
+  wrote: "the earlier release" | "this release" = "the earlier release",
 ): Promise<RestartedPane> {
   const directory = scratch()
   const file = userTurnStateFile(directory, SESSION)
-  await mkdir(dirname(file), { recursive: true })
-  await writeFile(file, JSON.stringify({ handled: [`${S2}#1`], commands: [], rows: [] }))
+  if (wrote === "this release") {
+    const before = userTurnState(file, await readUserTurnState(file))
+    await before.handle(`${S2}#1`)
+    await before.retireReservation(`${S2}#1`)
+  } else {
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, JSON.stringify({ handled: [`${S2}#1`], commands: [], rows: [] }))
+  }
   const transcript = transcriptOf(directory)
   await mkdir(dirname(transcript), { recursive: true })
   await writeFile(transcript, "")
@@ -377,6 +391,23 @@ test("a Send Dispatch holds no answer of keeps its card where Claude Code's tran
   const pane = await restartedPane(fake, [{ text: STORED, at: CREATED_MS - 2_001 }])
   try {
     await expectPersonTurn(pane, fake)
+  } finally {
+    await pane.close()
+  }
+})
+
+// This release kept S2's attempt as its card and retired its reservation, so no release before
+// write receipts handled it: its frame keeps the card as before, and Dispatch is asked nothing,
+// though Dispatch shows the earlier release's case.
+test("a Send this release kept as its card keeps it when its frame comes back, and Dispatch is asked nothing", async () => {
+  const fake = dispatchFake({
+    acceptance: "legacy",
+    reply: { author: SESSION, body: MOVED_ACCEPTED_SEND_REPLY },
+  })
+  const pane = await restartedPane(fake, [], "this release")
+  try {
+    await expectCard(pane)
+    expect(fake.requests).toEqual([])
   } finally {
     await pane.close()
   }
