@@ -3,6 +3,7 @@ package cijobs
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -505,10 +506,46 @@ func TestActionsStateFoldsTheCaseOfNames(t *testing.T) {
 	}
 }
 
+// copyTree copies each file under from into to as a regular file. os.CopyFS would keep a symbolic
+// link a link.
 func copyTree(t *testing.T, from, to string) {
 	t.Helper()
-	if err := os.CopyFS(to, os.DirFS(from)); err != nil {
+	src := os.DirFS(from)
+	if err := fs.WalkDir(src, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(to, filepath.FromSlash(path))
+		if d.IsDir() {
+			return os.MkdirAll(dst, 0o700)
+		}
+		b, err := fs.ReadFile(src, path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dst, b, 0o600)
+	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Under Bazel each fixture file is a symbolic link into the runfiles, so a test's write to its copy
+// must not reach the file behind the link, which every other test reads.
+func TestCopyTreeCopiesTheFilesBehindSymbolicLinks(t *testing.T) {
+	t.Parallel()
+	src, links, dst := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "owner"), []byte("owner-a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(src, "owner"), filepath.Join(links, "owner")); err != nil {
+		t.Fatal(err)
+	}
+	copyTree(t, links, dst)
+	if err := os.WriteFile(filepath.Join(dst, "owner"), []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(src, "owner")); err != nil || string(b) != "owner-a\n" {
+		t.Fatalf("a write to the copy reached the linked file, which now holds %q (%v)", b, err)
 	}
 }
 
