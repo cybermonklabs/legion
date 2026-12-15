@@ -15,6 +15,10 @@ empties `AgentWaiters`, emitting no moot. The worker proved it satisfied `ValidR
 CLOSED: `HeldStartsKept` (`C5Starts.lean`) refuses it (`refutes`): `a`'s held start leaves `AgentWaiters` with no
 `Close` and no `Moot` of its episode. `case_facts` and `held_start_lost` are the worker's controls: the copy keeps the
 start, which later starts at its work point; after `broken` the same work point does nothing.
+
+`rewritesStart` is the same move keeping `a`'s held start and its episode but moving its `Since` back in the queue.
+A reading of the rule by episode alone would accept it (`rewrite_facts`); `HeldStartsKept` refuses it
+(`refutes_rewrite`): the start is not held as it was, and nothing ends it.
 -/
 
 namespace AccWf.AwaitAcceptForgetsClosed
@@ -65,6 +69,38 @@ theorem refutes : ¬ HeldStartsKept broken :=
   not_heldStartsKept_of_empties (s := s0) (e := e0) (by simp only [broken, and_self, ↓reduceIte])
     (by unfold EndsStart; decide +kernel)
 
+/-- The same move, but `a`'s held start keeps its episode and moves its `Since` back in the queue. -/
+def rewritesStart (s : State) (e : Event) : State × List Effect :=
+  if s = s0 ∧ e = e0 then
+    ({ (step s e).1 with agentWaiters := (step s e).1.agentWaiters.map fun w => { w with since := w.since + 1 } },
+      (step s e).2)
+  else step s e
+
+/-- The rewrite keeps every held start's episode and the copy's effects, and changes the held starts. -/
+theorem rewrite_facts :
+    (rewritesStart s0 e0).1.agentWaiters.map (·.episode) = (step s0 e0).1.agentWaiters.map (·.episode) ∧
+    (rewritesStart s0 e0).2 = (step s0 e0).2 ∧
+    (rewritesStart s0 e0).1.agentWaiters ≠ (step s0 e0).1.agentWaiters := by
+  decide +kernel
+
+/-- CLOSED: `rewritesStart` no longer holds `a`'s start as it was, and none of its effects closes or moots it. -/
+theorem refutes_rewrite : ¬ HeldStartsKept rewritesStart := by
+  intro h
+  have hlost : ∃ w ∈ s0.agentWaiters, w.episode ≠ 0 ∧
+      (∀ x ∈ (rewritesStart s0 e0).1.agentWaiters, ¬ SameHeld x w) ∧
+      ∀ g ∈ (rewritesStart s0 e0).2, ¬ EndsStart g w.episode := by
+    have hb : rewritesStart s0 e0 =
+        ({ (step s0 e0).1 with
+            agentWaiters := (step s0 e0).1.agentWaiters.map fun w => { w with since := w.since + 1 } },
+          (step s0 e0).2) := by
+      simp only [rewritesStart, and_self, ↓reduceIte]
+    rw [hb]
+    unfold SameHeld EndsStart
+    decide +kernel
+  obtain ⟨w, hw, hep, hmiss, hno⟩ := hlost
+  obtain ⟨f, hf, hr⟩ := h s0 e0 w hw hep hmiss
+  exact hno f hf hr
+
 /-! ## The axioms check -/
 
 /-- info: 'AccWf.AwaitAcceptForgetsClosed.case_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -75,5 +111,11 @@ info: 'AccWf.AwaitAcceptForgetsClosed.held_start_lost' depends on axioms: [prope
 #guard_msgs in #print axioms held_start_lost
 /-- info: 'AccWf.AwaitAcceptForgetsClosed.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
+/-- info: 'AccWf.AwaitAcceptForgetsClosed.rewrite_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rewrite_facts
+/--
+info: 'AccWf.AwaitAcceptForgetsClosed.refutes_rewrite' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms refutes_rewrite
 
 end AccWf.AwaitAcceptForgetsClosed
