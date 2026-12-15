@@ -2647,9 +2647,10 @@ type TaskBranch struct {
 
 func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
 
-// isCommitID says whether id is a full commit id as GitHub writes one: 40 lower-case hex digits
-// of a SHA-1 repository, or 64 of a SHA-256 one.
-func isCommitID(id string) bool {
+// IsCommitID says whether id is a full commit id as GitHub writes one: 40 lower-case hex digits
+// of a SHA-1 repository, or 64 of a SHA-256 one. It is the rule the decoder holds each of
+// TaskBranch.Heads to, so a writer of those heads refuses what it refuses.
+func IsCommitID(id string) bool {
 	return (len(id) == 40 || len(id) == 64) && strings.Trim(id, "0123456789abcdef") == ""
 }
 
@@ -4121,7 +4122,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
 		}
 		for branch, head := range value.Heads {
-			if branch == "" || !isCommitID(head) {
+			if branch == "" || !IsCommitID(head) {
 				return fmt.Errorf("a task's branch row keeps each need's branch with the full commit id it stood at, not %q at %q", branch, head)
 			}
 		}

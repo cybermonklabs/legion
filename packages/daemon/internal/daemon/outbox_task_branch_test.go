@@ -527,6 +527,69 @@ func TestAnOlderRowRunAfterANewerRowJoinsTheNeedsAsTheyStand(t *testing.T) {
 	}
 }
 
+// A head GitHub answers for a need's branch that is no full commit id fails the run before the row
+// keeps it and before any write to GitHub. The outbox decodes a row's payload strictly, and refuses
+// a kept head that is no full commit id, so a row that kept one could never run again, and no run
+// could clear it. The fake answers c's head once in upper case; the row's next run, which reads it
+// as GitHub writes it, joins the needs.
+func TestAHeadThatIsNoCommitIDIsNeitherKeptNorSent(t *testing.T) {
+	t.Parallel()
+	rig := newTaskBranchRig(t, twoNeeds...)
+	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
+	c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+	readC := "/repos/acme/widgets/git/ref/heads/" + rig.branch(t, "c")
+	var mu sync.Mutex
+	upper := true
+	var writes []string
+	rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method != http.MethodGet {
+			writes = append(writes, r.Method+" "+r.URL.Path)
+			return false
+		}
+		if !upper || r.URL.Path != readC {
+			return false
+		}
+		upper = false
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := fmt.Fprintf(w, `{"ref":"refs/heads/%s","object":{"type":"commit","sha":%q}}`, rig.branch(t, "c"), strings.ToUpper(c)); err != nil {
+			t.Errorf("answer c's head in upper case: %v", err)
+		}
+		return true
+	})
+	row, err := rig.queue("d")
+	if err != nil {
+		t.Fatalf("queue task d's row: %v", err)
+	}
+
+	err = rig.execute(row)
+
+	if err == nil {
+		t.Fatal("the run that read c's head in upper case = nil, want its failure")
+	}
+	mu.Lock()
+	sent := slices.Clone(writes)
+	mu.Unlock()
+	if len(sent) != 0 {
+		t.Errorf("the run that read c's head in upper case sent %v to GitHub, want nothing", sent)
+	}
+	var payload []byte
+	if err := rig.pool.QueryRow(context.Background(), `select payload from outbox where id = $1`, row).Scan(&payload); err != nil {
+		t.Fatalf("read task d's row: %v", err)
+	}
+	decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row, Kind: record.OutboxKindTaskBranch, Issue: taskBranchIssue.Key, Payload: payload})
+	if err != nil || len(decoded.(record.TaskBranch).Heads) != 0 {
+		t.Fatalf("task d's row after the refused head = %s (%v), want it to decode with no head kept", payload, err)
+	}
+	if err := rig.execute(row); err != nil {
+		t.Fatalf("the row's next run: %v", err)
+	}
+	if head := rig.github.Head(t, rig.branch(t, "d")); !slices.Equal(rig.parents(t, head), []string{a, c}) {
+		t.Fatalf("task d's branch after the row's next run has parents %v, want task a's head %s and task c's head %s", rig.parents(t, head), a, c)
+	}
+}
+
 // A row of a task whose branch GitHub has, where an earlier start left it before a later version
 // gave the task another need, joins both needs on the separate join branch, then merges that
 // branch into the task's branch, keeping the task's earlier head as the first parent.

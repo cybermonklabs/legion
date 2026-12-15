@@ -235,6 +235,11 @@ func (r *outbox) needHeads(ctx context.Context, github githubrest.Client, repo g
 		if err != nil {
 			return nil, fmt.Errorf("read the head of task %s's branch: %w", need.Task, err)
 		}
+		// The outbox decodes a kept head strictly, so a row that kept one the decoder refuses
+		// would fail every later run, and no run could clear it.
+		if !record.IsCommitID(head) {
+			return nil, fmt.Errorf("read the head of task %s's branch %s: GitHub answered %q, which is no full commit id", need.Task, branch, head)
+		}
 		heads[branch], read = head, true
 	}
 	if !read {
