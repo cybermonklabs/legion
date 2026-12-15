@@ -3062,6 +3062,54 @@ func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 	}
 }
 
+// A watch takes no reading once it is stopped, so it never dials, nor signs in through the
+// caller's signIn, after the statement it watched has returned. A reading that outlasts the watch
+// interval leaves the next tick due at once (clock.Ticker's Next), and select chooses at random
+// between that tick and the stop. Here each watch's first dial lasts until the stop, and the fake
+// clock passes the next tick while it does, so that tick is due as the stop comes.
+//
+// Control: take the tick without reading the watch's context, and about half of these watches
+// dial a second time, after their stop.
+func TestAWatchDialsNothingOnceStopped(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		const (
+			interval = 8 * time.Millisecond
+			watches  = 64
+		)
+		redialedAfterStop := func() bool {
+			start := time.Unix(0, 0).UTC()
+			fake := clocktest.New(start)
+			var dials atomic.Int32
+			dialing := make(chan struct{}, 1)
+			dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
+				if dials.Add(1) == 1 {
+					dialing <- struct{}{}
+				}
+				<-ctx.Done()
+				return nil, nil, ctx.Err()
+			}
+			w := startWatch(context.Background(), fake, interval, dial, 1, time.Time{}, false)
+			defer w.stop()
+			fake.AwaitArmedAt(t, "the watch's first tick", start.Add(interval))
+			fake.Advance(interval)
+			testwait.Receive(t, "the watch's first dial", dialing)
+			fake.Advance(2 * interval)
+			w.stop()
+			return dials.Load() > 1
+		}
+		redialed := 0
+		for range watches {
+			if redialedAfterStop() {
+				redialed++
+			}
+		}
+		if redialed > 0 {
+			t.Errorf("%d of %d watches dialed again after they were stopped, want none", redialed, watches)
+		}
+	})
+}
+
 // stringConstants appends to found every string constant of a parse tree: the sval of each String
 // message under node.
 func stringConstants(node *pg_query.Node, found *[]string) {
