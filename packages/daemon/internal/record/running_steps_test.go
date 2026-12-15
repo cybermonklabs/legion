@@ -39,21 +39,22 @@ func oneTaskPlan(issue string, generation uint64, state TaskState, place TaskPla
 	return v, tasks, steps
 }
 
-// putStandingPlan writes the plan in the requested state, pre-holding a held task before SeedAt.
-// That pre-hold keeps SeedAt on its same-standing path, which opens no extra runs.
+// putStandingPlan writes the plan with its task where state and place put it, through the moves
+// that reach it (putPlanThenMoveTasks): a held task held for the issue's hold's reason, and a
+// stopped task stopped by its owner. Placing the task before SeedAt keeps SeedAt on its
+// same-standing path, which opens no extra runs.
 func putStandingPlan(t *testing.T, tx pgx.Tx, issue Issue, state TaskState, place TaskPlace,
 	build func(string, uint64, TaskState, TaskPlace) (PlanVersion, []PlanTask, []PlanStep),
 ) {
 	t.Helper()
-	written := state
-	if written == TaskHeld {
-		written = TaskRunning
+	v, tasks, steps := build(issue.Key, issue.Generation, state, place)
+	switch state {
+	case TaskHeld:
+		tasks[0].HoldReason = issue.Hold.Reason
+	case TaskStopped:
+		tasks[0].StoppedReason = "task a of " + issue.Key + " was stopped by its owner"
 	}
-	v, tasks, steps := build(issue.Key, issue.Generation, written, place)
-	putPlan(t, tx, v, tasks, steps)
-	if state == TaskHeld {
-		must(t, NewStore().HoldTask(context.Background(), tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, issue.Hold.Reason))
-	}
+	putPlanThenMoveTasks(t, tx, v, tasks, steps)
 }
 
 // oneTaskStanding is one row of the guard of an issue of one task: an issue standing in phase,
@@ -190,20 +191,21 @@ func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []Plan
 		"e": {"implementer", plan.TypeImplementation, [2]claim.Agent{"implementer-5", "reviewer-5"}},
 	}
 	standing := map[string]struct {
-		state TaskState
-		place TaskPlace
+		state  TaskState
+		place  TaskPlace
+		reason string
 	}{
-		"a": {TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}},
-		"b": {TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}},
-		"c": {TaskStopped, TaskPlace{Kind: PlaceStep, Position: 1}},
-		"d": {TaskWaiting, TaskPlace{}},
-		"e": {TaskDone, TaskPlace{Kind: PlaceMerge}},
+		"a": {TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}, ""},
+		"b": {TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}, ""},
+		"c": {TaskStopped, TaskPlace{Kind: PlaceStep, Position: 1}, "task c of " + issue + " was stopped by its owner"},
+		"d": {TaskWaiting, TaskPlace{}, ""},
+		"e": {TaskDone, TaskPlace{Kind: PlaceMerge}, ""},
 	}
 	var tasks []PlanTask
 	var steps []PlanStep
 	for _, task := range []string{"a", "b", "c", "d", "e"} {
 		tasks = append(tasks, PlanTask{Issue: issue, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
-			State: standing[task].state, Place: standing[task].place})
+			State: standing[task].state, Place: standing[task].place, StoppedReason: standing[task].reason})
 		own := perTask[task]
 		steps = append(steps,
 			PlanStep{Issue: issue, Generation: generation, Task: task, Position: 1, Role: own.first, Type: own.firstType, Agent: own.agents[0]},
@@ -243,7 +245,7 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{planned, held} {
 			v, tasks, steps := fiveTasks(issue.Key, issue.Generation)
-			putPlan(t, tx, v, tasks, steps)
+			putPlanThenMoveTasks(t, tx, v, tasks, steps)
 		}
 		for _, task := range []string{"a", "b"} {
 			must(t, records.HoldTask(ctx, tx, taskOf(t, tx, held.Key, held.Generation, task).ID, held.Hold.Reason))

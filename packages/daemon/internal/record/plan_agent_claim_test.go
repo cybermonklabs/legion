@@ -106,13 +106,13 @@ func TestAStepOfAnotherRoleThanTheRoleItsAgentFirstStartedOnStartsOnThatRolesCla
 		tasks = append(tasks, PlanTask{Issue: key, Generation: 1, Task: id, PlanVersion: 1, BlockText: "Do " + id + ".", State: TaskRunning,
 			Place: TaskPlace{Kind: PlaceStep, Position: 1}})
 	}
-	must(t, NewStore().PutPlan(ctx, tx, v, tasks, []PlanStep{
+	putPlanThenMoveTasks(t, tx, v, tasks, []PlanStep{
 		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "tester", Type: "testing", AgentKey: "k", Agent: "impl-k"},
 		{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "k", Agent: "impl-k"},
 		{Issue: key, Generation: 1, Task: "c", Position: 1, Role: "reviewer", Type: "review", AgentKey: "r", Agent: "rev-x"},
 		{Issue: key, Generation: 1, Task: "d", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "q", Agent: "builder"},
 		{Issue: key, Generation: 1, Task: "e", Position: 1, Role: "tester", Type: "testing", AgentKey: "q", Agent: "builder"},
-	}))
+	})
 	implK, err := claim.AgentToken("legion", key, "impl-k")
 	must(t, err)
 	_, err = tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,

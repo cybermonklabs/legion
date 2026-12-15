@@ -16,36 +16,37 @@ import (
 // This package seeds through recordtest, which imports record, so it cannot be part of record.
 // The scaffold and fixtures use the one body exported by record's export_test.go.
 var (
-	emptyStore          = record.EmptyStore
-	migratedStore       = record.MigratedStore
-	inTx                = record.InTx
-	must                = record.Must
-	issueFixture        = record.IssueFixture
-	readIssue           = record.ReadIssue
-	written             = record.Written
-	writtenAll          = record.WrittenAll
-	forgetNothing       = record.ForgetNothing
-	sameInstant         = record.SameInstant
-	sameProductionCheck = record.SameProductionCheck
-	closedIssueFixture  = record.ClosedIssueFixture
-	outboxKeys          = record.OutboxKeys
-	rowsText            = record.RowsText
-	putRoot             = record.PutRoot
-	architectToken      = record.ArchitectToken
-	claimRow            = record.ClaimRow
-	claimHeldBy         = record.ClaimHeldBy
-	podWaitStart        = record.PodWaitStart
-	awaitsPodSince      = record.AwaitsPodSince
-	queueWaitingChecker = record.QueueWaitingChecker
-	taskOf              = record.TaskOf
-	planGivenAt         = record.PlanGivenAt
-	ownersPlan          = record.OwnersPlan
-	putPlan             = record.PutPlan
-	readPlan            = record.ReadPlan
-	chainIssue          = record.ChainIssue
-	recordOf            = record.RecordOf
-	inLine              = record.InLine
-	keysOf              = record.KeysOf
+	emptyStore           = record.EmptyStore
+	migratedStore        = record.MigratedStore
+	inTx                 = record.InTx
+	must                 = record.Must
+	issueFixture         = record.IssueFixture
+	readIssue            = record.ReadIssue
+	written              = record.Written
+	writtenAll           = record.WrittenAll
+	forgetNothing        = record.ForgetNothing
+	sameInstant          = record.SameInstant
+	sameProductionCheck  = record.SameProductionCheck
+	closedIssueFixture   = record.ClosedIssueFixture
+	outboxKeys           = record.OutboxKeys
+	rowsText             = record.RowsText
+	putRoot              = record.PutRoot
+	architectToken       = record.ArchitectToken
+	claimRow             = record.ClaimRow
+	claimHeldBy          = record.ClaimHeldBy
+	podWaitStart         = record.PodWaitStart
+	awaitsPodSince       = record.AwaitsPodSince
+	queueWaitingChecker  = record.QueueWaitingChecker
+	taskOf               = record.TaskOf
+	planGivenAt          = record.PlanGivenAt
+	ownersPlan           = record.OwnersPlan
+	putPlan              = record.PutPlan
+	putPlanThenMoveTasks = record.PutPlanThenMoveTasks
+	readPlan             = record.ReadPlan
+	chainIssue           = record.ChainIssue
+	recordOf             = record.RecordOf
+	inLine               = record.InLine
+	keysOf               = record.KeysOf
 )
 
 const (

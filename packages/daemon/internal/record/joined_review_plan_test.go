@@ -40,7 +40,7 @@ func seedJoinedReviewRuns(t *testing.T, st *store.Store, serial int) {
 		issue.Phase, issue.Generation = phase.Testing, 1
 		v, tasks, planSteps := joinedPlan(key, 1)
 		steps(planSteps)
-		putPlan(t, tx, v, tasks, planSteps)
+		putPlanThenMoveTasks(t, tx, v, tasks, planSteps)
 		seedAt(t, tx, issue, phase.Testing)
 	}
 	inTx(t, st, func(tx pgx.Tx) {

@@ -52,7 +52,7 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 	issue.Phase, issue.Generation = phase.Testing, 1
 	v, tasks, steps := joinedPlan(planIssue, 1)
 	inTx(t, st, func(tx pgx.Tx) {
-		putPlan(t, tx, v, tasks, steps)
+		putPlanThenMoveTasks(t, tx, v, tasks, steps)
 		seedAt(t, tx, issue, phase.Testing)
 	})
 	at, reviewerAt := TaskPlace{Kind: PlaceStep, Position: 2}, TaskPlace{Kind: PlaceStep, Position: 3}
@@ -164,7 +164,7 @@ func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
 	issue.Phase, issue.Generation = phase.Testing, 1
 	v, tasks, steps := joinedPlan(key, 1)
 	inTx(t, st, func(tx pgx.Tx) {
-		putPlan(t, tx, v, tasks, steps)
+		putPlanThenMoveTasks(t, tx, v, tasks, steps)
 		seedAt(t, tx, issue, phase.Testing)
 		runs, err := records.OpenRuns(ctx, tx, []string{key})
 		must(t, err)
@@ -238,7 +238,7 @@ func TestOwedJoinedStartsAndSlotWaitFollowEachStepsReport(t *testing.T) {
 	issue.Phase, issue.Generation = phase.Testing, 1
 	v, tasks, steps := joinedPlan(key, 1)
 	inTx(t, st, func(tx pgx.Tx) {
-		putPlan(t, tx, v, tasks, steps)
+		putPlanThenMoveTasks(t, tx, v, tasks, steps)
 		seedAt(t, tx, issue, phase.Testing)
 		runs, err := records.OpenRuns(ctx, tx, []string{key})
 		must(t, err)

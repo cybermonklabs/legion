@@ -197,7 +197,7 @@ func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T)
 			issue.Phase = phase.Merging
 			must(t, writeIssue(ctx, tx, records, issue))
 			place := TaskPlace{Kind: PlaceMerge}
-			putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
+			putPlanThenMoveTasks(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
 				ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt},
 				[]PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1,
 					BlockText: "Build the widget.", Merges: true, State: TaskRunning, Place: place}}, nil)
