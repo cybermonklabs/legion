@@ -892,9 +892,8 @@ under that pull request's own review and checks, never in the issue's approved c
 on no issue; once that fix merges, the merger enters the head again. A cause that is not the
 entry's fault has one of four signs: `runner shutdown`, `lost communication`, `cancelled from
 outside` (a cancel before the job's time limit, with no failed step) or `flaky test`. For it, the
-merger makes no
-re-run and enters the head the daemon's message names again, once for that removal. It records
-that entry in a comment on the issue whose first line starts
+merger makes no re-run and enters the head the daemon's message names again, once for that
+removal. It records that entry in a comment on the issue whose first line starts
 `Merge queue entry entered again at <head> for removal <id>:` and that names the deciding job and
 the sign, so a second message of the same removal makes no second entry, and a later removal of
 the same head, with an id of its own, gets its own. The same failure, the same deciding job with

@@ -66,16 +66,16 @@ Also read it before a tester's, reviewer's or accepting architect's neutral clea
    For the deletion commit, ask whether it deletes anything else; that a reader or a role no longer reads a deleted line is no behaviour change.
    Read its report with `wait` before proceeding.
    A cleanup that can affect one of those checks is not neutral for this procedure.
-   Keep each uncertain, disputed or behaviour-changing hunk out of the cleanup commit.
+   Keep each uncertain, disputed or behaviour-changing hunk out of the cleanup commits.
    Uncertainty or disagreement alone returns no work and fails no round.
    Return a demonstrated behaviour defect to implementation: the tester fails the round, and the reviewer requests changes.
    Run no check on your own behaviour change as a substitute for returning it.
    After independent neutrality and impact review, record your own valid carries at the cleanup head.
    Each `--observed` identifies the earlier qualifying pass, cleanup SHA and independent report.
    Preserve each original negative control, and read CI at the new head.
-   With no preceding tester, the reviewer runs its non-CI checks at the resulting head instead of borrowing implementation passes.
-   The next deciding role that did not create the cleanup head assesses the carries.
-   This is the reviewer after tester cleanup, or the architect after reviewer cleanup or when no reviewer precedes acceptance; the accepting architect decides its own cleanup's carries from the independent report.
+   With no preceding tester, the reviewer runs its non-CI checks at the resulting head, not borrowing implementation passes.
+   The next deciding role that did not create the cleanup head assesses the carries: the reviewer after tester cleanup, the architect after reviewer cleanup or when no reviewer precedes acceptance.
+   The accepting architect decides its own cleanup's carries.
    The subagent's neutrality review does not replace that decision.
    An accepted neutral cleanup needs neither an implementer-answer round nor an invented red regression test.
    It never permits approval of behaviour implemented by the deciding session.
