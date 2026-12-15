@@ -182,28 +182,31 @@ linux_tool(
         src = "tools.test.sh",
         args = [tool] + ["$(rlocationpath :%s_row)" % row for row in rows],
         data = [":%s_row" % row for row in rows],
-        tags = tags,
+        tags = ["x86_64"] if tool == "omp" else [],
         tools = [tool],
     )
-    for tool, rows, tags in [
-        ("actionlint", ["actionlint"], []),
-        ("bazel", ["bazel"], []),
-        ("changie", ["changie"], []),
-        ("claude", ["claude"], []),
-        ("codex", ["codex"], []),
-        ("crane", ["crane"], []),
-        ("docker_compose_2_12_2", ["docker_compose_2_12_2"], []),
-        ("go", [], []),
-        ("helm", ["helm"], []),
-        ("jj", ["jj"], []),
-        ("lean", ["lean"], []),
-        ("nats_servers", [], []),
-        ("omp", ["omp"], ["x86_64"]),
-        ("pulumi", ["pulumi"], []),
-        ("quint", ["quint", "quint_evaluator"], []),
-        ("shellcheck", ["shellcheck"], []),
-        ("squawk", ["squawk"], []),
-    ]
+    for tool, rows in {
+        "actionlint": ["actionlint"],
+        "bazel": ["bazel"],
+        "changie": ["changie"],
+        "claude": ["claude"],
+        "codex": ["codex"],
+        "crane": ["crane"],
+        "docker_compose_2_12_2": ["docker_compose_2_12_2"],
+        "go": [],
+        "helm": ["helm"],
+        "jj": ["jj"],
+        "lean": ["lean"],
+        "nats_servers": [],
+        "omp": ["omp"],
+        "pulumi": ["pulumi"],
+        "quint": [
+            "quint",
+            "quint_evaluator",
+        ],
+        "shellcheck": ["shellcheck"],
+        "squawk": ["squawk"],
+    }.items()
 ]
 
 filegroup(
