@@ -377,12 +377,14 @@ var identifierOwnRequestTables = map[string]bool{"dpop_proofs": true, "agent_tok
 
 // identifierSignInRefreshColumns are the columns of people a session cookie's request writes, in
 // order. Its sign-in (identity.CookieIdentity.Login) confirms the person's membership
-// (identity/identity.go:72, Membership.Confirm at membership.go:70), and where the confirmation
-// has lapsed the refresh (membership.go:92-127) writes the issuer's new refresh token, sealed, and
-// the server's now() on that person's row alone: store/people.go Confirm (:206-207, the group
-// rule's, group_rule.go:91) and ConfirmSubject (:219-220, the domain rule's, domain_rule.go:117).
-// The lines are the same at W 6cece6d2, B d4ead431 and H. The request's access line then names
-// that person as its user (api/server.go:1657 at W, :1710 at B and H; accesslog.KindUser).
+// (identity/identity.go:72, Membership.Confirm at membership.go:70), which returns at :75 while
+// the confirmation is fresh (:137-138: the age the store reads as the database's now() -
+// confirmed_at, store/people.go:184, under MembershipMaxAge, one hour, :21). Once it has lapsed,
+// the refresh (membership.go:92-127) writes the issuer's new refresh token, sealed, and the
+// server's now() on that person's row alone: store/people.go Confirm (:206-207, the group rule's,
+// group_rule.go:91) and ConfirmSubject (:219-220, the domain rule's, domain_rule.go:117). The
+// lines are the same at W 6cece6d2, B d4ead431 and H. The request's access line then names that
+// person as its user (api/server.go:1657 at W, :1710 at B and H; accesslog.KindUser).
 var identifierSignInRefreshColumns = []string{"confirmed_at", "refresh_token"}
 
 // identifierTableImage is a judged table as one snapshot read it: its rows by key, and what its
@@ -761,12 +763,9 @@ func identifierOwnRequestRowChanges(table string, before, after map[string]map[s
 }
 
 // identifierSignInRefreshProblems is what keeps a people row's change, from row to next (moved,
-// its changed columns), from being a sign-in refresh in window: a column the refresh does not write
-// (identifierSignInRefreshColumns), a confirmed_at that did not move or lies outside the window,
-// or the row of a person whom no request in the window that carried a cookie was taken for, by its
-// one access line naming that person as its user (identifierAccessOf). A request whose access line
-// cannot be tied is named only where no tied line names the person. No value of refresh_token is
-// named: it is the person's sealed credential.
+// its changed columns), from being a sign-in refresh in window and nothing else: a column the
+// refresh does not write (identifierSignInRefreshColumns), and what keeps the move of the columns
+// it does write from being a refresh (identifierSignInRefreshFailures).
 func identifierSignInRefreshProblems(row, next map[string]any, moved []string, presented []identifierPresentation, lines []identifierAccessLine, window identifierTimeWindow) []string {
 	var problems []string
 	for _, column := range moved {
@@ -774,6 +773,18 @@ func identifierSignInRefreshProblems(row, next map[string]any, moved []string, p
 			problems = append(problems, fmt.Sprintf("changed %s, which a sign-in refresh does not write", column))
 		}
 	}
+	return append(problems, identifierSignInRefreshFailures(row, next, moved, presented, lines, window)...)
+}
+
+// identifierSignInRefreshFailures is what keeps a people row's change, from row to next (moved, its
+// changed columns), from holding a sign-in refresh in window, whatever else it changed: a
+// confirmed_at that did not move or lies outside the window, or the row of a person whom no request
+// in the window that carried a cookie was taken for, by its one access line naming that person as
+// its user (identifierAccessOf). A request whose access line cannot be tied is named only where no
+// tied line names the person. No value of refresh_token is named: it is the person's sealed
+// credential.
+func identifierSignInRefreshFailures(row, next map[string]any, moved []string, presented []identifierPresentation, lines []identifierAccessLine, window identifierTimeWindow) []string {
+	var problems []string
 	confirmed, err := time.Parse(time.RFC3339Nano, fmt.Sprint(next["confirmed_at"]))
 	switch {
 	case !slices.Contains(moved, "confirmed_at"):
@@ -803,6 +814,32 @@ func identifierSignInRefreshProblems(row, next map[string]any, moved []string, p
 		problem += ": " + strings.Join(untied, "; ")
 	}
 	return append(problems, problem)
+}
+
+// identifierSignInRefreshesOf is the email of each people row whose change between before and
+// after holds a sign-in refresh in window (identifierSignInRefreshFailures finds nothing), whatever
+// else the row changed: a comparison leaves out that row's refresh columns
+// (leaveOutSignInRefreshes), and the guard judges its other columns on this side
+// (identifierSignInRefreshProblems).
+func identifierSignInRefreshesOf(before, after map[string]map[string]any, presented []identifierPresentation, lines []identifierAccessLine, window identifierTimeWindow) []string {
+	var refreshed []string
+	for _, key := range sortedMapKeys(before, after) {
+		old, had := before[key]
+		next, has := after[key]
+		if !had || !has {
+			continue
+		}
+		var moved []string
+		for _, column := range sortedMapKeys(old, next) {
+			if !jsonEqualExact(old[column], next[column]) {
+				moved = append(moved, column)
+			}
+		}
+		if len(moved) > 0 && len(identifierSignInRefreshFailures(old, next, moved, presented, lines, window)) == 0 {
+			refreshed = append(refreshed, fmt.Sprint(old["email"]))
+		}
+	}
+	return refreshed
 }
 
 // identifierTokenUseGap is how old a token's last use must be before a request's use of it stamps
@@ -1272,11 +1309,12 @@ func identifierWindowImages(databaseURL string, snap identifierEffectSnapshot) (
 // processes did (identifierProcessChanges), which the window's delta carries for the comparison
 // across sides. It also judges what the window's own credentials wrote (identifierOwnRequestTables,
 // identifierOwnRequestRowChanges, against presented), a token table's columns other than its use
-// left to the comparison where the window's case compares that table (caseTables). A proof and a
-// token's use stay in the delta for the comparison across sides to bind; a sign-in refresh that
-// passes leaves it, since it happens where that side's own confirmation lapsed. The window runs
-// from before's snapshot to closed.
-func identifierJudgeR4Window(databaseURL string, before, after identifierEffectSnapshot, beforeImages map[string]*identifierTableImage, processes []identifierStackProcess, presented []identifierPresentation, closed time.Time, caseTables []string) (violations, drop, changes []string) {
+// left to the comparison where the window's case compares that table (caseTables). What they wrote
+// stays in the delta for the comparison across sides: a proof and a token's use to bind, and each
+// people row whose change holds a sign-in refresh, named in refreshes
+// (identifierSignInRefreshesOf), to have its refresh columns left out (leaveOutSignInRefreshes).
+// The window runs from before's snapshot to closed.
+func identifierJudgeR4Window(databaseURL string, before, after identifierEffectSnapshot, beforeImages map[string]*identifierTableImage, processes []identifierStackProcess, presented []identifierPresentation, closed time.Time, caseTables []string) (violations, drop, changes, refreshes []string) {
 	window := identifierTimeWindow{Start: before.At, End: closed}
 	keyed := func(snap identifierEffectSnapshot, table string) map[string]map[string]any {
 		return identifierRowsByColumn(identifierSnapshotRowsOf(snap, table), identifierImageKeyColumn[table])
@@ -1300,7 +1338,7 @@ func identifierJudgeR4Window(databaseURL string, before, after identifierEffectS
 	violations = append(violations, found...)
 	afterImages, err := identifierWindowImages(databaseURL, after)
 	if err != nil {
-		return append(violations, fmt.Sprintf("images after the window: %v", err)), drop, changes
+		return append(violations, fmt.Sprintf("images after the window: %v", err)), drop, changes, nil
 	}
 	judged := func(table string, found []string) {
 		if violations = append(violations, found...); len(found) == 0 {
@@ -1324,12 +1362,12 @@ func identifierJudgeR4Window(databaseURL string, before, after identifierEffectS
 	for _, table := range slices.Sorted(maps.Keys(identifierOwnRequestTables)) {
 		beforeRows, afterRows := identifierSnapshotRowsOf(before, table), identifierSnapshotRowsOf(after, table)
 		lines := identifierAwaitAccessLines(read, identifierAccessLinesOwed(table, presented, beforeRows, afterRows), identifierAccessLineBound)
-		found := identifierOwnRequestRowChanges(table, beforeRows, afterRows, presented, lines, window, slices.Contains(caseTables, table))
-		if violations = append(violations, found...); table == "people" && len(found) == 0 {
-			drop = append(drop, table)
+		violations = append(violations, identifierOwnRequestRowChanges(table, beforeRows, afterRows, presented, lines, window, slices.Contains(caseTables, table))...)
+		if table == "people" {
+			refreshes = identifierSignInRefreshesOf(beforeRows, afterRows, presented, lines, window)
 		}
 	}
-	return violations, drop, changes
+	return violations, drop, changes, refreshes
 }
 
 // identifierCursorTables are the worker cursors judged on each side alone
@@ -2792,7 +2830,9 @@ func TestIdentifierEventHorizonRuleHoldsEachSideToItsOwnLog(t *testing.T) {
 // one that never does fails by the request's User-Agent (identifierAwaitAccessLines). A cookie
 // request's sign-in refresh of its own person's row inside the window passes; another person's row,
 // a column the refresh does not write, a confirmed_at outside the window, an ended membership and a
-// line that names no user fail, and a people table that did not change owes no access line. In a
+// line that names no user fail, and a people table that did not change owes no access line. The
+// rows whose change holds a passing refresh (identifierSignInRefreshesOf) are the caller's refreshed
+// row, with or without a column the refresh does not write beside it, and no other. In a
 // case whose compared set holds agent_tokens, a revoke beside the presented token's owed use and a
 // row the case's request added pass; the same revoke whose owed use is missing, and a use of a token
 // no request presented, fail, and so does the same revoke in a case whose set has no agent_tokens.
@@ -2904,20 +2944,25 @@ func TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation(t *testing.T) {
 			before, after map[string]map[string]any
 			lines         []identifierAccessLine
 			fails         bool
+			refreshes     []string
 		}{
-			{"the caller's row refreshed inside the window", lapsed, person(owner, "sealed-2", at(time.Second), nil), signedIn, false},
-			{"another person's row refreshed", person("grace@example.com", "sealed-1", at(-2*time.Hour), nil), person("grace@example.com", "sealed-2", at(time.Second), nil), signedIn, true},
-			{"a column the refresh does not write", lapsed, person(owner, "sealed-2", at(time.Second), "Ada"), signedIn, true},
-			{"a refresh stamped outside the window", lapsed, person(owner, "sealed-2", at(10*time.Second), nil), signedIn, true},
-			{"a membership ended rather than refreshed", lapsed, person(owner, nil, nil, nil), signedIn, true},
+			{"the caller's row refreshed inside the window", lapsed, person(owner, "sealed-2", at(time.Second), nil), signedIn, false, []string{owner}},
+			{"another person's row refreshed", person("grace@example.com", "sealed-1", at(-2*time.Hour), nil), person("grace@example.com", "sealed-2", at(time.Second), nil), signedIn, true, nil},
+			{"a column the refresh does not write", lapsed, person(owner, "sealed-2", at(time.Second), "Ada"), signedIn, true, []string{owner}},
+			{"a column the refresh does not write, with no refresh", lapsed, person(owner, "sealed-1", at(-2*time.Hour), "Ada"), signedIn, true, nil},
+			{"a refresh stamped outside the window", lapsed, person(owner, "sealed-2", at(10*time.Second), nil), signedIn, true, nil},
+			{"a membership ended rather than refreshed", lapsed, person(owner, nil, nil, nil), signedIn, true, nil},
 			{"a refresh whose request's line names no user", lapsed, person(owner, "sealed-2", at(time.Second), nil),
-				[]identifierAccessLine{{UserAgent: "idref-cookie", CallerKind: "anonymous"}}, true},
+				[]identifierAccessLine{{UserAgent: "idref-cookie", CallerKind: "anonymous"}}, true, nil},
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				lines := identifierAwaitAccessLines(func() []identifierAccessLine { return c.lines }, identifierAccessLinesOwed("people", cookie, c.before, c.after), time.Second)
 				got := identifierOwnRequestRowChanges("people", c.before, c.after, cookie, lines, window, false)
 				if c.fails != (len(got) > 0) {
 					t.Errorf("violations=%q, want fails=%t", got, c.fails)
+				}
+				if refreshes := identifierSignInRefreshesOf(c.before, c.after, cookie, lines, window); !slices.Equal(refreshes, c.refreshes) {
+					t.Errorf("refreshes=%q, want %q", refreshes, c.refreshes)
 				}
 				for _, violation := range got {
 					if strings.Contains(violation, "sealed-") {
@@ -3052,9 +3097,10 @@ func TestIdentifierFixtureRenewalPrecedesTheWindow(t *testing.T) {
 // event_horizon on this side alone pass and leave the delta; a lapsed hold's row moving and a safe
 // the side's log does not hold fail and stay in it; a dpop_proofs row of a jti no request presented
 // fails, and dpop_proofs never leaves the delta. A cookie request's sign-in refresh of its caller's
-// people row passes and leaves the delta, and a refresh of another person's row fails and stays; a
-// token revoke beside the presented token's owed use passes where the window's case compares
-// agent_tokens and fails where it does not, and agent_tokens never leaves the delta.
+// people row passes, stays in the delta and is named among the side's refreshes, and a refresh of
+// another person's row fails, stays and is named in none; a token revoke beside the presented
+// token's owed use passes where the window's case compares agent_tokens and fails where it does
+// not, and agent_tokens never leaves the delta.
 func TestIdentifierR4WindowJudgesEachSideAlone(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
@@ -3098,7 +3144,7 @@ func TestIdentifierR4WindowJudgesEachSideAlone(t *testing.T) {
 		}
 	}
 	unmoved := horizon(1, at(-time.Minute), at(-50*time.Second))
-	check := func(t *testing.T, before, after map[string][]map[string]any, presented []identifierPresentation, caseTables []string, accessLines string, fails bool, dropped, kept []string) {
+	check := func(t *testing.T, before, after map[string][]map[string]any, presented []identifierPresentation, caseTables []string, accessLines string, fails bool, dropped, kept, refreshed []string) {
 		database := "postgres://control/" + url.PathEscape(t.Name())
 		if accessLines != "" {
 			identifierRecordLaunch(database, func() string { return accessLines })
@@ -3108,7 +3154,10 @@ func TestIdentifierR4WindowJudgesEachSideAlone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		violations, drop, _ := identifierJudgeR4Window(database, beforeSnap, snapshot(start.Add(2*time.Second), after), beforeImages, nil, presented, start.Add(2*time.Second), caseTables)
+		violations, drop, _, refreshes := identifierJudgeR4Window(database, beforeSnap, snapshot(start.Add(2*time.Second), after), beforeImages, nil, presented, start.Add(2*time.Second), caseTables)
+		if !slices.Equal(refreshes, refreshed) {
+			t.Errorf("refreshes=%q, want %q", refreshes, refreshed)
+		}
 		if fails != (len(violations) > 0) {
 			t.Errorf("violations=%q, want fails=%t", violations, fails)
 		}
@@ -3143,7 +3192,7 @@ func TestIdentifierR4WindowJudgesEachSideAlone(t *testing.T) {
 			true, []string{"duty_holds", "event_horizon"}, []string{"dpop_proofs"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			check(t, c.before, c.after, presented, nil, "", c.fails, c.dropped, c.kept)
+			check(t, c.before, c.after, presented, nil, "", c.fails, c.dropped, c.kept, nil)
 		})
 	}
 
@@ -3166,20 +3215,21 @@ func TestIdentifierR4WindowJudgesEachSideAlone(t *testing.T) {
 		caseTables    []string
 		before, after map[string][]map[string]any
 		fails         bool
-		dropped, kept []string
+		kept          []string
+		refreshed     []string
 	}{
-		{"the caller's sign-in refresh passes and leaves the delta", nil, lapsed, withCredentials(owner, "sealed-2", at(time.Second), at(time.Second), nil),
-			false, []string{"people"}, []string{"agent_tokens"}},
-		{"another person's sign-in refresh fails and stays", nil,
+		{"the caller's sign-in refresh passes, stays and is named", nil, lapsed, withCredentials(owner, "sealed-2", at(time.Second), at(time.Second), nil),
+			false, []string{"people", "agent_tokens"}, []string{owner}},
+		{"another person's sign-in refresh fails, stays and is not named", nil,
 			withCredentials("grace@example.com", "sealed-1", at(-2*time.Hour), at(-5*time.Minute), nil), withCredentials("grace@example.com", "sealed-2", at(time.Second), at(time.Second), nil),
-			true, nil, []string{"people"}},
+			true, []string{"people"}, nil},
 		{"a revoke in a case that compares agent_tokens passes and stays", []string{"agent_tokens"}, lapsed, withCredentials(owner, "sealed-1", at(-2*time.Hour), at(time.Second), at(time.Second)),
-			false, nil, []string{"agent_tokens"}},
+			false, []string{"agent_tokens"}, nil},
 		{"the same revoke in a case that does not compare agent_tokens fails", nil, lapsed, withCredentials(owner, "sealed-1", at(-2*time.Hour), at(time.Second), at(time.Second)),
-			true, nil, []string{"agent_tokens"}},
+			true, []string{"agent_tokens"}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			check(t, c.before, c.after, credentials, c.caseTables, accessLines, c.fails, c.dropped, c.kept)
+			check(t, c.before, c.after, credentials, c.caseTables, accessLines, c.fails, nil, c.kept, c.refreshed)
 		})
 	}
 }
