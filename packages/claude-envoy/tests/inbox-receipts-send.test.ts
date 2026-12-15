@@ -755,15 +755,86 @@ test("a Send the bridge's transcript_unread line names gets one write receipt at
   }
 })
 
-/** Sends the person's Send, which the bridge holds undecided, then the bridge's transcript_unread
- *  line of it, on a receipts connection whose opening line reads that line, and waits for its
- *  acknowledgement, by which the cannot-tell reply is recorded; answers the Send's line. */
-async function unreadAtBridge(session: Pane, inbox: Bridge): Promise<Line> {
+// Beside a bridge that takes receipts the plugin syncs no row, so a Send's own row it recorded is
+// no durable write: only the bridge's synced take makes one. A bridge's transcript_unread of such a
+// Send, as the receipts line or as the answer to its line, gets the cannot-tell reply once, as for
+// a Send whose row the plugin has not seen, and the bridge's later settled line, sent once a sync
+// covers the row, posts the write receipt once.
+test("a held Send whose own row the plugin recorded gets the cannot-tell reply once at the bridge's transcript_unread line, and one write receipt at its later settled line", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+  const session = await pane(directory)
+  try {
+    await unreadAtBridge(session, inbox, (sent) => rowRecorded(session, directory, sent))
+    await inbox.settle()
+    await until("the write receipt", () =>
+      session.dispatchCalls.some(([call]) => call === "written"),
+    )
+    await attemptQuiet(inbox, 2)
+    await session.router().recover()
+    expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([
+      ["written", MESSAGE, 1],
+    ])
+    expect(session.replies).toEqual([CANNOT_TELL])
+  } finally {
+    await session.close()
+  }
+})
+
+test("a Send whose own row the plugin recorded before the bridge answered its line transcript_unread gets the cannot-tell reply once, and one write receipt at the bridge's later settled line", async () => {
+  const directory = scratch()
+  const answered = Promise.withResolvers<void>()
+  const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread", answered.promise)
+  const session = await pane(directory)
+  try {
+    const delivered = session.deliver(1)
+    const sent = await until("the Send's line", () => inbox.send())
+    await rowRecorded(session, directory, sent)
+    answered.resolve()
+    expect(await delivered).toBe("nak")
+    await until("the receipts connection of the watch", () => inbox.receipts[0])
+    await session.router().recover()
+    expect(session.replies).toEqual([CANNOT_TELL])
+    await inbox.settle()
+    await until("the write receipt", () =>
+      session.dispatchCalls.some(([call]) => call === "written"),
+    )
+    await attemptQuiet(inbox, 1)
+    await session.router().recover()
+    expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([
+      ["written", MESSAGE, 1],
+    ])
+    expect(session.replies).toEqual([CANNOT_TELL])
+  } finally {
+    await session.close()
+  }
+})
+
+/** Reports the Send's own row `sent` names live, and waits until the turn file saves its write. */
+async function rowRecorded(session: Pane, directory: string, sent: Line): Promise<void> {
+  session.router().observe(liveRow(sent.uuid))
+  await until("the Send's write saved", async () =>
+    (await readUserTurnState(userTurnStateFile(directory, SESSION))).receipt_states?.some(
+      ([key, status]) => key === KEY && status === "written",
+    ),
+  )
+}
+
+/** Sends the person's Send, which the bridge holds undecided, runs `before` with its line, then
+ *  writes the bridge's transcript_unread line of it, on a receipts connection whose opening line
+ *  reads that line, and waits for its acknowledgement, by which the cannot-tell reply is recorded;
+ *  answers the Send's line. */
+async function unreadAtBridge(
+  session: Pane,
+  inbox: Bridge,
+  before?: (sent: Line) => Promise<void>,
+): Promise<Line> {
   session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
   await until("the receipts connection", () => inbox.receipts[0])
   expect(inbox.lines.find((line) => line.kind === "receipts")?.reads).toEqual(["transcript_unread"])
   const sent = inbox.send()
   if (sent === undefined) throw new Error("the bridge has no line of the Send")
+  await before?.(sent)
   await inbox.unread()
   await until("the acknowledgement", () => inbox.lines.some((line) => line.kind === "ack"))
   expect(session.replies).toEqual([CANNOT_TELL])
