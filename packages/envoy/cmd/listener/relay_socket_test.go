@@ -420,8 +420,8 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 // whether the precondition was reached. Control: end taking the data writer's lock, or the watch
 // writing its ping in line; the connection stays open while the write is held.
 func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
-	// Not parallel: it requires the listener's stop to return within 2 s (relaySocketCloseGrace +
-	// 1 s) and the socket to drop within 2.2 s of a revoke.
+	// Not parallel: awaitControlWriteWaiting scans every goroutine for a blocked control write,
+	// and the stop and revoke rows each require the connection to close within their grace.
 	for _, row := range []struct {
 		name  string
 		close func(t *testing.T, rig *relaySocketRig, token string)

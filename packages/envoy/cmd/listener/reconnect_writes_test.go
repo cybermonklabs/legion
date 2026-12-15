@@ -545,8 +545,8 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 			t.Errorf("the relay logged %q with error %q, want it naming %q or the server's %q", message, failure, reconnectingReason, serverShutdown)
 		}
 	}
-	// A hand-over in the second outage can also observe a reconnect across its inbox drain.
-	// That warning must name the loss of a confirmed drain, rather than a buffer refusal.
+	// Check every answer failure in the second outage too. A hand-over there may also observe a
+	// reconnect across its inbox drain, but a failed return must still name the reconnect.
 	for _, record := range warnLinesNaming(logs[pulledBefore:], sessionID) {
 		message, _ := record["msg"].(string)
 		failure, _ := record["error"].(string)
