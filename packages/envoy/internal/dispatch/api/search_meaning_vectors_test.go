@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -226,24 +227,33 @@ func TestAVectorArmRanksByThePartitionsFullVector(t *testing.T) {
 	}
 }
 
-// staleCopies is how many live copies TestAStaleGraphEntryTakesNoPlaceInTheWalk puts nearer the
-// query than any readable window: more than the walk's depth (meaningVectorWalkDepth), so a walk
-// that counted them toward its limit would never reach a readable window.
-const staleCopies = meaningVectorWalkDepth + 100
+// staleWalkDepth is the walk depth TestAStaleGraphEntryTakesNoPlaceInTheWalk cuts the statement's
+// walks to, and staleCopies how many live copies it puts nearer the query than any readable
+// window: more than that depth, so a walk that counted them toward its limit would never reach a
+// readable window. The depth is cut because thousands of copies, enough to outnumber the walk's own
+// depth of 3,000 (meaningVectorWalkDepth), crowd the query's neighbourhood of the graph so densely
+// that pgvector's walk ends before it reaches the readable windows at all (near-duplicate vectors
+// exhaust the graph, as searchMeaningScan says; the store README's "what a stale entry can still
+// change"), whatever the re-check does.
+const (
+	staleWalkDepth = 20
+	staleCopies    = 100
+)
 
 // TestAStaleGraphEntryTakesNoPlaceInTheWalk holds the arms' re-check of each graph hit against its
-// live rows inside the walk: 3,100 copies of the windows of one comment, each nearer the query
-// than the world's comment and document, stay live in the walked partition after their owner moved
-// to another project ("moved") or was deleted ("deleted"), as they do until an owner repair. The
-// scoped vector statement runs with sorts off, as a partition of production's size plans it: this
-// test's partition is small enough that the planner would sort its windows exactly, and an exact
-// sort keeps a dropped window out of the limit by SQL alone, whatever the walk does. The test
-// holds the plan to reading rows through the partition's graph first. The statement's answer, its
-// hits in order, its total and its reachable count, equals its answer once those copies are
-// deleted and the partition vacuumed, so its graph holds no dead entry of them either, and holds
-// the world's comment and document. The controls are fault injections: without the owner-project
-// test or the deleted test in the walk the stale comment is answered, and with the owner-project
-// test moved above the walk's limit the copies fill the limit and the world's comment is not.
+// live rows inside the walk: 100 copies of the windows of one comment, each nearer the query than
+// the world's comment and document, stay live in the walked partition after their owner moved to
+// another project ("moved") or was deleted ("deleted"), as they do until an owner repair. The
+// scoped vector statement, its walks cut to a depth of 20 the copies outnumber (staleWalkDepth),
+// runs with sorts off, as a partition of production's size plans it: this test's partition is
+// small enough that the planner would sort its windows exactly, and an exact sort keeps a dropped
+// window out of the limit by SQL alone, whatever the walk does. The test holds the plan to reading
+// rows through the partition's graph first. The statement's answer, its hits in order, its total
+// and its reachable count, equals its answer once those copies are deleted and the partition
+// vacuumed, so its graph holds no dead entry of them either, and holds the world's comment and
+// document. The controls are fault injections: without the owner-project test or the deleted test
+// in the walk the stale comment is answered, and with the owner-project test moved above the
+// walk's limit the copies fill the limit and the world's comment is not.
 func TestAStaleGraphEntryTakesNoPlaceInTheWalk(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -264,12 +274,14 @@ func TestAStaleGraphEntryTakesNoPlaceInTheWalk(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Each copy's vector is at a cosine of 0.99 from the query (queryVector, the first axis),
-			// nearer than the world's comment and document at 0.95, each on an axis of its own so the
-			// graph holds no two equal prefixes.
+			// nearer than the world's comment and document at 0.95, and no two copies are equal: each
+			// leans on a pair of axes of its own within the prefix, one of a thousand and one of four.
+			// A graph of many equal vectors leaves some of them unreachable, and a walk that cannot
+			// reach a copy is not held to passing over it.
 			seedExec(t, w.database, "embed the stale comment's windows near the query",
 				`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 				 select 'comment_block', 'comment/' || $1 || '#s' || g, 'stale window', 'h' || g, 'h' || g,
-				        (select array_agg(case when d = 1 then 0.99 when d = 2 + g % 1000 then 0.14106736 else 0 end order by d)
+				        (select array_agg(case when d = 1 then 0.99 when d = 2 + g % 1000 then 0.1 when d = 1002 + g / 1000 then 0.0995 else 0 end order by d)
 				           from generate_series(1, 1536) d)::vector,
 				        $2, now()
 				   from generate_series(1, $3::int) g`, stale, w.embedder.Identity(), staleCopies)
@@ -282,7 +294,12 @@ func TestAStaleGraphEntryTakesNoPlaceInTheWalk(t *testing.T) {
 			graphs(t, w.database)
 			parameters := searchParameters{text: searchAtCutQuery, project: row.project, limit: searchDefaultLimit, viewer: everyProjectViewer}
 			arguments := append(presentMeaningArguments(t, ctx, w.database, parameters, queryVector(), w.embedder.Identity()), []string{row.project})
-			statement := parameters.kinds.statements().vectors.meaningScoped
+			full := parameters.kinds.statements().vectors.meaningScoped
+			depth := "limit " + strconv.Itoa(meaningVectorWalkDepth) + "\n"
+			if walks := strings.Count(full, depth); walks != 2 {
+				t.Fatalf("the statement holds %d walks of depth %d, want the document's and the comment's", walks, meaningVectorWalkDepth)
+			}
+			statement := strings.ReplaceAll(full, depth, "limit "+strconv.Itoa(staleWalkDepth)+"\n")
 			settings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local enable_sort = off")
 			index := "meaning_vectors_p_" + strings.ToLower(row.project) + "_hnsw"
 			var walked float64
