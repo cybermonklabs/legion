@@ -32,7 +32,8 @@ import (
 const ciLaneLoadEnv = "ENVOY_CI_LANE_LOAD"
 
 // todaysWorkflowJobRate is today's mean rate of workflow_job deliveries, a second: 7,518,671
-// deliveries per 72 hours in INFRA-8514's census model (topology's ciEventsModel).
+// deliveries per 72 hours in INFRA-8514's census model, as
+// dispatch://INFRA-7052/comment/6f32fb7a-38f8-4b67-b5c8-f10d91175e6e states it.
 const todaysWorkflowJobRate = 7_518_671.0 / (72 * 3600)
 
 // githubAnswerWait is how long GitHub waits for a webhook's answer before it counts the delivery

@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -60,37 +60,55 @@ func scraped(registry *metrics.Registry) string {
 	return rec.Body.String()
 }
 
-// A workflow_job delivery goes on the CI lane alone and is answered 200 whatever the lane
-// answers, counted under the lane's result: the GitHub lane and the CI record see nothing of it,
-// so a CI stream that refuses or fails never makes GitHub, or the redelivery sweep, send it again.
-func TestAWorkflowJobIsAnswered200AndCountedWhateverTheCILaneAnswers(t *testing.T) {
-	t.Parallel()
+// A workflow_job delivery goes on the CI lane alone, counted under the lane's result, and is
+// answered 2xx only when the CI events stream holds it at a positive sequence: stored, or a
+// duplicate of a copy the stream holds. A full stream is 503 with Retry-After and the full-stream
+// text; a refusal is 422; an acknowledgement with no sequence, a storage error, a timeout and no
+// stream answering are 503. Each delivery answered non-2xx logs a line naming its delivery id. The
+// GitHub lane and the CI record see nothing of any of them. Not parallel: it reads the package
+// log's output, which it redirects while it runs.
+func TestAWorkflowJobIs2xxOnlyWhenTheCIStreamHoldsItAtASequence(t *testing.T) {
+	var logged bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	closedStore := &nats.APIError{Code: 503, ErrorCode: 10077, Description: "store is closed"}
 	for _, row := range []struct {
-		result string
-		ack    bus.StoredAck
-		err    error
+		name, result string
+		ack          bus.StoredAck
+		err          error
+		status       int
 	}{
-		{"stored", bus.StoredAck{Sequence: 1}, nil},
-		{"duplicate", bus.StoredAck{Sequence: 1, Duplicate: true}, nil},
-		{"stored", bus.StoredAck{Sequence: 1, Duplicate: true, Resent: true}, nil},
-		{"full", bus.StoredAck{}, fmt.Errorf("%w: maximum bytes exceeded", bus.ErrCIStreamFull)},
-		{"refused", bus.StoredAck{}, fmt.Errorf("%w: 2 MiB past 1 MiB", bus.ErrTooLarge)},
-		{"failed", bus.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged, context.DeadlineExceeded)},
-		{"failed", bus.StoredAck{}, errors.New("nats: no response from stream")},
+		{"stored", "stored", bus.StoredAck{Sequence: 1}, nil, http.StatusOK},
+		{"duplicate", "duplicate", bus.StoredAck{Sequence: 1, Duplicate: true}, nil, http.StatusOK},
+		{"resent", "stored", bus.StoredAck{Sequence: 1, Duplicate: true, Resent: true}, nil, http.StatusOK},
+		{"no-sequence", "failed", bus.StoredAck{}, nil, http.StatusServiceUnavailable},
+		{"full", "full", bus.StoredAck{}, fmt.Errorf("%w: maximum bytes exceeded", bus.ErrCIStreamFull), http.StatusServiceUnavailable},
+		{"too-large", "refused", bus.StoredAck{}, fmt.Errorf("%w: 2 MiB past 1 MiB", bus.ErrTooLarge), http.StatusUnprocessableEntity},
+		{"timeout", "failed", bus.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged, context.DeadlineExceeded), http.StatusServiceUnavailable},
+		{"storage-error", "failed", bus.StoredAck{}, closedStore, http.StatusServiceUnavailable},
+		{"no-stream", "failed", bus.StoredAck{}, nats.ErrNoStreamResponse, http.StatusServiceUnavailable},
+		{"in-process", "duplicate", bus.StoredAck{}, fmt.Errorf("%w: in process", bus.ErrDuplicateInProcess), http.StatusServiceUnavailable},
 	} {
-		t.Run(row.result, func(t *testing.T) {
-			t.Parallel()
+		t.Run(row.name, func(t *testing.T) {
 			registry := metrics.New()
 			counted := registry.NewCounter("ci_lane", "test")
 			lane := &fakeLane{ack: row.ack, err: row.err}
 			publisher, recorder := &mockPublisher{}, &mockRecorder{}
 			handler := GitHubHandler("s", "@legion", "", publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil), WithCILane(lane, counted))
 			body := workflowJobBody("completed")
-			if rec := postWorkflowJob(handler, "d-"+row.result, body); rec.Code != http.StatusOK {
-				t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
+			rec := postWorkflowJob(handler, "d-"+row.name, body)
+			if rec.Code != row.status {
+				t.Fatalf("status = %d %q, want %d", rec.Code, rec.Body.String(), row.status)
 			}
-			if len(lane.handed) != 1 || lane.handed[0].Payload != string(body) || lane.handed[0].DedupeKey != "github.d-"+row.result {
-				t.Fatalf("the lane was handed %+v, want one envelope carrying the body under github.d-%s", lane.handed, row.result)
+			if retry := rec.Header().Get("Retry-After"); (row.result == "full") != (retry == "1") {
+				t.Errorf("Retry-After = %q; want 1 for a full stream alone", retry)
+			}
+			if row.result == "full" && !strings.HasPrefix(rec.Body.String(), StreamFullPrefix) {
+				t.Errorf("a full stream's answer reads %q, want it to open with %q", rec.Body.String(), StreamFullPrefix)
+			}
+			if len(lane.handed) != 1 || lane.handed[0].Payload != string(body) || lane.handed[0].DedupeKey != "github.d-"+row.name {
+				t.Fatalf("the lane was handed %+v, want one envelope carrying the body under github.d-%s", lane.handed, row.name)
 			}
 			if len(publisher.published) != 0 || len(recorder.calls) != 0 || len(recorder.suiteCalls) != 0 {
 				t.Fatalf("the GitHub lane published %d and the CI record took %d runs and %d suites, want none", len(publisher.published), len(recorder.calls), len(recorder.suiteCalls))
@@ -105,19 +123,22 @@ func TestAWorkflowJobIsAnswered200AndCountedWhateverTheCILaneAnswers(t *testing.
 					t.Errorf("the metrics read\n%s\nwant a line %s", text, line)
 				}
 			}
+			line := fmt.Sprintf("github ci lane %s delivery=%q", row.result, "d-"+row.name)
+			if logs := logged.String(); strings.Contains(logs, line) != (row.status != http.StatusOK) {
+				t.Errorf("the log reads\n%s\nwant a line opening %q exactly when the answer is not 2xx", logs, line)
+			}
 		})
 	}
 }
 
-// Without a CI lane the route publishes a workflow_job nowhere and answers it 200, as it does every
-// event it does not normalize; a workflow_job whose signature does not hold is refused 401 and
-// reaches no lane.
+// Without a CI lane the route stores no workflow_job, so it answers it 503 and publishes it
+// nowhere; a workflow_job whose signature does not hold is refused 401 and reaches no lane.
 func TestAWorkflowJobWithNoLaneOrNoSignatureReachesNoLane(t *testing.T) {
 	t.Parallel()
 	publisher := &mockPublisher{}
 	bare := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
-	if rec := postWorkflowJob(bare, "d-bare", workflowJobBody("queued")); rec.Code != http.StatusOK || len(publisher.published) != 0 {
-		t.Fatalf("with no lane: status %d and %d published, want 200 and none", rec.Code, len(publisher.published))
+	if rec := postWorkflowJob(bare, "d-bare", workflowJobBody("queued")); rec.Code != http.StatusServiceUnavailable || len(publisher.published) != 0 {
+		t.Fatalf("with no lane: status %d and %d published, want 503 and none", rec.Code, len(publisher.published))
 	}
 	lane := &fakeLane{}
 	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil), WithCILane(lane, nil))
@@ -153,9 +174,10 @@ func ciEventsStream(t *testing.T, js nats.JetStreamContext, limit int64) {
 
 // On a real server holding the notification stream and the table's CI events stream: a
 // workflow_job is stored on the CI stream once, under github.<delivery>, raw, and a resend of the
-// same delivery is a duplicate; once the CI stream is full the route counts each refusal and still
-// answers 200, the CI stream keeps every message it held, and the notification stream still
-// stores a push. With no CI stream at all a workflow_job is counted failed and answered 200.
+// same delivery is a duplicate; once the CI stream is full (the negative control of c-ci-queue)
+// the route answers each workflow_job 503 with Retry-After and counts it full, the CI stream keeps
+// every message it held, and the notification stream still stores a push. With no CI stream at
+// all a workflow_job is answered 503 and counted failed.
 func TestTheCILaneStoresEachWorkflowJobOnItsOwnStreamAndAFullOneRefusesNothingElse(t *testing.T) {
 	t.Parallel()
 	client, err := connectOwningStream(t, []string{testnats.URL(t)}, bus.WithStreamMaxBytes(1<<20))
@@ -193,8 +215,9 @@ func TestTheCILaneStoresEachWorkflowJobOnItsOwnStreamAndAFullOneRefusesNothingEl
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec := postWorkflowJob(handler, "d-full", workflowJobBody("completed")); rec.Code != http.StatusOK {
-		t.Fatalf("into the full CI stream: status = %d %q, want 200", rec.Code, rec.Body.String())
+	full := postWorkflowJob(handler, "d-full", workflowJobBody("completed"))
+	if full.Code != http.StatusServiceUnavailable || full.Header().Get("Retry-After") != "1" || !strings.HasPrefix(full.Body.String(), StreamFullPrefix) {
+		t.Fatalf("into the full CI stream: status = %d, Retry-After %q, body %q; want 503, 1 and the full-stream text", full.Code, full.Header().Get("Retry-After"), full.Body.String())
 	}
 	after, err := js.StreamInfo(topology.CIEventsStream)
 	if err != nil {
@@ -226,8 +249,8 @@ func TestTheCILaneStoresEachWorkflowJobOnItsOwnStreamAndAFullOneRefusesNothingEl
 	if err := js.DeleteStream(topology.CIEventsStream); err != nil {
 		t.Fatal(err)
 	}
-	if rec := postWorkflowJob(handler, "d-no-stream", body); rec.Code != http.StatusOK {
-		t.Fatalf("with no CI stream: status = %d %q, want 200", rec.Code, rec.Body.String())
+	if rec := postWorkflowJob(handler, "d-no-stream", body); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("with no CI stream: status = %d %q, want 503", rec.Code, rec.Body.String())
 	}
 	if text := scraped(registry); !strings.Contains(text, `ci_lane{result="failed"} 1`) {
 		t.Errorf("the metrics read\n%s\nwant the workflow_job with no CI stream counted failed", text)

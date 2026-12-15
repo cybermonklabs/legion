@@ -103,8 +103,9 @@ var (
 // or a repository's, so the webhook that delivered it cannot say whose suite it is. Each handler
 // remembers the failed deliveries it has logged (failedDeliveries).
 //
-// A workflow_job delivery goes on the CI lane alone (WithCILane), and is answered 200 whatever the
-// lane answers: it records no CI observation and publishes no envelope on GitHub's lane.
+// A workflow_job delivery goes on the CI lane alone (WithCILane) and is answered 2xx only once the
+// CI events stream holds it (publishCILane): it records no CI observation and publishes no
+// envelope on GitHub's lane.
 func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget, opts ...GitHubOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
 	options := githubHandlerOptions(opts)

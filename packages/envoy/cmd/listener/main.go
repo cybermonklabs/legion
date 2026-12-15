@@ -1706,7 +1706,7 @@ func main() {
 	webhookGate, v1Gate := newStartingGate("webhook", logger), newStartingGate("v1", logger)
 	hooks := webhookRoutes(webhookCfg,
 		met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"),
-		met.NewCounter(webhookCILaneMetric, "GitHub workflow_job deliveries the webhook route published on the CI lane, ENVOY_CI_EVENTS, by result: stored, duplicate, full (the stream refused it at its byte limit), refused (too large) or failed; each is answered 200"))
+		met.NewCounter(webhookCILaneMetric, "GitHub workflow_job deliveries the webhook route published on the CI lane, ENVOY_CI_EVENTS, by result: stored (answered 200), duplicate (answered 200, or 503 while an earlier copy under the same id is still being stored), full (the stream refused it at its byte limit; answered 503), refused (too large; answered 422) or failed (answered 503)"))
 	for _, hook := range hooks {
 		mux.Handle(hook.path, webhookGate)
 	}

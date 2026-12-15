@@ -153,9 +153,10 @@ var listenerPublish = slices.Concat(listenerBasePublish, sessionConsumerPublish,
 var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles"}
 
 // listenerDeny is the publish deny of every set built on the base grant: Dispatch's lane, which
-// Dispatch's user alone publishes, and GitHub's lane, which the user of the listener that receives
-// GitHub's webhook alone publishes. Each of those two sets takes its own lane off.
-var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>"}
+// Dispatch's user alone publishes, and GitHub's lane and the CI lane, which the user of the
+// listener that receives GitHub's webhook alone publishes. Each of those sets takes its own lanes
+// off.
+var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}
 
 func TestListenerPermissions(t *testing.T) {
 	t.Parallel()
@@ -396,7 +397,7 @@ func TestDispatchPermissions(t *testing.T) {
 		"dispatch.rooms.>",
 	)
 	want := core.Permissions{
-		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.github.>", "notifications.envoy.resume.>"}},
+		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.github.>", "notifications.ci.>", "notifications.envoy.resume.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...),
 			"agentstream.*.frames",
 			"dispatch.rooms.>",
@@ -542,7 +543,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	dispatch.Subscribe.Allow[0] = "edited"
 	again := core.DispatchPermissions("example-host-a")
 	require.Equal(t, "notifications.>", again.Publish.Allow[0])
-	require.Equal(t, []string{"notifications.github.>", "notifications.envoy.resume.>"}, again.Publish.Deny)
+	require.Equal(t, []string{"notifications.github.>", "notifications.ci.>", "notifications.envoy.resume.>"}, again.Publish.Deny)
 	require.Equal(t, "_INBOX.>", again.Subscribe.Allow[0])
 	listenerHost := core.ListenerHostPermissions("example-host-a")
 	listenerHost.Publish.Allow[0] = "edited"

@@ -102,10 +102,10 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 //     the whole bucket; a user that holds the bucket's writes can already delete or roll up every
 //     key of it, so neither removes a record that user could not.
 //
-// The publish deny names Dispatch's lane and GitHub's lane (dispatchLane, githubLane), on which
-// one user alone publishes directly each; the comment on dispatchLane says what the deny does not
-// stop. Each call builds the deny afresh, so a grant that takes one lane off (publishing) changes
-// no other call's.
+// The publish deny names Dispatch's lane, GitHub's lane and the CI lane (dispatchLane, githubLane,
+// ciLane), on which one user alone publishes directly each; the comment on dispatchLane says what
+// the deny does not stop. Each call builds the deny afresh, so a grant that takes a lane off
+// (publishing) changes no other call's.
 //
 // Subscribe: reply inboxes, then the role lanes in the machine's queue group (bus.ListenerQueue),
 // which a listener of an earlier release subscribes in, and in the queue group every listener
@@ -143,7 +143,7 @@ func listenerGrant(machineID string) Permissions {
 			contracts.RoleTopicPrefix + "> " + bus.ListenerQueue(machineID),
 			contracts.RoleTopicPrefix + "> " + bus.RoleLaneQueue,
 		},
-		PublishDeny: []string{dispatchLane, githubLane},
+		PublishDeny: []string{dispatchLane, githubLane, ciLane},
 	}
 }
 
@@ -334,10 +334,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 //
-// Its publish deny is Listener's: Dispatch's lane and GitHub's lane (dispatchLane, githubLane).
-// An edge listener publishes neither lane, and only Dispatch's user and the webhook listener's
-// take a lane off. Its publish list names neither lane, so the deny refuses nothing that list
-// admits today. It keeps both lanes refused if the list grows.
+// Its publish deny is Listener's: Dispatch's lane, GitHub's lane and the CI lane (dispatchLane,
+// githubLane, ciLane). An edge listener publishes none of them, and only Dispatch's user and the
+// webhook listener's take a lane off. Its publish list names none of them, so the deny refuses
+// nothing that list admits today. It keeps each lane refused if the list grows.
 //
 // Subscribe: its own machine's inbox prefix (EdgeInboxPrefix) in place of every reply inbox, so
 // the server delivers it no other client's replies; every session's relay subject
@@ -666,9 +666,9 @@ func DispatchDurables() []string {
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) taken off, so this
 // set still allows that lane: envoy-dispatch's outbox publishes every event there as this user. It
-// still denies GitHub's lane, which Dispatch never publishes: its redelivery sweep asks GitHub to
-// send a missed delivery to the webhook listener again. It also denies the listener's resume lane
-// (resumeLane).
+// still denies GitHub's lane and the CI lane, which Dispatch never publishes: its redelivery sweep
+// asks GitHub to send a missed delivery to the webhook listener again. It also denies the
+// listener's resume lane (resumeLane).
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
 // takeover lane (bus.TakeoverSubjectPrefix), and every wake subject (bus.IsLegionWakeSubject),
@@ -838,10 +838,10 @@ func Daemon() Permissions {
 // shares takes ListenerHost instead, which holds those calls beside the same notifications.>
 // subscribe. The publish direction keeps the listener grant's deny too, joined with the session's
 // as the allows are, so no session on a host and no listener connecting as a host user may publish
-// directly on Dispatch's lane or GitHub's. A session on a host can still have a message stored
-// under either lane: this set keeps the stream's update, and a stream update that adds a subject
-// transform stores its publish there. The comment on dispatchLane says which grants hold that
-// update and what closes the gap.
+// directly on Dispatch's lane, GitHub's or the CI lane. A session on a host can still have a
+// message stored under Dispatch's lane or GitHub's: this set keeps the stream's update, and a
+// stream update that adds a subject transform stores its publish there. The comment on
+// dispatchLane says which grants hold that update and what closes the gap.
 //
 // That subscribe is this set's own, not one it takes from the session's: SessionPattern holds it
 // no longer. It is the reach the sessions sharing a host user already have - one user is one

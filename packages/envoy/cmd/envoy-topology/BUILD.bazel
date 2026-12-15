@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "envoy-topology_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/envoy-topology",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/envoy/internal/topology/command"],
+)
+
+go_binary(
+    name = "envoy-topology",
+    embed = [":envoy-topology_lib"],
+    visibility = ["//visibility:public"],
+)

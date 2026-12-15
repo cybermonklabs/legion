@@ -77,6 +77,15 @@ func BodyTooLarge(limit int64) string {
 	return fmt.Sprintf("body too large: the limit is %d bytes (%d MiB)", limit, limit>>20)
 }
 
+// StreamFullPrefix opens the body of every answer the listener gives a delivery, send or publish
+// the stream refused because it holds its byte limit (bus.ErrStreamFull, bus.ErrCIStreamFull),
+// so one string matches in a test and in a deployed log filter: the CI lane's 503 and the /v1
+// routes' (cmd/listener's streamFullPrefix). It is deliberately not "the message bus did not
+// answer": the bus answered, that the stream is full, so an operator looks at the stream's size
+// rather than for an outage. Unlike a denial it is worth retrying: the stream takes the same
+// message once age or an operator has made room.
+const StreamFullPrefix = "envoy: the message bus refused the message because its stream is full"
+
 // deliveryFailed answers a delivery whose envelope the listener did not publish, and logs
 // `<action> refused`, `<action> in process` or `<action> failed` (failureOutcome). A Slack
 // delivery logs it on every attempt; a GitHub delivery logs it once (failedDeliveries).

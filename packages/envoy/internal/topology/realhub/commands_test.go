@@ -178,9 +178,10 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, []string{"notifications.ci.>"}, got.Subjects, "subjects")
 			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
 			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
-			require.Equal(t, 6*time.Hour, got.MaxAge, "age limit")
+			require.Equal(t, 72*time.Hour, got.MaxAge, "age limit")
 			require.Equal(t, 2*time.Minute, got.Duplicates, "duplicate window")
 			require.Equal(t, int64(79_171_682_304), got.MaxBytes, "byte limit")
+			require.Equal(t, "envoy-ci-events-1", got.Metadata["envoy_stream_id"], "metadata envoy_stream_id")
 		}},
 	}
 	var names []string

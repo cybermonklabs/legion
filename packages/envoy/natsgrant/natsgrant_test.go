@@ -915,8 +915,8 @@ func edge(t *testing.T, machineID string, projects ...string) natsgrant.Permissi
 }
 
 // The edge listener's grant is the golden, element for element and in order. Its publish deny is
-// the listener's, Dispatch's lane and GitHub's lane (check l5 of dispatch://INFRA-3589), and it has
-// no subscribe deny.
+// the listener's, Dispatch's lane, GitHub's lane and the CI lane (check l5 of
+// dispatch://INFRA-3589), and it has no subscribe deny.
 func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 	var golden edgeGolden
 	readJSON(t, "testdata/edge.golden.json", &golden)
@@ -924,7 +924,7 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 	require.Equal(t, []string{"PRIV"}, golden.Projects)
 	grant := edge(t, golden.MachineID, golden.Projects...)
 	requireSet(t, set{Publish: golden.Publish, Subscribe: golden.Subscribe}, grant, "Edge("+strconv.Quote(golden.MachineID)+", "+strings.Join(golden.Projects, ",")+")")
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>"}, golden.PublishDeny)
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, golden.PublishDeny)
 	require.Equal(t, golden.PublishDeny, grant.PublishDeny)
 	require.Empty(t, grant.SubscribeDeny)
 }

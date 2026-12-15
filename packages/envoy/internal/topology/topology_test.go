@@ -1503,7 +1503,7 @@ func (h *hub) consumersOn(t *testing.T, stream string) []string {
 }
 
 // In the fresh consumer-name mode Dispatch makes its durable under a fresh name, so the apply on an
-// empty hub makes the four stores and no consumer, and returns exactly the four; Check then owes
+// empty hub makes the five stores and no consumer, and returns exactly the five; Check then owes
 // the durable to Dispatch on one line and counts no difference.
 func TestApplyMakesNoDurableInTheFreshMode(t *testing.T) {
 	t.Parallel()
@@ -1517,9 +1517,10 @@ func TestApplyMakesNoDurableInTheFreshMode(t *testing.T) {
 		{Stream: "KV_envoy_listener"},
 		{Stream: "ENVOY_MEASURE"},
 		{Stream: "KV_legion_tasks"},
+		{Stream: "ENVOY_CI_EVENTS"},
 	}
 	if !slices.Equal(changes, want) {
-		t.Fatalf("the fresh-mode apply returned %v, want exactly the four stores %v", changes, want)
+		t.Fatalf("the fresh-mode apply returned %v, want exactly the five stores %v", changes, want)
 	}
 	h.settle(t, withoutConsumers(topology.Declared()))
 	if consumers := h.consumersOn(t, topology.CIRevisionsStream); len(consumers) > 0 {

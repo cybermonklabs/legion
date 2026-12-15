@@ -5039,7 +5039,9 @@ flag and this section.
 ## `envoy-infra topology`
 
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
-existing stores with their declared settings.
+existing stores with their declared settings. The envoy image carries the same command as
+`envoy-topology` (`envoy-topology apply`, `envoy-topology check`, the same flags), which the
+hub's provisioning Job runs.
 The table contains `ENVOY_CI_REVISIONS`, its pull durable `dispatch-ci-revisions`, the bucket
 `envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and `ENVOY_CI_EVENTS`.
 The revisions stream uses interest retention, file storage, three replicas and discard new.
@@ -5050,10 +5052,16 @@ when no consumer wants it.
 delivery there, raw, on `notifications.ci.<owner>.<repo>.workflow_job`.
 It captures `notifications.ci.>` alone, keeps limits retention, file storage and three replicas,
 and discards new, so a full CI stream refuses CI events and nothing else.
-Its age is 6 hours and its duplicate window 2 minutes, and its byte limit holds ten times the
-modelled workflow_job bytes of that age at 70% (`topology` package, `ciEventsMaxBytes`).
-It must exist before the webhook listener takes `workflow_job`: until it does, the route counts
-each delivery `failed` and answers 200.
+Its age is 72 hours, so a restore of the event store from its nightly backup, a missed night
+included, replays from it, and its duplicate window is 2 minutes. Its byte limit, 75,504 MiB, is
+a stand-in: the combined load proof (INFRA-3663's plan, "GitHub events and recovery", items 4 and
+7) sets it at ten times the measured stored bytes per replica with 30% free, and the stream is
+not provisioned before that proof (`topology` package, `ciEventsMaxBytes`). It declares its
+identity, `envoy_stream_id: envoy-ci-events-1`, which the event store keys its rows by.
+It must exist before the webhook listener takes `workflow_job`: the route answers a delivery 2xx
+only once this stream holds it at a sequence. Until the stream exists, and while it is full, the
+route answers each delivery 503, counts it, and logs its delivery id. GitHub does not send a
+failed delivery again by itself, so such a delivery is lost unless someone asks GitHub for it.
 
 ```sh
 envoy-infra topology apply --servers nats://hub.internal.example:4222 \
@@ -6030,8 +6038,8 @@ and no other machine's.
 The auth service's per-session credentials, which give each session a NATS user of its own, are what narrow
 that reach; nothing here can, since one user serves every session on the host.
 
-Its publish deny names the two lanes of `notifications.>` that one user alone publishes, so the
-server refuses both to every other set built on these entries:
+Its publish deny names the three lanes of `notifications.>` that one user alone publishes, so the
+server refuses each to every other set built on these entries:
 
 - `notifications.dispatch.>`, Dispatch's lane. Only Dispatch's user publishes it: `envoy-dispatch`'s
   outbox publishes every issue, document and project event there. `DispatchPermissions` takes
@@ -6041,14 +6049,19 @@ server refuses both to every other set built on these entries:
   event there. `WebhookListenerHostPermissions` takes this lane off its deny, and so does the auth
   service's `webhook-listener` kind (`natsgrant.WebhookListener`). Its `listener` kind keeps the
   deny.
+- `notifications.ci.>`, the CI lane. Only the same user publishes it: that listener's webhook route
+  publishes each GitHub `workflow_job` delivery there, raw, on `ENVOY_CI_EVENTS`.
+  `WebhookListenerHostPermissions` and the `webhook-listener` kind take it off their deny with
+  GitHub's lane.
 
 The Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
-deciding review from an event on GitHub's lane. The deny refuses a direct publish on either lane by
-a session on a host. A caller of a listener's `/v1/messages/publish` publishes with the listener's
-user, so the deny covers that caller too, except on the two listeners whose user publishes the
-lane: the listener beside `envoy-dispatch`, which shares Dispatch's user, and the webhook listener.
-No grant can refuse that caller there, so the route refuses a topic under `notifications.dispatch.`
-or `notifications.github.` on every listener: it answers `400` naming the lane and publishes
+deciding review from an event on GitHub's lane; the event store reads a `workflow_job` on the CI
+lane as GitHub's. The deny refuses a direct publish on each lane by a session on a host. A caller
+of a listener's `/v1/messages/publish` publishes with the listener's user, so the deny covers that
+caller too, except on the two listeners whose user publishes the lane: the listener beside
+`envoy-dispatch`, which shares Dispatch's user, and the webhook listener. No grant can refuse that
+caller there, so the route refuses a topic under `notifications.dispatch.`, `notifications.github.`
+or `notifications.ci.` on every listener: it answers `400` naming the lane and publishes
 nothing. No grant reads an envelope's `source` either, and a session shows a message under source
 `dispatch` or `github` as that publisher's own, so the listener's routes refuse those sources on
 every topic: `/v1/messages/publish` answers `400` naming `source`, but for two publishes under
@@ -6155,9 +6168,10 @@ left out, then each of the session's the base lacks, and `notifications.>`
 itself, which keeps a shared host user's sessions at today's reach until the auth service's
 per-session credentials;
 a listener connecting as this user can give its sessions no consumer, so it refuses their
-registrations `no_grant`. Its publish direction keeps the base entries' deny of Dispatch's lane
-and GitHub's lane, so no session on the host publishes directly on either. A session on the host
-can still have a message stored under either lane, by a stream update that adds a subject
+registrations `no_grant`. Its publish direction keeps the base entries' deny of Dispatch's lane,
+GitHub's lane and the CI lane, so no session on the host publishes directly on any of them. A
+session on the host can still have a message stored under Dispatch's lane or GitHub's, by a
+stream update that adds a subject
 transform, until the host's sessions connect through the auth service (see the base entries'
 deny above). A
 `gcp:NatsHub` user with `machineId` holds it, and a hub's own `listener` holds
@@ -6187,12 +6201,13 @@ subscribe stays rather than being dropped because a change to a set rewrites eve
 authorization, which replaces a VM hub's instance and reaches a clustered hub only as a live
 reload. This repository's listener runs under this set against the real servers below: it answers
 a registration `consumer` and relays a send on the session's relay subject, with no refusal. It
-keeps the base entries' deny of Dispatch's lane and GitHub's lane.
+keeps the base entries' deny of Dispatch's lane, GitHub's lane and the CI lane.
 
 `WebhookListenerHostPermissions(machineID)` is the grant of the user of the listener that
 receives GitHub's webhook, whose `ENVOY_WEBHOOKS` names `github`: `ListenerHostPermissions(machineID)`
-with GitHub's lane, `notifications.github.>`, taken off its publish deny. It still denies
-Dispatch's lane. A `gcp:NatsHub` user with `listenerMachineId` and `githubWebhook: true` holds it.
+with GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, taken off its
+publish deny. It still denies Dispatch's lane. A `gcp:NatsHub` user with `listenerMachineId` and
+`githubWebhook: true` holds it.
 The auth service answers such a listener, listed as a `webhook-listener` entry of
 `BROKER_NATS_SERVICES`, with the same grant in its `ListenerPermissions` form,
 `natsgrant.WebhookListener`. A listener that receives GitHub's webhook under any other set or
@@ -6202,10 +6217,10 @@ alike.
 `EdgePermissions(machineID, projects)` is the grant of an edge listener's own NATS user: the
 listener that serves the sessions of an outside person's projects (`ENVOY_EDGE_PROJECTS`), which no
 session and no other listener shares. It is `ListenerPermissions(machineID)` with these changes and
-no other, its publish deny included: it denies Dispatch's lane and GitHub's lane, as every set
-built on the listener grant does, since an edge listener publishes neither. Its publish list names
-neither lane, so the deny refuses nothing that list admits today; it keeps both lanes refused if
-the list grows.
+no other, its publish deny included: it denies Dispatch's lane, GitHub's lane and the CI lane, as
+every set built on the listener grant does, since an edge listener publishes none of them. Its
+publish list names none of them, so the deny refuses nothing that list admits today; it keeps each
+lane refused if the list grows.
 It holds none of the subjects of the listener state bucket `envoy_listener` or of the last-seen
 bucket `envoy_last_seen`, which `ListenerPermissions` holds.
 It refuses a machine id that holds a wildcard, white space, a control character or
@@ -6444,8 +6459,9 @@ holds it. No session shares the user, so it holds none of `SessionPermissions`: 
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, taken
 off, so it still publishes that lane: `envoy-dispatch` publishes every event there. It still
-denies GitHub's lane: Dispatch publishes nothing there, and its redelivery sweep asks GitHub to
-send a missed delivery to the webhook listener again. It also denies the listener's resume lane,
+denies GitHub's lane and the CI lane: Dispatch publishes nothing there, and its redelivery sweep
+asks GitHub to send a missed delivery to the webhook listener again. It also denies the listener's
+resume lane,
 `notifications.envoy.resume.>`, which holds each session's resume record: the floor its consumer
 starts again at. Only a listener that holds the session consumers' calls writes a record
 (`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A

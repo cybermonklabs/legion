@@ -440,13 +440,13 @@ func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 		publish := renderedPublish(t, fileOf(t, doc, "/etc/nats/nats-server.conf"), keyD)
 		require.Contains(t, publish.Allow, "notifications.>")
 		require.Equal(t, []string{"notifications.dispatch.>"}, publish.Deny,
-			"the webhook listener's user may publish notifications.github.>, and not Dispatch's lane")
+			"the webhook listener's user may publish notifications.github.> and notifications.ci.>, and not Dispatch's lane")
 	})
 	t.Run("unset beside listenerMachineId", func(t *testing.T) {
 		doc, _, err := gcp.CloudConfigOf(exampleArgs())
 		require.NoError(t, err)
 		publish := renderedPublish(t, fileOf(t, doc, "/etc/nats/nats-server.conf"), keyD)
-		require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>"}, publish.Deny)
+		require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, publish.Deny)
 	})
 }
 

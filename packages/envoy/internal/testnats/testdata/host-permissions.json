@@ -95,7 +95,8 @@
     ],
     "deny": [
       "notifications.dispatch.>",
-      "notifications.github.>"
+      "notifications.github.>",
+      "notifications.ci.>"
     ]
   },
   "subscribe": {

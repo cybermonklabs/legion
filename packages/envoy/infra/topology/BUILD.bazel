@@ -5,15 +5,7 @@ go_library(
     srcs = ["command.go"],
     importpath = "github.com/sjawhar/envoy/infra/topology",
     visibility = ["//visibility:public"],
-    deps = [
-        "//packages/envoy/infra/core",
-        "//packages/envoy/internal/redact",
-        "//packages/envoy/internal/topology",
-        "//packages/envoy/natscred",
-        "//packages/envoy/natsgrant",
-        "//packages/envoy/topology",
-        "@com_github_nats_io_nats_go//:nats_go",
-    ],
+    deps = ["//packages/envoy/internal/topology/command"],
 )
 
 go_test(

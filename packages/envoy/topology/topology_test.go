@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/legiontasks"
@@ -26,8 +27,8 @@ import (
 // rounded up to 48,424 MiB.
 const revisionsMaxBytes = 50_776_244_224
 
-// ciEventsMaxBytes is the CI events stream's byte limit, 75,504 MiB
-// (TestTheCIEventsLimitHoldsTenTimesTheModelledWorkflowJobsOverItsAge).
+// ciEventsMaxBytes is the CI events stream's byte limit until the load proof sets it, 75,504 MiB
+// (TestTheCIEventsLimitAwaitsTheLoadProofAndHoldsTodaysAge).
 const ciEventsMaxBytes = 79_171_682_304
 
 // inputsOfNone is the value of envoy.topology.inputs for an apply that takes no inputs: "sha256:"
@@ -127,9 +128,10 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndOneDurable(t *testing.T) {
 		{"ENVOY_CI_EVENTS storage", ciEvents.Storage, nats.FileStorage},
 		{"ENVOY_CI_EVENTS replicas", ciEvents.Replicas, 3},
 		{"ENVOY_CI_EVENTS discard", ciEvents.Discard, nats.DiscardNew},
-		{"ENVOY_CI_EVENTS age", ciEvents.MaxAge, 6 * time.Hour},
+		{"ENVOY_CI_EVENTS age", ciEvents.MaxAge, 72 * time.Hour},
 		{"ENVOY_CI_EVENTS duplicate window", ciEvents.Duplicates, 2 * time.Minute},
 		{"ENVOY_CI_EVENTS byte limit", ciEvents.MaxBytes, int64(ciEventsMaxBytes)},
+		{"ENVOY_CI_EVENTS metadata", ciEvents.Metadata, map[string]string{consumernames.StreamIdentityMetadataKey: "envoy-ci-events-1"}},
 	} {
 		if !reflect.DeepEqual(row.got, row.want) {
 			t.Errorf("%s = %v, want %v", row.field, row.got, row.want)
@@ -284,7 +286,8 @@ func TestTheCIEventsSubjectsAreTheCILaneAloneAndNoOtherStreams(t *testing.T) {
 }
 
 // modelledWorkflowJobBytes72h is the raw bytes of workflow_job deliveries per 72 hours at today's
-// demand in INFRA-8514's census model (topology's ciEventsModel).
+// demand in INFRA-8514's census model, as dispatch://INFRA-7052/comment/6f32fb7a-38f8-4b67-b5c8-f10d91175e6e
+// states it.
 const modelledWorkflowJobBytes72h = 58_201_874_522
 
 // storedPerRawByte is what the CI lane stores of the four recorded workflow_job examples, each
@@ -322,36 +325,30 @@ func storedPerRawByte(t *testing.T) *big.Rat {
 	return big.NewRat(storedTotal, rawTotal)
 }
 
-// ceilMiB is bytes rounded up to a whole MiB, in bytes.
-func ceilMiB(bytes *big.Rat) int64 {
-	mib := new(big.Rat).Quo(bytes, big.NewRat(1<<20, 1))
-	whole := new(big.Int).Quo(mib.Num(), mib.Denom())
-	if new(big.Int).Mul(whole, mib.Denom()).Cmp(mib.Num()) != 0 {
-		whole.Add(whole, big.NewInt(1))
-	}
-	return whole.Int64() << 20
-}
-
-// The CI events stream's byte limit is ten times the model's raw workflow_job bytes over the
-// stream's age, as the CI lane stores them, filling 70% of it, rounded up to a MiB: so an envelope
-// that grows, or an age that changes, fails this until the limit follows. One sized for one time
-// the model is another value, so the comparison tells them apart.
-func TestTheCIEventsLimitHoldsTenTimesTheModelledWorkflowJobsOverItsAge(t *testing.T) {
+// The CI events stream's byte limit waits for the combined load proof (INFRA-3663's plan, "GitHub
+// events and recovery", items 4 and 7), which sets it at ten times the measured stored bytes with
+// 30% free, and the row names that proof as its source. Until then the limit must still hold
+// today's modelled 72 hours of workflow_job as the CI lane stores them, so the stream does not
+// refuse at today's rate within its age. The test logs the model's ten-times estimate per replica,
+// the figure the proof's measurement replaces.
+func TestTheCIEventsLimitAwaitsTheLoadProofAndHoldsTodaysAge(t *testing.T) {
 	t.Parallel()
-	row := rowNamed(t, topology.CIEventsStream).Stream
+	store := rowNamed(t, topology.CIEventsStream)
+	row := store.Stream
+	if !strings.Contains(store.Source, `"GitHub events and recovery", items 4 and 7`) {
+		t.Errorf("the row's source %q does not name the load proof that sets its byte limit", store.Source)
+	}
 	ratio := storedPerRawByte(t)
-	limitAt := func(times int64) int64 {
+	stored := func(times int64) *big.Rat {
 		bytes := new(big.Rat).SetInt64(modelledWorkflowJobBytes72h * times)
 		bytes.Mul(bytes, big.NewRat(int64(row.MaxAge), int64(72*time.Hour)))
-		bytes.Mul(bytes, ratio)
-		return ceilMiB(bytes.Quo(bytes, big.NewRat(7, 10)))
+		return bytes.Mul(bytes, ratio)
 	}
-	if want := limitAt(10); row.MaxBytes != want {
-		t.Fatalf("ENVOY_CI_EVENTS declares a byte limit of %d bytes, want ten times the model's %d bytes per 72 hours over its %s age, stored at %s bytes per byte of body, ÷ 0.7, rounded up to a MiB: %d bytes (%d MiB)", row.MaxBytes, int64(modelledWorkflowJobBytes72h), row.MaxAge, ratio.FloatString(4), want, want>>20)
+	if today := stored(1); today.Cmp(new(big.Rat).SetInt64(row.MaxBytes)) >= 0 {
+		t.Errorf("at today's modelled rate the %s age stores %s bytes, not under the %d-byte limit", row.MaxAge, today.FloatString(0), row.MaxBytes)
 	}
-	if once := limitAt(1); once == row.MaxBytes {
-		t.Fatalf("a limit sized at one time the model is %d bytes, the declared one too: the comparison cannot tell them apart", once)
-	}
+	tenfold := new(big.Rat).Quo(stored(10), big.NewRat(7, 10))
+	t.Logf("the model's estimate at ten times over %s with 30%% free: %s bytes per replica; the load proof replaces it with measured bytes", row.MaxAge, tenfold.FloatString(0))
 	if row.Duplicates >= row.MaxAge {
 		t.Errorf("the duplicate window %s is not shorter than the age %s: each id of the window costs each server heap", row.Duplicates, row.MaxAge)
 	}

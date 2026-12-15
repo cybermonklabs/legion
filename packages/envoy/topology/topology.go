@@ -84,31 +84,46 @@ const revisionsMaxBytes = 48_424 << 20
 // require a limit.
 const measureMaxBytes = 1 << 20
 
-// ciEventsMaxAge is CIEventsStream's age. The event store's writer reads each message within a
-// minute, so the age is what the stream keeps through a stopped writer: a rollout and its
-// rollback, and an operator's repair after the writer's freshness alert, within one working
-// session.
-const ciEventsMaxAge = 6 * time.Hour
+// ciEventsMaxAge is CIEventsStream's age, 72 hours (dispatch://INFRA-3663/artifact/plan-md, "GitHub
+// events and recovery", item 3): the event store's writer acknowledges a message once it holds
+// it, and a restore from its nightly backup, a missed night included, replays from this stream,
+// so an acknowledged message must outlive two backup nights. Interest retention would remove it at
+// the acknowledgement, and discarding old would erase the writer's only replay source with no
+// failure GitHub sees; the stream keeps limits retention and discards new.
+const ciEventsMaxAge = 72 * time.Hour
 
-// ciEventsDuplicates is CIEventsStream's duplicate window. The one repeat of a delivery the
-// stream sees is the listener's own resend after a lost acknowledgement, seconds later: GitHub
-// sends a delivery again only when asked, and the webhook route answers every workflow_job 200,
-// so the redelivery sweep asks for none. Each message id in the window costs each server about
-// 147 bytes of heap, so a 6-hour window at ten times would hold 6.3 million of them.
+// ciEventsDuplicates is CIEventsStream's duplicate window, 2 minutes: the one repeat of a delivery
+// the stream sees within it is the listener's own resend after a lost acknowledgement, seconds
+// later. GitHub sends a delivery again only when asked, and the event store deduplicates a later
+// repeat by App and delivery GUID. Each message id in the window costs each server about 147 bytes
+// of heap, so a 72-hour window at ten times would hold 75 million of them.
 const ciEventsDuplicates = 2 * time.Minute
 
-// ciEventsMaxBytes is CIEventsStream's byte limit: ten times the modelled raw workflow_job bytes
-// of ciEventsMaxAge, as stored, fill 70% of it, rounded up to a whole MiB. The model gives
-// 58,201,874,522 bytes of raw workflow_job deliveries per 72 hours at today's demand
-// (ciEventsModel). The stream stores each as its envelope, subject and two headers, 36,945 bytes
-// for the four recorded examples' 32,333 bytes of body. So ⌈58,201,874,522 × 10 × 6 ÷ 72 ×
-// 36,945 ÷ 32,333 ÷ 0.7⌉ is 79,171,223,202 bytes, 75,503.6 MiB, so 75,504 MiB, 79,171,682,304
-// bytes (73.73 GiB).
+// ciEventsStreamID is CIEventsStream's identity (consumernames.StreamIdentityMetadataKey), which
+// the event store keys its coverage and gap rows by, as <stream>@<identity>. The table declares
+// it, since Apply removes each metadata key a row does not declare. A stream made again after its
+// store was lost takes a new identity only by a change of this value, in the change that makes it
+// again, so the store counts no sequence of the lost stream on the new one.
+const ciEventsStreamID = "envoy-ci-events-1"
+
+// ciEventsStreamIDMetadataKey is consumernames.StreamIdentityMetadataKey, spelled here because the
+// package imports nothing of the Envoy module beyond what its doc names.
+const ciEventsStreamIDMetadataKey = "envoy_stream_id"
+
+// ciEventsMaxBytes is CIEventsStream's byte limit as it stands until the combined load proof
+// (dispatch://INFRA-3663/artifact/plan-md, "GitHub events and recovery", items 4 and 7, with the
+// event store's writer) measures the stored bytes per replica of the combined CI workload over
+// ciEventsMaxAge at ten times today's demand; the limit is then ten times the measured stored
+// bytes with 30% free. No apply provisions the stream before that proof. The value here is 75,504
+// MiB (73.73 GiB), ten times INFRA-8514's census model of workflow_job alone over 6 hours as the CI
+// lane stores the four recorded examples, filling 70%: it holds about 84% of today's modelled
+// 72 hours and 8.6 hours at ten times, so a full stream at the 72-hour age refuses new messages
+// well before ten times demand. The plan's estimate for workflow_job alone at ten times over 72
+// hours with 30% free is about 950 GB per replica.
 const ciEventsMaxBytes = 75_504 << 20
 
-// ciEventsModel is the source of ciEventsMaxBytes' raw bytes: INFRA-8514's census model, a model
-// and not a measurement, with no confidence interval and a provisional list of installations.
-const ciEventsModel = "dispatch://INFRA-8514/artifact/ci-census-model-b2eaf9dd549baaad79d1f768db5230aef31c1b9787ab469fde13b06243c18a6d@v1 (sha256:b2eaf9dd549baaad79d1f768db5230aef31c1b9787ab469fde13b06243c18a6d), its workflow_job row as dispatch://INFRA-7052/comment/6f32fb7a-38f8-4b67-b5c8-f10d91175e6e states it"
+// ciEventsLimitSource is where ciEventsMaxBytes comes from: the load proof that sets it.
+const ciEventsLimitSource = `the combined load proof of dispatch://INFRA-3663/artifact/plan-md, "GitHub events and recovery", items 4 and 7: ten times the measured stored bytes per replica over 72 hours, 30% free; until then 75,504 MiB, ten times dispatch://INFRA-8514's census model of workflow_job over 6 hours at 70% (dispatch://INFRA-7052/comment/6f32fb7a-38f8-4b67-b5c8-f10d91175e6e)`
 
 // Store is one row of the table: a stream or a bucket, its declared consumers, its owner and the
 // source of its settings. Exactly one of Stream and Bucket is set.
@@ -276,9 +291,10 @@ func Declared() []Store {
 				MaxAge:     ciEventsMaxAge,
 				Duplicates: ciEventsDuplicates,
 				MaxBytes:   ciEventsMaxBytes,
+				Metadata:   map[string]string{ciEventsStreamIDMetadataKey: ciEventsStreamID},
 			},
 			Owner:  "dispatch://LINUX-2194",
-			Source: `dispatch://LINUX-2194/spec, Design, "The event store, and one record of each event (R23)", on dispatch://INFRA-6725/spec#b-ev-ci-job-capacity and dispatch://INFRA-7052/spec#b-storage-ci-stream: notifications.ci.> alone, limits retention, discard new, three file copies, a short age; the byte limit is ciEventsMaxBytes, from ` + ciEventsModel,
+			Source: `dispatch://INFRA-3663/artifact/plan-md, "GitHub events and recovery", on dispatch://LINUX-2194/spec, Design, "The event store, and one record of each event (R23)", and dispatch://INFRA-7052/spec#b-storage-ci-stream: notifications.ci.> alone, limits retention, discard new, three file copies, a 72-hour age, a 2-minute duplicate window, and the identity the event store keys its rows by; the byte limit is ` + ciEventsLimitSource,
 		},
 	}
 }

@@ -217,7 +217,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
 	h.settle(t, reconcile.FixedNames)
-	require.Len(t, watch.take(t), 5, "the same watcher must see Apply's writes")
+	require.Len(t, watch.take(t), 6, "the same watcher must see Apply's writes")
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("check"), "fixed", &stdout, &stderr), stderr.String())
 	require.Empty(t, stdout.String())
@@ -417,7 +417,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					if wantCode == 0 && word == "apply" {
 						require.Equal(t, madeLines(), lines(stdout.String()))
 						h.settle(t, reconcile.FixedNames)
-						require.Len(t, watch.take(t), 5)
+						require.Len(t, watch.take(t), 6)
 					} else {
 						require.Empty(t, stdout.String())
 						if row != "A5" {
@@ -530,7 +530,7 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 	}
 }
 
-// Fresh-mode Apply makes only four streams, and Check owes the missing durable to Dispatch.
+// Fresh-mode Apply makes only five streams, and Check owes the missing durable to Dispatch.
 // The write watch catches a command that accidentally uses FixedNames for either word.
 func TestTopologyApplyMakesNoDurableInTheFreshMode(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
@@ -538,10 +538,10 @@ func TestTopologyApplyMakesNoDurableInTheFreshMode(t *testing.T) {
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fresh", &stdout, &stderr), stderr.String())
-	require.Equal(t, []string{"made stream ENVOY_CI_REVISIONS", "made stream KV_envoy_listener", "made stream ENVOY_MEASURE", "made stream KV_legion_tasks"}, lines(stdout.String()))
+	require.Equal(t, []string{"made stream ENVOY_CI_REVISIONS", "made stream KV_envoy_listener", "made stream ENVOY_MEASURE", "made stream KV_legion_tasks", "made stream ENVOY_CI_EVENTS"}, lines(stdout.String()))
 	h.settle(t, reconcile.FreshNames)
 	writes := watch.take(t)
-	require.Len(t, writes, 4)
+	require.Len(t, writes, 5)
 	for _, subject := range writes {
 		require.True(t, strings.HasPrefix(subject, "$JS.API.STREAM.CREATE."), subject)
 	}

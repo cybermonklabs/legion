@@ -43,12 +43,12 @@ func (p *slowBodyPublisher) PublishEachWithin(_ context.Context, e contracts.Env
 	return nil
 }
 
-// PublishCI records e as the CI lane's publisher stores it.
+// PublishCI records e as the CI lane's publisher stores it, at the next sequence.
 func (p *slowBodyPublisher) PublishCI(_ context.Context, e contracts.Envelope) (bus.StoredAck, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.published = append(p.published, e)
-	return bus.StoredAck{}, nil
+	return bus.StoredAck{Sequence: uint64(len(p.published))}, nil
 }
 
 type noCI struct{}

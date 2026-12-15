@@ -1,12 +1,18 @@
 kind: Added
 body: |-
   The webhook listener stores each GitHub `workflow_job` delivery, of every action and every
-  repository, raw, on `notifications.ci.<owner>.<repo>.workflow_job` in a stream of its own,
-  `ENVOY_CI_EVENTS`, which `envoy-infra topology apply` makes (`topology.Declared()`: 6-hour age,
-  2-minute duplicate window, discard new, 75,504 MiB). No session's consumer reads it, and a full CI
-  stream refuses CI events alone. The route answers each `workflow_job` 200, and counts it in
-  `envoy_webhook_ci_lane_total{result}` as stored, duplicate, full, refused or failed. The envoy
-  image carries `envoy-infra`, so the hub's provisioning Job runs on it.
+  repository, with its whole signed body, on `notifications.ci.<owner>.<repo>.workflow_job` in a
+  stream of its own, `ENVOY_CI_EVENTS`, which `envoy-infra topology apply` and the envoy image's
+  `envoy-topology apply` make (`topology.Declared()`: limits retention, 72-hour age, 2-minute
+  duplicate window, discard new, three file copies, identity `envoy_stream_id: envoy-ci-events-1`,
+  and a 75,504 MiB byte limit that the combined load proof replaces before the stream is
+  provisioned). No session's consumer reads it, and a full CI stream refuses CI events alone. The
+  route answers a `workflow_job` 200 only once the stream holds it at a sequence; it answers a full
+  stream 503 with `Retry-After: 1`, a refusal 422, and a storage error, a timeout or a route with
+  no CI lane 503, and logs each such delivery's id. It counts each delivery in
+  `envoy_webhook_ci_lane_total{result}` as stored, duplicate, full, refused or failed. Only the
+  webhook listener's NATS user may publish `notifications.ci.>`: every other grant built on the
+  listener grant denies it, and `/v1/messages/publish` refuses it by name.
 time: 2026-12-15T02:00:00Z
 custom:
     Issue: LINUX-2194
