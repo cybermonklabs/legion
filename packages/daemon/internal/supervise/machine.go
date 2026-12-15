@@ -2213,7 +2213,10 @@ type Machine struct {
 	// send is the prompt in flight, from the moment its goroutine starts to the moment its
 	// outcome is handled; helloDuringSend is a shim hello that arrived meanwhile — the trigger for
 	// a re-send, should that send fail.
-	send            *sending
+	send *sending
+	// lastSend keeps an attempt's identity after its outcome or a rebuild clears send, so an
+	// older attempt under the same delivery ID cannot decide the newer attempt's task.
+	lastSend        *sending
 	helloDuringSend bool
 	// heldSend is the delivery id of the send that was in flight when a compaction took the claim
 	// (compactStart): the pinned Oh My Pi parks a prompt that reaches it while a handoff runs, and
@@ -4515,9 +4518,9 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case PromptAcked:
-		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID, ev.Started, false)
+		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID, ev.Started, ev.send, false)
 	case PromptRefused:
-		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID, ev.Started, errors.Is(ev.Err, errSendAnswered))
+		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID, ev.Started, ev.send, errors.Is(ev.Err, errSendAnswered))
 	case Timer:
 		a, ok := m.timers[ev.Kind]
 		if !ok || a.seq != ev.Seq || ev.Generation != m.claim.Generation || a.deliveryID != ev.DeliveryID ||
@@ -4618,9 +4621,22 @@ func timesADelivery(kind TimerKind) bool {
 // nothing of the task follows from it; it is dropped as stale, and the task stays as the rebuild
 // left it. For a send the machine holds, the answer's own mark says as much (sending.resulted).
 //
+// A task keeps its delivery id and generation across its sends, so the send pointer tells a
+// forgotten send's outcome from a newer send's of the same task: an outcome of another attempt
+// than the machine's latest send (send, else lastSend once that send's outcome cleared it) is
+// stale (fence=send), even after the latest send's own outcome.
+//
 // An outcome that passes keeps what its send's start of the working copy answered (keepStarted),
 // whatever outcome: the working copy moved whether or not the prompt went.
-func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string, started *runtime.StartedAt, unsent bool) (bool, error) {
+func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string, started *runtime.StartedAt, send *sending, unsent bool) (bool, error) {
+	current := m.send
+	if current == nil {
+		current = m.lastSend
+	}
+	if send != nil && current != nil && send != current {
+		m.dropStale(event, "send", deliveryID, current.id)
+		return false, nil
+	}
 	own := m.send != nil && m.send.id == deliveryID && m.send.generation == generation
 	resulted := own && m.send.resulted
 	if own {

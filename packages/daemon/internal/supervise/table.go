@@ -172,24 +172,27 @@ type StreamLateRefusal struct {
 // that id after the first from its record.
 // Started is what the runtime answered when this send started the working copy at its branch
 // first (Delivery.StartAt), nil for a send that started nothing; the fence keeps it on the pending
-// delivery (keepStarted).
+// delivery (keepStarted). send is the attempt that posted it: a task keeps its delivery id across
+// its sends, so only the attempt tells a forgotten send's outcome from a newer one's (fenceOutcome).
 type PromptAcked struct {
 	Claim      claim.Token
 	Generation uint64
 	DeliveryID string
 	Started    *runtime.StartedAt
+	send       *sending
 }
 
 // PromptRefused is a send's prompt refused, or lost to the transport, posted by the send's own
-// goroutine. Started is as on PromptAcked: a send that started the working copy and then failed
-// its adoption or its prompt has still moved the working copy, so the next send does not move it
-// again and still says it moved.
+// goroutine. Started and send are as on PromptAcked: a send that started the working copy and then
+// failed its adoption or its prompt has still moved the working copy, so the next send does not
+// move it again and still says it moved.
 type PromptRefused struct {
 	Claim      claim.Token
 	Generation uint64
 	DeliveryID string
 	Err        error
 	Started    *runtime.StartedAt
+	send       *sending
 }
 
 // TimerKind names the waits a machine times.

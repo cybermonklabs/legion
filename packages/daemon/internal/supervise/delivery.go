@@ -2570,7 +2570,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		m.agentCopy = ""
 	}
 	send := &sending{id: d.ID, generation: generation, copy: at}
-	m.send, m.helloDuringSend, m.heldSend, m.replaced = send, false, "", ""
+	m.send, m.lastSend, m.helloDuringSend, m.heldSend, m.replaced = send, send, false, "", ""
 	m.shimCopy.wrote(d.ID, generation, d.News)
 	if seq := conn.Sequence(); seq > m.sentThrough {
 		m.sentThrough = seq
@@ -2607,9 +2607,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 			err = conn.Prompt(sending, d.ID, prompt)
 			cancel()
 		}
-		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, Started: started}
+		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, Started: started, send: send}
 		if err != nil {
-			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Err: err, Started: started}
+			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Err: err, Started: started, send: send}
 		}
 		if err := m.Handle(working, ev); err != nil {
 			m.log.Error("supervise: prompt outcome", "delivery", d.ID, "error", err)
