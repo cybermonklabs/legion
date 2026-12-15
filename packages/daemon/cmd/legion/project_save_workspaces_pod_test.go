@@ -7,6 +7,7 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -187,6 +188,233 @@ func TestSavePodChangesFollowsNoLinkToTheWorkingCopy(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "workspaces") || !strings.Contains(err.Error(), "symbolic link") {
 		t.Fatalf("readPodChanges failed with %q; want the error to name the link workspaces", err)
+	}
+}
+
+// followingPods is pods whose python3 runs each pod script after preamble, Python that changes how
+// the script's opens behave (followingOpen, swappedOpen, redirectedOpen).
+type followingPods struct {
+	projectPods
+	preamble string
+}
+
+func (p followingPods) exec(ctx context.Context, pod string, stdin io.Reader, stdout io.Writer, argv ...string) error {
+	if len(argv) < 5 || argv[0] != "python3" || argv[3] != podPythonLoader {
+		return p.projectPods.exec(ctx, pod, stdin, stdout, argv...)
+	}
+	size, err := strconv.Atoi(argv[4])
+	if err != nil {
+		return err
+	}
+	script := make([]byte, size)
+	if _, err := io.ReadFull(stdin, script); err != nil {
+		return err
+	}
+	script = append([]byte(p.preamble), script...)
+	argv = slices.Clone(argv)
+	argv[4] = strconv.Itoa(len(script))
+	return p.projectPods.exec(ctx, pod, io.MultiReader(bytes.NewReader(script), stdin), stdout, argv...)
+}
+
+// followingOpen is Python that makes os.open drop O_NOFOLLOW, as gVisor's open of a link to a
+// directory with O_DIRECTORY does (ghOpenPrivate, gh_state.go): run before a pod script, it leaves
+// the script's own check of what each open found as the only refusal of a link.
+const followingOpen = `import os as _os
+_open = _os.open
+def _following(path, flags, mode=0o777, *, dir_fd=None):
+    return _open(path, flags & ~_os.O_NOFOLLOW, mode, dir_fd=dir_fd)
+_os.open = _following
+`
+
+// raced is followingOpen where the script's first open of name runs race instead, Python that
+// reads the open's arguments and _target, the path target.
+func raced(name, target, race string) string {
+	return followingOpen + fmt.Sprintf(`_raced, _target = bytes.fromhex(%q), bytes.fromhex(%q)
+_follow = _os.open
+def _racing(path, flags, mode=0o777, *, dir_fd=None):
+    global _raced
+    if _os.fsencode(path) != _raced:
+        return _follow(path, flags, mode, dir_fd=dir_fd)
+    _raced = None
+%s
+_os.open = _racing
+`, hex.EncodeToString([]byte(name)), hex.EncodeToString([]byte(target)), race)
+}
+
+// swappedOpen is followingOpen where a link to target takes name's place just before the script's
+// first open of name, as a role's swap between the script's lstat of name and its open would.
+func swappedOpen(name, target string) string {
+	return raced(name, target, `    _os.unlink(path, dir_fd=dir_fd)
+    _os.symlink(_target, path, dir_fd=dir_fd)
+    return _follow(path, flags, mode, dir_fd=dir_fd)`)
+}
+
+// redirectedOpen is followingOpen where the script's first open of name opens target and leaves
+// name as it was, as an open does whose name a role swapped for a link to target and back again
+// before the script's next look at name.
+func redirectedOpen(name, target string) string {
+	return raced(name, target, `    return _follow(_target, flags, mode)`)
+}
+
+// linkedDir moves the directory name of the disk at legion into outside and leaves a link to it
+// in its place, and answers followingOpen.
+func linkedDir(name string) func(t *testing.T, legion, outside string) string {
+	return func(t *testing.T, legion, outside string) string {
+		link := filepath.Join(legion, name)
+		if err := os.Rename(link, filepath.Join(outside, name)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(outside, name), link); err != nil {
+			t.Fatal(err)
+		}
+		return followingOpen
+	}
+}
+
+// The listing refuses a link where its open follows one, as gVisor's does (followingOpen): a
+// repos or workspaces directory that is a link, a link a role swaps in for a clone's HEAD between
+// the listing's lstat of it and its open, and another directory opened in workspaces' place each
+// fail the listing, naming the path, and nothing off the disk changes. With no link the listing
+// reads the disk as under any open.
+func TestSavePodListingRefusesALinkItsOpenFollowed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// plant changes the pod's disk at legion, with outside a directory off the disk, and
+		// answers the Python the listing runs after.
+		plant func(t *testing.T, legion, outside string) string
+		// want is what the listing's error holds, or "" where the listing reads the disk.
+		want string
+	}{
+		{"no link", func(*testing.T, string, string) string { return followingOpen }, ""},
+		{"repos a link", linkedDir("repos"), "repos is a symbolic link, which this run does not follow"},
+		{"workspaces a link", linkedDir("workspaces"), "workspaces is a symbolic link, which this run does not follow"},
+		{"a link swapped in for a clone's HEAD", func(t *testing.T, legion, outside string) string {
+			head, err := os.ReadFile(filepath.Join(legion, "repos", "github.com", "acme", "widgets", ".git", "HEAD"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(outside, "HEAD"), head, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return swappedOpen("HEAD", filepath.Join(outside, "HEAD"))
+		}, "repos/github.com/acme/widgets/.git/HEAD is a symbolic link, which this run does not follow"},
+		{"another directory opened for workspaces", func(_ *testing.T, _, outside string) string {
+			return redirectedOpen("workspaces", outside)
+		}, "workspaces changed while this run opened it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newSaveFixture(t)
+			p := f.pod("legion-widgets-wid-1", "WID-1")
+			f.copyOf(p, "wid-1", "legion/WID-1")
+			p.asMounted(t)
+			outside := realDir(t, t.TempDir())
+			preamble := tc.plant(t, filepath.Join(p.root, "legion"), outside)
+			before := treeDigest(t, outside)
+
+			disk, err := listPodDisk(context.Background(), followingPods{f.pods, preamble}, p.name)
+			if after := treeDigest(t, outside); !maps.Equal(before, after) {
+				t.Fatalf("the listing changed the directory off the disk: %s", digestChange(before, after))
+			}
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("the listing of a disk with no link failed: %v", err)
+				}
+				clone := disk.clones[podTestRepo]
+				if clone == nil {
+					t.Fatalf("the listing holds no clone of %s", podTestRepo)
+				}
+				if copies, refused := clone.workingCopies(disk, "WID-1"); len(copies) != 1 || len(refused) != 0 || copies[0].dir != podCopyDir {
+					t.Fatalf("the listing reads the copies %+v and refuses %+v; want the one copy at %s", copies, refused, podCopyDir)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("the listing read clones %v and working copies %v; want it refused with %q",
+					slices.Collect(maps.Keys(disk.clones)), slices.Collect(maps.Keys(disk.copies)), tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("the listing failed with %q; want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The comparison reads nothing through a link where its open follows one, as gVisor's does
+// (followingOpen): with workspaces a link to a copy off the disk it fails, naming the link; a
+// tracked file whose directory is a link is deleted, as git reads it; and a file a role swaps for
+// a link between the comparison's lstat of it and its open, or another file opened in its place,
+// is not read, with why, rather than compared as the file the open found. With no link it
+// compares the copy as under any open.
+func TestSavePodChangesRefusesALinkItsOpenFollowed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// plant changes the copy c, with outside a directory off the disk, and answers the Python
+		// the comparison runs after.
+		plant func(t *testing.T, c podCopy, outside string) string
+		// want is each change, a ? with its reason; err is what the comparison's error holds where
+		// it fails.
+		want []string
+		err  string
+	}{
+		{"no link", func(_ *testing.T, c podCopy, _ string) string {
+			c.f.write(c.dir, "README.md", "widgets, edited\n")
+			c.f.write(c.dir, "docs/guide.md", "how to use widgets, edited\n")
+			return followingOpen
+		}, []string{"M README.md", "M docs/guide.md"}, ""},
+		{"workspaces a link", func(t *testing.T, c podCopy, outside string) string {
+			preamble := linkedDir("workspaces")(t, filepath.Join(c.pod.root, "legion"), outside)
+			c.f.write(filepath.Join(outside, "workspaces", "acme", "widgets", "wid-1"), "README.md", "edited off the disk\n")
+			return preamble
+		}, nil, "workspaces is a symbolic link, which this run does not follow"},
+		{"docs a link", func(t *testing.T, c podCopy, _ string) string {
+			docs := filepath.Join(c.dir, "docs")
+			if err := os.Rename(docs, filepath.Join(c.dir, "elsewhere")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("elsewhere", docs); err != nil {
+				t.Fatal(err)
+			}
+			return followingOpen
+		}, []string{"D docs/guide.md"}, ""},
+		{"a link swapped in for README.md", func(_ *testing.T, c podCopy, outside string) string {
+			c.f.write(c.dir, "README.md", "widgets, edited\n")
+			c.f.write(outside, "README.md", "widgets\n")
+			return swappedOpen("README.md", filepath.Join(outside, "README.md"))
+		}, []string{"? README.md: it is a symbolic link, which this run does not follow"}, ""},
+		{"another file opened for README.md", func(_ *testing.T, c podCopy, outside string) string {
+			c.f.write(c.dir, "README.md", "widgets, edited\n")
+			c.f.write(outside, "README.md", "widgets\n")
+			return redirectedOpen("README.md", filepath.Join(outside, "README.md"))
+		}, []string{"? README.md: it changed while this run opened it"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := newPodCopy(t, nil)
+			tree := c.tree(c.save.head)
+			pods := followingPods{c.f.pods, tc.plant(t, c, realDir(t, t.TempDir()))}
+
+			found, gone, err := readPodChanges(context.Background(), pods, c.pod.name, c.save.dir, c.save.head, [][]byte{tree}, c.save.index)
+			got := []string{}
+			for _, change := range found {
+				line := fmt.Sprintf("%c %s", change.status, change.path)
+				if change.reason != "" {
+					line += ": " + change.reason
+				}
+				got = append(got, line)
+			}
+			if tc.err != "" {
+				if err == nil || gone || len(found) > 0 || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("readPodChanges answered %q, gone %v, %v; want an error holding %q", got, gone, err, tc.err)
+				}
+				return
+			}
+			if err != nil || gone || !slices.Equal(got, tc.want) {
+				t.Fatalf("readPodChanges answered %q, gone %v, %v; want %q", got, gone, err, tc.want)
+			}
+		})
 	}
 }
 
