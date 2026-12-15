@@ -4,8 +4,14 @@ services:
     cpus: 1
     mem_limit: 1g
     entrypoint: [clickhouse, keeper, --config-file=/etc/clickhouse-keeper/keeper.xml]
+    # Keeper syncs its log on every write, so it keeps the log in the run's own directory, on the
+    # runner's disk, as the run's user, not in the container's layer on Docker's storage disk: a
+    # loaded build host's Docker disk took 546 to 720 ms per fsync, which made every Keeper write,
+    # and so every quorum insert, take seconds.
+    user: "${EVENTSTORE_UID:?run testdata/run-live.sh}:${EVENTSTORE_GID:?run testdata/run-live.sh}"
     volumes:
       - ./keeper.xml:/etc/clickhouse-keeper/keeper.xml:ro
+      - ${EVENTSTORE_KEEPER_DIR:?run testdata/run-live.sh}:/var/lib/clickhouse/keeper
   first:
     image: clickhouse/clickhouse-server:26.8.34.13@sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779
     cpus: 2
@@ -24,3 +30,15 @@ services:
     environment: {CLICKHOUSE_USER: test, CLICKHOUSE_PASSWORD: test, CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"}
     volumes:
       - ./second.xml:/etc/clickhouse-server/config.d/event-store.xml:ro
+  # A replica the writer does not list, which only the unlisted-replica case starts: an active
+  # replica outside CLICKHOUSE_URLS that the quorum must count.
+  third:
+    profiles: [third]
+    image: clickhouse/clickhouse-server:26.8.34.13@sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779
+    cpus: 1
+    mem_limit: 2g
+    depends_on: [keeper]
+    ports: ["127.0.0.1::8123"]
+    environment: {CLICKHOUSE_USER: test, CLICKHOUSE_PASSWORD: test, CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"}
+    volumes:
+      - ./third.xml:/etc/clickhouse-server/config.d/event-store.xml:ro
