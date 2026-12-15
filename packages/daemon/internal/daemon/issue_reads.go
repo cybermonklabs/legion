@@ -162,6 +162,13 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 		return nil, nil
 	}
 	branch := recorded.branch
+	// The stream's position just before the list is the point each opened it applies records its
+	// pull request at (intake.PullRequestOpened.StreamAt), so the facts intake kept for it apply
+	// in stream order; a position that cannot be read fails the read, as a failed list does.
+	at, err := w.streamAt(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read the stream's position before the list of the open pull requests of %s on %s: %w", issue.GitHubRepo, branch, err)
+	}
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	pulls, err := w.openPullRequestsOn(read, issue.GitHubRepo, branch)
 	cancel()
@@ -187,6 +194,7 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 		// read after it fails.
 		fact := intake.OpenedOn(repo, branch, pull)
 		fact.Reopened = recorded.numbered(repo, pull.Number) != nil
+		fact.StreamAt = at
 		eventID := fmt.Sprintf("opened-read:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, repo, pull.Number, time.Now().UnixNano())
 		if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...); err != nil {
 			return nil, fmt.Errorf("apply the open pull request %s#%d read from GitHub: %w", repo, pull.Number, err)

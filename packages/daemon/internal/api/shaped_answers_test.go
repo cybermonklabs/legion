@@ -747,6 +747,31 @@ func valueStripCases() map[string]valueStripCase {
 				Failure: &ClaimFailureView{Cause: undeclaredValue, Detail: "a cause no row declares"},
 			}},
 		},
+		// The strip of the gone-review-give-ups entry reads a mixed pod recording the contract
+		// before shapedAnswersContract and the entry's number, and no pod reading counts the
+		// entry's claim (podContracts leaves out a claim at shapedAnswersContract or above). So the
+		// pod is served as its older process alone, and `intakeGiveUps` arrived at
+		// intakeGiveUpsContract, above that process: the band of that contract takes the whole key
+		// first, and the strip finds nothing left to take on this pod. A caller that states a
+		// contract between the two holds the strip itself (TestACallerBelowTheGoneEntryIsServedNoGoneGiveUp),
+		// and the value no row declares holds its half below. The field's arrival is no contract a
+		// pod reading can place above, so the case names no value that arrived with it.
+		droppedGiveUpReason: {
+			state: stateCarryingEveryDeclaredValue, low: shapedAnswersContract - 1, high: entryNumber(goneReviewGiveUpsContract),
+			carries: func(t *testing.T, body []byte) bool {
+				return slices.Contains(slices.Collect(maps.Values(giveUpReasonsServed(t, body))), string(record.GiveUpGone))
+			},
+			stays: func(t *testing.T, _, mixed []byte) {
+				if served := giveUpReasonsServed(t, mixed); len(served) != 0 {
+					t.Errorf("the {%d, %d} pod is served the open give-ups %v, want none: the pod's %d process knows no intakeGiveUps",
+						shapedAnswersContract-1, entryNumber(goneReviewGiveUpsContract), served, shapedAnswersContract-1)
+				}
+			},
+			// An open give-up whose reason no row declares.
+			undeclaredState: State{IntakeGiveUps: IntakeGiveUpsView{Newest: []IntakeGiveUpView{
+				{ID: 7, Consumer: "legion-go-SHAPES-github", Reason: record.IntakeGiveUpReason(undeclaredValue)},
+			}}},
+		},
 	}
 }
 
@@ -789,6 +814,31 @@ func failureCausesServed(t *testing.T, body []byte) map[string]string {
 		}
 	}
 	return causes
+}
+
+// giveUpReasonsServed is the reason of every open give-up a served body lists in
+// `intakeGiveUps.newest`, keyed by its record id; a body that carries no `intakeGiveUps` lists none.
+func giveUpReasonsServed(t *testing.T, body []byte) map[string]string {
+	t.Helper()
+	var state struct {
+		IntakeGiveUps *struct {
+			Newest []struct {
+				ID     int64  `json:"id"`
+				Reason string `json:"reason"`
+			} `json:"newest"`
+		} `json:"intakeGiveUps"`
+	}
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode the state %s: %v", body, err)
+	}
+	reasons := map[string]string{}
+	if state.IntakeGiveUps == nil {
+		return reasons
+	}
+	for _, given := range state.IntakeGiveUps.Newest {
+		reasons[strconv.FormatInt(given.ID, 10)] = given.Reason
+	}
+	return reasons
 }
 
 // onBasisStatus is whether status is one of the two words a step on an ancestor's basis reads.
