@@ -147,7 +147,7 @@ func (s *server) outageJoin(w http.ResponseWriter, r *http.Request, project stri
 			return queueRequestKeyRecovery(ctx, b, outageRecovery{Answer: legionOutageRecord{Project: project, Item: input.Item, Issue: issue}})
 		},
 	}
-	s.createIssueWith(w, r, create, outage)
+	s.createIssueFrom(w, r, create, outage)
 }
 
 func queueOutageEffect(b *store.WriteBatch, project string, input legionOutageInput) {
