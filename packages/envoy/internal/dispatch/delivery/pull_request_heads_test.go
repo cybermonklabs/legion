@@ -1687,7 +1687,7 @@ func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
 		Repo: gadgetsRepo, Number: 525, Title: issue + ": the stored work",
 		URL: "https://github.com/" + gadgetsRepo + "/pull/525", Author: "octocat",
 		CreatedAt: &merged, MergedAt: &merged,
-		Attribution: &AttributionInputs{TitleKeys: []string{issue}},
+		Attribution: ownHead(gadgetsRepo, AttributionInputs{TitleKeys: []string{issue}}),
 	}); err != nil {
 		t.Fatalf("store %s#525: %v", gadgetsRepo, err)
 	}

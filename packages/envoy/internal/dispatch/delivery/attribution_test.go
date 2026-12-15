@@ -72,6 +72,15 @@ func storedIssueKey(t *testing.T, ctx context.Context, pool *store.Pool, repo st
 	return *issue
 }
 
+// ownHead is inputs as a read of this build stores them for a pull request whose head branch is in
+// its own repository, repo: with that repository as the head repository (AttributionInputs.HeadRepo).
+// A stored row with none is one stored before 20261215043907, whose inputs the backfill reads
+// again and the walk leaves alone until then (attributionInputsUnread).
+func ownHead(repo string, inputs AttributionInputs) *AttributionInputs {
+	inputs.HeadRepo = &repo
+	return &inputs
+}
+
 // TestAttributionTakesAnExternalLinkNamingThePullRequest: source 1, an issue whose external
 // link is the pull request's own URL.
 func TestAttributionTakesAnExternalLinkNamingThePullRequest(t *testing.T) {
@@ -430,7 +439,7 @@ func TestTwoIssuesLinkingOnePullRequestRankByKeyWhateverOrderTheirLinksWereStore
 		}
 		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 			Repo: pull.Repo, Number: pull.Number, Title: "feat: no key here", URL: url,
-			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: &AttributionInputs{},
+			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead(pull.Repo, AttributionInputs{}),
 		}); err != nil {
 			t.Fatalf("seed #%d: %v", pull.Number, err)
 		}
@@ -492,7 +501,7 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 	if _, err := pool.Exec(ctx, `
 		update delivery_pull_requests
 		set attribution_title_keys = '{}', attribution_cited_issues = '{}', attribution_branch_keys = '{}', attribution_commit_keys = '{}',
-			attribution_body_trailer_keys = '{}', attribution_commit_trailer_keys = '{}'
+			attribution_body_trailer_keys = '{}', attribution_commit_trailer_keys = '{}', attribution_head_repo = 'acme/widgets'
 		where number = 162`); err != nil {
 		t.Fatalf("store #162's inputs: %v", err)
 	}
@@ -631,7 +640,7 @@ func TestAttributingStoredPullRequestsWalksTheTableInBatches(t *testing.T) {
 	for number := 190; number < 195; number++ {
 		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 			Repo: "acme/widgets", Number: number, Title: "feat: walked", URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
-			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: &AttributionInputs{},
+			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead("acme/widgets", AttributionInputs{}),
 		}); err != nil {
 			t.Fatalf("seed #%d: %v", number, err)
 		}
@@ -683,7 +692,7 @@ func TestReconcileCreditsAPullRequestAnIssueLinksLater(t *testing.T) {
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 		Repo: "acme/widgets", Number: 170, Title: "feat: unlinked", URL: "https://github.com/acme/widgets/pull/170",
-		Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: &AttributionInputs{},
+		Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead("acme/widgets", AttributionInputs{}),
 	}); err != nil {
 		t.Fatalf("seed #170: %v", err)
 	}

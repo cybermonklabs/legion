@@ -25,28 +25,30 @@ import (
 // event on the issue the pull request left and on the issue it reached, in the transaction that
 // makes it, as a head write does (UpsertPullRequestHead), through broker; a nil broker writes the
 // rows and appends nothing, as it does there. A pass that changes no issue appends nothing. Of a
-// stored row:
+// stored row whose inputs are read (attributionInputsUnread: no read owed after an edit, and the
+// trailer keys and the head repository stored):
 //
-//   - with a merged head row, judged from inputs that are read (attributionInputsUnread) and that
-//     name the head repository, the pass moves the head row and the delivery row to the judgement
+//   - with a merged head row, the pass moves the head row and the delivery row to the judgement
 //     where the head row holds another issue. An open pull request's head row is judged by its own
-//     events. While an edit's re-read is owed the stored text is the old one, and the edit's own
-//     head write has judged the new one. A row whose inputs name no head repository (one stored
-//     before 20261215043907, or by the release before) keeps its head row's judgement: the pass
-//     cannot tell a fork's head, which a read of GitHub credits to nobody (headInOwnRepository),
-//     and moving it would undo that read at every walk;
+//     events. The judgement holds a fork's head to nobody by the stored head repository
+//     (headInOwnRepository), as a read of GitHub does, so the two never move one pull request back
+//     and forth;
 //   - with any other head row a read of every source decided (attribution_complete), the delivery
 //     row takes the head row's issue: the delivery row is the copy that fell behind, and the
 //     pull request's issue does not change, so no event;
 //   - with no head row (one stored before pull_request_heads existed, or one of a pull request
 //     none of whose events reached Dispatch), the delivery row is the pull request's only record:
-//     the pass moves it to the judgement, from inputs that are read, and appends the move. When a
-//     head row is written later, its move is from the delivery row's issue (deliveryIssueBefore).
-//     A row whose inputs name no head repository is judged without the fork rule, as it always
-//     was: no read of GitHub judges it, so nothing moves it back;
+//     the pass moves it to the judgement and appends the move. When a head row is written later,
+//     its move is from the delivery row's issue (deliveryIssueBefore);
 //   - with a head row an incomplete write left, nothing: the head row keeps an issue no read of
 //     every source chose, and its next complete read, or a move of this pass once it is merged,
 //     decides it.
+//
+// Of a row whose inputs wait for a read, the pass writes nothing but its checked stamp. While an
+// edit's re-read is owed the stored text is the old one, and the edit's own head write has judged
+// the new one. A row stored before 20261215043907 holds no head repository, so the pass cannot
+// tell a fork's head; the backfill reads it again (reconcileAttributionInputs), and the pass after
+// that read judges it.
 //
 // One statement judges the batch (attributionBatchQuery): the candidates of every row are
 // collected first, then one repository walk resolves all of their issues together
@@ -415,14 +417,18 @@ func lockWrittenDeliveryRows(ctx context.Context, tx pgx.Tx, judged []storedJudg
 }
 
 // wants is what the row writes by the values it holds (AttributePullRequests), and the issue a
-// writeFollowHead writes.
+// writeFollowHead writes. A row whose inputs wait for a read (attributionInputsUnread) writes
+// nothing: the read stores what the walk after it judges.
 func (j storedJudgement) wants() (storedWrite, *string) {
+	if j.unread {
+		return writeNothing, nil
+	}
 	switch {
 	case j.head == nil:
-		if !j.unread && !sameText(j.issue, j.judgement()) {
+		if !sameText(j.issue, j.judgement()) {
 			return writeMoveUnheaded, nil
 		}
-	case j.head.state == "merged" && !j.unread && j.headRepo != nil && !sameText(j.head.issue, j.judgement()):
+	case j.head.state == "merged" && !sameText(j.head.issue, j.judgement()):
 		return writeMoveHead, nil
 	case j.head.complete && !sameText(j.issue, j.head.issue):
 		return writeFollowHead, j.head.issue
@@ -552,13 +558,14 @@ const writeStoredRows = `
 	from unnest($1::text[], $2::int[], $3::text[], $4::boolean[], $5::timestamptz[]) as given(repo, number, issue, write, read_at)
 	where pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
 
-// storedPullIssue is the issue a write of a delivery row's inputs stores for pull request
-// repo#number, read at url: the issue of the head row the delivery row follows
-// (followedHeadJoin), where a read of every source decided it, since a pull request's issue is its
-// head row's (AttributePullRequests); where a head row an incomplete write left stands, the issue
-// the inputs name (resolveStoredIssueKey), nobody for a fork's head, as headAttribution judges it;
-// and where no head row stands, the issue the delivery row already holds, nobody for a row not
-// stored yet, since only the walk of the stored rows moves such a row, with the move's event.
+// storedPullIssue is the issue the merge's completion (completePullRequest) stores for pull
+// request repo#number, read at url, beside the inputs it read: the issue of the head row the
+// delivery row follows (followedHeadJoin), where a read of every source decided it, since a pull
+// request's issue is its head row's (AttributePullRequests); where a head row an incomplete write
+// left stands, the issue the inputs name (resolveStoredIssueKey), nobody for a fork's head, as
+// headAttribution judges it; and where no head row stands, the issue the delivery row already
+// holds, nobody for a row not stored yet, since only the walk of the stored rows moves such a row,
+// with the move's event. The backfill stores no issue at all (reconcileAttributionInputs).
 func (a *Attributor) storedPullIssue(ctx context.Context, pool *store.Pool, repo string, number int, url string, inputs AttributionInputs) (*string, error) {
 	var headed, decided bool
 	var headIssue, stored *string

@@ -4,21 +4,49 @@
 -- inputs (delivery/attribution.go, AttributionInputs):
 --
 --   attribution_head_repo  the repository GitHub names for the head branch at the read the
---                          inputs came from, '' where it names none (a deleted fork), and null
---                          where no read of this build stored it: every row stored before this
---                          migration, and every row the release before stores while both builds
---                          run, or after an image rollback, since its writes name no such column.
+--                          inputs came from, '' where it names none (a deleted fork), the pull
+--                          request's own repository where GitHub answered the pull request gone
+--                          (no read can judge its head again), and null where no read of this
+--                          build stored it: every row stored before this migration, and every row
+--                          the release before stores while both builds run, or after an image
+--                          rollback, since its writes name no such column.
 --
 -- A read of GitHub credits nobody for a pull request whose head is not in the pull request's own
 -- repository (headInOwnRepository), and the walk of the stored rows (AttributePullRequests) judges
 -- the same pull request again from its stored inputs. With the head repository stored, the walk
 -- judges a fork's head as the read does, so the two never move one pull request back and forth.
--- The walk moves no head row of a row that holds null here, and that row keeps its head row's
--- judgement.
 --
--- One nullable column with no default is a change to the catalog alone and rewrites no row; the
--- statement holds delivery_pull_requests' ACCESS EXCLUSIVE lock for milliseconds. The release
--- before this one neither reads nor writes the column, and its writes name their columns, so it
--- serves beside this one unchanged. Rolling back past this migration is an image rollback alone,
--- with no down step (cmd/dispatch/README.md, "Database migrations").
+-- A row that holds null here cannot be judged so, and it is every merged pull request a
+-- deployment holds when this migration runs. So the backfill reads such a row from GitHub again
+-- (delivery.ListUnreadAttributionPullRequests): it takes a complete row whose head repository is
+-- null, beside the rows whose title keys or body trailer keys are null or whose inputs an edit
+-- made stale. Until that read the walk writes nothing of the row, neither a move of its head row
+-- nor the head row's issue over its own, and after it the walk moves the pull request, with the
+-- move's events, where its head row disagrees with what its inputs now name. The backfill's call
+-- budget bounds the reads, newest merge first: about 58 rows a pass while nearly every pull request
+-- has under 100 commits, so 4,000 rows take about 70 passes, six hours (attributionBackfillCalls,
+-- delivery/reconcile.go).
+--
+-- delivery_pull_requests_attribution_unread (20261128154633) follows the backfill's condition, so
+-- its read stays an index scan. Replacing it leaves the release before this one working, which is
+-- what the expand-then-contract rule asks of a drop (cmd/dispatch/README.md, "Database
+-- migrations"): that release's condition is `(attribution_title_keys is null or
+-- attribution_body_trailer_keys is null or attribution_inputs_stale) and not partial and
+-- unfetchable_at is null`, which implies the new predicate, so every row it wants is in the new
+-- index, with the narrower test left to the recheck; and an index decides a plan, never an answer.
+--
+-- One nullable column with no default is a change to the catalog alone and rewrites no row. The
+-- ALTER takes ACCESS EXCLUSIVE on delivery_pull_requests, and the runner's one transaction holds
+-- it until the commit, so every read and write of the table waits through the `drop index` and the
+-- build of the new index too. The new index's predicate names the new column, so it cannot be
+-- built before the ALTER. The build reads the delivery population's merged pull requests,
+-- thousands of rows, not millions. The release before this one neither reads nor writes the
+-- column, and its writes name their columns, so it serves beside this one unchanged. Rolling back
+-- past this migration is an image rollback alone, with no down step (cmd/dispatch/README.md,
+-- "Database migrations"). The census answers 0: this migration refuses and rewrites no row.
 alter table delivery_pull_requests add column attribution_head_repo text;
+drop index delivery_pull_requests_attribution_unread;
+create index delivery_pull_requests_attribution_unread on delivery_pull_requests (merged_at desc)
+  where (attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null
+    or attribution_inputs_stale)
+    and not partial and unfetchable_at is null;

@@ -70,6 +70,14 @@ func (m *everyMove) heads() {
 	}
 }
 
+// backfill runs the reconcile's backfill of unread attribution inputs (reconcileAttributionInputs).
+func (m *everyMove) backfill() {
+	m.t.Helper()
+	if err := NewReconcile(m.pool, m.fake.newTestClient(), m.broker, NewAttributor()).reconcileAttributionInputs(m.ctx); err != nil {
+		m.t.Fatalf("read the unread attribution inputs: %v", err)
+	}
+}
+
 // stored runs the reconcile's database-only pass over the stored rows (AttributePullRequests).
 func (m *everyMove) stored() {
 	m.t.Helper()
@@ -78,10 +86,12 @@ func (m *everyMove) stored() {
 	}
 }
 
-// pass runs one reconcile pass's two attribution steps in the order runOnce runs them.
+// pass runs one reconcile pass's three attribution steps in the order runOnce runs them: the head
+// pass, the backfill of unread inputs, then the database-only pass.
 func (m *everyMove) pass() {
 	m.t.Helper()
 	m.heads()
+	m.backfill()
 	m.stored()
 }
 
@@ -467,9 +477,7 @@ func TestTheBackfillStoresTheHeadRepository(t *testing.T) {
 	if err := ForgetAttributionInputs(m.ctx, m.pool, "acme/gadgets", number); err != nil {
 		t.Fatalf("mark #%d's inputs stale: %v", number, err)
 	}
-	if err := NewReconcile(m.pool, m.fake.newTestClient(), m.broker, NewAttributor()).reconcileAttributionInputs(m.ctx); err != nil {
-		t.Fatalf("read the unread attribution inputs: %v", err)
-	}
+	m.backfill()
 	var headRepo *string
 	if err := m.pool.QueryRow(m.ctx, `select attribution_head_repo from delivery_pull_requests where repo = 'acme/gadgets' and number = $1`,
 		number).Scan(&headRepo); err != nil {

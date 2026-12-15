@@ -11,7 +11,9 @@ body: |-
     appended from its Delivery timeline row, and its first head row moves it from that row's issue.
     Migration `20261215043907_delivery_pull_requests_head_repo` stores the head branch's repository
     beside the attribution inputs, so the pass credits a fork's head to nobody as a read of GitHub
-    does, and the two never move one pull request back and forth.
+    does, and the two never move one pull request back and forth. The attribution backfill reads
+    every pull request stored before it again, about 58 a pass, newest merge first; until its read
+    the pass leaves that pull request as it is, and after it the pass moves it with its events.
 time: 2026-12-15T04:09:42.000000000Z
 custom:
     Issue: attribution-events-every-move

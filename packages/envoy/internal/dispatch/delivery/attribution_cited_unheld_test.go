@@ -77,7 +77,7 @@ func TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk(t *testing.T) 
 		inputs := NewAttributor().attributionInputsFrom(facts)
 		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 			Repo: facts.Repo, Number: tc.number, Title: facts.Title, URL: facts.URL,
-			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: &inputs,
+			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead(facts.Repo, inputs),
 		}); err != nil {
 			t.Fatalf("%s: store #%d: %v", tc.name, tc.number, err)
 		}

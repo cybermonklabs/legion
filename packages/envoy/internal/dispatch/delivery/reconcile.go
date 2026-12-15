@@ -741,11 +741,14 @@ func (b *callBudget) settle(reserved, used int) {
 }
 
 // reconcileAttributionInputs reads the attribution inputs of the complete rows the backfill reads
-// (attributionInputsUnread states which: inputs or trailer keys never read, or inputs an edit made
-// stale), newest first (ListUnreadAttributionPullRequests), within attributionBackfillCalls, and
-// stores them with the row's issue resolved from them. A store an edit overtook applies nothing,
-// and the row is read again at a later pass (StoreAttributionInputs). A rate limit stops the batch
-// and fails the pass, as for partial rows; a row the budget does not reach waits for a later pass.
+// (attributionInputsUnread states which: inputs, trailer keys or head repository never read, or
+// inputs an edit made stale), newest first (ListUnreadAttributionPullRequests), within
+// attributionBackfillCalls, and stores them. It leaves the row's issue as it is: the walk of the
+// stored rows, which runs after it in the same pass and takes the rows it left unchecked first,
+// judges the new inputs and records any move they make (AttributePullRequests). A store an edit
+// overtook applies nothing, and the row is read again at a later pass (StoreAttributionInputs). A
+// rate limit stops the batch and fails the pass, as for partial rows; a row the budget does not
+// reach waits for a later pass.
 func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
 	unread, err := ListUnreadAttributionPullRequests(ctx, r.pool, attributionBackfillRows)
 	if err != nil {
@@ -771,7 +774,11 @@ func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
 // logs and skips any other failure, leaving the row listed for a later pass. Where GitHub answers
 // the pull request or its repository gone, a row whose inputs were never read is marked
 // unfetchable (MarkPullRequestUnfetchable), as completePartialPullRequest marks one, and a row
-// with stored inputs stores them back, which keeps them and ends its read (StoreAttributionInputs).
+// with stored inputs stores them back, which keeps them and ends its read (StoreAttributionInputs),
+// with the pull request's own repository as its head repository where none is stored: no read can
+// judge its head again, so the walk judges it by its stored inputs alone, as every release before
+// the fork rule did, and nothing moves it back. Without a stored value the row would stay unread,
+// and the backfill, newest merge first, would spend its calls on it at every pass for good.
 func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRequest, budget *callBudget) error {
 	owner, repo, err := refs.SplitGitHubRepo(pr.Repo)
 	if err != nil {
@@ -792,7 +799,11 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 			// A row with stored inputs keeps them, and storing them back ends its read; a row whose
 			// inputs were never read has none to keep and is marked unfetchable.
 			if pr.Attribution != nil {
-				if storeErr := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, *pr.Attribution, pr.Sessions, pr.IssueKey); storeErr != nil {
+				inputs := *pr.Attribution
+				if inputs.HeadRepo == nil {
+					inputs.HeadRepo = &pr.Repo
+				}
+				if storeErr := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, pr.Sessions); storeErr != nil {
 					slog.Warn("dispatch delivery: store back the attribution inputs of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", storeErr)
 				}
 				return nil
@@ -810,12 +821,7 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 	}
 	inputs := r.attributor.attributionInputsFrom(facts)
 	inputs.HeadRepo = &headRepo
-	issueKey, err := r.attributor.storedPullIssue(ctx, r.pool, pr.Repo, pr.Number, pr.URL, inputs)
-	if err != nil {
-		slog.Warn("dispatch delivery: resolve the issue of a backfilled pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
-		return nil
-	}
-	if err := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, sessionTrailers(facts.CommitMessages), issueKey); err != nil {
+	if err := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, sessionTrailers(facts.CommitMessages)); err != nil {
 		slog.Warn("dispatch delivery: store attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
 	}
 	return nil

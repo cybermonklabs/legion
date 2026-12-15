@@ -69,7 +69,7 @@ func TestAttributingStoredPullRequestsTakesEverySourceInOrder(t *testing.T) {
 		inputs := row.inputs
 		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 			Repo: "acme/widgets", Number: row.number, Title: "feat: every source", URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(row.number),
-			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: &inputs,
+			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead("acme/widgets", inputs),
 		}); err != nil {
 			t.Fatalf("seed #%d: %v", row.number, err)
 		}
@@ -106,7 +106,7 @@ func TestAttributingAStoredPullRequestTitledAfterAnotherRepositorysIssueKeepsIts
 		URL:   "https://github.com/acme/gadgets/pull/220", Author: "octocat",
 		CreatedAt: &merged, MergedAt: &merged,
 		// The stored inputs of that title, in title order: the other repository's issue first.
-		Attribution: &AttributionInputs{TitleKeys: []string{foreign, own}},
+		Attribution: ownHead("acme/gadgets", AttributionInputs{TitleKeys: []string{foreign, own}}),
 	}); err != nil {
 		t.Fatalf("seed the stored pull request: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestAttributingABatchPicksEachRowsOwnRepositorysIssue(t *testing.T) {
 			URL:       "https://github.com/" + repo + "/pull/" + strconv.Itoa(number),
 			Author:    "octocat",
 			CreatedAt: &merged, MergedAt: &merged,
-			Attribution: &AttributionInputs{TitleKeys: []string{widgets, gadgets}},
+			Attribution: ownHead(repo, AttributionInputs{TitleKeys: []string{widgets, gadgets}}),
 		}); err != nil {
 			t.Fatalf("seed the stored pull request %s#%d: %v", repo, number, err)
 		}
@@ -175,7 +175,7 @@ func TestAStoredPullRequestTitledAfterTwoOfItsOwnIssuesTakesTheFirst(t *testing.
 		Repo: "acme/widgets", Number: 221, Title: "ATTR-221 and ATTR-222, both of this repository",
 		URL: "https://github.com/acme/widgets/pull/221", Author: "octocat",
 		CreatedAt: &merged, MergedAt: &merged,
-		Attribution: &AttributionInputs{TitleKeys: []string{"ATTR-221", "ATTR-222"}},
+		Attribution: ownHead("acme/widgets", AttributionInputs{TitleKeys: []string{"ATTR-221", "ATTR-222"}}),
 	}); err != nil {
 		t.Fatalf("seed the stored pull request: %v", err)
 	}
