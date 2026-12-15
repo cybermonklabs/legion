@@ -51,8 +51,9 @@
 #             LEGION_RUNNER_TOOLS holds gofmt's bytes, not go's, so no test's key changes with the
 #             leg. A host-go leg keeps its go, and an empty part, which set up no go, is left alone.
 #   hostgo-return
-#             Before test-arm64 leg 1's graph checks, whose name lists run `go list`: puts go.host
-#             back as the go on PATH where hostgo refused it, and leaves any other go as it is.
+#             After the ordinary run, whose tests alone the refusal guards: puts go.host back as the
+#             go on PATH where hostgo refused it, for the evidence step's `go tool test2json`
+#             (leg-evidence.sh) and test-arm64 leg 1's graph checks; leaves any other go as it is.
 #   validate  Reads selection.json, the part file and base.txt and fails, naming the reason, on: no
 #             manifest; a manifest that is not one JSON object; complete other than true; a manifest
 #             of another run or another head (run_id and head_sha against GITHUB_RUN_ID and

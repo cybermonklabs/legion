@@ -658,6 +658,13 @@ jobs:
           LEGION_RUN_FUZZ_ITERS: ${{ github.event_name == 'pull_request' && '2000' || '' }}
           LEGION_KEPT_PROPERTY_RUNS: ${{ github.event_name == 'pull_request' && '8' || '' }}
         run: bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "${{ matrix.leg }}"
+      # The refusal guards the leg's tests alone: the evidence step converts each Go result's
+      # test.log with the host go (leg-evidence.sh's `go tool test2json`), and leg 1's graph checks
+      # run the name lists' `go list`, so the leg gives back the go hostgo refused.
+      - &hostgo-return
+        name: Give this leg's host go back
+        if: always()
+        run: bash .github/scripts/ci-leg.sh hostgo-return "$GITHUB_JOB" "${{ matrix.leg }}"
       - &evidence
         name: Keep the ordinary run's evidence
         if: always()
@@ -711,11 +718,6 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
-      # A leg whose part held no host-go test refused its go (ci-leg.sh hostgo) and kept the real
-      # one as go.host; leg 1's graph checks run the name lists' `go list`, so the leg gives it back.
-      - name: Give this leg's host go back
-        if: ${{ !cancelled() }}
-        run: bash .github/scripts/ci-leg.sh hostgo-return "$GITHUB_JOB" "${{ matrix.leg }}"
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && matrix.leg == 1 }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
@@ -907,6 +909,7 @@ jobs:
       - *prepare
       - *service
       - *ordinary
+      - *hostgo-return
       - *evidence
       - *daily
       - *upload
