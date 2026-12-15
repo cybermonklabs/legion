@@ -8,7 +8,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { createContext, type RefObject, use, useLayoutEffect, useRef } from "react";
+import { createContext, type RefObject, use, useLayoutEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import {
@@ -18,7 +18,7 @@ import {
   askThreadQuery,
   issueQuery,
 } from "../../api/queries";
-import type { AskRead } from "../../api/types";
+import type { Actor, AskRead, CommentRead, MessageRead } from "../../api/types";
 import {
   armInboxOpenBound,
   beginNamedPress,
@@ -28,7 +28,9 @@ import {
   type NamedInboxPress,
 } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
+import { startAgentStatesRead, useAgentRegistry } from "../refs/agent-registry";
 import { commentQuery, messageQuery } from "../refs/reference-target";
+import { isSessionActor } from "../refs/SessionName";
 import { isDecisionAsk } from "./ask-decision";
 import { decisionReadinessQuery } from "./decision-readiness";
 import type { InboxListRow } from "./list-row";
@@ -224,10 +226,79 @@ function readInboxOpen<T extends object>(
 
 const untimedRead: InboxOpenReader = (request) => request();
 
+/** A post as its byline names it: by its author, and by whoever deleted it. */
+interface Byline {
+  readonly author: Actor;
+  readonly deleted_by: Actor | null;
+}
+
+/** The sessions the bylines of `posts` name, with those among `heads`, each once. */
+function postSessions(
+  posts: readonly Byline[],
+  heads: readonly (Actor | undefined)[] = []
+): readonly string[] {
+  const sessions = new Set<string>();
+  for (const actor of [...heads, ...posts.flatMap((post) => [post.author, post.deleted_by])]) {
+    if (actor !== undefined && actor !== null && isSessionActor(actor)) sessions.add(actor.id);
+  }
+  return [...sessions];
+}
+
+/** The sessions a comment thread's bylines name, which its draw waits on the registry for. */
+export const commentSessions = (read: CommentRead) =>
+  postSessions([read.comment, ...(read.replies ?? [])]);
+
+/** The sessions a message conversation's bylines name: an issue message thread's, and an Agent
+ *  conversation's, whose own session its body adds. */
+export const messageSessions = (read: MessageRead) =>
+  postSessions([read.message, ...(read.replies ?? [])]);
+
+/** The sessions an ask's card names as it opens: its asker, its resolver and its replies'
+ *  bylines, where its thread is at hand. */
+export const askSessions = ({
+  ask,
+  replies,
+}: Pick<AskRead, "ask"> & { readonly replies?: AskRead["replies"] }) =>
+  postSessions(replies ?? [], [ask.author, ask.resolution?.actor]);
+
+/** `answer`, once the registry's read of `sessions`, the ones it names, is out: the thread's draw
+ *  waits on that read (`useSessionsNamed`), so it goes out at the answer rather than at the
+ *  draw. */
+function namingSessions<T>(client: QueryClient, answer: T, sessions: readonly string[]): T {
+  startAgentStatesRead(client, { sessions });
+  return answer;
+}
+
+/** The sessions of a result whose own read has not answered: none yet. */
+const NO_SESSIONS: readonly string[] = [];
+
+/**
+ * Whether an Inbox result may draw: once its own facts are in hand (`sessions` given) and the
+ * registry has answered for `sessions`, the ones it names - bylines, an ask's asker and resolver
+ * - whether it lists them or not, or its read of them failed. The open's completed result is the
+ * native paint of what is drawn, so the result draws those names as the registry names them
+ * rather than by the name a write carries (`session:<8>…` for one with no title), renamed after
+ * its words have painted. The press, or the answer of the result's own read, has already sent
+ * that read (`startInboxRowRead`, `inboxCommentQuery`). Once drawn for `id`, the result stays
+ * drawn for as long as `id` is the one shown: a reply by a session the registry has not answered
+ * for yet draws as it comes.
+ */
+export function useSessionsNamed(id: string, sessions: readonly string[] | undefined): boolean {
+  const registry = useAgentRegistry({ sessions: sessions ?? NO_SESSIONS });
+  const answered =
+    sessions !== undefined && (sessions.length === 0 || registry.known || registry.isError);
+  const [drawn, setDrawn] = useState<string | undefined>(undefined);
+  if (answered && drawn !== id) setDrawn(id);
+  return answered || drawn === id;
+}
+
 export const inboxCommentQuery = (threadId: string, read: InboxOpenReader = untimedRead) =>
   queryOptions({
     ...commentQuery(threadId),
-    queryFn: () => read((press) => api.getComment(threadId, press)),
+    queryFn: ({ client }) =>
+      read((press) => api.getComment(threadId, press)).then((answer) =>
+        namingSessions(client, answer, commentSessions(answer))
+      ),
   });
 
 export const inboxMessageQuery = (
@@ -237,7 +308,10 @@ export const inboxMessageQuery = (
 ) =>
   queryOptions({
     ...messageQuery(issueKey, threadId),
-    queryFn: () => read((press) => api.getMessage(issueKey, threadId, press)),
+    queryFn: ({ client }) =>
+      read((press) => api.getMessage(issueKey, threadId, press)).then((answer) =>
+        namingSessions(client, answer, messageSessions(answer))
+      ),
   });
 
 const inboxAskQuery = (
@@ -247,15 +321,11 @@ const inboxAskQuery = (
 ) =>
   queryOptions({
     ...askThreadQuery(threadId),
-    queryFn: () => {
-      const reading = read((press) => api.getAsk(threadId, press));
-      return answered === undefined
-        ? reading
-        : reading.then((answer) => {
-            answered(answer);
-            return answer;
-          });
-    },
+    queryFn: ({ client }) =>
+      read((press) => api.getAsk(threadId, press)).then((answer) => {
+        answered?.(answer);
+        return namingSessions(client, answer, askSessions(answer));
+      }),
   });
 
 export const inboxAgentQuery = (sessionId: string, read: InboxOpenReader = untimedRead) =>
@@ -330,12 +400,20 @@ export function dropStaleRowRead(client: QueryClient, row: InboxListRow | undefi
   client.getQueryCache().remove(query);
 }
 
-/** Starts only the pressed thread's own cold read; its body keeps the query and its errors. */
+/** Starts the pressed thread's own cold read, and then the registry's read of the sessions the row
+ *  names (an Agent row's session, a Reply row's root and newest reply's authors, a question's
+ *  asker, resolver and replies' authors), which the result's draw waits on; its body keeps the
+ *  queries and their errors. A question comes with its facts in its row, so no read of it goes
+ *  out here. */
 export function startInboxRowRead(
   client: QueryClient,
   row: InboxListRow | undefined,
   open: InboxOpenTiming | undefined
 ): void {
+  if (row?.kind === "ask") {
+    startAgentStatesRead(client, { sessions: askSessions({ ask: row.ask, ...row.ask.thread }) });
+    return;
+  }
   if (row?.kind !== "thread") return;
   const start = <T extends object, TKey extends QueryKey>(
     route: InboxPressRoute,
@@ -388,6 +466,12 @@ export function startInboxRowRead(
   } else if (thread.issue !== undefined || thread.document !== undefined) {
     start(DISPATCH_TIMING_GET_ROUTES.comment, (read) => inboxCommentQuery(thread.thread_id, read));
   }
+  startAgentStatesRead(client, {
+    sessions:
+      thread.kind === "agent"
+        ? [thread.session.id]
+        : postSessions([], [thread.root_author, thread.reply.author]),
+  });
 }
 
 /** Where the open's result for `threadId` stands in the reading column. An ask's result is its

@@ -16,7 +16,7 @@ import { jump, onFakeClock, onRealTurns } from "../../__tests__/fake-clock";
 import { elementPaint, mockFirstScreen } from "../../__tests__/first-screen-timing";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { statesOf } from "../../__tests__/registry-states";
+import { stateRow, statesOf } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
@@ -54,6 +54,7 @@ import {
 import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
+import { agentStatesQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
@@ -600,6 +601,242 @@ for (const outcome of ["paint", "refusal"] as const) {
       release();
       identifyBrowserUser(undefined);
       paint.restore();
+    }
+  });
+}
+
+/** The session whose reply each thread below holds: the registry lists it as `Planner`
+ *  (`session`), and its write carries no title of its own, so a byline drawn before the registry
+ *  answers reads `session:planner…`. */
+const REPLYING_SESSION = { id: "planner", kind: "session" } as const;
+const sessionAsk = answeredAsk({ issue_key: "CORE-1" });
+
+/** A thread of each kind the Inbox draws whole, with the session's reply in it, as the client
+ *  holds it at the press: its own read has answered. */
+const sessionThreads = [
+  {
+    kind: "comment",
+    row: commentRow({ unread: false }),
+    seed: (client: QueryClient) =>
+      client.setQueryData(["comment", "comment-1"], {
+        comment: comment("comment-1", "The retry budget is too small."),
+        replies: [
+          comment("comment-2", "Raised it.", {
+            author: REPLYING_SESSION,
+            created_at: "2026-10-12T01:00:00Z",
+            reply_to: "comment-1",
+          }),
+        ],
+      }),
+    threadId: "comment-1",
+    turn: '[data-inbox-thread-turn="comment-2"]',
+  },
+  {
+    kind: "issue message",
+    row: commentRow({ kind: "message", thread_id: "message-1", unread: false }),
+    seed: (client: QueryClient) =>
+      client.setQueryData(["issue-message", "CORE-1", "message-1"], {
+        message: message("message-1", "Have a look at the build", {
+          issue_key: "CORE-1",
+          target: null,
+        }),
+        replies: [
+          message("reply-1", "Looked at it.", {
+            author: REPLYING_SESSION,
+            created_at: "2026-10-12T01:00:00Z",
+            in_reply_to: "message-1",
+            issue_key: "CORE-1",
+            target: null,
+          }),
+        ],
+      } satisfies MessageRead),
+    threadId: "message-1",
+    turn: '[data-inbox-thread-turn="reply-1"]',
+  },
+  {
+    kind: "ask",
+    row: commentRow({
+      kind: "ask",
+      ref: `/issues/CORE-1?ask=${sessionAsk.id}`,
+      thread_id: sessionAsk.id,
+      unread: false,
+    }),
+    seed: (client: QueryClient) =>
+      client.setQueryData(["ask-thread", sessionAsk.id], {
+        ...askRead(sessionAsk),
+        replies: [
+          comment("reply-1", "Shipping it tonight.", {
+            ask_id: sessionAsk.id,
+            author: REPLYING_SESSION,
+            created_at: "2026-10-12T01:00:00Z",
+          }),
+        ],
+      }),
+    threadId: sessionAsk.id,
+    turn: "[data-reply]",
+  },
+  {
+    kind: "Agent",
+    row: plannerAgentRow({ unread_reply_ids: [] }),
+    seed: (client: QueryClient) =>
+      client.setQueryData(agentMessagesQuery("planner").queryKey, [
+        {
+          message: message("message-1", "Have a look at the build"),
+          replies: [
+            message("reply-1", "Looked at it.", {
+              author: REPLYING_SESSION,
+              created_at: "2026-10-12T01:00:00Z",
+              in_reply_to: "message-1",
+            }),
+          ],
+        } satisfies MessageRead,
+      ]),
+    threadId: "message-1",
+    turn: '[data-inbox-thread-turn="reply-1"]',
+  },
+] as const;
+
+for (const thread of sessionThreads) {
+  for (const registry of ["answers", "fails"] as const) {
+    test(`an Inbox open of a ${thread.kind} thread a session replied in, while the registry's read of it is out, completes once that read ${registry}, naming the session ${registry === "answers" ? "by its registry title" : "as its write does"}`, async () => {
+      const states = Promise.withResolvers<void>();
+      const statesRead = spyOn(api, "listAgentStates").mockImplementation(
+        async (sessions, roles) => {
+          await states.promise;
+          return statesOf([session])(sessions, roles);
+        }
+      );
+      restores.push(spyOn(api, "listAgents").mockResolvedValue([session]), statesRead);
+      if (thread.kind === "ask") spy("getIssueSubscribers", []);
+      const main = document.createElement("main");
+      main.id = "main-content";
+      const paint = mockFirstScreen(main);
+      const release = holdFirstScreenWithoutContent("inbox");
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+      });
+      client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+      client.setQueryData(issueQuery("CORE-1").queryKey, {
+        closed_at: null,
+      } as unknown as IssueDetails);
+      thread.seed(client);
+      const turn = () => main.querySelector<HTMLElement>(thread.turn);
+      const targets = () => [
+        ...main.querySelectorAll<HTMLElement>(`[elementtiming^="inbox-open:${thread.threadId}:"]`),
+      ];
+      const advance = () => act(() => jest.advanceTimersByTime(1));
+      let unmount: (() => void) | undefined;
+      try {
+        paint.observe("/", observeBrowserTimings);
+        startBrowserVisit("/", "/", "inbox", undefined);
+        paint.now.mockReturnValue(100);
+        const press = beginNamedPress("dispatch.inbox.open", {
+          isTrusted: true,
+          target: main,
+          timeStamp: 100,
+          type: "click",
+        });
+        if (press?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
+        const open: InboxOpenTiming = {
+          canTimeRead: () => false,
+          isCurrent: () => true,
+          press,
+          ready: 0,
+        };
+        // What the reader sees when the open completes: the session's reply, byline and all.
+        let atMark: string | undefined;
+        paint.mark.mockImplementation((name) => {
+          if (name === "dispatch.inbox.open") atMark = turn()?.textContent ?? "";
+        });
+        paint.now.mockReturnValue(120);
+        ({ unmount } = render(
+          <MemoryRouter>
+            <QueryClientProvider client={client}>
+              <InboxOpenContext.Provider value={open}>
+                <section id="inbox-pane">
+                  <InboxOpenPaintScope threadId={thread.threadId}>
+                    <ThreadBody thread={thread.row} />
+                  </InboxOpenPaintScope>
+                </section>
+              </InboxOpenContext.Provider>
+            </QueryClientProvider>
+          </MemoryRouter>,
+          { container: main }
+        ));
+        expect(turn()).toBeNull();
+        await onRealTurns(
+          () => statesRead.mock.calls.some(([sessions]) => sessions.includes("planner")),
+          "the registry's read of the replying session",
+          { each: advance }
+        );
+        expect(turn()).toBeNull();
+        expect(open.ready).toBe(0);
+        await act(async () => {
+          if (registry === "answers") states.resolve();
+          else states.reject(new ApiError(500, { code: "INTERNAL", error: "Listener down" }));
+        });
+        await onRealTurns(
+          () => turn() !== null && targets().length > 0,
+          "the thread's reply and its paint targets",
+          { each: advance }
+        );
+        expect(paint.mark).not.toHaveBeenCalled();
+        for (const target of targets()) {
+          target.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
+          const body = target.closest<HTMLElement>("[data-inbox-open-body]");
+          if (body !== null) body.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
+        }
+        paint.now.mockReturnValue(170);
+        paint.emit(targets().map((target) => elementPaint(target, 160)));
+        expect(paint.mark).toHaveBeenCalledWith(
+          "dispatch.inbox.open",
+          expect.objectContaining({ duration_ms: 60, render_source: "element" })
+        );
+        if (registry === "answers") {
+          expect(atMark).toContain("Planner");
+          expect(atMark).not.toContain("session:planner");
+        } else {
+          expect(atMark).toContain("session:planner…");
+        }
+      } finally {
+        unmount?.();
+        client.clear();
+        release();
+        identifyBrowserUser(undefined);
+        paint.restore();
+      }
+    });
+  }
+}
+
+// The common case: the registry has answered for the replying session before the thread mounts,
+// so the hold costs nothing - the reply is drawn, named, in the commit the thread mounts in.
+for (const thread of sessionThreads) {
+  test(`a ${thread.kind} thread whose sessions the registry has answered for draws its reply, named, in the commit it mounts in`, async () => {
+    if (thread.kind === "ask") spy("getIssueSubscribers", []);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    client.setQueryData(issueQuery("CORE-1").queryKey, {
+      closed_at: null,
+    } as unknown as IssueDetails);
+    client.setQueryData(agentStatesQuery(["session:planner", "session:session-1"]).queryKey, [
+      stateRow(session),
+    ]);
+    thread.seed(client);
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ThreadBody thread={thread.row} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      expect(view.container.querySelector(thread.turn)?.textContent).toContain("Planner");
+    } finally {
+      view.unmount();
+      client.clear();
     }
   });
 }

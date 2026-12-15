@@ -53,7 +53,7 @@ export {
   registeredAgent,
   registeredTitle,
 } from "./agent-registry-data";
-export { readAgentStates } from "./agent-registry-store";
+export { readAgentStates, startAgentStatesRead } from "./agent-registry-store";
 
 /**
  * The agent registry as every surface reads it: the sessions the Envoy listener lists, as of
@@ -69,7 +69,9 @@ export { readAgentStates } from "./agent-registry-store";
  * changes only the last chunk's request, and a list that mounts and unmounts rows as it scrolls
  * changes none. Each chunk is asked with its values sorted, so one set of names is one request
  * whatever order the page named them in. Its answer holds a live session's state with no
- * `last_seen`, so a heartbeat changes no answer.
+ * `last_seen`, so a heartbeat changes no answer. A view whose draw waits on its names, the
+ * Inbox's thread, names them and sends their read before its readers mount, at the press or the
+ * answer that says it will draw them (`startAgentStatesRead`).
  *
  * The full list (`GET /api/v1/agents`, `useAgentRows`) is read only by a reader of every session -
  * the Agents page, the machines' pages, the pickers and the compose dialogs - and only while it is

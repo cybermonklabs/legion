@@ -16,7 +16,7 @@ const REASONS = {
   4: "4. A standing box's reply is its own address, so it draws no Cancel reply (asserted absent).",
   5: "5. The box has no anchor, so it draws no Close (asserted absent below).",
   6: "6. An Agent row's box always answers a message of its thread (`agentReplyTo`), and its `AgentMessageComposer` draws the issue picker only while it answers none, so it draws no issue picker (asserted absent below).",
-  7: "7. `CommentThreadBody` and `AgentThreadBody` draw a loading line or an error in place of the thread while its read is out or failed, which unmounts the box as the move to another row does, and the box drawn when the read lands again is the one that row draws. An Agent row's thread whose root the session's list answer leaves out is read by that root (`agentConversationQuery`) and drawn meanwhile from the last list answer that held it, which keeps the box (the row \"an Agent row's conversation leaves the session's list, then is read by its root\"). Where no list answer held it, the loading line stands while that read is out; and a refusal of that read, whether or not a list answer held the conversation, draws in place of the thread the error, or, where the server's build does not read a conversation by its root yet (`isNotOfferedYet`), the line that a release is rolling out.",
+  7: "7. `CommentThreadBody` and `AgentThreadBody` draw a loading line or an error in place of the thread while its read is out or failed, which unmounts the box as the move to another row does, and the box drawn when the read lands again is the one that row draws. Before the thread first draws, the loading line also stands while the registry's read of the sessions its bylines name is out (`useSessionsNamed`), so the box is drawn with the turns once that read answers or fails; a drawn thread stays drawn while it is the one shown, so that read takes no drawn box away. An Agent row's thread whose root the session's list answer leaves out is read by that root (`agentConversationQuery`) and drawn meanwhile from the last list answer that held it, which keeps the box (the row \"an Agent row's conversation leaves the session's list, then is read by its root\"). Where no list answer held it, the loading line stands while that read is out; and a refusal of that read, whether or not a list answer held the conversation, draws in place of the thread the error, or, where the server's build does not read a conversation by its root yet (`isNotOfferedYet`), the line that a release is rolling out.",
   8: "8. Which end of the thread the box sits at (`composerFirst`, from `useThreadOrder`) is the reader's thread order, which a pick in the Inbox's display menu changes for every reader on the page at once, and another tab's pick for this tab's readers (`useUserPreference`). A pick moves the box to the other end of the thread on screen, at the same thread and under the same send name (`threadSendKey`), so the box there holds what the box held, as the box drawn on the move to another row and back does; the shell draws no thread before it knows who is signed in, and another person is the sign-in file's row.",
   9: "9. An Agent row's box is drawn only while its session is in the live list; a session that leaves it and comes back unmounts and draws the box again at the same thread, as the move to another row and back does.",
   10: "10. A comment thread anchored in a document is drawn once, through a portal into an element its pane owns (`DocumentPaneBody`), where the pane has a thread (`thread !== undefined`), which `ThreadDocumentBody` gives it only with an anchor: the element stands alone above the document while the document is read and built, moves into the slot under the thread's block once the editor draws it, and stays alone where the document cannot be read or holds no such block. Moving the element moves no React instance, so the box is the very box at the same thread through each of those moves (the rows \"the thread drawn alone before its document, then placed under its block\" and \"the thread drawn alone before its document, then the document cannot be read\"). In the Inbox the pane is drawn by the column's one owner of its document (`DocumentOwner`, which `ReadingPane` draws around every row's flow), never by `DocumentPane` itself (`hand === undefined` holds only outside that owner), so a move between rows of one document keeps the pane mounted and gives its portal the next row's thread, whose box is keyed by that thread: the box is drawn afresh at that thread's send name, as on the move to another row and back. A decision block's Reply row (`AskThreadPane`'s `if (ask !== undefined && isDecisionAsk(ask) && ask.id === thread.thread_id)`) gives the pane no anchor and so no thread, and what its pane falls back to (`ThreadBodyContent`: under a retired document's note where the question's facts could not be read, `if (unreadable)`, and where the document fails and is not retired) is the ask's own thread, whose `ThreadBody` draws the ask's card (`AskThreadBody`) and no box.",
@@ -27,6 +27,7 @@ const REASONS = {
   15: "15. In the reading column or reading view, the row keys select the next or previous row when there is one (`move`). When a step leaves a thread, its box goes off screen and its draft stays at that thread, as in the move to another row and back. With no column or reading view, the keys move focus only, except in the Dismissed view: there a step to a row the window has not drawn scrolls the window to that row first, and then moves the focus to it, a scroll of the window as (16) says.",
   16: "16. The Dismissed view (`DismissedWindow`) draws a window over the loaded rows. A row keeps its own key; scrolling a card out unmounts its box, and scrolling back draws it at the same thread's send name, as the move to another row and back does. The count rules out an index past the loaded rows. Switching to or from Dismissed is the row leaving the list, as in (13). The scroller (list column, drawer or page) and the list's offset in it change where the window is drawn, not the thread any box belongs to.",
   17: "17. A thread of a project document anchored to no text addresses its box to that document (`owner`), whose id the first of two reads to answer names: the thread's own read, whose root carries the document's id (`CommentThreadBody`'s `documentProject`), or the document's own read (`useProjectArtifact`, `ThreadBody`). The thread itself is drawn only once its own read answers (7), so its box is drawn with its turns, and it is the one the move to another row and back draws, at the same thread's send name; a document read that fails before any answer draws no thread at all, as the move to another row does. An answer once read stays through a later refetch, so a drawn box is never taken away by one.",
+  18: "18. `ReadingPane` draws a question's card or approval only once the registry has named the sessions it draws (`useSessionsNamed`), and the document owner draws a decision's fall-back card only once the registry has named the decision's (`DocumentPaneBody`'s `named`). A thread row names no session to either: its body waits for its own names, as (7) says. So for a thread both branches always draw what holds its box, and neither takes a drawn box away.",
 } as const;
 
 /** The rows and reasons that answer for an Agent row's `read`, and for the reply address made from it. */
@@ -86,7 +87,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[8] }
   ),
   ...answers(
-    "CommentThreadBody | CommentThreadBody <MentionComposer mutationKey={threadSendKey(thread.thread_id)}> | early return | if (comments.isPending) return …",
+    "CommentThreadBody | CommentThreadBody <MentionComposer mutationKey={threadSendKey(thread.thread_id)}> | early return | if (comments.isPending || (comments.isSuccess && !named)) return …",
     { reason: REASONS[7] }
   ),
   ...answers(
@@ -109,7 +110,7 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[8],
   }),
   ...answers(
-    "AgentThreadBody | AgentThreadView | early return | if (messages.isPending || (byRoot && !answered && !refused && read === undefined)) return …",
+    "AgentThreadBody | AgentThreadView | early return | if (messages.isPending || (byRoot && !answered && !refused && read === undefined) || (read !== undefined && !named)) return …",
     cells(
       `${HOST} · an Agent row's conversation leaves the session's list, then is read by its root`
     ),
@@ -198,6 +199,12 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers("DocumentPaneBody | ThreadBodyContent | conditional | if (failed && !retired)", {
     reason: REASONS[10],
+  }),
+  ...answers("DocumentPaneBody | ThreadBodyContent | conditional | (named) ? …", {
+    reason: REASONS[18],
+  }),
+  ...answers("ReadingPane | ReadingFlow | conditional | (named) ? …", {
+    reason: REASONS[18],
   }),
   ...answers("DocumentPane | ThreadBodyContent | conditional | (hand === undefined) ? …", {
     reason: REASONS[10],

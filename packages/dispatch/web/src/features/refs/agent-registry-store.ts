@@ -610,6 +610,33 @@ export async function readAgentStates(
   }
 }
 
+/** Sends the states read of `names` now, as a reader of them sends it once it has mounted: for a
+ *  view whose draw waits on these names, from the press or the answer that says it will draw
+ *  them, so that read goes out beside the view's own rather than after it. The names go in the
+ *  page's set as a reader outside a draft keeps them, until the route changes, and each chunk
+ *  holding them that has no answer and no read out is fetched with the client's defaults. It sends
+ *  nothing where the registry has answered or failed for them, the poller asking again after a
+ *  failure, or while a full-list reader is open, whose list answers every states reader. */
+export function startAgentStatesRead(client: QueryClient, names: RegistryNames): void {
+  const { ledger, page } = registryOf(client);
+  const values = namesValues(names);
+  if (values.length === 0 || page.full.any()) return;
+  const registry = statesRegistry(ledger.snapshot(), values);
+  if (registry.known || registry.isError) return;
+  const release = page.name(values, true);
+  for (const chunk of page.chunksOf(values)) {
+    const options = client.defaultQueryOptions(agentStatesQuery(chunk));
+    const state = client.getQueryState(options.queryKey);
+    if (state !== undefined && (state.data !== undefined || state.fetchStatus !== "idle")) continue;
+    void client
+      .getQueryCache()
+      .build(client, options)
+      .fetch(options)
+      .catch(() => {});
+  }
+  release();
+}
+
 // Restart generations only for changed sources or routes, so memoized text recollects names once.
 class TextNames extends Subscribed {
   readonly #page: RegistryPage;

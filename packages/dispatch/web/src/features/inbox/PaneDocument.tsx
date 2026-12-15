@@ -34,7 +34,7 @@ import { askThreadQuery, issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, Ask, AskRead, AskWithTrees, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { InboxOpenPaintScope, renewInboxOpenBodies } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE, PRESS_LIMIT_MS } from "../../lib/timing-contract";
 import { quoteAccentBorder } from "../../theme/classes";
 import {
@@ -79,7 +79,14 @@ import {
   type DocumentThreadPlacement,
   DocumentThreadPlacementContext,
 } from "./document-thread-placement";
-import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
+import {
+  askSessions,
+  InboxOpenContext,
+  type InboxOpenTiming,
+  inboxOpenResultSelector,
+  useInboxOpenResult,
+  useSessionsNamed,
+} from "./inbox-open-timing";
 import { holdSection, type SectionHold } from "./pane-placement";
 
 /**
@@ -1168,6 +1175,13 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     initialData: decision?.initialThread,
   });
   const decisionAsk = decision === undefined ? undefined : (askThread.data?.ask ?? decision.ask);
+  // The decision's card names its asker and its exchange's authors, so its early form, its footer
+  // and its fall-back card wait for the registry to name them (`useSessionsNamed`); the reads and
+  // the early-read clock below do not.
+  const named = useSessionsNamed(
+    item,
+    decisionAsk === undefined ? [] : askSessions(askThread.data ?? { ask: decisionAsk })
+  );
   // Where the readiness read fails, the document's present read says whether it is retired: the
   // server's own fact, with no room. A refusal of that read says nothing of retirement.
   const retirementRead = useQuery({
@@ -1247,7 +1261,8 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   // path: the form ended, the block placed with its readiness still out, or the card fallen back.
   useInboxOpenResult(
     decision?.open,
-    decision !== undefined &&
+    named &&
+      decision !== undefined &&
       !unreadable &&
       (earlyForm?.kind !== "waiting" || lateItem === item || fallsBack)
       ? decision.ask
@@ -1255,6 +1270,21 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     item,
     "ask"
   );
+  // A decision placed in its built document is drawn there by the document itself, its card
+  // naming its asker whether or not the registry has: once the registry has named them, the
+  // result's bodies take a fresh paint, so the open's mark is the paint of the card named.
+  const namedBefore = useRef(named);
+  useLayoutEffect(() => {
+    const wasNamed = namedBefore.current;
+    namedBefore.current = named;
+    if (wasNamed || !named || decision === undefined || lateItem !== item) return;
+    const selector = inboxOpenResultSelector(item, "ask");
+    renewInboxOpenBodies(
+      [...globalThis.document.querySelectorAll(`[${INBOX_OPEN_BODY_ATTRIBUTE}]`)].filter(
+        (body) => body.closest(selector) !== null
+      )
+    );
+  }, [decision, item, lateItem, named]);
   const builds =
     !retired &&
     !unreadable &&
@@ -1491,7 +1521,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
       ? blockAsk
       : decisionAsk;
   const decisionFooter =
-    decisionAsk === undefined || decisionBlock === undefined
+    !named || decisionAsk === undefined || decisionBlock === undefined
       ? undefined
       : askBlockFooterChoice({ ...decisionBlock, ask: footerAsk });
   const decisionHeader =
@@ -1534,7 +1564,9 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         </div>
       );
     }
-    if (failed && !retired) return fallback;
+    if (failed && !retired) {
+      return named ? fallback : <LoadingSkeleton label={`Opening ${loadingName}`} />;
+    }
     if (
       decision === undefined ||
       decisionAsk === undefined ||

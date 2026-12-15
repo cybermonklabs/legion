@@ -25,7 +25,7 @@ import { PRESS_LIMIT_MS } from "../../lib/timing-contract";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
-import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
+import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import {
   inboxIssue,
   mockIssueReads,
@@ -143,10 +143,11 @@ const cases = [
 
 type ReadCase = (typeof cases)[number];
 
-function serve(row: MyReplyRow) {
+function serve(row: MyReplyRow, asks: InboxRow[] = []) {
   const rows = [replyRow("not-opened"), row, replyRow("also-not-opened")];
+  const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const mocks = [
-    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "getInbox").mockResolvedValue(asks),
     spyOn(api, "listMyReplies").mockResolvedValue({
       as_of: "2026-10-12T02:00:00Z",
       limit: 0,
@@ -155,10 +156,11 @@ function serve(row: MyReplyRow) {
       total: rows.length,
     }),
     spyOn(api, "listAgents").mockResolvedValue([]),
-    spyOn(api, "listAgentStates").mockImplementation(statesOf([])),
+    states,
     mockIssueReads(),
   ];
   restores.push(...mocks.map((mock) => () => mock.mockRestore()));
+  return states;
 }
 
 function timedVisit() {
@@ -314,6 +316,64 @@ for (const width of [1440, 1024, 390]) {
     });
   }
 }
+
+// The thread draws once the registry has named the sessions its bylines name (`ThreadBody`), so a
+// Reply row's newest reply's author, a session here, is read at the press rather than after the
+// thread's own read has answered.
+for (const row of cases.filter((candidate) => candidate.row.kind !== "agent")) {
+  test(`a pressed ${row.kind} sends the registry's read of the session its row names beside its own read`, async () => {
+    restores.push(movableReadingPaneWidth(1440).restore);
+    const states = serve(row.row);
+    timedVisit();
+    const read = threadRead(row);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    });
+    const { unmount } = renderInbox("/?item=reply:not-opened", { client, main: true });
+    const namesReplier = () =>
+      states.mock.calls.filter(([sessions]) => sessions.includes(row.row.reply.author.id));
+    try {
+      await waitFor(() => expect(rowIds()).toContain(`reply:${root}`));
+      expect(namesReplier()).toEqual([]);
+      press(shortRow(`reply:${root}`));
+      expect(read.sent).toHaveLength(1);
+      expect(namesReplier()).toHaveLength(1);
+      await read.answer();
+    } finally {
+      unmount();
+      client.clear();
+    }
+  });
+}
+
+// A question's card names its asker (`ReadingPane`), and its row already says who that is, so the
+// press reads the asker's registry state before the selection commits, rather than once the card's
+// readers mount.
+test("a pressed question sends the registry's read of its asker before the selection commits", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  const asked = issueAsk({ author: { id: "asker-1", kind: "session" }, id: "pressed-ask" });
+  const states = serve(replyRow("unrelated"), [asked]);
+  const asks: boolean[] = [];
+  states.mockImplementation((sessions, roles) => {
+    if (sessions.includes("asker-1")) asks.push(!selectedIds().includes(asked.id));
+    return statesOf([])(sessions, roles);
+  });
+  timedVisit();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  const { unmount } = renderInbox("/?item=reply:not-opened", { client, main: true });
+  try {
+    await waitFor(() => expect(rowIds()).toContain(asked.id));
+    expect(asks).toEqual([]);
+    press(shortRow(asked.id));
+    await waitFor(() => expect(selectedIds()).toEqual([asked.id]));
+    expect(asks).toEqual([true]);
+  } finally {
+    unmount();
+    client.clear();
+  }
+});
 
 for (const state of ["cached", "in flight"] as const) {
   test(`a ${state} thread gets no extra press read or timing attribution`, async () => {

@@ -100,12 +100,16 @@ import { useWrites } from "../writes/write-store";
 import { AskCard } from "./AskCard";
 import { DocumentThreadPlacementContext } from "./document-thread-placement";
 import {
+  askSessions,
+  commentSessions,
   inboxAgentQuery,
   inboxCommentQuery,
   inboxMessageQuery,
+  messageSessions,
   useInboxAskRead,
   useInboxOpenRead,
   useInboxOpenResult,
+  useSessionsNamed,
 } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
 import { threadOwner } from "./list-row";
@@ -495,13 +499,18 @@ function CommentThreadBody({
   );
   const issueKey = owner?.kind === "issue" ? owner.issueKey : undefined;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
-  useInboxOpenResult(timing.open, comments.data, thread.thread_id);
+  const named = useSessionsNamed(
+    thread.thread_id,
+    comments.data === undefined ? undefined : commentSessions(comments.data)
+  );
+  useInboxOpenResult(timing.open, named ? comments.data : undefined, thread.thread_id);
   // A document owner waits on this thread's content before it builds its document, but for a read
   // still out past the open's target, which has nothing drawn for the build to delay; a read given
-  // up is content it will never have.
+  // up is content it will never have. A thread waiting on the registry's names has nothing drawn
+  // either.
   const placement = use(DocumentThreadPlacementContext);
   const gaveUp = comments.isError;
-  const out = comments.isPending;
+  const out = comments.isPending || (comments.isSuccess && !named);
   useEffect(() => {
     if (gaveUp) placement?.failed(thread.thread_id);
   }, [gaveUp, placement, thread.thread_id]);
@@ -509,7 +518,9 @@ function CommentThreadBody({
     () => (out ? placement?.reading(thread.thread_id) : undefined),
     [out, placement, thread.thread_id]
   );
-  if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
+  if (comments.isPending || (comments.isSuccess && !named)) {
+    return <LoadingSkeleton label="Opening the thread" />;
+  }
   if (comments.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
@@ -610,8 +621,14 @@ function MessageThreadBody({
   const options = inboxMessageQuery(issueKey, thread.thread_id);
   const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.issueMessage);
   const messages = useQuery(inboxMessageQuery(issueKey, thread.thread_id, timing.read));
-  useInboxOpenResult(timing.open, messages.data, thread.thread_id);
-  if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
+  const named = useSessionsNamed(
+    thread.thread_id,
+    messages.data === undefined ? undefined : messageSessions(messages.data)
+  );
+  useInboxOpenResult(timing.open, named ? messages.data : undefined, thread.thread_id);
+  if (messages.isPending || (messages.isSuccess && !named)) {
+    return <LoadingSkeleton label="Opening the thread" />;
+  }
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
@@ -695,12 +712,18 @@ function AskThreadBody({
         : { artifact: artifactId }
   );
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
+  const named = useSessionsNamed(
+    thread.thread_id,
+    read.data === undefined ? undefined : askSessions(read.data)
+  );
   useInboxOpenResult(
     open,
-    read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
+    named && read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
     thread.thread_id
   );
-  if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
+  if (read.isPending || (read.isSuccess && !named)) {
+    return <LoadingSkeleton label="Opening the thread" />;
+  }
   if (read.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
@@ -981,9 +1004,13 @@ function AgentThreadBody({
     byRoot && !answered
       ? last?.read
       : drawn?.find((candidate) => candidate.message.id === thread.thread_id);
+  const named = useSessionsNamed(
+    thread.thread_id,
+    read === undefined ? undefined : [sessionId, ...messageSessions(read)]
+  );
   useInboxOpenResult(
     timing.open,
-    messages.isSuccess && read !== undefined ? drawn : undefined,
+    messages.isSuccess && read !== undefined && named ? drawn : undefined,
     thread.thread_id
   );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES, () => {
@@ -992,7 +1019,11 @@ function AgentThreadBody({
     }
     setReadMark({ root: thread.thread_id, landed: true });
   });
-  if (messages.isPending || (byRoot && !answered && !refused && read === undefined)) {
+  if (
+    messages.isPending ||
+    (byRoot && !answered && !refused && read === undefined) ||
+    (read !== undefined && !named)
+  ) {
     return <LoadingSkeleton label="Opening the conversation" />;
   }
   if (refused && isNotOfferedYet(focused.error)) {

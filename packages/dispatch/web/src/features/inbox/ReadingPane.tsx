@@ -43,10 +43,12 @@ import { AskCard } from "./AskCard";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import {
+  askSessions,
   InboxOpenContext,
   type InboxOpenTiming,
   inboxOpenResultSelector,
   useInboxOpenResult,
+  useSessionsNamed,
 } from "./inbox-open-timing";
 import { type InboxListRow, rowId } from "./list-row";
 import {
@@ -670,11 +672,21 @@ function DecisionBody({
  * the head shows its own ask's (`useAskSnoozeWrites`, `AskAssignWritesProvider`).
  */
 export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPaneProps): ReactNode {
+  // A question draws its asker, its resolver and its replies' authors, so its card and its
+  // approval wait for the registry to name them (`useSessionsNamed`). A decision's document owner
+  // waits for its own early form (`DocumentPane`), so the document's reads and its early-read
+  // clock start at once, and a thread's body waits for its own names.
+  const named = useSessionsNamed(
+    rowId(row),
+    row.kind === "ask" && subjectOf(row.ask).kind !== "decision"
+      ? askSessions({ ask: row.ask, ...row.ask.thread })
+      : []
+  );
   // An approval's result waits on its documents' reads and a decision's on its early form, so
   // each flow watches for its own (`ApprovalBody`, `DocumentPane`'s `decision.open`).
   useInboxOpenResult(
     openTiming,
-    row.kind === "ask" && subjectOf(row.ask).kind === "card" ? row.ask : undefined,
+    named && row.kind === "ask" && subjectOf(row.ask).kind === "card" ? row.ask : undefined,
     rowId(row),
     "ask"
   );
@@ -685,7 +697,11 @@ export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPane
   return (
     <InboxOpenContext value={row.kind === "thread" ? openTiming : undefined}>
       <DocumentOwner>
-        <ReadingFlow onAnswered={onAnswered} openTiming={openTiming} row={row} viewer={viewer} />
+        {named ? (
+          <ReadingFlow onAnswered={onAnswered} openTiming={openTiming} row={row} viewer={viewer} />
+        ) : (
+          <LoadingSkeleton label="Opening the question" />
+        )}
       </DocumentOwner>
     </InboxOpenContext>
   );

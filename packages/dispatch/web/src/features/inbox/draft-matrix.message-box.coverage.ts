@@ -16,7 +16,7 @@ const REASONS = {
   4: "4. A standing box's reply is its own address, so it draws no Cancel reply (asserted absent).",
   5: "5. The box has no anchor, so it draws no Close (asserted absent below).",
   6: "6. The issue picker is an Agents row's (`AgentMessageComposer`), and an issue message thread's box is a `MentionComposer` of its own, no Agents row's composer.",
-  7: "7. `MessageThreadBody` draws a loading line or an error in place of the thread while its read (`GET /api/v1/issues/{key}/messages/{id}`) is out or failed, which unmounts the box as the move to another row does, and the box drawn when the read lands again is the one that row draws.",
+  7: "7. `MessageThreadBody` draws a loading line or an error in place of the thread while its read (`GET /api/v1/issues/{key}/messages/{id}`) is out or failed, which unmounts the box as the move to another row does, and the box drawn when the read lands again is the one that row draws. Before the thread first draws, the loading line also stands while the registry's read of the sessions its bylines name is out (`useSessionsNamed`), so the box is drawn with the turns once that read answers or fails; a drawn thread stays drawn while it is the one shown, so that read takes no drawn box away.",
   8: "8. Which end of the thread the box sits at (`composerFirst`, from `useThreadOrder`) is the reader's thread order, which a pick in the Inbox's display menu changes for every reader on the page at once, and another tab's pick for this tab's readers (`useUserPreference`). A pick moves the box to the other end of its thread on screen, at the same thread and under the same send name (`threadSendKey`), so the box there holds what the box held, as the box drawn on the move to another row and back does; the shell draws no thread before it knows who is signed in, and another person is the sign-in file's row.",
   9: "9. The Inbox page draws a thread's box in one place for the row the reader is on: in the reading column beside the list from the column's width (`columns`), and below it in the reading view that stands in the list's place (`readingView`), both the same `ReadingPane`; the drawer draws it in each thread row's card, in a drawer that closing takes away (`InboxDrawer`); and the page is drawn on its own route (`app.tsx`'s `/` and `/credentials/*`). A resize across that width, opening a row or going back to the list, closing the drawer, leaving the page, a column with no row selected or an empty list, and the Inbox's loading line or error unmount the box as the move to another row does, and the box drawn on return is the one that row draws, at the same thread's send name.",
   10: "10. The box answers its thread's root message, and the thread is read by that root (`GET /api/v1/issues/{key}/messages/{id}`, `MessageThreadBody`), which answers the root with its replies or fails, as (7) says: no read holds the thread without its root, so the box's reply is its own thread's root while the box is drawn.",
@@ -64,7 +64,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[12] }
   ),
   ...answers(
-    "MessageThreadBody | MessageThreadBody <MentionComposer mutationKey={threadSendKey(thread.thread_id)}> | early return | if (messages.isPending) return …",
+    "MessageThreadBody | MessageThreadBody <MentionComposer mutationKey={threadSendKey(thread.thread_id)}> | early return | if (messages.isPending || (messages.isSuccess && !named)) return …",
     { reason: REASONS[7] }
   ),
   ...answers(

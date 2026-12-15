@@ -50,6 +50,7 @@ import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
+import { agentStatesQuery } from "../refs/agent-registry";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
@@ -366,13 +367,23 @@ function PhoneSlots({
   );
 }
 
+/** The registry's answer for the session `issueAsk` names as every question's asker, as the
+ *  shell's network answers it (no row: the listener does not list it), held by the client before
+ *  the column draws, as the Inbox list's own bylines have asked for it before any press. */
+function answerAsker(client: QueryClient): void {
+  client.setQueryData(agentStatesQuery(["session:session-1"]).queryKey, []);
+}
+
 function renderPane({
   ask,
+  askerAnswered = true,
   createEditor,
   seed = () => {},
   slots = false,
 }: {
   ask: InboxRow;
+  /** Whether the registry has answered for the asker before the column draws. */
+  askerAnswered?: boolean;
   createEditor?: (inner: CreateEditor) => CreateEditor;
   seed?: (client: QueryClient) => void;
   slots?: boolean;
@@ -392,6 +403,7 @@ function renderPane({
   };
   const client = createQueryClient();
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  if (askerAnswered) answerAsker(client);
   seed(client);
   const answered: string[] = [];
   /** The commits that drew anything in the column. */
@@ -3001,9 +3013,12 @@ function anchor(overrides: Partial<Anchor> = {}): Anchor {
 function renderThread(
   thread: MyReplyRow,
   {
+    askerAnswered = true,
     createEditor,
     seed = () => {},
   }: {
+    /** Whether the registry has answered for the asker before the column draws. */
+    askerAnswered?: boolean;
     createEditor?: (inner: CreateEditor) => CreateEditor;
     seed?: (client: QueryClient) => void;
   } = {}
@@ -3012,6 +3027,7 @@ function renderThread(
   const runtime = runtimeWith(fake, createEditor);
   const client = createQueryClient();
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  if (askerAnswered) answerAsker(client);
   seed(client);
   /** The commits that drew anything in the column. */
   const commits = { count: 0 };
@@ -5084,6 +5100,55 @@ test("a decision whose readiness stays out past the open's target is shown in it
   }
 });
 
+// The decision's result waits for the registry to name its asker, but the document's reads and the
+// early-read clock do not: with that read still out, the document is built on the same clock as
+// above, and the card in its block names the asker by its registry title once the read answers.
+test("a decision whose readiness stays out past the open's target is built on the same clock while the registry's read of its asker is out", async () => {
+  jest.useFakeTimers();
+  const states = Promise.withResolvers<void>();
+  const statesRead = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
+    await states.promise;
+    return statesOf([ASKER])(sessions, roles);
+  });
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(() => new Promise(() => {}));
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({
+    ask,
+    askerAnswered: false,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (client) => {
+      seedDocument(client, document());
+      client.setQueryData(["asks", "CORE-1"], [ask]);
+    },
+  });
+  const inBlock = () =>
+    view.container.querySelector(
+      '[data-dispatch-ask-block="ship_it"] [data-dispatch-ask-footer] [data-ask-card]'
+    );
+  try {
+    // The registry's read is out the whole time the clock runs: the room still opens after the
+    // settle and the grace alone, as it does with no read out.
+    await tick(DOCUMENT_SETTLE_MS + EARLY_READ_GRACE_MS);
+    await onRealTurns(() => runtime.connections.length === 1, "the document's room opened");
+    expect(statesRead).toHaveBeenCalled();
+    act(() => runtime.sync());
+    await tick(100);
+    await onRealTurns(() => inBlock() !== null, "the decision drawn in its block");
+    await act(async () => states.resolve());
+    await onRealTurns(
+      () => inBlock()?.textContent?.includes("Release bot") === true,
+      "the decision's card naming its asker by its registry title"
+    );
+  } finally {
+    view.unmount();
+    realClock();
+    statesRead.mockRestore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
 // A readiness read that says retired only after the open's target finds the live document built in
 // the meantime: the retired correction takes that room away, places the decision in the
 // document's current text, and keeps what the reader typed meanwhile.
@@ -5814,5 +5879,110 @@ test("a far decision in a retired document is placed with its card in the column
     readiness.mockRestore();
     text.mockRestore();
     asks.mockRestore();
+  }
+});
+
+/** The session `issueAsk` names as every question's asker, as the registry lists it: a write of
+ *  it carries no title of its own, so a name drawn before the registry answers is its short id. */
+const ASKER: Agent = {
+  capabilities: [],
+  dir: "/work",
+  host: "box",
+  last_activity: "2026-10-12T00:00:00Z",
+  last_seen: Date.now(),
+  machine_id: "box",
+  open_asks: 0,
+  roles: [],
+  session_id: "session-1",
+  state: "live",
+  title: "Release bot",
+};
+
+/** An approval request the asker's session has replied in: the request's own text names nobody,
+ *  so its reply's byline is the session name it draws. */
+const repliedApproval = (() => {
+  const row = approvalAsk();
+  return {
+    ...row,
+    thread: {
+      ...row.thread,
+      replies: [
+        approvalReply(
+          "reply-agent",
+          { id: "session-1", kind: "session" },
+          AGENT_REPLY,
+          "2026-09-11T02:00:00Z"
+        ),
+      ],
+    },
+  };
+})();
+
+/** Each kind of question the column draws, and where it draws it: an open question's card, an
+ *  approval request, a decision block, and a decision block's Reply row. */
+const askedResults = [
+  { kind: "question", ask: issueAsk(), decision: false, thread: false },
+  { kind: "approval request", ask: repliedApproval, decision: false, thread: false },
+  { kind: "decision block", ask: decisionAsk(), decision: true, thread: false },
+  { kind: "decision block's Reply row", ask: decisionAsk(), decision: true, thread: true },
+] as const;
+
+for (const { ask, decision, kind, thread } of askedResults) {
+  test(`a ${kind} whose session the registry has not answered for draws its result only once it has, naming the session by its registry title`, async () => {
+    const states = Promise.withResolvers<void>();
+    const statesRead = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
+      await states.promise;
+      return statesOf([ASKER])(sessions, roles);
+    });
+    const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+      readinessOf({ state: "writable" })
+    );
+    const asks = mockAskReads([ask]);
+    getArtifact.mockImplementation(() => new Promise(() => {}));
+    const id = CSS.escape(ask.id);
+    const result = () =>
+      globalThis.document.querySelector(
+        `[data-ask-card="${id}"], [data-ask-record="${id}"], [data-inbox-approval-question="${id}"], [data-inbox-decision="${id}"]`
+      );
+    const asked = () =>
+      statesRead.mock.calls.some(([sessions]) => sessions.includes(ASKER.session_id));
+    const { client, view } = thread
+      ? renderThread(askThread(ask), { askerAnswered: false })
+      : renderPane({ ask, askerAnswered: false });
+    try {
+      // What the column has in hand before the registry answers: a card's and an approval's own
+      // facts are the row's, so the column's loading line is drawn at once; a decision's early
+      // form has its readiness too, which a column that draws at once draws as soon as it lands.
+      const inHand = () =>
+        decision
+          ? client.getQueryState(decisionReadinessQuery("artifact-1", "ship_it").queryKey)
+              ?.status === "success"
+          : screen.queryByRole("status", { name: "Opening the question" }) !== null;
+      await waitFor(() => expect(result() !== null || (inHand() && asked())).toBe(true));
+      await act(async () => {});
+      await act(async () => {});
+      expect(result()).toBeNull();
+      await act(async () => states.resolve());
+      await waitFor(() => expect(result()).not.toBeNull());
+      await waitFor(() => expect(view.container.textContent).toContain("Release bot"));
+      expect(view.container.textContent).not.toContain("session:session-");
+    } finally {
+      view.unmount();
+      statesRead.mockRestore();
+      readiness.mockRestore();
+      asks.mockRestore();
+    }
+  });
+}
+
+// The common case: the Inbox list's own bylines have asked the registry for the asker before any
+// press, so the hold costs nothing - the card is drawn in the commit the column mounts in.
+test("a question whose sessions the registry has answered for draws its card in the commit it mounts in", () => {
+  const ask = issueAsk();
+  const { view } = renderPane({ ask });
+  try {
+    expect(view.container.querySelector(`[data-ask-card="${CSS.escape(ask.id)}"]`)).not.toBeNull();
+  } finally {
+    view.unmount();
   }
 });
