@@ -82,6 +82,15 @@ func pageRetry(waits pageClock) githubapp.PageRetry {
 	}
 }
 
+// appendPage takes the first nonempty page as items itself, so a listing of one page is never
+// copied.
+func appendPage[Item any](items, page []Item) []Item {
+	if items == nil && len(page) != 0 {
+		return page
+	}
+	return append(items, page...)
+}
+
 // askGitHubPage asks for one page through ask, again while retryGitHubPage says the outcome is
 // worth asking again for, and returns the last try's answer. Before each retry it waits
 // githubPageBackoff on waits, the caller's clock (pageClock); a caller's context that ends during

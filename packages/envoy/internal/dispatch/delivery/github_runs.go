@@ -423,11 +423,7 @@ func readActionsItems[Item any](decode func([]byte) ([]Item, int, error), list f
 		if err != nil {
 			return 0, 0, err
 		}
-		if items == nil && len(page) != 0 {
-			items = page
-		} else {
-			items = append(items, page...)
-		}
+		items = appendPage(items, page)
 		return len(page), total, nil
 	})
 	if err != nil {

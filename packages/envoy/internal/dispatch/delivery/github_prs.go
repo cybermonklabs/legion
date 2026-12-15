@@ -217,7 +217,7 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 		if err := json.Unmarshal(body, &page); err != nil {
 			return err
 		}
-		payloads = append(payloads, page...)
+		payloads = appendPage(payloads, page)
 		return nil
 	})
 	if err != nil {
@@ -559,7 +559,7 @@ func searchMergedPullRequests(ctx context.Context, waits pageClock, client *gith
 					if err != nil {
 						return nil, 0, err
 					}
-					items = append(items, found...)
+					items = appendPage(items, found)
 					total += searches[i].total
 				}
 				return items, total, nil
