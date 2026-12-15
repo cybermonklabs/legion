@@ -178,7 +178,7 @@ func TestListenerHostPermissions(t *testing.T) {
 
 // The webhook listener's set takes GitHub's lane off the listener-host set's deny, then adds the
 // CI evidence reader's calls and reply prefix. No shared host user receives that private prefix,
-// though every listener-based set keeps _INBOX.> for its other connections.
+// though the set keeps _INBOX.> for its other connections.
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
