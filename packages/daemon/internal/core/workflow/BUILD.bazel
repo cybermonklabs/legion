@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "workflow",
     srcs = [
+        "agent_wait.go",
         "attest.go",
         "doc.go",
         "held.go",
@@ -26,6 +27,8 @@ go_library(
 go_test(
     name = "workflow_test",
     srcs = [
+        "await_agent_opens_test.go",
+        "await_agent_return_opens_test.go",
         "resting_root_test.go",
         "step_attest_test.go",
         "step_held_test.go",

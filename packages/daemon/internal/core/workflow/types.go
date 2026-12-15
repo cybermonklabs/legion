@@ -98,6 +98,10 @@ type State struct {
 	Linked           []PullRequest
 	CloseHeld        bool
 	Entries          []RoleEntry
+
+	AgentWaiters       []AgentWaiter
+	RunningAgentsKnown bool
+	RunningAgents      []AgentOccupant
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -158,6 +162,8 @@ type Task struct {
 	Rounds         int64
 	ConflictRounds int64
 	CapTold        int64
+
+	AgentHeldByChildren bool
 }
 
 type LineStep struct {
@@ -168,6 +174,8 @@ type LineStep struct {
 	Attests    bool
 	Type       string
 	Owner      bool
+	Agent      string
+	ClaimAgent string
 	// Lost is why no role may start the step, in the engine's words (Walk.lostWork): its role
 	// is one the deployment and the plan no longer define, or the plan defines it on a model the
 	// deployment does not list; "" for a step a role may start.
@@ -226,6 +234,39 @@ type Owed struct {
 	Entry  int64
 }
 
+// AgentOccupant is a running step's two agent identities. The record also lists held steps;
+// ChildrenHeld marks the distinct children-wait case that does not reserve an agent.
+type AgentOccupant struct {
+	Task         string
+	Agent        string
+	ClaimAgent   string
+	ChildrenHeld bool
+}
+
+// AgentWaiter includes legacy waiters (Episode 0), because they retain their place in the queue.
+// The slice is sorted by Since and then Task. Start is kept for a core-owned wait until it ends.
+type AgentWaiter struct {
+	Generation   int64
+	Task         string
+	Place        int64
+	Role         string
+	Claim        string
+	Agent        string
+	ClaimAgent   string
+	Since        core.Time
+	Episode      core.EffectID
+	ChildrenHeld bool
+	Start        Owe
+}
+
+// AgentWaitIdentity stays on the retained await_agent effect after the task's wait row is cleared.
+type AgentWaitIdentity struct {
+	Generation int64
+	Since      core.Time
+	Agent      string
+	ClaimAgent string
+}
+
 // EventKind names the kind of an Event; the field of that kind carries its payload.
 type EventKind string
 
@@ -234,6 +275,9 @@ const (
 	EventDelivered EventKind = "delivered"
 	EventWorkPoint EventKind = "work_point"
 	EventRestart   EventKind = "restart"
+
+	EventAgentAvailable      EventKind = "agent_available"
+	EventAgentWaitsWithdrawn EventKind = "agent_waits_withdrawn"
 )
 
 type Event struct {
@@ -244,6 +288,9 @@ type Event struct {
 	Point  WorkPoint
 
 	PullRequest PullRequestEvent
+
+	AgentGeneration int64
+	AgentWithdrawal core.Withdrawal
 }
 
 // WorkPoint names the obligation, opened by this core, whose work point the composed step reached.
@@ -309,6 +356,16 @@ func NewRestart(at core.Time) Event {
 	return Event{Kind: EventRestart, At: at}
 }
 
+// NewAgentAvailable reconciles waiting starts after the record writes a run end or a task change.
+func NewAgentAvailable(at core.Time, generation int64) Event {
+	return Event{Kind: EventAgentAvailable, At: at, AgentGeneration: generation}
+}
+
+// NewAgentWaitsWithdrawn withdraws a generation's waits when its lifecycle ends.
+func NewAgentWaitsWithdrawn(at core.Time, generation int64, by core.Withdrawal) Event {
+	return Event{Kind: EventAgentWaitsWithdrawn, At: at, AgentGeneration: generation, AgentWithdrawal: by}
+}
+
 const EventPullRequest EventKind = "pull_request"
 
 // PullRequestEvent is an opened, a reopen or a synchronize of a pull request, applied after its
@@ -361,21 +418,22 @@ type PullRequestKey struct {
 }
 
 type Effect struct {
-	ID     core.EffectID
-	Kind   EffectKind
-	Owe    Owe
-	Notice Notice
-	Refuse Refusal
-	Open   core.Open
-	Close  core.Close
-	Moot   core.Moot
-	Step   StepRecord
-	Read   PullRequestKey
-	Merge  PullRequestKey
-	Tell   Tell
-	Late   LateReview
-	Inputs ReadInputs
-	Join   Join
+	ID        core.EffectID
+	Kind      EffectKind
+	Owe       Owe
+	Notice    Notice
+	Refuse    Refusal
+	Open      core.Open
+	Close     core.Close
+	Moot      core.Moot
+	Step      StepRecord
+	Read      PullRequestKey
+	Merge     PullRequestKey
+	Tell      Tell
+	Late      LateReview
+	Inputs    ReadInputs
+	Join      Join
+	AgentWait AgentWaitIdentity
 
 	Message Message
 }
@@ -420,6 +478,9 @@ type Owe struct {
 	// Resent marks an owe_entry that sends again a task Owed still holds (rule 8c): it opens no
 	// wait, so the runner keeps no second owed copy of it.
 	Resent bool
+	// FromAgentWait makes the carrier use the original persisted WaitedStart rather than
+	// reconstructing its pull selection, first-start flag, task and readmission.
+	FromAgentWait bool
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and

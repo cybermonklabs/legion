@@ -20,6 +20,14 @@ func Step(s State, e Event) (State, []Effect) {
 		return st.s, st.effects
 	case EventPullRequest:
 		return pullRequestEvent(s, e.At, e.PullRequest)
+	case EventAgentAvailable:
+		return agentAvailable(s, e.At, e.AgentGeneration, nil)
+	case EventAgentWaitsWithdrawn:
+		return agentWaitsWithdrawn(s, e.At, e.AgentGeneration, e.AgentWithdrawal)
+	case EventWorkPoint:
+		if e.Point.Kind == "start" {
+			return agentAvailable(s, e.At, s.Generation, &e.Point)
+		}
 	}
 	return s, nil
 }
@@ -304,6 +312,7 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 	t := st.s.Tasks[ti]
 	if t.At+1 > int64(len(t.Line)) {
 		t.State = doneState(st.s, t)
+		st.forgetRunningAgent(t.ID)
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.tellEnded(ended)
 	} else {
@@ -345,7 +354,9 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	if target == 0 {
 		why := unreturnedReason(t.At, t.Line[t.At-1].Role)
 		t.State, t.StoppedReason = TaskStopped, why
+		st.forgetRunningAgent(t.ID)
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		st.mootAgentTask(t.ID, core.TaskStopped)
 		st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.TaskStopped)
 		stop := st.emit(Effect{Kind: EffectStop, Notice: Notice{To: st.s.Owner, Kind: NoticeTaskStopped, Task: t.ID, Place: t.At,
 			Why: stoppedSentence(st.s.Issue, t.ID, why)}})
@@ -379,8 +390,10 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 func (st *stepping) stopLost(ti int, lost int64, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	step := t.Line[lost-1]
+	st.forgetRunningAgent(t.ID)
 	t.State, t.StoppedReason = TaskStopped, step.Lost
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.mootAgentTask(t.ID, core.TaskStopped)
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.TaskStopped)
 	stop := st.emit(Effect{Kind: EffectStop, Notice: Notice{To: st.s.Owner, Kind: NoticeTaskStopped, Task: t.ID, Place: t.At,
 		Role: step.Role, Phase: t.Line[t.At-1].Phase, Why: lostStopWords(t.ID, st.s.Issue, step.Lost)}})
@@ -396,7 +409,9 @@ func (st *stepping) stopLost(ti int, lost int64, worked StepRecord) {
 // no task: its run is kept, and the phase-finished notice of the move hands the architect the
 // acceptance.
 func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
+	st.forgetRunningAgent(t.ID)
 	if st.holdsStart(t, movedBack, carried, ended) {
+		st.rememberHeldRetroAgent(t.ID)
 		return
 	}
 	step := t.Line[t.At-1]
@@ -407,16 +422,32 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 		return
 	}
 	if agentBusy(st.s, t, step, claim) {
-		ti, _ := taskIndex(st.s.Tasks, t.ID)
-		t.Wait = WaitAgent
-		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.emit(Effect{Kind: EffectAwaitAgent, Owe: Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase,
-			MovedBack: movedBack, Report: carried, Reason: reason}})
+		if row, stands := enteredRow(st.s, t, step); stands {
+			st.s.Rows = putRow(st.s.Rows, row)
+		}
+		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
+		st.waitAgent(t, step, claim, movedBack, carried, reason)
 		st.tellEnded(ended)
 		return
 	}
-	if row, stands := enteredRow(st.s, t, step); stands {
-		st.s.Rows = putRow(st.s.Rows, row)
+	st.enterReady(t, step, claim, movedBack, carried, reason, ended, false, FailedInput{})
+}
+
+// enterReady raises the entry only after the start's holds and agent wait have cleared.
+func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bool, carried Handoff, reason string, ended Notice, fromAgent bool, failed FailedInput) {
+	if !fromAgent {
+		st.mootAgentTask(t.ID, core.EntrySuperseded)
+	}
+	if !fromAgent {
+		if row, stands := enteredRow(st.s, t, step); stands {
+			st.s.Rows = putRow(st.s.Rows, row)
+		}
+	} else if step.Role == Reviewer {
+		// A person's decision made during the wait stands; an app review does not.
+		if row, stands := rowOf(st.s.Rows, t.ID, t.At, step.Role); stands && !row.Decision.Person && row.Decision.State != "" {
+			row.Decision = ReviewDecision{}
+			st.s.Rows = putRow(st.s.Rows, row)
+		}
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
 	if step.Phase == Merging && takesMergeAtMove(st.s) {
@@ -433,7 +464,8 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
 	}
 	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
-		MovedBack: movedBack, Report: carried, Reason: reason})
+		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent})
+	st.rememberRunningAgent(t, step, claim)
 	st.tellEnded(ended)
 	if pr := st.s.PullRequest; step.Phase == Merging && pr.State == PullRequestMerged && !pr.MergedIntoIssueBase {
 		st.emit(Effect{Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
@@ -458,12 +490,23 @@ func agentBusy(s State, t Task, step LineStep, claim string) bool {
 	if t.ID == "" || claim == "" || step.Phase == Merging || step.Owner {
 		return false
 	}
+	identity := agentOfStep(step, claim)
+	if agentRunning(s, t.ID, identity) {
+		return true
+	}
+	if s.RunningAgentsKnown {
+		for _, w := range s.AgentWaiters {
+			if w.Task != t.ID && w.Generation == s.Generation && !w.ChildrenHeld &&
+				invalidAgentWait(s, w) == "" && agentsMatch(identity, agentIdentity{planned: w.Agent, claim: w.ClaimAgent}) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, u := range s.Tasks {
 		other, ok := stepAt(u, u.At)
-		if u.ID == t.ID || !ok || u.State != TaskRunning || other.Phase == Merging || other.Owner || claimOf(s, u, u.At) != claim {
-			continue
-		}
-		if u.Wait == "" || u.Wait == WaitAgent {
+		if u.ID != t.ID && ok && u.State == TaskRunning && u.Wait == WaitAgent && !u.AgentHeldByChildren &&
+			agentsMatch(identity, agentOfStep(other, claimOf(s, u, u.At))) {
 			return true
 		}
 	}

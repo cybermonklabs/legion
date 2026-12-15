@@ -672,6 +672,7 @@ func (st *stepping) mergeAttested(ti int) bool {
 
 func (st *stepping) waitAttestation(ti int) {
 	if t := st.s.Tasks[ti]; t.Wait != WaitAttestation {
+		st.forgetRunningAgent(t.ID)
 		t.Wait = WaitAttestation
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	}
@@ -717,8 +718,11 @@ func (st *stepping) returnAttested(ti int, carried Handoff, round bool) bool {
 		owed := len(st.effects)
 		st.enter(input, true, carried, "", Notice{})
 		for i := len(st.effects) - 1; i >= owed; i-- {
-			if st.effects[i].Kind == EffectOweTask && st.effects[i].Owe.Task == id {
+			if (st.effects[i].Kind == EffectOweTask || st.effects[i].Kind == EffectAwaitAgent) && st.effects[i].Owe.Task == id {
 				st.effects[i].Owe.Failed = why
+				if st.effects[i].Kind == EffectAwaitAgent {
+					st.setAgentWaitFailure(st.effects[i].ID, why)
+				}
 				break
 			}
 		}
