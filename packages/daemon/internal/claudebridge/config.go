@@ -109,10 +109,9 @@
 //     three seconds pass or Claude Code exits first too. A refusal returns ok:false and error.
 //   - Each untaken delivery that the stop withdraws gets its own reply with ok:false
 //     and code:"withdrawn". A delivery the stop did not withdraw keeps its usual reply.
-//   - Where Claude Code never answered the stop's interrupt within those three seconds, and the
-//     stop withdrew deliveries from the bridge's queue, the reply is stopped with
-//     interrupt_unanswered:true instead of not_taken: it names them, and the turn may still run.
-//     A stop that withdrew none is answered not_taken.
+//   - Where no result ends the turn within those three seconds, whether or not Claude Code
+//     answered the stop's interrupt, the reply is not_taken, naming nothing: the stop did not
+//     take, and the deliveries it held back go back to the bridge's queue in their order.
 //
 // A delivery line may name a legacy_uuid beside its uuid: the native UUID a client that predates
 // attempt rows gives the same message's line. Such an exact line carries an attempt's own uuid,
