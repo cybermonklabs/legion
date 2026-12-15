@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -514,6 +515,78 @@ func TestAPageThatLeavesIsNotHeldByAPendingAccessJudgment(t *testing.T) {
 
 	_ = connection.Close()
 	testwait.Receive(t, "the socket's handler returning while the judgment's read is still held", returned)
+}
+
+// judgmentWriteBound is the span the test below gives ygo's deadline on each write to a socket
+// (Deps.PeerWriteDeadline), which also bounds how long a frame waits on an access judgment
+// (socketEnd.awaitJudgments).
+const judgmentWriteBound = 3 * time.Second
+
+// A page whose read loop gorilla ends on a frame it refuses - one the page left unmasked, which
+// the awareness filter passes through unread - while an access judgment asked of its socket waits
+// on a stalled read does not hold the socket's handler past its write's deadline: that read loop
+// ends through none of the paths that stop the socket's end, and ygo's teardown waits for its
+// writer, whose frame is held for the judgment until the deadline drops it and closes the socket as
+// unjudged, which ends the stalled read too. The read is held at its start
+// (storetest.StatementGate) until the test lets it go or its context ends, as a stalled statement
+// ends at its context's cancel.
+func TestAPageGorillaRefusesIsNotHeldPastItsWriteDeadlineByAPendingAccessJudgment(t *testing.T) {
+	t.Parallel()
+	const outsider = "outsider@example.com"
+	database := storetest.Open(t)
+	gate := storetest.NewStatementGate()
+	hidden := createDocuments(t, database, 1)[0]
+	deps := testServiceDeps(storetest.TracedStore(t, database, gate))
+	deps.Settle, deps.PeerWriteDeadline = time.Hour, clock.DeadlineAt(time.Now().Add(judgmentWriteBound), true)
+	service := New(deps)
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+	held := make(chan struct{}, 8)
+	service.afterFrameHeld = func(room string) {
+		if room == hidden {
+			select {
+			case held <- struct{}{}:
+			default:
+			}
+		}
+	}
+	returned := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		service.ServeHTTP(w, r)
+		close(returned)
+	}))
+	testcleanup.Add(t, server.Close)
+	connection := admitSocketAs(t, server.URL, hidden, outsider, "the outsider's socket while no project is private")
+	requireRoomServes(t, connection, hidden, "the outsider's socket before the access change")
+
+	if _, err := database.Pool.Exec(context.Background(), `update projects set visibility = 'private' where key = 'DOC'`); err != nil {
+		t.Fatalf("make the document's project private: %v", err)
+	}
+	stopped, release := make(chan struct{}), make(chan struct{})
+	var released sync.Once
+	testcleanup.Add(t, func() { released.Do(func() { close(release) }) })
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, access.Marker+"VisibleProjectsSQL */")
+	}, func(ctx context.Context, _ *pgx.Conn) {
+		close(stopped)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	})
+	service.AccessChanged()
+	testwait.Receive(t, "the recheck's read of what the outsider sees, held at its start", stopped)
+	sendSyncStep1(t, connection, hidden)
+	testwait.Receive(t, "the room's answer to the page's request, held for the judgment", held)
+
+	// A final binary frame of one byte with no mask, which gorilla refuses as "bad MASK".
+	if _, err := connection.NetConn().Write([]byte{0x82, 0x01, 0x00}); err != nil {
+		t.Fatalf("send the page's unmasked frame: %v", err)
+	}
+	testwait.Receive(t, "the socket's handler returning once its held frame's write deadline passed", returned)
 }
 
 // socketEvent is what a test's reader of a document socket meets: a frame the server let out (held

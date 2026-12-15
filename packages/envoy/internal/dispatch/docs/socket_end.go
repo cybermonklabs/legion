@@ -5,6 +5,7 @@ import (
 	"context"
 	"net"
 	"sync"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 )
@@ -56,7 +57,9 @@ import (
 // recheckOnAccessChange), a frame other than a close waits before it is decided, and is then
 // decided as above: let out when the judgment kept the room, dropped when it took it, since such a
 // judgment ends the socket's own context before it answers. A frame whose header was admitted
-// before the judgment was asked lets out the rest of its payload.
+// before the judgment was asked lets out the rest of its payload. No frame waits past its write's
+// deadline: one still waiting then is dropped and the socket closed as unjudged, with the
+// admission-revoked code, so the page reconnects and is judged again.
 //
 // Reads: the awareness filter asks it twice for each message the page sends (refusesMessage).
 // It asks as each data frame arrives that could begin a message of gorilla's, whatever message the
@@ -98,6 +101,13 @@ type socketEnd struct {
 	judging int
 	judged  sync.Cond
 	stopped bool
+	// writeDeadline is the deadline gorilla set for the write in hand (socketEndConn.SetWriteDeadline),
+	// ygo's per-write bound, and no frame waits on a judgment past it: a frame still waiting then
+	// is dropped, the connection stops, and unjudged closes the socket. ygo's teardown waits for its
+	// writer, and some of the ways a read loop ends - a frame gorilla refuses, among them - reach no
+	// other path that stops the end, nor any hook of ygo's before that wait.
+	writeDeadline time.Time
+	unjudged      func()
 	// onHold, set by a test, runs as a frame begins to wait for a judgment.
 	onHold func()
 }
@@ -148,18 +158,36 @@ func (e *socketEnd) stop() {
 }
 
 // awaitJudgments waits while a judgment is unanswered and the socket has neither ended nor
-// stopped; e.mu is held.
+// stopped, but not past the write's deadline (writeDeadline), where it stops the connection and
+// closes the socket as unjudged; e.mu is held.
 func (e *socketEnd) awaitJudgments() {
+	var expiry *time.Timer
 	for held := false; e.judging > 0 && !e.stopped; {
 		e.noteEnd()
 		if e.ended {
-			return
+			break
+		}
+		if !e.writeDeadline.IsZero() {
+			left := time.Until(e.writeDeadline)
+			if left <= 0 {
+				e.stopped = true
+				if e.unjudged != nil {
+					e.unjudged()
+				}
+				break
+			}
+			if expiry == nil {
+				expiry = time.AfterFunc(left, e.wake)
+			}
 		}
 		if !held && e.onHold != nil {
 			held = true
 			e.onHold()
 		}
 		e.judged.Wait()
+	}
+	if expiry != nil {
+		expiry.Stop()
 	}
 	e.noteEnd()
 }
@@ -281,6 +309,15 @@ func (c *socketEndConn) Write(p []byte) (int, error) {
 		}
 	}
 	return len(p), nil
+}
+
+// SetWriteDeadline records the deadline gorilla sets before each write it makes, which bounds how
+// long a frame of that write waits on a judgment (socketEnd.writeDeadline), and sets it underneath.
+func (c *socketEndConn) SetWriteDeadline(t time.Time) error {
+	c.end.mu.Lock()
+	c.end.writeDeadline = t
+	c.end.mu.Unlock()
+	return c.Conn.SetWriteDeadline(t)
 }
 
 // Close stops the end (stop) before it closes the connection, so ygo's teardown waits on no

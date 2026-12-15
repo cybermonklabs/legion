@@ -372,6 +372,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
 	connection := &connectionState{actor: actor, issue: issue, admission: &schemaAdmission{cancel: cancel, end: newSocketEnd(ctx, r.Context())}, fence: fence}
+	connection.admission.end.unjudged = func() {
+		s.log().Warn("dispatch: close a document socket whose frame waited on an access judgment past its write's deadline; the provider reconnects", "room", room)
+		cancel(errAccessUnjudged)
+	}
 	if s.afterFrameHeld != nil {
 		connection.admission.end.onHold = func() { s.afterFrameHeld(room) }
 	}

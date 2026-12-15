@@ -268,19 +268,21 @@ var documentSeenStatement = `select exists (select from artifacts a where a.id =
 	access.DocumentClause("a", "$2") + `)`
 
 // errAccessRevoked is the cause a document socket is closed with once its person no longer sees
-// its room. ygo reads CloseCode off the cause and sends the peer that close frame before it closes
-// the connection.
-var errAccessRevoked error = accessRevoked{}
+// its room, and errAccessUnjudged the one it is closed with once a frame waited on a judgment past
+// its write's deadline (socketEnd.awaitJudgments). ygo reads CloseCode off the cause and sends the
+// peer that close frame before it closes the connection.
+var (
+	errAccessRevoked  error = accessClose{"the person this document socket was admitted as no longer sees its document"}
+	errAccessUnjudged error = accessClose{"a frame of this document socket waited on an access judgment past its write's deadline"}
+)
 
-// accessRevoked is that cause's type: an error whose CloseCode ygo sends.
-type accessRevoked struct{}
+// accessClose is those causes' type: an error whose CloseCode ygo sends.
+type accessClose struct{ text string }
 
-func (accessRevoked) Error() string {
-	return "the person this document socket was admitted as no longer sees its document"
-}
+func (c accessClose) Error() string { return c.text }
 
 // CloseCode is the close frame ygo sends the peer: the Dispatch code on which the provider
 // reconnects, and the reconnect is admitted again.
-func (accessRevoked) CloseCode() (int, string) {
+func (accessClose) CloseCode() (int, string) {
 	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
 }
