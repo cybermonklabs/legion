@@ -3,9 +3,10 @@ import Cores.Workflow.PullRequestRules
 /-!
 # Planted fault: a step that ignores pull request events
 
-`broken` is `Workflow.step` (`Step.lean:837-850`) without its pull request arm: a pull request event falls to the last
-arm and changes nothing, so the pull request is not recorded and a held implementation's pass never moves on
-(doc.go:533-536, 667-674). `broken_other`: at any other event it is the copy. `control`: at task `a`'s own pull
+`broken` is `Workflow.step` with its pull request arm taken away: a pull request event changes nothing, so the pull
+request is not recorded and a held implementation's pass never moves on (doc.go:533-536, 667-674). It is written as the
+copy at every other event, so it differs from the copy only where it means to, whatever arms the copy gains.
+`broken_other`: at any other event it is the copy. `control`: at task `a`'s own pull
 request event at the held pass's head, the copy moves task `a` on to testing and `broken` changes nothing.
 `refutes`: `broken` does not meet `PullRequestEventRule`.
 -/
@@ -14,23 +15,13 @@ namespace Workflow.Faults.PullRequestIgnored
 
 open PullRequestRules
 
-/-- `Workflow.step` without its `EventPullRequest` arm. -/
+/-- `Workflow.step`, but a pull request event changes nothing. -/
 def broken (s : State) (e : Event) : State × List Effect :=
-  if e.kind == EventReport then report s e.«at» e.report
-  else if e.kind == EventDelivered then
-    let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) Core.Delivered
-    (st.s, st.effects)
-  else if e.kind == EventAgentAvailable then agentAvailable s e.«at» e.agentGeneration none
-  else if e.kind == EventAgentWaitsWithdrawn then agentWaitsWithdrawn s e.«at» e.agentGeneration e.agentWithdrawal
-  else if e.kind == EventAwaitAgent then awaitAgent s e.«at» e.agentStart
-  else if e.kind == EventSettle then settle s e.«at»
-  else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
-  else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
-  else (s, [])
+  if e.kind = EventPullRequest then (s, []) else step s e
 
 /-- At every event that is not a pull request event, `broken` is the copy. -/
 theorem broken_other (s : State) (e : Event) (hk : ¬ e.kind = EventPullRequest) : broken s e = step s e := by
-  simp [broken, step, hk]
+  simp [broken, hk]
 
 /-- Task `a`'s own pull request event at `h9`, the head of the held pass. -/
 def synced : Event := prEvent "a" "h9" true false

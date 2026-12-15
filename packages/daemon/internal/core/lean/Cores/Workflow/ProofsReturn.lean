@@ -1,11 +1,12 @@
 import Cores.Workflow.ProofsAttest
 
 /-!
-# What a return of failed inputs does to the tasks: `returnAttested`'s second loop
+# What a return of failed inputs does to the tasks: `returnAttested`'s `returnInputs`
 
 `Proofs.lean` needs, of a failed report on an attesting plan, what `returnAttested` writes besides its
 tells (`returnAttested_tells`, in `ProofsAttest.lean`): the reporting task waits for attestation at
-the place it stood, every failed input that passed goes back to its last implementing step, and no
+the place it stood, every failed input that may go back (`returnable`: it passed, or it is done with
+no merge of its own, design row 1 of INFRA-3570) goes back to its last implementing step, and no
 other task changes.
 
 Of the effects, `returnInputStep_effects` accounts for each returned input: `enter`'s effects for it,
