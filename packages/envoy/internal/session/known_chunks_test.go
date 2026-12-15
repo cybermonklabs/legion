@@ -25,10 +25,11 @@ import (
 )
 
 // chunkSubjects is how many subjects under the chunk keys the known-session bucket's stream holds a
-// message on: live chunks and the markers replaced chunks left, read from the stream itself.
+// message on: live chunks and the markers replaced chunks left, read from the stream itself. The
+// read waits as long as the test's own waits (testnats.MaxWait), not nats.go's five seconds.
 func chunkSubjects(t *testing.T, conn *nats.Conn) int {
 	t.Helper()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -46,13 +47,13 @@ func chunkSubjects(t *testing.T, conn *nats.Conn) int {
 // after each rewrite, once the watcher has delivered the deletes of the chunks it replaced. It
 // reports how many chunks the record is stored in and how many chunk subjects the bucket holds
 // after the day, and requires after each pass that the bucket hold the live chunks alone. The
-// connection is a fixture's (bustest.Fixture), so the store creates its bucket, since no listener
-// creates one.
+// connection is a held bus client's (bustest.HeldClient), so the deadlines the bus arms itself for
+// a bucket call run on a clock held until the test's give-up, and a fixture's (bustest.Fixture), so
+// the store creates its bucket, since no listener creates one.
 func heartbeatDay(t *testing.T, purge bool) (int, int) {
 	t.Helper()
 	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
-	conn := bustest.Fixture(testnats.Connect(t, uri))
-	t.Cleanup(conn.Close)
+	conn := bustest.Fixture(bustest.HeldClient(t, uri).Connection())
 	clock := &knownClock{at: time.Now()}
 	known := openKnownOn(t, conn, clock.Now, WithKnownSessionTimers(clocktest.New(clock.Now())))
 	topics := []string{"notifications.dispatch.issue.K-0.>"}
@@ -60,7 +61,12 @@ func heartbeatDay(t *testing.T, purge bool) (int, int) {
 		topics = append(topics, fmt.Sprintf("notifications.dispatch.issue.K-0.t%04d-%s", i, strings.Repeat("x", 3900)))
 	}
 	record := KnownSession{SessionID: "ses_known_day", Topics: topics}
-	if err := known.RecordWithin(t.Context(), record); err != nil {
+	// Each write and marker pass runs under the test's own deadline, and each wait for the watcher
+	// ends there too (testwait.Until): the day is 145 writes of 1.2 MB, and a request whose context
+	// names no deadline takes nats.go's five seconds, which a loaded machine can outlast with nothing
+	// wrong.
+	ctx := testwait.Context(t)
+	if err := known.RecordWithin(ctx, record); err != nil {
 		t.Fatalf("record the session: %v", err)
 	}
 	row, ok := known.cached("ses_known_day")
@@ -70,19 +76,27 @@ func heartbeatDay(t *testing.T, purge bool) (int, int) {
 	chunks := row.stored().Chunks
 	for beat := range 144 {
 		clock.set(clock.Now().Add(KnownSessionRefreshAge))
-		if err := known.RecordWithin(t.Context(), record); err != nil {
+		if err := known.RecordWithin(ctx, record); err != nil {
 			t.Fatalf("heartbeat %d: %v", beat, err)
 		}
-		testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the watcher to deliver the deletes of the replaced chunks", func() bool {
+		// The markers due count every chunk the rewrites so far replaced, less those a marker pass
+		// purged and so forgot: the watcher has delivered this rewrite's deletes once they count
+		// this rewrite's chunks too.
+		want := chunks
+		if !purge {
+			want = chunks * (beat + 1)
+		}
+		testwait.Until(t, "the watcher to deliver the deletes of the replaced chunks", func() (int, bool) {
 			known.mu.RLock()
 			defer known.mu.RUnlock()
-			return len(known.markers.Due(clock.Now())) >= chunks
+			due := len(known.markers.Due(clock.Now()))
+			return due, due >= want
 		})
 		if !purge {
 			continue
 		}
 		clock.set(clock.Now().Add(kvchunk.MarkerGrace))
-		purged, err := known.purgeChunkMarkers(t.Context())
+		purged, err := known.purgeChunkMarkers(ctx)
 		if err != nil || purged < chunks {
 			t.Fatalf("heartbeat %d: the marker pass purged %d markers (%v), want the %d chunks the rewrite replaced", beat, purged, err, chunks)
 		}
@@ -91,8 +105,8 @@ func heartbeatDay(t *testing.T, purge bool) (int, int) {
 		}
 	}
 	requireKnownTopics(t, "the store after a heartbeat day", known, "ses_known_day", topics)
-	// The watcher delivers the last rewrite's deletes a moment after its write: wait for them, and
-	// judge the fence once they are in. With no marker pass the loop above never waits for them.
+	// The watcher delivers the last rewrite's deletes a moment after its write, and the loop above
+	// waited for them: judge the fence now they are in.
 	testwait.Until(t, fmt.Sprintf("the chunk copy's fence to hold the record's %d live chunks alone after 144 heartbeats: a replaced chunk's key must leave the fence with its delete", chunks), func() (int, bool) {
 		known.mu.RLock()
 		defer known.mu.RUnlock()
