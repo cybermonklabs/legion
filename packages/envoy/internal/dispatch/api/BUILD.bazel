@@ -1933,6 +1933,9 @@ go_test(
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         "//packages/envoy-client:dispatch_cli",  # keep
         "//packages/envoy-client:srcs",  # keep
+        # readBrokerReference runs this binary (LEGION_TEST_BUILD_CIPHER_REFGEN below), which Bazel
+        # builds and caches, rather than compile the generator with go run while the test runs.
+        "//packages/envoy/cmd/cipher-refgen",  # keep
         # The Go source the tests read: readBrokerReference runs cipher-refgen, whose parseDir
         # follows imports and reads every non-test Go file; module_source_test.go parses every one
         # of the module; api_codes_test.go reads ../routes, ask_event_scope_test.go
@@ -1960,11 +1963,13 @@ go_test(
         "testdata/priorities-read-corpus.sql",
         "testdata/expert_press_baseline.json",
     ],
+    env = {"LEGION_TEST_BUILD_CIPHER_REFGEN": "$(rlocationpath //packages/envoy/cmd/cipher-refgen)"},  # keep
     # Service identities come from runtime.bazelrc, never env_inherit: an inherited client value
     # would override that file's value. Only the runner identity is inherited.
     env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     race = "on",  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # The declared go runs its check's test2json; no test compiles Go at run time (readBrokerReference
+    # runs the cipher-refgen binary above). Its tests read the checkout (testcheckout).
     # daily-compare: the scheduled run on main compares cached and fresh results. Its race
     # binary's resident memory reached 7.1 GB in a test-arm64 leg, so Bazel reserves that much
     # of the runner's memory while it runs.

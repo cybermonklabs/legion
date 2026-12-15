@@ -37,7 +37,8 @@ _SCRIPT = """\
 set -euo pipefail
 go=$PWD/$1
 out=$PWD/$2
-shift 2
+pinned=$PWD/$3
+shift 3
 work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy.XXXXXX")
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 for pair in "$@"; do
@@ -62,29 +63,11 @@ if ! diff -r "$work/declared" "$work/src" >&2; then
   exit 1
 fi
 download=$GOMODCACHE/cache/download
-# Every zip kept is pinned by an h1: line of the checked-in sums. A path of the download cache
-# writes each upper-case letter of a module path or version as ! and the letter in lower case.
+# Every zip kept is pinned by an h1: line of the checked-in sums (bazel/tools/go-module-pinned.sh,
+# whose test is go-module-pinned.test.sh).
 find "$work/declared" \\( -name go.sum -o -name go.work.sum \\) -exec cat {} + > "$work/sums"
 (cd "$download" && find . -path ./sumdb -prune -o -type f -name '*.zip' -print) > "$work/zips"
-if ! awk '
-  function decode(s,   out, i, c) {
-    out = ""
-    for (i = 1; i <= length(s); i++) {
-      c = substr(s, i, 1)
-      if (c == "!") { i++; out = out toupper(substr(s, i, 1)) } else out = out c
-    }
-    return out
-  }
-  FNR == NR { if (substr($3, 1, 3) == "h1:" && substr($2, length($2) - 6) != "/go.mod") pinned[$1 " " $2] = 1; next }
-  {
-    path = substr($0, 1, 2) == "./" ? substr($0, 3) : $0
-    at = index(path, "/@v/")
-    module = decode(substr(path, 1, at - 1))
-    version = decode(substr(path, at + 4, length(path) - at - 7))
-    if (!((module " " version) in pinned)) { print "go_module_proxy: " module " " version " was downloaded, and no checked-in go.sum or go.work.sum holds its h1: line" > "/dev/stderr"; bad = 1 }
-  }
-  END { exit bad }
-' "$work/sums" "$work/zips"; then
+if ! bash "$pinned" "$work/sums" "$work/zips"; then
   echo "go_module_proxy: the tree holds only modules the checked-in sums pin, so run go mod tidy where those modules are required and commit the sums" >&2
   exit 1
 fi
@@ -106,6 +89,7 @@ def _go_module_proxy_impl(ctx):
     args = ctx.actions.args()
     args.add(sdk.go)
     args.add(out.path)
+    args.add(ctx.file._pinned)
     for src in ctx.files.srcs:
         if src.basename not in ("go.work", "go.work.sum", "go.mod", "go.sum"):
             fail("go_module_proxy %s: %s is no go.work, go.work.sum, go.mod or go.sum" % (ctx.label, src.short_path))
@@ -113,7 +97,7 @@ def _go_module_proxy_impl(ctx):
     ctx.actions.run_shell(
         command = _SCRIPT,
         arguments = [args],
-        inputs = depset(ctx.files.srcs + [sdk.go, sdk.root_file], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
+        inputs = depset(ctx.files.srcs + [ctx.file._pinned, sdk.go, sdk.root_file], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
         outputs = [out],
         env = {"PATH": "/usr/bin:/bin"},
         execution_requirements = {"requires-network": "1"},
@@ -126,6 +110,7 @@ go_module_proxy = rule(
     implementation = _go_module_proxy_impl,
     attrs = {
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "go.work, go.work.sum and each go.mod and go.sum whose modules the tree holds, at their workspace paths: //:go_work, and a test module's go.mod and go.sum beside it."),
+        "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh"), allow_single_file = True, doc = "The check that every kept zip has an h1: line in the srcs' sums."),
     },
     toolchains = ["@rules_go//go:toolchain"],
     doc = "The modules the srcs name, downloaded and verified against their go.sum entries, as a GOPROXY=file:// tree.",

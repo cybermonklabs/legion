@@ -229,12 +229,29 @@ func TestTheBrokerReferenceReaderDecodesARefusalAndItsBody(t *testing.T) {
 	}
 }
 
+// cipherRefgenEnv names the cipher-refgen binary a Bazel test declares, by its runfiles path
+// ($(rlocationpath //packages/envoy/cmd/cipher-refgen)), as the LEGION_TEST_BUILD_* variables of
+// packages/daemon/internal/testbuild name the commands it takes from runfiles: Bazel builds and
+// caches the generator, and the test runs it.
+const cipherRefgenEnv = "LEGION_TEST_BUILD_CIPHER_REFGEN"
+
 // readBrokerReference reads the refusals and their bodies from the model that generates the
 // broker's HTTP reference. The generator parses the broker's source without running the broker.
+// Under Bazel (TEST_SRCDIR set) it runs the binary cipherRefgenEnv names, and a target that names
+// none fails rather than compile the generator at run time; a plain `go test` runs it with go run.
 func readBrokerReference(t *testing.T) brokerReference {
 	t.Helper()
 	module := testcheckout.In(t, filepath.Join("..", "..", ".."))
-	command := exec.Command("go", "run", "./cmd/cipher-refgen", "--refusals", filepath.Join(module, "..", ".."))
+	args := []string{"--refusals", filepath.Join(module, "..", "..")}
+	var command *exec.Cmd
+	switch root, relative := os.Getenv("TEST_SRCDIR"), os.Getenv(cipherRefgenEnv); {
+	case root != "" && relative != "":
+		command = exec.Command(filepath.Join(root, filepath.FromSlash(relative)), args...)
+	case root != "":
+		t.Fatalf("under Bazel this test runs the cipher-refgen its target declares in %s, and the target declares none: add the binary to its data and the variable to its env", cipherRefgenEnv)
+	default:
+		command = exec.Command("go", append([]string{"run", "./cmd/cipher-refgen"}, args...)...)
+	}
 	command.Dir = module
 	output, err := command.Output()
 	if err != nil {
