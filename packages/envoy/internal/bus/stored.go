@@ -555,6 +555,14 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	}
 	err = c.publishConfirmedOn(ctx, watch, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data})
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
+		// A reply already queued answers a request the connection's loss cut off in its flush.
+		// replied stays false: the connection was lost, so the inbox ends off the caller's
+		// goroutine (endReplies).
+		if errors.Is(err, ErrRequestLostWithConnection) {
+			if reply := readyReply(replies); reply != nil {
+				return reply, nil
+			}
+		}
 		return nil, err
 	}
 	waitCtx, stopWatching := watch.bound(ctx)
@@ -603,9 +611,9 @@ func readyReply(replies *nats.Subscription) *nats.Msg {
 // holder of the shared session user or of a host user reads every relay subject and may publish
 // to every _INBOX. subject, so it still can. Its publish is confirmed as
 // requestConfirmed's is (publishConfirmed), so a request the server refuses under the
-// connection's publish permissions returns ErrPublishDenied at once; one publishConfirmed cannot
-// confirm for another reason still waits for its reply, and returns that reason if ctx ends
-// first. A no-responders status reply is nats.ErrNoResponders, as requestConfirmed maps it, and a
+// connection's publish permissions returns ErrPublishDenied at once; one whose result wraps
+// ErrPublishUnconfirmed still waits for its reply, and returns that reason if ctx ends first. A
+// no-responders status reply is nats.ErrNoResponders, as requestConfirmed maps it, and a
 // ctx with no deadline waits storedMessageWait.
 //
 // The reply is taken over a channel subscription of this request's own, not conn.SubscribeSync
@@ -669,6 +677,18 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
 	err = c.publishConfirmedOn(ctx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
+		// A reply already queued answers a request the connection's loss cut off in its flush, as
+		// requestConfirmedOn's does.
+		if errors.Is(err, ErrRequestLostWithConnection) {
+			select {
+			case answer := <-replies:
+				if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
+					return nil, nats.ErrNoResponders
+				}
+				return answer, nil
+			default:
+			}
+		}
 		return nil, err
 	}
 	waitCtx, stopWatching := watch.bound(ctx)

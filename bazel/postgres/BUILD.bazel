@@ -27,6 +27,23 @@ alias(
     visibility = ["//visibility:public"],
 )
 
+# The compiled locale data from the same pinned distribution as the server's extensions.
+alias(
+    name = "locale",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql_aarch64//:locale",
+        "@platforms//cpu:x86_64": "@postgresql_x86_64//:locale",
+    }),
+)
+
+alias(
+    name = "locale_ctype",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql_aarch64//:share/locale/C.utf8/LC_CTYPE",
+        "@platforms//cpu:x86_64": "@postgresql_x86_64//:share/locale/C.utf8/LC_CTYPE",
+    }),
+)
+
 alias(
     name = "bin_pg_isready",
     actual = select({
@@ -78,7 +95,10 @@ alias(
 sh_binary(
     name = "pg_server",
     srcs = ["pg_server.sh"],
-    data = [":postgres"],
+    data = [
+        ":locale",
+        ":postgres",
+    ],
 )
 
 sh_binary(
@@ -97,8 +117,10 @@ itest_service(
     data = [
         ":bin_pg_isready",
         ":bin_postgres",
+        ":locale_ctype",
     ],
     env = {
+        "LOCALE_CTYPE": "$(rlocationpath :locale_ctype)",
         "PORT": "$${PORT}",
         "POSTGRES": "$(rlocationpath :bin_postgres)",
     },
@@ -130,8 +152,10 @@ itest_service(
     data = [
         ":bin_pg_isready",
         ":bin_postgres",
+        ":locale_ctype",
     ],
     env = {
+        "LOCALE_CTYPE": "$(rlocationpath :locale_ctype)",
         "PORT": "$${PORT}",
         "POSTGRES": "$(rlocationpath :bin_postgres)",
     },

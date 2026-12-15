@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -359,8 +360,16 @@ func TestProjectRankOrderInListsAndGatedStepsEvent(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("create %s at %s: status=%d body=%s", row.key, row.path, response.Code, response.Body.String())
 		}
-		if got := string(decodeBody[map[string]json.RawMessage](t, response)["rank_order"]); got != `"priority_first"` {
+		answer := decodeBody[map[string]json.RawMessage](t, response)
+		if got := string(answer["rank_order"]); got != `"priority_first"` {
 			t.Errorf("create %s at %s answered rank_order %s, want priority_first", row.key, row.path, got)
+		}
+		// The v1 create answers the rank revision its project.created stored, 0 for a project whose
+		// setting and visibility never changed; the v2 read schema names no revision.
+		if row.path == "/api/v1/projects" {
+			if got, ok := answer["rank_revision"]; !ok || string(got) != `0` {
+				t.Errorf("create %s at %s answered rank_revision %s (present %t), want 0", row.key, row.path, got, ok)
+			}
 		}
 	}
 	seedExec(t, database, "RANK's default repository", `update projects set default_repo = 'acme/widgets' where key = 'RANK'`)
@@ -373,21 +382,25 @@ func TestProjectRankOrderInListsAndGatedStepsEvent(t *testing.T) {
 		t.Fatalf("publish gated steps: status=%d body=%s", response.Code, response.Body.String())
 	}
 	event := lastProjectUpdate(t, database, "RANK")
-	wantKeys := []string{"created_at", "default_repo", "gated_steps", "key", "name", "open_asks", "proven_sessions", "rank_order"}
+	wantKeys := []string{"created_at", "default_repo", "gated_steps", "key", "name", "open_asks", "proven_sessions", "rank_order", "rank_revision"}
 	if got := slices.Sorted(maps.Keys(event)); !slices.Equal(got, wantKeys) {
 		t.Errorf("project.updated keys = %v, want %v", got, wantKeys)
 	}
 	if got := string(event["rank_order"]); got != `"board_rank_alone"` {
 		t.Errorf("project.updated rank_order = %s, want board_rank_alone", got)
 	}
+	// The stored change of the rank order is the project's one change of a rank input.
+	if got := string(event["rank_revision"]); got != `1` {
+		t.Errorf("project.updated rank_revision = %s, want 1, the revision the rank order's change left", got)
+	}
 
 	response = dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list v1 projects: status=%d body=%s", response.Code, response.Body.String())
 	}
-	v1Orders := map[string]string{}
+	v1Orders, v1Revisions := map[string]string{}, map[string]*int64{}
 	for _, project := range decodeBody[[]model.Project](t, response) {
-		v1Orders[project.Key] = project.RankOrder
+		v1Orders[project.Key], v1Revisions[project.Key] = project.RankOrder, project.RankRevision
 	}
 	for key, want := range map[string]string{"RANK": "board_rank_alone", "BARE": "priority_first"} {
 		if got := v1Orders[key]; got != want {
@@ -395,6 +408,18 @@ func TestProjectRankOrderInListsAndGatedStepsEvent(t *testing.T) {
 		}
 		if got := string(v2ProjectMembers(t, handler, key)["rank_order"]); got != `"`+want+`"` {
 			t.Errorf("GET /api/v2/projects lists %s with rank_order %s, want %q", key, got, want)
+		}
+	}
+	// The list answers each project's rank revision as the project.updated row carries it: RANK's
+	// stored change of its rank order left 1, and BARE, whose setting never changed, has no
+	// revision row and reads 0.
+	for key, want := range map[string]int64{"RANK": 1, "BARE": 0} {
+		if got := v1Revisions[key]; got == nil || *got != want {
+			shown := "absent"
+			if got != nil {
+				shown = strconv.FormatInt(*got, 10)
+			}
+			t.Errorf("GET /api/v1/projects lists %s with rank_revision %s, want %d", key, shown, want)
 		}
 	}
 }

@@ -123,15 +123,28 @@ func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nat
 // before writing anything, is the same loss, unsent (refused): the connection closed between the
 // request's wait for it and its publish. A publish nats.go refused while it reconnects the
 // connection stays publishConfirmed's, `bus: NATS is reconnecting`, which its caller answers by
-// waiting for the connection and sending again (sentNothingWhileDown). Every other answer is
-// publishConfirmed's, and so is every answer once ctx has ended.
+// waiting for the connection and sending again (sentNothingWhileDown). Once ctx has ended, a flush
+// nats.go failed with nats.ErrConnectionClosed answers ctx's error, with the flush's error kept in
+// the chain: a request answers ctx's error when ctx ends first, and a flush on nats.go's own
+// FlushTimeout takes no ctx, so nothing else carries that end. Every other answer is
+// publishConfirmed's.
 func (c *Client) publishConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg) error {
 	err := c.publishConfirmed(ctx, watch.conn, msg, watch.conn.PublishMsg)
-	if err == nil || ctx.Err() != nil || errors.Is(err, ErrPublishUnconfirmed) || !watch.closedUnder(err) {
+	if err == nil || errors.Is(err, ErrPublishUnconfirmed) {
 		return err
 	}
 	var flush flushFailed
-	return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !errors.As(err, &flush)))
+	flushed := errors.As(err, &flush)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		if flushed && errors.Is(err, nats.ErrConnectionClosed) {
+			return fmt.Errorf("%w: %w", ctxErr, err)
+		}
+		return err
+	}
+	if !watch.closedUnder(err) {
+		return err
+	}
+	return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
 }
 
 // windowSpent is ctx's error, or context.DeadlineExceeded once deadline has passed by the clock
