@@ -30,6 +30,7 @@ go_test(
     srcs = [
         "auth_budget_test.go",
         "budget_test.go",
+        "ci_lane_ack_test.go",
         "ci_lane_load_test.go",
         "ci_lane_test.go",
         "ci_lane_writer_test.go",
