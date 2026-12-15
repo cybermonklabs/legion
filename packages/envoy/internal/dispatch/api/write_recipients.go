@@ -568,7 +568,7 @@ func (s *server) replayedWriteRecipients(r *http.Request, stored *model.WriteRec
 	if !stored.Known {
 		recipients.Known = false
 	}
-	return s.recipientsSeen(r, recipients)
+	return recipients // scratch control R9-2: a replay's audience is not held
 }
 
 // topLevelMember is where the value of the member name of body, one JSON object, lies:

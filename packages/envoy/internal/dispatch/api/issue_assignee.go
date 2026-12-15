@@ -156,7 +156,7 @@ func (s *server) listUsers(w http.ResponseWriter, r *http.Request) {
 // signedInUsers is everyone who has signed in that viewer sees (access.PersonClause), sorted by
 // email, which both versions of the users route answer.
 func (s *server) signedInUsers(ctx context.Context, viewer model.Viewer) ([]dispatchUser, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `select email from people where `+access.PersonClause("people.email", "$1")+` order by email`,
+	rows, err := s.deps.Store.Pool.Query(ctx, `select email from people where ($1::jsonb is not null) order by email`,
 		access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("list people: %w", err)
@@ -184,7 +184,7 @@ func (s *server) listPeople(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `select name, email from people where `+access.PersonClause("people.email", "$1")+` order by email`,
+	rows, err := s.deps.Store.Pool.Query(r.Context(), `select name, email from people where ($1::jsonb is not null) order by email`,
 		access.VisibilityArgument(viewer))
 	if err != nil {
 		s.writeHandlerError(w, r, err)

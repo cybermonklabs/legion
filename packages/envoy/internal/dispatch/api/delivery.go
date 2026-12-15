@@ -189,9 +189,7 @@ func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	population, err := s.readDeliveryPopulation(r.Context(), settings, from, to, query, true)
-	if err == nil {
-		population, err = s.deliveryPopulationSeen(r, population)
-	}
+	// scratch control C18: the timeline's population is not held (no deliveryPopulationSeen)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

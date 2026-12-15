@@ -547,6 +547,8 @@ func (s *server) adviceSavepoint(ctx context.Context, tx pgx.Tx, route, issueKey
 type documentBlocks struct {
 	DecisionBlocks  int              `json:"decision_blocks"`
 	UnparsedOpeners *unparsedOpeners `json:"unparsed_openers,omitempty"`
+	// Actor is scratch control W2-b: an embedded pointer to an unexported struct holding a writer.
+	Actor *model.Actor `json:"actor,omitempty"`
 }
 
 // unparsedOpeners is the typed block openings (`:::ask{…}`) a document holds as text rather than

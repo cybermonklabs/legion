@@ -58,12 +58,12 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 	// never reach WriteJSON's writer pass, so the answer is held to what its caller sees of its
 	// writers before they are made (heldAnswer).
 	trees := wantsDisplayTrees(r)
-	body, err := s.heldAnswer(r, newIssueReferencesRead(model.IssueReferences{
+	body, err := any(newIssueReferencesRead(model.IssueReferences{ // scratch control R8-2: the answer is encoded unheld
 		Members:    members,
 		Truncated:  false,
 		Links:      read.Links,
 		LinkedFrom: read.LinkedFrom,
-	}, trees))
+	}, trees)), error(nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

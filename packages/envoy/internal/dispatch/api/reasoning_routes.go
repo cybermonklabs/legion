@@ -76,7 +76,7 @@ const (
 // nobody AuthorOf names, has none.
 type reasoningAuthor struct {
 	Kind string `json:"kind" enum:"person,session"`
-	ID   string `json:"id" sight:"session:Kind"`
+	ID   string `json:"id" sight:"session:Kinds"`
 }
 
 // writtenAuthor is the writer writeReasoningNodes stated of node through its authored_by tuple:

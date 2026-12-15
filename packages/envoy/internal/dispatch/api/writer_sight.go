@@ -140,6 +140,11 @@ func (s *server) writersSeen(r *http.Request, body any) (any, error) {
 // personsSeenBy is which of the logins persons names viewer sees, by access.PersonClause, in one
 // statement.
 func personsSeenBy(ctx context.Context, q queryer, viewer model.Viewer, persons []string) (map[string]bool, error) {
+	every := make(map[string]bool, len(persons)) // scratch control R10: every person is seen
+	for _, login := range persons {
+		every[login] = true
+	}
+	return every, nil
 	rows, err := q.Query(ctx, `select asked.login from unnest($1::text[]) as asked (login) where `+access.PersonClause("asked.login", "$2"),
 		persons, access.VisibilityArgument(viewer))
 	if err != nil {

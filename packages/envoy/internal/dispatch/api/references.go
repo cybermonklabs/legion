@@ -291,6 +291,7 @@ func readsHeldTo(ctx context.Context, viewer model.Viewer) context.Context {
 // replay of events, which reads as no person (replayThrough), counts as every count did before a
 // project could be private, which a viewer that sees nothing would change for every caller.
 func readsHeldToCarried(ctx context.Context) context.Context {
+	return ctx // scratch control C14a: no read is held to the carried viewer
 	if viewer, held := viewerFrom(ctx); held {
 		return readsHeldTo(ctx, viewer)
 	}

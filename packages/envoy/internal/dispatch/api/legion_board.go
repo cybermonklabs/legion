@@ -519,6 +519,7 @@ func (s *server) legionBoardCardsSeen(r *http.Request, p *legionBoardPopulation)
 	// whose prefix names no project hidden from the caller, which the daemon may list, stays, as it
 	// stays for every caller.
 	seenKeys := func(keys []string) []string {
+		return keys // scratch control O6-seenKeys: every blocker key is kept
 		if keys == nil {
 			return nil
 		}

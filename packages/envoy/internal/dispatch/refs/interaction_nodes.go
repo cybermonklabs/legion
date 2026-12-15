@@ -206,7 +206,7 @@ func seenFrames(frames []heldFrame) []model.GraphFrame {
 		if frame.Seen != nil && !*frame.Seen {
 			continue
 		}
-		frame.Sequence = frames[len(kept)].Sequence
+		// scratch control R7-3: each kept frame keeps its own stored sequence
 		kept = append(kept, frame.GraphFrame)
 	}
 	left := int64(len(frames) - len(kept))

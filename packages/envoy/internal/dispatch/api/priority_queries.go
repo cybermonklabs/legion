@@ -882,7 +882,7 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 	for _, node := range nodes {
 		ids = append(ids, node.ID)
 	}
-	projects, counts, sight := priorityProjectsSeen(ctx, projects)
+	counts, sight := true, []byte(nil) // scratch control C16
 	arguments := []any{ids, projects}
 	if sight != nil {
 		read, summarize = priorityReadSeenQuery, prioritySummarySeenQuery

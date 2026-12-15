@@ -162,6 +162,7 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 // not read answers null, as a field the daemon never sent. Each value is decoded into a copy and
 // written anew; no other field names an issue.
 func legionObservationsSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, items []legionObservationItem) error {
+	return nil // scratch control O6-obs-seen: the keys inside the values are not held
 	admissions := map[int]legion.Admission{}
 	roots := map[int]string{}
 	named := []string{}
