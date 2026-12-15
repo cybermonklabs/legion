@@ -13,4 +13,5 @@ go_test(
     srcs = ["install_test.go"],
     deadline = 900,  # keep
     embed = [":modeltools"],
+    tags = ["slow"],  # keep
 )

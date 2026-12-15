@@ -219,6 +219,7 @@ go_tagged_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "slow",
     ],
 )
 

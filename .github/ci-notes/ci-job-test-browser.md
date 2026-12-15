@@ -1,6 +1,6 @@
 # Notes for test-browser
 
-The six legs run the `browser` class in the pinned linux/amd64 browser container, using the [shared test-leg steps](ci-job-test-arm64.md).
+The seven legs run the `browser` class in the pinned linux/amd64 browser container, using the [shared test-leg steps](ci-job-test-arm64.md).
 That image contains WebKit, Firefox, Chromium and their host packages; Playwright consumers that run on the host instead belong to `test-x86_64`.
 The selected shard, alone and reference targets are not extra reusable-workflow jobs.
 Their tags record `e2e-lane` and `e2e-shard`, or `e2e-project`, so the selection can describe the rows each target owes.

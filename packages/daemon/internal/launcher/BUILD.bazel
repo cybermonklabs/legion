@@ -133,6 +133,7 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/daemon:docker/legion-testpg",  # keep
+        "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     deadline = 900,  # keep
@@ -151,6 +152,8 @@ go_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "requires-userns",
+        "slow",
         "x86_64",
     ],  # keep
     deps = [

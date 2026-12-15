@@ -105,10 +105,10 @@ bun_script_test(
 # test/dispatch-stack.ts, test/ci-results-stack.ts), so each holds the go_srcs of what its stack
 # builds (//packages/envoy:<stack>_go_srcs) and //:go_work, and runs outside the sandbox, reading
 # the leg's Go caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE and
-# GOPROXY); the Dispatch stack reads the leg's Postgres service through DISPATCH_TEST_DATABASE_URL,
-# which --config=ci passes. Where LEGION_ENVOY_STACK_BIN names prebuilt natsd, fixturebuckets and
-# listener binaries, which each target inherits from the run, test/envoy-stack.ts uses those
-# and builds none of them.
+# GOPROXY). The Dispatch stack reads the leg's Postgres service through
+# DISPATCH_TEST_DATABASE_URL, which the macros give each external target. Where
+# LEGION_ENVOY_STACK_BIN names prebuilt natsd, fixturebuckets and listener binaries, which each
+# target inherits from the run, test/envoy-stack.ts uses those and builds none of them.
 _STALL_ENV = {
     "LEGION_E2E_DISPATCH_STACK": "1",
     "LEGION_E2E_ENVOY_STACK": "1",
@@ -117,6 +117,7 @@ _STALL_ENV = {
 _STALL_TAGS = [
     "no-sandbox",
     "requires-network",
+    "slow",
 ]
 
 # Job test-arm64: the stall test of envoy-client's NATS connection options, through the package's

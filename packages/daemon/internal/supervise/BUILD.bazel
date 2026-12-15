@@ -246,6 +246,7 @@ go_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "slow",
         "x86_64",
     ],  # keep
     deps = [
@@ -296,6 +297,7 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-network",
+        "slow",
     ],
 )
 

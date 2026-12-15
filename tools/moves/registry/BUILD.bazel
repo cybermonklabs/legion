@@ -19,7 +19,7 @@ go_test(
         "REGISTRY_HEAD_SHA",
         "REGISTRY_MODE",
     ],  # keep
-    tags = ["no-sandbox"],  # keep
+    tags = ["no-sandbox", "slow"],  # keep
     deps = [
         "//tools/internal/testcheckout",
         "//tools/moves/internal/check",

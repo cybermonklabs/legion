@@ -9,11 +9,8 @@ them), which the test's copy of its declared files must hold for the host go to 
 compiles nothing: only the source files are its outputs. The test also holds //:go_work, the
 workspace and module files the host go reads.
 
-A wrapped go_test (bazel/go/defs.bzl: a deadline, a check or a tag) is named by its public label
-too. The public test is an sh_test with no Go provider; the go_test it runs is its inner test,
-`<name>_inner`, in its data, and the deps take that test's sources. So a test wrapped later
-needs no edit of the go_srcs that name it, and no go_srcs names an inner test, which only its
-public test may see.
+A wrapped go_test is named by its public label, whose data directly holds the inner Go test.
+The aspect takes that test's GoArchive, as for a direct Go test dependency.
 """
 
 load("@rules_go//go:def.bzl", "GoArchive")
@@ -67,8 +64,7 @@ go_srcs = rule(
         "deps": attr.label_list(
             aspects = [_inner_archive],
             mandatory = True,
-            doc = "The go_binary, go_library or go_test targets of the packages the test builds; " +
-                  "a wrapped go_test by its public label.",
+            doc = "The Go targets whose sources are read, including wrapped go_test public labels.",
         ),
     },
     doc = "The repository's Go sources a host go build of deps reads, compiling nothing.",

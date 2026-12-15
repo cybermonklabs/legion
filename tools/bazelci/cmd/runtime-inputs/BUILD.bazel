@@ -21,6 +21,7 @@ go_test(
     name = "runtime-inputs_test",
     srcs = ["main_test.go"],
     embed = [":runtime-inputs_lib"],
+    tags = ["slow"],  # keep
     deps = [
         "//tools/bazelci/inputidentity",
         "//tools/bazelci/runtimeinputs",

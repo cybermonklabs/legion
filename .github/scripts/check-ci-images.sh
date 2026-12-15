@@ -17,7 +17,8 @@
 # no mode, or that names more than one, fails naming both.
 #
 #   tree     every refusal that reads the files of this tree alone. It makes no network read, so
-#            it is the Bazel test //.github/scripts:check_ci_images_tree, which a test leg of ci.yaml runs on every change. A change that
+#            it is the Bazel test //.github/scripts:check_ci_images_tree, which a test leg of
+#            ci.yaml runs on every change. A change that
 #            names a third-party registry again can touch any file of the tree, and an image
 #            job's targets hold few of those files, so this half must read every change.
 #   package  the two refusals that read the package, over the network: the Bazel test
@@ -397,8 +398,8 @@ REACH = (
     "scripts/e2e/lib/kind-sandbox.sh",
     "scripts/e2e/tar-pin.sh",
     "scripts/e2e/broker-boot-recovery.sh",
-    # The quality report's two image constants, ShellCheckImage and SqruffImage, which the lint
-    # job's report runs with docker.
+    # The quality report's two image constants, ShellCheckImage and SqruffImage, which the report
+    # runs with docker.
     "tools/quality/internal/tools/shellcheck.go",
     "tools/quality/internal/tools/sqruff.go",
 )

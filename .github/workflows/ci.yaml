@@ -76,6 +76,7 @@ jobs:
   # The route, the base, the selection and its partition, and the checks that ask Bazel about the
   # whole tree. Every work job needs it, so a refused route (its first step fails) starts none.
   targets:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -106,6 +107,21 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ci-targets"
           .github/scripts/ci-route.sh > "$RUNNER_TEMP/route"
           printf 'route=%s\n' "$(cat "$RUNNER_TEMP/route")" >> "$GITHUB_OUTPUT"
+      # The main bypass check reads these dispatch inputs to identify a tested train landing.
+      - name: Record dispatch inputs
+        if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/')
+        run: |
+          mkdir -p "$RUNNER_TEMP/event-fields"
+          jq '{inputs: .inputs}' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/event-fields/event-fields.json"
+      - name: Keep dispatch inputs
+        if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/')
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: event-fields
+          path: ${{ runner.temp }}/event-fields
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
       # It decides nothing this run tests, so a failure of it fails no check.
       # why: .github/ci-notes/ci-job-targets.md#whole-graph-checks-and-other-targets-steps
       - name: Cancel the merge-group runs the queue replaced
@@ -362,7 +378,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [1, 2, 3]
+        leg: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     permissions: &leg-permissions
       contents: read
       # why: .github/ci-notes/ci-caches.md#the-remote-cache
@@ -594,17 +610,48 @@ jobs:
         if: ${{ !cancelled() && matrix.leg == 3 }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
+  # Build the listener image once when selected tests need it. The artifact is a marker when
+  # none do; a consumer that needs the image requires the matching archive and tested head.
+  smoke-image:
+    needs: targets
+    if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-x86_64' || inputs.job == 'test-browser' || (inputs.two-builds-previous != '' && inputs.job == '') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions: *leg-permissions
+    steps:
+      - *checkout
+      - *selection
+      - *setup-go
+      - *setup-bun
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - *setup-bazel
+      - name: Build the shared smoke image when selected
+        run: bash .github/scripts/ci-smoke-image.sh produce
+      - name: Keep the shared smoke image
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-smoke-image
+          path: ${{ runner.temp }}/ci-smoke-image
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
   # The x86_64 class: the tests tagged x86_64 and not browser, among them the release route's
   # release-comparison population and the six Playwright consumers that run on the host.
   test-x86_64:
-    needs: targets
+    needs: [targets, smoke-image]
     if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '') }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-x86_64-{0}', matrix.leg)] }}
     strategy:
       fail-fast: false
       matrix:
-        leg: [1, 2]
+        leg: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     permissions: *leg-permissions
     services:
       postgres: *postgres
@@ -627,6 +674,12 @@ jobs:
     steps:
       - *checkout
       - *selection
+      - &smoke-image-artifact
+        name: Download the shared smoke image or no-image marker
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ci-smoke-image
+          path: ${{ runner.temp }}/ci-smoke-image
       - *restores
       - *setup-go
       # go-daemon, then go-envoy-test, for the x86_64 tests that build Go with the host go: the
@@ -654,6 +707,7 @@ jobs:
         timeout-minutes: 2
         run: .github/scripts/fetch-main-history.sh
       - name: Resolve the earlier Dispatch builds
+        if: steps.restores.outputs.dispatch-build-cache == 'true'
         id: builds
         run: |
           for build in previous first-rollout base retry-rollback; do
@@ -666,7 +720,7 @@ jobs:
       # that commit, the previous build's entry serves both.
       # why: .github/ci-notes/ci-caches.md#the-two-dispatch-builds
       - id: retry-rollback
-        if: steps.builds.outputs.previous != steps.builds.outputs.retry-rollback
+        if: steps.restores.outputs.dispatch-build-cache == 'true' && steps.builds.outputs.previous != steps.builds.outputs.retry-rollback
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -677,16 +731,19 @@ jobs:
         run: mv "$RUNNER_TEMP/dispatch-previous" "$RUNNER_TEMP/dispatch-retry-rollback"
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.restores.outputs.dispatch-build-cache == 'true'
         with:
           path: |
             ${{ runner.temp }}/dispatch-previous
           key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.previous }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.restores.outputs.dispatch-build-cache == 'true'
         with:
           path: |
             ${{ runner.temp }}/dispatch-first-rollout
           key: dispatch-first-rollout-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.first-rollout }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.restores.outputs.dispatch-build-cache == 'true'
         with:
           path: |
             ${{ runner.temp }}/dispatch-base
@@ -782,17 +839,17 @@ jobs:
 
   # The browser class runs its tests in the browser image's container; each shard owns its store.
   test-browser:
-    needs: targets
+    needs: [targets, smoke-image]
     if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-browser' }}
     runs-on: ubuntu-24.04
     container:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
-      options: --user 1001 --ipc=host --init
+      options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-browser-{0}', matrix.leg)] }}
     strategy:
       fail-fast: false
       matrix:
-        leg: [1, 2, 3, 4, 5, 6]
+        leg: [1, 2, 3, 4, 5, 6, 7]
     permissions: *leg-permissions
     env:
       GOPROXY: https://proxy.golang.org|direct
@@ -801,6 +858,7 @@ jobs:
     steps:
       - *checkout
       - *selection
+      - *smoke-image-artifact
       - *setup-go
       - *setup-bun
       - *setup-bazel
@@ -842,7 +900,7 @@ jobs:
   # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
   ci-ok:
     name: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}
-    needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, envoy-go-legs, envoy-go-race-docs]
+    needs: [targets, pr-title, smoke-image, test-arm64, test-x86_64, test-browser, envoy-go-legs, envoy-go-race-docs]
     if: ${{ always() && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -856,6 +914,7 @@ jobs:
       - *checkout
       - *setup-bun
       - name: Account for every browser target's rows
+        if: github.event_name != 'pull_request' || !github.event.pull_request.draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/ci-ok-browser-rows.sh

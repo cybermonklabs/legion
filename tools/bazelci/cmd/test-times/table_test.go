@@ -81,6 +81,90 @@ func (f *fixture) table(args ...string) (*table, int, string, string) {
 	return &got, status, stdout.String(), stderr.String()
 }
 
+func TestTableWritesBiomeJSON(t *testing.T) {
+	f := newFixture(t)
+	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {
+		{label: "//:z", seconds: 2},
+		{label: "//:a", seconds: 0.3},
+	}})
+	f.run(101, candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:a", seconds: 0.2}}})
+	_, status, _, stderr := f.table("--pack-runs", "100,101")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(f.dir, "table.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{
+  "head": "2222222222222222222222222222222222222222",
+  "runs": {
+    "pack": ["100", "101"],
+    "ordinary": [],
+    "pair": []
+  },
+  "targets": {
+    "//:a": {
+      "uncached_seconds": 0.3,
+      "uncached_runs": ["100", "101"]
+    },
+    "//:z": {
+      "uncached_seconds": 2,
+      "uncached_runs": ["100"]
+    }
+  },
+  "limits": {
+    "test-arm64": {
+      "ordinary_minutes": null,
+      "pair_minutes": null,
+      "setup_minutes": null
+    },
+    "test-browser": {
+      "ordinary_minutes": null,
+      "pair_minutes": null,
+      "setup_minutes": null
+    },
+    "test-x86_64": {
+      "ordinary_minutes": null,
+      "pair_minutes": null,
+      "setup_minutes": null
+    }
+  }
+}
+`
+	if string(data) != want {
+		t.Fatalf("table output:\n%s\nwant:\n%s", data, want)
+	}
+}
+
+func TestTableWritesLongRunArraysOnSeparateLines(t *testing.T) {
+	f := newFixture(t)
+	ids := []int{12345678901, 12345678902, 12345678903, 12345678904, 12345678905, 12345678906, 12345678907}
+	for _, id := range ids {
+		f.run(id, candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:a", seconds: 1}}})
+	}
+	_, status, _, stderr := f.table("--pack-runs", "12345678901,12345678902,12345678903,12345678904,12345678905,12345678906,12345678907")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(f.dir, "table.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `    "pack": [
+      "12345678901",
+      "12345678902",
+      "12345678903",
+      "12345678904",
+      "12345678905",
+      "12345678906",
+      "12345678907"
+    ],`
+	if !strings.Contains(string(data), want) {
+		t.Fatalf("long run array was not wrapped:\n%s", data)
+	}
+}
+
 func TestMeasuredNewTargetNeedsNoHistoricalOwner(t *testing.T) {
 	f := newFixture(t)
 	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//new:target_test", seconds: 17.4}}})

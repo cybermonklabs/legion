@@ -50,6 +50,7 @@ go_library(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/testservicetiming",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -140,9 +141,13 @@ go_test_part(
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused. These
     # tags replace the ones it would take from storetest_test, so they name external again.
+    # no-sandbox: its quota rows start a child under a CPU quota through `sudo -n systemd-run`
+    # (xidwindow_quota_linux_test.go), and sudo runs in no user namespace, which the sandbox is.
     tags = [
         "exclusive",
         "external",
+        "no-sandbox",
+        "slow",
     ],
 )
 

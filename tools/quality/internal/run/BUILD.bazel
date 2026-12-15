@@ -25,6 +25,7 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":run"],
+    tags = ["slow"],  # keep
     deps = [
         "//tools/quality/internal/census",
         "//tools/quality/internal/diag",

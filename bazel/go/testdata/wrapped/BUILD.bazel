@@ -1,9 +1,29 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load(":contract.bzl", "wrapper_contract_tests")
+load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/sh:defs.bzl", "harness_test")
+load(":contract.bzl", "shell_service_contract", "wrapper_contract_tests")
 
 # One public label must activate tools, run its Go binary and check, and bound all of it with
 # the deadline. The parts also exercise inherited user env without inheriting the parent's tools.
 wrapper_contract_tests()
+
+go_srcs(
+    name = "service_test_sources",
+    deps = [":service_pipeline_test"],
+    testonly = True,
+)
+
+harness_test(
+    name = "service_deadline_test",
+    src = "service.test.sh",
+    services = ["postgres"],
+    deadline = 65,
+    args = ["forwarded"],
+    env = {"SERVICE_TEST_USER_ENV": "kept"},
+    tags = ["no-sandbox", "requires-network"],
+)
+
+shell_service_contract()
 
 sh_binary(
     name = "check",

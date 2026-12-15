@@ -12,6 +12,10 @@ build --symlink_prefix=/
 
 # The Bazel server's heap is capped at 1 GiB, the startup option the race units ran with.
 startup --host_jvm_args=-Xmx1g
+# A test whose go_test starts services (bazel/go/defs.bzl) runs under rules_itest's svcinit, which
+# by default sets TMPDIR to TEST_TMPDIR for the test and its servers. With this flag it leaves the
+# TMPDIR the test was given (rules_itest's //:allow_configuring_tmpdir, which cmd/svcinit reads).
+build --@rules_itest//:allow_configuring_tmpdir
 
 # The two workspaces tools/bazelci/cmd/bazel-capture copies and runs Bazel in to write the fixtures
 # of tools/bazelci/testdata, each with a MODULE.bazel of its own. --deleted_packages makes their
@@ -61,6 +65,10 @@ build:ci --rewind_lost_inputs
 # larger still runs, alone.
 # why: .github/ci-notes/ci-job-test-arm64.md#memory-what-bazel-reserves-for-the-largest-actions
 build:ci --local_resources=memory=8000
+# CI's sandbox (linux-sandbox, the host's sockets blocked) is not part of --config=ci: setup-bazel
+# adds the option lines of .github/actions/setup-bazel/sandbox.bazelrc to a job's ~/.bazelrc, so
+# that --config=ci runs on a machine without linux-sandbox, and a Bazel command over an older tree
+# takes them too (.github/ci-notes/ci-caches.md#the-sandbox).
 # Reuse Bazel's test results when their action inputs match. The test macros add external to
 # no-sandbox and requires-network targets, whose undeclared inputs cannot justify a cached pass.
 # A failing test's whole log in the job's log, and not only in its job's bazel-bep-* artifact:
@@ -73,27 +81,18 @@ test:ci --experimental_ui_max_stdouterr_bytes=-1
 # that count skips (database-skips.sh --report) and store-form passes (backend-count.sh) read the
 # events go tool test2json makes of that test.log.
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
-# Each target's deadline bounds its whole run (bazel/sh/deadline.sh), and Bazel's timeout is the
-# smallest category that covers it. The longest, 4200 s (the race build of the Dispatch API's
-# tests), is past eternal's 3600 s, so eternal's ceiling is 4200 s; every other eternal target
-# gives a deadline of at most 3600 s, so none gains time.
+# Each target's deadline bounds its whole run; eternal covers deadlines up to 4200 seconds.
 test:ci --test_timeout=60,300,900,4200
-# The environment the tests read to decide whether a missing tool fails or skips the test, and
-# the databases a job starts for its tests. A bare --test_env passes a variable only where the
-# job sets it.
+# The environment the tests read to decide whether a missing tool fails or skips the test. A bare
+# --test_env passes a variable only where the job sets it. The URLs of the databases and NATS
+# servers a job starts reach no test from here: the test macros add them to the env_inherit of an
+# external test and of a service owner's job_services alone (bazel/go/services.bzl#JOB_URLS), so a
+# test whose result may be reused reads none.
 test:ci --test_env=CI
 test:ci --test_env=GITHUB_ACTIONS
 test:ci --test_env=LEGION_TEST_OMP
 test:ci --test_env=LEGION_TEST_CLAUDE
 test:ci --test_env=LEGION_TEST_UV
-test:ci --test_env=LEGION_TEST_PG_DSN
-test:ci --test_env=DISPATCH_TEST_DATABASE_URL
-test:ci --test_env=BROKER_TEST_DATABASE_URL
-# The job's core-only NATS service belongs to the Bun targets whose env_inherit names its URL.
-# Go testnats fixtures start isolated JetStream servers instead. A Docker-less run may explicitly
-# pass both --test_env=LEGION_TEST_NATS_URL and --test_env=LEGION_TEST_NATS_MONITOR_URL for its own
-# compatible, exclusive JetStream server; forwarding either globally would select it in every
-# fixture and let unrelated test binaries reset the same server.
 # CI may pass the hash of image and tool pins and this file's option lines as a test input.
 test:ci --test_env=LEGION_TEST_RUNTIME_ID
 # Actual runner executable/shared-library bytes and service image/settings identities.

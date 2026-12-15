@@ -15,6 +15,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   No run selects a test tagged `native-envoy-go`, every test of which a native envoy-go job of `ci.yaml` runs.
   Labels do not change what runs.
 
+- Start no whole `ci.yaml` run by hand to recover work a pull request skips or to test a head again.
+  To check a target locally, run `bazel test` on its label with the target's required configuration, within the pod's limits.
+  For a measurement, dispatch only the job being measured using the `job` input; rerun failed jobs only after an infrastructure failure.
+
+- Push to a draft while iterating; its pull-request run tests the draft's current head.
+
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`.
   Each lint check is a Bazel test target, which a leg of a test job of `.github/workflows/ci.yaml` runs wherever the change reaches it: on a pull request, in the merge group and in the daily run.
   `//.github/scripts:quality_class_census` refuses an unclassified path, and `//.github/scripts:shellcheck_changed` refuses a ShellCheck error in a shell file the change adds or edits.

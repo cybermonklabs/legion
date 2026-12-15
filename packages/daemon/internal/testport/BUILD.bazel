@@ -16,7 +16,7 @@ go_test(
         "LEGION_E2E_PG_DSN",
         "LEGION_RUN_FUZZ_ITERS",
     ],  # keep
-    tags = ["x86_64"],
+    tags = ["slow", "x86_64"],
     deps = select({
         "@rules_go//go/platform:aix": [
             "@org_golang_x_sys//unix",

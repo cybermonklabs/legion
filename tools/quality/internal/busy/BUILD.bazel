@@ -13,4 +13,5 @@ go_test(
     srcs = ["busy_test.go"],
     deadline = 900,  # keep
     embed = [":busy"],
+    tags = ["slow"],  # keep
 )

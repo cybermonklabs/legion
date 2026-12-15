@@ -22,7 +22,7 @@ deadline. No test depends on another having run, and no two write one directory,
 run in any order and at once.
 """
 
-load("//bazel/sh:defs.bzl", "deadline_test", "test_tags")
+load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "test_tags")
 
 _BUILDS = ["previous", "first-rollout", "base", "retry-rollback", "same"]
 
@@ -117,7 +117,7 @@ def dispatch_build_test(
         args = args,
         data = files,
         env = dict(kwargs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1"),
-        env_inherit = inherited,
+        env_inherit = job_url_inherit(inherited, test_tags(tags)),
         tags = test_tags(tags),
         **kwargs
     )

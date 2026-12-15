@@ -38,6 +38,8 @@ So a change to only daemon or tools Go test files, or only files under a directo
 The root `.dockerignore` drops the same kinds of file from the build's context.
 Its lines `packages/daemon/**/*_test.go` and `tools/**/*_test.go` stand beside Envoy's `packages/envoy/**/*_test.go`, and its line `**/testdata/**` drops every testdata directory.
 The image target's data then leave out what the context lacks of those two kinds.
+The contracts context also excludes the two generated OpenAPI documents and two generated TypeScript modules.
+The worker image generates them from the committed schema entries in its plugin stage before packing.
 
 The reads below found no image build from the root context that reads either kind of file.
 The worker Dockerfile's go stage builds `./cmd/legion`, Envoy's `./cmd/cipher` and tools' `./moves/cmd/legion-carry`, its go-notices stage runs go-licenses over the same three, and no stage runs `go test` or `go vet`.

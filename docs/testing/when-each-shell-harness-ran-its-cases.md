@@ -13,7 +13,7 @@ Its test result there gives each attempt's start and duration, one for each shar
 Beside that file, `ordinary/testlogs/<package>/<target>/test.log` holds the harness's output, its `PASS:` and `FAIL:` lines among it, with no time on any line, and `test.xml` holds the target's verdict and duration.
 [Which tests a CI job ran](which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran) says how a leg keeps that evidence.
 
-The `targets` job still runs its quality report through the pool, in `$RUNNER_TEMP/harness-pool/quality`, and no step uploads that pool's record.
+The `pr-title` job runs its quality report through a separate pool, in `$RUNNER_TEMP/harness-pool/quality`, and no step uploads that pool's record.
 
 ## The record of a run before the cut
 
@@ -33,10 +33,9 @@ The stamper reads the log to its end, checks what it stamped against the log's o
 A reader takes the record as whole only when those two numbers agree, and the wait drops `<entry>.logbytes` where a harness's log has grown since — a process the harness left behind — so that record reads as a part rather than as a whole one.
 
 Each job that pooled harnesses uploaded those files, with each entry's `.name`, `.started`, `.ended` (the exact moment its command returned, `date +%s.%N`), `.seconds`, `.exit` and `.bound` and the wait's `judged` (how many harnesses it judged, which tells a job that queued none from one whose record was lost), as the artifact `harness-times-<job id>`, in a step with `if: always()`, so a failed, timed-out or cancelled job kept what was stamped.
-A job with a second pool kept that pool's directory under `$RUNNER_TEMP/harness-pool/` (lint's quality report used `harness-pool/quality`), and the upload kept its record in the same artifact under that directory's name, while `.github/scripts/harness_case_times.py` reads the top-level pool.
+A job with a second pool kept that pool's directory under `$RUNNER_TEMP/harness-pool/`, and the upload kept its record in the same artifact under that directory's name, while `.github/scripts/harness_case_times.py` reads the top-level pool.
 The harnesses' own logs were not uploaded: `.lines` carries every line's text beside its time, and the wait step printed each log into the job's log.
-The artifact was kept for 90 days, this repository's default: the two artifacts of run 46030298068, made on 2026-11-27, carry `expires_at` 2027-02-25.
-They are small: in that run, 193,212 bytes for the test job's 55 harnesses and 77,657 for envoy-go-checks' 26, as GitHub stored them.
+The artifact was kept for 90 days, this repository's default.
 
 To read one such run's cases, each with the time it started and ended:
 
@@ -66,4 +65,4 @@ Without it those lines reach the log when the program ends and carry that one ti
 It changes no output and no status; it does change the order in which a Python program's standard output and error reach the log, which is now the order it wrote them.
 
 This repository's artifacts can be downloaded by anyone for those 90 days, and GitHub's log masking does not reach them: the record holds each harness's output as the harness wrote it.
-A pooled command that is given a secret keeps it out of its output, as every harness whose log the wait prints must: the quality report gets `GH_TOKEN` for its read of the job's own record, and takes it out of its environment before it starts a tool, git or docker (.github/ci-notes/ci-job-lint.md#the-quality-report).
+A pooled command that is given a secret keeps it out of its output, as every harness whose log the wait prints must.

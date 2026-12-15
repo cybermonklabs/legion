@@ -3,6 +3,7 @@ package remotecache_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -215,7 +216,7 @@ func baseEnv(t *testing.T) map[string]string {
 		"BUILDS": "true", "REPOSITORY": "example/legion", "HEAD_REPOSITORY": "example/legion",
 		"LEGION_CACHE_BUCKET": "fixture-bucket", "LEGION_CACHE_REGION": "us-east-1", "LEGION_CACHE_ROLE": "fixture-role",
 		"AWS_ACCESS_KEY_ID": fixtureCredential("access"), "AWS_SECRET_ACCESS_KEY": fixtureCredential("secret"), "AWS_SESSION_TOKEN": fixtureCredential("session"),
-		"LEGION_CACHE_BACKEND": "aws",
+		"LEGION_CACHE_BACKEND":     "aws",
 		"LEGION_CACHE_R2_ENDPOINT": "", "LEGION_CACHE_R2_BUCKET": "", "LEGION_CACHE_R2_ACCESS_KEY_ID": "", "LEGION_CACHE_R2_SECRET_ACCESS_KEY": "",
 		"GITHUB_EVENT_NAME": "pull_request", "GITHUB_REF": "refs/pull/7/merge", "BAZEL_REMOTE_WAIT_SECONDS": "2",
 		// No proxy from the environment that runs the test: the stand-in reads each spelling.
@@ -637,6 +638,51 @@ func TestStopNeverSignalsAReusedPID(t *testing.T) {
 	}
 }
 
+// processEnded judges the saved identity, not a later process that reused its PID. Linux can
+// return ESRCH from a proc stat read if the process exits after the file was opened.
+func processEnded(data []byte, err error, stamp string) (bool, error) {
+	if os.IsNotExist(err) || errors.Is(err, syscall.ESRCH) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	_, rest, ok := strings.Cut(string(data), ") ")
+	fields := strings.Fields(rest)
+	if !ok || len(fields) < 20 {
+		return false, fmt.Errorf("unreadable process stat: %q", data)
+	}
+	return fields[19] != stamp || fields[0] == "Z", nil
+}
+
+func TestProcessEnded(t *testing.T) {
+	stat := func(state, stamp string) []byte {
+		return []byte("123 (fixture) " + state + strings.Repeat(" 0", 18) + " " + stamp)
+	}
+	for _, c := range []struct {
+		name    string
+		data    []byte
+		err     error
+		ended   bool
+		wantErr bool
+	}{
+		{"running", stat("S", "42"), nil, false, false},
+		{"zombie", stat("Z", "42"), nil, true, false},
+		{"reused PID", stat("S", "43"), nil, true, false},
+		{"missing", nil, &os.PathError{Op: "open", Err: syscall.ENOENT}, true, false},
+		{"exited during read", nil, &os.PathError{Op: "read", Err: syscall.ESRCH}, true, false},
+		{"permission denied", nil, &os.PathError{Op: "read", Err: syscall.EACCES}, false, true},
+		{"malformed", []byte("123 (fixture) S"), nil, false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ended, err := processEnded(c.data, c.err, "42")
+			if ended != c.ended || (err != nil) != c.wantErr {
+				t.Fatalf("ended %t, error %v; want ended %t, error present %t", ended, err, c.ended, c.wantErr)
+			}
+		})
+	}
+}
+
 func TestForcedShutdownFailsStopAndStillEndsTheCache(t *testing.T) {
 	env := baseEnv(t)
 	fd, addr := reserve(t)
@@ -648,19 +694,20 @@ func TestForcedShutdownFailsStopAndStillEndsTheCache(t *testing.T) {
 		t.Fatalf("start exit %d: %s", code, out)
 	}
 	identity := strings.Fields(read(t, filepath.Join(env["RUNNER_TEMP"], "bazel-remote.pid")))
+	if len(identity) != 2 {
+		t.Fatalf("invalid cache process identity: %q", identity)
+	}
 	out, code = command(t, env, nil, "stop")
 	if code != 1 {
 		t.Fatalf("stop exit %d, want failure after forcing the owned cache to stop: %s", code, out)
 	}
 	data, err := os.ReadFile("/proc/" + identity[0] + "/stat")
-	if err == nil {
-		_, rest, ok := strings.Cut(string(data), ") ")
-		fields := strings.Fields(rest)
-		if !ok || len(fields) < 20 || fields[19] == identity[1] && fields[0] != "Z" {
-			t.Fatal("owned bazel-remote process is still running after stop")
-		}
-	} else if !os.IsNotExist(err) {
+	ended, err := processEnded(data, err, identity[1])
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !ended {
+		t.Fatal("owned bazel-remote process is still running after stop")
 	}
 	if _, err := os.Stat(filepath.Join(env["RUNNER_TEMP"], "bazel-remote.pid")); !os.IsNotExist(err) {
 		t.Fatal("stop left bazel-remote process state")

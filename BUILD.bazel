@@ -54,11 +54,17 @@ gazelle_test(
     workspace = "//:BUILD.bazel",
 )
 
-# The pins no rule reads as a label: every test target holds them through its macro.
+# The Bazel version is an input of every test target through its macro.
 filegroup(
     name = "bazel_pins",
     srcs = [".bazelversion"],
     visibility = ["//visibility:public"],
+)
+
+# The selector's base-worktree control reads the current rc as fixture input.
+exports_files(
+    [".bazelrc"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # What decides the install a Bun target runs on (bazel/bun/repositories.bzl reads each of
@@ -436,6 +442,7 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
+        "//packages/pi-envoy:__pkg__",
     ],
 )
 
@@ -469,7 +476,6 @@ filegroup(
         ".github/ci-images.yaml",
         ".github/ci-tools.yaml",
         ".github/docker/browser.Dockerfile",
-        "//.github/actions/bazel-test:all_files",
         "//.github/actions/setup-bazel:all_files",
         "//.github/actions/setup-bun:all_files",
         "//.github/scripts:ci-tools.sh",
@@ -648,6 +654,9 @@ filegroup(
         "//bazel/deb:all_files",
         "//bazel/go:all_files",
         "//bazel/go/testdata/wrapped:all_files",
+        "//bazel/patches:all_files",
+        "//bazel/postgres:all_files",
+        "//bazel/seaweedfs:all_files",
         "//bazel/sh:all_files",
         "//bazel/tools:all_files",
         "//docs/site:all_files",
@@ -1182,6 +1191,7 @@ filegroup(
         "//packages/envoy/testnatsstream:all_files",
         "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
+        "//packages/envoy/testservicetiming:all_files",
         "//packages/envoy/testwait:all_files",
         "//packages/envoy/tlsalert:all_files",
         "//packages/envoy/tlsalert/tlsalerttest:all_files",
@@ -1256,6 +1266,8 @@ filegroup(
         "//tools/quality/internal/testgit:all_files",
         "//tools/quality/internal/textout:all_files",
         "//tools/quality/internal/tools:all_files",
+        "//tools/testservices/sandboxcanary:all_files",
+        "//tools/testservices/seaweedready:all_files",
     ],
     visibility = ["//visibility:public"],
 )

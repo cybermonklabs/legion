@@ -25,11 +25,10 @@
 #   (require-one-go-test-pass.sh).
 # <argument>s go to the inner after the filter.
 #
-# The builds are prepared from the checkout (the directory .bazelrc's runfile links to, as
-# bazel/sh/checkout.sh finds it): build-dispatch-build.sh reads the git history of the repository
-# its own path is in, which a runfiles copy has none of. So the target is tagged no-sandbox. The
-# run's working directory stays the runfiles root, from which the $(rootpath) arguments are found;
-# rules_go's test main changes to the inner's package directory itself.
+# The declared .bazelversion runfile links to the checkout, whose git history the build script
+# reads. Refuse a missing or copied runfile instead of using the runfiles tree as a repository.
+# The target is no-sandbox and external. The working directory stays the runfiles root, from which
+# the $(rootpath) arguments are found; rules_go changes to the inner's package directory itself.
 set -euo pipefail
 
 usage() {
@@ -82,7 +81,19 @@ inner=$1
 shift
 : "${TEST_TMPDIR:?dispatch-build-test.sh runs as a Bazel test, which sets TEST_TMPDIR}"
 
-root=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
+pin=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || {
+  echo "dispatch-build-test.sh: missing .bazelversion runfile" >&2
+  exit 2
+}
+root=$(dirname "$pin")
+git_root=$(git -C "$root" rev-parse --show-toplevel) || {
+  echo "dispatch-build-test.sh: $root is not a git checkout" >&2
+  exit 2
+}
+[[ "$git_root" == "$root" ]] || {
+  echo "dispatch-build-test.sh: $root is not the checkout root ($git_root)" >&2
+  exit 2
+}
 prepare=$root/packages/envoy/scripts/dispatch-build-prepare.sh
 
 # Each build once, however many variables name it.

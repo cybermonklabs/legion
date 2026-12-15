@@ -169,10 +169,11 @@ type TestResult struct {
 	CachedLocally bool
 	ExecutionInfo ExecutionInfo
 	// Start and Duration are the attempt's testAttemptStart and testAttemptDuration, or their
-	// testAttemptStartMillisEpoch and testAttemptDurationMillis forms where the event has only
-	// those; zero where it has neither.
-	Start    time.Time
-	Duration time.Duration
+	// millisecond forms where the event has only those; zero where it has neither.
+	// HasDuration distinguishes an explicit zero duration from a missing duration.
+	Start       time.Time
+	Duration    time.Duration
+	HasDuration bool
 	// Outputs are the testActionOutput references, in the event's order.
 	Outputs  []File
 	Warnings []string
@@ -364,13 +365,13 @@ type eventJSON struct {
 		Description string `json:"description"`
 	} `json:"aborted"`
 	TestResult *struct {
-		Status                      string    `json:"status"`
-		StatusDetails               string    `json:"statusDetails"`
-		CachedLocally               bool      `json:"cachedLocally"`
-		TestAttemptStart            string    `json:"testAttemptStart"`
-		TestAttemptDuration         string    `json:"testAttemptDuration"`
-		TestAttemptStartMillisEpoch int64Text `json:"testAttemptStartMillisEpoch"`
-		TestAttemptDurationMillis   int64Text `json:"testAttemptDurationMillis"`
+		Status                      string     `json:"status"`
+		StatusDetails               string     `json:"statusDetails"`
+		CachedLocally               bool       `json:"cachedLocally"`
+		TestAttemptStart            string     `json:"testAttemptStart"`
+		TestAttemptDuration         string     `json:"testAttemptDuration"`
+		TestAttemptStartMillisEpoch int64Text  `json:"testAttemptStartMillisEpoch"`
+		TestAttemptDurationMillis   *int64Text `json:"testAttemptDurationMillis"`
 		ExecutionInfo               *struct {
 			TimeoutSeconds int32  `json:"timeoutSeconds"`
 			Strategy       string `json:"strategy"`
@@ -531,7 +532,12 @@ func (s *Stream) event(line []byte) error {
 			}
 			r.StatusDetails, r.CachedLocally, r.Outputs, r.Warnings = p.StatusDetails, p.CachedLocally, p.TestActionOutput, p.Warning
 			var err error
-			if r.Start, r.Duration, err = attemptTime(p.TestAttemptStart, p.TestAttemptDuration, int64(p.TestAttemptStartMillisEpoch), int64(p.TestAttemptDurationMillis)); err != nil {
+			var durationMillis int64
+			if p.TestAttemptDurationMillis != nil {
+				durationMillis = int64(*p.TestAttemptDurationMillis)
+			}
+			r.HasDuration = p.TestAttemptDuration != "" || p.TestAttemptDurationMillis != nil
+			if r.Start, r.Duration, err = attemptTime(p.TestAttemptStart, p.TestAttemptDuration, int64(p.TestAttemptStartMillisEpoch), durationMillis); err != nil {
 				return fmt.Errorf("TestResult %+v: %w", r.ID, err)
 			}
 			if x := p.ExecutionInfo; x != nil {

@@ -2,6 +2,8 @@ package wrapped
 
 import (
 	"flag"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +43,15 @@ func TestNoTools(t *testing.T) {
 	}
 }
 
+func TestNoServices(t *testing.T) {
+	TestNoTools(t)
+	for _, key := range []string{"LEGION_TEST_PG_DSN", "DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL", "LEGION_TEST_NATS_URL"} {
+		if value := os.Getenv(key); value != "" {
+			t.Errorf("no-service part inherited %s", key)
+		}
+	}
+}
+
 // TestFullDeadline runs in full_deadline_test, whose deadline is 480 s: deadline.sh exports it as
 // TEST_TIMEOUT, from which rules_go sets the Go timeout that t.Deadline() reports and the tests'
 // waits budget from, so the tests have the whole deadline.
@@ -51,5 +62,22 @@ func TestFullDeadline(t *testing.T) {
 	}
 	if got := flag.Lookup("test.timeout").Value.String(); got != "8m0s" {
 		t.Fatalf("Go timeout = %q, want 8m0s, the whole 480 s deadline", got)
+	}
+}
+
+func TestServicesTools(t *testing.T) {
+	TestTools(t)
+	dsn := os.Getenv("LEGION_TEST_PG_DSN")
+	u, err := url.Parse(dsn)
+	if err != nil || u.Host == "" {
+		t.Fatalf("service DSN %q: %v", dsn, err)
+	}
+	conn, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		t.Fatalf("service is not reachable at %s: %v", u.Host, err)
+	}
+	conn.Close()
+	if os.Getenv("LEGION_DEADLINE_END") == "" {
+		t.Fatal("whole-run deadline missing")
 	}
 }

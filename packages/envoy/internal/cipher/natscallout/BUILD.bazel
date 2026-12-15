@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
+_STORM = ["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]
+
 go_library(
     name = "natscallout",
     srcs = [
@@ -81,6 +83,7 @@ go_test(
         "storm_test.go",
         "tokens_test.go",
     ],
+    args = ["-test.skip", anchored(_STORM)],  # keep
     data = [
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
     ],
@@ -578,15 +581,26 @@ go_tagged_test(
     ],
 )
 
+# The storm's race build is held off pull requests separately from the other race tests.
+# keep
+go_test_part(
+    name = "natscallout_storm_race_test",
+    of = "natscallout_test",
+    args = ["-test.run", anchored(_STORM)],
+    deadline = 1800,
+    race = "on",
+    tags = ["no-sandbox", "requires-network", "slow"],
+)
+
 # The auth service's storm at its full 500 connections, alone on a runner (envoy-go's alone unit).
-# The legs' natscallout_test runs it too.
+# The native unit leg runs it on routes other than pull requests.
 # keep
 go_test_part(
     name = "natscallout_alone_test",
     of = "natscallout_test",
     args = [
         "-test.run",
-        anchored(["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]),
+        anchored(_STORM),
     ],
     deadline = 600,
     tags = [
@@ -594,5 +608,6 @@ go_test_part(
         "native-envoy-go",
         "no-sandbox",
         "requires-network",
+        "slow",
     ],
 )

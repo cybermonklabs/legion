@@ -243,31 +243,37 @@ def env_of(attributes: dict) -> dict:
 def go_tests() -> dict:
     """Each Go test target CI runs, by its public label: label -> GoTest.
 
-    A go_test not tagged ci-inner is itself. An sh_test whose data holds a ci-inner go_test is that
-    inner's public test, which names the inner once, in one of two forms. Its args name the inner as
-    $(rootpath <inner>), and the words after it are what it passes the inner. Before it,
-    `--tagged <tagged-tests> <tag> <package>` (bazel/go/wrapper.sh) runs only the tag's tests, and
-    `--test <name>` (packages/envoy/scripts/dispatch-build-test.sh) only that test, as
-    `-test.run ^<name>$` ahead of the inner's own arguments. Or a with_tools_test with nothing
-    between it and the inner (bazel/tools/defs.bzl) names the inner in its env, as
-    LEGION_WRAPPED_TEST=$(rlocationpath <inner>), and passes the inner every one of its args (after
-    deadline.sh's seconds and runner, where it has a deadline). A
-    public test that names its inner other than once is a problem: what it passes the inner cannot
-    be read."""
-    tests, inners, wrappers = {}, {}, []
-    for line in bazel_query('kind("(go|sh)_test rule", //packages/... + //tools/...)', "streamed_jsonproto"):
+    A go_test not tagged ci-inner is itself. An sh_test holds its inner in data and names it in
+    its args or LEGION_WRAPPED_TEST. A service_test or timed_service_test holds the inner in data;
+    its args are the Go arguments, or the tagged/checked wrapper's arguments. A timed service
+    has the deadline and service executable before those arguments. Internal service and runner
+    tests are not independent targets.
+    """
+    tests, inners, wrappers, services = {}, {}, [], []
+    internal, rules = set(), {}
+    for line in bazel_query('kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...)', "streamed_jsonproto"):
         rule = json.loads(line).get("rule") or {}
         label = rule.get("name", "")
         package = label[2:].partition(":")[0]
         attributes = attributes_of(rule)
+        rules[label] = rule
         if rule.get("ruleClass") == "go_test":
             test = GoTest(package, strings(attributes, "args"),
                           attributes.get("race", {}).get("stringValue") == "on", None)
             (inners if "ci-inner" in strings(attributes, "tags") else tests)[label] = test
+        elif rule.get("ruleClass") in ("service_test", "timed_service_test"):
+            kind = rule["ruleClass"]
+            for attr in ("test", "service"):
+                value = attributes.get(attr, {}).get("stringValue")
+                if value:
+                    internal.add(absolute(value, package))
+            services.append((label, package, kind, strings(attributes, "args"), strings(attributes, "data")))
         else:
             wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
                              env_of(attributes).get("LEGION_WRAPPED_TEST", "")))
     for label, package, args, data, wrapped in wrappers:
+        if label in internal:
+            continue
         held = [item for item in data if item in inners]
         if not held:
             continue
@@ -298,6 +304,48 @@ def go_tests() -> dict:
         if "--test" in before and before.index("--test") + 1 < len(before):
             passed = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + passed
         tests[label] = GoTest(inner.package, passed, inner.race, tag)
+    for label, package, kind, args, data in services:
+        if label in internal:
+            continue
+        held = [item for item in data if item in inners]
+        if not held:
+            continue
+        if len(held) != 1:
+            problems.append(f"{label}: its data holds {len(held)} inner Go tests, expected one")
+            continue
+        service = rules.get(label, {})
+        if kind == "timed_service_test":
+            service_label = attributes_of(service).get("service", {}).get("stringValue", "")
+            service = rules.get(absolute(service_label, package), {}) if service_label else {}
+        runner_label = attributes_of(service).get("test", {}).get("stringValue", "")
+        runner = rules.get(absolute(runner_label, package), {}) if runner_label else {}
+        if (service.get("ruleClass") != "service_test" or runner.get("ruleClass") != "sh_test"
+                or held[0] not in strings(attributes_of(runner), "data")):
+            problems.append(f"{label}: its service does not name a runner holding the inner Go test")
+            continue
+        inner = inners[held[0]]
+        if kind == "timed_service_test":
+            if len(args) < 2 or not args[0].isdigit() or not LABEL_VARIABLE.fullmatch(args[1]):
+                problems.append(f"{label}: timed service arguments lack the deadline and service executable")
+                continue
+            args = args[2:]
+        named = [at for at, word in enumerate(args)
+                 if (variable := LABEL_VARIABLE.fullmatch(word)) and absolute(variable.group(1), package) == held[0]]
+        if len(named) > 1:
+            problems.append(f"{label}: its args name the inner Go test more than once")
+            continue
+        if not named and ("--tagged" in args or "--check" in args):
+            problems.append(f"{label}: its service wrapper arguments do not name the inner Go test")
+            continue
+        tag = None
+        if named:
+            at = named[0]
+            before, args = args[:at], args[at + 1:]
+            if "--tagged" in before and before.index("--tagged") + 2 < len(before):
+                tag = before[before.index("--tagged") + 2]
+            if "--test" in before and before.index("--test") + 1 < len(before):
+                args = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + args
+        tests[label] = GoTest(inner.package, args, inner.race, tag)
     return tests
 
 

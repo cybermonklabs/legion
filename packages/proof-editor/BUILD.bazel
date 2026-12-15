@@ -27,6 +27,7 @@ bun_test(
         "//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor",
     ],
     git_index = True,
+    tags = ["slow"],
 )
 
 # Job test-arm64: the package's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over
@@ -39,6 +40,7 @@ bun_script_test(
         "//packages/contracts:srcs",
         "//packages/test-fixtures:srcs",
     ],
+    tags = ["slow"],
 )
 
 # Job test-arm64: the copies' check (`bun run check:copies`): each file of src/ copied from another
@@ -48,6 +50,7 @@ bun_script_test(
     name = "check_copies",
     data = glob(["**"]) + ["//:biome_config"],
     script = "check:copies",
+    tags = ["slow"],
 )
 
 # The sources a package that imports @legion/proof-editor reads: the modules its exports map

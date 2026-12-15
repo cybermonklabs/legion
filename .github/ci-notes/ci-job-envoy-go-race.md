@@ -25,8 +25,8 @@ It fails a package whose forced-order tests all skip.
 
 The linked target declares the Legion package's `all_files` so its tagged test source is an input even when the default Go configuration excludes it.
 `forced_order_linked_go_srcs` also depends on `legion_test`, whose visibility admits the scripts package, to declare the tests' transitive Go sources and embedded files.
-The rig opens its database through `storetest.Open`, so it uses the test leg's Postgres service, with the pinned image, settings, shared memory and health check every leg's service has.
-It reads `DISPATCH_TEST_DATABASE_URL`, which the `test:ci` configuration in `.bazelrc` supplies to Bazel's tests.
+The rig opens its database through `storetest.Open`, so it uses the test leg's Postgres service, with its pinned image, settings, shared memory and health check.
+It reads `DISPATCH_TEST_DATABASE_URL`, which the shell test macro adds to the `env_inherit` of this external target (`bazel/go/services.bzl#JOB_URLS`).
 The leg reads the service settings back and checks the connection ceiling before the tests run.
 An absent database must not turn this proof into skipped tests.
 

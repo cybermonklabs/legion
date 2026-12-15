@@ -5,12 +5,11 @@ name: CI (main bypass check)
 # (.github/ci-notes/ci-job-targets.md#routes-and-events says why), and its
 # daily scheduled run reaches such a commit only within a day, at main's tip then
 # (.github/ci-notes/ci-job-targets.md#concurrency-and-check-names); this check
-# tests it at its push. On every push to main this workflow
-# reads the push's head alone, decides whether the merge queue tested it
-# (.github/scripts/main-bypass-check.sh), and when it did not, starts ci.yaml on main by
-# workflow_dispatch, whose full route runs every job over every test. That one run tests main's tip, which
-# contains the head, so one run answers for the whole push; the job summary holds what the check
-# read of the head.
+# tests it at its push. On every push to main this workflow reads the push's head alone and decides
+# whether the merge queue tested it or it ends a passing merge-train group's landing
+# (.github/scripts/main-bypass-check.sh). Otherwise it dispatches ci.yaml on main's tip, whose
+# full route tests the push's head with the other commits on that tip. The job summary holds what
+# the check read of the head.
 #
 # Why the head alone answers for the push: a passing run of the tree the head names tested main
 # as the push leaves it, every commit the push carried included. The queue lands a group by

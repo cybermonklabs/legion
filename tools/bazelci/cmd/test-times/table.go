@@ -75,9 +75,8 @@ func runTable(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "test-times table:", err)
 		return 1
 	}
-	data, err := json.MarshalIndent(t, "", "  ")
+	data, err := marshalTable(t)
 	if err == nil {
-		data = append(data, '\n')
 		err = os.WriteFile(target, data, 0o644)
 	}
 	if err != nil {
@@ -90,6 +89,41 @@ func runTable(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "test-times: %s: ordinary %s, pair %s, setup %s minutes\n", family, minutes(l.OrdinaryMinutes), minutes(l.PairMinutes), minutes(l.SetupMinutes))
 	}
 	return 0
+}
+
+// marshalTable follows the repository's Biome JSON style: two-space indentation,
+// with string arrays on one line when they fit within the 100-column limit.
+func marshalTable(t *table) ([]byte, error) {
+	data, err := json.MarshalIndent(t, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	lines := strings.Split(string(data), "\n")
+	var out strings.Builder
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		if strings.HasSuffix(line, ": [") {
+			end := i + 1
+			for end < len(lines) && strings.TrimSpace(lines[end]) != "]" && strings.TrimSpace(lines[end]) != "]," {
+				end++
+			}
+			if end < len(lines) {
+				values := make([]string, 0, end-i-1)
+				for _, value := range lines[i+1 : end] {
+					values = append(values, strings.TrimSuffix(strings.TrimSpace(value), ","))
+				}
+				closing := strings.TrimSpace(lines[end])
+				inline := line + strings.Join(values, ", ") + closing
+				if len(inline) <= 100 {
+					line = inline
+					i = end
+				}
+			}
+		}
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	return []byte(out.String()), nil
 }
 
 func minutes(value *int) string {

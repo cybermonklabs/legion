@@ -22,7 +22,7 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#shard-container
     container:
       image: &browser_image ghcr.io/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
-      options: &browser_options --user 1001 --ipc=host --init
+      options: &browser_options --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
     timeout-minutes: 56
@@ -108,7 +108,7 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#alone-jobs
     container:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
-      options: --user 1001 --ipc=host --init
+      options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#alone-budget
     timeout-minutes: 22
     strategy:

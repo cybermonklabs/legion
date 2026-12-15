@@ -1945,6 +1945,7 @@ go_test(
         "no-sandbox",
         "requires-network",
         "resources:memory:7500",
+        "slow",
     ],  # keep
     tools = [
         "bun",
@@ -2131,6 +2132,7 @@ go_test_part(
         "no-sandbox",
         "requires-network",
         "resources:memory:7500",
+        "slow",
     ],
     tools = [
         "bun",
@@ -2155,6 +2157,7 @@ go_test_part(
         "no-sandbox",
         "requires-network",
         "resources:memory:7500",
+        "slow",
     ],
     tools = [
         "bun",
@@ -2217,6 +2220,7 @@ go_test_part(
         "exclusive",
         "no-sandbox",
         "requires-network",
+        "slow",
     ],
 )
 
@@ -2290,6 +2294,7 @@ go_test_part(
         "exclusive",
         "no-sandbox",
         "requires-network",
+        "slow",
         "x86_64",
     ],
 )

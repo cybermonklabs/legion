@@ -22,5 +22,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":census"],
+    tags = ["slow"],  # keep
     deps = ["//tools/quality/internal/testgit"],
 )

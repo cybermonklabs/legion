@@ -20,7 +20,7 @@ run through //bazel/sh:deadline.sh. bun_build uses bazel/bun/build.sh and the de
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
-load("//bazel/sh:defs.bzl", "deadline_test", "test_tags")
+load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "test_tags")
 
 _PINS = [
     "@bun//:bun",
@@ -107,6 +107,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             (directory if directory != None else native.package_name()) or ".",
         ] + options + ["--"] + command,
         env = env,
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), tags),
         tags = tags,
         **kwargs
     )

@@ -5,7 +5,19 @@ set -euo pipefail
 
 : "${LEGION_BASE_SHA:?check-clones-ci.sh: LEGION_BASE_SHA must name the change base}"
 cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
-checkout=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
+pin=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || {
+  echo "check-clones-ci.sh: missing .bazelversion runfile" >&2
+  exit 2
+}
+checkout=$(dirname "$pin")
+git_root=$(git -C "$checkout" rev-parse --show-toplevel) || {
+  echo "check-clones-ci.sh: $checkout is not a git checkout" >&2
+  exit 2
+}
+[[ "$git_root" == "$checkout" ]] || {
+  echo "check-clones-ci.sh: $checkout is not the checkout root ($git_root)" >&2
+  exit 2
+}
 objects=$(git -C "$checkout" rev-parse --path-format=absolute --git-common-dir)/objects
 printf '%s\n' "$objects" > .git/objects/info/alternates
 if ! git cat-file -e "$LEGION_BASE_SHA^{commit}"; then

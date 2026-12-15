@@ -23,8 +23,9 @@
 # an input of the target, not a test it runs.
 #
 # It then checks the inner tests of the wrappers (bazel/go/defs.bzl, bazel/sh/defs.bzl): a test
-# tagged ci-inner is the work of a wrapper, its public test, which alone is selected and run. So
-# each ci-inner test
+# tagged ci-inner is the work of a public wrapper, which alone is selected and run. Internal
+# service tests and runners are manual and reached by the public service wrapper, not selected.
+# Each ci-inner test
 # - is tagged manual, so no wildcard builds or runs it apart from its wrapper;
 # - is in the data of at least one test that is not ci-inner, which runs it;
 # - is not tagged daily-compare, which the daily comparison reads off the tests it selects, so it
@@ -37,8 +38,8 @@
 # ci-inner: the legs select every test not tagged ci-inner and run it by its label
 # (--target_pattern_file), which manual does not stop, so an inner tagged manual alone would run
 # apart from its wrapper as well as in it. It fails naming the inner and the tests that hold it.
-# Those read the attributes of the ci-inner tests, of the held manual tests and of the tests that
-# hold them, from one bazel query with --output=streamed_jsonproto, through jq.
+# The query also reads service and test links to distinguish those intermediates from manual tests
+# leaked through data, and reads the service's environment for a timed service wrapper.
 #
 # Then it checks what the graph must hold for bazel-diff, which picks each run's tests, to reach a
 # Bun or Go test when a lock file it reads but names in no rule of its own changes:
@@ -225,24 +226,23 @@ fi
 # The attributes of a test that its wrapper carries for it (bazel/go/defs.bzl says why).
 WRAPPER_ATTRS=tags,target_compatible_with,env,env_inherit,args,data,size,timeout
 
-# The ci-inner tests, each test tagged manual that a test holds in its data, and each test that
-# holds one of those directly.
-wrappers_query='let t = tests(//...) in let inners = attr(tags, "\bci-inner\b", $t) + (attr(tags, "\bmanual\b", $t) intersect labels(data, $t)) in $inners + rdeps($t, $inners, 1)'
+# Also read service owners and their manual service/runner tests: service_test names its runner in
+# test, and timed_service_test names its service in service. Those edges are not data edges.
+wrappers_query='let t = tests(//...) in let inners = attr(tags, "\bci-inner\b", $t) + (attr(tags, "\bmanual\b", $t) intersect (labels(data, $t) + labels(test, kind("^service_test rule$", $t)) + labels(service, kind("^timed_service_test rule$", $t)))) in $inners + rdeps($t, $inners, 1)'
 if ! "$bazel" query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations \
-  "--proto:output_rule_attrs=$WRAPPER_ATTRS" "$wrappers_query" > "$scratch/wrappers.jsonl" 2> "$scratch/query.err"; then
+  "--proto:output_rule_attrs=$WRAPPER_ATTRS,test,service" "$wrappers_query" > "$scratch/wrappers.jsonl" 2> "$scratch/query.err"; then
   echo "::error::bazel query '$wrappers_query' failed, so this check cannot say how the wrappers hold their inner tests:" >&2
   cat "$scratch/query.err" >&2
   exit 1
 fi
 
-# Each rule as its name and, for each attribute, whether its BUILD file or macro set it and its
-# values as strings (a dict's as key=value); then one line for each problem of a ci-inner test,
-# and one for each test tagged manual but not ci-inner that a test holds.
+# Each rule as its name, class and attributes; then one line for each problem of a ci-inner test,
+# and one for each manual test held in data outside its service wrapper.
 # shellcheck disable=SC2016 # a jq program, whose $ are jq's
 wrapper_problems='
 def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
 [inputs | select(.type == "RULE") | .rule | {
-  name,
+  name, class: .ruleClass,
   attrs: ([.attribute[]? | {key: .name, value: {
     set: (.explicitlySpecified // false),
     values: (if .stringListValue then .stringListValue
@@ -251,9 +251,14 @@ def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
              else [] end)
   }}] | from_entries)
 }] as $rules
-| [$rules[] | select(tagged("ci-inner") | not)] as $outer
+| [$rules[] | select(.class == "timed_service_test") | .attrs.service.values[]?] as $service_internals
+| [$rules[] | select(.class == "service_test") | .attrs.test.values[]?] as $run_internals
+| [$rules[] | select(.name as $n | (($service_internals + $run_internals) | index($n)) == null)
+            | select(tagged("ci-inner") | not)] as $outer
 | ($rules[] | select(tagged("manual") and (tagged("ci-inner") | not)) | . as $held
-   | [$outer[] | select((.attrs.data.values // []) | any(.[]; . == $held.name))] as $holders
+   | [$rules[] | select((.attrs.data.values // []) | any(.[]; . == $held.name))
+      | select((.class == "timed_service_test" and
+                ((.attrs.service.values // []) | index($held.name) != null)) | not)] as $holders
    | select($holders | length > 0)
    | "\($held.name) is tagged manual but not ci-inner, and \([$holders[].name] | join(", ")) holds it in its data: the legs select every test not tagged ci-inner and run it by its label, which manual does not stop, so it runs apart from that test too; tag it ci-inner as well"),
   ($rules[] | select(tagged("ci-inner")) | . as $inner
@@ -271,7 +276,9 @@ def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
      | ($attrs | split(","))[] as $attr
      | ($inner.attrs[$attr] // {set: false, values: []}) as $i
      | select($i.set)
-     | ($wrapper.attrs[$attr] // {set: false, values: []}) as $w
+     | (if $wrapper.class == "timed_service_test" and ($attr == "env" or $attr == "env_inherit") then
+          ([$rules[] | select(.name as $n | ($wrapper.attrs.service.values // []) | index($n) != null)][0].attrs[$attr] // {set: false, values: []})
+        else ($wrapper.attrs[$attr] // {set: false, values: []}) end) as $w
      | (if $attr == "size" or $attr == "timeout" then (if $w.set then [] else $i.values end)
         else [$i.values[]
               | select($attr != "tags" or (. != "ci-inner" and . != "manual"))

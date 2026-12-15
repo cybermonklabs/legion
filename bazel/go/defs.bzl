@@ -27,18 +27,21 @@ only through data. Bazel reads the pin as no label, so this is how a change to i
 test, and its runfile is where a test that runs in the checkout finds the checkout
 (packages/envoy/testcheckout).
 
+go_test with `services` starts its servers with rules_itest. `<name>_inner` is the manual,
+ci-inner Go test; `<name>_run` runs it after service health checks. The public label is a
+service_test, or a timed_service_test around `<name>_service` when a deadline is set. The timed
+wrapper covers service startup and cleanup as well as the test. Both public forms name the inner
+Go target directly in data, alongside the files used by the test and its environment.
+
 go_test and go_test_part take `tools`, the names of the tools (bazel/tools/defs.bzl) the test runs.
-Tools, a deadline, a check or a build tag all use the same public test and inner Go test below.
-The public test activates its tools before running the checked/tagged runner or the Go binary;
-the outer deadline bounds tool setup, the binary and the check together. Tool activation and
-daily-compare are per target, not inherited by a part. When data is omitted, a part takes its
-inner's data; an explicit data list replaces it, with all_files and bazel_pins added.
+Tools, deadlines, checks and tags compose with services. A part inherits its base's services
+unless it selects its own; tools and checks are per target.
 
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 
-A wrapped go_test: go_test and go_test_part given a `deadline`, a `check` or (go_test only) a tag,
-and go_tagged_test. The label stays the test's, now of an sh_test, the public test, that runs the
-go_test `<name>_inner`, the inner test: the same go_test, tagged ci-inner and manual, so no
+A wrapped go_test: a test with services, tools, a deadline, a check or a tag, and go_tagged_test.
+Its public label runs the go_test `<name>_inner`, the inner test: the same go_test, tagged
+ci-inner and manual, so no
 wildcard and no selection names it, and only its public test runs it (bazel/test-inventory.sh
 holds each ci-inner test to that). Bazel applies a test's args, env, env_inherit, size, timeout,
 shard_count, flaky, local and tags only to the test it runs itself, the public one, so each goes
@@ -69,8 +72,128 @@ load(
     _go_library = "go_library",
     _go_test = "go_test",
 )
-load("//bazel/sh:defs.bzl", "deadline_of", "deadline_test", "step_test", "test_tags")
-load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
+load("@rules_itest//:itest.bzl", "service_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/go:services.bzl", "JOB_URLS", "SANDBOX_EXITS", "SERVICES", "job_service_urls", "service_data", "service_env", "with_job_urls", "without")
+load("//bazel/sh:defs.bzl", "deadline_of", "deadline_test", "service_deadline_test", "step_test", "test_tags")
+load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
+
+# The services a go_test may name (bazel/go/services.bzl, which harness_test reads too), and the
+# tags that take a test out of the sandbox.
+_SERVICES = SERVICES
+_SANDBOX_EXITS = SANDBOX_EXITS
+
+# The tag of a go_test whose selected tests need no running server, though its sources reach a
+# server's helper. Such a target names no services, and no variable a service of _SERVICES gives as
+# its server's URL, nor any of JOB_URLS, reaches it: it names none in env or env_inherit, and the
+# macros add none of JOB_URLS to its env_inherit.
+NO_TEST_SERVICES = "no-test-services"
+
+def _service_variables():
+    """Each variable a service of _SERVICES gives a test, and each of JOB_URLS, sorted."""
+    names = list(JOB_URLS)
+    for service in _SERVICES.values():
+        for key in service.env:
+            if key not in names:
+                names.append(key)
+    return sorted(names)
+
+def no_services_env(name, services, env, env_inherit, inherited = []):
+    """The env and env_inherit of the go_test `name`, tagged NO_TEST_SERVICES.
+
+    No service URL variable is in its env or env_inherit. A URL variable the caller gives a value,
+    or inherits, is refused rather than dropped; one that go_test_part copied from its `of`
+    (`inherited` names "env" or "env_inherit") is dropped, since the part's own tests need no
+    server.
+
+    Returns:
+      struct(env, env_inherit, error), error "" when the target holds the tag's rules.
+    """
+    if services:
+        return struct(env = env, env_inherit = env_inherit, error = "go_test %s: it is tagged %s, its tests need no server, and services names %s" % (name, NO_TEST_SERVICES, ", ".join(services)))
+    variables = _service_variables()
+    for key in variables:
+        if env.get(key) and "env" not in inherited:
+            # The value is not named: a server's URL may hold its password.
+            return struct(env = env, env_inherit = env_inherit, error = "go_test %s: it is tagged %s, and env gives %s a value: its tests need no server, so it takes no server's URL" % (name, NO_TEST_SERVICES, key))
+        if key in env_inherit and "env_inherit" not in inherited:
+            return struct(env = env, env_inherit = env_inherit, error = "go_test %s: it is tagged %s, and env_inherit names %s, the URL of a job's server: its tests need no server, so it inherits no server's URL" % (name, NO_TEST_SERVICES, key))
+    return struct(
+        env = {key: value for key, value in env.items() if key not in variables},
+        env_inherit = [variable for variable in env_inherit if variable not in variables],
+        error = "",
+    )
+
+def part_services(services, tags, of_services):
+    """The services go_test_part gives a part, from the part's own `services` and tags and the
+    services its `of` starts.
+
+    A part that names its services, [] among them, starts those; one tagged NO_TEST_SERVICES that
+    names none starts none; any other part starts `of`'s. A part tagged NO_TEST_SERVICES that names
+    a service keeps it, so _test hands it to no_services_env, which refuses it.
+
+    Args:
+      services: the part's own `services`, or None where it names none.
+      tags: the part's tags, its own or those it takes from `of`.
+      of_services: the names _SERVICES gives the services `of` starts, [] for a go_test with none.
+
+    Returns:
+      The names of the services the part starts.
+    """
+    if services != None:
+        return services
+    if NO_TEST_SERVICES in tags:
+        return []
+    return of_services
+
+# The prefix of the tag that names each retained job service an owner's service_test reads
+# (job_services), from which go_test_part gives a part the same job_services.
+_JOB_SERVICE_TAG = "job-service="
+
+def service_test_tags(tags, job_services):
+    """The tags of an owner's service_test: tags less the sandbox exits, which the owner runs without.
+
+    An owner that reads no job's server runs under block-network, so its tests reach nothing but
+    the servers it starts. One that also reads a job's server (job_services) needs the runner's
+    network to reach it, and that server's state is an input of no key, so it stays external:
+    cacheable does not lift it. Such an owner also carries a _JOB_SERVICE_TAG tag for each."""
+    kept = [tag for tag in without(tags, _SANDBOX_EXITS + ["block-network"]) if not tag.startswith(_JOB_SERVICE_TAG)]
+    if job_services:
+        return kept + ([] if "external" in kept else ["external"]) + [_JOB_SERVICE_TAG + service for service in job_services]
+    return kept + ["block-network"]
+
+def job_services_error(name, services, job_services, tags):
+    """An invalid mixed-ownership declaration's refusal, or an empty string."""
+    if not job_services:
+        return ""
+    if not services:
+        return "go_test %s: job_services requires non-empty services" % name
+    for service in job_services:
+        if service in services:
+            return "go_test %s: %s is in both services and job_services" % (name, service)
+    if NO_TEST_SERVICES in tags:
+        return "go_test %s: job_services is incompatible with %s" % (name, NO_TEST_SERVICES)
+    return ""
+
+# How long and how a test runs, which the service_test takes from the inner test: Bazel times and
+# shards the service_test, and svcinit passes TEST_SHARD_* on to the test it runs.
+_SERVICE_RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
+
+def _label(name):
+    return "//%s:%s" % (native.package_name(), name)
+
+_without = without
+
+def _services_of(test):
+    """The names _SERVICES gives the services of the service_test `test`, an existing_rule."""
+    names = {str(Label(service.label)): name for name, service in _SERVICES.items()}
+    services = []
+    for label in test["services"]:
+        key = str(native.package_relative_label(label))
+        if key not in names:
+            fail("%s starts %s, which is no service of bazel/go/defs.bzl's go_test" % (_label(test["name"]), key))
+        services.append(names[key])
+    return services
 
 # The files the root .dockerignore drops from an image build's context: testdata wherever it is
 # (`**/testdata/**`), and the Go test files of packages/daemon and packages/envoy
@@ -111,12 +234,23 @@ def go_binary(**kwargs):
     all_files()
     _go_binary(**kwargs)
 
+def _wrapped(name):
+    """The name of the go_test that the target name runs through a wrapper."""
+    return name + "_inner"
+
+# The attributes of how a test runs, which the with_tools_test of a target that names tools takes.
+# The wrapped go_test keeps them as well: `bazel test` of it alone runs as the target does without
+# tools, go_test_part reads a base from it, and readers of the args of go_test rules
+# (.github/scripts/go_name_lists.py) read them there. Bazel passes a target's args to that target's
+# executable only, so the wrapped binary runs with the wrapper's args, given once.
+_RUN_ATTRS = ["args", "env", "env_inherit", "flaky", "shard_count", "size", "timeout", "visibility"]
+
 # go test passes -test.paniconexit0 to each test binary and rules_go's go_test does not, so a test
 # that calls os.Exit(0) before its tests end would pass. It comes first, as go test puts it, since
 # Go stops reading flags at the first argument that is not one.
 _PANIC_ON_EXIT0 = ["-test.paniconexit0"]
 
-def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, **kwargs):
+def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], job_services = [], **kwargs):
     """A Go test with its package's all_files and //:bazel_pins in data.
 
     A deadline, a check, a tag or tools gives it one public shell test and one ci-inner Go test.
@@ -134,6 +268,8 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         tagged = tagged,
         tools = tools,
         cacheable = cacheable,
+        services = services,
+        job_services = job_services,
         attrs = kwargs,
     )
 
@@ -144,11 +280,30 @@ _PUBLIC_ATTRS = ["env", "env_inherit", "size", "timeout", "shard_count", "flaky"
 _SHARED_ATTRS = ["env", "visibility"]
 _TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
 
-def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs):
-    """Declare one public test; its inner Go test is data, never independently selected."""
-    if deadline == None and check == None and tagged == None and not tools:
+def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], job_services = [], inherited = []):
+    """Declare one public test; its inner Go test is never independently selected."""
+    env = attrs.get("env", {})
+    env_inherit = attrs.get("env_inherit", [])
+    if "env_inherit" in inherited:
+        env_inherit = [key for key in env_inherit if key not in JOB_URLS]
+    error = job_services_error(_label(name), services, job_services, tags)
+    if error:
+        fail(error)
+    service_env("go_test " + _label(name), job_services, env)
+    if NO_TEST_SERVICES in tags:
+        given = no_services_env(_label(name), services, env, env_inherit, inherited)
+        if given.error:
+            fail(given.error)
+        env, env_inherit = given.env, given.env_inherit
+    elif not services and "external" in test_tags(tags, cacheable = cacheable):
+        env_inherit = with_job_urls(env_inherit, JOB_URLS)
+    attrs["env"] = env
+    attrs["env_inherit"] = env_inherit
+    if deadline == None and check == None and tagged == None and not tools and not services:
         _go_test(name = name, data = data, tags = test_tags(tags, cacheable = cacheable), **attrs)
         return
+    if services:
+        data = service_data(services, data)
     public = {}
     for attr in _PUBLIC_ATTRS:
         if attr in attrs:
@@ -179,6 +334,9 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     else:
         src = ":" + inner
         args = inner_args
+    if services:
+        _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadline, services, job_services, public, attrs)
+        return
     run = dict(
         name = name,
         deadline = deadline,
@@ -193,6 +351,59 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         with_tools_test(test = src, tools = tools, **run)
     else:
         deadline_test(src = src, **run)
+
+def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadline, services, job_services, public, attrs):
+    env = dict(public.get("env") or {})
+    env.pop("GO_TEST_RUN_FROM_BAZEL", None)
+    given = service_env("go_test " + _label(name), services, env)
+    run_env = {
+        "SERVICE_TEST_GO_CPU_EXEC": "$(rlocationpath //.github/scripts:go-cpu-exec.py)",
+        "SERVICE_TEST_INNER": "$(rlocationpath %s)" % src,
+    }
+    run_data = merge_data([":" + inner], [src, "//bazel/go:service-test-run.sh", "//.github/scripts:go-cpu-exec.py"])
+    run_data = merge_data(run_data, data)
+    if tools:
+        declared = tool_attributes(tools)
+        run_env.update(declared.env)
+        run_env["SERVICE_TEST_TOOLS"] = "$(rlocationpath //bazel/tools:with-tools.sh)"
+        run_data = merge_data(run_data, declared.data + ["//bazel/tools:with-tools.sh"])
+        env = {key: value for key, value in env.items() if key not in run_env}
+    sh_test(
+        name = name + "_run",
+        srcs = ["//bazel/go:service-test-run.sh"],
+        data = run_data,
+        env = run_env,
+        tags = ["manual", "ci-service-inner"],
+        visibility = ["//visibility:private"],
+        target_compatible_with = attrs.get("target_compatible_with"),
+    )
+    public_tags = service_test_tags(tags, job_services)
+    service_name = name + "_service" if deadline != None else name
+    service_data_files = merge_data(data, run_data)
+    run_attrs = {attr: public[attr] for attr in _SERVICE_RUN_ATTRS + ["visibility"] if attr in public}
+    if attrs.get("target_compatible_with") != None:
+        run_attrs["target_compatible_with"] = attrs["target_compatible_with"]
+    service_test(
+        name = service_name,
+        test = ":" + name + "_run",
+        services = [_SERVICES[service].label for service in services],
+        data = service_data_files,
+        env = env | given,
+        args = args,
+        env_inherit = with_job_urls(public.get("env_inherit", []), job_service_urls(job_services)),
+        tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
+        **run_attrs
+    )
+    if deadline != None:
+        service_deadline_test(
+            name = name,
+            service = ":" + service_name,
+            deadline = deadline,
+            args = args,
+            data = service_data_files,
+            tags = public_tags,
+            **run_attrs
+        )
 
 def anchored(names):
     """The `-test.run` or `-test.skip` pattern that takes exactly the top-level tests names, as
@@ -212,21 +423,36 @@ def _of(name, of):
     if not base:
         fail("%s: no go_test %s is written before it in this package" % (name, of))
     inner = native.existing_rule(of + "_inner")
-    if base["kind"] == "sh_test" and inner and "ci-inner" in (inner.get("tags") or []):
+    if base["kind"] in ["sh_test", "service_test", "timed_service_test"] and inner and "ci-inner" in (inner.get("tags") or []):
         return base, inner
     return base, base
+
+def _service_of(public):
+    if public["kind"] == "service_test":
+        return public
+    if public["kind"] == "timed_service_test":
+        return native.existing_rule(public["name"] + "_service")
+    return None
+
+def _service_inheritance(public):
+    service = _service_of(public)
+    if not service:
+        return [], []
+    tags = public.get("tags", [])
+    return _services_of(service), [tag[len(_JOB_SERVICE_TAG):] for tag in tags if tag.startswith(_JOB_SERVICE_TAG)]
 
 def _inherit(attrs, public, build, cacheable):
     """Take only missing attributes. Pairing and opting out of external are each target's own."""
     for attr in _PART_INHERITS:
-        source = build if attr in _BUILD_INHERITS else public
+        service = _service_of(public)
+        source = build if attr in _BUILD_INHERITS else (service if attr == "env_inherit" and service else public)
         if attr not in attrs and source.get(attr):
             value = source[attr]
             if attr == "tags":
-                value = [tag for tag in value if tag not in _OWN_TAGS and not (cacheable and tag == "external")]
+                value = [tag for tag in value if tag not in _OWN_TAGS and not (service and (tag == "block-network" or tag.startswith(_JOB_SERVICE_TAG))) and not (cacheable and tag == "external" and not service)]
             attrs[attr] = value
 
-def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, **kwargs):
+def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, job_services = None, **kwargs):
     """A part of of's Go test: its sources, dependencies and embedded library with its own args.
 
     Read build attributes, data and the user's env from the inner of a wrapper, and run
@@ -234,7 +460,11 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     Tools, check and daily-compare are per target. cacheable drops an inherited external tag,
     never an explicitly supplied one. Explicit data replaces of's data plus all_files and pins."""
     public, build = _of(name, of)
+    of_services, of_job_services = _service_inheritance(public)
+    inherited = [attr for attr in ["env", "env_inherit"] if attr not in kwargs]
     _inherit(kwargs, public, build, cacheable)
+    if of_services and "importpath" not in kwargs and build.get("importpath"):
+        kwargs["importpath"] = build["importpath"]
     if build["name"] != public["name"] and "gotags" not in kwargs and build.get("gotags"):
         kwargs["gotags"] = build["gotags"]
     if deadline == None:
@@ -248,19 +478,24 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         **kwargs
     )
     part_data = build["data"] if data == None else merge_data(data, [":all_files", "//:bazel_pins"])
+    part_tags = common.pop("tags", [])
+    given_services = part_services(services, part_tags, of_services)
     _go_test_or_wrapper(
         name = name,
         data = part_data,
-        tags = common.pop("tags", []),
+        tags = part_tags,
         deadline = deadline,
         check = check,
         tagged = None,
         tools = tools,
         cacheable = cacheable,
+        services = given_services,
+        job_services = (of_job_services if job_services == None else job_services) if given_services else (job_services or []),
+        inherited = inherited,
         attrs = common,
     )
 
-def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, **attrs):
+def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, job_services = None, **attrs):
     """The tests of the build tag `tag` of the package of the go_test `of`, written before it in
     this package: a wrapper whose inner is `of` compiled with gotags = [tag], and whose public test
     runs only the tests in the package's files constrained by `//go:build <tag>` alone, which
@@ -281,7 +516,11 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
       **attrs: the test's own attributes, which win over `of`'s.
     """
     public, build = _of(name, of)
+    of_services, of_job_services = _service_inheritance(public)
+    inherited = [attr for attr in ["env", "env_inherit"] if attr not in attrs]
     _inherit(attrs, public, build, cacheable)
+    if of_services and "importpath" not in attrs and build.get("importpath"):
+        attrs["importpath"] = build["importpath"]
     for attr in ["srcs", "deps", "embed", "embedsrcs"]:
         if attr not in attrs and build.get(attr):
             attrs[attr] = build[attr]
@@ -293,7 +532,8 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
         data = build["data"]
     tags = attrs.pop("tags", [])
     attrs["args"] = _PANIC_ON_EXIT0 + attrs.get("args", [])
-    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, attrs = attrs)
+    given_services = part_services(services, tags, of_services)
+    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, job_services = (of_job_services if job_services == None else job_services) if given_services else (job_services or []), inherited = inherited, attrs = attrs)
 
 def go_tagged_inner(name, of, tag):
     """Only the inner test of a tagged wrapper, for a wrapper macro of its own: the go_test name

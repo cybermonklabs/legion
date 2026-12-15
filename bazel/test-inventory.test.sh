@@ -218,6 +218,88 @@ check "the graph checks pass" "$(contains "$(cat "$work/good.out")" "every Bun t
 check "the lock inputs asked of the targets that install hold the tarball and the patch" \
   "$(is "$(grep -F 'except attr(tags, "bun-no-install", tests(//...)) in $u except' "$work/good/queries" | grep -F '"//:vendor/sdk.tgz"' | grep -F '"//:patches/one.patch"' | grep -F '"//:web/package.json"' | grep -cF '"//:bun.lock"')" 1)"
 
+echo "timed service chain"
+{
+  rule //pkg:service_test timed_service_test \
+    "$(set_attr service '"stringValue":"//pkg:service_test_service"')" \
+    "$(set_attr data '"stringListValue":["//pkg:service_test_service","//pkg:service_test_inner"]')"
+  rule //pkg:service_test_service service_test \
+    "$(set_attr tags '"stringListValue":["manual"]')" \
+    "$(set_attr test '"stringValue":"//pkg:service_test_run"')" \
+    "$(set_attr data '"stringListValue":["//pkg:service_test_inner"]')"
+  rule //pkg:service_test_run sh_test \
+    "$(set_attr tags '"stringListValue":["manual"]')" \
+    "$(set_attr data '"stringListValue":["//pkg:service_test_inner"]')"
+  rule //pkg:service_test_inner go_test \
+    "$(set_attr tags '"stringListValue":["ci-inner","manual"]')"
+} > "$(case_dir service_chain)/rules.jsonl"
+run service_chain
+check "internal service and runner are not reported as leaked manual tests" "$(is "$(cat "$work/service_chain.status")" 0)"
+check "the inner is counted" "$(contains "$(cat "$work/service_chain.out")" "each of the 1 inner tests")"
+
+
+echo "timed service inherits the inner's environment from the service"
+{
+  rule //pkg:env_test timed_service_test \
+    "$(set_attr service '"stringValue":"//pkg:env_test_service"')" \
+    "$(set_attr data '"stringListValue":["//pkg:env_test_service","//pkg:env_test_inner"]')"
+  rule //pkg:env_test_service service_test \
+    "$(set_attr tags '"stringListValue":["manual"]')" \
+    "$(set_attr test '"stringValue":"//pkg:env_test_run"')" \
+    "$(set_attr data '"stringListValue":["//pkg:env_test_inner"]')" \
+    "$(set_attr env '"stringDictValue":[{"key":"MODE","value":"ci"}]')"
+  rule //pkg:env_test_run sh_test \
+    "$(set_attr tags '"stringListValue":["manual"]')" \
+    "$(set_attr data '"stringListValue":["//pkg:env_test_inner"]')"
+  rule //pkg:env_test_inner go_test \
+    "$(set_attr tags '"stringListValue":["ci-inner","manual"]')" \
+    "$(set_attr env '"stringDictValue":[{"key":"MODE","value":"ci"}]')"
+} > "$(case_dir service_env)/rules.jsonl"
+run service_env
+check "the service carries the environment" "$(is "$(cat "$work/service_env.status")" 0)"
+{
+  rule //pkg:env_test timed_service_test \
+    "$(set_attr service '"stringValue":"//pkg:env_test_service"')" \
+    "$(set_attr data '"stringListValue":["//pkg:env_test_service","//pkg:env_test_inner"]')"
+  rule //pkg:env_test_service service_test \
+    "$(set_attr tags '"stringListValue":["manual"]')" \
+    "$(set_attr test '"stringValue":"//pkg:env_test_run"')" \
+    "$(set_attr data '"stringListValue":["//pkg:env_test_inner"]')"
+  rule //pkg:env_test_run sh_test \
+    "$(set_attr tags '"stringListValue":["manual"]')" \
+    "$(set_attr data '"stringListValue":["//pkg:env_test_inner"]')"
+  rule //pkg:env_test_inner go_test \
+    "$(set_attr tags '"stringListValue":["ci-inner","manual"]')" \
+    "$(set_attr env '"stringDictValue":[{"key":"MODE","value":"ci"}]')"
+} > "$(case_dir service_env_missing)/rules.jsonl"
+run service_env_missing
+check "a missing environment fails" "$(is "$(cat "$work/service_env_missing.status")" 1)"
+check "it names the public target and missing value" \
+  "$(contains "$(cat "$work/service_env_missing.out")" "//pkg:env_test_inner sets env MODE=ci and its wrapper //pkg:env_test does not")"
+echo "untimed service chain"
+{
+  rule //pkg:service_test service_test \
+    "$(set_attr test '"stringValue":"//pkg:service_test_run"')" \
+    "$(set_attr data '"stringListValue":["//pkg:service_test_inner"]')"
+  rule //pkg:service_test_run sh_test \
+    "$(set_attr tags '"stringListValue":["manual"]')" \
+    "$(set_attr data '"stringListValue":["//pkg:service_test_inner"]')"
+  rule //pkg:service_test_inner go_test \
+    "$(set_attr tags '"stringListValue":["ci-inner","manual"]')"
+} > "$(case_dir service_untimed)/rules.jsonl"
+run service_untimed
+check "a service wrapper's internal runner is accepted" "$(is "$(cat "$work/service_untimed.status")" 0)"
+
+echo "manual target in data is not a service just by name"
+{
+  rule //pkg:ordinary_test sh_test "$(set_attr data '"stringListValue":["//pkg:ordinary_test_service"]')"
+  rule //pkg:ordinary_test_service service_test "$(set_attr tags '"stringListValue":["manual"]')"
+} > "$(case_dir service_leak)/rules.jsonl"
+run service_leak
+check "an unowned manual service remains a leak" "$(is "$(cat "$work/service_leak.status")" 1)"
+check "the leaked service is named" \
+  "$(contains "$(cat "$work/service_leak.out")" "::error:://pkg:ordinary_test_service is tagged manual but not ci-inner")"
+
 echo "no inner"
 : > "$(case_dir none)/rules.jsonl"
 run none

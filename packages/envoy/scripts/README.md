@@ -2085,6 +2085,10 @@ writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. `//packages/envoy
 `dispatch_twobuild_previous_test`, `dispatch_twobuild_first_rollout_gate_test`,
 `dispatch_basebuild_test` and `dispatch_twobuild_same_test`.
 
+The runner resolves the declared `.bazelversion` runfile to the checkout and verifies that it is
+the git root. The targets run outside the sandbox and are external: their git history is not a
+Bazel input. A copied runfile without a checkout is an error, not a substitute for that history.
+
 ## build-released-scalar-client.sh
 
 Builds a small scalar introspection client from the source of an actual released Envoy, and with

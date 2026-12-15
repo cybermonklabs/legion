@@ -163,6 +163,7 @@ harness_test(
     src = "ci-leg.test.sh",
     data = [
         "ci-leg.sh",
+        "ci-smoke-image.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "leg-evidence.sh",
@@ -171,6 +172,16 @@ harness_test(
         "//tools/bazelci/cmd/bazel-cache",
     ],
     env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
+)
+
+# The shared smoke-image producer and consumer reject missing or mismatched artifacts.
+harness_test(
+    name = "ci_smoke_image_test",
+    src = "ci-smoke-image.test.sh",
+    data = [
+        "ci-smoke-image.sh",
+        "test-lib.sh",
+    ],
 )
 
 # Job test-arm64: the evidence a leg keeps beside a run's BEP (leg-evidence.sh), over the captured
@@ -785,6 +796,7 @@ harness_test(
     data = glob(["testdata/main-bypass-check/**"]) + [
         "main-bypass-check.sh",
         "test-lib.sh",
+        "//:.github/workflows/ci.yaml",
         "//:.github/workflows/main-bypass-check.yaml",
     ],
 )
@@ -945,7 +957,10 @@ harness_test(
         "disk_watch.py",
         "test-lib.sh",
     ],
-    tags = ["no-sandbox"],
+    tags = [
+        "no-sandbox",
+        "requires-userns",
+    ],
 )
 
 # Job test-arm64: the worker image's contract order step (a scratch repository). It reads the step
@@ -1701,7 +1716,10 @@ exports_files(
         "dispatch-browser-wait-for-store.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
-        "go-cpu-exec.py",
+        "fetch-main-history.sh",
+        "gh-read.sh",
+        # The test job's step runs its real Runner.Worker case on the step's shell.
+        "gh-read.test.sh",
         "go-cpu-runner.py",
         "go-vet-tool.sh",
         "go_build_tags.py",
@@ -1723,6 +1741,12 @@ exports_files(
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
     ],
+)
+
+# Service-wrapped Go tests run this CPU recorder from any package.
+exports_files(
+    ["go-cpu-exec.py"],
+    visibility = ["//visibility:public"],
 )
 
 # Two scripts the targets in //packages/envoy run: the operating-limits link gate
@@ -1762,6 +1786,8 @@ harness_test(
     data = [
         "ci-targets/impacted.sh",
         "ci-targets/targets.py",
+        "//:.bazelrc",
+        "//.github/actions/setup-bazel:home_rc",
     ],
 )
 

@@ -22,5 +22,6 @@ go_test(
         "services_test.go",
     ],
     embed = [":runtimeinputs"],
+    tags = ["slow"],  # keep
     deps = ["//tools/bazelci/inputidentity"],
 )

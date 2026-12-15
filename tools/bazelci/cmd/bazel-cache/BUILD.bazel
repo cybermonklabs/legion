@@ -20,6 +20,7 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":bazel-cache_lib"],
+    tags = ["slow"],  # keep
     deps = [
         "//tools/bazelci/bep",
         "//tools/bazelci/execlog",

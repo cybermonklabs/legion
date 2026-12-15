@@ -15,6 +15,15 @@ _GO_READS = [
     "//packages/envoy/listenerwire:reads_contracts",
 ]
 
+# These outputs are regenerated from declared sources, not read from the checkout.
+_GENERATED = [
+    "dist/**",
+    "schemas/dispatch-openapi.json",
+    "schemas/dispatch-openapi-v2.json",
+    "src/dispatch-api.generated.ts",
+    "src/dispatch-api-v2.generated.ts",
+]
+
 # Job test-arm64: the package's test script (`bun run test`). Two cases of
 # scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions without
 # one. Four tests of src/ import schemas/dispatch-openapi.json, which the root postinstall
@@ -26,10 +35,7 @@ bun_test(
     before = GEN_API,
     data = glob(
         ["**"],
-        exclude = [
-            "**/*.test.ts",
-            "dist/**",
-        ],
+        exclude = ["**/*.test.ts"] + _GENERATED,
     ) + _GO_READS + [
         "//packages/test-fixtures:srcs",
         # src/dispatch-tools.test.ts checks that the skill dispatch_issue's spec names exists.
@@ -43,7 +49,7 @@ bun_script_test(
     name = "typecheck",
     data = glob(
         ["**"],
-        exclude = ["dist/**"],
+        exclude = _GENERATED,
     ) + ["//packages/test-fixtures:srcs"],
 )
 
@@ -53,7 +59,7 @@ bun_script_test(
     name = "build",
     data = glob(
         ["**"],
-        exclude = ["dist/**"],
+        exclude = _GENERATED,
     ),
     deadline = 900,
 )
@@ -64,7 +70,7 @@ bun_script_test(
     name = "check_go",
     data = glob(
         ["**"],
-        exclude = ["dist/**"],
+        exclude = _GENERATED,
     ) + _GO_READS,
     deadline = 600,
     script = "check:go",
@@ -199,7 +205,7 @@ filegroup(
     name = "srcs",
     srcs = glob(
         ["src/**"],
-        exclude = ["**/*.test.ts"],
+        exclude = ["**/*.test.ts"] + _GENERATED,
     ) + [
         "bunfig.toml",
         "package.json",
@@ -231,7 +237,7 @@ filegroup(
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
-    srcs = glob(["**"]),
+    srcs = glob(["**"], exclude = _GENERATED),
     visibility = ["//visibility:public"],
 )
 
@@ -240,7 +246,7 @@ filegroup(
     name = "context_files",
     srcs = glob(
         ["**"],
-        exclude = CONTEXT_EXCLUDED,
+        exclude = CONTEXT_EXCLUDED + _GENERATED,
     ),
     visibility = ["//visibility:public"],
 )
@@ -511,7 +517,7 @@ exports_files(
 # keep
 filegroup(
     name = "files_all",
-    srcs = glob(["**"]),
+    srcs = glob(["**"], exclude = _GENERATED),
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
     ],
@@ -667,7 +673,7 @@ filegroup(
 # keep
 filegroup(
     name = "files_src_dispatch_apiany_ts",
-    srcs = glob(["src/dispatch-api*.ts"]),
+    srcs = glob(["src/dispatch-api*.ts"], exclude = _GENERATED),
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/outbox:__pkg__",

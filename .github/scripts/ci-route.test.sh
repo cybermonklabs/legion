@@ -10,8 +10,8 @@
 # read anything else (a job's output among them) would be unresolved here and fail. Broken copies of ci.yaml are the
 # negative controls. The verdict step of ci-ok is run over fixtures of its needs, too, and every job
 # of ci.yaml is in ci-ok's needs or exempt by name, with why. The same fixtures prove exactly one
-# graph-check invocation per admitted route: test-arm64 leg 3 on pull_request, group, full and
-# named test-arm64, and targets on release and other named jobs. Refused routes invoke none.
+# graph-check invocation per admitted route with targets: test-arm64 leg 3 on pull_request,
+# group, full and named test-arm64, and targets on release and other named jobs. Drafts and refused routes invoke none.
 # Pull-request fixtures also hold the quality producer and its setup, wait and artifact to
 # pr-title, independently of the text check's draft eligibility and verdict.
 set -euo pipefail
@@ -38,11 +38,12 @@ CI_TEXT = CI_PATH.read_text()
 ROUTE = SCRIPTS / "ci-route.sh"
 
 WORK_JOBS = {"test-arm64", "test-x86_64", "test-browser", "envoy-go-legs", "envoy-go-race-docs"}
-EVERY_JOB = WORK_JOBS | {"targets", "pr-title", "ci-ok"}
+EVERY_JOB = WORK_JOBS | {"targets", "pr-title", "smoke-image", "ci-ok"}
 ROUTE_JOBS = {"pull_request": EVERY_JOB, "group": EVERY_JOB, "full": EVERY_JOB,
-              "release": {"targets", "test-x86_64"}}
+              "release": {"targets", "smoke-image", "test-x86_64"}}
 STATUS = re.compile(r"\b(success|failure|always|cancelled)\s*\(", re.I)
-LEGS = {"test-arm64": [1, 2, 3], "test-x86_64": [1, 2], "test-browser": [1, 2, 3, 4, 5, 6]}
+LEGS = {"test-arm64": list(range(1, 13)), "test-x86_64": list(range(1, 16)),
+        "test-browser": list(range(1, 8))}
 GRAPH_COMMAND = '.github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"'
 
 
@@ -195,6 +196,10 @@ def mismatches(document, case):
             faults.append(f"a refused route starts work jobs {sorted(begun & WORK_JOBS)}")
         return faults
     want = set(ROUTE_JOBS.get(case.route) or {"targets", case.job}) - {"pr-title"}
+    if case.route == "named" and case.job in {"test-x86_64", "test-browser"}:
+        want.add("smoke-image")
+    if case.event == "pull_request" and case.draft:
+        want = {"ci-ok"}
     # pr-title runs on every event but a dispatch, where none of its steps checks anything, so a
     # release or named dispatch starts only its route's jobs. It admits drafts for their quality
     # report; its text check has its own step condition.
@@ -269,7 +274,7 @@ class Routes(unittest.TestCase):
         document = load(CI_TEXT)
         for case in CASES:
             with self.subTest(case=case.name):
-                if case.refusal:
+                if case.refusal or (case.event == "pull_request" and case.draft):
                     expected = []
                 elif case.route == "release" or (case.route == "named" and case.job != "test-arm64"):
                     expected = [("targets", None, GRAPH_COMMAND)]
@@ -358,6 +363,74 @@ class Routes(unittest.TestCase):
                 except Exception as error:  # an unresolved context is caught too
                     faults = [str(error)]
                 self.assertNotEqual(faults, [], label)
+
+    def test_draft_targets_gate_is_required_without_excluding_other_routes(self):
+        document = load(CI_TEXT)
+        document["jobs"]["targets"].pop("if", None)
+        draft = next(case for case in CASES if case.name == "draft pull request")
+        self.assertNotEqual(mismatches(document, draft), [])
+        for name in ("pull request", "merge group", "schedule"):
+            case = next(case for case in CASES if case.name == name)
+            self.assertEqual(mismatches(document, case), [])
+
+    def test_browser_accounting_skips_drafts_but_runs_on_ready_group_and_schedule(self):
+        document = load(CI_TEXT)
+        step = next(step for step in document["jobs"]["ci-ok"]["steps"]
+                    if step.get("name") == "Account for every browser target's rows")
+        for name, expected in (("draft pull request", False), ("pull request", True),
+                               ("merge group", True), ("schedule", True)):
+            case = next(case for case in CASES if case.name == name)
+            with self.subTest(case=name):
+                self.assertEqual(runs(step, Evaluator(case.context(document)), name), expected)
+
+
+class NativeStormRoute(unittest.TestCase):
+    STORM = "TestACalloutStormAfterAServerRestartAdmitsEveryConnection"
+
+    def skip_pattern(self, case):
+        workflow = load((REPO / ".github/workflows/ci-job-envoy-go.yaml").read_text())
+        steps = workflow["jobs"]["envoy-go-legs"]["steps"]
+        step = next(step for step in steps if step.get("name") == "Unit test envoy Go package")
+        command = step["run"].replace("${{ matrix.leg }}", "1").replace("${{ strategy.job-total }}", "5")
+        self.assertNotIn("${{", command)
+        with tempfile.TemporaryDirectory(prefix="ci-route-native-") as directory:
+            directory = Path(directory)
+            enumerator = directory / "python3"
+            enumerator.write_text("#!/bin/sh\nprintf '%s\\n' example/package\n")
+            enumerator.chmod(0o755)
+            xargs = directory / "xargs"
+            xargs.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE\"\n")
+            xargs.chmod(0o755)
+            capture = directory / "arguments"
+            env = {**case.environment(), "PATH": str(directory) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
+                   "CAPTURE": str(capture)}
+            env.update(evaluated_env(step, Evaluator(case.context(load(CI_TEXT)))))
+            ran = subprocess.run(["bash", "-eo", "pipefail", "-c", command], cwd=directory,
+                                 env=env, capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            arguments = capture.read_text().splitlines()
+        self.assertEqual(arguments.count("--skip"), 1)
+        self.assertIn("--count-table", arguments)
+        pattern = arguments[arguments.index("--skip") + 1]
+        self.assertRegex(pattern, r"^\^\(Test[A-Za-z0-9_]+(?:\|Test[A-Za-z0-9_]+)*\)\$$")
+        return pattern, set(pattern[2:-2].split("|"))
+
+    def test_only_pull_requests_skip_the_storm_and_other_skips_remain(self):
+        cases = {case.name: case for case in CASES}
+        baseline, old_names = self.skip_pattern(cases["merge group"])
+        self.assertNotIn(self.STORM, old_names)
+        self.assertGreater(len(old_names), 1)
+        for name in ("schedule", "bypass check's dispatch of main", "train by sjawhar",
+                     "named envoy-go-legs on a branch"):
+            with self.subTest(case=name):
+                self.assertEqual(self.skip_pattern(cases[name]), (baseline, old_names))
+        pr_pattern, pr_names = self.skip_pattern(cases["pull request"])
+        self.assertEqual(pr_names, old_names | {self.STORM})
+        self.assertIsNone(re.search(baseline, self.STORM))
+        self.assertIsNotNone(re.search(pr_pattern, self.STORM))
+        self.assertIsNone(re.search(pr_pattern, self.STORM + "Extra"))
+        for old_name in old_names:
+            self.assertIsNotNone(re.search(pr_pattern, old_name), old_name)
 
 
 def quality_kind(job, step):
@@ -617,8 +690,28 @@ class Shape(unittest.TestCase):
                 if "needs.targets.outputs" in json.dumps(value):
                     self.assertEqual(key, "timeout-minutes", f"job {name}'s {key} reads targets' outputs")
 
+    def test_smoke_image_producer_gates_consumers_and_verdict(self):
+        jobs = load(CI_TEXT)["jobs"]
+        producer = jobs["smoke-image"]
+        self.assertEqual(needs_of(producer), ["targets"])
+        for name in ("test-x86_64", "test-browser"):
+            self.assertIn("smoke-image", needs_of(jobs[name]))
+            downloads = [s for s in jobs[name]["steps"]
+                         if str(s.get("uses", "")).startswith("actions/download-artifact@")
+                         and (s.get("with") or {}).get("name") == "ci-smoke-image"]
+            self.assertEqual(len(downloads), 1, name)
+        self.assertIn("smoke-image", needs_of(jobs["ci-ok"]))
+        self.assertTrue(any("ci-smoke-image.sh produce" in str(s.get("run", ""))
+                            for s in producer["steps"]))
+
     def test_a_run_starts_at_most_ten_jobs(self):
         self.assertLessEqual(len(load(CI_TEXT)["jobs"]), 10)
+
+    def test_browser_container_allows_sandbox_namespaces(self):
+        options = load(CI_TEXT)["jobs"]["test-browser"]["container"]["options"]
+        for option in ("--security-opt seccomp=unconfined", "--security-opt apparmor=linux-sandbox",
+                       "--security-opt systempaths=unconfined"):
+            self.assertIn(option, options)
 
     def test_matrices_are_literal(self):
         document = load(CI_TEXT)
@@ -673,8 +766,9 @@ class Shape(unittest.TestCase):
 
 
 class Verdict(unittest.TestCase):
-    def verdict(self, results):
-        step = next(step for step in load(CI_TEXT)["jobs"]["ci-ok"]["steps"] if step.get("name") == "Judge every job of this run")
+    def verdict(self, results, document=None):
+        step = next(step for step in (document or load(CI_TEXT))["jobs"]["ci-ok"]["steps"]
+                    if step.get("name") == "Judge every job of this run")
         needs = {name: {"result": result, "outputs": {}} for name, result in results.items()}
         return subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env={**os.environ, "NEEDS": json.dumps(needs)},
                               capture_output=True, text=True)
@@ -697,6 +791,20 @@ class Verdict(unittest.TestCase):
         self.assertEqual(ran.returncode, 1)
         self.assertIn("targets", ran.stdout)
         self.assertRegex(ran.stdout, r"::error::ci-ok fails: (\S+,)*test-arm64")
+
+    def test_skipped_targets_never_passes_even_if_every_other_job_succeeded(self):
+        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
+        for results in ({**every, "targets": "skipped"},
+                        {**every, **{name: "skipped" for name in WORK_JOBS}, "targets": "skipped"}):
+            ran = self.verdict(results)
+            self.assertEqual(ran.returncode, 1)
+            self.assertIn("targets", ran.stdout)
+        broken = load(CI_TEXT)
+        step = next(step for step in broken["jobs"]["ci-ok"]["steps"]
+                    if step.get("name") == "Judge every job of this run")
+        self.assertIn(' or $targets != "success"', step["run"])
+        step["run"] = step["run"].replace(' or $targets != "success"', "")
+        self.assertEqual(self.verdict({**every, "targets": "skipped"}, broken).returncode, 0)
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

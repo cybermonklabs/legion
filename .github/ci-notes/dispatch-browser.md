@@ -158,14 +158,15 @@ The selection's spec files are written in one place, the `references)` arm of
 .github/scripts/dispatch-browser-shard-suite.sh, the script each leg's target runs.
 
 Where they run. Each is a target of its own, `//packages/dispatch:e2e_references_shard_<n>`,
-tagged `browser`, `exclusive`, `e2e-lane:references` and `e2e-shard:<n>`, so the browser legs of
-ci.yaml run it wherever a change reaches it, as they run the full and pull-request
-lanes' shard targets. The three lanes' targets read one list of data (`:e2e_data`), so a change
-reaches all three or none. They gate as any test does: a failed reference row fails its leg,
-and ci-ok's browser row accounting reads their rows under the `references` lane
-([the verdict](ci-job-targets.md#the-selection-and-the-verdict)). Their stacks make their buckets under their own prefix
-(`dispatch-e2e-files-references-worker-<n>`), since each stack PUTs its bucket
-(e2e/harness-pool.ts). This file's full lane runs none of them.
+tagged `browser`, `exclusive`, `e2e-lane:references` and `e2e-shard:<n>`. A ready pull request
+selects these shards when the graph reaches them, as it does the pull-request lane's shards; a
+scheduled full run selects all three lanes. Merge groups and trains select the full lane instead of
+the pull-request and references shards, because its projects cover those rows. A manual-main full
+dispatch also excludes those two lanes. A failed reference row fails its leg, and ci-ok's browser
+row accounting reads its rows under the `references` lane
+([the verdict](ci-job-targets.md#the-selection-and-the-verdict)). Their stacks make their buckets
+under their own prefix (`dispatch-e2e-files-references-worker-<n>`), since each stack PUTs its
+bucket (e2e/harness-pool.ts). This file's full lane runs none of the reference targets.
 
 ## Why GOPROXY falls through to direct
 

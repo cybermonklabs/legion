@@ -19,7 +19,9 @@ go_test(
         "buckets_test.go",
         "restore_test.go",
     ],
+    deadline = 1800,  # keep
     embed = [":buckets"],
+    race = "on",  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/bus",

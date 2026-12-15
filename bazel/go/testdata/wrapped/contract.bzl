@@ -10,6 +10,13 @@ def _require(value, message):
     if not value:
         fail("wrapper contract: " + message)
 
+def shell_service_contract():
+    public = native.existing_rule("service_deadline_test")
+    _require("external" not in public["tags"], "isolated shell service kept external for removed sandbox exits")
+    _require("block-network" in public["tags"], "isolated shell service lost network isolation")
+    _require("ci-service-inner" in native.existing_rule("service_deadline_test_service")["tags"], "shell service owner enters CI selection")
+    _require("ci-service-inner" in native.existing_rule("service_deadline_test_inner")["tags"], "shell service runner enters CI selection")
+
 def wrapper_contract_tests():
     go_test(
         name = "pipeline_test",
@@ -22,7 +29,7 @@ def wrapper_contract_tests():
         tools = ["go"],
         check = ":check",
         deadline = 65,
-        tags = ["daily-compare", "no-sandbox", "requires-network"],
+        tags = ["daily-compare", "no-sandbox"],
     )
     go_test_part(
         name = "part_test",
@@ -43,6 +50,13 @@ def wrapper_contract_tests():
         of = "pipeline_test",
         args = ["-test.run", "^TestNoTools$$"],
         tags = ["external"],
+        cacheable = True,
+    )
+    go_test_part(
+        name = "network_cacheable_test",
+        of = "pipeline_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        tags = ["requires-network"],
         cacheable = True,
     )
     go_test_part(
@@ -68,6 +82,72 @@ def wrapper_contract_tests():
         check = ":check",
         cacheable = True,
     )
+    go_test(
+        name = "service_pipeline_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestServicesTools$$"],
+        env = {"WRAPPER_USER_ENV": "kept"},
+        services = ["postgres"],
+        tools = ["go"],
+        check = ":check",
+        deadline = 65,
+        tags = ["no-sandbox", "requires-network"],
+    )
+    go_test_part(
+        name = "service_part_test",
+        of = "service_pipeline_test",
+        args = ["-test.run", "^TestServicesTools$$"],
+        tools = ["go"],
+        check = ":check",
+    )
+    go_test_part(
+        name = "external_service_test",
+        of = "service_pipeline_test",
+        args = ["-test.run", "^TestServicesTools$$"],
+        tools = ["go"],
+        tags = ["external", "no-sandbox"],
+    )
+    go_test_part(
+        name = "job_service_test",
+        of = "service_pipeline_test",
+        args = ["-test.run", "^TestServicesTools$$"],
+        tools = ["go"],
+        job_services = ["postgres_pg_stat"],
+    )
+    go_test_part(
+        name = "no_service_part_test",
+        of = "service_pipeline_test",
+        args = ["-test.run", "^TestNoServices$$"],
+        tags = ["no-test-services"],
+    )
+    go_test(
+        name = "tagged_service_test",
+        srcs = ["pipeline_test.go", "service_tagged_test.go"],
+        env = {"WRAPPER_USER_ENV": "kept"},
+        services = ["postgres"],
+        tools = ["go"],
+        check = ":check",
+        tagged = "service_fixture",
+        deadline = 65,
+    )
+    for name in ["service_pipeline_test", "service_part_test", "tagged_service_test"]:
+        public = native.existing_rule(name)
+        inner = native.existing_rule(name + "_inner")
+        service = native.existing_rule(name + "_service")
+        _require(public["kind"] == "timed_service_test", name + " lost its outer deadline")
+        _require("deadline:65" in public["tags"], name + " lost the deadline tag")
+        _require("external" not in public["tags"], name + " kept an external tag for a removed sandbox exit")
+        _require("block-network" in public["tags"], name + " lost the isolated network")
+        _require(sorted(inner["tags"]) == ["ci-inner", "manual"], name + " inner is selectable")
+        _require(service["kind"] == "service_test", name + " lost its service owner")
+        _require("ci-service-inner" in service["tags"], name + " service owner enters CI selection")
+        _require("ci-service-inner" in native.existing_rule(name + "_run")["tags"], name + " service runner enters CI selection")
+        _require("ci-service-inner" not in public["tags"], name + " public test is excluded from CI selection")
+        _require("manual" in service["tags"], name + " service owner is selectable")
+        _require(any([str(dep).endswith(":" + name + "_inner") for dep in public["data"]]), name + " lost its direct Go dependency")
+    _require("external" in native.existing_rule("external_service_test")["tags"], "explicit external tag was lost")
+    _require("external" in native.existing_rule("job_service_test")["tags"], "job service lost its external tag")
+
     for name in ["full_deadline_test", "pipeline_test", "part_test", "part_tools_test", "explicit_external_test"]:
         deadline = "480" if name == "full_deadline_test" else "65"
         public = native.existing_rule(name)
@@ -97,6 +177,7 @@ def wrapper_contract_tests():
             _require("LEGION_WRAPPED_TEST" not in public["env"], name + " inherited its parent's wrapper")
             _require("LEGION_TOOL_PATH" not in public["env"], name + " inherited its parent's tools")
     _require("external" in native.existing_rule("explicit_external_test")["tags"], "cacheable removed an explicit external tag")
+    _require("external" in native.existing_rule("network_cacheable_test")["tags"], "cacheable removed requires-network protection")
     _require("external" in native.existing_rule("pipeline_test")["tags"], "undeclared inputs lost their external protection")
     _require(native.existing_rule("full_deadline_test")["timeout"] == "long", "480 s deadline lost its Bazel timeout category")
     plain = native.existing_rule("plain_test")

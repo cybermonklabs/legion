@@ -25,6 +25,7 @@ go_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "slow",
     ],  # keep
     deps = [
         "//packages/envoy/testcheckout",

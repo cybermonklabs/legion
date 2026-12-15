@@ -138,6 +138,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "slow",
         "x86_64",
     ],
 )

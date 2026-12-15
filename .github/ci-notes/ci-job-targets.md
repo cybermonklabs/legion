@@ -7,11 +7,10 @@ The validator exposes its already-written route as a step output for `targets`' 
 
 ## The intermediate job layout
 
-The workflow has nine job definitions and a 22-job leg-level aggregate-verdict path, plus the independent `private-names` check.
-This is an intermediate layout, not the final layout of at most ten jobs.
-The graph-selected test jobs are `test-arm64` (three legs), `test-x86_64` (two) and `test-browser` (six).
+The workflow has ten job definitions. The graph-selected test jobs are `test-arm64` (12 legs), `test-x86_64` (15) and `test-browser` (7).
 The native callers `envoy-go-legs` and `envoy-go-race-docs` remain temporarily: five unit legs and three document-service race legs, with only race-docs leg 3 admitted on a pull request.
-The other jobs are `targets`, `pr-title`, `private-names` and `ci-ok`.
+The other jobs are `targets`, `pr-title`, `private-names`, `smoke-image` and `ci-ok`.
+`smoke-image` builds the listener image once when the selection needs it and passes it to the test legs.
 `pr-title` holds the pull-request quality report as well as the text check; `targets` neither produces nor waits for that report.
 The two native calls are not evidence that the native-to-Bazel port is complete.
 
@@ -25,7 +24,7 @@ Its `WORK_JOBS`, `TRAIN_PREFIX` and `TRAIN_ACTORS` declarations define the named
 
 | Route | Trigger | Selected population |
 | --- | --- | --- |
-| `pull_request` | Pull request | Impacted tests, except `slow` and `merge-group-placement` |
+| `pull_request` | Ready pull request | Impacted tests, except `slow` and `merge-group-placement` |
 | `group` | Merge group or authorized train dispatch | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
 | `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
@@ -35,8 +34,10 @@ Every route excludes `native-envoy-go` targets because a retained native caller 
 No route selects `ci-inner` tests directly: their wrappers run them.
 The ask-card exclusions use these existing routes; they add no route.
 Ask-card runs on a reached pull-request selection, scheduled full and named `test-x86_64`, but not a merge group, train or manual-main full dispatch.
+The pull-request and references browser shards follow the same exclusion; the full browser shards cover those rows on groups.
 
 There are no workflow-level path filters: every change starts the workflow and the graph selects its tests.
+A draft pull request skips `targets` and its dependent test jobs; `ci-ok` runs and fails rather than passing an untested draft.
 An edit of a pull request's title or body is checked by pr-title.yaml without rerunning CI.
 There is no push trigger because the merge queue tests the tree it merges.
 The bypass checker dispatches main with `migration-base` when a push has no passing merge-group verdict.
@@ -69,7 +70,7 @@ With `.github/ci/test-times.json`, longest-processing-time packing uses each tes
 A selected test with no row still runs: its estimate is the selected job's nearest-rank 90th percentile, or the whole table's where the job has no measured test, or 60 seconds where the table has no measurements.
 The `targets` job names every such test in a notice.
 Without the table, sorted labels are dealt to the fixed legs in turn, each estimated at 60 seconds and named in a notice.
-The table records the runs its measurements came from; `bazel run //tools/bazelci/cmd/test-times -- table` writes it from leg artifacts. It is committed deliberately; there is no scheduled writer.
+The table records each row's measurement runs; `head` names its original runs and `supplemental_heads` names later runs used for replacement rows. `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from leg artifacts. It is committed deliberately; there is no scheduled writer.
 Each test leg logs its predicted serial test work, its actual uncached test-attempt work from the build-event file, and the ordinary Bazel command's wall time separately. Cached attempts contribute no executed work, and tests may run in parallel, so neither number is a prediction of wall time.
 
 The selector writes `parts/<job>-<leg>.txt`, `selection.json`, `browser-expected.json` and `base.txt` into `ci-targets`.
@@ -87,7 +88,7 @@ A single uncached measurement gives no pull-request percentile and does not chan
 The selector refuses a target tagged both `slow` and `merge-group-placement`.
 
 The `merge-group-placement` tag keeps the full browser shards, the two-build work, the worker image build, and the real-cluster sandbox rigs that need a head-built image on the merge group and daily run rather than on pull requests.
-The pull-request browser lane remains selected by graph reach.
+The pull-request and references browser shards are selected by graph reach on ready pull requests and included in the scheduled full run, but excluded from groups, trains and manual-main full dispatches.
 
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
 The repository-cache fill still fetches it, and no target carries it yet.
@@ -176,11 +177,11 @@ It uses arm64 because querying the graph does not need x86_64 and the runner poo
 ## The selection and the verdict
 
 The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate.
-It fails when `targets` fails or any needed job fails or is cancelled.
+It fails when `targets` fails or is skipped, or any needed job fails or is cancelled.
 A skipped work job is accepted only with successful `targets`, so the skip came from its event condition rather than a failed selection.
 A retained native caller's result aggregates its legs, including any failed or cancelled leg; race-docs legs excluded by their own event condition do not fail the caller.
 
-Before judging job results, ci-ok downloads `ci-targets` and the `bazel-bep-test-browser-<leg>` artifacts.
+Except on drafts, before judging job results, ci-ok downloads `ci-targets` and the `bazel-bep-test-browser-<leg>` artifacts.
 Its browser row accounting matches `browser-expected.json` to the selected browser labels and requires exactly one record per expected target, with every owed blob and row list.
 Missing, duplicate or unexpected records fail by name.
 The final verdict runs under `always()` so a row-accounting failure is reported alongside job failures.

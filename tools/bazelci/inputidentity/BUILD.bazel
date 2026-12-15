@@ -11,4 +11,5 @@ go_test(
     name = "inputidentity_test",
     srcs = ["identity_test.go"],
     embed = [":inputidentity"],
+    tags = ["slow"],  # keep
 )

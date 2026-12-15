@@ -461,6 +461,7 @@ filegroup(
         "//packages/envoy/testnatsstream:all_files",
         "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
+        "//packages/envoy/testservicetiming:all_files",
         "//packages/envoy/testwait:all_files",
         "//packages/envoy/tlsalert:all_files",
         "//packages/envoy/tlsalert/tlsalerttest:all_files",
@@ -876,6 +877,7 @@ filegroup(
         "//packages/envoy/testnatsstream:context_files",
         "//packages/envoy/testparallel:context_files",
         "//packages/envoy/testpool:context_files",
+        "//packages/envoy/testservicetiming:context_files",
         "//packages/envoy/testwait:context_files",
         "//packages/envoy/tlsalert:context_files",
         "//packages/envoy/tlsalert/tlsalerttest:context_files",
@@ -1016,8 +1018,10 @@ step_test(
     deadline = 1200,
     env_inherit = ["ENVOY_SMOKE_IMAGE"],
     tags = [
+        "ci-shared-image",
         "no-sandbox",
         "requires-network",
+        "slow",
         "x86_64",
     ],
     visibility = [
@@ -1052,6 +1056,7 @@ step_test(
     env_inherit = ["ENVOY_SMOKE_IMAGE"],
     tags = [
         "no-sandbox",
+        "slow",
         "x86_64",
     ],
 )
@@ -1953,6 +1958,7 @@ go_srcs(
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
+        "//packages/envoy/testservicetiming",
         "//packages/envoy/testwait",
         "//packages/envoy/tlsalert",
         "//packages/envoy/tlsalert/tlsalerttest",
@@ -2347,6 +2353,7 @@ filegroup(
         "//packages/envoy/testnatsstream:go_files",
         "//packages/envoy/testparallel:go_files",
         "//packages/envoy/testpool:go_files",
+        "//packages/envoy/testservicetiming:go_files",
         "//packages/envoy/testwait:go_files",
         "//packages/envoy/tlsalert:go_files",
         "//packages/envoy/tlsalert/tlsalerttest:go_files",

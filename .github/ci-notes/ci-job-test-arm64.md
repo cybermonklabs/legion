@@ -1,6 +1,6 @@
 # Notes for test-arm64 and the shared test-leg steps
 
-The three `test-arm64` legs run the untagged machine class selected by `targets`.
+The 12 `test-arm64` legs run the untagged machine class selected by `targets`.
 The x86_64 and browser jobs reuse the same step bodies through YAML anchors and `.github/scripts/ci-leg.sh`.
 Their class-specific preparation is documented in [test-x86_64](ci-job-test-x86_64.md) and [test-browser](ci-job-test-browser.md).
 
@@ -11,7 +11,7 @@ A missing, malformed or incomplete manifest, wrong run or head, future attempt, 
 An earlier attempt of the same run and head is allowed: GitHub's rerun-failed-jobs can rerun a leg without rerunning `targets`.
 A validated empty part runs no tests and passes; the result reader itself refuses an empty requested set.
 
-`prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules, additional Postgres services and smoke images.
+`prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules and additional Postgres services. Tests that need the shared smoke image load it from the producer's artifact.
 No step condition reads a part file; preparation decisions stay inside the script.
 The arm64 legs restore go-daemon, then go-envoy-test, and the elan home before tests can write them.
 All legs use setup-bazel's shared repository cache and S3 remote cache, with no Bazel disk cache or disk-cache fill.

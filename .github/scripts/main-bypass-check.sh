@@ -35,7 +35,8 @@
 #      4. on a branch under force-march/,
 #      5. concluded success,
 #      6. has a check run named ci-ok (dispatch) in its own check suite that concluded success,
-#      7. was dispatched with two-builds-previous empty and formal-models-deep false,
+#      7. was dispatched without a named job, with two-builds-previous empty and
+#         formal-models-deep false or absent,
 #      8. names a migration-base that its head's first-parent history holds K >= 1 commits
 #         below the head, those K commits being the group's merges,
 #      9. and main's last K commits, the push's head first, name the trees of those K merges in
@@ -45,18 +46,17 @@
 # Neither 1 nor 2 alone is enough: a merge-group run that failed or was cancelled leaves no
 # passing ci-ok, and a passing ci-ok on a commit that is the head of no merge-group run came from
 # somewhere else. Each part of B is there for a run that would otherwise count:
-#   * 3 and 4: an ordinary dispatch requests the full eligible population (`bazel-shards plan`'s
-#     eventScope). A pull_request run selects by graph reach, and its branch can have any name.
-#     The bypass check's own run is on main, and a release's two-build run is at its tag.
+#   * 3 and 4: a train dispatch requests the group population. A pull_request run selects by graph
+#     reach, and its branch can have any name. The bypass check's own run is on main, and a
+#     release's two-build run is at its tag.
 #   * 5: a run that failed, was cancelled or has not finished has no success conclusion.
 #   * 6: a run's conclusion counts a skipped job as passed, and ci-ok is the job that judges every
 #     other job against what the run selected. Read from the run's own check suite, a ci-ok
 #     another run posted at the same commit answers nothing here; any attempt's passing ci-ok is
 #     enough, as for rule 2, once 5 holds of the run's last attempt.
-#   * 7: two-builds-previous runs the two-build job alone and formal-models-deep runs
-#     formal-models alone. release-envoy-listener.yaml dispatches the first at each release tag,
-#     and a writer can dispatch either on any branch. The run's changes job keeps its inputs in
-#     its event-fields artifact, which is where the workflow reads them.
+#   * 7: job and two-builds-previous can select less than the group population. Older runs could
+#     also select formal-models-deep alone, so that input remains checked. The targets job keeps
+#     the dispatch inputs in its event-fields artifact, which is where the workflow reads them.
 #   * 8 to 10: the group run compared migrations, the move registry and the clone baseline with
 #     its migration-base, not with this push's `before`. These parts make that base the content
 #     main held before the landing began, and the landing all main gained since. A push that
@@ -165,7 +165,8 @@
 # non-zero only on a bad input, which it names.
 #
 # Run from anywhere:
-#   HEAD_SHA=... HEAD_MESSAGE=... RUNS=... CI_OK=... .github/scripts/main-bypass-check.sh
+#   HEAD_SHA=... HEAD_MESSAGE=... RUNS=... CI_OK=... HEAD_TREE=... BASE_SHA=... \
+#     HEAD_HISTORY_FILE=... TREE_RUNS_FILE=... .github/scripts/main-bypass-check.sh
 # Its tests are in main-bypass-check.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -272,6 +273,8 @@ def group_run_miss($tree; $before; $main):
     elif ($ci_ok | any(.conclusion == "success") | not) then
       "has ci-ok (dispatch) concluded \($ci_ok | map(.conclusion // "not finished") | join(", "))"
     elif $in == null then "has no inputs to read, since its event-fields artifact could not be read"
+    elif ($in["job"] // "") != "" then
+      "was dispatched with job \($in["job"]), which runs one job alone"
     elif ($in["two-builds-previous"] // "") != "" then
       "was dispatched with two-builds-previous \($in["two-builds-previous"]), which runs the two-build job alone"
     elif (($in["formal-models-deep"] // false) | tostring) != "false" then

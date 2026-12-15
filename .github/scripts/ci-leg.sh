@@ -70,16 +70,14 @@
 #             part's env_inherit), a second Postgres on port 5433 that preloads pg_stat_statements,
 #             the container pg-stat-statements, failing the leg unless it answers and holds its two
 #             settings, recorded in leg/pg-stat-statements; where a test of the part inherits
-#             ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE (the same query), the image the
-#             variable names, built as the envoy-smoke job built it: under its tag
-#             (legion-envoy-smoke:<GITHUB_SHA>, legion-envoy-smoke-heldport:<GITHUB_SHA>), by its
-#             `bazel test` of the image target (//packages/envoy:smoke_image, and
-#             //packages/envoy/infra/host/heldportwrapper:heldport_image, which builds on the
-#             listener image, so a test that reads the held-port image has both built), failing
-#             the leg by name when a build fails, and recorded with the tests it is built for in
-#             leg/images, one `<variable>=<tag> <label>...` line each; every later subcommand
-#             exports each variable leg/images records, so the ordinary and daily runs pass it to
-#             the tests that inherit it; where a test of the part inherits LEGION_ENVOY_STACK_BIN
+#             ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE (the same query), the listener
+#             image loaded from this run's ci-smoke-image artifact by ci-smoke-image.sh; the
+#             held-port image is built on that base by its Bazel image target where needed. The
+#             tags are legion-envoy-smoke:<GITHUB_SHA> and legion-envoy-smoke-heldport:<GITHUB_SHA>.
+#             Loading or building fails the leg by name, and the images are recorded with the
+#             tests that read them in leg/images, one `<variable>=<tag> <label>...` line each;
+#             every later subcommand exports each recorded variable, so the ordinary and daily
+#             runs pass it to the tests that inherit it; where a test of the part inherits LEGION_ENVOY_STACK_BIN
 #             (the same query), natsd, fixturebuckets and the listener, built by Bazel as
 #             //packages/envoy:envoy_stack_binaries and copied once into
 #             $RUNNER_TEMP/envoy-stack-bin before any test runs. Each consumer declares the bundle
@@ -253,8 +251,8 @@ validate_selection() {
   [ "$entry" != null ] || fail "no entry for $job leg $leg in the selection manifest $manifest"
   jq -e '(.labels | type == "array" and all(.[]; type == "string"))
     and (.daily | type == "array" and all(.[]; type == "string"))
-    and ([.bun_checkout, .machine_watch] | all(type == "boolean"))' <<<"$entry" > /dev/null 2>&1 ||
-    fail "malformed entry for $job leg $leg in the selection manifest: want the label lists labels and daily and the booleans bun_checkout and machine_watch, got $entry"
+    and ([.bun_checkout, .machine_watch, .dispatch_build_cache] | all(type == "boolean"))' <<<"$entry" > /dev/null 2>&1 ||
+    fail "malformed entry for $job leg $leg in the selection manifest: want the label lists labels and daily and the booleans bun_checkout, machine_watch and dispatch_build_cache, got $entry"
   [ -f "$part" ] || fail "no part file: $part is missing (the targets job's artifact ci-targets)"
   local listed parted
   listed=$(jq -r '.labels[]' <<<"$entry")
@@ -272,6 +270,7 @@ validate_selection() {
   mapfile -t daily < <(jq -r '.daily[]' <<<"$entry")
   bun_checkout=$(jq -r '.bun_checkout' <<<"$entry")
   machine_watch=$(jq -r '.machine_watch' <<<"$entry")
+  dispatch_build_cache=$(jq -r '.dispatch_build_cache' <<<"$entry")
   manifest_sha=$(sha256sum < "$manifest")
   manifest_sha=${manifest_sha%% *}
   [ -f "$base_file" ] || fail "no change base: $base_file is missing (the targets job's artifact ci-targets)"
@@ -390,15 +389,20 @@ cmd_prepare() {
     mkdir -p "$legdir"
     printf '%s\n' "$pg_stat" > "$legdir/pg-stat-statements"
   fi
-  # The images the part's tests run, each named by a variable they inherit. The held-port image's
-  # build reads the listener image (its BASE), so a test that reads only the held-port image has
-  # both built.
-  local smoke held_port
+  # The shared listener image is also the base of the held-port image.
+  local smoke held_port readers named
   smoke=$(inheritors ENVOY_SMOKE_IMAGE)
   held_port=$(inheritors ENVOY_SMOKE_HELD_PORT_IMAGE)
   if [ -n "$smoke$held_port" ]; then
-    build_image ENVOY_SMOKE_IMAGE "legion-envoy-smoke:$GITHUB_SHA" "$(printf '%s\n' "$smoke" "$held_port" | sed '/^$/d' | sort -u)" \
-      --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE //packages/envoy:smoke_image
+    readers=$(printf '%s\n' "$smoke" "$held_port" | sed '/^$/d' | sort -u)
+    named=$(paste -sd ' ' - <<<"$readers")
+    echo "ci-leg: $job leg $leg: loading the shared image for:"
+    sed 's/^/  /' <<<"$readers"
+    bash "$script_dir/ci-smoke-image.sh" consume ||
+      fail "loading the shared image failed, so the tests that read it cannot run: $named"
+    export ENVOY_SMOKE_IMAGE="legion-envoy-smoke:$GITHUB_SHA"
+    mkdir -p "$legdir"
+    printf 'ENVOY_SMOKE_IMAGE=%s %s\n' "$ENVOY_SMOKE_IMAGE" "$named" >> "$legdir/images"
   fi
   if [ -n "$held_port" ]; then
     build_image ENVOY_SMOKE_HELD_PORT_IMAGE "legion-envoy-smoke-heldport:$GITHUB_SHA" "$held_port" \
@@ -474,14 +478,12 @@ inheritors() {
   query_part "the part's tests that inherit $1" "attr(env_inherit, \"\\b$1\\b\", $(part_set))"
 }
 
-# go_tests: the part's Go tests, one label a line: each go_test of the part, and each test whose
-# data holds a ci-inner go_test, a wrapper whose test.log is that inner's output (bazel/go/defs.bzl;
-# .github/scripts/go_name_lists.py's rule, which the targets job holds every wrapper to, its args
-# naming that inner). One query reads the part's tests and the ci-inner go_tests in their data, a
-# level deep, so it loads no more of the graph than their packages; a failed query fails the leg.
+# go_tests lists the part's Go tests and public shell or service wrappers that directly hold a
+# ci-inner Go test. Their test.log contains that inner test's output. The query loads the part's
+# tests and their direct Go inputs; a failed query fails the leg.
 go_tests() {
   local file="$RUNNER_TEMP/ci-leg-part.query" rules
-  printf '%s\n' "let p = $(part_set) in kind(\"(go|sh)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))" > "$file"
+  printf '%s\n' "let p = $(part_set) in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))" > "$file"
   rules=$(bazel query --query_file="$file" --output=streamed_jsonproto --noproto:rule_inputs_and_outputs \
     --noproto:locations --proto:output_rule_attrs=data,tags) || fail "the query of the part's Go tests failed"
   jq -rn '
@@ -720,40 +722,8 @@ cmd_ordinary() {
   kill "$watch" 2> /dev/null || true
   wait "$watch" 2> /dev/null || true
   printf '%s\n' "$status" > "$legdir/ordinary/status"
-  # The table packs by the sum of executed test attempts, not elapsed wall time. Report both
-  # so cached results and parallel execution do not look like prediction errors. Read the BEP
-  # line by line: it can be large, and a missing or partial file is not a zero measurement.
-  local predicted actual wall=$((SECONDS - started))
-  predicted=$(jq -r --arg job "$job" --arg leg "$leg" '.legs[$job][$leg].predicted_test_seconds // "unknown"' "$manifest")
-  actual=$(python3 - "$legdir/ordinary/bep.json" <<'PY'
-import json
-import sys
-
-total = 0.0
-finished = False
-try:
-    with open(sys.argv[1], encoding="utf-8") as stream:
-        for line in stream:
-            event = json.loads(line)
-            if "finished" in event.get("id", {}):
-                finished = True
-            result = event.get("testResult")
-            if not isinstance(result, dict) or not event.get("id", {}).get("testResult"):
-                continue
-            if result.get("status", "NO_STATUS") == "NO_STATUS" or result.get("cachedLocally") or (
-                    result.get("executionInfo") or {}).get("cachedRemotely"):
-                continue
-            duration = result.get("testAttemptDuration")
-            total += float(duration[:-1]) if isinstance(duration, str) and duration.endswith("s") else (
-                float(result.get("testAttemptDurationMillis", 0)) / 1000)
-except (OSError, ValueError, TypeError) as error:
-    print(f"ci-leg: cannot read test work from BEP: {error}", file=sys.stderr)
-    print("unknown")
-else:
-    print(f"{total:g}" if finished else f"{total:g} (partial BEP)")
-PY
-  ) || actual=unknown
-  echo "ci-leg: $job leg $leg: predicted test work $predicted s; actual executed test work $actual s; ordinary wall $wall s (test work is uncached execution summed across tests)"
+  # The verdict step compares uncached attempt work with this wall time.
+  printf '%s\n' "$((SECONDS - started))" > "$legdir/ordinary/wall-seconds"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
 }
 
@@ -796,6 +766,16 @@ problem() {
   problems+=("$*")
 }
 
+# Report the work from the verdict's canonical BEP read beside the test step's wall time.
+report_ordinary_work() {
+  local actual=$1 predicted wall=unknown
+  predicted=$(jq -r --arg job "$job" --arg leg "$leg" '.legs[$job][$leg].predicted_test_seconds // "unknown"' "$manifest")
+  if [ -f "$legdir/ordinary/wall-seconds" ]; then
+    wall=$(< "$legdir/ordinary/wall-seconds")
+  fi
+  echo "ci-leg: $job leg $leg: predicted test work $predicted s; actual executed test work $actual s; ordinary wall $wall s (test work is uncached execution summed across tests)"
+}
+
 # judge <run> <requested labels file>: reads bazel-cache verdict's judgment of leg/<run>/bep.json
 # over the labels, kept as leg/<run>/verdict.json, and names each reason it is not a pass.
 judge() {
@@ -803,6 +783,7 @@ judge() {
   local bep=$legdir/$run/bep.json verdict=$legdir/$run/verdict.json
   if [ ! -f "$bep" ]; then
     problem "a non-empty part whose $run run left no BEP: $bep is missing"
+    if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi
     return 0
   fi
   local status=0
@@ -810,11 +791,22 @@ judge() {
     --requested "$requested" "$bep" > "$verdict" || status=$?
   if [ "$status" -ne 0 ]; then
     problem "the verdict reader failed on the $run run's BEP: it exited $status"
+    if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi
     return 0
   fi
   if ! jq -e 'type == "object" and (.outcome | type) == "string" and (.targets | type) == "array"' "$verdict" > /dev/null 2>&1; then
     problem "the verdict reader printed no judgment of the $run run: $(head -c 300 "$verdict")"
+    if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi
     return 0
+  fi
+  if [ "$run" = ordinary ]; then
+    local actual
+    actual=$(jq -r '
+      if (.test_work.seconds | type) != "number" then "unknown"
+      elif .test_work.complete == true then (.test_work.seconds | tostring)
+      else ((.test_work.seconds | tostring) + " (partial BEP)") end
+    ' "$verdict")
+    report_ordinary_work "$actual"
   fi
   local reasons reason
   reasons=$(jq -r --rawfile requested "$requested" --arg run "$run" '
@@ -873,6 +865,7 @@ cmd_restores() {
     esac
   done
   echo "go-envoy-infra=$infra" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
+  echo "dispatch-build-cache=$dispatch_build_cache" >> "$GITHUB_OUTPUT"
   echo "ci-leg: $job leg $leg: go-envoy-infra=$infra"
 }
 

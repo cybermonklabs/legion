@@ -26,10 +26,11 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      holds the file; a change to a comment or a blank line alone widens nothing.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64.
-  3. What the route leaves out or keeps: every route leaves out the tests tagged native-envoy-go,
-     whose tests the retained native envoy-go-legs or envoy-go-race-docs job runs, so no test runs
-     twice in a run (the change that moves such a job's tests to Bazel takes the tag off with the
-     job); pull_request leaves out the tests tagged slow (placed in the merge group) and those tagged
+  3. What the route leaves out or keeps: every route leaves out tests tagged ci-shared-image, built
+     by the shared image producer, and native-envoy-go, whose tests the retained native
+     envoy-go-legs or envoy-go-race-docs job runs, so no test runs twice in a run (the change that
+     moves such a job's tests to Bazel takes the tag off with the job); pull_request leaves out the
+     tests tagged slow (placed in the merge group) and those tagged
      merge-group-placement (a placement that rests on no reading: the work the two dispatch-two-builds jobs ran
      in the merge group before the graph chose CI's work, and the worker image, the image job of
      the suite whose tests need an image built at the head); group, and full when a
@@ -46,8 +47,9 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      turn.
   5. For each leg: its labels; bun_checkout, true where a test of it reaches @bun_checkout's
      install through its data; playwright, true where one reaches //packages/dispatch:e2e_data,
-     the data of every Playwright consumer; machine_watch, true where it holds a test that needs
-     unprivileged user namespaces (USERNS_TESTS); daily, its tests tagged daily-compare.
+     the data of every Playwright consumer; machine_watch, true where a test has the
+     requires-userns tag; dispatch_build_cache, true where a public test declares
+     DISPATCH_BUILD_CACHE in env_inherit; daily, its tests tagged daily-compare.
   6. Each leg's time limit, in minutes: its family's measured limit from the table (the pair limit
      on the scheduled run of main, which runs the daily pair), or the default while that is
      pending; where the leg holds a test whose own deadline (its tag deadline:<seconds>) plus the
@@ -81,7 +83,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 # The test jobs of ci.yaml, each the class it runs and the legs of its literal matrix.
-JOBS = {"test-arm64": ("arm64", 3), "test-x86_64": ("x86_64", 2), "test-browser": ("browser", 6)}
+JOBS = {"test-arm64": ("arm64", 12), "test-x86_64": ("x86_64", 15), "test-browser": ("browser", 7)}
 ROUTES = ("pull_request", "group", "full", "release", "named")
 # The retained native leg jobs a dispatch may name: they select no test of the graph.
 NATIVE_JOBS = ("envoy-go-legs", "envoy-go-race-docs")
@@ -90,16 +92,11 @@ NATIVE_TAG = "native-envoy-go"
 # The tag of the graph audits that .github/scripts/graph-checks.sh runs itself, once per admitted
 # route in arm64 leg 3 or targets: no route selects them, so no leg's part holds one.
 AUDIT_TAG = "graph-audit"
+# A shared producer builds these image targets once, outside all test legs.
+SHARED_IMAGE_TAG = "ci-shared-image"
 TIMES = Path(".github/ci/test-times.json")
-# The tests that need unprivileged user namespaces, which the leg's preparation allows with
-# `sysctl kernel.apparmor_restrict_unprivileged_userns=0` before any test runs: the machine
-# watch's two (disk_watch.test.sh and scripts/e2e/lib's mount and PID namespaces) and the
-# launcher's role-namespace tests, which today's daemon-go race job allowed them for.
-USERNS_TESTS = frozenset({
-    "//.github/scripts:disk_watch_test",
-    "//scripts/e2e/lib:bun_test",
-    "//packages/daemon/internal/launcher:launcher_test",
-})
+# The leg allows unprivileged user namespaces before running tests with this tag.
+USERNS_TAG = "requires-userns"
 PLAYWRIGHT_DATA = "//packages/dispatch:e2e_data"
 # @bun_checkout's install, as a label of the module's repository: `@bun_checkout//:install`, or
 # its canonical form `@@+_repo_rules+bun_checkout//:install`, as query output prints it.
@@ -126,7 +123,7 @@ def quoted_set(labels):
 
 
 def query_xml(expression):
-    """The rules `bazel query` answers for expression, by label: each one's kind, tags and data.
+    """The rules `bazel query` answers for expression, by label: kind, tags, data and env_inherit.
     The expression goes through --query_file, since an impacted set can hold thousands of labels."""
     with tempfile.NamedTemporaryFile("w", suffix=".query", delete=False) as handle:
         handle.write(expression + "\n")
@@ -146,7 +143,10 @@ def query_xml(expression):
         lists = {item.get("name"): item for item in element.findall("list")}
         tags = [value.get("value") for value in lists["tags"].findall("string")] if "tags" in lists else []
         data = [value.get("value") for value in lists["data"].findall("label")] if "data" in lists else []
-        rules[element.get("name")] = {"kind": element.get("class"), "tags": tags, "data": data}
+        env_inherit = ([value.get("value") for value in lists["env_inherit"].findall("string")]
+                       if "env_inherit" in lists else [])
+        rules[element.get("name")] = {"kind": element.get("class"), "tags": tags, "data": data,
+                                      "env_inherit": env_inherit}
     return rules
 
 
@@ -156,11 +156,12 @@ def one_line(text, limit=200):
 
 
 def population(universe):
-    """The tests of universe (a list of labels, or None for //...) without ci-inner."""
+    """The tests of universe (a list of labels, or None for //...), without generated inners."""
     if universe is not None and not universe:
         return {}
     pattern = "//..." if universe is None else quoted_set(universe)
-    return query_xml(f'let t = tests({pattern}) in $t except attr(tags, "\\bci-inner\\b", $t)')
+    return query_xml(f'let t = tests({pattern}) in $t except attr(tags, "\\bci-inner\\b", $t) '
+                     'except attr(tags, "\\bci-service-inner\\b", $t)')
 
 
 def main_repository_label(label):
@@ -404,7 +405,7 @@ def select(args):
     for label in sorted(tests):
         tags = tests[label]["tags"]
         klass = class_of(tags)
-        if NATIVE_TAG in tags or AUDIT_TAG in tags:
+        if NATIVE_TAG in tags or AUDIT_TAG in tags or SHARED_IMAGE_TAG in tags:
             continue
         if args.route == "pull_request" and ("slow" in tags or "merge-group-placement" in tags):
             continue
@@ -443,7 +444,8 @@ def select(args):
                 "predicted_test_seconds": predicted[number - 1],
                 "bun_checkout": any(BUN_CHECKOUT_INSTALL in item for item in reached),
                 "playwright": PLAYWRIGHT_DATA in reached,
-                "machine_watch": any(label in USERNS_TESTS for label in part),
+                "machine_watch": any(USERNS_TAG in tests[label]["tags"] for label in part),
+                "dispatch_build_cache": any("DISPATCH_BUILD_CACHE" in tests[label]["env_inherit"] for label in part),
                 "daily": [label for label in part if "daily-compare" in tests[label]["tags"]],
             }
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]

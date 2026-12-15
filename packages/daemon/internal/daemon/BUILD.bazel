@@ -1179,6 +1179,7 @@ go_test(
         "exclusive",
         "no-sandbox",
         "requires-network",
+        "slow",
         "x86_64",
     ],  # keep
     deps = [
@@ -1463,6 +1464,7 @@ deadline_test(
     tags = test_tags([
         "no-sandbox",
         "requires-network",
+        "slow",
         "x86_64",
     ]),
 )

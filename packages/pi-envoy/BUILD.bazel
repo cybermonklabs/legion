@@ -52,6 +52,12 @@ _SUITE_DATA = _TEST_DATA + [
     "//packages/claude-envoy:bin/envoy-channel.ts",
 ]
 
+# The host Oh My Pi installer reads these pins before the three real-binary lanes run.
+_OMP_INPUTS = [
+    "//:.omp-pin",
+    "//packages/daemon:docker/worker.Dockerfile",
+]
+
 # The files each Oh My Pi lane runs, which `test:main` ignores (--path-ignore-patterns). Each runs
 # the pinned Oh My Pi (LEGION_TEST_OMP, which --config=ci passes) against stand-ins and refuses on
 # GitHub Actions without it. They stay in bun_test's copy, since src/fixture-secrets.test.ts reads
@@ -94,15 +100,13 @@ bun_test(
     ],
 )
 
-# Job test-x86_64: `bun run test:askgate-omp`, the real-binary rows of the ask gate, each a session
-# that runs the Dispatch CLI from source. The Oh My Pi each Oh My Pi lane runs is a host binary that
-# no input of the target declares, so each runs outside the sandbox and no pass of it is reused.
+# Job test-x86_64: the ask gate's real-binary rows run the pinned host Oh My Pi.
 bun_test(
     name = "bun_test_askgate_omp",
     timeout = "long",
     srcs = _ASKGATE_OMP,
     before = _SAME_TEST_SCRIPT + GEN_API,
-    data = _SUITE_DATA,
+    data = _SUITE_DATA + _OMP_INPUTS,
     script = "test:askgate-omp",
     tags = [
         "no-sandbox",
@@ -118,7 +122,7 @@ bun_test(
     timeout = "long",
     srcs = _ANSWERS_OMP,
     before = _SAME_TEST_SCRIPT + GEN_API,
-    data = _SUITE_DATA,
+    data = _SUITE_DATA + _OMP_INPUTS,
     script = "test:answers-omp",
     tags = [
         "no-sandbox",
@@ -137,7 +141,7 @@ bun_test(
     timeout = "long",
     srcs = _DELIVERY_OMP,
     before = _SAME_TEST_SCRIPT + GEN_API,
-    data = _SUITE_DATA,
+    data = _SUITE_DATA + _OMP_INPUTS,
     env_inherit = ["LEGION_TEST_NATS_URL"],
     script = "test:delivery-omp",
     tags = [
@@ -207,6 +211,7 @@ bun_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "slow",
     ],
 )
 
@@ -231,6 +236,7 @@ bun_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "slow",
     ],
 )
 
@@ -260,6 +266,7 @@ bun_script_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "slow",
     ],
 )
 

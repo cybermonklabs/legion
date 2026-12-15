@@ -18,6 +18,7 @@ go_test(
     srcs = ["report_test.go"],
     deadline = 900,  # keep
     embed = [":report"],
+    tags = ["slow"],  # keep
     deps = [
         "//tools/quality/internal/census",
         "//tools/quality/internal/diag",

@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# Tests for go_name_lists.py over wrapped Go targets: a scratch checkout of one Go package, and a
-# stand-in Bazel that answers the one query the check asks (every go_test and sh_test, as
-# `bazel query --output=streamed_jsonproto` prints them) from a fixture graph this harness writes.
-# The package's targets are wrappers as bazel/go/defs.bzl writes them: each public test an sh_test
-# whose data holds its inner go_test (tagged ci-inner and manual), its args the inner's
-# $(rootpath) and then what it passes the inner, the inner keeping its own args too.
+# Tests for go_name_lists.py over a scratch Go package and a stand-in Bazel that answers its query
+# from a fixture graph, in streamed_jsonproto format. Public shell, service and timed-service
+# wrappers hold an inner Go test. Service wrappers also name a manual runner, directly or through
+# a manual service test. The check reads each inner under the public target's label.
 #
 # The fixture: daemon_test, the deadline wrapper of the race build, skips the tests its parts run;
 # daemon_group1_test (race) and daemon_plugin_pack_test (the plugin-pack part, whose label the
@@ -88,6 +86,9 @@ if race != "-":
 if os.environ.get("RULE_ENV"):
     key, _, value = os.environ["RULE_ENV"].partition("=")
     attributes.append({"name": "env", "stringDictValue": [{"key": key, "value": value}]})
+for name in ("test", "service"):
+    if os.environ.get("RULE_" + name.upper()):
+        attributes.append({"name": name, "stringValue": os.environ["RULE_" + name.upper()]})
 print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
 PY
 }
@@ -102,6 +103,10 @@ defaults() {
   norace_race=auto
   tools_inner='$(rlocationpath :daemon_tools_test_inner)'
   tools_run='^(TestA)$$'
+  service_run='^(TestA)$$'
+  timed_run='^(TestA)$$'
+  service_runner="$pkg:daemon_service_test_run"
+  tagged_inner='$(rootpath :daemon_tagged_service_test_inner)'
 }
 
 # graph <file>: the fixture graph.
@@ -125,6 +130,19 @@ graph() {
     RULE_ENV="LEGION_WRAPPED_TEST=$tools_inner" rule "$pkg:daemon_tools_test" sh_test - - \
       "$pkg:daemon_tools_test_inner,//bazel/tools:go" -test.run "$tools_run"
     rule "$pkg:daemon_tools_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$tools_run"
+    RULE_TEST="$service_runner" rule "$pkg:daemon_service_test" service_test - - "$pkg:daemon_service_test_inner" -test.run "$service_run"
+    rule "$pkg:daemon_service_test_run" sh_test - manual "$pkg:daemon_service_test_inner"
+    rule "$pkg:daemon_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$service_run"
+    RULE_SERVICE="$pkg:daemon_timed_test_service" rule "$pkg:daemon_timed_test" timed_service_test - - "$pkg:daemon_timed_test_service,$pkg:daemon_timed_test_inner" \
+      900 '$(rootpath :daemon_timed_test_service)' -test.run "$timed_run"
+    RULE_TEST="$pkg:daemon_timed_test_run" rule "$pkg:daemon_timed_test_service" service_test - manual "$pkg:daemon_timed_test_inner" -test.run "$timed_run"
+    rule "$pkg:daemon_timed_test_run" sh_test - manual "$pkg:daemon_timed_test_inner"
+    rule "$pkg:daemon_timed_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$timed_run"
+    RULE_TEST="$pkg:daemon_tagged_service_test_run" rule "$pkg:daemon_tagged_service_test" service_test - - \
+      "$pkg:daemon_tagged_service_test_inner" --tagged '$(rootpath //tools/bazelci/cmd/tagged-tests)' \
+      smoke "$dir" "$tagged_inner"
+    rule "$pkg:daemon_tagged_service_test_run" sh_test - manual "$pkg:daemon_tagged_service_test_inner"
+    rule "$pkg:daemon_tagged_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files"
     # An sh_test that holds no inner test is no Go target.
     rule "$pkg:steps_test" sh_test - - "//bazel/sh:harness.sh" steps.test.sh
   } > "$1"
@@ -144,8 +162,8 @@ defaults
 run_check pass
 check "exits 0" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
-check "asks one query, of every go_test and sh_test" \
-  "$(is "$(cat "$work/pass.log")" 'kind("(go|sh)_test rule", //packages/... + //tools/...)')"
+check "asks one query, including service test wrappers" \
+  "$(is "$(cat "$work/pass.log")" 'kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...)')"
 
 echo "case: rule 2 fails naming a plugin-pack test the plugin-pack wrapper does not run"
 defaults
@@ -204,6 +222,40 @@ run_check tools_unnamed
 check "exits 1" "$(is "$status" 1)"
 check "names the wrapper, its inner and both forms" \
   "$(contains "$out" "^$pkg:daemon_tools_test: its data holds the inner test $pkg:daemon_tools_test_inner, and its args name it in no \$(rootpath ...) and its env in no LEGION_WRAPPED_TEST")"
+
+echo "case: an untimed service wrapper's list is checked under the public label"
+defaults
+service_run='^(TestGone)$$'
+run_check service_run
+check "exits 1" "$(is "$status" 1)"
+check "names the public service target" \
+  "$(contains "$out" "^$pkg:daemon_service_test: its -test.run names TestGone, which no _test.go file of $dir")"
+check "does not name its internal run" "$(is "$(contains "$out" "daemon_service_test_run:")" false)"
+
+echo "case: a timed service wrapper's list is checked under the public label"
+defaults
+timed_run='^(TestGone)$$'
+run_check timed_run
+check "exits 1" "$(is "$status" 1)"
+check "names the public timed target" \
+  "$(contains "$out" "^$pkg:daemon_timed_test: its -test.run names TestGone, which no _test.go file of $dir")"
+check "does not name its internal service or run" "$(is "$(contains "$out" 'daemon_timed_test_(service|run):')" false)"
+
+echo "case: a service wrapper whose test does not name its runner fails"
+defaults
+service_runner="$pkg:missing_runner"
+run_check service_missing_runner
+check "exits 1" "$(is "$status" 1)"
+check "names the broken public chain" \
+  "$(contains "$out" "^$pkg:daemon_service_test:.*service.*runner")"
+
+echo "case: a tagged service wrapper must name its inner in its arguments"
+defaults
+tagged_inner='not-a-label'
+run_check service_tagged_unnamed
+check "exits 1" "$(is "$status" 1)"
+check "names the public target" \
+  "$(contains "$out" "^$pkg:daemon_tagged_service_test: its service wrapper arguments do not name the inner Go test")"
 
 echo "case: a failed query fails the check"
 defaults

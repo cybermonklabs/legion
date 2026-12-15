@@ -52,5 +52,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":manifest"],
+    tags = ["slow"],  # keep
     deps = ["//tools/internal/testcheckout"],
 )

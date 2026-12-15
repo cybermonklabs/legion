@@ -31,6 +31,35 @@ A Bazel at another version is not there and cannot be downloaded there:
 set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
 In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`packages/daemon/internal/prompts/roles/pod.md`).
 
+## Optional servers for a target
+
+`go_test` and `harness_test` accept `services = ["postgres"]`, `["postgres_pg_stat"]`, or `["seaweedfs"]`, including combinations.
+`bazel/go/services.bzl` maps each name to its server and the environment variables its tests read.
+The macros wrap an opted-in target in a `rules_itest` `service_test`.
+They wait for its health checks before the test starts and stop its servers when the target ends.
+
+For a Go target, the service wrapper runs `<name>_run`, which runs the Go test `<name>_inner`; both inner targets are manual, and the Go test also carries `ci-inner`.
+A deadline makes the public target a timed wrapper around `<name>_service`, bounding service startup, the test and cleanup.
+Tools and checks compose with services; `services` defaults to empty.
+A `go_test_part` inherits its base's services unless it selects its own.
+
+The wrapper drops the target's `no-sandbox`, `requires-network` and `local` and runs in the sandbox; unless the target also reads a job's server (`job_services`), it is tagged `block-network`, so under linux-sandbox its tests reach only the servers it started, on a loopback of their own.
+Every CI job that builds or tests runs its sandboxed actions under linux-sandbox, a container job's included, and refuses to run without it: `setup-bazel` adds the option lines of `.github/actions/setup-bazel/sandbox.bazelrc` to `~/.bazelrc` once it has a user namespace (`.github/ci-notes/ci-caches.md#the-sandbox`).
+`--config=ci` pins no sandbox, so it runs on machines without that CI sandbox configuration.
+`bazel --bazelrc=.github/actions/setup-bazel/sandbox.bazelrc test --config=ci //tools/testservices/sandboxcanary:sandboxcanary_test` runs the canary under CI's sandbox options; it is tagged `manual` so that no wildcard runs it, those options stop Bazel at its start on a machine without unprivileged user namespaces (macOS, a host that restricts them), and without them, since they block the host's sockets inside the sandbox, the canary fails on a host that has those sockets.
+A service owner that reads no job's server carries `block-network` and can reuse results like any other test unless explicitly tagged `external`.
+One that also reads a job's server names it in `job_services`, carries `job-service=<name>` and stays `external`.
+Targets without owned services that use `no-sandbox`, `requires-network` or `local` are also external by default.
+
+`bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 16 and PgBouncer archives.
+`bazel/seaweedfs:weed` supplies checksum-pinned SeaweedFS.
+Cipher's `storetest` can read `BROKER_TEST_POSTGRES` as the runfiles path of `//bazel/postgres:bin_postgres`, with `//bazel/postgres:postgres` in `data`.
+Without that variable, its own-server helper keeps the host `pg_config`/`PATH` lookup.
+
+Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedfs:weed`, with that label in `data`.
+It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
+Without either opt-in, `tests3` keeps its container route.
+
 ## Declared tools and service inputs
 
 `with_tools_test(name, test, tools)` in `//bazel/tools:defs.bzl` makes the test `name`: an `sh_test` that runs `bazel/tools/with-tools.sh`, which resolves the named tools' runfiles and then execs `test`, the wrapped test's executable, with the wrapper's `args`.
@@ -38,10 +67,10 @@ The wrapped test is in the wrapper's `data`, so its runfiles are the wrapper's; 
 `exec` keeps the process's environment, standard output and working directory, so the wrapped test writes the `test.log` and the `XML_OUTPUT_FILE` that Bazel reads for the wrapper.
 There is no `--run_under` wrapper.
 The Go `go_test`, `go_test_part` and `go_tagged_test` macros accept `tools = [...]`.
-Tools, a deadline, a database-skip check and a build tag compose into one public test of the original label and one Go test `<name>_inner`.
-With tools and a check, the public test runs `deadline.sh` → `with-tools.sh` → `wrapper.sh` → the inner binary, then the check; the deadline bounds tool setup, the binary and the check together.
-Without a deadline or tools, their runner is omitted; no intermediate test target is declared.
-The inner carries `ci-inner` and `manual`, so no graph selection and no wildcard runs it alone; its public test holds it in `data`.
+Tools, a deadline, a database-skip check and a build tag compose around one inner Go test.
+With tools and a check, the runner invokes `deadline.sh` → `with-tools.sh` → `wrapper.sh` → the inner binary, then the check; the deadline bounds tool setup, the binary and the check together.
+Without a deadline or tools, their runner is omitted.
+A wrapped inner carries `ci-inner` and `manual`, so graph selection and wildcards do not run it alone.
 Run attributes belong to the public test; the inner also keeps the original user's `env`, its arguments, data, build constraints and visibility for source collectors.
 The public test sets `GO_TEST_RUN_FROM_BAZEL=1`, which rules_go's go_test sets only for its own run, so the binary changes to its package's directory.
 A `go_test_part` reads build attributes and the user's `env` from `<of>_inner`, not the parent's generated tool variables; it takes its other run attributes and tags from `of`, except `daily-compare`, which is each target's own.
@@ -78,7 +107,8 @@ Both ordinary and fresh test invocations read that file's `test:ci --test_env=NA
 A target whose `env_inherit` names a service key takes the client's value over the file's, so targets must not inherit those keys.
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
 
-The Go macros and shell `harness_test` and `step_test` macros accept the per-target `cacheable` opt-out of automatic `external` tagging.
-No target currently uses that opt-out.
-A later opt-out requires both target-owned service lifecycle from declared inputs and a matching scheduled comparison for the target's current configuration.
+The Go macros and shell `harness_test` and `step_test` macros accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` or `local` adds.
+No target currently uses that opt-out, and it never lifts the `external` of a target tagged `requires-network` or one that names `job_services`, whose parts take its `job_services` too.
+The job's server URLs (`bazel/go/services.bzl#JOB_URLS`) reach only an `external` target, which inherits all of them, and a Go service owner, which inherits those of its `job_services` (a `harness_test` service owner, always `block-network`, takes none): `go_test`, `go_test_part`, `harness_test`, `step_test`, `job_steps_test`, `bun_test` and `bun_script_test` add them to its `env_inherit`, and neither `.bazelrc` nor a configuration's flags pass them to a test.
+Neither a test's duration nor a comparison of its own results decides whether its result is reused (`.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence`).
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.

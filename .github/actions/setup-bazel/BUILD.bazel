@@ -39,6 +39,17 @@ harness_test(
     ],
 )
 
+# The scripts that write a job's ~/.bazelrc, read by the selector's base-worktree control.
+filegroup(
+    name = "home_rc",
+    srcs = [
+        "home-rc.sh",
+        "sandbox.bazelrc",
+        "sandbox-rc.sh",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

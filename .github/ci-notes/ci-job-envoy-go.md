@@ -29,6 +29,11 @@ A leg holding no table package reports `database_skips=NONE`, while a failed tes
 Every other Envoy test the workflow's other jobs ran is a Bazel target, which a test leg of ci.yaml
 runs wherever a change reaches it.
 
+On a pull request, `.github/workflows/ci-job-envoy-go.yaml` also skips
+`TestACalloutStormAfterAServerRestartAdmitsEveryConnection`; the native leg runs it on other events.
+`packages/envoy/internal/cipher/natscallout/BUILD.bazel` runs its race build in the separate
+`natscallout_storm_race_test`, tagged `slow`, while `natscallout_test` skips it.
+
 The native command's anchored `--skip` leaves the following rows out of the unit legs:
 
 - the two tests of the web app's display-tree fixture: without `--check`

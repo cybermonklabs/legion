@@ -425,6 +425,31 @@ check "decides" "$(is "$status" 0)"
 check "starts a run" "$(is "$out" "dispatch $landed")"
 check "reads all sixteen runs" "$(contains "$(cat "$work/err")" '16 ci[.]yaml run(s) were read')"
 
+echo "case: the event-fields producer supplies a train landing's inputs to the decision"
+# Run the workflow's actual producer against a dispatch event, then feed its artifact to the
+# decision. Removing the producer or changing its artifact contract must break this control.
+ci_workflow="$script_dir/../workflows/ci.yaml"
+producer=$(yq -r '.jobs.targets.steps[] | select(.name == "Record dispatch inputs") | .run' "$ci_workflow")
+upload=$(yq -r '[.jobs.targets.steps[] | select(.with.name == "event-fields") | .with.path] | join(",")' "$ci_workflow")
+check "the workflow uploads the producer's directory" "$(is "$upload" '${{ runner.temp }}/event-fields')"
+check "the producer exists" "$(if [ -n "$producer" ] && [ "$producer" != null ]; then echo true; else echo false; fi)"
+event=$(jq -n --arg base "$gm77_base" \
+  '{inputs: {"migration-base": $base, "job": "", "two-builds-previous": "", "fresh": "false", "round-trips": "default"}}')
+produce_inputs() {
+  printf '%s\n' "$1" > "$work/dispatch-event.json"
+  GITHUB_EVENT_PATH="$work/dispatch-event.json" RUNNER_TEMP="$work" bash -e -o pipefail -c "$producer"
+  jq -c '.inputs // null' "$work/event-fields/event-fields.json"
+}
+produced_inputs=$(produce_inputs "$event")
+landing "$(list "$(gm77_run success "$passed_ci_ok" "$produced_inputs")")"
+check "the producer's valid train inputs start no run" "$(is "$out" "")"
+not_counted "$(gm77_run success "$passed_ci_ok" "$(produce_inputs "$(jq -c 'del(.inputs["migration-base"])' <<<"$event")")")" \
+  "run 49311924628 on force-march/gM77 was dispatched with no migration-base, the commit its group was built on"
+not_counted "$(gm77_run success "$passed_ci_ok" "$(produce_inputs "$(jq -c '.inputs.job = "test-arm64"' <<<"$event")")")" \
+  "run 49311924628 on force-march/gM77 was dispatched with job test-arm64, which runs one job alone"
+not_counted "$(gm77_run success "$passed_ci_ok" "$(produce_inputs "$(jq -c '.inputs["two-builds-previous"] = "previous"' <<<"$event")")")" \
+  "run 49311924628 on force-march/gM77 was dispatched with two-builds-previous previous, which runs the two-build job alone"
+
 echo "case: group 77's landing starts nothing"
 # The push of its last commit, from the commit under it: no merge-group run has the commit at its
 # head, and the group run of its tree, at another commit, passed with its ci-ok.

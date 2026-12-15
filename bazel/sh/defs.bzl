@@ -14,6 +14,10 @@ The harness runs through a runner of this package, with the harness itself in da
   index of the whole checkout, the node_modules that bun install wrote there): it runs from the
   checkout's root, outside the sandbox, and its data still names every file it reads.
 A src that is a label of another package (//bazel/sh:python-unittest.sh) is the target's own src.
+With services, harness_test runs `<name>_inner` under a service_test that starts and healthchecks
+the servers and supplies their URLs. The public label is that service_test, or a
+timed_service_test around `<name>_service` when a deadline is set. The deadline bounds service
+startup and cleanup too. The service_test owns the caller's env and the public test forwards args.
 
 step_test: a command of a job that cannot run in the sandbox (a browser leg, the docs build, an
 image build, the Lean build): its command, from its working directory of the checkout
@@ -27,25 +31,28 @@ job-steps.sh checks each of them: an action parses and names files that exist, a
 passes bash -n, a Python script compiles.
 
 deadline: each macro here, and those of bazel/go/defs.bzl and bazel/bun/defs.bzl, takes a hard
-outer deadline in whole seconds. Bazel's timeout attribute takes only its four categories, so with
-a deadline the test's src is deadline.sh, which runs the test's own runner, setup and cleanup
-included, under coreutils timeout and names the deadline it hit (deadline_test). The label stays;
-the test is tagged deadline:<seconds>, which a reader of the graph takes the deadline from, and its
-timeout is the shortest category that covers the deadline (deadline_timeout).
+outer deadline in whole seconds. deadline.sh bounds setup, execution and cleanup, and the public
+test carries deadline:<seconds> and the shortest Bazel timeout category that covers it.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
+load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/go:services.bzl", "JOB_URLS", "SANDBOX_EXITS", "SERVICES", "service_data", "service_env", "with_job_urls", "without")
+
+# How long and how a test runs, which the service_test takes from the inner test.
+_RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 
 def test_tags(tags, cacheable = False):
-    """Keep undeclared reads external unless this target explicitly proves cacheability.
+    """tags, with external added to a target that reads the network or runs outside the sandbox.
 
-    cacheable is an eligibility opt-out, not an assertion that keyed job services
-    belong to the target. It never removes an explicitly supplied external tag.
-    No current target opts out.
+    requires-network always remains external: the network is not a keyed input. cacheable lifts
+    only the external added for no-sandbox or local, not an explicitly supplied external tag.
     """
     tags = list(tags or [])
-    if not cacheable and ("no-sandbox" in tags or "requires-network" in tags) and "external" not in tags:
+    if "external" in tags:
+        return tags
+    if "requires-network" in tags or (("no-sandbox" in tags or "local" in tags) and not cacheable):
         return tags + ["external"]
     return tags
 
@@ -132,7 +139,45 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
         **kwargs
     )
 
-def harness_test(name, src, data = [], checkout = False, parts = None, deadline_variable = None, deadline = None, args = [], tags = [], cacheable = False, **kwargs):
+def job_url_inherit(env_inherit, tags):
+    """External tests alone inherit the job's service URLs."""
+    return with_job_urls(env_inherit or [], JOB_URLS) if "external" in tags else env_inherit or []
+
+def _timed_service_impl(ctx):
+    ctx.actions.symlink(output = ctx.outputs.executable, target_file = ctx.executable._deadline)
+    service = ctx.attr.service
+    env = service[RunEnvironmentInfo]
+    runfiles = ctx.runfiles(files = [ctx.executable.service]).merge(service[DefaultInfo].default_runfiles)
+    runfiles = runfiles.merge(ctx.attr._deadline[DefaultInfo].default_runfiles)
+    return [DefaultInfo(runfiles = runfiles), RunEnvironmentInfo(
+        environment = env.environment,
+        inherited_environment = env.inherited_environment,
+    )]
+
+timed_service_test = rule(
+    implementation = _timed_service_impl,
+    test = True,
+    attrs = {
+        "service": attr.label(mandatory = True, executable = True, cfg = "target"),
+        "data": attr.label_list(allow_files = True),
+        "_deadline": attr.label(default = "//bazel/sh:deadline.sh", executable = True, cfg = "target", allow_single_file = True),
+    },
+)
+
+def service_deadline_test(name, service, deadline, args, tags, data = [], timeout = None, size = None, **kwargs):
+    """Run a service_test and all its startup and cleanup under the hard deadline."""
+    timed_service_test(
+        name = name,
+        service = service,
+        data = [service] + data,
+        args = [str(deadline), "$(rootpath %s)" % service] + list(args),
+        tags = [tag for tag in tags if not tag.startswith(_DEADLINE_TAG)] + [_DEADLINE_TAG + str(deadline)],
+        timeout = deadline_timeout(deadline, timeout, size),
+        size = size,
+        **kwargs
+    )
+
+def harness_test(name, src, data = [], checkout = False, parts = None, deadline_variable = None, deadline = None, args = [], tags = [], cacheable = False, services = [], env = {}, **kwargs):
     """The harness src.
 
     Args:
@@ -149,6 +194,9 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
       args: the harness's arguments.
       tags: the target's tags.
       cacheable: opt out of automatic external tagging for this target only.
+      services: the servers the target starts for the harness (bazel/go/services.bzl); none by
+        default.
+      env: the harness's environment.
       **kwargs: passed to sh_test.
     """
     if checkout and parts:
@@ -158,14 +206,16 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
     if parts and args:
         fail("%s: a harness run in parts takes no argument but its part" % name)
     if src.startswith("//"):
-        if checkout or parts:
-            fail("%s: checkout and parts take src as a file of this package" % name)
+        if checkout or parts or services:
+            fail("%s: checkout, parts and services take src as a file of this package" % name)
         deadline_test(
             name = name,
             src = src,
             deadline = deadline,
             data = data + ["//:bazel_pins"],
             args = args,
+            env = env,
+            env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
             tags = tags,
             cacheable = cacheable,
             **kwargs
@@ -181,16 +231,53 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
     else:
         runner = "//bazel/sh:harness.sh"
         runner_args = (["--parts", parts] if parts else []) + (["--deadline", deadline_variable] if deadline_variable else []) + [path]
-    deadline_test(
-        name = name,
-        src = runner,
-        deadline = deadline,
-        data = [src] + data + ["//:bazel_pins"],
-        args = runner_args + args,
-        tags = tags,
-        cacheable = cacheable,
+    if not services:
+        deadline_test(
+            name = name,
+            src = runner,
+            deadline = deadline,
+            data = [src] + data + ["//:bazel_pins"],
+            args = runner_args + args,
+            env = env,
+            env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
+            tags = tags,
+            cacheable = cacheable,
+            **kwargs
+        )
+        return
+    given = service_env("harness_test //%s:%s" % (package, name), services, env)
+    data = {native.package_relative_label(label): label for label in [src, runner, "//:bazel_pins"] + service_data(services, data)}.values()
+    env_inherit = kwargs.pop("env_inherit", [])
+    sh_test(
+        name = name + "_inner",
+        srcs = [runner],
+        data = data,
+        tags = ["manual", "ci-service-inner"],
         **kwargs
     )
+    public_tags = without(tags, SANDBOX_EXITS + ["block-network"]) + ["block-network"]
+    service_name = name + "_service" if deadline != None else name
+    service_test(
+        name = service_name,
+        test = ":" + name + "_inner",
+        services = [SERVICES[service].label for service in services],
+        env = env | given,
+        data = data,
+        args = runner_args + args,
+        env_inherit = env_inherit,
+        tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
+        **{attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
+    )
+    if deadline != None:
+        service_deadline_test(
+            name = name,
+            service = ":" + service_name,
+            deadline = deadline,
+            args = runner_args + args,
+            data = data,
+            tags = public_tags,
+            **{attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
+        )
 
 def step_test(name, command, directory = ".", data = [], tags = [], deadline = None, cacheable = False, **kwargs):
     """A job's step, run from the checkout outside the sandbox.
@@ -218,6 +305,8 @@ def step_test(name, command, directory = ".", data = [], tags = [], deadline = N
         deadline = deadline,
         data = data + ["//:bazel_pins"],
         args = ["--in", directory, "--"] + [shell.quote(word) for word in command],
+        env = kwargs.pop("env", {}),
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,
         cacheable = cacheable,
         **kwargs
@@ -233,10 +322,13 @@ def job_steps_test(name, data, deadline = None, **kwargs):
       deadline: the hard outer deadline of the check, in seconds (deadline_test).
       **kwargs: passed to sh_test.
     """
+    tags = test_tags(kwargs.pop("tags", None))
     deadline_test(
         name = name,
         src = "//bazel/sh:job-steps.sh",
         deadline = deadline,
         data = data + ["//:bazel_pins"],
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), tags),
+        tags = tags,
         **kwargs
     )

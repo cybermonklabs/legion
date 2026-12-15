@@ -47,6 +47,7 @@ bun_test(
         "cpu:8",
         "no-sandbox",
         "requires-network",
+        "requires-userns",
     ],
 )
 

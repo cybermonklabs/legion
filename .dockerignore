@@ -4,6 +4,11 @@
 **/dist
 **/build
 **/coverage
+# Generated from committed OpenAPI entries; image builds generate their own copies.
+packages/contracts/schemas/dispatch-openapi.json
+packages/contracts/schemas/dispatch-openapi-v2.json
+packages/contracts/src/dispatch-api.generated.ts
+packages/contracts/src/dispatch-api-v2.generated.ts
 *.log
 .env
 .env.*
