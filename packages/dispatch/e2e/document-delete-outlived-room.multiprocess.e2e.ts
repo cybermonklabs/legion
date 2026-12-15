@@ -19,7 +19,11 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { createIssue, createIssueArtifact, createProject } from "./api";
-import { awaitQuiet, freezeDispatchAWithoutOwnerLock, pinnedUser } from "./document-delete-processes";
+import {
+  awaitQuiet,
+  freezeDispatchAWithoutOwnerLock,
+  pinnedUser,
+} from "./document-delete-processes";
 import { connectedDot, documentEditor } from "./editor";
 import { pinnedTo } from "./harness-processes";
 import { keptEditEntry, openKeptEditsFromInbox, removedDocument } from "./kept-edits";
