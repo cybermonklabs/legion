@@ -53,4 +53,38 @@ theorem cancel_frees_change (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc 
 /-- info: 'Workflow.Rows.ChangeGuard.cancel_frees_change' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms cancel_frees_change
 
+/-! ## The guard, both ways, over every open run (the review's H4) -/
+
+/-- LEGION's guard (19:28Z), over the state: the next change may start exactly when no attempt is in
+progress, that is, no open run exists, a run of a task the plan no longer names included. -/
+def changeMayStart (s : State) : Bool := s.openRuns.isEmpty
+
+/-- The rule for a guard over the state: it lets the next change start exactly when no open run exists. -/
+def GuardRule (g : State → Bool) : Prop := ∀ s : State, g s = true ↔ s.openRuns = []
+
+theorem changeMayStart_rule : GuardRule changeMayStart := by
+  intro s
+  simp [changeMayStart, List.isEmpty_iff]
+
+/-- The open run of a task the plan no longer names. -/
+def goneRun : OpenRun :=
+  { generation := 1, task := "gone", place := 1, role := "implementer", claim := "c", entry := 1, retroOpen := false }
+
+/-- A state whose one open run belongs to a task the plan no longer names. -/
+def orphanRun : State := { (default : State) with openRuns := [goneRun] }
+
+/-- The guard that reads only the plan's tasks lets the change start over an open run of a removed task. -/
+theorem tasks_guard_refuted : ¬ GuardRule (mayStart holdsChange) := by
+  intro h
+  have := (h orphanRun).mp (by decide)
+  exact absurd this (by decide)
+
+/-- The guard that never holds lets the change start over any open run. -/
+theorem never_guard_refuted : ¬ GuardRule (fun _ => true) := by
+  intro h
+  exact absurd ((h orphanRun).mp rfl) (by decide)
+
+/-- info: 'Workflow.Rows.ChangeGuard.changeMayStart_rule' depends on axioms: [propext] -/
+#guard_msgs in #print axioms changeMayStart_rule
+
 end Workflow.Rows.ChangeGuard

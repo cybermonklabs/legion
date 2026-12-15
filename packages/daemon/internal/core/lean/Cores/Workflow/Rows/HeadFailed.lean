@@ -466,7 +466,7 @@ theorem branch_wait (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : Contra
   · have hjX := hjs j (by rw [hXlen]; exact hj)
     rw [hXj j hne] at hjX
     refine ⟨fun hg => ?_, fun hg => ?_⟩
-    · obtain ⟨hret, hst⟩ := hjX.1 hg
+    · obtain ⟨hret, hst, -⟩ := hjX.1 hg
       refine ⟨?_, ?_⟩
       · show Returned true (s.tasks.getD j default) (R.s.tasks.getD j default)
         rw [show R.s.tasks = RI.s.tasks from hEt]; exact hret
