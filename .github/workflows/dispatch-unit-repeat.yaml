@@ -51,8 +51,8 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # preload (packages/dispatch/web/src/__tests__/hold-lazy-loads.ts) starts no run, and its author
 # runs that command when the change needs a run before the merge. Main's ruleset does not require
 # this workflow's check, so it gates nothing. The other route was a job in
-# dispatch-browser-nightly.yaml. That would need a third cron there, named in the `if:` of each of
-# that file's jobs, which keep each of its two crons to its own job. And a dispatch of that file
+# dispatch-browser-nightly.yaml. That would need a third cron there and an `if:` on the new job
+# that names it, as each of that file's two jobs names its own cron. And a dispatch of that file
 # to prove this job would start the full browser lane, many runners at once, beside it.
 # why: .github/ci-notes/dispatch-unit-repeat.md#why-a-pull-request-starts-no-run
 #

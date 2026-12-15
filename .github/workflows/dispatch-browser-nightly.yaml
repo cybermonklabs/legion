@@ -35,8 +35,8 @@ on:
     - cron: "17 2 * * *"
     # The re-record job's own cron. Each job's `if:` below runs the full lane on the 02:17 cron
     # alone and the re-record job on this one alone; a dispatch runs both. The two runs share
-    # this workflow's concurrency group, so one waits for the other. A cron must be a literal, so
-    # each `if:` repeats its cron string: change the two together.
+    # the scheduled runs' concurrency group, so one waits for the other. A cron must be a
+    # literal, so each `if:` repeats its cron string: change the two together.
     - cron: "41 13 * * *"
   workflow_dispatch:
     inputs:
@@ -46,11 +46,13 @@ on:
         required: false
         default: ""
 
-# One nightly at a time. A run that overran into the next night would otherwise run beside the
-# new one on the same runners; `cancel-in-progress: false` queues the new run instead of killing
-# the old one, so neither night's report is lost.
+# One scheduled run at a time. A run that overran into the next night would otherwise run beside
+# the new one on the same runners; `cancel-in-progress: false` queues the new run instead of
+# killing the old one, so neither night's report is lost. Dispatches take a group of their own:
+# GitHub cancels a waiting run when a newer run joins its group, so a dispatch of any branch
+# would otherwise cancel a waiting scheduled run, which is the only run of its job that day.
 concurrency:
-  group: dispatch-browser-nightly
+  group: dispatch-browser-nightly${{ github.event_name == 'schedule' && '-schedule' || '' }}
   cancel-in-progress: false
 
 # The default for a job of this workflow that declares none. The one job below declares its own,
