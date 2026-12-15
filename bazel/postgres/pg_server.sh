@@ -2,10 +2,11 @@
 # The PostgreSQL 18 server of //bazel/postgres:server and :server_pg_stat (itest_service): a new
 # cluster in $TEST_TMPDIR, serving the port svcinit assigned on 127.0.0.1 alone.
 #
-# Its settings match the job's server except that the locale data comes from pinned runfiles:
-# superuser postgres with the password ci, scram-sha-256 over TCP, UTF8 with en_US.utf8,
-# no fsync, full-page writes or synchronous commit, 1030 connections, 10 prepared transactions,
-# pg_textsearch preloaded and pg_textsearch.compress_segments=off. The last is production's Cloud SQL
+# Its settings match CI's job services (.github/scripts/postgres-service-settings.sh) and their
+# image's defaults, except that the locale data comes from pinned runfiles: superuser postgres with
+# the password ci, scram-sha-256 over TCP, UTF8 with en_US.utf8, no fsync, full-page writes or
+# synchronous commit, 1030 connections, 10 prepared transactions, pg_textsearch preloaded and
+# pg_textsearch.compress_segments=off. The last is production's Cloud SQL
 # flag too: pg_textsearch 1.5.1, the archive's, cannot read a compressed posting block near a
 # segment's end, and an index holding one refuses every read until REINDEX
 # (timescale/pg_textsearch#584, fixed in 1.6.0). The server listens on no Unix socket: a socket's
