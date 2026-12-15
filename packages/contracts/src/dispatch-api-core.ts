@@ -150,6 +150,17 @@ export const InboundBySchema = z
   .object({ kind: z.string(), id: z.string().optional() })
   .passthrough();
 
+/** What a reader takes a reason Dispatch sends as when this release does not know it: one a later
+ *  Dispatch added. */
+export const UNKNOWN_REASON = "unknown";
+
+/** `known` as it is, or `UNKNOWN_REASON` for any other text: a reason a later Dispatch adds leaves
+ *  the answer or the event that carries it readable to this release, which draws nothing of that
+ *  reason. A value that is no text is still refused. */
+export function readReason<Known extends string>(known: z.ZodType<Known>) {
+  return z.union([known, z.string().transform((): typeof UNKNOWN_REASON => UNKNOWN_REASON)]);
+}
+
 /** What a credential request's kind is, as the secrets broker names it: a secret an agent asked
  *  its person for, or a machine login a launcher asked to enrol. */
 export type CredentialRequestKind = "agent_secret" | "launcher_credential";

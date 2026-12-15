@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The accept, recover, written and held-report answers to a session, and the session's own held-report answer, stay readable when they carry a held reason this release does not know, one a later Dispatch adds: the answer's check reads it as unknown instead of answering the write with the lost-answer error, and the caller gets the reason as it came. A message.delivery receipt with such a held or reply reason reads it as "unknown".
+time: 2026-12-15T12:00:00Z
+custom:
+  Issue: pr7226

@@ -3602,7 +3602,7 @@ test("held writes preserve attempt reasons and session counts without changing a
   ]);
 });
 
-test("session output holds decode through drain and clear without widening attempt answers", async () => {
+test("session output holds decode through drain and clear, and an attempt answer naming one stays readable", async () => {
   const { fetchImpl, requests } = fakeFetch([
     jsonResponse({ session_id: "session-1", held_count: 2, held_reason: "output_unsaved" }),
     jsonResponse({ session_id: "session-1", held_count: 1, held_reason: "behind_undecided" }),
@@ -3631,9 +3631,14 @@ test("session output holds decode through drain and clear without widening attem
   expect(drained.held_reason).toBe("behind_undecided");
   expect(drained.held_count).toBe(1);
   expect((await client.setSessionHeld("session-1", { actor, count: 0 })).held_reason).toBeNull();
-  await expect(
-    client.setMessageDeliveryHeld("message", 1, { actor, held: true, reason: "record_unsaved" })
-  ).rejects.toMatchObject({ code: "ANSWER_LOST" });
+  // A session-only reason is no attempt's, so an attempt answer naming it reads it as a reason
+  // this release does not know: the answer stays readable, and the caller gets it as it came.
+  const attempt = await client.setMessageDeliveryHeld("message", 1, {
+    actor,
+    held: true,
+    reason: "record_unsaved",
+  });
+  expect<unknown>(attempt.held_reason).toBe("output_unsaved");
   expect(requests).toHaveLength(4);
 });
 
@@ -3676,13 +3681,63 @@ test("held writes carry the undecided input on an attempt and output with messag
   });
   expect(both.held_reason).toBe("output_and_messages");
   expect(both.held_count).toBe(2);
-  await expect(
-    client.setMessageDeliveryHeld("message", 1, { actor, held: true, reason: "undecided_input" })
-  ).rejects.toMatchObject({ code: "ANSWER_LOST" });
+  const combined = await client.setMessageDeliveryHeld("message", 1, {
+    actor,
+    held: true,
+    reason: "undecided_input",
+  });
+  expect<unknown>(combined.held_reason).toBe("output_and_messages");
   expect(requests.map(requestBody)).toEqual([
     { actor, held: true, reason: "undecided_input" },
     { actor, count: 3, reason: "undecided_input" },
     { actor, count: 2, reason: "output_and_messages" },
     { actor, held: true, reason: "undecided_input" },
   ]);
+});
+
+// A held or reply reason a later Dispatch adds leaves the accept, recover, written and held-report
+// answers readable to this release, as the delivery event's reader is (`readReason`). Control:
+// today's closed enums answer each with the lost-answer error.
+test("delivery answers carrying a reason this release does not know stay readable", async () => {
+  const later = {
+    message_id: "message",
+    body: "stored",
+    delivery: "steer",
+    held_reason: "held_by_a_later_dispatch",
+    held_at: "2026-12-15T00:00:00Z",
+    answered: false,
+  };
+  const { fetchImpl } = fakeFetch([
+    jsonResponse(later),
+    jsonResponse(later),
+    jsonResponse(later),
+    jsonResponse(later),
+    jsonResponse({
+      session_id: "session-1",
+      held_count: 1,
+      held_reason: "held_by_a_later_dispatch",
+    }),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  for (const answer of [
+    await client.acceptMessageDelivery("message", 1, { actor }),
+    await client.recoverMessageDelivery("message", 1, { actor }),
+    await client.confirmMessageDeliveryWritten("message", 1, { actor }),
+    await client.setMessageDeliveryHeld("message", 1, {
+      actor,
+      held: true,
+      reason: "record_unsaved",
+    }),
+  ]) {
+    expect<unknown>(answer).toMatchObject({
+      body: "stored",
+      held_reason: "held_by_a_later_dispatch",
+    });
+  }
+  const session = await client.setSessionHeld("session-1", {
+    actor,
+    count: 1,
+    reason: "record_unsaved",
+  });
+  expect(session.held_count).toBe(1);
 });

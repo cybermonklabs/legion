@@ -4,7 +4,7 @@ import {
   DELIVERY_CAPABILITIES,
   SETTLED_DELIVERY_STATES,
 } from "./dispatch-api-constants";
-import { ActorSchema, InboundActorSchema } from "./dispatch-api-core";
+import { ActorSchema, InboundActorSchema, readReason } from "./dispatch-api-core";
 import {
   carriedBodyFields,
   ReplyBlockSchema,
@@ -89,11 +89,13 @@ export const messageDeliveryFields = {
   /** When a stop removed this message from the attempt's session queue. An absent field or `null`
    *  means the attempt was not withdrawn. */
   withdrawn_at: z.string().nullable().optional(),
-  held_reason: DeliveryHeldReasonSchema.nullable().optional(),
+  /** A reason this release does not know reads as `UNKNOWN_REASON` (`readReason`). */
+  held_reason: readReason(DeliveryHeldReasonSchema).nullable().optional(),
   held_at: z.string().nullable().optional(),
-  /** The reason of the session's error reply (`DeliveryReplyReasonSchema`). Absent on every other
-   *  attempt, and from a Dispatch older than the field, which settles that reply failed. */
-  reply_reason: DeliveryReplyReasonSchema.optional(),
+  /** The reason of the session's error reply (`DeliveryReplyReasonSchema`), or `UNKNOWN_REASON`
+   *  for one this release does not know. Absent on every other attempt, and from a Dispatch older
+   *  than the field, which settles that reply failed. */
+  reply_reason: readReason(DeliveryReplyReasonSchema).optional(),
 };
 
 export const MessageDeliverySchema = z.strictObject(messageDeliveryFields).readonly();
@@ -207,9 +209,10 @@ export const messageDeliveryEventPayloadFields = {
   write_receipt: messageDeliveryFields.write_receipt,
   written_at: messageDeliveryFields.written_at,
   write_receipt_expired_at: messageDeliveryFields.write_receipt_expired_at,
-  held_reason: messageDeliveryFields.held_reason,
+  // What Dispatch writes holds only the reasons this release knows; its readers take any other.
+  held_reason: DeliveryHeldReasonSchema.nullable().optional(),
   held_at: messageDeliveryFields.held_at,
-  reply_reason: messageDeliveryFields.reply_reason,
+  reply_reason: DeliveryReplyReasonSchema.optional(),
 };
 
 export const WrittenMessageDeliveryEventPayloadSchema = z

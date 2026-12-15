@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The held-report route's description names all four reasons an attempt's report takes, awaiting_take included, as the route already accepts it. The held-reason migrations now roll back in order, by hand, newest first: 20261214211525_held_awaiting_take and 20261214193336_held_undecided_input each have a rollback script, and each rollback, 20261214042049_session_output_holds's included, refuses and changes nothing while a later migration that replaces the same check is still recorded. Run earlier, it would remove that migration's widening while the runner still counted it applied, and never apply it again. Each rollback also refuses while a row still holds a reason it removes, and deletes its own migration record, so the next boot applies the migration again.
+time: 2026-12-15T12:00:00Z
+custom:
+  Issue: pr7226

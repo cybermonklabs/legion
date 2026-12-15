@@ -64,6 +64,7 @@ import {
   type Message,
   MessageDeliveryEventPayloadSchema,
   type MessageDeliveryMode,
+  MessageDeliverySchema,
   MessageEventPayloadSchema,
   type MessageReplyInput,
   type MyAnswersResponse,
@@ -82,10 +83,12 @@ import {
   signInScopes,
   sleep,
   type TmuxPlace,
+  UNKNOWN_REASON,
   type UserStateUpdatedEventPayload,
   type UserThreadStateUpdatedEventPayload,
   WrittenArtifactReviewEventPayloadSchema,
   WrittenIssueEventPayloadSchema,
+  WrittenMessageDeliveryEventPayloadSchema,
 } from "./dispatch-api";
 
 test("review event validation preserves approved byte hashes and their provenance", () => {
@@ -2095,23 +2098,74 @@ test("delivery event readers retain held reasons and their clear", () => {
   }
 });
 
-test("delivery event readers reject a session-only output hold", () => {
-  for (const held_reason of ["output_unsaved", "output_and_messages"]) {
+// A reason a later Dispatch adds reads as unknown, so its receipt stays readable to this release;
+// the session-only reasons are no attempt's, and read so too. A value that is no text is still
+// refused, and what Dispatch writes still holds only the reasons this release knows. Control:
+// today's closed enum refuses each such receipt.
+test("delivery event readers read a held reason they do not know as unknown", () => {
+  const written = {
+    message_id: "message-1",
+    attempt: 1,
+    delivery: "steer",
+    session_id: "session-1",
+    title: "A held Send",
+    state: "sent",
+    held_at: "2026-12-14T00:00:00Z",
+  } as const;
+  for (const held_reason of ["output_unsaved", "output_and_messages", "held_by_a_later_dispatch"]) {
     expect(
-      MessageDeliveryEventPayloadSchema.safeParse({ held_reason, held_at: "2026-12-14T00:00:00Z" })
-        .success,
+      MessageDeliveryEventPayloadSchema.parse({ held_reason, held_at: "2026-12-14T00:00:00Z" }),
+      held_reason
+    ).toEqual({ held_reason: UNKNOWN_REASON, held_at: "2026-12-14T00:00:00Z" });
+    expect(
+      WrittenMessageDeliveryEventPayloadSchema.safeParse({ ...written, held_reason }).success,
       held_reason
     ).toBe(false);
   }
+  expect(MessageDeliveryEventPayloadSchema.safeParse({ held_reason: 42 }).success).toBe(false);
+  expect(
+    WrittenMessageDeliveryEventPayloadSchema.safeParse({
+      ...written,
+      held_reason: "undecided_input",
+    }).success
+  ).toBe(true);
 });
 
-test("delivery readers retain a reply's reason, and a receipt from before the field reads without it", () => {
+test("delivery readers retain a reply's reason, read one they do not know as unknown, and read a receipt from before the field without it", () => {
   const row = { held_reason: "undecided_input", reply_reason: "transcript_unread" } as const;
   expect(MessageDeliveryEventPayloadSchema.parse(row)).toEqual(row);
   expect(MessageDeliveryEventPayloadSchema.parse({ held_reason: null })).not.toHaveProperty(
     "reply_reason"
   );
-  expect(MessageDeliveryEventPayloadSchema.safeParse({ reply_reason: "superseded" }).success).toBe(
-    false
-  );
+  expect(MessageDeliveryEventPayloadSchema.parse({ reply_reason: "superseded" })).toEqual({
+    reply_reason: UNKNOWN_REASON,
+  });
+  expect(MessageDeliveryEventPayloadSchema.safeParse({ reply_reason: false }).success).toBe(false);
+});
+
+// An attempt a later Dispatch answers, in a message read, with reasons this release does not know
+// stays readable, its known fields as they came. Control: today's closed enums refuse it.
+test("an attempt with a held and a reply reason this release does not know reads them as unknown", () => {
+  const attempt = {
+    message_id: "message-1",
+    attempt: 1,
+    delivery: "steer",
+    session_id: "session-1",
+    envelope_id: "envelope-1",
+    state: "sent",
+    error: null,
+    reply_id: null,
+    created_at: "2026-12-14T00:00:00Z",
+    held_at: "2026-12-14T00:00:01Z",
+  } as const;
+  expect(
+    MessageDeliverySchema.parse({
+      ...attempt,
+      held_reason: "held_by_a_later_dispatch",
+      reply_reason: "answered_by_a_later_dispatch",
+    })
+  ).toEqual({ ...attempt, held_reason: UNKNOWN_REASON, reply_reason: UNKNOWN_REASON });
+  expect(
+    MessageDeliverySchema.parse({ ...attempt, held_reason: "awaiting_take" }).held_reason
+  ).toBe("awaiting_take");
 });

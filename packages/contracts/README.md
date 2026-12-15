@@ -93,6 +93,8 @@ A completed transport send or a queued copy is neither a positive take nor a ter
 Dispatch never derives the session's held count from these outcomes; only the bridge reports that count.
 Current attempt reads carry `held_reason` and `held_at`, both null when not held; receipt events may omit them, and older servers omit them.
 Both agent-list reads carry `held_count` and nullable `held_reason`; a session with no hold reads `held_count: 0` and `held_reason: null`.
+A reader takes a held reason, an attempt's or a session's, or a reply reason that this release does not know, one a later Dispatch adds, as unknown (`readReason`, `UNKNOWN_REASON`), never as an unreadable answer or event: the attempt reads, the accept, recover, written and held-report answers, the session's held-report answer and the `message.delivery` receipt stay readable to an older release, which draws nothing of that reason.
+A reason that is no text is still refused, and what Dispatch writes (`WrittenMessageDeliveryEventPayloadSchema`) still holds only the reasons this release knows.
 A session report that changes its count or reason appends `session_held.updated` (`session_id`, `held_count`, `held_reason`), owned by the session and never notifying; the live view refreshes the agents reads on it rather than waiting for their poll, and a report that changes neither appends nothing.
 The live view replays these fields on reload and shows `Output held: the session record cannot be saved yet` separately from each attempt's delivery explanation, followed by `N messages held.` under `output_and_messages`.
 A live attempt held `undecided_input` reads its held line alone, in place of the waiting line.
