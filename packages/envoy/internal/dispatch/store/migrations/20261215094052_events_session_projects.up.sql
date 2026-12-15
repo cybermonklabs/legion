@@ -27,9 +27,10 @@
 -- production path updates or deletes an event's actor or owner, so no trigger follows either.
 --
 -- This creates a function and one trigger. create trigger takes SHARE ROW EXCLUSIVE on events
--- under the runner's lock_timeout, for as long as the statement runs: it waits only for the
--- transactions that are writing events, reads of events go on beside it, and writes of events wait
--- for it alone. It neither rewrites nor refuses any row. The release before this one neither reads
+-- under the runner's lock_timeout and holds it until the migration's transaction commits, a moment
+-- later, with the version record: it waits for the transactions that are writing events, reads of
+-- events go on beside it, and writes of events and schema changes of the table wait for it. It
+-- neither rewrites nor refuses any row. The release before this one neither reads
 -- nor names the function or the trigger, so rollback is an image rollback alone, and the trigger
 -- goes on recording that release's acts.
 create function events_session_projects_inserted() returns trigger language plpgsql as $$

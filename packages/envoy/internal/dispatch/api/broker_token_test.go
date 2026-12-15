@@ -2116,3 +2116,30 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 		t.Fatalf("after TIEPUB turned private, the session's next request left session_reached_projects at %v, want %v", got, want)
 	}
 }
+
+// TestTheSessionMemoryKeepsTheSessionsSeenLast: recordSessionToken's memory holds at most
+// sessionRecordsLimit sessions. A session seen again moves to the front, and a new one past the
+// limit drops the session seen least recently, not the one just seen again.
+//
+// Control: drop the eviction from remember, and the memory holds one session past its limit.
+func TestTheSessionMemoryKeepsTheSessionsSeenLast(t *testing.T) {
+	t.Parallel()
+	var records sessionRecords
+	for i := range sessionRecordsLimit {
+		records.remember(fmt.Sprintf("ses_%d", i))
+	}
+	records.remember("ses_0")
+	records.remember("ses_new")
+	if len(records.items) != sessionRecordsLimit || records.order.Len() != sessionRecordsLimit {
+		t.Fatalf("the memory holds %d sessions in its map and %d in its order, want its limit %d in each",
+			len(records.items), records.order.Len(), sessionRecordsLimit)
+	}
+	if _, held := records.items["ses_1"]; held {
+		t.Errorf("the memory still holds ses_1, the session seen least recently, after one past its limit came")
+	}
+	for _, session := range []string{"ses_0", "ses_2", "ses_new"} {
+		if _, held := records.items[session]; !held {
+			t.Errorf("the memory dropped %s, which was seen more recently than ses_1", session)
+		}
+	}
+}
