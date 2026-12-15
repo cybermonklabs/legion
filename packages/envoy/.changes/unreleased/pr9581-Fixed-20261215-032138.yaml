@@ -12,7 +12,8 @@ body: |-
   the same verdict again.
   For fifteen seconds after the answer to a create of a success was lost, the window makes no new
   success at that head, so a second success does not race GitHub's work on the first; a failure
-  still posts at once.
+  still posts at once. The hold lasts through the head leaving the window and coming back, and
+  through a read of the head that another lost write brings.
   A create or a patch whose answer was lost no longer has its head read again every five minutes
   for as long as the window judges it. Each write is now sent only until a minute after its
   attempt, and the first complete read of the head two minutes after the attempt settles it: a

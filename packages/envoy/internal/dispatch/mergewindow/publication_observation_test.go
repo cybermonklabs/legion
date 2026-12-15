@@ -680,6 +680,68 @@ func TestAFastLostCreateHoldsBackOnlyASuccessForFifteenSeconds(t *testing.T) {
 	}
 }
 
+// The hold after a lost success lasts its fifteen seconds whatever else happens at the head in
+// them: P leaving the judged heads and coming back, or a second lost create there, a failure, which
+// makes the head due for a read. Five seconds after the lost success the pass makes no success at
+// P, and the read after the hold makes it once. Negative control: without either guard, the row
+// makes P's success again at five seconds.
+func TestAHoldOnALostSuccessOutlastsItsHeadsAbsenceAndASecondLostCreate(t *testing.T) {
+	for _, absent := range []bool{true, false} {
+		t.Run(fmt.Sprintf("P leaves the window %t", absent), func(t *testing.T) {
+			x := newPair(t)
+			h, w := x.h, x.w
+			draft := false
+			load := h.Evaluator.Load
+			h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+				s, err := load(ctx, repo, now)
+				for i := range s.PullRequests {
+					if s.PullRequests[i].Number == 1 {
+						s.PullRequests[i].Draft = draft
+					}
+				}
+				return s, err
+			}
+			h.Approve(2, x.q)
+			h.Pass()
+			w.require(t, "P held by Q", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
+			h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
+			h.Settle(2, x.q, "ci-ok")
+			h.Pass()
+			w.require(t, "P's success answered 502, GitHub holding no run of it", patch(x.q))
+			h.Clock.Advance(2 * time.Second)
+			if absent {
+				draft = true
+				h.Pass()
+				draft = false
+			} else {
+				h.Settle(2, x.q)
+				h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
+				h.Pass()
+				h.Settle(2, x.q, "ci-ok")
+			}
+			w.since()
+			successes := func() (n int) {
+				for _, p := range w.since() {
+					if p.Method == http.MethodPost && p.Head == x.p && p.Conclusion == "success" {
+						n++
+					}
+				}
+				return n
+			}
+			h.Clock.Advance(3 * time.Second)
+			h.Pass()
+			if n := successes(); n != 0 {
+				t.Fatalf("five seconds after P's lost success the pass made %d successes at P, want none", n)
+			}
+			h.Clock.Advance(mergewindow.PassInterval)
+			h.Pass()
+			if n := successes(); n != 1 {
+				t.Fatalf("the read after the hold made %d successes at P, want one", n)
+			}
+		})
+	}
+}
+
 // post sends a write only until PostSendBy after its reservation, counted from the reservation and
 // not from the send. Here the reservation waits on the installation's lock (reservePost) while the
 // clock moves half of PostSendBy, then GitHub holds P's create unanswered: half of PostSendBy more

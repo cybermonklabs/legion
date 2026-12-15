@@ -62,6 +62,11 @@ const (
 	// or a reset connection can. Until then post leaves its head unread, which holds back only a
 	// new success there (planPosts), so a second success does not race GitHub's work on the first.
 	createLands = githubWorks + clockSkew
+	// createHeld is the longest after its reservation that a create's hold can last: its send ends
+	// postSendBy after the reservation, and the hold createLands after that. A head that leaves the
+	// judged heads loses its hold, so on its return a create with no receipt reserved less than
+	// createHeld ago holds the head again until then (observePublications).
+	createHeld = postSendBy + createLands
 	// questionsPerRequest is the most questions one request to the worker carries, its own bound.
 	questionsPerRequest = 64
 	// requestsAtOnce is the most requests to the worker one repository's pass has open at once.
