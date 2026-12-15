@@ -25,10 +25,12 @@ import (
 // issue (WriteIssue).
 //
 // A run is no write of Save's, nor is its end: the start that raises an entry writes its run (the
-// owe_task carrier), and the engine's settle of the fact ends the run a task left, with the end the
-// end_step carrier names. The wait on open children is the await_children carrier's to write, with
-// the task the held start would have given. Applied, Owed and LastEffect are what the runner keeps:
-// the spent key, the kept owed effects and the last minted id.
+// owe_task carrier), and the end of the run a task left is written by the start that follows it
+// (the engine's start ends its issue's over runs first), else by the core's settle of the fact
+// (end_step with Result stopped, endOverRun), each with the end the end_step carrier names. The
+// wait on open children is the await_children carrier's to write, with the task the held start
+// would have given. Applied, Owed and LastEffect are what the runner keeps: the spent key, the kept
+// owed effects and the last minted id.
 func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next workflow.State) error {
 	issue, err := c.store.Issue(ctx, tx, subject)
 	if err != nil {
@@ -157,9 +159,13 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 // for, a join at the attempt the core raised. A move into a running step at another place whose
 // step waits for nothing, or into verifying at the merge by a merge already made, is its carrier's
 // (owe_task, take_merge), which enters the place through the engine's own move (deferMove), else
-// written as any move where no carrier enters it. A move into the wait on open children is the
-// await_children carrier's to stand the issue in, so it puts the issue nowhere here. The task of a
-// run with no plan rows has no row, and the step moves it nowhere.
+// written as any move where no carrier enters it. The release of a task held before its retro for
+// its children (the settle's releaseHeldRetro: held for them, then running or verifying at the same
+// place) writes the task free of its hold here, and leaves the rest of the release, the issue's
+// status and write among it, to the carrier of its start (deferRelease, Engine.ReleaseHeldStep). A
+// move into the wait on open children is the await_children carrier's to stand the issue in, so it
+// puts the issue nowhere here. The task of a run with no plan rows has no row, and the step moves it
+// nowhere.
 func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, error) {
 	standing, awaiting := "", false
 	for _, task := range next.Tasks {
@@ -197,6 +203,11 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			case task.State == workflow.TaskHeldForChildren:
 				if err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskRunning); err == nil {
 					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
+				}
+			case before.State == workflow.TaskHeldForChildren && task.At == before.At &&
+				(task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying):
+				if err = c.store.ReleaseTask(ctx, tx, l.task.ID); err == nil {
+					deferRelease(ctx, issue.Key, l, task.At)
 				}
 			default:
 				err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), recordState(task.State))

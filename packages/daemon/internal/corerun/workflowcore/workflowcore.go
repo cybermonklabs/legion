@@ -92,6 +92,24 @@ type Engine interface {
 	// on its open children, with the task that start would have given, telling no notice.
 	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
 		movedBack bool) error
+	// StartWaitedStep starts role's step of task, which waited for its agent, with the start its
+	// wait kept on the task's row whole (record.PlanTask.WaitedStart), naming owed: the start of an
+	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait).
+	StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
+		obligationGeneration uint64) error
+	// ReleaseHeldStep makes the rest of the release of task, held before its retro for its children,
+	// that the core decided and Save wrote running again: the phase's status, the issue, the slot it
+	// may owe, its movement and the start of its retro, or of its merge beside it, naming owed.
+	ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, owed record.ObligationRef, obligationGeneration uint64) error
+	// EndRun ends run, an open run of issue the core's settle found over, with the end the fact
+	// named for it, else stopped.
+	EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run) error
+	// TreeWaits says whether the issue's tree runs nothing yet for a cause other than its linger:
+	// its root waits in the line for the promotion that opens its tree, or the record holds no root.
+	TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
+	// HandedOff says whether a start of task of issue in ctx's fact found its agent busy and is held
+	// for the core's wait for that agent (Events.AwaitAgent at the fact's settle) rather than made.
+	HandedOff(ctx context.Context, issue, task string) bool
 	// OpenFact and SettleFact hold an apply to the engine's rules over a whole fact, the end of each
 	// step's run it leaves over among them, without which the engine starts no step.
 	OpenFact(ctx context.Context) context.Context
@@ -153,9 +171,18 @@ func (Core) At(e workflow.Event, at core.Time) workflow.Event {
 func (Core) Minted(s workflow.State) core.EffectID { return s.LastEffect }
 
 // Spent: a report spends its key where the step applied it, refusals marked spent among them
-// (Applied gains the key); every other event always does.
+// (Applied gains the key). The events the engine's settle of a fact hands the core (Events.Settle
+// and Events.AwaitAgent: settle, agent_available and await_agent) spend none: each decides from the
+// record as it stands, which keeps what it decided (an ended run is open no more, a released retro
+// is held no more, a queued join is queued, a wait for an agent is the core's), so the same event
+// again decides nothing more, and a later one under the same key decides what the record holds
+// then. Every other event always spends its key.
 func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
-	if e.Kind != workflow.EventReport {
+	switch e.Kind {
+	case workflow.EventSettle, workflow.EventAgentAvailable, workflow.EventAwaitAgent:
+		return false
+	case workflow.EventReport:
+	default:
 		return true
 	}
 	for _, a := range next.Applied {

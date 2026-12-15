@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -66,6 +67,51 @@ func agentWaitEffectOf(owed record.ObligationRef) int64 {
 		return owed.Episode
 	}
 	return 0
+}
+
+// StartWaitedStep starts role's step of task id of issue, which waited for its agent, as the start
+// the wait kept on the task's row, whole (record.PlanTask.WaitedStart: its report, reason, mark,
+// task, pull selection and re-admission), with the marks of owed, the owe_task the workflow core
+// made of that wait once the agent was free (its agent_available), and its opening generation. Only
+// a step waits for its agent, so the role is the role of a step place.
+func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role, owed record.ObligationRef,
+	obligationGeneration uint64,
+) error {
+	s, err := e.scopeOf(ctx, tx, issue, id)
+	if err != nil {
+		return err
+	}
+	row, ok := s.plan.TaskOf(id)
+	if !ok {
+		return fmt.Errorf("start the waited step of task %s of %s: its plan holds no such task", id, issue.Key)
+	}
+	agents, _ := stepAgentsAt(s.walk)
+	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", issue.Key, "tree", issue.Tree, "task", id,
+		"place", placeWords(s.walk.Place), "role", role, "agent", agents.name())
+	return e.startWaited(ctx, tx, s, role, row.WaitedStart, owedStartMarks(owed, obligationGeneration))
+}
+
+// TreeWaits says whether issue's tree runs nothing yet for a cause other than its linger, as its
+// root stands now: its root waits in the line for the promotion that opens its tree, or another
+// rule of the tree's run holds it (record.TreeRunning), or the record holds no root. A root that
+// lingers is the linger's (record.TreeLingers), no wait of this.
+func (e *Engine) TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	if err != nil || root == nil {
+		return root == nil, err
+	}
+	if root.Lingers() {
+		return false, nil
+	}
+	running, err := record.TreeRunning(ctx, e.store, tx, *root, e.cfg.Steps)
+	return !running, err
+}
+
+// HandedOff says whether ctx's fact holds a busy start of task of issue for the workflow core's
+// wait for its agent (handOff), which the fact's settle hands the core, so the start made nothing.
+func (e *Engine) HandedOff(ctx context.Context, issue, task string) bool {
+	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
+	return ok && slices.ContainsFunc(runs.handOffs, func(h handOff) bool { return h.issue == issue && h.task == task })
 }
 
 // CloseHeld says whether a merge of issue GitHub already made waits in merging rather than closing

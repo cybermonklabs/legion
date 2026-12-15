@@ -271,8 +271,9 @@ type Engine struct {
 	// mark because the backfill could not prove their sign-off (logUnprovedStart), each counted
 	// once its move has committed. The daemon builds one engine at each boot.
 	unprovedStarts atomic.Int64
-	// coreEvents is the workflow core's runner the handlers raise the core's events through
-	// (UseCoreEvents), nil for an engine no runner was built over.
+	// coreEvents is the door to the workflow core the engine's handlers and its settle of each fact
+	// raise the core's events through: its own core's (useOwnCore), or the daemon's runner's
+	// (UseCoreEvents).
 	coreEvents CoreEvents
 }
 
@@ -281,7 +282,9 @@ var _ intake.Handler = (*Engine)(nil)
 // New constructs a workflow engine, taking the shipped review round cap, production check bound,
 // default steps, deployment and clock for every one of them a caller omits, and the daemon's own
 // slot rule (record.MainRule) where it names none. A deployment it takes is a fresh map of
-// Legion's own roles for each engine, so a role one engine adds reaches no other.
+// Legion's own roles for each engine, so a role one engine adds reaches no other. The engine
+// settles its issues through a workflow core of its own (useOwnCore) until UseCoreEvents gives it
+// the daemon's.
 func New(store record.Store, cfg Config, log *slog.Logger) *Engine {
 	if cfg.ReviewRoundCap <= 0 {
 		cfg.ReviewRoundCap = 3
@@ -305,8 +308,10 @@ func New(store record.Store, cfg Config, log *slog.Logger) *Engine {
 		log = slog.Default()
 	}
 	cfg.SlotRule = cfg.SlotRule.OrMain()
-	return &Engine{store: store, cfg: cfg, log: log, claimRoles: pods.ClaimRolesOf(cfg.Deployment),
+	e := &Engine{store: store, cfg: cfg, log: log, claimRoles: pods.ClaimRolesOf(cfg.Deployment),
 		droppedSettlements: intake.NewRecentKeys[intake.SettlementIdentity](intake.DroppedSettlementsKept)}
+	e.useOwnCore()
+	return e
 }
 
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }

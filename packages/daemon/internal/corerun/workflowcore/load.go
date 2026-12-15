@@ -24,10 +24,13 @@ import (
 // attestation and pull request, its phases rows, the runs whose start raised each place's latest
 // entry, the evidence and the marks of what the attestation told, the open children, the work
 // beneath and the resting roots that hold its retro, and, for the task the event names, its pull
-// request, the issue's linked pull requests, its implementer and a merger's receipt; and, from what
-// the runner keeps, the tasks still owed and the last effect id minted. Applied is left empty: the
-// runner answers every spent key before the step, so the key of the event it loads for is never one
-// the issue applied.
+// request, the issue's linked pull requests, its implementer and a merger's receipt; the issue's
+// open runs of every generation (OpenRuns), whether its tree runs nothing yet for a cause other
+// than its linger (TreeWaits, read from the tree's root at each Load, never kept), its waits for an
+// agent (AgentWaiters), and, for a settle, the pull request of its task held before its retro; and,
+// from what the runner keeps, the tasks still owed and the last effect id minted. Applied is left
+// empty: the runner answers every spent key before the step, so the key of the event it loads for is
+// never one the issue applied.
 //
 // State has one generation and its tasks have no generation field. The plan
 // read below must therefore contain only plan_tasks of issue.Generation:
@@ -117,6 +120,15 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err := c.tree(ctx, tx, *issue, &s); err != nil {
 		return workflow.State{}, err
 	}
+	if s.OpenRuns, err = c.openRuns(ctx, tx, *issue); err != nil {
+		return workflow.State{}, err
+	}
+	if s.TreeWaits, err = c.flow.TreeWaits(ctx, tx, *issue); err != nil {
+		return workflow.State{}, err
+	}
+	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s); err != nil {
+		return workflow.State{}, err
+	}
 	switch e.Kind {
 	case workflow.EventReport:
 		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)
@@ -125,6 +137,10 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 	case workflow.EventPullRequest:
 		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
+	case workflow.EventSettle:
+		if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.State == workflow.TaskHeldForChildren }); i >= 0 {
+			err = c.subjectOf(ctx, tx, *issue, stored, s.Tasks[i].ID, &s)
+		}
 	}
 	if err != nil {
 		return workflow.State{}, err
@@ -163,8 +179,9 @@ func reportTask(s workflow.State, r workflow.Report) string {
 
 // task is l's task as the core reads it: its line, each step's reason it is lost to the deployment
 // (Engine.LostSteps), place and standing, its counts of returns, the owner's retro and the holds of
-// its retro already told, its needs, heads and joins, what its step waits for, and the state and
-// head of its own pull request.
+// its retro already told, its needs, heads and joins, what its step waits for, whether a running
+// task's join wait has no task_branch row of the issue's generation and the task's attempt to make it
+// (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head of its own pull request.
 func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
@@ -189,6 +206,13 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.PassedHead, t.JoinedHead, t.JoinedInputs = l.task.PassedHead, l.task.JoinedHead, inputsOf(l.task.JoinedInputs)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
+	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
+		queued, err := c.store.TaskBranchQueued(ctx, tx, issue.Key, issue.Generation, l.task.Task, l.task.JoinAttempt)
+		if err != nil {
+			return workflow.Task{}, err
+		}
+		t.JoinUnqueued = !queued
+	}
 	pr, err := c.store.PullRequestRowOfTask(ctx, tx, l.task.ID)
 	if err != nil {
 		return workflow.Task{}, err

@@ -101,7 +101,7 @@ func (w *workflowRuntime) engineOver(records record.Store) {
 		ReadMergeState: w.queueMergeStateOf, ReadBaseMergeStates: w.queueBaseMergeStates}, w.log)
 	adapter := workflowcore.New(records, w.engine)
 	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(w.engine)
-	w.engine.UseCoreEvents(workflowcore.NewEvents(w.pool, w.runner, adapter))
+	w.engine.UseCoreEvents(workflowcore.NewEvents(w.runner, adapter))
 	w.handlers = []intake.Handler{w.engine}
 }
 

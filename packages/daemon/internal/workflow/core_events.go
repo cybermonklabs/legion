@@ -5,23 +5,45 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// CoreEvents is the workflow core's runner as the engine's own handlers reach it
-// (internal/corerun/workflowcore's Events): each event of the core a handler observes is applied to
-// its issue's state in the handler's transaction, after the handler's own writes, so the core, not
-// the engine, decides what it moves.
+// CoreEvents is the workflow core's runner as the engine reaches it (internal/corerun/workflowcore's
+// Events): each event of the core is applied to its issue's state in the transaction of the
+// engine's fact, after the fact's own writes, so the core, not the engine, decides what it moves.
 type CoreEvents interface {
 	// PullRequest applies the core's pull_request event under key to issue: pr, as the handler wrote
 	// it, opened, reopened or moved while task stands in implementing; own says pr is the task's own
 	// pull request (ownOfTask), and tells that a head other than the commit of the implementer's held
 	// completion is told to the architect.
-	PullRequest(ctx context.Context, issue, key, task string, pr record.PullRequest, own, tells bool) error
+	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, own, tells bool) error
+	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its waits
+	// for an agent the core does not hold yet, its attestations, its own runs that are over, its own
+	// retro held for its children, its own carried join waits, and the agents the fact freed.
+	Settle(ctx context.Context, tx pgx.Tx, issue, key string) error
+	// AwaitAgent hands the core the start of task's step at place of issue that the engine's start
+	// found the step's agent busy for (waitForAgent), with begun, the start whole: the core holds
+	// the one wait for that agent, and the engine writes no wait of its own.
+	AwaitAgent(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
+		begun record.WaitedStart) error
 }
 
-// UseCoreEvents has the engine's handlers raise the core's events through events. The runner is
-// built over this engine, so it is given here, once, before any fact applies, rather than to New.
+// useOwnCore gives e the door to a workflow core of its own, the one the daemon builds over its
+// engine (internal/daemon's openWorkflow): the adapter over the engine's writes on its store, and a
+// runner over that adapter on the engine's clock, which applies each event in the transaction of the
+// engine's fact. So every engine settles its own issues through the core, whether or not a runner
+// was built over it; UseCoreEvents gives it the daemon's runner instead.
+func (e *Engine) useOwnCore() {
+	adapter := workflowcore.New(e.store, e)
+	e.coreEvents = workflowcore.NewEvents(workflowcore.Runner(nil, adapter).WithClock(e), adapter)
+}
+
+// UseCoreEvents has the engine raise the core's events through events, the door to a runner built
+// over this engine, in place of its own (useOwnCore). The runner is built over this engine, so it
+// is given here, once, before any fact applies, rather than to New.
 func (e *Engine) UseCoreEvents(events CoreEvents) { e.coreEvents = events }
 
 // pullRequestEventKey is the key the pull_request event of one observation of pr is applied under:

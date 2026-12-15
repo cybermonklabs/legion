@@ -658,19 +658,19 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 	return e.startWith(ctx, tx, s, role, begun, startMarks{}, pull)
 }
 
-// startWaited sends a persisted start after its join or agent wait. An explicit first-start mark
-// keeps its text free of an own pull request and resolves it at the actual start (resolvedFirst),
-// neither from its origin phase nor from its text. Otherwise a known selection decides the new
-// run, while unknown legacy work keeps its old text and selection.
-func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
+// startWaited sends a persisted start after its join or agent wait, with marks. An explicit
+// first-start mark keeps its text free of an own pull request and resolves it at the actual start
+// (resolvedFirst), neither from its origin phase nor from its text. Otherwise a known selection
+// decides the new run, while unknown legacy work keeps its old text and selection.
+func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart, marks startMarks) error {
 	if begun.StartFirst {
-		return e.start(ctx, tx, s, role, begun, firstStartPull)
+		return e.startWith(ctx, tx, s, role, begun, marks, firstStartPull)
 	}
 	pull, err := e.savedPull(ctx, tx, s, begun.StartPull)
 	if err != nil {
 		return err
 	}
-	return e.start(ctx, tx, s, role, begun, pull)
+	return e.startWith(ctx, tx, s, role, begun, marks, pull)
 }
 
 // startWith starts what a move of issue into the phase it now stands in starts, from being the
@@ -721,10 +721,12 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // It is the one place a phase worker's step starts, and an agent does one step at a time: where
 // the step's agent does a step of another task, or a step of another task has waited for it since
 // earlier, the step waits for its agent instead (waitForAgent), and nothing of it starts: no entry
-// is raised, no start is counted, no start is queued and no record of the step is written. The task
-// stands at the step, and its row keeps begun whole (record.Store.KeepWaitedStart), so the start
-// after the wait, which the settle makes once the agent is free (handOnAgents), raises the entry
-// and sends the work this start kept. A start waiting for its join queues that join first.
+// is raised, no start is counted, no start is queued and no record of the step is written. The
+// workflow core holds the one wait for that agent (awaitAgent): the task stands at the step, and
+// its row keeps begun whole (record.Store.KeepWaitedStart) with the core's wait's mark, so the start
+// after the wait, which the core makes once the agent is free (its agent_available, at the settle
+// of a fact, StartWaitedStep), raises the entry and sends the work this start kept. A start waiting
+// for its join queues that join first.
 // The merge never waits for an agent, so its sign-off mark is never lost in this queue.
 //
 // The start names the person's re-admission that produced it (startMarks.readmission), which
@@ -777,7 +779,7 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		return err
 	}
 	if waits {
-		return e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, begun)
+		return e.awaitAgent(ctx, tx, s, begun)
 	}
 	if pull, err = e.resolvedFirst(ctx, tx, s, pull); err != nil {
 		return err
@@ -836,8 +838,11 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 }
 
 // waitForAgent says whether the step at the place of s's task waits for its agent rather than
-// starts. Both the logical agent and the actual claim must be free.
-// A busy step keeps its WaitedStart without raising an entry or inserting a run.
+// starts. Both the logical agent and the actual claim must be free, and no step of another task may
+// wait for either from earlier: a step the record holds waiting for it (record.Store.AgentWaiters),
+// or a busy start of the same fact that the fact's settle hands the workflow core (handOff). It
+// writes no wait: the core holds it (awaitAgent). A step that starts ends the wait its row records,
+// and any busy start of it this fact still holds.
 func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role) (bool, error) {
 	issue, w := s.issue, &s.walk
 	agents, ok := stepAgentsAt(*w)
@@ -866,7 +871,7 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 		}
 	}
 	holder, busy := agentBusyIn(running, on, s.plan, agents, w.Task)
-	behind := ""
+	behind, first := "", false
 	if !busy {
 		waiters, err := e.store.AgentWaiters(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
@@ -879,10 +884,15 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 			if waiter.Task != w.Task {
 				behind = waiter.Task
 			}
+			first = waiter.Task == w.Task
 			break
+		}
+		if behind == "" && !first {
+			behind = handedOffBefore(ctx, issue.Key, w.Task, agents)
 		}
 	}
 	if !busy && behind == "" {
+		dropHandOffs(ctx, issue.Key, w.Task)
 		if w.Wait == record.StepWaitNone {
 			return false, nil
 		}
@@ -893,13 +903,6 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 		s.issue.Running, err = e.running(ctx, tx, *s)
 		return false, err
 	}
-	if w.Wait != record.StepWaitAgent || w.WaitSince == nil {
-		since := e.now()
-		if err := e.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, w.Task, record.StepWaitAgent, &since); err != nil {
-			return false, err
-		}
-		w.Wait, w.WaitSince = record.StepWaitAgent, &since
-	}
 	args := []any{"issue", issue.Key, "tree", issue.Tree, "task", w.Task, "place", placeWords(w.Place), "role", role, "agent", agents.name()}
 	if busy {
 		args = append(args, "runs", fmt.Sprintf("%s %d", holder.Task, holder.Place.Position))
@@ -908,6 +911,77 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 	}
 	e.logOnCommit(ctx, "workflow: a step waits for its agent", args...)
 	return true, nil
+}
+
+// awaitAgent holds begun, the start of s's step whose agent waitForAgent found busy, on the workflow
+// core's one wait for that agent, and makes nothing of the step. The start the core's own wait makes
+// (the carrier of its await_agent, whose start obligation begun.AgentWaitEffect names) writes that
+// wait on the record as the core keeps it: the step waits for its agent from now where its row
+// records no such wait (the move into the place ended the wait the core's save wrote), and its row
+// keeps begun with the wait's mark (record.Store.KeepWaitedStart), so the start after the wait is
+// this start (StartWaitedStep). Every other start is handed to the core (handOff), which the fact's
+// settle gives it (CoreEvents.AwaitAgent): the core opens the one wait, or keeps the one it holds,
+// and its carrier keeps begun on the row. The engine writes no wait of its own.
+func (e *Engine) awaitAgent(ctx context.Context, tx pgx.Tx, s TaskScope, begun record.WaitedStart) error {
+	w := s.walk
+	if begun.AgentWaitEffect == 0 {
+		return e.handOff(ctx, s, begun)
+	}
+	if w.Wait != record.StepWaitAgent || w.WaitSince == nil {
+		since := e.now()
+		if err := e.store.SetStepWait(ctx, tx, s.issue.Key, s.issue.Generation, w.Task, record.StepWaitAgent, &since); err != nil {
+			return err
+		}
+	}
+	return e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, w.Task, begun)
+}
+
+// handOff is a start of a step the engine found its agent busy for (waitForAgent), which the
+// fact's settle hands the workflow core (CoreEvents.AwaitAgent): the issue, the task, the place
+// its step stands at and the agents that step reserves, and begun, the start whole.
+type handOff struct {
+	issue  string
+	task   string
+	place  record.TaskPlace
+	agents stepAgents
+	begun  record.WaitedStart
+}
+
+// handOff holds begun, the busy start of s's step, for the fact's settle to hand the core, in place
+// of the start of the same task the fact held before; errOutsideFact where no fact holds it.
+func (e *Engine) handOff(ctx context.Context, s TaskScope, begun record.WaitedStart) error {
+	runs, err := factRunsOf(ctx)
+	if err != nil {
+		return err
+	}
+	agents, _ := stepAgentsAt(s.walk)
+	dropHandOffs(ctx, s.issue.Key, s.walk.Task)
+	runs.handOffs = append(runs.handOffs, handOff{issue: s.issue.Key, task: s.walk.Task, place: s.walk.Place, agents: agents, begun: begun})
+	return nil
+}
+
+// dropHandOffs forgets each busy start of task of issue ctx's fact holds for the core: the task
+// starts, or holds a later start.
+func dropHandOffs(ctx context.Context, issue, task string) {
+	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok {
+		runs.handOffs = slices.DeleteFunc(runs.handOffs, func(h handOff) bool { return h.issue == issue && h.task == task })
+	}
+}
+
+// handedOffBefore is the task of the first busy start of another task of issue ctx's fact holds for
+// the core whose step reserves either of agents, "" for none: a step that waits for that agent since
+// earlier in the fact.
+func handedOffBefore(ctx context.Context, issue, task string, agents stepAgents) string {
+	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
+	if !ok {
+		return ""
+	}
+	for _, h := range runs.handOffs {
+		if h.issue == issue && h.task != task && (h.agents.claim == agents.claim || agents.planned != "" && h.agents.planned == agents.planned) {
+			return h.task
+		}
+	}
+	return ""
 }
 
 // stepAgents reserves both the stored claim's name and the plan's logical agent.
@@ -1291,8 +1365,7 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 		return false, err
 	}
 	if waits {
-		return false, e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task,
-			record.WaitedStart{StartTask: task, StartPull: pull.snapshot(), Readmission: readmission})
+		return false, e.awaitAgent(ctx, tx, s, record.WaitedStart{StartTask: task, StartPull: pull.snapshot(), Readmission: readmission})
 	}
 	entry, sent, err := e.enter(ctx, tx, &s, role, task, "", false, nil, pull)
 	if err != nil {
