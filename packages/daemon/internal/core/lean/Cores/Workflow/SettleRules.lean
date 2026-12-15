@@ -390,9 +390,10 @@ at `starting`'s place is over whatever its Generation and whether or not its ret
 order, each run that is over: each task `Owed` still holds for it mooted as run end, then its `end_step`, Result
 stopped; every run that is over leaves `OpenRuns`.
 
-`hG` is the input's contract that every open run is of a Generation above 0: a move's `end_step` names Generation 0
-(doc.go line 331), so the copy reads a stopped end of a Generation-0 run as a move's. `settle_start_false_gen0` is the
-run where the statement fails without it.
+`hG` says no open run is of Generation 0. A move's `end_step` names Generation 0 (doc.go line 331), and the copy's
+`endedInStep` reads the `end_step`s its own pass wrote, so it reads a stopped end of a Generation-0 run as a move's
+end of a later run of the same task and place. `settle_start_false_gen0` is the run where the statement fails
+without `hG`; the rule holds without it only once the copy stops reading its own pass's `end_step`s.
 -/
 theorem settle_start_runs_end (s : State) (t : Core.Time) (starting : StartPlace)
     (hG : ∀ r ∈ s.openRuns, r.generation ≠ 0) :
