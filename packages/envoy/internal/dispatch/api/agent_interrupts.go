@@ -126,7 +126,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if hidden {
-		// What a session no one runs is answered: the stop reaches no session.
+		// Answered as a stop of a session no one runs, which no stop reaches either.
 		writeAgentInterruptNoAnswer(w, r, "no session is listening for the stop request", "no_responder")
 		return
 	}
