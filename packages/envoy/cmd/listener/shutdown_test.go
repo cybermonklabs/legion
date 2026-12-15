@@ -359,6 +359,74 @@ func TestASIGTERMWhileAnotherTaskHoldsTheDurableIsAnOrderedShutdown(t *testing.T
 	}
 }
 
+// A SIGTERM that comes while the start's bind waits for a lookup the server has not answered stops
+// the listener at once, not when the lookup's own wait ends: the bind is ended by the stop, the
+// listener logs the signal at INFO, with the phase "durable bind", and nothing of the ended attempt
+// (no ERROR, and no "subscribe failed, retrying" after the signal).
+//
+// The relay holds the bind's lookup of the durable (holdNextBind) and then drops the links, so the
+// client reconnects through the relay and serves as before while that lookup stays unanswered:
+// the restore leaves it to the bind in flight. The listener's request wait is held
+// (heldWindowsListenerBinary, whose route budget scales it), so the lookup never ends by itself,
+// and a stop that waited for the bind would not exit and fail the row at its give-up. Built with
+// the production 10 s wait, such a stop exited once that wait had passed.
+func TestASIGTERMDuringAStartBindTheServerDoesNotAnswerStopsTheListener(t *testing.T) {
+	t.Parallel()
+	const machineID = "sigterm-unanswered-bind"
+	consumer := "listener-" + machineID
+	uri := testnats.URL(t)
+	relay := startListenerRelay(t, uri)
+	_, holder := durableHeldElsewhere(t, uri, consumer)
+	relay.watchDurable(consumer)
+	listener := startListenerProcess(t, heldWindowsListenerBinary(t), relay.relayed, machineID)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's output:\n%s", listener.Output.String())
+		}
+	})
+	listener.WaitForOutput(t, "subscribe failed, retrying")
+	relay.holdNextBind(t)
+	testwait.Receive(t, "the start's bind to send its lookup of the durable to the relay", relay.swallowed)
+	testwait.Until(t, "the relay to hold the bind's whole lookup", func() (string, bool) {
+		_, ok := relay.heldRequest()
+		return "incomplete NATS PUB request", ok
+	})
+	relay.drop()
+	listener.WaitForOutput(t, `envoy nats reconnected name="envoy-listener `, `envoy nats resubscribe left to the bind in flight name="envoy-listener `)
+
+	signalled := len(listener.Output.String())
+	listener.Terminate(t)
+	listener.WaitExit(t, "SIGTERM while the start's bind waits for its lookup")
+	output := listener.Output.String()
+	var signals int
+	for line := range strings.SplitSeq(output, "\n") {
+		var record struct {
+			Msg   string `json:"msg"`
+			Level string `json:"level"`
+			Phase string `json:"phase"`
+		}
+		if json.Unmarshal([]byte(line), &record) != nil || record.Msg != "received signal, shutting down" {
+			continue
+		}
+		signals++
+		if record.Level != "INFO" || record.Phase != "durable bind" {
+			t.Fatalf("the signal line has level %q and phase %q, want INFO and durable bind: %s", record.Level, record.Phase, line)
+		}
+	}
+	if signals != 1 || !strings.Contains(output, "envoy-listener shutdown complete") {
+		t.Fatalf("the listener logged %d signal lines or did not complete shutdown:\n%s", signals, output)
+	}
+	if line := firstErrorLine(output); line != "" {
+		t.Fatalf("a SIGTERM during the start's bind logged ERROR: %s", line)
+	}
+	if strings.Contains(output[signalled:], "subscribe failed, retrying") {
+		t.Fatalf("the bind the signal ended was logged as a failure to retry:\n%s", output[signalled:])
+	}
+	if !holder.IsValid() {
+		t.Fatal("the old task's subscription to the durable is gone after the replacement's shutdown")
+	}
+}
+
 // listenerTestToken is the shared /v1 bearer every test-started listener is given.
 const listenerTestToken = "listener-test-token"
 

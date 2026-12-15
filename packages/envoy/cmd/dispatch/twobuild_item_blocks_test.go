@@ -378,7 +378,9 @@ func requireBothBuildsReadTheBlocks(t *testing.T, builds *twoBuilds, item markIt
 // item the other build wrote with indexed false, the first such answer this tree's for the comment
 // the previous build wrote of that body.
 func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	// One origin for both builds, so a reference each reads in a body and the excerpt each cuts
 	// around it are read against the same server.
 	previous := builds.startPrevious(t, referenceEnv())
