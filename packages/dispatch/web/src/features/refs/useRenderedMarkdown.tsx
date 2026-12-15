@@ -56,6 +56,7 @@ import {
 } from "./reconcile-markdown";
 import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./reference-host";
 import { buildDispatchReference } from "./routes";
+import type { TaskCommentScope } from "./task-comments";
 
 /** The anchor list of a body with no references: one shared value, so re-rendering such a body
  *  leaves the state untouched instead of committing a fresh empty array each time. */
@@ -121,11 +122,13 @@ export type BeforeMarkdownAttach = (body: ParentNode) => void;
 /** How a surface fills its element from the parsed document: `MarkdownBody` serializes the whole
  *  tree, `MarkdownPreview` one line of inline content. The serializer is the engine's: the
  *  schema's own, except that it writes a Dispatch picture as the placeholder a `DispatchPicture`
- *  portals into (`markdown-engine.ts`). */
+ *  portals into (`markdown-engine.ts`). `taskComments` says which of the tree's `<!-- -->` nodes
+ *  are the task form's comment, which every paint draws as nothing (`./task-comments.ts`). */
 export type PaintMarkdown = (
   element: HTMLElement,
   parsed: ProseMirrorNode,
   serializer: DOMSerializer,
+  taskComments: TaskCommentScope,
   beforeAttach?: BeforeMarkdownAttach
 ) => void;
 
@@ -153,13 +156,15 @@ export type PaintMarkdownInSlices = (
   element: HTMLElement,
   parsed: ProseMirrorNode,
   engine: MarkdownEngine,
+  taskComments: TaskCommentScope,
   beforeAttach?: BeforeMarkdownAttach
 ) => Generator<SliceYield>;
 
 /** Builds a detached body in slices without touching the live element. */
 type BuildMarkdownInSlices = (
   parsed: ProseMirrorNode,
-  engine: MarkdownEngine
+  engine: MarkdownEngine,
+  taskComments: TaskCommentScope
 ) => Generator<undefined, HTMLElement>;
 
 /** How long one slice of off-page work may hold the page's thread before it hands it back. */
@@ -278,6 +283,11 @@ export type RenderedMarkdownOptions = {
    *  Omit it to keep draft Dispatch text references inert and skip their cards. Complete
    *  Dispatch pictures still render from the serializer's placeholders. */
   references?: ReferenceLinking;
+  /** Which `<!-- -->` nodes of the tree are the task form's comment (`TaskCommentScope`):
+   *  `WHOLE_TEXT` for a complete stored text and the producer's cut scope for a tree or text
+   *  cut out of one. A caller hands the same value while the cut is the same, since a new one
+   *  paints the body again. */
+  taskComments: TaskCommentScope;
 } & (
   | { readonly paintInSlices?: PaintMarkdownInSlices; readonly buildInSlices?: never }
   | { readonly paintInSlices?: never; readonly buildInSlices: BuildMarkdownInSlices }
@@ -653,6 +663,7 @@ export function useRenderedMarkdown(
     rawHtml = "refuse",
     references,
     softBreaks = "space",
+    taskComments,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
   const preserving = buildInSlices !== undefined;
@@ -841,7 +852,7 @@ export function useRenderedMarkdown(
           releaseTheirPlace = keepTheReadersPlace(element);
         }
         if (replaceInSlices === undefined) {
-          paint(element, parsed, engine.serializer, beforeAttach);
+          paint(element, parsed, engine.serializer, taskComments, beforeAttach);
           painted.current = markdown;
           paintedTree.current = tree;
           finish();
@@ -850,7 +861,7 @@ export function useRenderedMarkdown(
         setIsPending(true);
         let running = true;
         const stop = paintAcrossTasks(
-          replaceInSlices(element, parsed, engine, beforeAttach),
+          replaceInSlices(element, parsed, engine, taskComments, beforeAttach),
           layoutBatch,
           () => {
             running = false;
@@ -886,9 +897,9 @@ export function useRenderedMarkdown(
             engine.parse(source, softBreaks, rawHtml)
           );
         const draft = inSlices
-          ? yield* retained.build(parsed, engine)
+          ? yield* retained.build(parsed, engine, taskComments)
           : document.createElement("div");
-        if (!inSlices) paint(draft, parsed, engine.serializer);
+        if (!inSlices) paint(draft, parsed, engine.serializer, taskComments);
         beforeAttach?.(draft);
         // Run the link pass on fresh nodes so it cannot empty a retained portal's host.
         const prepared = {
@@ -986,6 +997,7 @@ export function useRenderedMarkdown(
     references,
     root,
     softBreaks,
+    taskComments,
     tree,
   ]);
 

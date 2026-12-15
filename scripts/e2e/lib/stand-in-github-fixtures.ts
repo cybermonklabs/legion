@@ -4,9 +4,7 @@
 // one of its Apps, and the two App-JWT routes a key-configured App is proved through — GET
 // /app/installations and POST /app/installations/<id>/access_tokens — to a request signed with
 // that App's own key; it refuses every other request, the rest of /app (GET /app among them)
-// included. Its implement App holds checks: read alone, so a row can swap the two Apps and be
-// refused by the permission check; the real implement App holds checks: write (GitHub's
-// GET /apps/legion-implementer).
+// included. A separate App without pull request write tests the review role's permission check.
 import { afterAll, expect } from "bun:test";
 import { createVerify, generateKeyPairSync } from "node:crypto";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -30,6 +28,11 @@ const tokens: Record<string, StandInApp> = {
     permissions: implementPermissions,
   },
   ghs_review_202_secret: { id: 202, slug: "example-review", permissions: reviewPermissions },
+  ghs_insufficient_505_secret: {
+    id: 505,
+    slug: "example-insufficient",
+    permissions: { contents: "write", checks: "read", pull_requests: "read" },
+  },
   ghs_other_404_secret: {
     id: 404,
     slug: "example-other",
@@ -193,6 +196,8 @@ export interface StandInGitHub {
   /** Each request the stand-in answered, as `<method> <path>`, in the order it took them. A row
    * that reads this empties it first, since the rows before it have written to it. */
   seen: string[];
+  /** Bodies sent to the installation-token endpoint. */
+  mintBodies: unknown[];
   /** The claims of each App JWT this server verified, in the order it took them: the payload it
    * accepted, so the one row about a JWT's lifetime reads the `exp` the server was handed rather
    * than deriving it again. The server itself reads no clock, here or anywhere. A row that reads
@@ -218,6 +223,7 @@ export function standInGitHub(prefix: string): StandInGitHub {
   const dir = temporaryDirectory(prefix);
   const seen: string[] = [];
   const verified: Record<string, unknown>[] = [];
+  const mintBodies: unknown[] = [];
   const github = Bun.serve({
     port: 0,
     async fetch(request) {
@@ -242,6 +248,12 @@ export function standInGitHub(prefix: string): StandInGitHub {
         verified.push(signer.claims);
         if (Number(minting[1]) !== installationOf(signer.app.id)) {
           return Response.json({ message: "Not Found" }, { status: 404 });
+        }
+        const text = await request.text();
+        try {
+          mintBodies.push(JSON.parse(text));
+        } catch {
+          mintBodies.push(null);
         }
         // The App's own installation token, the one `tokens` keys it by, answered with GitHub's
         // 201: every later request of the proof is then authorized exactly as the token path's
@@ -276,5 +288,5 @@ export function standInGitHub(prefix: string): StandInGitHub {
   afterAll(() => {
     github.stop(true);
   });
-  return { url: `http://127.0.0.1:${github.port}/`, seen, verified, dir };
+  return { url: `http://127.0.0.1:${github.port}/`, seen, verified, mintBodies, dir };
 }

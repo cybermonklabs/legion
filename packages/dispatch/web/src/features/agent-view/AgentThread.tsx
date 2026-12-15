@@ -38,7 +38,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
@@ -91,6 +90,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
+import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
@@ -206,6 +206,7 @@ const MarkdownText: TextMessagePartComponent = ({ text }) => {
   const markdown = running ? draft : text;
   return (
     <MarkdownBody
+      taskComments={WHOLE_TEXT}
       elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
       markdown={markdown}
       preservePaintedNodes
@@ -224,6 +225,7 @@ const Reasoning: ReasoningMessagePartComponent = ({ text }) => {
   return (
     <div className={`my-1 text-xs italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
         markdown={markdown}
         preservePaintedNodes
@@ -334,7 +336,12 @@ function EventMessage({ turn, piCard }: { turn: string; piCard: boolean }): Reac
           className={`mb-1 text-xs font-semibold whitespace-pre-wrap [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`}
           data-testid="agent-event-source"
         >
-          <MarkdownBody markdown={source} surface="agent-event-words" variant="inline" />
+          <MarkdownBody
+            markdown={source}
+            surface="agent-event-words"
+            taskComments={WHOLE_TEXT}
+            variant="inline"
+          />
         </h2>
         {body === "" ? null : (
           <EventBodyTag
@@ -345,6 +352,7 @@ function EventMessage({ turn, piCard }: { turn: string; piCard: boolean }): Reac
             <MarkdownBody
               markdown={foldable && !expanded ? `${body.slice(0, previewEnd)}…` : body}
               surface="agent-event-words"
+              taskComments={foldable && !expanded ? EMPTY_CUT : WHOLE_TEXT}
               variant="inline"
             />
           </EventBodyTag>

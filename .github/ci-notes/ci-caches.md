@@ -80,7 +80,7 @@ Eight Go families, each one a restore step of ci.yaml's run names, keyed on the 
 architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
 go-daemon (typecheck, text-checks, daemon-go, step-models-chain and pi-legion), go-envoy
-(envoy-go-build and its readme-guard job, listener-server-change, envoy-e2e-local, envoy-session-stall
+(envoy-go-build and its readme-guard job, envoy-e2e-local, envoy-session-stall
 and envoy-refill, the embedder and ask-card jobs of .github/workflows/dispatch-browser.yaml,
 the re-record job of .github/workflows/dispatch-browser-nightly.yaml, and ci-caches.yaml's
 envoy, envoy-darwin-vet and envoy-linux-vet jobs), go-envoy-test
@@ -104,10 +104,10 @@ go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directo
 the GOCACHE of that step's env) and go-envoy-infra (envoy-infra-build and envoy-infra-go, and the
 build job of release-envoy-infra.yaml).
 
-A job restores a family only where its own host go reads one: a run step's go build, run, test or
-vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`),
-such as daemon_test's builds of the Envoy binaries or a go vet target. Bazel compiles a job's own
-Go tests with its own Go SDK and reads no family. Two jobs restore none. plugin-pack's tests run
+A job restores a family only where its own host go reads one: a run step's go build, run, test or vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`), such as a daemon test's host-built `legion` command or a go vet target.
+Bazel compiles a job's own Go tests with its own Go SDK and reads no family.
+Two jobs restore none.
+plugin-pack's tests run
 Oh My Pi, `bun pm pack` and tar; its host go runs `go env` and bazel-test's
 `go tool test2json`, which reads no module and builds the standard library's cmd/test2json into
 an empty build cache in each run, so the job pays for that build rather than for a restore of
@@ -272,9 +272,9 @@ the browser lane's embedder and ask-card, the nightly browser re-record and ci-c
 darwin and linux vets restore it on ubuntu-24.04.
 
 The envoy job builds the three binaries envoy-e2e-local's scripts/e2e-local.sh and
-envoy-session-stall's test/envoy-stack.ts build, and whose packages listener-server-change compiles
-too: the listener, the in-process NATS server's natsd and fixturebuckets, which provisions that
-server with the buckets a listener copies. An -o ending in a separator names a directory, as
+envoy-session-stall's test/envoy-stack.ts build: the listener, the in-process NATS server's natsd
+and fixturebuckets, which provisions that server with the buckets a listener copies. An -o ending
+in a separator names a directory, as
 envoy-stack.ts's build does, so the three main packages build in one command.
 
 On x64, envoy-go-build also reads this family for its paired architecture-check and spec-check build (.github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks).
@@ -342,14 +342,14 @@ fill's build and needed the module cache made writable first.
 
 go-envoy-race holds the race build of every package of the envoy race jobs (`envoy-go-race`,
 `envoy-go-race-api` and `envoy-go-race-docs`), the modules they need, and the plain build of the
-connection sizing program each of those jobs' pg-connection-ceiling.sh step runs
+connection sizing program the Postgres-backed legs' pg-connection-ceiling.sh steps run
 (`go run ./internal/dispatch/store/cmd/connections`). The envoy-race job fills it on
 ubuntu-24.04-arm, the runner of all three jobs, on every push to main, as the other families are
 filled; every leg of the three jobs restores it.
 
 `envoy-go-race-docs` keeps its native `go test -race` run and reads this entry's race objects and modules.
 The other race lanes use Bazel under `--config=race`, whose objects Bazel's caches hold.
-Every leg's native sizing step also reads the sizing program's objects and modules.
+Each Postgres-backed leg's native sizing step also reads the sizing program's objects and modules.
 The `forced-order` unit of `envoy-go-race`
 (`forced_order_test`, `forced_order_linked_test`, `forced_order_v2_15_3_test` and
 `forced_order_v2_10_29_test`) reads the race standard library, reusable objects from the fill's
@@ -944,7 +944,8 @@ GitHub refuses the 6.3 URL often but not every time, so a fetch that GitHub serv
 ### Test-result inputs and execution evidence
 
 The ci configuration reuses a test result whose action inputs match.
-The Go, shell and Bun test macros add `external` to every `no-sandbox` or `requires-network` target, so those tests execute on every invocation.
+The Go, shell and Bun test macros add `external` to `requires-network` and, by default, `no-sandbox` or `local` targets.
+The Go and shell macros and `with_tools_test` can opt out for `no-sandbox` or `local`; the Bun macros cannot.
 This also covers the network-only image-package check, both moves-tool suites, the sessions Bun suite and envoy-client's long suite, whose remote dependencies are not represented by the sandbox.
 `.github/actions/bazel-test` supplies `LEGION_TEST_RUNTIME_ID`, and `.bazelrc` passes it through `--test_env`, so the job's runtime identity is an input of every test action the ci configuration runs.
 The identity is the hash of `.github/ci-images.yaml` and `.github/ci-tools.yaml`, which contain the service images' immutable digests and runtime-tool versions, and of `.bazelrc`'s option lines (`grep -Ev '^[[:space:]]*(#|$)'`), since no test holds that file and an option that changes only how Bazel runs a test (its spawn strategy, its sandbox) is in no other part of the key.
@@ -964,10 +965,10 @@ A part (`bazel/go/defs.bzl#go_test_part`) takes its target's tags unless it give
 So a part whose tests use the service and that gives its own tags still carries `external`, named among them or added by `test_tags` for a `no-sandbox` or `requires-network` tag among them.
 A part of such a target whose own tests use no service gives an empty list, `tags = []`, so that its result may still be reused.
 A test whose target starts its servers itself is eligible for reuse on the terms of every other test: its target names them in `services` (`bazel/go/services.bzl`), its action starts them from the pinned binaries in its runfiles and stops them, and it runs under linux-sandbox with `block-network` ([The sandbox](#the-sandbox)), so it reaches no server and no address outside its declared inputs.
-Such a target reads no job's server: one that names `job_services` keeps `external` (`bazel/go/defs.bzl#service_test_tags`), and so does one tagged `no-sandbox` or `requires-network`.
+Such a target reads no job's server: one that names `job_services` keeps `external` (`bazel/go/defs.bzl#service_test_tags`), and so does one tagged `requires-network`; one tagged `no-sandbox` or `local` keeps it unless it opts into caching with every input declared and any services target-owned.
 Neither a test's duration nor a comparison of its own results is a condition of its eligibility.
-The daily run with no cache on `main` runs every target and fails naming each one whose result differs from the cached one: it watches the whole set, and no target waits on a comparison of its own results.
-No test of a server drops `external` before that daily run has run once on `main`; after it, a target moves by naming its `services` and deleting its `no-sandbox` and `requires-network` tags.
+A daily uncached comparison is being added in its own pull request; it will run every target and name each result that differs from the cached one.
+A server test drops `external` as soon as its target starts its own servers inside its action and reads nothing else, by naming its `services` and deleting its `no-sandbox` and `requires-network` tags.
 `no-sandbox` alone exempts no test for good: a test that reads files outside its runfiles declares them instead, and only a test whose purpose is to observe something outside the tree, a live service or the runner itself, keeps `external`.
 
 The additional service-input contract uses three variables, each `v1:sha256:<64 lowercase hex>`.
@@ -1007,13 +1008,14 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
 Service JSON must be well-formed Unicode: invalid UTF-8 and unpaired UTF-16 surrogate escapes are refused before decoding can replace them.
 
 These keys invalidate inputs but confer no cache eligibility.
-The `cacheable` argument of the Go macros and shell `harness_test` and `step_test` macros is a per-target opt-out of the `external` that `no-sandbox` or `local` adds, for a target that runs outside the sandbox and still declares every file it reads, and no current target uses it.
-It never lifts the `external` of a target that reads the network (`requires-network`) or a job's server (`job_services`, which a part of such a target takes too): such a test is never served from the cache.
+The `cacheable` argument of the Go macros, shell `harness_test` and `step_test`, and `with_tools_test` opts a target out of the `external` that `no-sandbox` or `local` adds; the full-lane and pull-request browser shards use it.
+It never lifts the `external` of a target that reads the network (`requires-network`) or a job's server (`job_services`, which a part of such a target takes too).
 A test of a job's server keeps `external` until its target starts that server itself.
 The URLs of the job's servers reach a test only through its macro, which adds them to its `env_inherit`: every one to an `external` target, and to a Go service owner those of its `job_services` alone (`bazel/go/services.bzl#JOB_URLS`); a `harness_test` service owner, always `block-network`, takes none. `go_test`, `go_test_part`, `harness_test`, `step_test`, `job_steps_test`, `bun_test` and `bun_script_test` all do so, and neither `.bazelrc` nor a configuration's flags in `.github/ci/configurations.json` pass them to a test, so a target whose result may be reused reads none.
 
 The BEP artifact retains reused logs but records their provenance in `test-results.jsonl`.
 Only results with neither `cachedLocally` nor `executionInfo.cachedRemotely` become this run's Go execution events.
+A Go result is a `go_test`'s, or a `service_test`'s whose own `<name>_inner` is a `go_test`; the leg's `go-targets.txt` lists those labels, and a shell `service_test` is not among them.
 The CPU wrapper is not executed on a cache hit, and its old CPU evidence is not replayed.
 `docs/testing/which-tests-a-ci-job-ran.md` explains the distinction.
 A reused result keeps its undeclared outputs: on a local hit and on a disk-cache hit in a new output base, Bazel 8.9.0 lists `test.outputs/<file>` among the result's `testActionOutput` and writes it under the target's testlogs directory, so the pack targets' tarballs are under `test.outputs` whether the result ran or was reused.

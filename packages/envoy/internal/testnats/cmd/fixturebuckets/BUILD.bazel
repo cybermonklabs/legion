@@ -18,6 +18,21 @@ go_binary(
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
+# keep
+go_binary(
+    name = "fixturebuckets_test_plain",
+    basename = "fixturebuckets",
+    embed = [":fixturebuckets_lib"],
+    race = "off",
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/daemon/internal/testbuild:__pkg__",
+        "//packages/daemon/internal/testenvoy:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
+)
+
 go_test(
     name = "fixturebuckets_test",
     srcs = ["main_test.go"],
