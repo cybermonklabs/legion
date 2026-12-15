@@ -774,7 +774,10 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		}
 		return e.tellOwnersAcceptance(ctx, tx, s, pull, func(at Standing) string { return startTaskOf(begun, s.issue, at) })
 	}
-	waits, err := e.waitForAgent(ctx, tx, &s, role)
+	if begun.AgentWaitEffect > 0 {
+		return e.awaitAgent(ctx, tx, s, begun)
+	}
+	waits, err := e.waitForAgent(ctx, tx, &s, role, marks.owedEffect != 0)
 	if err != nil {
 		return err
 	}
@@ -838,12 +841,15 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 }
 
 // waitForAgent says whether the step at the place of s's task waits for its agent rather than
-// starts. Both the logical agent and the actual claim must be free, and no step of another task may
-// wait for either from earlier: a step the record holds waiting for it (record.Store.AgentWaiters),
-// or a busy start of the same fact that the fact's settle hands the workflow core (handOff). It
-// writes no wait: the core holds it (awaitAgent). A step that starts ends the wait its row records,
-// and any busy start of it this fact still holds.
-func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role) (bool, error) {
+// starts. Both the logical agent and the actual claim must be free, and, for a start the workflow
+// core did not owe (decided false), no step of another task may wait for either from earlier: a step
+// the record holds waiting for it (record.Store.AgentWaiters), or a busy start of the same fact that
+// the fact's settle hands the core (handOff). The core's owed start was decided on the core's own
+// queue of the agent's waits (its agentBusy, agent_available), which the engine does not judge
+// again: only an agent that turned busy since then holds it. It writes no wait: the core holds it
+// (awaitAgent). A step that starts ends the wait its row records, and any busy start of it this
+// fact still holds.
+func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role, decided bool) (bool, error) {
 	issue, w := s.issue, &s.walk
 	agents, ok := stepAgentsAt(*w)
 	if !ok {
@@ -872,7 +878,7 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 	}
 	holder, busy := agentBusyIn(running, on, s.plan, agents, w.Task)
 	behind, first := "", false
-	if !busy {
+	if !busy && !decided {
 		waiters, err := e.store.AgentWaiters(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return false, err
@@ -1360,7 +1366,7 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 	if held, err := e.HoldPromotedStart(ctx, tx, s, role, task, pull.snapshot(), carriedSlot, readmission); err != nil || held {
 		return held, err
 	}
-	waits, err := e.waitForAgent(ctx, tx, &s, role)
+	waits, err := e.waitForAgent(ctx, tx, &s, role, false)
 	if err != nil {
 		return false, err
 	}

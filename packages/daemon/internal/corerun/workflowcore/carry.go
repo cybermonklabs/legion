@@ -178,7 +178,7 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 	}
 	s := start{subject: subject, owe: f, on: on, identity: identity, enters: claimMove(ctx, o.Task, o.Place), release: claimRelease(ctx, o.Task, o.Place),
 		waited: o.FromAgentWait}
-	if !s.waited {
+	if !s.waited && !s.release {
 		reported := on
 		if o.Failed.Input != "" {
 			if reported, err = c.owedOn(ctx, tx, subject, o.Failed.Task, o.Failed.Place); err != nil {
