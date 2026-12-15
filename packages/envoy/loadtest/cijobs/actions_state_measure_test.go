@@ -280,35 +280,6 @@ func (w *recordedWorld) historyRuns() []historyRun {
 	return runs
 }
 
-// recordsOf is a directory of the records of the runs created in [from, to) alone, the world the
-// test collects, so that no run list the records answer names a run the fake GitHub lacks.
-func recordsOf(t *testing.T, records string, from, to time.Time) string {
-	t.Helper()
-	view := t.TempDir()
-	repos, err := os.ReadDir(records)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, repo := range repos {
-		for day := from; day.Before(to); day = day.AddDate(0, 0, 1) {
-			held, err := filepath.Abs(filepath.Join(records, repo.Name(), day.Format(time.DateOnly)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := os.Stat(held); err != nil {
-				continue
-			}
-			if err := os.MkdirAll(filepath.Join(view, repo.Name()), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(held, filepath.Join(view, repo.Name(), day.Format(time.DateOnly))); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	return view
-}
-
 // TestActionsStateRequestCountsOnARecordedDirectory prints the collection's GitHub requests by
 // purpose over the world an Actions-history directory records: without the directory, with it,
 // and with it and its records. It reads the fixture, with records written from its world, or the
@@ -333,8 +304,6 @@ func TestActionsStateRequestCountsOnARecordedDirectory(t *testing.T) {
 	if records == "" {
 		records = t.TempDir()
 		writeRecords(t, records, w.reply, w.historyRuns())
-	} else {
-		records = recordsOf(t, records, from, end)
 	}
 	w.records = records
 	columns := []struct {
