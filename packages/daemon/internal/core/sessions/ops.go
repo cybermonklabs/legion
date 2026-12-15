@@ -265,12 +265,6 @@ func (st *stepping) opStep(i int) {
 			st.s.Issues[i].Op.Phase = PhaseReleasing
 			st.emitPhase(i)
 		}
-	case PhaseReleased:
-		// A closed issue gets no admission, so a wanted agent of it ends the park through a restore.
-		if is.Status == Closed && st.agentsOf(is.Key, st.wanted) {
-			st.s.Issues[i].Op.Phase = PhaseRestoring
-			st.emitPhase(i)
-		}
 	}
 }
 

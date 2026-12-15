@@ -41,6 +41,7 @@ go_test(
         "waits_test.go",
         "wake_stopped_task_test.go",
         "wake_task_id_test.go",
+        "workflow_only_test.go",
     ],
     embed = [":sessions"],
     deps = [

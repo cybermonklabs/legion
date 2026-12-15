@@ -64,7 +64,9 @@ func waitSequences() []sequence {
 	pausedWaiting := implFacts(1, func(f *Facts) {
 		f.Ready, f.Recipient, f.Blocked, f.Waiting = true, false, BlockedPaused, true
 	})
-	closedCheck := implFacts(1, func(f *Facts) { f.Ready, f.Sendable, f.Recipient = true, true, false })
+	// closedCheck is checkOnly's facts once its issue is closed: a closed issue's check wants no
+	// session, so its busy agent is not sendable.
+	closedCheck := implFacts(1, func(f *Facts) { f.Ready, f.Recipient = true, false })
 	return []sequence{
 		seq("a declared wait opens its obligation owed to the issue's first owner until its time, and wait_ended closes it with its cause",
 			"wait_ended removes the wait and closes nothing",
