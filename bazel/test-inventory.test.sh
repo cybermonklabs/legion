@@ -224,11 +224,11 @@ echo "timed service chain"
     "$(set_attr service '"stringValue":"//pkg:service_test_service"')" \
     "$(set_attr data '"stringListValue":["//pkg:service_test_service","//pkg:service_test_inner"]')"
   rule //pkg:service_test_service service_test \
-    "$(set_attr tags '"stringListValue":["manual"]')" \
+    "$(set_attr tags '"stringListValue":["ci-service-inner","manual"]')" \
     "$(set_attr test '"stringValue":"//pkg:service_test_run"')" \
     "$(set_attr data '"stringListValue":["//pkg:service_test_inner"]')"
   rule //pkg:service_test_run sh_test \
-    "$(set_attr tags '"stringListValue":["manual"]')" \
+    "$(set_attr tags '"stringListValue":["ci-service-inner","manual"]')" \
     "$(set_attr data '"stringListValue":["//pkg:service_test_inner"]')"
   rule //pkg:service_test_inner go_test \
     "$(set_attr tags '"stringListValue":["ci-inner","manual"]')"
@@ -244,12 +244,12 @@ echo "timed service inherits the inner's environment from the service"
     "$(set_attr service '"stringValue":"//pkg:env_test_service"')" \
     "$(set_attr data '"stringListValue":["//pkg:env_test_service","//pkg:env_test_inner"]')"
   rule //pkg:env_test_service service_test \
-    "$(set_attr tags '"stringListValue":["manual"]')" \
+    "$(set_attr tags '"stringListValue":["ci-service-inner","manual"]')" \
     "$(set_attr test '"stringValue":"//pkg:env_test_run"')" \
     "$(set_attr data '"stringListValue":["//pkg:env_test_inner"]')" \
     "$(set_attr env '"stringDictValue":[{"key":"MODE","value":"ci"}]')"
   rule //pkg:env_test_run sh_test \
-    "$(set_attr tags '"stringListValue":["manual"]')" \
+    "$(set_attr tags '"stringListValue":["ci-service-inner","manual"]')" \
     "$(set_attr data '"stringListValue":["//pkg:env_test_inner"]')"
   rule //pkg:env_test_inner go_test \
     "$(set_attr tags '"stringListValue":["ci-inner","manual"]')" \
@@ -262,11 +262,11 @@ check "the service carries the environment" "$(is "$(cat "$work/service_env.stat
     "$(set_attr service '"stringValue":"//pkg:env_test_service"')" \
     "$(set_attr data '"stringListValue":["//pkg:env_test_service","//pkg:env_test_inner"]')"
   rule //pkg:env_test_service service_test \
-    "$(set_attr tags '"stringListValue":["manual"]')" \
+    "$(set_attr tags '"stringListValue":["ci-service-inner","manual"]')" \
     "$(set_attr test '"stringValue":"//pkg:env_test_run"')" \
     "$(set_attr data '"stringListValue":["//pkg:env_test_inner"]')"
   rule //pkg:env_test_run sh_test \
-    "$(set_attr tags '"stringListValue":["manual"]')" \
+    "$(set_attr tags '"stringListValue":["ci-service-inner","manual"]')" \
     "$(set_attr data '"stringListValue":["//pkg:env_test_inner"]')"
   rule //pkg:env_test_inner go_test \
     "$(set_attr tags '"stringListValue":["ci-inner","manual"]')" \
@@ -282,13 +282,42 @@ echo "untimed service chain"
     "$(set_attr test '"stringValue":"//pkg:service_test_run"')" \
     "$(set_attr data '"stringListValue":["//pkg:service_test_inner"]')"
   rule //pkg:service_test_run sh_test \
-    "$(set_attr tags '"stringListValue":["manual"]')" \
+    "$(set_attr tags '"stringListValue":["ci-service-inner","manual"]')" \
     "$(set_attr data '"stringListValue":["//pkg:service_test_inner"]')"
   rule //pkg:service_test_inner go_test \
     "$(set_attr tags '"stringListValue":["ci-inner","manual"]')"
 } > "$(case_dir service_untimed)/rules.jsonl"
 run service_untimed
 check "a service wrapper's internal runner is accepted" "$(is "$(cat "$work/service_untimed.status")" 0)"
+
+echo "a service wrapper's runner without ci-service-inner"
+# As //tools/testservices/porttaker:port_hold_check was: the test of a rules_itest service_test,
+# tagged manual alone, which the legs would select and run without the environment its
+# service_test gives it.
+{
+  rule //pkg:port_hold_test service_test \
+    "$(set_attr test '"stringValue":"//pkg:port_hold_check"')"
+  rule //pkg:port_hold_check sh_test \
+    "$(set_attr tags '"stringListValue":["manual"]')"
+} > "$(case_dir service_runner_selectable)/rules.jsonl"
+run service_runner_selectable
+check "it fails" "$(is "$(cat "$work/service_runner_selectable.status")" 1)"
+check "it names the runner and its wrapper" \
+  "$(contains "$(cat "$work/service_runner_selectable.out")" "::error:://pkg:port_hold_check is the test of the service wrapper //pkg:port_hold_test but is not tagged ci-service-inner")"
+{
+  rule //pkg:slow_test timed_service_test \
+    "$(set_attr service '"stringValue":"//pkg:slow_test_service"')" \
+    "$(set_attr data '"stringListValue":["//pkg:slow_test_service"]')"
+  rule //pkg:slow_test_service service_test \
+    "$(set_attr tags '"stringListValue":["manual"]')" \
+    "$(set_attr test '"stringValue":"//pkg:slow_test_run"')"
+  rule //pkg:slow_test_run sh_test \
+    "$(set_attr tags '"stringListValue":["ci-service-inner","manual"]')"
+} > "$(case_dir timed_service_selectable)/rules.jsonl"
+run timed_service_selectable
+check "a timed wrapper's service without ci-service-inner fails too" "$(is "$(cat "$work/timed_service_selectable.status")" 1)"
+check "it names the service and its wrapper" \
+  "$(contains "$(cat "$work/timed_service_selectable.out")" "::error:://pkg:slow_test_service is the service of the timed service wrapper //pkg:slow_test but is not tagged ci-service-inner")"
 
 echo "manual target in data is not a service just by name"
 {

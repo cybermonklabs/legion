@@ -39,7 +39,11 @@
 # (--target_pattern_file), which manual does not stop, so an inner tagged manual alone would run
 # apart from its wrapper as well as in it. It fails naming the inner and the tests that hold it.
 # The query also reads service and test links to distinguish those intermediates from manual tests
-# leaked through data, and reads the service's environment for a timed service wrapper.
+# leaked through data, and reads the service's environment for a timed service wrapper. The test a
+# service_test names in `test`, and the service a timed_service_test names in `service`, must be
+# tagged ci-service-inner, as bazel/go/defs.bzl and bazel/sh/defs.bzl tag them: the legs select
+# every test but ci-inner and ci-service-inner ones, so one without it would run alone, without the
+# environment and servers its wrapper gives it. Each such test fails naming it and its wrapper.
 #
 # Then it checks what the graph must hold for bazel-diff, which picks each run's tests, to reach a
 # Bun or Go test when a lock file it reads but names in no rule of its own changes:
@@ -228,7 +232,7 @@ WRAPPER_ATTRS=tags,target_compatible_with,env,env_inherit,args,data,size,timeout
 
 # Also read service owners and their manual service/runner tests: service_test names its runner in
 # test, and timed_service_test names its service in service. Those edges are not data edges.
-wrappers_query='let t = tests(//...) in let inners = attr(tags, "\bci-inner\b", $t) + (attr(tags, "\bmanual\b", $t) intersect (labels(data, $t) + labels(test, kind("^service_test rule$", $t)) + labels(service, kind("^timed_service_test rule$", $t)))) in $inners + rdeps($t, $inners, 1)'
+wrappers_query='let t = tests(//...) in let inners = attr(tags, "\bci-inner\b", $t) + (attr(tags, "\bmanual\b", $t) intersect labels(data, $t)) + labels(test, kind("^service_test rule$", $t)) + labels(service, kind("^timed_service_test rule$", $t)) in $inners + rdeps($t, $inners, 1)'
 if ! "$bazel" query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations \
   "--proto:output_rule_attrs=$WRAPPER_ATTRS,test,service" "$wrappers_query" > "$scratch/wrappers.jsonl" 2> "$scratch/query.err"; then
   echo "::error::bazel query '$wrappers_query' failed, so this check cannot say how the wrappers hold their inner tests:" >&2
@@ -261,6 +265,14 @@ def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
                 ((.attrs.service.values // []) | index($held.name) != null)) | not)] as $holders
    | select($holders | length > 0)
    | "\($held.name) is tagged manual but not ci-inner, and \([$holders[].name] | join(", ")) holds it in its data: the legs select every test not tagged ci-inner and run it by its label, which manual does not stop, so it runs apart from that test too; tag it ci-inner as well"),
+  ($rules[] | select(.class == "service_test") | . as $wrapper | (.attrs.test.values // [])[] as $run
+   | [$rules[] | select(.name == $run)][0] as $runner
+   | select($runner != null and ($runner | tagged("ci-service-inner") | not))
+   | "\($run) is the test of the service wrapper \($wrapper.name) but is not tagged ci-service-inner: the legs select every test not tagged ci-inner or ci-service-inner and run it by its label, so it would run without the environment and servers \($wrapper.name) gives it; tag it ci-service-inner and manual"),
+  ($rules[] | select(.class == "timed_service_test") | . as $wrapper | (.attrs.service.values // [])[] as $svc
+   | [$rules[] | select(.name == $svc)][0] as $service
+   | select($service != null and ($service | tagged("ci-service-inner") | not))
+   | "\($svc) is the service of the timed service wrapper \($wrapper.name) but is not tagged ci-service-inner: the legs select every test not tagged ci-inner or ci-service-inner and run it by its label, so it would run outside the deadline \($wrapper.name) gives it; tag it ci-service-inner and manual"),
   ($rules[] | select(tagged("ci-inner")) | . as $inner
   | [$outer[] | select((.attrs.data.values // []) | any(.[]; . == $inner.name))] as $wrappers
   | (if tagged("manual") then empty else
