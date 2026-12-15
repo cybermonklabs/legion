@@ -4,6 +4,9 @@ create table merge_bot_queue_actions (
     id bigint generated always as identity primary key,
     repo text not null,
     staging uuid not null,
+    -- GitHub PullRequest.number is a signed 32-bit GraphQL Int.
+    -- https://docs.github.com/en/graphql/reference/other#int
+    -- squawk-ignore prefer-bigint-over-int
     number integer not null,
     head text not null,
     action text not null check (action in ('enqueue', 'dequeue', 'removed')),

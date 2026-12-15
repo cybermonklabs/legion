@@ -581,7 +581,7 @@ func (b *treePass) revokeTreeCheck(ctx context.Context, c TreeCheck) error {
 	failed := make(map[int64]bool, len(runs))
 	for _, run := range runs {
 		ids = append(ids, run.ID)
-		failed[run.ID] = run.Status == "completed" && run.Conclusion == "failure"
+		failed[run.ID] = run.Status == "completed" && cievidence.Conclusion(run.Conclusion).IsExactFailure()
 	}
 	slices.Sort(ids)
 	for _, id := range slices.Compact(ids) {
