@@ -62,13 +62,17 @@ func settleStart(s State, at core.Time, starting StartPlace) (State, []Effect) {
 // still holds for a run it ends, before that run's end_step, since the run the task was owed for is
 // over; it opens and closes none.
 func (st *stepping) endOverRuns(starting *StartPlace) {
+	// Effects already written before this pass: an end_step among them is a move's, so a run it
+	// names is one a move already ended. The end_steps this pass writes come after, and are not read
+	// here, so a second over run of the same task and place is still ended.
+	settled := len(st.effects)
 	var open []OpenRun
 	for _, r := range st.s.OpenRuns {
 		if !runOver(st.s, r, starting) {
 			open = append(open, r)
 			continue
 		}
-		if st.endedInStep(r) {
+		if st.endedInStep(r, settled) {
 			continue
 		}
 		if r.Entry > 0 {
@@ -131,11 +135,12 @@ func stepStanding(t Task) (int64, bool) {
 	return t.At, true
 }
 
-// endedInStep says whether a move of this step already ended r: an end_step of r's task and place,
+// endedInStep says whether a move of this step already ended r: an end_step of r's task and place
+// among settled, the effects written before endOverRuns began (a move's ends, not this pass's own),
 // which a move writes only for a run of the issue's own generation.
-func (st *stepping) endedInStep(r OpenRun) bool {
-	return r.Generation == st.s.Generation && slices.ContainsFunc(st.effects, func(e Effect) bool {
-		return e.Kind == EffectEndStep && e.Step.Generation == 0 && e.Step.Task == r.Task && e.Step.Place == r.Place
+func (st *stepping) endedInStep(r OpenRun, settled int) bool {
+	return r.Generation == st.s.Generation && slices.ContainsFunc(st.effects[:settled], func(e Effect) bool {
+		return e.Kind == EffectEndStep && e.Step.Task == r.Task && e.Step.Place == r.Place
 	})
 }
 
