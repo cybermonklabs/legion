@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -336,6 +337,74 @@ func TestIntakeWritesTheDeployedEvent(t *testing.T) {
 	requireDeployedEvent(t, ctx, pool, deployedIssue, "acme/widgets", 501, 900, "2024-01-01T02:10:00Z")
 	if at := deployedEventAt(t, ctx, pool, "acme/widgets", 501); at == nil {
 		t.Fatal("the intake left the marker unset")
+	}
+}
+
+// TestARepeatedDeliveryOfAProvedRunReadsNoJobs: the intake stores concluded deploy run 900's jobs
+// from a whole listing of its attempt, which proves them (upsertRunJobs). A repeated delivery of
+// the run at that attempt reads the run but not its jobs. A delivery of the run while it carries an
+// unfetchable mark reads its jobs, which clears the mark, and once a job row changes the next
+// delivery reads the jobs again. It fails where each delivery of a concluded run reads its jobs,
+// and where a marked run or a changed row is taken as proved.
+func TestARepeatedDeliveryOfAProvedRunReadsNoJobs(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	var listings atomic.Int32
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/actions/runs/900", func(w http.ResponseWriter, r *http.Request) {
+		run := shippedRun(900)
+		run["run_attempt"] = 1
+		mustEncode(t, w, run)
+	})
+	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", func(w http.ResponseWriter, r *http.Request) {
+		if page := r.URL.Query().Get("page"); page != "" && page != "1" {
+			mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []any{}})
+			return
+		}
+		listings.Add(1)
+		jobs := shippedRunJobs()
+		jobs["total_count"] = 1
+		jobs["jobs"].([]map[string]any)[0]["run_attempt"] = 1
+		mustEncode(t, w, jobs)
+	})
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+	envelope, err := json.Marshal(map[string]string{
+		"kind": "workflow", "action": "completed", "repo": "acme/widgets",
+		"path": settings.DeployWorkflowPath, "run_id": "900",
+	})
+	if err != nil {
+		t.Fatalf("encode the envelope: %v", err)
+	}
+	deliver := func(step string) int32 {
+		t.Helper()
+		before := listings.Load()
+		if handled, err := intake.route(ctx, &settings, &contracts.Envelope{Payload: string(envelope)}); err != nil || !handled {
+			t.Fatalf("route the %s delivery = (%v, %v), want handled without error", step, handled, err)
+		}
+		return listings.Load() - before
+	}
+
+	if got := deliver("first"); got != 1 {
+		t.Fatalf("the first delivery of run 900 concluded read its jobs %d times, want once", got)
+	}
+	if got := deliver("repeated"); got != 0 {
+		t.Fatalf("the repeated delivery of run 900 at its proved attempt read its jobs %d times, want none", got)
+	}
+	if _, err := pool.Exec(ctx, `update delivery_runs set jobs_unfetchable_at = now(), jobs_unfetchable_reason = 'test' where repo = 'acme/widgets' and run_id = 900`); err != nil {
+		t.Fatalf("mark run 900's jobs unfetchable: %v", err)
+	}
+	if got := deliver("marked"); got != 1 {
+		t.Fatalf("the delivery of run 900 carrying an unfetchable mark read its jobs %d times, want once", got)
+	}
+	if marked, err := RunJobsUnfetchable(ctx, pool, "acme/widgets", 900); err != nil || marked {
+		t.Fatalf("run 900 after the marked delivery's listing is marked unfetchable %v (err %v), want the mark cleared", marked, err)
+	}
+	if _, err := pool.Exec(ctx, `update delivery_run_jobs set conclusion = 'failure' where repo = 'acme/widgets' and run_id = 900`); err != nil {
+		t.Fatalf("change run 900's job row: %v", err)
+	}
+	if got := deliver("after a job row changed"); got != 1 {
+		t.Fatalf("the delivery after run 900's job row changed read its jobs %d times, want once: the rows no longer have the proved digest", got)
 	}
 }
 

@@ -70,9 +70,9 @@ func readGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Clie
 // client's generic one, for a list whose page can be larger and whose caller decodes only part of
 // it (commitPageLimit), and that its caller pages by whether each page came back full. Each try is
 // conditional on the ETag of the answer GitHub last gave that page under the token's installation,
-// so a page that has not changed comes back as that answer at no cost to the rate limit
-// (githubapp.Client.ReadRevalidatingWithin). Its waits between tries are on waits, as
-// readGitHubPage's are.
+// so a page that has not changed comes back as that answer at no cost to the rate limit while one
+// installation token lasts in this process (githubapp.Client.ReadRevalidatingWithin). Its waits
+// between tries are on waits, as readGitHubPage's are.
 func readGitHubPageWithin(ctx context.Context, waits pageClock, client *githubapp.Client, token, path string, limit int64) ([]byte, int, http.Header, error) {
 	return askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
 		return client.ReadRevalidatingWithin(asked, token, path, limit)

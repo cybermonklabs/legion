@@ -810,8 +810,6 @@ func (i *Importer) project(
 		return model.ArchitectureSource{}, err
 	}
 
-	// A push's import of the branch it named, at the head the newest push named, also stamps its
-	// cover (ListEnabled, touch).
 	updated, err := ScanSource(tx.QueryRow(ctx, `
 		update architecture_sources
 		set last_sync_at = now(), last_commit = $3, last_error = null, last_tree_sha = $4,

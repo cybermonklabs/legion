@@ -825,10 +825,12 @@ func (d *intakeDelivery) mayAnswer() bool {
 // same payload string again for its kind and its fields -- so a pull request's or a push's message
 // pays one extra JSON parse, which is what the copy rule costs. A pull request is keyed by its
 // subject's repository and number. A push of a branch is keyed by its subject's repository alone,
-// `push <owner>/<repo>`: its handler is the importer's one read of that repository's sources,
-// which returns without waiting for an import (PushImports), so the pushes of one repository,
-// handled in delivery order, wait for one another for that read alone. A workflow run's subject
-// names its file and not its run, so its key is its payload's repo and run_id.
+// `push <owner>/<repo>`: its handler is the importer's one locked write of that repository's
+// sources (Importer.Pushed), which can wait for an import transaction that holds those rows and
+// returns without waiting for the import the push starts (PushImports); a write that fails hands the
+// push back, up to headWriteMaxDeliveries times. So the pushes of one repository, handled in
+// delivery order, wait for one another for that write alone. A workflow run's subject names its
+// file and not its run, so its key is its payload's repo and run_id.
 //
 // A message this cannot judge is wanted rather than dropped on a comparison that could not be
 // made, and a pull request or a workflow run keeps the key it had before the rule. The canonical

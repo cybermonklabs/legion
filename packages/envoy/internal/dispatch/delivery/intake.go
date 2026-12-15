@@ -616,8 +616,6 @@ func consumerGenerationMetadata() map[string]string {
 // made, and nothing else calls deliver.
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
-	// An unstored event gets a delayed hand-back instead of an acknowledgement.
-	// Temporary failures to persist a pending read use a longer delay on each retry.
 	notStored, redeliverAfter := false, in.tuning.headWriteRedeliverAfter
 	defer func() {
 		if handling.Err() != nil {
@@ -1041,12 +1039,14 @@ func liveIntakeWindow() TimeWindow {
 // arbitrary envelope naming any repo/run_id/conclusion/timing, and this is the one place a forged
 // value could otherwise rewrite a real run's stored facts. The read (readDeliveryRun) writes a run
 // row whatever its current state (so an in-progress run appears before it concludes, per
-// CONTRACT.md), and its jobs only once GitHub reports the run concluded. It runs under readOwing:
-// a read that does not finish, the jobs' included, or whose answer is behind what this envelope or
-// the read already owed reported of the run (an earlier attempt, or running after a `completed`
-// envelope), is owed to the reconcile's repair before the envelope is acknowledged, since no listing
-// of the reconcile names a run created before its window, and an owe that cannot be written hands
-// the envelope back. It reports whether it stored the run, with or without its jobs.
+// CONTRACT.md), and its jobs only once GitHub reports the run concluded, and not where the final
+// listing of the attempt GitHub names still stands (runJobsProved), as on a repeated delivery of
+// the run. It runs under readOwing: a read that does not finish, the jobs' included, or whose
+// answer is behind what this envelope or the read already owed reported of the run (an earlier
+// attempt, or running after a `completed` envelope), is owed to the reconcile's repair before the
+// envelope is acknowledged, since no listing of the reconcile names a run created before its
+// window, and an owe that cannot be written hands the envelope back. It reports whether it stored
+// the run, with or without its jobs.
 func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (wrote bool, err error) {
 	if payload["kind"] != "workflow" {
 		return false, nil

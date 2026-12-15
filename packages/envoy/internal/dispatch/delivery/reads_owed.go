@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -446,7 +447,8 @@ func mergeStoredAs(ctx context.Context, pool *store.Pool, repo string, number in
 
 // readDeliveryRun reads run runID of repoFull (owner/repo) from GitHub and stores it as a run of
 // kind, and, once GitHub reports it concluded, its jobs under production's rule, recording the final
-// listing of its attempt where the listing is one (finalListingAttempt). Every stored field comes
+// listing of its attempt where the listing is one (finalListingAttempt); where that final listing
+// of the attempt GitHub names still stands (runJobsProved), it reads no jobs. Every stored field comes
 // from GitHub's answer, never from an envelope, which any Envoy /v1 bearer can publish. need is what
 // the envelopes reported of the run, the attempt they named and whether they reported it completed.
 // An answer behind it (runObligation.metBy) leaves the read owed (OwedReadBehind), since that fact
@@ -490,6 +492,11 @@ func readDeliveryRun(ctx context.Context, waits pageClock, pool *store.Pool, git
 			runID, repoFull, attemptText(storedAttempt), storedCompleted, attemptText(need.attempt), need.completed, attemptText(fetched.RunAttempt), fetched.Status)
 	}
 	if fetched.CompletedAt == nil {
+		return true, "", nil
+	}
+	if proved, err := runJobsProved(ctx, pool, repoFull, fetched, production); err != nil {
+		slog.Warn("dispatch delivery: read whether a run's jobs are proved; reading them", "repo", repoFull, "run_id", runID, "error", err)
+	} else if proved {
 		return true, "", nil
 	}
 	fetchedJobs, whole, err := listWorkflowRunJobs(ctx, waits, github, owner, repo, runID)
