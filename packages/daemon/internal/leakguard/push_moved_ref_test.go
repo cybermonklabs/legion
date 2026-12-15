@@ -94,18 +94,19 @@ func TestPushRefMovedDuringSharedCheck(t *testing.T) {
 // the checked object clears; a deletion is not read, even outside a repository; a full or
 // abbreviated object name clears, the full one beside a refs/<object name> ref at another commit,
 // which git's push does not match; a name a branch and a remote-tracking ref match, a strong and a
-// weak match, reads the branch, the one git's push sends, and clears; and a branch's full name,
-// which git names to the hook, clears beside a ref whose name is that full name under refs/,
-// refs/tags/ or refs/heads/, since git's native transport sends the branch's object and a remote
-// helper refuses such a push itself, while the branch moved is refused. Each source the reread
-// refuses as a setup failure names the source and its cause: a ref that no longer exists, which no
-// ref matches and which names no object, by the object read that failed; a name two strong refs
-// match and a name two weak ones match, which git's push refuses as ambiguous, by the words that
-// the source matches more than one ref. The two weak matches are refs/remotes/pair and
-// refs/remotes/pair/HEAD, which no ref update makes together, since the one's name is a directory
-// of the other's, but which git reads from a packed-refs file that holds both
-// (fixturegit.PackTwoWeakRefs). A git that does not read that file, as with the reftable ref
-// store, matches no ref to that name, and the cause tells that refusal from the ambiguity.
+// weak match, reads the branch, the one git's push sends, and clears; and a full name git names to
+// the hook, a branch's, a tag's or a remote-tracking ref's, clears beside a ref at another commit
+// whose name is that full name under refs/, refs/tags/ or refs/heads/, since git's native transport
+// sends the named ref's object and a remote helper refuses such a push itself, while the branch
+// moved is refused. Each source the reread refuses as a setup failure names the source and its
+// cause: a ref that no longer exists, which no ref matches and which names no object, by the
+// object read that failed; a name two strong refs match and a name two weak ones match, which
+// git's push refuses as ambiguous, by the words that the source matches more than one ref. The two
+// weak matches are refs/remotes/pair and refs/remotes/pair/HEAD, which no ref update makes
+// together, since the one's name is a directory of the other's, but which git reads from a
+// packed-refs file that holds both (fixturegit.PackTwoWeakRefs). A git that does not read that
+// file, as with the reftable ref store, matches no ref to that name, and the cause tells that
+// refusal from the ambiguity.
 func TestPushRereadsEachSourceShape(t *testing.T) {
 	repo := t.TempDir()
 	git := fixturegit.Isolated(t, t.TempDir())
@@ -119,8 +120,11 @@ func TestPushRereadsEachSourceShape(t *testing.T) {
 	git.Run(repo, "git", "update-ref", "refs/tags/twice", sha)
 	git.Run(repo, "git", "update-ref", "refs/heads/both", sha)
 	git.Run(repo, "git", "update-ref", "refs/remotes/both", other)
-	for _, ref := range []string{"refs/heads/a", "refs/heads/refs/heads/a", "refs/heads/b", "refs/tags/refs/heads/b", "refs/heads/c", "refs/refs/heads/c"} {
+	for _, ref := range []string{"refs/heads/a", "refs/heads/b", "refs/heads/c", "refs/tags/d", "refs/remotes/o/e"} {
 		git.Run(repo, "git", "update-ref", ref, sha)
+	}
+	for _, ref := range []string{"refs/heads/refs/heads/a", "refs/tags/refs/heads/b", "refs/refs/heads/c", "refs/tags/refs/tags/d", "refs/heads/refs/remotes/o/e"} {
+		git.Run(repo, "git", "update-ref", ref, other)
 	}
 	fixturegit.PackTwoWeakRefs(t, repo, "pair", sha, sha)
 	guard := New(Options{Check: leakguardtest.Write(t, t.TempDir(), passes), Env: fixtureenv.Isolated(t.TempDir())})
@@ -140,9 +144,11 @@ func TestPushRereadsEachSourceShape(t *testing.T) {
 		{"missing ref", "refs/heads/missing", sha, "git rev-parse exited 1", false, false},
 		{"name two strong refs match", "twice", sha, "the source matches more than one ref", false, false},
 		{"name two weak refs match", "pair", sha, "the source matches more than one ref", false, false},
-		{"a branch's full name beside refs/heads/<that name>", "refs/heads/a", sha, "", false, false},
-		{"a branch's full name beside refs/tags/<that name>", "refs/heads/b", sha, "", false, false},
-		{"a branch's full name beside refs/<that name>", "refs/heads/c", sha, "", false, false},
+		{"a branch's full name beside refs/heads/<that name> at another commit", "refs/heads/a", sha, "", false, false},
+		{"a branch's full name beside refs/tags/<that name> at another commit", "refs/heads/b", sha, "", false, false},
+		{"a branch's full name beside refs/<that name> at another commit", "refs/heads/c", sha, "", false, false},
+		{"a tag's full name beside refs/tags/<that name> at another commit", "refs/tags/d", sha, "", false, false},
+		{"a remote-tracking ref's full name beside refs/heads/<that name> at another commit", "refs/remotes/o/e", sha, "", false, false},
 		{"a moved branch's full name beside refs/heads/<that name>", "refs/heads/a", other, "", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
