@@ -92,19 +92,24 @@ func requireRecordedDeployRun(t *testing.T, h *repairRig, id int64, want int) {
 // bound cuts: longer than the bound's minute.
 const pastTheRepairBound = time.Minute + time.Second
 
-// holdPastTheRepairBound has GitHub answer each request for path, while hold reports true, only
-// once the pass's clock has moved past the repair's bound, as a read slower than that bound would,
-// and then answer it 502. Every other request goes through the repair fixture.
-func (h *repairRig) holdPastTheRepairBound(path string, hold *atomic.Bool) {
+// holdPastTheRepairBound has GitHub answer each request for path 502, and only once the pass's
+// clock has moved past the repair's bound, as a read slower than that bound would, until release
+// is called. Every request goes through the repair fixture, which records it.
+func (h *repairRig) holdPastTheRepairBound(path string) (release func()) {
 	h.t.Helper()
-	h.limitedClient(func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path != path || !hold.Load() {
-			return false
+	var hold atomic.Bool
+	hold.Store(true)
+	h.github.answerStatus(path, http.StatusBadGateway)
+	h.limitedClient(func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == path && hold.Load() {
+			h.waits.Advance(pastTheRepairBound)
 		}
-		h.waits.Advance(pastTheRepairBound)
-		http.Error(w, `{"message":"Bad Gateway"}`, http.StatusBadGateway)
-		return true
+		return false
 	})
+	return func() {
+		hold.Store(false)
+		h.github.answerStatus(path, 0)
+	}
 }
 
 // dueAt is when the owed row the query names by $1 and $2 is due, the rig's repository its
@@ -129,9 +134,7 @@ func (h *repairRig) dueAt(query string, key any) time.Time {
 func TestAnOwedReadTheBoundCutWaitsItsBackoffAndTheNextPassReadsTheRowAfterIt(t *testing.T) {
 	t.Parallel()
 	h := newRepairRig(t)
-	var hold atomic.Bool
-	hold.Store(true)
-	h.holdPastTheRepairBound(repairRunRead(8001), &hold)
+	release := h.holdPastTheRepairBound(repairRunRead(8001))
 	h.github.add(8001, "completed")
 	h.github.add(8002, "completed")
 	h.oweRun(8001, 1)
@@ -161,7 +164,7 @@ func TestAnOwedReadTheBoundCutWaitsItsBackoffAndTheNextPassReadsTheRowAfterIt(t 
 		t.Fatalf("the pass after the one whose bound cut run 8001's read recorded %+v (%t) of run 8002, want its read recorded", stored, found)
 	}
 
-	hold.Store(false)
+	release()
 	h.useClient(h.github.client)
 	h.advance(repairFirstBackoff - ReconcileInterval)
 	h.pass()
@@ -184,9 +187,7 @@ func TestAnOwedReadTheBoundCutWaitsItsBackoffAndTheNextPassReadsTheRowAfterIt(t 
 func TestAnOwedListingTheBoundCutWaitsItsBackoffAndTheNextPassListsTheRowAfterIt(t *testing.T) {
 	t.Parallel()
 	h := newRepairRig(t)
-	var hold atomic.Bool
-	hold.Store(true)
-	h.holdPastTheRepairBound(repairRunRead(8003), &hold)
+	release := h.holdPastTheRepairBound(repairRunRead(8003))
 	start := h.moments.Now()
 	h.github.addAt(8003, "completed", start.Add(-2*time.Hour))
 	older := func(k int64) time.Time { return start.Add(-23*time.Hour + time.Duration(k)*5*time.Minute) }
@@ -234,7 +235,7 @@ func TestAnOwedListingTheBoundCutWaitsItsBackoffAndTheNextPassListsTheRowAfterIt
 		t.Fatalf("after the pass that listed %s the owed listings are %q, want %q", contracts.CIResultsPushPath, owed, want)
 	}
 
-	hold.Store(false)
+	release()
 	h.useClient(h.github.client)
 	asked := len(h.github.windows(0))
 	h.advance(repairFirstBackoff - ReconcileInterval)
