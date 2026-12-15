@@ -252,7 +252,10 @@ func (r *durableForcedRig) createAfterTheHeldWrite(t *testing.T, held forcedorde
 	select {
 	case <-allHeld:
 	case err := <-done:
-		t.Fatalf("the create of the replacement answered %v before %d of %d hosts had made its store: nothing was created after the removal", err, int32(len(loading))-unheld.Load(), len(loading))
+		if err != nil {
+			t.Fatalf("the create of the replacement failed before %d of %d hosts had made its store: %v", int32(len(loading))-unheld.Load(), len(loading), err)
+		}
+		t.Fatalf("the create of the replacement answered success before %d of %d hosts had made its store: nothing was created after the removal", int32(len(loading))-unheld.Load(), len(loading))
 	}
 	for _, hold := range loading {
 		t.Logf("held the replacement's store before it loads: %s", hold.Reached(t))
@@ -347,7 +350,7 @@ func TestForcedOrderARebuildAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryM
 	forEachDurableTopology(t, func(t *testing.T, r *durableForcedRig) {
 		r.sameNameControl(t)
 		physical, held, seqs := r.heldDurable(t)
-		r.RemoveFromOutside(t, r.conn, bus.Stream, physical)
+		r.RemoveFromOutside(t, r.conn, bus.Stream, physical, natsgo.MaxWait(30*time.Second))
 		received := make(chan *natsgo.Msg, 4*durableMessages)
 		probe := func() error { return durableProbe(context.Background(), r.client, r.durable) }
 		r.createAfterTheHeldWrite(t, held, func() error {
@@ -369,7 +372,7 @@ func TestForcedOrderAStartAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMes
 	forEachDurableTopology(t, func(t *testing.T, r *durableForcedRig) {
 		r.sameNameControl(t)
 		physical, held, seqs := r.heldDurable(t)
-		r.RemoveFromOutside(t, r.conn, bus.Stream, physical)
+		r.RemoveFromOutside(t, r.conn, bus.Stream, physical, natsgo.MaxWait(30*time.Second))
 		received := make(chan *natsgo.Msg, 4*durableMessages)
 		r.createAfterTheHeldWrite(t, held, func() error {
 			_, err := startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { received <- msg })
@@ -399,7 +402,7 @@ func TestForcedOrderAStartAfterAnOutsideRemovalReadsTheDurableOnceTheMetaLeaderA
 	physical := forcedDurableName(t, r.client, r.durable)
 	_ = sub.Unsubscribe()
 	meta, reads := r.HoldTheMetaLeaderBeforeTheRemoval(t, r.conn, bus.Stream, physical)
-	r.RemoveFromOutside(t, r.conn, bus.Stream, physical)
+	r.RemoveFromOutside(t, r.conn, bus.Stream, physical, natsgo.MaxWait(30*time.Second))
 	sub, err = startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() })
 	if err != nil {
 		t.Fatalf("start again: %v", err)

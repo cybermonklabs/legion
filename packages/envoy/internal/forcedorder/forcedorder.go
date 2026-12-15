@@ -137,10 +137,11 @@ const RemovalApplied = 10 * time.Second
 // the cluster answers that it is gone, which only a meta leader that has applied the removal
 // answers, within RemovalApplied, and then every running member is waited for to apply it. Each
 // read is sent again while no member answers it (testnats.ReadAgain), so one send the server leaves
-// unanswered does not take the rest of RemovalApplied.
-func (s *Servers) RemoveFromOutside(t *testing.T, conn *natsgo.Conn, stream, name string) {
+// unanswered does not take the rest of RemovalApplied. opts set the JetStream context of the delete,
+// its wait among them, as each row's own delete set it.
+func (s *Servers) RemoveFromOutside(t *testing.T, conn *natsgo.Conn, stream, name string, opts ...natsgo.JSOpt) {
 	t.Helper()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
