@@ -18,10 +18,10 @@ open Core
 
 - `step` (workflow `doc.go:299-301`, `DeliverBound`): R7's row "a task is owed to a worker whose
   session runs".
-- `start` (workflow `doc.go:301-303`, `StartBound`): a busy agent's held start. While the agent is
-  busy the task is held, not yet owed, so no R7 row is open; the workflow core keeps an obligation
-  beyond R7's floor for that wait, owed by the issue's architect, and R7's `step` row opens when the
-  task is owed.
+- `start` (workflow `doc.go:301-303`, `StartBound`): R7's row "a task comes due while its worker is
+  busy with another task: the held start", with the start limit, owed by the issue's architect
+  (dispatch://INFRA-6532/ask/bbf64aa1-900e-47bb-9c09-b7d4782148d2). When the worker is free the task
+  starts at its place, which opens the `step` row.
 - `notice` (workflow `doc.go:303-305`, `NoticeBound`): R7's row "a notice is owed". The workflow
   core answers an Open of a stop's notice, which the routed step gives no table in this slice
   (`workflow.go`, `coreEffect`); the kind and its bound stay in the leaf (`core.go`) and the table.
@@ -36,12 +36,12 @@ instance (k : String) : Decidable (OpenedKind k) := by unfold OpenedKind; infer_
 /-- The work outcomes that end an obligation of each opened kind (R7, "Discharge": "The obligation
 closes at one of its work outcomes"):
 
-- `step`: R7's outcome "the task is delivered". The workflow core says it as `delivered`, its
+- `step`: R7's outcome "the task is delivered; a report of the owed run counts, since that run
+  exists only by the task reaching its worker". The workflow core says it as `delivered`, its
   delivery applied, or `advanced`, a report of the owed run itself taken first (`doc.go:308-310`,
-  `step.go:217-220`, test `step_attest_test.go:582`). That run exists only because the task reached
-  its worker, so the report shows the delivery at least as well as the delivered event does.
-- `start`: `started`, the held start's agent became free and its entry was raised
-  (`doc.go:308-310`).
+  `step.go:217-220`, test `step_attest_test.go:582`).
+- `start`: R7's outcome "the worker is free and the task starts at its place": `started`, the held
+  start's agent became free and its entry was raised (`doc.go:308-310`).
 - `notice`: none. R7: "only telling closes it"; no event of this slice carries a notice, so a notice
   ends only by a withdrawal (`table.go:27-30`).
 

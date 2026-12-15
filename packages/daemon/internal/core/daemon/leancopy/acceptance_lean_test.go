@@ -9,9 +9,13 @@ import (
 )
 
 const (
-	accDoNothing = "AcceptDaemon.DoNothing."
-	accForgot    = "AcceptDaemon.OutageForgotOnRestart."
-	accState     = "AcceptDaemon.RouteStateForgotten."
+	accDoNothing  = "AcceptDaemon.DoNothing."
+	accForgot     = "AcceptDaemon.OutageForgotOnRestart."
+	accState      = "AcceptDaemon.RouteStateForgotten."
+	accIds        = "AcceptDaemon.RouteEffectIds."
+	accReuse      = "AcceptDaemon.RouteReuseItem."
+	accTellAgain  = "AcceptDaemon.RouteTellAgain."
+	accController = "AcceptDaemon.ControllerUnfaulted."
 )
 
 var (
@@ -22,6 +26,15 @@ var (
 		accForgot+"forget_breaks_deadline_met")
 	accRouteStateForgotten = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Daemon.RouteStateForgotten",
 		accState+"forgetIssues_rejected", accState+"control")
+	accRouteEffectIds = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Daemon.RouteEffectIds",
+		accIds+"zeroIds_rejected", accIds+"zeroIds_control")
+	accRouteReuseItem = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Daemon.RouteReuseItem",
+		accReuse+"reuse_rejected", accReuse+"reuse_control", accReuse+"table_reuse_rejected",
+		accReuse+"table_reuse_control")
+	accRouteTellAgain = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Daemon.RouteTellAgain",
+		accTellAgain+"tellAgain_rejected", accTellAgain+"tell_again_control")
+	accControllerUnfaulted = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Daemon.ControllerUnfaulted",
+		accController+"drop_rejected_ids")
 	workflowFrame = leanlink.NewTheorems("../../lean", "Cores.Daemon.WorkflowFrame",
 		"Daemon.workflow_state_frame", "Daemon.issueIndex_found_iff",
 		"Daemon.WorkflowWitness.workflow_state_frame_other_issue_coverage",
@@ -45,6 +58,33 @@ func TestLean_Acc_RouteStateForgotten_forgetIssues_rejected(t *testing.T) {
 }
 func TestLean_Acc_RouteStateForgotten_control(t *testing.T) {
 	accRouteStateForgotten.Check(t, accState+"control")
+}
+func TestLean_Acc_RouteEffectIds_zeroIds_rejected(t *testing.T) {
+	accRouteEffectIds.Check(t, accIds+"zeroIds_rejected")
+}
+func TestLean_Acc_RouteEffectIds_zeroIds_control(t *testing.T) {
+	accRouteEffectIds.Check(t, accIds+"zeroIds_control")
+}
+func TestLean_Acc_RouteReuseItem_reuse_rejected(t *testing.T) {
+	accRouteReuseItem.Check(t, accReuse+"reuse_rejected")
+}
+func TestLean_Acc_RouteReuseItem_reuse_control(t *testing.T) {
+	accRouteReuseItem.Check(t, accReuse+"reuse_control")
+}
+func TestLean_Acc_RouteReuseItem_table_reuse_rejected(t *testing.T) {
+	accRouteReuseItem.Check(t, accReuse+"table_reuse_rejected")
+}
+func TestLean_Acc_RouteReuseItem_table_reuse_control(t *testing.T) {
+	accRouteReuseItem.Check(t, accReuse+"table_reuse_control")
+}
+func TestLean_Acc_RouteTellAgain_tellAgain_rejected(t *testing.T) {
+	accRouteTellAgain.Check(t, accTellAgain+"tellAgain_rejected")
+}
+func TestLean_Acc_RouteTellAgain_tell_again_control(t *testing.T) {
+	accRouteTellAgain.Check(t, accTellAgain+"tell_again_control")
+}
+func TestLean_Acc_ControllerUnfaulted_drop_rejected_ids(t *testing.T) {
+	accControllerUnfaulted.Check(t, accController+"drop_rejected_ids")
 }
 
 func TestLean_Acc_TableDoNothing_id_not_created(t *testing.T) {

@@ -67,6 +67,7 @@ go_test(
         "report_test.go",
         "rig_test.go",
         "rows_test.go",
+        "runner_contract_test.go",
         "save_paths_test.go",
         "scope_test.go",
         "sign_off_rows_test.go",

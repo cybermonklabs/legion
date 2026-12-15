@@ -23,21 +23,25 @@ step must emit and keep, and is proved for `stepWorkflow`:
   (`WorkflowWithdrawal`) is gone and never made again; every other entry keeps its fixed fields and,
   once in an outage item, that item.
 - `workflow_owner_told_at_check` (R7's work point, R14): at the runner's point event of an entry's
-  work point the owner is told exactly when the core's answer there does not end the entry; no
-  other event tells an owner, and an owner is told once.
+  work point, whose owner was not told, the owner is told exactly when the core's answer there does
+  not end the entry, and no other event tells an owner. That a run tells an owner once is
+  `workflow_acts_once` (`WorkflowOnce.lean`).
 - `workflow_controller_told` (R7's controller point): at the runner's point event of an entry's
   controller point the controller is told where it was not, and at no other event.
 - `workflow_outage_item_holds` (R14): the outage invariant holds; at its outage point an entry is in
   the open item, and joins it with an `outage_join` naming that item where it was in none; each
   `outage_join` is of that case; membership survives every event; an `outage_end` ends the open
-  item once no entry is left in it, and the last entry leaving always answers one.
+  item once no entry is left in it, and the last entry leaving always answers one; and an entry that
+  joins while no item is open opens a new item, not the last one opened.
 - `workflow_forwards` (R8): the step passes on the core's effects that are not an Open, Close or
   Moot, in order and with the issue, and no other workflow-part effect.
 - `workflow_opens_no_notice` (the decision of 2026-12-15 for this slice): the routed step opens no
   notice obligation; a stop's notice is told by today's notice path. Every entry a step makes is a
   step's or a held start's, and a table with no notice entry keeps none.
 
-`Cores.Daemon.WorkflowRun` states R9's `deadline_met` over runs of the routed step.
+`Cores.Daemon.WorkflowRun` states R9's `deadline_met` over runs of the routed step, and
+`Cores.Daemon.WorkflowOnce` that a run answers each act on an entry once and gives each table effect
+the next identity of the table's counter.
 
 Publish results and listener confirmations are not events of this composition, and no event
 carries a notice (`table.go:27-30`).
@@ -240,7 +244,9 @@ the obligation a work-point event naming it, and applies that core's step, its `
 included; only then, if the obligation is still open, it tells its owner". At the runner's point
 event of an entry's work point, at or after it, whose owner was not told, the owner is told in that
 step exactly when the core's answer there does not end the entry (`EndedByCore`). Every owner
-notice is of that case: no other event tells an owner, and an owner is told once.
+notice is of that case: no other event tells an owner. Both clauses read the entry's flags before
+the step, which the step itself writes; that a run tells an owner once is `WorkflowActsOnce`
+(`WorkflowOnce.lean`).
 
 Hypothesis `Inv s.table`: as in `WorkflowCreated` (`inv_empty`, `workflow_keeps_inv`, test
 `TestLean_workflow_keeps_inv`); it keeps an entry the core ends from coming back before the owner
@@ -283,7 +289,12 @@ with the item open after the step, never 0. An entry in an item stays in that it
 table at every event ("The outage item does not close it"). An `outage_end` ends the item
 that was open, which no entry is left in and which is no longer open; and when the last entry of
 the open item leaves, the step answers `outage_end` for it ("The outage ends when no obligation of
-it is open").
+it is open"). An entry that joins an item while none is open opens an item that is not the last
+item opened (`Table.lastOutage`), and that item is then the last opened ("The next outage point
+after that opens a new item"; the table's clause (g), `OutageHolds`, `TableSpec.lean`; tests
+`TestStepTable` "the outage item count skips zero when it wraps", `table_test.go:250`, and "each
+entry open at its outage point joins the open outage item, which ends when none of it is open",
+`table_test.go:284`).
 
 Hypotheses: `Inv s.table`, as in `WorkflowCreated` (`inv_empty`, `workflow_keeps_inv`, test
 `TestLean_workflow_keeps_inv`); `OutageInv s.table`, which holds of the empty table
@@ -311,7 +322,10 @@ def WorkflowOutageHolds (R : RouteFn) : Prop :=
     (s.table.outage ≠ 0 → (∃ y ∈ s.table.entries, y.outage = s.table.outage) →
       (∀ y ∈ (R l s e).1.table.entries, y.outage ≠ s.table.outage) →
       ∃ f ∈ (R l s e).2, f.part = partTable ∧ f.table.kind = "outage_end" ∧
-        f.table.item = s.table.outage)
+        f.table.item = s.table.outage) ∧
+    (∀ id x x', s.table.outage = 0 → find? id s.table.entries = some x → x.outage = 0 →
+      find? id (R l s e).1.table.entries = some x' → x'.outage ≠ 0 →
+      x'.outage ≠ s.table.lastOutage ∧ (R l s e).1.table.lastOutage = x'.outage)
 
 /-- Whether a core effect is one of the three through which a core tells the composed step about
 its obligations (`core.Open`, `core.Close`, `core.Moot`, R11). -/
@@ -2483,10 +2497,45 @@ theorem route_noJoin {s : WorkflowState} {e : WorkflowEvent} {pre post : List Ta
     exact Or.inl (by rcases c5Event_kind hc with h | h | h <;> rw [h] <;> decide)
   · exact Or.inl (by rw [(hpost ev hev).2]; decide)
 
+/-- An entry that joins an item while none is open opens a new one: only the runner's outage point
+event joins an entry, and there the table's step opens the next item (`outage_item_holds`, (g)). -/
+theorem route_opens_new_item (l : Limits) (s : WorkflowState) (e : WorkflowEvent)
+    (hoinv : OutageInv s.table) (id : ID) (x x' : Entry) (h0 : s.table.outage = 0)
+    (hx : find? id s.table.entries = some x) (hx0 : x.outage = 0)
+    (hx' : find? id (stepWorkflow l s e).1.table.entries = some x') (hne : x'.outage ≠ 0) :
+    x'.outage ≠ s.table.lastOutage ∧ (stepWorkflow l s e).1.table.lastOutage = x'.outage := by
+  by_cases hj : e.part = partTable ∧ e.table.kind = "point" ∧ e.table.point = pointOutage
+  · obtain ⟨hp, hk, hpo⟩ := hj
+    have hplain := plain_route l s e hp hk (Or.inr (by rw [hpo]; decide))
+    rw [hplain.1] at hx' ⊢
+    exact outage_item_holds.2.2.2.2.2.2.2 l s.table e.table id x x' h0 hx hx0 hx' hne
+  · exfalso
+    obtain ⟨pre, post, hT, hpre, hpost, -⟩ := route_traced l s e
+    have hnj : NoJoin e.table ∨ ∀ ev ∈ pre, ev.point = pointWork := by
+      by_cases hp : e.part = partTable
+      · left
+        by_cases hk : e.table.kind = "point"
+        · exact Or.inr fun hpo => hj ⟨hp, hk, hpo⟩
+        · exact Or.inl hk
+      · right
+        intro ev hev
+        exact absurd (hpre ev hev).1 hp
+    have hall := route_noJoin (s := s) hpre hpost hnj
+    have ht := hT.1
+    simp only at ht
+    have hnone : ∀ y ∈ s.table.entries, y.outage ≠ x'.outage := by
+      intro y hy hyo
+      by_cases hy0 : y.outage = 0
+      · exact hne (hyo ▸ hy0)
+      · exact hy0 ((hoinv y hy hy0).trans h0)
+    exact (noJoin_run l x'.outage hne _ s.table hall h0 hnone).2 x'
+      (by rw [← ht]; exact find?_mem hx') rfl
+
 theorem workflow_outage_item_holds : WorkflowOutageHolds stepWorkflow := by
   intro l s e hinv hoinv
   refine ⟨?_, fun x hp hk hpo hx hat => ?_, fun f hf hfp hfk => ?_, fun id x hx h0 => ?_,
-    fun f hf hfp hfk => ?_, fun h0 hin hout => ?_⟩
+    fun f hf hfp hfk => ?_, fun h0 hin hout => ?_,
+    fun id x x' h0 hx hx0 hx' hne => route_opens_new_item l s e hoinv id x x' h0 hx hx0 hx' hne⟩
   · obtain ⟨evs, hF, -⟩ := route_follows l s e
     have ht := hF.1
     simp only at ht
@@ -2906,6 +2955,8 @@ info: 'Daemon.workflow_owner_told_at_check_coverage' depends on axioms: [propext
 #guard_msgs in #print axioms workflow_owner_told_at_check_coverage
 /-- info: 'Daemon.workflow_outage_item_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms workflow_outage_item_holds
+/-- info: 'Daemon.route_opens_new_item' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms route_opens_new_item
 /--
 info: 'Daemon.workflow_outage_item_holds_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

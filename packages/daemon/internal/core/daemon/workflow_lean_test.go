@@ -74,7 +74,7 @@ func wfCompare(lean leanlink.Module, step wfStepFunc, l daemon.Limits, start dae
 			return nil, fmt.Errorf("events[%d] (%s %s): %w", i, e.Part, wfEventKind(e), err)
 		}
 		if want := leancopy.EncodeWorkflowStep(next, effects); !bytes.Equal(got, want) {
-			d, err := wfDiffer(want, got)
+			d, err := stepDiffer(leancopy.DecodeWorkflowStep, "State", want, got)
 			if err != nil {
 				return nil, fmt.Errorf("events[%d] (%s %s): %w", i, e.Part, wfEventKind(e), err)
 			}
@@ -89,16 +89,18 @@ func wfCompare(lean leanlink.Module, step wfStepFunc, l daemon.Limits, start dae
 	return nil, nil
 }
 
-func wfDiffer(goBytes, leanBytes []byte) (wfDisagreement, error) {
-	goState, goEffects, err := leancopy.DecodeWorkflowStep(goBytes)
+// stepDiffer decodes Go's answer and the copy's with decode and walks the two, the next state as state
+// and then the effects, to the first field where they differ.
+func stepDiffer[S, E any](decode func([]byte) (S, []E, error), state string, goBytes, leanBytes []byte) (wfDisagreement, error) {
+	goState, goEffects, err := decode(goBytes)
 	if err != nil {
 		return wfDisagreement{}, fmt.Errorf("Go's encoding of its own answer does not decode: %w", err)
 	}
-	leanState, leanEffects, err := leancopy.DecodeWorkflowStep(leanBytes)
+	leanState, leanEffects, err := decode(leanBytes)
 	if err != nil {
 		return wfDisagreement{field: "the copy's encoding", goValue: "a step", leanValue: err.Error()}, nil
 	}
-	if d, ok := wfFirstDifference("State", reflect.ValueOf(goState), reflect.ValueOf(leanState)); ok {
+	if d, ok := wfFirstDifference(state, reflect.ValueOf(goState), reflect.ValueOf(leanState)); ok {
 		return d, nil
 	}
 	if d, ok := wfFirstDifference("effects", reflect.ValueOf(goEffects), reflect.ValueOf(leanEffects)); ok {
