@@ -496,11 +496,13 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 		// within ten seconds, so the read is taken as GitHub's answer to it, a create's run found
 		// above by its external_id or none. IDs detect uncertainty; they do not stand in for GitHub's
 		// completion/admission ordering. Until it settles, a PATCH, which has no new id to order its
-		// output, and a create GitHub may still take stay observable.
+		// output, and a create GitHub may still take stay observable. A create that holds the head is
+		// read again when its hold ends, so the head's success waits for its hold alone.
 		if _, err := lease.Exec(ctx, `update merge_window_post_attempts set
 			unresolved=not((id=any($4::bigint[]) and received_run_id=any($5::bigint[])) or id=any($6::bigint[])),
-			observe_after=case when creates_run and received_run_id>0 and not(id=any($4::bigint[])) then null else $3::timestamptz end
-			where repo=$1 and head_sha=$2 and unresolved`, repo, head, now.Add(PassInterval), o.receipts, observation.ids, o.settled); err != nil {
+			observe_after=case when creates_run and received_run_id>0 and not(id=any($4::bigint[])) then null
+				when received_run_id=0 and success_held_until>$7 then success_held_until else $3::timestamptz end
+			where repo=$1 and head_sha=$2 and unresolved`, repo, head, now.Add(PassInterval), o.receipts, observation.ids, o.settled, now); err != nil {
 			e.log().Error("dispatch: merge window: schedule publication observation", "head", head, "error", err)
 			unread[head], all = true, false
 		} else {

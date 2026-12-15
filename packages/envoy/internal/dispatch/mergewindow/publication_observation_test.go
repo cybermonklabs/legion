@@ -683,10 +683,12 @@ func TestAFastLostCreateHoldsBackOnlyASuccessForFifteenSeconds(t *testing.T) {
 // The hold after a lost success lasts its fifteen seconds whatever else happens at the head in
 // them: P leaving the judged heads and coming back, or a second lost create there, a failure, which
 // makes the head due for a read. Five seconds after the lost success the pass makes no success at
-// P, and the read after the hold makes it once. Where P came back, a lost failure at seven seconds
-// brings a read at ten, which the hold P's absence kept leaves without a success too. Negative
-// controls: without the hold after the answer, the second row makes P's success at five seconds;
-// with the hold dropped in P's absence, the first does.
+// P. Where P came back, a lost failure at seven seconds brings a read at ten, which the hold P's
+// absence kept leaves without a success too. The read a hold leaves unread keeps the lost success's
+// next read at the hold's end, and that read makes P's success once. Negative controls: without the
+// hold after the answer, the second row makes P's success at five seconds; with the hold dropped
+// in P's absence, the first does; with every next read five minutes on, neither makes it when the
+// hold ends.
 func TestAHoldOnALostSuccessOutlastsItsHeadsAbsenceAndASecondLostCreate(t *testing.T) {
 	for _, absent := range []bool{true, false} {
 		t.Run(fmt.Sprintf("P leaves the window %t", absent), func(t *testing.T) {
@@ -751,10 +753,10 @@ func TestAHoldOnALostSuccessOutlastsItsHeadsAbsenceAndASecondLostCreate(t *testi
 					t.Fatalf("ten seconds after P's lost success, P back in the window, the pass made %d successes at P, want none", n)
 				}
 			}
-			h.Clock.Advance(mergewindow.PassInterval)
+			h.Clock.Advance(mergewindow.CreateLands)
 			h.Pass()
 			if n := successes(); n != 1 {
-				t.Fatalf("the read after the hold made %d successes at P, want one", n)
+				t.Fatalf("the read when the hold ended made %d successes at P, want one", n)
 			}
 		})
 	}

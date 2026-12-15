@@ -17,8 +17,8 @@ body: |-
   once. The hold starts before the create is sent, so a pass cut off during it by a rolling update
   or a lost lease leaves it behind, and lasts until 75 seconds after the create's attempt, or 15
   seconds after an answer that was lost. It lasts through the head leaving the window and coming
-  back, and through a read of the head that another lost write brings; after it, the success waits
-  for the head's next read.
+  back, and through a read of the head that another lost write brings; when it ends, the head is
+  read again, and the success posts if that read shows no run of the held create.
   A create or a patch whose answer was lost no longer has its head read again every five minutes
   for as long as the window judges it. Each write is now sent only until a minute after its
   attempt, and the first complete read of the head two minutes after the attempt settles it: a
