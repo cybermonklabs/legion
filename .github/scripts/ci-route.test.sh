@@ -912,6 +912,26 @@ class Shape(unittest.TestCase):
                        "--security-opt systempaths=unconfined"):
             self.assertIn(option, options)
 
+    def test_the_browser_producer_reads_the_containers_own_image_and_options(self):
+        # ci-leg.sh's service step runs `runtime-inputs browser <lane>` with BROWSER_IMAGE and
+        # BROWSER_CONTAINER_OPTIONS, whose identities key the cacheable shards. Each is an alias of
+        # the container's own value, so a change to a container option reaches the shards' keys,
+        # and a change elsewhere in the workflow leaves both as they were.
+        def browser_inputs(text):
+            job = load(text)["jobs"]["test-browser"]
+            return job["env"]["BROWSER_IMAGE"], job["env"]["BROWSER_CONTAINER_OPTIONS"], job["container"]
+        image, options, container = browser_inputs(CI_TEXT)
+        self.assertEqual((image, options), (container["image"], container["options"]))
+        anchor = "options: &browser-options "
+        self.assertEqual(CI_TEXT.count(anchor), 1)
+        changed = CI_TEXT.replace(anchor, anchor + "--cap-add=SYS_PTRACE ", 1)
+        _, changed_options, changed_container = browser_inputs(changed)
+        self.assertEqual(changed_options, "--cap-add=SYS_PTRACE " + options)
+        self.assertEqual(changed_options, changed_container["options"])
+        unrelated = CI_TEXT.replace("timeout-minutes: 5\n", "timeout-minutes: 6\n", 1)
+        self.assertNotEqual(unrelated, CI_TEXT)
+        self.assertEqual(browser_inputs(unrelated)[:2], (image, options))
+
     def test_each_test_job_builds_its_matrix_from_the_selection(self):
         document = load(CI_TEXT)
         self.assertEqual(set(MOST), set(TEST_JOBS))

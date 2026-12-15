@@ -498,10 +498,12 @@ go_test(
     embed = [":docs"],
     # Go's cleanup detector, for the one package that registers a cleanup, in every run of it.
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
-    # Its tests run the host Go in the checkout, with the runner's module cache.
+    # Its tests run the host Go in the checkout, with the runner's module cache. slow: it measures
+    # above 600 s uncached in .github/ci/test-times.json, so pull requests leave it out.
     tags = [
         "no-sandbox",
         "requires-network",
+        "slow",
     ],  # keep
     deps = [
         "//packages/envoy/internal/clock",

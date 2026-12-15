@@ -238,10 +238,7 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":supervise"],
-    env_inherit = [
-        "LEGION_E2E_PG_DSN",
-        "LEGION_RUN_FUZZ_ITERS",
-    ],  # keep
+    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -287,10 +284,9 @@ go_test_part(
         anchored(TABLE_PINS),
     ],
     deadline = 900,
-    # Its two tests read the table alone, neither variable supervise_test inherits: no Go file of
-    # the repository reads LEGION_E2E_PG_DSN, and only classify's fuzz tests read
-    # LEGION_RUN_FUZZ_ITERS. So its cache key does not change when either variable does from one
-    # event to the next.
+    # Its two tests read the table alone, not LEGION_E2E_PG_DSN, the variable supervise_test
+    # inherits (no Go file of the repository reads it), so its cache key does not change when that
+    # variable does.
     env_inherit = [],
     # Its own tags, not supervise_test's: no x86_64, so it runs in test-arm64.
     tags = [

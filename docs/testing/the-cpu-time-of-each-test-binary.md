@@ -45,6 +45,7 @@ python3 .github/scripts/go_cpu_record.py coverage --run <run id>
 
 `cpu` prints each package's CPU seconds, its own and its children's apart, and each job's total, and fails when a job's total differs from its log's `go-cpu job:` line or its artifact holds no row without complete all-reused Bazel evidence.
 `coverage` fails, naming the job and the package, when the events show a package that ran a test binary and the rows hold none for it.
+For a run of the graph's test legs, `coverage` also reads each leg's Go ledger from its `bazel-bep-<job>-<leg>` artifact, the `ordinary/` run's and the `fresh/` run's `go-test-events/`, and checks each label of the invocation's `go-targets.txt`, service-wrapped Go tests included; a leg with no ledger is reported as not read (UNKNOWN), and fails the command.
 Missing or partial Bazel evidence, a missing execution-events file for an executed Go result, and native jobs with no events or rows remain failures.
 `python3 .github/scripts/go_cpu_record.py spread --runs <id> <id> <id> <id> <id>` gives each job's minimum, median and maximum wall time over five or more runs of one commit, and `factors --runs` gives the factors weighed against it.
 `python3 .github/scripts/go_cpu_record.py roundtrips --runs <id>` reads the nine `envoy-go` jobs with a Postgres service and reports idle and loaded round trips by service and test invocation.

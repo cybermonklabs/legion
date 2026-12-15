@@ -148,6 +148,8 @@ once every job is printed, for a job with no artifact or with no row in its arti
 a log that gives no job line, or a total that does not agree; 0 otherwise.
 A complete all-reused Bazel invocation may have no new rows: the pre-execution ledger and full
 BEP graph must account for every target and Go result, and it is reported as reused, not executed.
+An invocation's Go results are the labels of its ledger's go-targets.txt, a go_test's and a Go
+service_test's alike; an invocation from before that file counts each go_test its BEP configured.
 A Go job the run does not hold is listed as absent.
 
 `cpu --by-invocation` matches each test and outside row to the top-level events file that names
@@ -191,6 +193,16 @@ what they show of it and its rows, then a row for each job; it exits 1, naming e
 package on stderr, where a package that ran has no row, and for a job with no events or no
 artifact (UNKNOWN), unless complete all-reused Bazel evidence explains the absence of events.
 Native jobs retain their no-events refusal.
+In a graph run, one whose test legs ran the step that keeps a leg's evidence, coverage also reads
+each leg's Go ledger, never by a job's id: it downloads the run's bazel-bep-<job>-<leg> artifacts
+by their pattern, as kept does, and for each of the leg's runs (ordinary, and on a scheduled run of
+main the daily pair's fresh run), reads the ledger .github/scripts/ci-leg.sh keeps under
+<run>/go-test-events/ as above, with its bazel/ and go-targets.txt required, so a service-wrapped
+Go test's results are checked as a go_test's are, and a leg that ran Bazel and kept no ledger is
+UNKNOWN, never clean. A leg that ran no test is a validated empty part where its empty-part record
+is there, and UNKNOWN where it is not. It prints a row for each such run of each leg (its Go
+targets, executed and reused results, events files and lines that are no event) after the jobs'
+table, and exits 1 naming each UNKNOWN. Such a run need not hold a Go job.
 
 `rule` runs the same rule over a table in a file, so it can be tested on numbers chosen by hand:
 `{"median_spread": <fraction>, "rows": [{"d": <number>, "<factor>": <value>, ...}, ...]}`, a
@@ -376,8 +388,20 @@ PG_STAT_INVOCATIONS = (
     "bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test-1-0-1",
 )
 PG_STAT_PACKAGE = "internal/dispatch/api"
-# The name of a Go job's artifact, by its job id.
+# The name of a native leg's artifact, and of a Go job's in a run from before the graph-only cut,
+# by its job id. A test leg of the build graph keeps its Go evidence in its bazel-bep-<job>-<leg>
+# artifact instead (graph_go_ledgers), which no job id names.
 ARTIFACT = "go-test-events-{}"
+# The Go results of one invocation of a Go ledger: each go_test, and each wrapper whose data holds
+# a ci-inner go_test (a Go service_test), that its BEP configured, one label a line.
+GO_TARGETS = "go-targets.txt"
+# The runs of a test leg whose Go ledger .github/scripts/ci-leg.sh keeps under
+# <run>/go-test-events/ of the leg's artifact: its ordinary run, and on a scheduled run of main the
+# daily pair's fresh run; and the record its validate step leaves for a validated empty part,
+# which runs neither.
+LEG_RUNS = ("ordinary", "fresh")
+LEG_EVENTS = "go-test-events"
+EMPTY_PART = "empty-part"
 # What gh run download prints when the run has no artifact of the name asked for (gh 2.98.0).
 NO_ARTIFACT = "no artifact matches any of the names or patterns provided"
 # The module's directory in the checkout: a row's cwd is relative to GITHUB_WORKSPACE, the
@@ -525,8 +549,11 @@ def gh_json(endpoint: str) -> object:
         raise Failure(f"gh api {endpoint} printed no JSON: {error}") from error
 
 
+@functools.cache
 def read_jobs(run_id: int, *, first_attempt: bool = False) -> list[dict]:
-    """Read all jobs of a run, including carried-over copies, or only its first attempt."""
+    """Read all jobs of a run, including carried-over copies, or only its first attempt. Read once
+    a process: coverage asks for a run's Go jobs and for its test legs, and the pages do not change
+    while it runs. Callers do not change the list."""
     jobs: list[dict] = []
     page = 1
     while True:
@@ -1410,18 +1437,28 @@ def json_events(path: Path):
                 yield event
 
 
-def bazel_cache_evidence(artifact: Path) -> dict:
+def bep_label(event: dict, kind: str) -> str:
+    """The label of a BEP event's id of the kind (testResult, testSummary), without the main
+    repository's @@, or "" for an event of another kind."""
+    return str(event["id"].get(kind, {}).get("label", "")).removeprefix("@@")
+
+
+def bazel_cache_evidence(artifact: Path, *, ledger: bool = False) -> dict:
     """Read observed BEP results, never replayed logs, to account for a job's executed and reused
     Go results.
 
     The pre-execution ledger names every invocation, and each invocation's executed.jsonl names
     the events file of each executed result by its BEP id. Require a complete BEP event graph,
     every selected target, every Go summary/result, and the events of every executed result, so
-    missing evidence cannot look like reuse."""
+    missing evidence cannot look like reuse. An invocation's Go results are the labels of its
+    go-targets.txt (GO_TARGETS), a go_test's and a Go service_test's alike, each of which its BEP
+    must configure; an invocation from before that file counts each go_test rule its BEP
+    configured. With `ledger`, a graph leg's run, whose ledger ci-leg.sh always keeps, a missing
+    bazel/ or go-targets.txt is a why, never an empty pass."""
     root = artifact / "bazel"
     if not root.exists():
-        return {}
-    reused, executed = 0, 0
+        return {"why": f"no Go ledger: no {artifact.name}/bazel/"} if ledger else {}
+    reused, executed, go_targets = 0, 0, 0
     try:
         names = [json.loads(line)["name"] for line in (root / "invocations.jsonl").read_text().splitlines()]
         if not names or len(names) != len(set(names)) or set(names) != {
@@ -1442,16 +1479,24 @@ def bazel_cache_evidence(artifact: Path) -> dict:
                                and event["finished"].get("exitCode", {}).get("code", 0) == 0
                                for event in events)):
                 raise ValueError(f"{name}: incomplete or unsuccessful BEP")
-            configured = {event["id"]["targetConfigured"]["label"]: event.get("configured", {})
+            configured = {event["id"]["targetConfigured"]["label"].removeprefix("@@"): event.get("configured", {})
                           for event in events if "targetConfigured" in event["id"]}
-            if not selected.issubset({label.removeprefix("@@") for label in configured}):
+            if not selected.issubset(configured):
                 raise ValueError(f"{name}: selected target missing from BEP")
-            for label, configured_target in configured.items():
-                if configured_target.get("targetKind") != "go_test rule":
-                    continue
-                results = [event for event in events if event["id"].get("testResult", {}).get("label") == label]
-                summaries = [event["testSummary"] for event in events
-                             if event["id"].get("testSummary", {}).get("label") == label]
+            listed = directory / GO_TARGETS
+            if listed.exists():
+                go_labels = {line.strip() for line in listed.read_text().splitlines() if line.strip()}
+                if not go_labels.issubset(configured):
+                    raise ValueError(f"{name}: {', '.join(sorted(go_labels - configured.keys()))} of {GO_TARGETS} "
+                                     f"missing from BEP")
+            elif ledger:
+                raise ValueError(f"{name}: no {GO_TARGETS}, so which results are Go results is unknown")
+            else:
+                go_labels = {label for label, target in configured.items() if target.get("targetKind") == "go_test rule"}
+            go_targets += len(go_labels)
+            for label in sorted(go_labels):
+                results = [event for event in events if bep_label(event, "testResult") == label]
+                summaries = [event["testSummary"] for event in events if bep_label(event, "testSummary") == label]
                 if (not results or not summaries
                         or any(summary.get("overallStatus") != BAZEL_PASSED for summary in summaries)
                         or sum(summary.get("totalRunCount", 0) for summary in summaries) != len(results)):
@@ -1465,13 +1510,54 @@ def bazel_cache_evidence(artifact: Path) -> dict:
                     else:
                         executed += 1
                         events_file = files.get(json.dumps(identity, sort_keys=True))
-                        if events_file is None or not any(
+                        if events_file is None or not (artifact / events_file).is_file() or not any(
                                 isinstance(row.get("Package"), str) for row in json_events(artifact / events_file)):
                             raise ValueError(f"{name}: no execution events for {label}")
-        return {"reused": reused, "executed": executed,
+        return {"reused": reused, "executed": executed, "go_targets": go_targets,
                 "all_reused": reused > 0 and executed == 0 and not list(artifact.glob("*.jsonl"))}
     except (OSError, UnicodeError, ValueError, KeyError, TypeError, AttributeError) as error:
         return {"why": f"Bazel execution/reuse evidence: {error}"}
+
+
+def graph_go_ledgers(run: int, scratch: Path) -> tuple[list[list[str]], list[str]]:
+    """Each test leg's Go evidence in a graph run, read from its bazel-bep-<job>-<leg> artifact,
+    never from an artifact named for a job's id: a row for each of LEG_RUNS the leg ran, whose
+    ledger under <run>/go-test-events/ bazel_cache_evidence reads with the ledger required, so a run
+    that kept none is UNKNOWN, not clean; and for a leg that ran neither, a validated empty part
+    where its record is there, and UNKNOWN where it is not. Returns the rows and the failures."""
+    into = scratch / f"graph-go-{run}"
+    code, _, err = gh(["run", "download", str(run), "-R", REPO, "-p", LEG_ARTIFACTS, "-D", str(into)])
+    try:
+        if code != 0:
+            why = (f"no artifact {LEG_ARTIFACTS}" if NO_ARTIFACT in err
+                   else f"gh run download {run} -R {REPO} -p {LEG_ARTIFACTS} exited {code}: {last_line(err)}")
+            return [["-", "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"]], [f"run {run}'s test legs: UNKNOWN: {why}"]
+        rows, failed = [], []
+        for artifact in sorted(path for path in into.iterdir() if path.is_dir()):
+            ran = [leg_run for leg_run in LEG_RUNS if (artifact / leg_run).is_dir()]
+            if not ran:
+                if (artifact / EMPTY_PART).is_file():
+                    rows.append([artifact.name, "-"] + ["-"] * 5 + ["no test: a validated empty part"])
+                else:
+                    why = f"no {' or '.join(LEG_RUNS)} run and no {EMPTY_PART} record"
+                    rows.append([artifact.name, "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"])
+                    failed.append(f"{artifact.name}: UNKNOWN: {why}")
+                continue
+            for leg_run in ran:
+                events = artifact / leg_run / LEG_EVENTS
+                evidence = bazel_cache_evidence(events, ledger=True)
+                if "why" in evidence:
+                    rows.append([artifact.name, leg_run] + ["-"] * 5 + [f"UNKNOWN: {evidence['why']}"])
+                    failed.append(f"{artifact.name} {leg_run}: UNKNOWN: {evidence['why']}")
+                    continue
+                files, bad, _ = event_packages(events)
+                verdict = (f"read: {evidence['executed']} executed, {evidence['reused']} reused"
+                           if evidence["go_targets"] else "read: no Go result")
+                rows.append([artifact.name, leg_run, str(evidence["go_targets"]), str(evidence["executed"]),
+                             str(evidence["reused"]), str(len(files)), str(bad), verdict])
+        return rows, failed
+    finally:
+        shutil.rmtree(into, ignore_errors=True)
 
 
 def fetch(run: int, job: int, scratch: Path, *, inspect=None, bazel: bool = False) -> dict:
@@ -1685,10 +1771,11 @@ def cpu_command(args: argparse.Namespace) -> int:
     return finish("cpu", entries, failed)
 
 
-def finish(command: str, entries: list[dict], failed: list[str]) -> int:
+def finish(command: str, entries: list[dict], failed: list[str], *, legs: bool = False) -> int:
     """How cpu and coverage end, once their tables are printed: each failure on stderr, a run that
-    holds none of the Go jobs among them, and exit 1 where there is one."""
-    if all(e["job"] is None for e in entries):
+    holds none of the Go jobs among them and no test leg of the build graph (`legs`), and exit 1
+    where there is one."""
+    if all(e["job"] is None for e in entries) and not legs:
         failed.append("the run holds none of the Go jobs")
     for line in failed:
         print(f"go_cpu_record.py {command}: {line}", file=sys.stderr)
@@ -1698,9 +1785,14 @@ def finish(command: str, entries: list[dict], failed: list[str]) -> int:
 def coverage_command(args: argparse.Namespace) -> int:
     module = module_of(Path(args.root))
     entries = go_jobs(args.run)
-    summary = []
+    # A graph run's test legs keep their Go results' events in their own artifacts.
+    graph = ran_legs(jobs_by_name(args.run))
+    summary, legs = [], []
     failed = []
     with tempfile.TemporaryDirectory(prefix="go_cpu_record.") as scratch:
+        if graph:
+            legs, leg_failures = graph_go_ledgers(args.run, Path(scratch))
+            failed.extend(leg_failures)
         for e in entries:
             attempt = job_attempt(e["job"])
             if e["job"] is None:
@@ -1753,7 +1845,10 @@ def coverage_command(args: argparse.Namespace) -> int:
         ("job", "id", "events_files", "bad_lines", "ran", "covered", "missing", "verdict", "attempt"),
         summary,
     )
-    return finish("coverage", entries, failed)
+    if graph:
+        table(f"coverage: test legs of run {args.run}",
+              ("artifact", "run", "go_targets", "executed", "reused", "events_files", "bad_lines", "verdict"), legs)
+    return finish("coverage", entries, failed, legs=graph)
 
 
 # -------------------------------------------------------------------------- invocation matching

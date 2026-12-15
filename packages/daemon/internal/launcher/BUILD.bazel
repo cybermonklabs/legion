@@ -143,10 +143,7 @@ go_test(
     # .bazelrc gives a test is its $TEST_TMPDIR, whose path under the output base passes that before
     # the socket's own; the runner's HOME is short (and outside the sandbox, which this target
     # runs without, it is writable).
-    env_inherit = [
-        "HOME",
-        "LEGION_KEPT_PROPERTY_RUNS",
-    ],  # keep
+    env_inherit = ["HOME"],  # keep
     race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
@@ -217,6 +214,5 @@ go_test_part(
     env_inherit = [
         "HOME",
         "LEGION_E2E_PG_DSN",
-        "LEGION_RUN_FUZZ_ITERS",
     ],
 )

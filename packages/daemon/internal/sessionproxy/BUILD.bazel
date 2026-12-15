@@ -40,7 +40,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":sessionproxy"],
-    env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],  # keep
     race = "on",  # keep
     tags = ["x86_64"],
     deps = [
