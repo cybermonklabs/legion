@@ -55,17 +55,13 @@ exports_files(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# Job test-x86_64: differential.sh's refusals of the no-base fact. The script asks git for the
-# repository before it reads its arguments, so the harness runs the checkout's copy of it, outside
-# the sandbox.
+# Job test-x86_64: differential.sh's refusals of the no-base fact, before it needs a checkout.
 harness_test(
     name = "differential_test",
     src = "differential.test.sh",
-    checkout = True,
     data = ["differential.sh"],
     deadline = 600,
     tags = [
-        "no-sandbox",
         "x86_64",
     ],
 )

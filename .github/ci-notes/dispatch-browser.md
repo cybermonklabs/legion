@@ -33,6 +33,7 @@ of their own, which this file runs no job for ([the reference rows](#the-third-l
 
 The ask-card target has [its own placement](ci-job-test-x86_64.md#ask-card-placement): reached pull requests, scheduled full and named x86 dispatches retain it; merge groups, trains and manual-main full exclude it.
 That exclusion does not remove the ask-card rows that the full browser suite itself covers.
+The full-lane and pull-request shards may be served from the cache.
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include

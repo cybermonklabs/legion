@@ -359,7 +359,8 @@ filegroup(
 # the workflow's matrices and one a job of a single leg, each running that leg's step from this
 # directory of the checkout. Each shard owns its file store. Bazel builds the web bundle
 # and Go programs and the commands receive them from runfiles; the targets retain their own
-# graph identity and output directories.
+# graph identity and output directories. The full and pull-request shards key the job-supplied
+# browser runtime, so Bazel may reuse their results and reports.
 filegroup(
     name = "e2e_data",
     testonly = True,
@@ -464,6 +465,10 @@ sh_binary(
             lane,
             str(_SHARDS),
         ]],
+        cacheable = lane in [
+            "full",
+            "pull-request",
+        ],
         data = _FULL_BUILT_DATA if lane == "full" else _BUILT_DATA,
         deadline = 3600,
         env_inherit = _CI_IDENTITY + [
@@ -483,7 +488,6 @@ sh_binary(
             "e2e-lane:" + lane,
             "e2e-shard:%d" % shard,
             "exclusive",
-            "external",
             "no-sandbox",
         ] + (["merge-group-placement"] if lane == "full" else ["merge-group-excluded"]),
         test = ":e2e_shard_command",

@@ -7,6 +7,7 @@ The root `BUILD.bazel`'s `gazelle:exclude` paths and doublestar globs are outsid
 The Bazel test `//:gazelle_test` runs Gazelle in diff mode over the whole tree, which is its data, so a test leg of CI runs it on every pull request and merge group.
 It fails on a generator error, a missing `BUILD.bazel`, or any difference from the files Gazelle writes, including in packages the change did not touch.
 It prints the difference and the command that fixes it: `bazel run //:gazelle`.
+Run Gazelle before you push so your pull request's own run passes.
 `.github/ci-notes/ci-job-lint.md`, "The full-tree Gazelle check", describes the check.
 
 Tests that read files from another package need explicit `data` dependencies.
