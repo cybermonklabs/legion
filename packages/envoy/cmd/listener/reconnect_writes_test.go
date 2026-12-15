@@ -564,7 +564,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		}
 	}
 	written := map[string]int{}
-	for _, record := range warnLinesNaming(logs[:pulledBefore], sessionID) {
+	for _, record := range warnLinesNaming(logs, sessionID) {
 		message, _ := record["msg"].(string)
 		failure, _ := record["error"].(string)
 		switch {
