@@ -1080,7 +1080,9 @@ func identifierPresentsBrokerToken(req identifierBuiltRequest) bool {
 
 // identifierOwnRequestTablesOf is each table of identifierOwnRequestTables that req's own credential
 // writes: the proof a broker token presents spends a dpop_proofs row, and a personal token stamps
-// its last use on its own row (agent_tokens, or agent_read_tokens for a read token).
+// its last use on its own row (agent_tokens, or agent_read_tokens for a read token). A cookie's
+// sign-in refresh of people is left out: it happens where each side's own confirmation has lapsed,
+// so the guard judges it on each side alone (identifierJudgedViolations).
 func identifierOwnRequestTablesOf(req identifierBuiltRequest) []string {
 	var tables []string
 	if identifierPresentsBrokerToken(req) {
@@ -3450,7 +3452,7 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		capture := s.beginInventoryEffectCapture(t, tables, identifierPresentsBrokerToken(req))
 		windowOpen = capture.before.At
 		defer func() {
-			delta, guard := s.finishInventoryEffectCapture(capture, tables)
+			delta, guard := s.finishInventoryEffectCapture(capture, identifierDeclaredTables(req), tables)
 			*req.inventoryEffects = *delta
 			if len(guard) > 0 {
 				t.Errorf("%s %s: tables outside the compared set changed in the request's capture window:\n  %s", s.Role, req.Method, strings.Join(guard, "\n  "))
@@ -5883,11 +5885,12 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 // wakes have settled, and answers the request's effects and the table guard's findings for the
 // window (identifierTableGuard), with each write a compared table of identifierOwnRequestTables
 // holds that is no own effect of a credential the window's requests presented
-// (identifierOwnRequestRowChanges). A listener_ready report, which the listener publishes on its own
+// (identifierOwnRequestRowChanges), a token table the case's own set (caseTables) compares judged
+// here for its use alone. A listener_ready report, which the listener publishes on its own
 // schedule (cmd/listener/wake.go startListenerReadyReports) and no request causes, makes the
 // capture a failure where it falls inside the window: the effects are then reported unexamined,
 // never compared with it, and the guard's findings stand.
-func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, tables []string) (*identifierRequestEffectDelta, []string) {
+func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, caseTables, tables []string) (*identifierRequestEffectDelta, []string) {
 	if c.failure != nil {
 		return c.failure, nil
 	}
@@ -5910,9 +5913,9 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 	read := func() []identifierAccessLine { return identifierAccessLinesFor(identifierDatabaseKey(s.DatabaseURL)) }
 	for _, table := range tables {
 		if _, compared := after.Rows[table]; compared && identifierOwnRequestTables[table] {
-			beforeRows := identifierSnapshotRowsOf(c.before, table)
-			lines := identifierAwaitAccessLines(read, presented, beforeRows, identifierAccessLineBound)
-			guard = append(guard, identifierOwnRequestRowChanges(table, beforeRows, identifierSnapshotRowsOf(after, table), presented, lines, window)...)
+			beforeRows, afterRows := identifierSnapshotRowsOf(c.before, table), identifierSnapshotRowsOf(after, table)
+			lines := identifierAwaitAccessLines(read, identifierAccessLinesOwed(table, presented, beforeRows, afterRows), identifierAccessLineBound)
+			guard = append(guard, identifierOwnRequestRowChanges(table, beforeRows, afterRows, presented, lines, window, slices.Contains(caseTables, table))...)
 		}
 	}
 	if ready := s.listenerReadyReports(); ready != c.readyReports {

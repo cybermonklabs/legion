@@ -218,13 +218,15 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
 					}
 					// Every table is snapshotted around B's request, which has no other side here: each
 					// changed row is judged on its own for its table and for being the request's own
-					// (identifierOwnRowProblems); refusal-build compares its values with W's.
+					// (identifierOwnRowProblems); refusal-build compares its values with W's, so the
+					// window leaves a token table of that comparison to it but for a token's use.
 					stack.quiesce(t, "B before "+id+"/"+form)
 					var before identifierEffectSnapshot
 					if spec.Class == formClassCompat {
 						before = captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, req.ExtraTables)
 					}
 					window := beginR4Window(t, stack.Pool, "B main-control "+id+"/"+form)
+					window.caseTables = identifierDeclaredTables(req)
 					ans, _, logLines := stack.sendBuilt(t, req)
 					delta := window.end(t)
 					for _, problem := range identifierOwnRowProblems(req, ans, delta, r4MainControlMayChange(req, entry, spec, ans)) {
