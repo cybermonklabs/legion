@@ -11,12 +11,14 @@ def _require(value, message):
     if not value:
         fail("wrapper contract: " + message)
 
-def _owner_external(name, external, why):
+def _owner_external(name, external, why, network = False):
     """The service owner `name` runs in the sandbox under its tags less the sandbox exits, and is
-    external exactly when `external` is: a sandbox exit says its tests read what no key holds."""
+    external exactly when `external` is: a sandbox exit says its tests read what no key holds. An
+    owner that reads a job's server (`network`) carries requires-network instead, to reach it."""
     tags = native.existing_rule(name)["tags"]
     _require(("external" in tags) == external, "%s is %s, want %s: %s, got %r" % (name, "external" if "external" in tags else "cacheable", "external" if external else "cacheable", why, tags))
-    _require(not [tag for tag in tags if tag in SANDBOX_EXITS], "%s kept a sandbox exit, which its owner runs without, got %r" % (name, tags))
+    _require(not [tag for tag in tags if tag in SANDBOX_EXITS and not (network and tag == "requires-network")], "%s kept a sandbox exit, which its owner runs without, got %r" % (name, tags))
+    _require(("requires-network" in tags) == network, "%s %s requires-network, want it %s, got %r" % (name, "has" if "requires-network" in tags else "lacks", "present" if network else "absent", tags))
 
 def shell_service_contract():
     for name, external, why in [
@@ -211,7 +213,7 @@ def wrapper_contract_tests():
         ("external_service_test", True, "cacheable does not lift an explicit external"),
         ("job_service_test", True, "it reads a job's server, whose state no key holds"),
     ]:
-        _owner_external(name, external, why)
+        _owner_external(name, external, why, network = name == "job_service_test")
 
     for name in ["full_deadline_test", "pipeline_test", "part_test", "part_tools_test", "explicit_external_test"]:
         deadline = "480" if name == "full_deadline_test" else "65"
