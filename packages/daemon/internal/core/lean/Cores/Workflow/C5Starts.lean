@@ -935,6 +935,18 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
 /-- C5 for a held start: the copy leaves no core-owned held start without its `Close` or its `Moot`. -/
 theorem held_starts_kept : HeldStartsKept step := fun s e => step_keptBy s e
 
+/-- A step that, at one input, leaves the copy's state with `AgentWaiters` emptied and emits the copy's effects, none
+of which ends a held start of the input, breaks the rule: the shape of the acceptance worker's planted W-D4 steps. -/
+theorem not_heldStartsKept_of_empties {stepFn : State → Event → State × List Effect} {s : State} {e : Event}
+    (hb : stepFn s e = ({ (step s e).1 with agentWaiters := [] }, (step s e).2))
+    (hlost : ∃ w ∈ s.agentWaiters, w.episode ≠ 0 ∧ ∀ g ∈ (step s e).2, ¬ EndsStart g w.episode) :
+    ¬ HeldStartsKept stepFn := by
+  intro h
+  obtain ⟨w, hw, hep, hno⟩ := hlost
+  obtain ⟨f, hf, hr⟩ := h s e w hw hep (by rw [hb]; intro x hx; exact absurd hx List.not_mem_nil)
+  rw [hb] at hf
+  exact hno f hf hr
+
 namespace C5Witness
 
 /-- Task `a`'s implementer start at place 2, held after an `AwaitAgent` (episode 1). -/
