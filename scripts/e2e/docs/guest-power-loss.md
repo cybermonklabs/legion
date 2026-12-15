@@ -3,7 +3,7 @@
 - `guest-power-loss.sh`
 
   boots a pinned Debian kernel under QEMU and, inside it, cuts the power under the Claude Code bridge's delivery journal.
-  It checks that every record the journal answered durable is still there after the loss, that the bridge answered nothing before the record that decides it was durable, and that a journal whose pod's disk is gone comes back whole from its store.
+  It checks that every record the journal answered durable is still there after the loss, that the bridge answered nothing before the record that decides it was durable, that a Send the bridge answered taken still has its row in Claude Code's transcript after the loss, and that a journal whose pod's disk is gone comes back whole from its store.
   Manual: the daemon's own test binary in the guest, the fake Claude Code of the bridge's tests, a PostgreSQL server for one case, and no daemon, no Envoy and no real Claude Code.
 
 Run from the checkout on Linux x86-64 with go, curl, sha256sum, dpkg-deb, dpkg-query, ldd, xz, gzip, getent, timeout and a writable, absolute `TMPDIR`.
@@ -50,7 +50,10 @@ The guest then kills it and its fake Claude Code with SIGKILL, cuts the power, a
   After the loss the journal must hold the capture's start and the frame's handover with the exact line the bridge wrote to Claude Code, and, where the inbox client read an answer before the cut, the take too.
 
 - Case `answer-observed` runs the same bridge and is cut once the inbox client has read the take answer and the bridge has forwarded the turn's tool start.
-  After the loss the journal must hold the handover with its exact line, the take, and the output record of the tool, in that order.
+  The fake Claude Code writes the frame's row to its transcript, with no fsync of its own, before it echoes the frame.
+  The transcript is `projects/project/<session>.jsonl` under the rig's `CLAUDE_CONFIG_DIR`, the directory that also holds the journal's `legion-bridge/`, under the case's `TMPDIR` on the dm-flakey device.
+  The write phase holds every fsync the bridge makes of the transcript (`syncTranscript`) while the inbox client waits 10 s for the answer, and frees them only if no answer came: a bridge that answers a take before a sync covers its row answers within those 10 s, and the syncs then stay held to the cut.
+  After the loss the journal must hold the handover with its exact line, the take, and the output record of the tool, in that order, and the transcript must hold the Send's row.
 
 - Case `create-or-replace` opens a journal in a new directory, appends ten frames, closes it, opens it again, which replaces the file with a rewrite, and appends ten more, and is cut there.
   After the loss the journal must hold all twenty frames.
@@ -61,8 +64,8 @@ The guest then kills it and its fake Claude Code with SIGKILL, cuts the power, a
   The guest reaches the server only through QEMU's user network with `restrict=on` and one forward, of `10.0.2.100:5432`, which starts busybox `nc` to the server for each connection.
 
 Real Claude Code is not needed for any case.
-What the cases check is the journal's own durability: which records the bridge fsyncs, and in what order against its answers and its forwarded output.
-The fake Claude Code gives the bridge the same lines a real one does for that (the frame read, its echo, a tool use, a result), and Claude Code's own transcript is outside the journal.
+What the cases check is the bridge's own durability: which records the journal fsyncs, which transcript rows the bridge fsyncs, and in what order against its answers and its forwarded output.
+The fake Claude Code gives the bridge the same lines a real one does for that (the frame read, its transcript row, its echo, a tool use, a result).
 
 ## Evidence and exit
 
@@ -77,6 +80,9 @@ Each control is the same command at a head with one change.
 
 - Answer before the take is durable: `answerTaken`, in `packages/daemon/internal/claudebridge/evidence.go`, answers the delivery before it records the take.
   `b1-boundary` fails: the inbox client reads the answer while the take's sync is held, and the take is gone after the loss.
+
+- Answer a take before a sync covers its row: `answerSynced`, in `packages/daemon/internal/claudebridge/receipts.go`, answers every take at once.
+  `answer-observed` fails: the inbox client reads the answer taken while the transcript's syncs are held, and the Send's row is gone from the transcript after the loss.
 
 - No fsync of an append: `Append`, in `packages/daemon/internal/claudebridge/journal.go`, writes its batch without `j.file.Sync()`.
   `answer-observed` fails, since every record after the open is gone, and `create-or-replace` loses the ten frames of its second open.
