@@ -17,10 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// roleMessageOrderRig is an outbox whose implementer of LEGION-208 is working, under a resume a
-// wake opened and a first turn stamped, so a role message the listener answers with no holder is
-// owed to it (wokenMessageOwed), and queue, which puts a role message of LEGION-208 in the outbox,
-// due at once, and answers its row.
+// roleMessageOrderRig is an outbox whose implementer of the hook runner's issue is working, under a
+// resume a wake opened and a first turn stamped, so a role message the listener answers with no
+// holder is owed to it (wokenMessageOwed), and queue, which puts a role message of that issue in
+// the outbox, due at once, and answers its row.
 func roleMessageOrderRig(t *testing.T, publisher *outboxPublisher) (*outbox, *store.Pool, claim.Token, func(record.RoleMessage) record.OutboxRow) {
 	t.Helper()
 	ctx := context.Background()
