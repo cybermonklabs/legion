@@ -2554,7 +2554,8 @@ Where the pod records a checker digest, the guard holds the shared check to that
 withholds the push if it cannot resolve a matching check on the operator's machine.
 Where the pod records no checker digest, the guard runs any shared check the operator's machine
 resolves, without a digest comparison, and the report says the digest was not recorded.
-The run withholds a pod's pushes if its Sandbox's push record names another pod.
+The run withholds a pod's pushes if its template records no checker digest and its Sandbox's push
+record names another pod.
 The guard also reads the private-name rules of `LEGION_PRIVATE_NAME_RULES_FILE`, or of the daemon's `private_name_rules_file` where you name none.
 
 The run saves commits alone.

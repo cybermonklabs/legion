@@ -188,10 +188,11 @@ func (k kubectlPods) list(ctx context.Context) ([]projectPod, error) {
 	if err := k.get(ctx, "pods", podProjectLabel+"="+k.project, &listed); err != nil {
 		return nil, err
 	}
-	// A Sandbox may hold a push record for a predecessor even when this pod has a template digest.
+	// A pod's template digest takes precedence over any Sandbox push record.
 	var sandboxes map[string]sandboxCheckerRecord
 	if slices.ContainsFunc(listed.Items, func(item podListItem) bool {
-		return item.Metadata.Labels[podIssueLabel] != ""
+		_, recorded := item.Metadata.Annotations[podLeakCheckerAnnotation]
+		return !recorded && item.Metadata.Labels[podIssueLabel] != ""
 	}) {
 		read, err := k.projectSandboxes(ctx)
 		if err != nil {
@@ -202,7 +203,7 @@ func (k kubectlPods) list(ctx context.Context) ([]projectPod, error) {
 	pods := make([]projectPod, 0, len(listed.Items))
 	for _, item := range listed.Items {
 		var annotations map[string]string
-		if item.Metadata.Labels[podIssueLabel] != "" {
+		if _, recorded := item.Metadata.Annotations[podLeakCheckerAnnotation]; !recorded && item.Metadata.Labels[podIssueLabel] != "" {
 			name, uid := item.sandboxOwner()
 			owner, found := sandboxes[name]
 			if name == "" || uid == "" || item.Metadata.UID == "" || !found || owner.uid != uid {

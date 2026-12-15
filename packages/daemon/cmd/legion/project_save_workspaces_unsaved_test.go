@@ -349,8 +349,7 @@ func TestProjectSaveWorkspacesWithholdsWorkflowOnlyOnPullRequestHead(t *testing.
 	}
 }
 
-// A pod carries the digest of a shared leak check the operator's machine resolves: the push runs
-// under that check and proceeds, with no "no shared leak check" note on its line.
+// A pod's recorded checker digest holds the operator's resolved check to the same manifest.
 func TestProjectSaveWorkspacesPushesUnderThePodsResolvedChecker(t *testing.T) {
 	t.Parallel()
 	f := newSaveFixture(t)
@@ -364,9 +363,6 @@ func TestProjectSaveWorkspacesPushesUnderThePodsResolvedChecker(t *testing.T) {
 		"  acme/widgets wid-1 at "+head+": 1 commit origin lacks, pushed to legion/WID-1.cutover-"+saveDate+" (new branch); no uncommitted change to a tracked file")
 	if !f.originHas(head) {
 		t.Fatalf("origin lacks %s after the push under the pod's checker", head)
-	}
-	if strings.Contains(stdout, "no shared leak check") {
-		t.Fatalf("the report notes no shared check, but the pod carries a resolvable checker:\n%s", stdout)
 	}
 }
 

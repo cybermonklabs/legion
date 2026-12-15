@@ -11,8 +11,9 @@ body: >-
   by commit id, once the leak guard clears them. When the pod records a checker digest, the guard
   holds the shared check to it and withholds the push if the matching check cannot be resolved.
   When the pod records no checker digest, the guard runs any check the operator's machine resolves
-  and reports that no digest was recorded. It withholds a pod's pushes if its Sandbox's push
-  record names another pod. It saves commits alone: it lists each edited tracked file without
+  and reports that no digest was recorded. It withholds a pod's pushes if its template records no
+  checker digest and its Sandbox's push record names another pod. It saves commits alone: it lists
+  each edited tracked file without
   saving it, and a new file jj has not snapshotted is neither saved nor listed. It
   lists commits held by a clone's HEAD, refs except remote-tracking refs (`refs/remotes/*`) and jj's
   refs (`refs/jj/*`), older stashes, a git worktree's own ref or HEAD, or a head jj shows, where

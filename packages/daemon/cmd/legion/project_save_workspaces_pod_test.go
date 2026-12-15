@@ -884,13 +884,28 @@ func TestKubectlPodsListReadsPushedCheckerFromOwningSandbox(t *testing.T) {
 	if code != 1 || !strings.Contains(stdout, "another pod") || f2.originHas(head2) {
 		t.Fatalf("exit %d; stdout:\n%s\nstderr:\n%s\nwant a stale-record refusal and no push", code, stdout, stderr)
 	}
-	annotated := strings.Replace(podJSON, `"labels":`, `"annotations":{"legion.dev/leak-checker-manifest-sha256":"digest"},"labels":`, 1)
+	f3 := newSaveFixture(t)
+	annotated := strings.Replace(podJSON, `"labels":`, `"annotations":{"legion.dev/leak-checker-manifest-sha256":"`+f3.checker+`"},"labels":`, 1)
 	if err := os.WriteFile(pods, []byte(annotated), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	stalePods, err = k.list(context.Background())
-	if err != nil || len(stalePods) != 1 || !strings.Contains(stalePods[0].checkerErr, "another pod") {
-		t.Fatalf("list annotated pod with stale record = %+v, %v; want a stale-record refusal", stalePods, err)
+	if err != nil || len(stalePods) != 1 || stalePods[0].checker != f3.checker || stalePods[0].checkerErr != "" {
+		t.Fatalf("list annotated pod with stale record = %+v, %v; want the template checker", stalePods, err)
+	}
+	p3 := f3.pod("legion-widgets-wid-1", "WID-1")
+	p3.checker, p3.checkerErr = stalePods[0].checker, stalePods[0].checkerErr
+	head3 := f3.commit(f3.copyOf(p3, "wid-1", "legion/WID-1"), "work.txt", "work\n")
+	p3.asMounted(t)
+	code, stdout, stderr = f3.run(f3.daemon(true))
+	if code != 0 || !f3.originHas(head3) {
+		t.Fatalf("exit %d; stdout:\n%s\nstderr:\n%s\nwant the replacement pod's commit saved", code, stdout, stderr)
+	}
+	if err := os.WriteFile(boxes, []byte(`{"items":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.list(context.Background()); err != nil {
+		t.Fatalf("list a pod with a template checker and no Sandbox: %v", err)
 	}
 	if err := os.WriteFile(pods, []byte(podJSON), 0o600); err != nil {
 		t.Fatal(err)

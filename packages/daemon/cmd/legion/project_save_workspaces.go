@@ -57,6 +57,8 @@ issue names, by commit id, after the leak guard clears it. Where the pod records
 the guard holds the shared check to that digest and withholds the push if it cannot resolve it.
 Where the pod records no checker digest, the guard runs any check the operator's machine resolves,
 and the report says the digest was not recorded.
+If no template digest is recorded and its Sandbox's push record names another pod, the run
+withholds that pod's pushes because it cannot determine the pod's checker.
 
 Listed and not saved: each ref of a clone (its HEAD, and every ref but refs/remotes/* and
 refs/jj/*: a branch, a tag, refs/stash and the stashes before it, refs/notes, a ref of any other
@@ -677,8 +679,8 @@ func foreignClone(disk podDisk, clone *podClone, issue string, record ghrepo.Rep
 	return saved
 }
 
-// push saves a copy's commits unless its checker is uncertain, a workflow changes, or the guard
-// refuses them.
+// push saves a copy's commits unless its checker is uncertain, a workflow changes, the guard
+// refuses them, or the save branch cannot be safely created or advanced.
 func (r *saveRun) push(ctx context.Context, pod projectPod, origin *originClone, c *copySave) {
 	branch := legionclaim.IssueBranch(pod.issue) + ".cutover-" + r.date
 	if c.part != "" {
