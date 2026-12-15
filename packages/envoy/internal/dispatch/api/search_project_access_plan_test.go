@@ -505,10 +505,19 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 		if extra, onIssues := with.buffers-bare.buffers, with.own("issues")-bare.own("issues"); onIssues < extra/2 {
 			t.Errorf("the plan's nodes on issues read %d of the %d shared buffers the planted lookup added", onIssues, extra)
 		}
-		logged := strings.Join(log.lines, "\n")
-		for run, reads := range map[string]planCorpusReads{"the run that failed": with, "the same read again": again} {
-			if line := reads.most("issues"); line == "" || !strings.Contains(logged, line) {
-				t.Errorf("the log of the failed bound does not name %s's node on issues that read most (%q):\n%s", run, line, logged)
+		for _, run := range []struct {
+			which string
+			reads planCorpusReads
+		}{{"the run that failed", with}, {"the same read again", again}} {
+			line := run.reads.most("issues")
+			entry := ""
+			for _, logged := range log.lines {
+				if strings.HasPrefix(logged, planted.name+", "+run.which+", ") {
+					entry = logged
+				}
+			}
+			if line == "" || !strings.Contains(entry, line) {
+				t.Errorf("the log of %s does not name its node on issues that read most (%q):\n%s", run.which, line, strings.Join(log.lines, "\n"))
 			}
 		}
 	})
