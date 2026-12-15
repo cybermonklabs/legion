@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A damaged chunked record is answered with no layout, so no store deletes the chunks its manifest
@@ -23,18 +25,18 @@ import (
 // and a record it reads whole is the control, answered with its layout.
 func TestReadAnswersADamagedRecordWithNoLayout(t *testing.T) {
 	conn := kvchunktest.SmallPayloadNATS(t)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := bus.EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: "kvchunk_read", Storage: nats.MemoryStorage})
+	kv, err := bus.EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: "kvchunk_read", Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}
 	record := []byte(`{"topics":["` + strings.Repeat("x", 3*kvchunktest.MaxPayload) + `"]}`)
 	write := func(key string) kvchunk.Written {
 		t.Helper()
-		written, err := kvchunk.Write(t.Context(), kv, key, record, nil, kvchunk.Layout{}, func(_ context.Context, head []byte) (uint64, error) {
+		written, err := kvchunk.Write(testwait.Context(t), kv, key, record, nil, kvchunk.Layout{}, func(_ context.Context, head []byte) (uint64, error) {
 			return kv.Put(key, head)
 		}, time.Now, slog.Default(), "record", nil)
 		if err != nil || !written.Stored || !written.Layout.Chunked() {
@@ -48,7 +50,7 @@ func TestReadAnswersADamagedRecordWithNoLayout(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", key, err)
 		}
-		value, layout, _, err := kvchunk.Read(context.Background(), kv, key, entry.Value(), entry.Revision())
+		value, layout, _, err := kvchunk.Read(testwait.Context(t), kv, key, entry.Value(), entry.Revision())
 		return value, layout, err
 	}
 
@@ -85,17 +87,17 @@ func TestReadAnswersADamagedRecordWithNoLayout(t *testing.T) {
 // same old manifest after the key is deleted, which is answered as no record at all.
 func TestReadOfAManifestARewriteReplacedAnswersTheNewRecord(t *testing.T) {
 	conn := kvchunktest.SmallPayloadNATS(t)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := bus.EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: "kvchunk_reread", Storage: nats.MemoryStorage})
+	kv, err := bus.EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: "kvchunk_reread", Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}
 	write := func(record []byte, replaced kvchunk.Layout) kvchunk.Written {
 		t.Helper()
-		written, err := kvchunk.Write(t.Context(), kv, "rewritten", record, nil, replaced, func(_ context.Context, head []byte) (uint64, error) {
+		written, err := kvchunk.Write(testwait.Context(t), kv, "rewritten", record, nil, replaced, func(_ context.Context, head []byte) (uint64, error) {
 			return kv.Put("rewritten", head)
 		}, time.Now, slog.Default(), "record", nil)
 		if err != nil || !written.Stored || !written.Layout.Chunked() {
@@ -114,7 +116,7 @@ func TestReadOfAManifestARewriteReplacedAnswersTheNewRecord(t *testing.T) {
 	if _, err := kv.Get(old.Layout.Keys()[0]); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("the rewrite left the first record's chunk (%v), so the read meets no missing chunk", err)
 	}
-	value, layout, revision, err := kvchunk.Read(context.Background(), kv, "rewritten", stale.Value(), stale.Revision())
+	value, layout, revision, err := kvchunk.Read(testwait.Context(t), kv, "rewritten", stale.Value(), stale.Revision())
 	if err != nil || !slices.Equal(value, second) || layout != replacing.Layout || revision != replacing.Revision {
 		t.Fatalf("a read of the replaced manifest answered %d bytes at revision %d with layout %+v (%v), want the second record at %d",
 			len(value), revision, layout, err, replacing.Revision)
@@ -122,7 +124,7 @@ func TestReadOfAManifestARewriteReplacedAnswersTheNewRecord(t *testing.T) {
 	if err := kv.Delete("rewritten"); err != nil {
 		t.Fatalf("delete the key: %v", err)
 	}
-	if _, _, _, err := kvchunk.Read(context.Background(), kv, "rewritten", stale.Value(), stale.Revision()); !errors.Is(err, nats.ErrKeyNotFound) {
+	if _, _, _, err := kvchunk.Read(testwait.Context(t), kv, "rewritten", stale.Value(), stale.Revision()); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("a read of the replaced manifest after the key's delete answered %v, want nats.ErrKeyNotFound", err)
 	}
 }
