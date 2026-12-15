@@ -194,7 +194,7 @@ var handoverStarts = []handoverStart{
 		ended := make(chan struct{})
 		go func() {
 			defer close(ended)
-			handOverSweptRole(ctx, r.cfg, r.role, nil, []keptLane{{role: r.role}})
+			handOverSweptRole(ctx, r.cfg, r.role, nil, []keptLane{{role: r.role}}, func() {})
 		}()
 		return ended, stop
 	}},
@@ -667,7 +667,7 @@ func TestAHandoverRetryRetainsItsReadFailureAtBothShutdownExits(t *testing.T) {
 				rig := newReportRig(t, "kept-report-retry-shutdown", nil)
 				ctx, shutdown := context.WithCancel(testwait.Context(t))
 				t.Cleanup(shutdown)
-				lane := keptLaneHandover{lane: keptLane{role: rig.role}, cfg: &rig.cfg}
+				lane := keptLaneHandover{lane: keptLane{role: rig.role}, cfg: &rig.cfg, guard: heldKeptRoleGuard(t, rig.cfg.roleKeepDrains, rig.role)}
 				if duringClaimRead {
 					rig.relay.arm("PUB $JS.API.STREAM.MSG.GET.KV_"+bus.RoleClaimBucket+" ", 1)
 				} else {
@@ -713,27 +713,33 @@ func TestAHandoverRetryRetainsItsReadFailureAtBothShutdownExits(t *testing.T) {
 	}
 }
 
-// A walk that forwarded the copy and then could not confirm it, because the connection went down,
-// left that copy unconfirmed: the next walk forwards it again. An answer of the lane is no proof of
-// what became of it, so the failure still stands when the pass after the pause finds the lane
-// read past the copy, and the handover that then ends reports it at ERROR, saying so.
+// A walk that forwarded the copy and then could not confirm it, because the connection dropped with
+// the confirm sent and before the stream stored it, left that copy unconfirmed: the next walk
+// forwards it again. An answer of the lane is no proof of what became of it, so the failure still
+// stands when the pass after the pause finds the lane read past the copy, and the handover that
+// then ends reports it at ERROR, saying so. The relay holds the confirm's write once the walk has
+// sent it, so the stream never stores it, and then drops the connection, which the client dials
+// again at once (WithPromptReconnect): the write's answer is lost with its connection, and the
+// handover finds the cursor short of the copy whether it reads it back before the reconnect or
+// after. A confirm refused unsent while the connection is down would prove nothing here: the
+// handover sends that one again once the connection is back, and it lands.
+//
+// The control is this row with the relay holding nothing: the confirm lands, the copy is reported
+// and the lane drains, so the handover ends with no pause and nothing to report, and the row fails
+// at its check of the pause.
 func TestAHandoverReportsAWalkThatLeftACopyUnconfirmedThoughTheLaneAnswers(t *testing.T) {
 	t.Parallel()
 	held := newPausedForward(t)
-	acks := newReleaseSignalClock()
-	rig := newReportRig(t, "kept-report-unconfirmed", held.forward, bus.WithPublishAcknowledgementClock(acks))
+	rig := newReportRig(t, "kept-report-unconfirmed", held.forward)
 	ended, _ := keepStart.run(t, rig)
 	testwait.Receive(t, "the walk's forward of the copy", held.made)
-	rig.takeDown(t)
-	acks.watch()
+	rig.relay.arm("PUB "+bus.KeptRoleCursorSubject(rig.role)+" ", 1)
 	held.letGo()
-	// The walk's confirm of the copy waits for the connection within its publish's bound, on acks;
-	// the relay is mended only once that bound has ended the confirm, so the confirm cannot land.
-	armed := acks.AwaitArmed(t, "the bound of the walk's confirm of the copy", 1)
-	acks.Set(armed[0])
-	testwait.Receive(t, "the walk's confirm to return", acks.released)
-	mendRelay(rig.relay)
-	awaitHandoverPause(t, rig.clk, roleKeepDrainRetryPause)
+	testwait.Receive(t, "the relay to hold the walk's confirm of the copy", rig.relay.swallowed)
+	rig.relay.drop()
+	if !rig.pausedBeforeItEnded(t, ended) {
+		t.Fatalf("the handover ended at the walk that left the copy unconfirmed, before a pass read the lane past it:\n%s", rig.harness.logs.String())
+	}
 	rig.moveCursorPastTheCopy(t)
 	rig.clk.Advance(roleKeepDrainRetryPause)
 	testwait.Receive(t, "the handover to end on a lane read past the copy", ended)
