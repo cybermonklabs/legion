@@ -936,27 +936,30 @@ func (w *ghKeyedWrites) declares(r *ghRelay, upstream *http.Request, dispatch *g
 	return declared, err
 }
 
-// refused answers GitHub's refusal of a keyed dispatch for its key: a 422, which GitHub answers a
-// dispatch carrying an input its workflow does not declare, so the kept read of that workflow has
-// gone stale. It drops that read, marks the attempt answered, since GitHub made no run of the
-// refused send, and sends the agent's own body once, unkeyed, answering with GitHub's answer to
-// it, which the relay gives gh in place of the refusal. It answers nil for any other answer. A
-// send of its own that fails before GitHub answers aborts the call, as the relay aborts for a
-// transport failure of its own: that send may have reached GitHub, and gh must see the call fail
-// rather than a refusal of an input the agent never wrote.
-func (k *ghKeyedWrite) refused(r *ghRelay, upstream *http.Request, status int) *http.Response {
-	if k == nil || k.dispatch == nil || status != http.StatusUnprocessableEntity {
-		return nil
-	}
+// refusedForKey says whether status is GitHub's refusal of a keyed dispatch for its key: a 422,
+// which GitHub answers a dispatch carrying an input its workflow does not declare, so the kept
+// read of that workflow has gone stale.
+func (k *ghKeyedWrite) refusedForKey(status int) bool {
+	return k != nil && k.dispatch != nil && status == http.StatusUnprocessableEntity
+}
+
+// refused answers GitHub's refusal of a keyed dispatch for its key (refusedForKey). It drops the
+// stale read, marks the attempt answered, since GitHub made no run of the refused send, and sends
+// the agent's own body once, unkeyed, answering with GitHub's answer to it, which the relay gives
+// gh in place of the refusal. A send of its own that fails before GitHub answers ends the
+// handler, as the relay ends it for a transport failure of its own: that send may have reached
+// GitHub, and gh must see the call fail rather than a refusal of an input the agent never wrote.
+func (k *ghKeyedWrite) refused(r *ghRelay, upstream *http.Request) *http.Response {
 	if err := k.writes.update(upstream.Context(), false, func(journal *ghKeyedJournal, _ time.Time) {
 		delete(journal.Workflows, ghWorkflowKey(k.dispatch))
 	}); err != nil {
 		fmt.Fprintf(r.owner.stderr, "legion gh: the workflow's read could not be dropped from the journal: %v\n", err)
 	}
-	k.answered(upstream.Context(), status)
+	k.answered(upstream.Context(), http.StatusUnprocessableEntity)
 	request, err := http.NewRequestWithContext(upstream.Context(), http.MethodPost, upstream.URL.String(), bytes.NewReader(k.original))
 	if err != nil {
-		return nil
+		r.failed(upstream, err)
+		panic(http.ErrAbortHandler)
 	}
 	request.Header = upstream.Header.Clone()
 	request.Header.Set("Content-Length", strconv.Itoa(len(k.original)))

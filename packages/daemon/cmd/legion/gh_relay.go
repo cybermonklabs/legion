@@ -256,9 +256,10 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	}
 	// GitHub refuses a keyed dispatch whose workflow no longer takes a request_id: that send made
 	// no run, so the agent's own body goes once more, unkeyed, and gh reads GitHub's answer to it.
-	if unkeyed := write.refused(r, upstream, response.StatusCode); unkeyed != nil {
+	// The refusal's body is closed before that send, whose failure ends the handler.
+	if write.refusedForKey(response.StatusCode) {
 		response.Body.Close()
-		response, write = unkeyed, nil
+		response, write = write.refused(r, upstream), nil
 	}
 	defer response.Body.Close()
 	ghRelayStripHopHeaders(response.Header)
