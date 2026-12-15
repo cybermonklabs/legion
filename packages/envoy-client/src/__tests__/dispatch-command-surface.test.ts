@@ -16,6 +16,7 @@ import {
   askBody,
   askReadBody,
   checkResultRecordedBody,
+  ciHeadBody,
   commentBody,
   commentFollowersBody,
   constraintBody,
@@ -225,6 +226,10 @@ function answerFor(
         waiting_on_agent: 0,
         asks: [],
       });
+  }
+  // `dispatch ci-head`: GET /api/v2/ci/heads/{owner}/{repo}/{sha}, the head the path names.
+  if (method === "GET" && segments[1] === "v2" && segments[2] === "ci" && segments[3] === "heads") {
+    return response(ciHeadBody(`${segments[4]}/${segments[5]}`, segments[6] ?? ""));
   }
   if (segments[2] === "results" && rest === "retract") {
     return response({ result_id: UUID, reason: "Superseded.", created_at: AT, actor }, 201);

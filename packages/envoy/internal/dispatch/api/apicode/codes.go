@@ -717,6 +717,10 @@ var (
 	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
 	// with `*` (the api package's ifMatchMissingRefusal).
 	PreconditionRequired = v2Only("PRECONDITION_REQUIRED", http.StatusBadRequest)
+	// InvalidCommit is a path whose commit is no full commit SHA (CommitPathInvalid): GET
+	// /api/v2/ci/heads/{owner}/{repo}/{sha} reads a head by its whole SHA, as Dispatch's copy of
+	// intake's CI evidence keys it, and reads no prefix.
+	InvalidCommit = v2Only("INVALID_COMMIT", http.StatusBadRequest)
 
 	// The objects a v2 path names that have no not-found code of their own under /api/v1, each
 	// the 404 of a path whose object does not exist (dispatch://INFRA-4071/spec R7). The broker's

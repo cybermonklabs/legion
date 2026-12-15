@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  dispatch ci-head --repo <owner/name> --sha <commit> prints what Dispatch's copy of intake's CI
+  evidence holds of one commit: unread (absent) or unread (not_held), each saying nothing is a
+  pass, or the head's revision, whether it is settled and complete, and one line per check run
+  with its check-run id, App, status, conclusion and URL, naming each part GitHub gave none of.
+  A view that is not settled, not complete, or holds an unresolved run says it proves no pass.
+  A commit that is no whole lowercase SHA or a repository that is no owner/name is refused
+  before any request. --json prints the wire answer, and DispatchClient.ciHead reads
+  GET /api/v2/ci/heads/{owner}/{repo}/{sha}.
+time: 2026-12-15T05:24:47Z
+custom:
+  Issue: ci-head

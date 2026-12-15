@@ -1103,6 +1103,17 @@ function mergeBotDayProblem(value: unknown): string | undefined {
     : "day must be a UTC date, YYYY-MM-DD";
 }
 
+/** What is wrong with `dispatch ci-head`'s repo and sha, or undefined where both hold: the copy of
+ *  CI evidence keys a head by its whole commit SHA, so a short or upper-case one names no head. */
+function ciHeadProblem(value: unknown): string | undefined {
+  const repo = deployRepoProblem(value);
+  if (repo !== undefined) return repo;
+  const sha = (value as Record<string, unknown>)["sha"];
+  return typeof sha === "string" && DEPLOY_COMMIT.test(sha)
+    ? undefined
+    : "sha must be a full commit SHA, 40 lowercase hexadecimal characters";
+}
+
 function deployProblem(value: unknown): string | undefined {
   const input = value as {
     readonly program?: unknown;
@@ -3145,6 +3156,41 @@ export const dispatchToolSpecs = [
       message: "repo must be owner/repo and day a UTC date, YYYY-MM-DD",
       refusal: (value) =>
         mergeBotDayProblem(value) ?? "repo must be owner/repo and day a UTC date, YYYY-MM-DD",
+    },
+    strict: true,
+  },
+  {
+    name: "dispatch_ci_head",
+    example: { repo: "acme/widgets", sha: "0123456789abcdef0123456789abcdef01234567" },
+    description:
+      "Print what Dispatch's copy of intake's CI evidence holds of one commit of a repository " +
+      "(GET /api/v2/ci/heads/{owner}/{repo}/{sha}), read from the copy alone: Dispatch asks " +
+      "GitHub nothing and records nothing. A head the copy holds no record of prints " +
+      "`unread (absent)`, and one whose record holds no revision yet `unread (not_held)`, each " +
+      "with `Nothing here is a pass.`. A held head prints `<repo>@<sha>: revision <n>.`, then " +
+      "`Settled` or `Not settled` (whether every check had finished at that revision) and " +
+      "`Complete` or `Not complete`; a view that is not settled proves no pass, and one that is " +
+      "not complete is a partial view, which may lack a run GitHub has, so none of its runs " +
+      "proves a check passed. Then each check run prints one line, by name, App and check-run " +
+      "id: `- <name>: run <check-run id> by <App slug> (app <App id>), <status>, <conclusion>, " +
+      "<URL>`, each part GitHub gave none of printed as `no App slug`, `no conclusion` or " +
+      "`no URL`, then `event <workflow event>` where GitHub gave one, and `unresolved: two " +
+      "completed observations differ, so it proves no pass` where they do. A re-run of a check " +
+      "is a new run with a higher check-run id, and the copy keeps every attempt. A run's " +
+      "output text is not printed. --json prints the wire answer: repo, sha, held, unread, " +
+      "revision, settled, complete and checks, each check with name, app_id, app_slug, " +
+      "check_run_id, check_suite_id, workflow_event, status, conclusion, started_at, " +
+      "completed_at, url, unresolved and revision, null where unknown.",
+    arguments: (z) => ({
+      repo: z.string().describe("The repository, owner/name, such as acme/widgets."),
+      sha: z.string().describe("The commit, its whole SHA: 40 lowercase hexadecimal characters."),
+      json: z.boolean().describe("Print the complete wire answer as JSON.").optional(),
+    }),
+    validation: {
+      check: (value) => ciHeadProblem(value) === undefined,
+      message: "repo must be owner/repo and sha a full commit SHA",
+      refusal: (value) =>
+        ciHeadProblem(value) ?? "repo must be owner/repo and sha a full commit SHA",
     },
     strict: true,
   },

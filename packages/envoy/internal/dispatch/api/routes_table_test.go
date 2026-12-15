@@ -688,6 +688,7 @@ func routeProbePath(pattern string) string {
 		{"{login}", "alice"},
 		{"{owner}", "owner"},
 		{"{repo}", "repo"},
+		{"{sha}", "0123456789abcdef0123456789abcdef01234567"},
 		{"{slug}", "spec"},
 		{"{number}", "1"},
 		{"{attempt}", "1"},

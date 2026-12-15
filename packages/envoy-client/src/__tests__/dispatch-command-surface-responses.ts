@@ -719,6 +719,57 @@ export function deployBody() {
   };
 }
 
+/** `GET /api/v2/ci/heads/{owner}/{repo}/{sha}`: a held head of `repo` at `sha` that is a partial
+ *  view, with a queued run GitHub gave no App slug, conclusion, time or URL, and a completed run
+ *  whose two observations differ (unresolved), so the record holds the words of each missing part
+ *  and of a view that proves no pass. */
+export function ciHeadBody(repo: string, sha: string) {
+  const run = {
+    check_suite_id: null,
+    workflow_event: null,
+    started_at: null,
+    unresolved: false,
+    revision: 3,
+  };
+  return {
+    repo,
+    sha,
+    held: true,
+    unread: null,
+    revision: 3,
+    settled: false,
+    complete: false,
+    checks: [
+      {
+        ...run,
+        name: "external",
+        app_id: 99,
+        app_slug: null,
+        check_run_id: 8,
+        status: "queued",
+        conclusion: null,
+        completed_at: null,
+        url: null,
+      },
+      {
+        ...run,
+        name: "go-checks",
+        app_id: 15368,
+        app_slug: "github-actions",
+        check_run_id: 101,
+        check_suite_id: 1000,
+        workflow_event: "pull_request",
+        status: "completed",
+        conclusion: "success",
+        started_at: AT,
+        completed_at: AT,
+        url: "https://github.com/acme/widgets/runs/101",
+        unresolved: true,
+      },
+    ],
+  };
+}
+
 /** `PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}`: the repository a spec source of its
  *  project, on the branch the call named. */
 export function specSourceBody(project: string, repo: string, branch: string) {

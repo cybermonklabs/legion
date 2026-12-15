@@ -1,0 +1,63 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/components/schemas/CiHeadCheckV2"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "complete": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "held": {
+      "type": "boolean"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "revision": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "settled": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "sha": {
+      "type": "string"
+    },
+    "unread": {
+      "enum": [
+        "absent",
+        "not_held",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "repo",
+    "sha",
+    "held",
+    "unread",
+    "revision",
+    "settled",
+    "complete",
+    "checks"
+  ],
+  "type": "object"
+}

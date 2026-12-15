@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  GET /api/v2/ci/heads/{owner}/{repo}/{sha} answers what Dispatch's copy of intake's CI evidence
+  holds of one commit, read from the copy alone in one statement: it asks GitHub and intake
+  nothing, writes nothing and enrolls no head. Any signed-in caller may read it, read-only tokens
+  included. The answer is {repo, sha, held, unread, revision, settled, complete, checks}. A head
+  the copy has no record of answers 200 with held false and unread absent, and one whose record
+  holds no revision unread not_held; revision, settled, complete and checks are then null, never
+  false or empty. A held head lists every check run the copy holds, whatever its name, by name,
+  app_id and check_run_id, every attempt of a re-run kept, each with its App slug, check-suite
+  id, workflow event, status, conclusion, start and completion times and URL, null where GitHub
+  gave none, unresolved where two completed observations differ, and the revision that wrote it.
+  A run's output text is not answered. A commit that is not 40 lowercase hex characters is
+  400 INVALID_COMMIT, a new /api/v2 code, and a repository GitHub would not allow is
+  400 INVALID_REPOSITORY.
+time: 2026-12-15T05:24:47Z
+custom:
+  Issue: ci-head

@@ -8025,6 +8025,11 @@ Each item below names a status and code, then its meaning.
 
   An agent artifact route's `session_id` is empty or holds `/`, `?`, `#`, whitespace, a control character or a character that ends a reference in text, so no reference could name what it owns; nothing is written.
 
+- `400 INVALID_COMMIT`
+
+  `/api/v2` alone: `GET /api/v2/ci/heads/{owner}/{repo}/{sha}` names a commit that is not 40 lowercase hexadecimal characters.
+  The copy of intake's CI evidence keys a head by its whole SHA, so a prefix names no head; nothing is read.
+
 - `400 QUERY_KEY_UNKNOWN`
 
   On `/api/v2` but the rows of the INFRA-979 tree and the test hooks (`/api/v2/_test/…`), and on the `/api/v1` path of a decoded row served in both versions: the query names a key the route does not declare, a misspelt filter among them.

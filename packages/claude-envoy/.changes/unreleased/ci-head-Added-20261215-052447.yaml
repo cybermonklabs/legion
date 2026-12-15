@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `dispatch ci-head --repo <owner/name> --sha <commit>` prints what Dispatch's copy of CI
+  evidence holds of one commit, each check run with its check-run id, App, status, conclusion and
+  URL, and says unread for a head the copy does not hold. A partial, unsettled or unresolved view
+  says it proves no pass.
+  The command is also available through Codex's Dispatch tool.
+time: 2026-12-15T05:24:47Z
+custom:
+  Issue: ci-head

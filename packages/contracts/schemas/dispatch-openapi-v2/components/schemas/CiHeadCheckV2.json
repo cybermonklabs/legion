@@ -1,0 +1,86 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "app_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "app_slug": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "check_run_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "check_suite_id": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "completed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "conclusion": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "name": {
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "status": {
+      "type": "string"
+    },
+    "unresolved": {
+      "type": "boolean"
+    },
+    "url": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "workflow_event": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "name",
+    "app_id",
+    "app_slug",
+    "check_run_id",
+    "check_suite_id",
+    "workflow_event",
+    "status",
+    "conclusion",
+    "started_at",
+    "completed_at",
+    "url",
+    "unresolved",
+    "revision"
+  ],
+  "type": "object"
+}

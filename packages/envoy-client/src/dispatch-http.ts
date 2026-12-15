@@ -153,7 +153,7 @@ import {
   sleep,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
-import type { MergeBotShadowV2 } from "@legion/contracts/dispatch-api-v2";
+import type { CiHeadV2, MergeBotShadowV2 } from "@legion/contracts/dispatch-api-v2";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
@@ -3058,6 +3058,15 @@ export class DispatchClient {
    *  /api/v2 alone. */
   async mergeBotShadow(repo: string, day: string): Promise<MergeBotShadowV2> {
     return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
+  }
+
+  /** `GET /api/v2/ci/heads/{owner}/{repo}/{sha}`: what Dispatch's copy of intake's CI evidence
+   *  holds of commit `sha` of `repo` (`owner/name`), read from the copy alone. A head the copy does
+   *  not hold is answered `held: false` with the reason in `unread`. The route is served at /api/v2
+   *  alone. */
+  async ciHead(repo: string, sha: string): Promise<CiHeadV2> {
+    const [owner, name] = ownerAndName(repo);
+    return this.#json("GET", ["api", "v2", "ci", "heads", owner, name, sha]);
   }
 
   /**

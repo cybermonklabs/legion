@@ -101,6 +101,11 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
 		{Name: "a from commit that is no full SHA", Change: refusalQueryReplaced("from", "not-a-sha"), Code: apicode.InvalidQuery},
 	},
+	"GET /api/v2/ci/heads/{owner}/{repo}/{sha}": {
+		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
+		{Name: "a short commit", Change: refusalPath("sha", "cccccccc"), Code: apicode.InvalidCommit},
+		{Name: "a commit in upper case", Change: refusalPath("sha", strings.Repeat("C", 40)), Code: apicode.InvalidCommit},
+	},
 	"GET /api/v2/reference-targets": {
 		{Name: "a ref that is no reference", Change: refusalQuery("ref", "not a ref"), Code: apicode.InvalidReference},
 	},

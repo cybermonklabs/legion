@@ -592,6 +592,34 @@
       ]
     },
     {
+      "tool": "dispatch_ci_head",
+      "call": "valid",
+      "args": {
+        "repo": "acme/widgets",
+        "sha": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/ci/heads/acme/widgets/0123456789abcdef0123456789abcdef01234567",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "acme/widgets@0123456789abcdef0123456789abcdef01234567: revision 3.",
+        "Not settled: a check had not finished at that revision, so this view proves no pass.",
+        "Not complete: a partial view, which may lack a run GitHub has, so no run here proves a check passed.",
+        "- external: run 8 by no App slug (app 99), queued, no conclusion, no URL",
+        "- go-checks: run 101 by github-actions (app 15368), completed, success, https://github.com/acme/widgets/runs/101, event pull_request, unresolved: two completed observations differ, so it proves no pass"
+      ]
+    },
+    {
       "tool": "dispatch_claim",
       "call": "valid",
       "args": {

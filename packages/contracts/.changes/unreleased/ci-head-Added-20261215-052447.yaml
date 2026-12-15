@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  dispatch_ci_head takes repo as owner/name, sha as a whole 40-character lowercase commit SHA and
+  json, and reads GET /api/v2/ci/heads/{owner}/{repo}/{sha}. The /api/v2 OpenAPI document adds
+  that operation, its CiHeadV2 and CiHeadCheckV2 answers and the refusal code INVALID_COMMIT
+  (400).
+time: 2026-12-15T05:24:47Z
+custom:
+  Issue: ci-head

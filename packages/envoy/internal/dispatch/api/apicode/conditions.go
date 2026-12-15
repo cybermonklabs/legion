@@ -641,6 +641,9 @@ var (
 var (
 	// RepositoryPathInvalid is a repository path whose owner or name GitHub does not allow.
 	RepositoryPathInvalid = Condition{"repository path invalid"}
+	// CommitPathInvalid is a path's commit that is no full commit SHA: 40 lowercase hexadecimal
+	// characters.
+	CommitPathInvalid = Condition{"commit path invalid"}
 	// GitHubAppKeyMissing is a read of GitHub's App on a Dispatch that holds no App key.
 	GitHubAppKeyMissing = Condition{"github app key missing"}
 	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.

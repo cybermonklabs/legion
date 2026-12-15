@@ -63,7 +63,8 @@ type CopiedStatus struct {
 // applied, so a head that is Known and not Held is one intake has sent nothing of, a gap of the
 // copy, where a Held head with no check of a name is one on which intake holds no run of that name.
 // Revision, Settled and Complete are the newest applied revision's, and Checks are the head's
-// checks of the names asked for, by name, App id and check-run id.
+// checks the read asked for, by name, App id and check-run id: those of the names
+// ReadCIHeadCopies is given, or every check ReadCIHead reads.
 type CopiedHead struct {
 	Known, Held       bool
 	Revision          int64
@@ -71,22 +72,61 @@ type CopiedHead struct {
 	Checks            []CopiedCheck
 }
 
-// readCIHeadCopiesStatement answers one row for each head of $1 and $2, joined to its row of
-// ci_heads and to each of its checks whose name $3 holds, through ci_head_checks_name, the checks
-// by name, App id and check-run id: a head with no row or no such check answers one row whose
-// check columns are null.
-const readCIHeadCopiesStatement = `
-	select want.repo, want.head_sha, h.repo is not null, h.revision is not null, coalesce(h.revision, 0),
+// ciHeadCopyColumns is what a read of the copy answers of one head's row h of ci_heads and of one
+// check c of it: whether the copy has the row and holds a revision of it, the revision and its two
+// flags, whether the row holds a check, and the check's 18 columns (ciCheckRow), each column of a
+// row the join found none of coalesced, in the order ciHeadCopyRow scans them.
+const ciHeadCopyColumns = `h.repo is not null, h.revision is not null, coalesce(h.revision, 0),
 		coalesce(h.settled, false), coalesce(h.complete, false), c.repo is not null,
 		coalesce(c.app_id, 0), coalesce(c.check_run_id, 0), coalesce(c.app_slug, ''),
 		coalesce(c.check_suite_id, 0), coalesce(c.workflow_event, ''), coalesce(c.name, ''),
 		coalesce(c.status, ''), coalesce(c.conclusion, ''), c.started_at, c.completed_at,
 		coalesce(c.url, ''), coalesce(c.output_title, ''), coalesce(c.output_summary, ''),
-		coalesce(c.unresolved, false), coalesce(c.seq, 0), c.read_boundary, c.read_at, coalesce(c.revision, 0)
+		coalesce(c.unresolved, false), coalesce(c.seq, 0), c.read_boundary, c.read_at, coalesce(c.revision, 0)`
+
+// readCIHeadCopiesStatement answers one row for each head of $1 and $2, joined to its row of
+// ci_heads and to each of its checks whose name $3 holds, through ci_head_checks_name, the checks
+// by name, App id and check-run id: a head with no row or no such check answers one row whose
+// check columns are null.
+const readCIHeadCopiesStatement = `
+	select want.repo, want.head_sha, ` + ciHeadCopyColumns + `
 	from unnest($1::text[], $2::text[]) as want(repo, head_sha)
 	left join ci_heads h on h.repo = want.repo and h.head_sha = want.head_sha
 	left join ci_head_checks c on c.repo = want.repo and c.head_sha = want.head_sha and c.name = any($3::text[])
 	order by c.name, c.app_id, c.check_run_id`
+
+// readCIHeadStatement answers the row of ci_heads of the head $1, $2, joined to every check the
+// copy holds of it, whatever its name, by name, App id and check-run id: a head with no row or no
+// check answers one row whose check columns are null.
+const readCIHeadStatement = `
+	select ` + ciHeadCopyColumns + `
+	from (values ($1::text, $2::text)) as want(repo, head_sha)
+	left join ci_heads h on h.repo = want.repo and h.head_sha = want.head_sha
+	left join ci_head_checks c on c.repo = want.repo and c.head_sha = want.head_sha
+	order by c.name, c.app_id, c.check_run_id`
+
+// ciHeadCopyRow is one row a read of the copy answers in ciHeadCopyColumns: what the copy holds of
+// the head, and one check of it where hasCheck.
+type ciHeadCopyRow struct {
+	head     CopiedHead
+	hasCheck bool
+	check    ciCheckRow
+}
+
+func (r *ciHeadCopyRow) targets() []any {
+	h := &r.head
+	return append([]any{&h.Known, &h.Held, &h.Revision, &h.Settled, &h.Complete, &r.hasCheck}, r.check.targets()...)
+}
+
+// add is held, what the earlier rows of the head read, with this row's head and its check.
+func (r *ciHeadCopyRow) add(held CopiedHead) CopiedHead {
+	head := r.head
+	head.Checks = held.Checks
+	if r.hasCheck {
+		head.Checks = append(head.Checks, r.check.copied())
+	}
+	return head
+}
 
 // ReadCIHeadCopies reads, in one statement, what the copy holds of each of heads and of their
 // checks named in names. It answers every head given, a head the copy has no row of as the zero
@@ -112,27 +152,47 @@ func ReadCIHeadCopies(ctx context.Context, q store.Queryer, heads []CIHead, name
 	}
 	defer rows.Close()
 	var (
-		head     CIHead
-		copied   CopiedHead
-		hasCheck bool
-		check    ciCheckRow
+		head CIHead
+		row  ciHeadCopyRow
 	)
-	targets := append([]any{&head.Repo, &head.HeadSHA, &copied.Known, &copied.Held, &copied.Revision,
-		&copied.Settled, &copied.Complete, &hasCheck}, check.targets()...)
+	targets := append([]any{&head.Repo, &head.HeadSHA}, row.targets()...)
 	for rows.Next() {
 		if err := rows.Scan(targets...); err != nil {
 			return nil, fmt.Errorf("read the copy of %d CI heads: %w", len(repos), err)
 		}
-		copied.Checks = copies[head].Checks
-		if hasCheck {
-			copied.Checks = append(copied.Checks, check.copied())
-		}
-		copies[head] = copied
+		copies[head] = row.add(copies[head])
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the copy of %d CI heads: %w", len(repos), err)
 	}
 	return copies, nil
+}
+
+// ReadCIHead reads what the copy holds of head and of every check it holds of head, whatever its
+// name, in one statement: a revision commits the head's row and its checks in one transaction
+// (ApplyCIHeadRevision), and one statement reads one snapshot, so the checks are those the
+// revision the row names left. A head the copy has no row of is the zero CopiedHead.
+func ReadCIHead(ctx context.Context, q store.Queryer, head CIHead) (CopiedHead, error) {
+	rows, err := q.Query(ctx, readCIHeadStatement, head.Repo, head.HeadSHA)
+	if err != nil {
+		return CopiedHead{}, fmt.Errorf("read the copy of CI head %s@%s: %w", head.Repo, head.HeadSHA, err)
+	}
+	defer rows.Close()
+	var (
+		copied CopiedHead
+		row    ciHeadCopyRow
+	)
+	targets := row.targets()
+	for rows.Next() {
+		if err := rows.Scan(targets...); err != nil {
+			return CopiedHead{}, fmt.Errorf("read the copy of CI head %s@%s: %w", head.Repo, head.HeadSHA, err)
+		}
+		copied = row.add(copied)
+	}
+	if err := rows.Err(); err != nil {
+		return CopiedHead{}, fmt.Errorf("read the copy of CI head %s@%s: %w", head.Repo, head.HeadSHA, err)
+	}
+	return copied, nil
 }
 
 // CIParityRow is one difference a results read found between its CI answer from GitHub and the
@@ -531,7 +591,7 @@ func ciReadPointOf(boundary pgtype.Int8, readAt pgtype.Timestamptz) *cievidence.
 }
 
 // ciCheckRow is one check of the copy as a statement answers its 18 columns, in the order of
-// storedCIChecksStatement and of the check columns of readCIHeadCopiesStatement: the scan's
+// storedCIChecksStatement and of the check columns of ciHeadCopyColumns: the scan's
 // targets (targets), and the check they hold once a row is scanned into them (copied).
 type ciCheckRow struct {
 	check              CopiedCheck
