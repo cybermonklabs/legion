@@ -767,12 +767,13 @@ func TestGitHubRecordedLinesFollowSuccessfulCIStores(t *testing.T) {
 
 func TestGitHubDeliveryOutcomeFollowsProcessing(t *testing.T) {
 	for _, tc := range []struct {
-		name, event, fixture, effect  string
-		publisherError, recorderError bool
+		name, event, fixture, effect                    string
+		publisherError, recorderError, untrustedVerdict bool
 	}{
 		{name: "published", event: "push", fixture: "push", effect: "published"},
 		{name: "CI recorded", event: "check_run", fixture: "check-run-first", effect: "ci-recorded"},
 		{name: "ignored", event: "unknown", fixture: "push", effect: "ignored"},
+		{name: "CI ignored", event: "check_run", fixture: "check-run-first", effect: "ignored", untrustedVerdict: true},
 		{name: "publish failed", event: "push", fixture: "push", publisherError: true},
 		{name: "CI failed", event: "check_run", fixture: "check-run-first", recorderError: true},
 	} {
@@ -785,8 +786,14 @@ func TestGitHubDeliveryOutcomeFollowsProcessing(t *testing.T) {
 			if tc.recorderError {
 				recorder.err = fmt.Errorf("refused")
 			}
-			handler := GitHubHandler("s", "@legion", "", publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil))
-			body, err := json.Marshal(githubFixture(t, tc.fixture))
+			verdictAppID := ""
+			fixture := githubFixture(t, tc.fixture)
+			if tc.untrustedVerdict {
+				verdictAppID = "5341240"
+				setIdentityTestField(fixture, []string{"check_run", "name"}, "tester")
+			}
+			handler := GitHubHandler("s", "@legion", verdictAppID, publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+			body, err := json.Marshal(fixture)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -796,6 +803,9 @@ func TestGitHubDeliveryOutcomeFollowsProcessing(t *testing.T) {
 			req.Header.Set("X-Hub-Signature-256", githubSign("s", body))
 			req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "101")
 			handler.ServeHTTP(httptest.NewRecorder(), req)
+			if tc.untrustedVerdict && (len(recorder.calls) != 0 || len(recorder.suiteCalls) != 0 || len(publisher.published) != 0 || !strings.Contains(logged.String(), "github ci verdict ignored:")) {
+				t.Fatal("untrusted verdict did not take the CI ignore branch")
+			}
 			lines := linesStarting(logged.String(), "github delivery outcome ")
 			if tc.effect == "" {
 				if len(lines) != 0 {
