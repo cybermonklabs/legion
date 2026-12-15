@@ -7134,7 +7134,7 @@ func (r *outbox) markSignOff(ctx context.Context, machine *supervise.Machine, to
 }
 
 // signOffCarriedOn is whether a pause's start of the merger carries on the launch of the marked
-// start the pause stopped (workflow.PauseWakeRow), read on held, the merger's claim before this row
+// start the pause stopped, read on held, the merger's claim before this row
 // marks it: the claim's mark has not ended, and its open merge run still stands at generation
 // with the merger on the entry that start was of (signOffEntryHolds). The machine judges the same
 // work at launch admission and when its park ends (workflowRuntime.stepStands).

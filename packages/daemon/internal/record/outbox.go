@@ -1396,8 +1396,8 @@ func NoticePerClaim(kind NoticeKind) bool {
 // of the step a stopped task ran and keeps its session, as a suspend does and from the same source
 // (the daemon), and is its own op rather than a second "suspend" because the open-issue invariant
 // reads the op to say which act it is reading: a suspend stops a role of an issue the workflow is
-// taking out, and the stopped task's issue stays in the workflow, held, until a later version of
-// its plan starts the task again (workflow's stopTask); "tree_close" is the tree's
+// taking out, and the stopped task's issue stays in the workflow until a later version of its plan
+// starts the task again (workflow's stopTask); "tree_close" is the tree's
 // close — the request that ends the claim, the tree's root claim included; "issue_close" is a
 // child issue's close as done, which ends the claim as a tree close does and keeps its session, so
 // the issue's next run, should a person set it todo again, resumes each claim's session rather
@@ -1409,7 +1409,7 @@ func NoticePerClaim(kind NoticeKind) bool {
 // look has ended, and stops nothing either: the checking role keeps its process, its turn and its
 // session, and Reported says the look ended with the role's report; "pause_stop" is a
 // project pause's stop of one live role (store's Pause), which stops its process and keeps its
-// session, phase and task as an idle release's stop does, and is its own op because it is bound to
+// session, phase and task, and is its own op because it is bound to
 // its pause (Pause below) and does nothing once that pause has ended.
 // There is no plain stop: only a close ends a claim from the workflow, so the op states which.
 type SuperviseOp string
@@ -1638,8 +1638,7 @@ type SuperviseRequest struct {
 	// of the issue's claims in the view the pass queued the close from, as the close's workspace
 	// check carried it (IssueWorkspaceCheck.TurnStart), the zero moment where none had had a turn.
 	// The suspend of a claim whose last turn started after it finishes without acting (the daemon
-	// outbox's suspend), since that turn may have made work the check's read did not see, as a
-	// release's role stop is cancelled by a turn after its mark (issue_releases.turn_start). The
+	// outbox's suspend), since that turn may have made work the check's read did not see. The
 	// claim stays live, the close's Sandbox suspension carries the same fence and finishes without
 	// acting too (IssueSuspend.TurnStart), and the next idle pass decides the close again. Every
 	// other request carries none: nil is no
@@ -1733,11 +1732,13 @@ type SuperviseRequest struct {
 	// settlement came to, or the role token or the session a message was sent to. Every wake the
 	// workflow takes names a detail that is not empty. A start that an earlier daemon queued
 	// carries no detail, and the payload of such a start still decodes, with WakeDetail empty. Every
-	// other request carries none.
+	// other request carries none. A release before this key refuses a row that carries it
+	// (DisallowUnknownFields), so a rollback strips it from each queued start first
+	// (docs/rollbacks/20261120210000_issue_release_committed.md).
 	WakeDetail string `json:"wakeDetail,omitempty"`
 	// AfterSignOff marks the merger's start that the move into merging owes after the owner's
 	// sign-off of the issue's head (workflow's followsSignOff), and the launch a pause owed that
-	// start's claim when it stopped it with the mark standing (workflow.PauseWakeRow): the same
+	// start's claim when it stopped it with the mark standing: the same
 	// launch, carried on the pause's row. The outbox marks the merger's claim for this row before it
 	// runs it (store.MarkClaimSignOff), so the launch it raises waits in the wake pacing's first
 	// queue (supervise.Claim.SignOffMarked); the pause's row marks it only while the issue stands in
@@ -2010,32 +2011,28 @@ type IssueSuspend struct {
 
 func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 
-// IssueWorkspaceCheck is the first act of an idle pod's release: it asks the shim of Role to read
-// whether the workspace every role of the issue shares holds work that no branch or tag on origin
-// holds (runtime.WorkspaceWorkReader). Only a shim can read it: it runs the
-// `jj` of the workspace it already works in, and it dies with its role's process, so the read has
-// to happen while that process is there. A read that finds work, or that fails, declines the
-// release: the pod stays with the work, and Role is told once that the release waits for its push
-// (internal/daemon's checkIssueWorkspace). The daemon pushes nothing for a role.
+// IssueWorkspaceCheck reads whether the workspace every role of the issue shares holds work that no
+// branch or tag on origin holds (runtime.WorkspaceWorkReader), before an act that deletes it. A
+// read that finds work, or that fails, declines that act: the pod stays with the work. The daemon
+// pushes nothing for a role.
 //
 // It stops nothing, so a release cancelled here costs only the read, and a delivery queued while it
 // runs, save a start that waits for its pod, still cancels the whole release (outbox.cancelRelease).
 // The teardown waits for it (store.IssueRelease).
 //
-// CloseRoles, where it names any role, makes the row the first act of another act: the close of a
-// pod whose issue left the workflow while its tree runs on (workflow.LeftPodClose), which marks no
-// release. Those are the live roles the close stops. The check reads the same way and declines the
-// same way, and on a read that finds nothing origin does not hold it queues the close's stops and
-// the Sandbox suspension itself (internal/daemon's checkLeftPodWorkspace). A row with no
-// CloseRoles is a release's, and its JSON is the one an earlier release wrote.
+// CloseRoles, where it names any role, makes the row the first act of the close of a pod whose
+// issue left the workflow while its tree runs on (workflow.LeftPodClose), which marks no release.
+// Those are the live roles the close stops. The row asks the shim of Role to read: a shim runs the
+// `jj` of the workspace it already works in, and it dies with its role's process, so the read has
+// to happen while that process is there. On a read that finds nothing origin does not hold it
+// queues the close's stops and the Sandbox suspension itself (internal/daemon's
+// checkLeftPodWorkspace).
 //
 // TurnStart, on a close's row, is the newest turn start of the issue's claims in the view the pass
 // queued the close from (pods.IdleView.NewestTurnStart), zero where none had had a turn: the close
-// stops no role after a turn that started since, as a release's mark holds the same moment for its
-// own stops (issue_releases.turn_start). The check holds the close on a turn before its decision
-// (workflow.LeftPodCloseAfterCheck), and each `suspend` it queues carries the moment on
-// (SuperviseRequest.TurnStart), so a turn between the decision and the stop holds that stop. A
-// release's row leaves it zero, since its mark holds it.
+// stops no role after a turn that started since. The check holds the close on a turn before its
+// decision (workflow.LeftPodCloseAfterCheck), and each `suspend` it queues carries the moment on
+// (SuperviseRequest.TurnStart), so a turn between the decision and the stop holds that stop.
 //
 // Launcher makes the pod's launcher read the workspace rather than Role's shim (R6 of
 // #5285, runtime.PodWorkspaceReader): no role process runs in the pod, so no shim

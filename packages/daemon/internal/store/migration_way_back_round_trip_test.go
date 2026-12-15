@@ -163,17 +163,17 @@ func brokenWayBack(t *testing.T, version int, what, take string) (extra, missing
 
 // A rollback from this release runs the ways back of the p-agents slice's migrations newest first
 // (testrollback.Run), as an operator does, and leaves the database of the release before them, a
-// database migrated to just below 20261214120100, but for the recorded versions of 20261214120600
-// and 20261215144843, whose headers carry no way back. Migrate then gives back this release's
-// database. The control is the release before's own database, which differs from this release's in
-// more than the versions recorded: the comparison sees the slice's tables, columns and constraints.
+// database migrated to just below 20261214120100, but for the recorded version of 20261214120600,
+// whose header carries no way back. Migrate then gives back this release's database, and its
+// second run of 20261215144843 deletes the backstop's wake the release before queued meanwhile.
+// The control is the release before's own database, which differs from this release's in more
+// than the versions recorded: the comparison sees the slice's tables, columns and constraints.
 func TestTheSlicesWaysBackFromThisReleaseLeaveTheReleaseBeforeAndRollForward(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	releaseBefore := emptyStore(t)
 	migrateThrough(t, releaseBefore, heldCatchUpsDroppedVersion-1)
-	want := append(databaseState(t, releaseBefore), "version "+strconv.Itoa(stoppedTaskHoldsNothingVersion),
-		"version "+strconv.Itoa(backstopWakesRemovedVersion))
+	want := append(databaseState(t, releaseBefore), "version "+strconv.Itoa(stoppedTaskHoldsNothingVersion))
 	slices.Sort(want)
 
 	store := emptyStore(t)
@@ -190,8 +190,17 @@ func TestTheSlicesWaysBackFromThisReleaseLeaveTheReleaseBeforeAndRollForward(t *
 	if extra, missing := shapeDiff(databaseState(t, store), want); len(extra)+len(missing) != 0 {
 		t.Fatalf("after the slice's ways back the database holds %q the release before's does not, and lacks %q", extra, missing)
 	}
+	// The release before arms backstops again, and the start a due one queues waits in the outbox
+	// while the project stands paused for the roll forward, which deletes it: this release refuses
+	// its wake kind.
+	execAll(t, store, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('supervise', 'LEGION-1',
+		'{"op":"start","tree":"LEGION-1","role":"implementer","generation":1,"task":"The backstop came due.","wakeKind":"backstop","wakeDetail":"the backstop of LEGION-1"}',
+		0, now(), '')`)
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward after the ways back: %v", err)
+	}
+	if left := rowsAsText(t, store, `select payload::text from outbox where payload->>'wakeKind' = 'backstop'`); len(left) != 0 {
+		t.Fatalf("after the roll forward the outbox still holds the backstop's wake %q, which this release refuses to decode", left)
 	}
 	if extra, missing := shapeDiff(databaseState(t, store), head); len(extra)+len(missing) != 0 {
 		t.Fatalf("after the roll forward the database holds %q this release's does not, and lacks %q", extra, missing)

@@ -2062,8 +2062,7 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 // the checker's step and no other role, another role of the deployment and Legion's tester
 // included. A landed ask, an ask of another head and an ask made in implementing hold it not, as
 // they hold no worker of any other phase; and an issue at step that runs no step there
-// holds nobody. The owed route, the idle view and a backstop's writer read this rule at step
-// (api's owedBy, FillIdleClaims, internal/daemon's getsBackstop).
+// holds nobody. The owed route reads this rule at step (api's owedBy).
 func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
 	const head, landed, older = "c0de", "d00d", "beef"
 	// An ask made in implementing is made at the implementation step of today's steps (Own).

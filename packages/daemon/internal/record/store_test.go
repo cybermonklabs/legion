@@ -2891,8 +2891,7 @@ func TestAStartWaitsForItsIssuesBranch(t *testing.T) {
 }
 
 // A start of an issue's role waits while an older issue_release row of the issue is in the
-// outbox, so no role starts in the pod the release's teardown is about to take: a wake taken after
-// the release recorded its role starts that role in the pod that comes back. Nothing else waits
+// outbox, so no role starts in the pod the release's teardown is about to take. Nothing else waits
 // on the teardown: a start queued before it, a suspend of the same issue, a row of another kind and
 // another issue's start are each due.
 func TestAStartWaitsForItsIssuesReleaseTeardown(t *testing.T) {

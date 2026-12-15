@@ -5,7 +5,14 @@
 -- start of that kind (record's validWakeKind), so each one still queued is deleted here, as
 -- 20261214120300_idle_release_removed deletes the idle release's role stops and resumes.
 --
--- This migration carries no way back. The release before reads a database with no queued
--- backstop wake as it reads one whose backstops have all run, and the deleted starts do not come
--- back.
+-- The release before reads a database with no queued backstop wake as it reads one whose
+-- backstops have all run, so a rollback restores nothing. It arms backstops again while it runs,
+-- though, and a start one of them queues can still wait in the outbox at the roll forward. So the
+-- way back deletes this migration's version row and nothing else: the roll forward runs this file
+-- again (store.apply decides each migration on its own row), and the delete takes those starts
+-- too. A second run of the delete is harmless.
+--
+-- begin;
+-- delete from schema_version where version = 20261215144843;
+-- commit;
 delete from outbox where kind = 'supervise' and payload->>'wakeKind' = 'backstop';
