@@ -32,6 +32,19 @@ Each case prints one PASS or FAIL line, and one ::error:: line for each problem 
   tree-aggregates-complete       bazel/tree_aggregates.py's nested() gives each row of NESTED, and
                                  bazel/tree-aggregates.sh --check passes: each tree aggregate lists
                                  the packages under its directory.
+  image-inputs-tagged            each target whose deps reach a context repository of the worker
+                                 image (a label worker_<kind>_<name>//:context, kinds as in
+                                 CONTEXT_REPOSITORY) is tagged image-inputs (bazel/oci/defs.bzl), and
+                                 at least one target is: the whole-graph queries of CI leave the
+                                 tagged targets out, so a query of this job fetches no context
+                                 repository, and an untagged reader would make them fetch one. A
+                                 problem names the context, the untagged target that reaches it and
+                                 the path between them.
+The step files, .bazelversion and the shell pins are held to TESTS, every test but those tagged
+image-inputs: a query over a closure loads each package in it, and loading a context repository's
+package fetches it. Each image-inputs test holds .bazelversion all the same, as a harness_test
+(bazel/sh/defs.bzl), and holds no test file and no inner test
+(.github/ci-notes/ci-job-targets.md#the-graph-checks).
 Each graph question is one query (rdeps or deps of a whole list at once); only where a target
 misses a file does one more query name which.
 """
@@ -53,6 +66,13 @@ from tree_aggregates import nested  # noqa: E402
 BUN_RUNNER = "//bazel/bun:runner.sh"
 BUN_TARGETS = f'attr(srcs, "{re.escape(BUN_RUNNER)}", tests(//...))'
 F1 = Path("bazel/testdata/f1")
+# The targets whose analysis reaches a context repository of the worker image, tagged image-inputs
+# (bazel/oci/defs.bzl), and the test population the cases hold files to, which leaves them out.
+IMAGE_INPUTS = 'attr(tags, "\\bimage-inputs\\b", //...)'
+IMAGE_INPUTS_TESTS = 'attr(tags, "\\bimage-inputs\\b", tests(//...))'
+TESTS = f'(tests(//...) except {IMAGE_INPUTS_TESTS})'
+# A context repository's label, as packages/daemon/docker/contexts.bzl names each one.
+CONTEXT_REPOSITORY = "worker_(base|debs|fetch|src|gomod|npm|bun|pip)_[a-z0-9_]*//:context$"
 TEST_FILE = re.compile(r"(\.test\.(sh|ts|tsx)|_test\.(go|py))$|(^|/)test_[^/]*\.py$")
 # The tests that read a directory whole, which steps of deleted jobs read before the cut, and the
 # directories each must hold: architecture-check judges every note under .dispatch/architecture
@@ -156,7 +176,7 @@ def every_step_file_declared(execution):
     files = [path for path in named if path in tracked and not TEST_FILE.search(path) and not is_ignored(path, patterns)]
     labels = {label_of(path): path for path in files}
     quoted = " ".join(f'"{label}"' for label in labels)
-    unread = ask(f"let f = set({quoted}) in $f except rdeps(tests(//...), $f)")
+    unread = ask(f"let f = set({quoted}) in $f except rdeps({TESTS}, $f)")
     for label in unread or []:
         path = labels.get(label, path_of(label))
         problems.append(f"{path}: a run of ci.yaml executes or reads it (ExecutedByCI), and no test target reads it: "
@@ -222,11 +242,11 @@ def pin_inputs(execution):
         problems.append(f"no test target runs {BUN_RUNNER}, so no Bun test target exists")
     elif bun is not None:
         held_by([".bun-version"], BUN_TARGETS, "every Bun test target")
-    held_by([".bazelversion"], "tests(//...)", "every test target")
+    held_by([".bazelversion"], TESTS, "every test target")
     pins = {label_of(pin): pin for pin in shell_pins_read(execution)}
     if pins:
         quoted = " ".join(f'"{label}"' for label in pins)
-        for label in ask(f"let p = set({quoted}) in $p except rdeps(tests(//...), $p)") or []:
+        for label in ask(f"let p = set({quoted}) in $p except rdeps({TESTS}, $p)") or []:
             problems.append(f"{pins.get(label, path_of(label))}: a file a run of ci.yaml executes reads this pin, and no "
                             "test target holds it, so a change to it starts no test: put it in the data of the "
                             "target that runs that step's work")
@@ -248,6 +268,28 @@ def tree_aggregates_complete():
                         "which writes what they lack")
 
 
+def image_inputs_tagged():
+    """Each target whose deps reach a context repository is tagged image-inputs (I5 of the worker
+    image's plan), so the queries that leave those targets out load no context repository."""
+    tagged = ask(IMAGE_INPUTS)
+    if tagged is None:
+        return
+    if not tagged:
+        problems.append("no target is tagged image-inputs, so this case checks nothing")
+        return
+    untagged = f"//... except {IMAGE_INPUTS}"
+    for label in ask(f'filter("{CONTEXT_REPOSITORY}", deps({untagged}))') or []:
+        path = ask(f"somepath({untagged}, {label})")
+        if path is None:
+            continue
+        if not path:
+            problems.append(f"{label}: an untagged target reaches it, and somepath names no path to it: tag each "
+                            "target that reaches it image-inputs, or take the context out of its deps")
+            continue
+        problems.append(f"{label}: {path[0]} reaches it ({' -> '.join(path)}) and is not tagged image-inputs: "
+                        "tag each target on that path image-inputs, or take the context out of its deps")
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     parser.add_argument("--execution", required=True, help="the JSON bazel run //tools/bazelci/cmd/ci-executed printed")
@@ -263,6 +305,7 @@ def main(argv):
         ("ignored-directories-untracked", ignored_directories_untracked),
         ("pin-inputs", lambda: pin_inputs(execution)),
         ("tree-aggregates-complete", tree_aggregates_complete),
+        ("image-inputs-tagged", image_inputs_tagged),
     ]
     failed = False
     for name, case in cases:

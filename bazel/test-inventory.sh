@@ -142,7 +142,10 @@ package_of() {
 # with - and . as _ (bazel/sh/defs.bzl). A Bun or Python test joins the test targets that hold a
 # test file of its kind in its directory, which one more query names; with none there, a test
 # target of its package's BUILD.bazel: the nearest directory at or above its own with a
-# BUILD.bazel, BUILD or package.json, or its own directory when only the root has one.
+# BUILD.bazel, BUILD or package.json, or its own directory when only the root has one. The query
+# leaves the targets tagged image-inputs out of its universe: rdeps over //... loads every package
+# in it, which would fetch the worker image's context repositories, and no image-inputs target
+# holds a test file (bazel/oci/defs.bzl), so no remedy loses a target.
 fix_for() {
   local path=$1 dir name kind near pkg out
   dir=$(dirname "$path")
@@ -162,7 +165,7 @@ fix_for() {
   near=$(awk -v d="$dir" -v k="$kind" '{ p = $0; if (!sub(/\/[^\/]*$/, "", p)) p = "."; if (p == d && $0 ~ k) { print; exit } }' "$scratch/other-held")
   if [ -n "$near" ]; then
     pkg=$(package_of "$near")
-    if out=$("$bazel" query --output=label "tests(rdeps(//..., //$pkg:${near#"$pkg/"}, 1))" 2> "$scratch/query.err"); then
+    if out=$("$bazel" query --output=label "tests(rdeps(//... except attr(tags, \"\\bimage-inputs\\b\", //...), //$pkg:${near#"$pkg/"}, 1))" 2> "$scratch/query.err"); then
       echo "add it to $(grep '^//' <<< "$out" | paste -sd ' ' -), the test targets that hold $near"
       return
     fi
@@ -235,8 +238,10 @@ fi
 WRAPPER_ATTRS=tags,target_compatible_with,env,env_inherit,args,data,size,timeout
 
 # Also read service owners and their manual service/runner tests: service_test names its runner in
-# test, and timed_service_test names its service in service. Those edges are not data edges.
-wrappers_query='let t = tests(//...) in let inners = attr(tags, "\bci-inner\b", $t) + (attr(tags, "\bmanual\b", $t) intersect labels(data, $t)) + labels(test, kind("^service_test rule$", $t)) + labels(service, kind("^timed_service_test rule$", $t)) in $inners + rdeps($t, $inners, 1)'
+# test, and timed_service_test names its service in service. Those edges are not data edges. The
+# tests tagged image-inputs are left out, as in fix_for: none holds an inner test in its data
+# (oci_archive_test refuses a data argument, bazel/oci/defs.bzl).
+wrappers_query='let t = tests(//...) except attr(tags, "\bimage-inputs\b", tests(//...)) in let inners = attr(tags, "\bci-inner\b", $t) + (attr(tags, "\bmanual\b", $t) intersect labels(data, $t)) + labels(test, kind("^service_test rule$", $t)) + labels(service, kind("^timed_service_test rule$", $t)) in $inners + rdeps($t, $inners, 1)'
 if ! "$bazel" query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations \
   "--proto:output_rule_attrs=$WRAPPER_ATTRS,test,service" "$wrappers_query" > "$scratch/wrappers.jsonl" 2> "$scratch/query.err"; then
   echo "::error::bazel query '$wrappers_query' failed, so this check cannot say how the wrappers hold their inner tests:" >&2

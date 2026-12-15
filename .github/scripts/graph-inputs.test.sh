@@ -8,13 +8,19 @@
 # --query_file query from the case's directory: the step files' query (`let f = set(...)`) prints
 # its `unread` file, the shell pins' query (`let p = set(...)`) its `pins-unread` file, a
 # `kind("source file", deps(<target>))` query the labels its `sources` file
-# lists for that target, the Bun test targets' query its `bun` file, and the pin queries the targets
-# its `missing` file says miss a label; it keeps each query in the case's `queries`, and fails each
+# lists for that target, the Bun test targets' query its `bun` file, the pin queries the targets
+# its `missing` file says miss a label, the query of the targets tagged image-inputs
+# (`attr(tags, "\bimage-inputs\b", //...)`) its `image-inputs` file, the query of the context
+# repositories untagged targets reach (`filter(`) its `contexts-reached` file, and a `somepath(`
+# query its `path` file; it keeps each query in the case's `queries`, and fails each
 # where the case holds `query-fails`.
 #
 # Cases:
 #   good                  every case passes; the step files' query names the workflow, the script
-#                         and the data file, and not the test file, which is its own target's;
+#                         and the data file, and not the test file, which is its own target's; the
+#                         step files', .bazelversion's and the shell pins' queries leave the tests
+#                         tagged image-inputs out of their universe, and so does the context
+#                         query's;
 #   step file unread      a script ExecutedByCI names that no test reads fails, naming it;
 #   no executed file      an ExecutedByCI file that names nothing fails, saying so;
 #   directory file unheld a file under a directory spec-check guard reads whole that the guard
@@ -27,6 +33,9 @@
 #                         git does not track or no executed file names;
 #   answer lost a test    bazel-diff's go.work answer that no longer names its expected test fails;
 #   aggregate incomplete  bazel/tree-aggregates.sh --check failing fails, naming its writer;
+#   image-inputs untagged reader  a context repository an untagged target reaches fails, naming
+#                         the context, the reader and the path;
+#   image-inputs none tagged      no target tagged image-inputs fails: the case checks nothing;
 #   query fails           a failed query fails the check, naming the query and Bazel's error;
 #   unreadable execution  a missing ExecutedByCI file fails before any case.
 #
@@ -89,7 +98,8 @@ if [ -e "$STUB_DIR/query-fails" ]; then
   echo "ERROR: no such package 'graph'" >&2
   exit 7
 fi
-touch "$STUB_DIR/missing" "$STUB_DIR/unread" "$STUB_DIR/sources" "$STUB_DIR/pins-unread"
+touch "$STUB_DIR/missing" "$STUB_DIR/unread" "$STUB_DIR/sources" "$STUB_DIR/pins-unread" "$STUB_DIR/image-inputs" \
+  "$STUB_DIR/contexts-reached" "$STUB_DIR/path"
 case $expression in
   'let p = set('*) cat "$STUB_DIR/pins-unread" ;;
   'let f = set('*) cat "$STUB_DIR/unread" ;;
@@ -100,6 +110,9 @@ case $expression in
       [ "$owner" != "$target" ] || echo "$label"
     done < "$STUB_DIR/sources" ;;
   'attr(srcs, '*) cat "$STUB_DIR/bun" ;;
+  'attr(tags, "\bimage-inputs\b", //...)') cat "$STUB_DIR/image-inputs" ;;
+  'filter('*) cat "$STUB_DIR/contexts-reached" ;;
+  'somepath('*) cat "$STUB_DIR/path" ;;
   'let u = '*)
     while read -r label target; do
       [[ $expression != *"\"$label\""* ]] || echo "$target"
@@ -124,6 +137,7 @@ case_dir() {
     "$GUARD //.github/actions:a/action.yml" "$GUARD //.github/scripts:s.sh" "$GUARD //.github/scripts:s.test.sh" \
     "$GUARD //.github/scripts:graph_inputs.py" "$GUARD //.github/scripts:BUILD.bazel" "$GUARD //scripts:t.sh" > "$dir/sources"
   echo '//pkg:a_bun_test' > "$dir/bun"
+  echo '//pkg:image_test' > "$dir/image-inputs"
   printf '%s' "$dir"
 }
 # execution <case>: the case's ExecutedByCI file.
@@ -145,13 +159,25 @@ echo "good"
 case_dir good > /dev/null
 run good
 check "it passes" "$(is "$(cat "$work/good.status")" 0)"
-check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/good.out")" 5)"
+check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/good.out")" 6)"
 step_query=$(grep '^let f = set(' "$work/good/queries")
 check "the step files' query names the workflow, the script and the data file" \
   "$(is "$(grep -o '"//[^"]*"' <<< "$step_query" | LC_ALL=C sort | paste -sd ' ' -)" '"//.github/scripts:s.sh" "//:.github/ci-images.yaml" "//:.github/workflows/ci.yaml"')"
 check "and leaves out the test file, its own target's input" "$(is "$(contains "$step_query" 's.test.sh')" false)"
 check "the shell pins' query names the pin the executed script names, and no other" \
   "$(is "$(grep '^let p = set(' "$work/good/queries" | grep -o '"//[^"]*"' | paste -sd ' ' -)" '"//:.omp-pin"')"
+# The tests tagged image-inputs, left out of every universe of the step files, .bazelversion and the
+# shell pins: a query over a closure loads each package in it, which fetches a context repository.
+exclusion='except attr(tags, "\bimage-inputs\b", tests(//...))'
+for kind in 'let f = set(' 'let p = set(' 'let u = (tests(//...)'; do
+  check "the query that starts '$kind' leaves the image-inputs tests out" \
+    "$(is "$(grep -F "$kind" "$work/good/queries" | grep -vcF "$exclusion" || true) $(grep -cF "$kind" "$work/good/queries")" "0 1")"
+done
+check "no query of tests(//...) but the Bun targets' keeps the image-inputs tests in" \
+  "$(is "$(grep -F 'tests(//...)' "$work/good/queries" | grep -vF 'attr(srcs, "' | grep -vcF "$exclusion" || true)" 0)"
+check "the context query reads the deps of the targets not tagged image-inputs alone" \
+  "$(is "$(grep -c '^filter("worker_(base|debs|fetch|src|gomod|npm|bun|pip)_\[a-z0-9_\]\*//:context\$", deps(//\.\.\. except attr(tags, "\\bimage-inputs\\b", //\.\.\.)))$' "$work/good/queries")" 1)"
+check "with no context reached, it asks for no path" "$(is "$(grep -c '^somepath(' "$work/good/queries" || true)" 0)"
 
 echo "step file unread"
 echo '//.github/scripts:s.sh' > "$(case_dir unread)/unread"
@@ -219,7 +245,29 @@ run aggregates
 check "it fails" "$(is "$(cat "$work/aggregates.status")" 1)"
 check "it names the script that writes what they lack" \
   "$(contains "$(cat "$work/aggregates.out")" "::error::a tree aggregate does not list every package under its directory; run bazel/tree-aggregates.sh")"
-check "the other cases still pass" "$(is "$(grep -c '^PASS: ' "$work/aggregates.out")" 4)"
+check "the other cases still pass" "$(is "$(grep -c '^PASS: ' "$work/aggregates.out")" 5)"
+
+echo "image-inputs untagged reader"
+dir=$(case_dir untagged)
+context='@@+_repo_rules7+worker_fetch_mise//:context'
+echo "$context" > "$dir/contexts-reached"
+printf '%s\n' //pkg:reader //pkg:reader_lib "$context" > "$dir/path"
+run untagged
+check "it fails" "$(is "$(cat "$work/untagged.status")" 1)"
+check "it names the context, the untagged reader and the path" \
+  "$(contains "$(cat "$work/untagged.out")" "^::error::@@+_repo_rules7+worker_fetch_mise//:context: //pkg:reader reaches it (//pkg:reader -> //pkg:reader_lib -> @@+_repo_rules7+worker_fetch_mise//:context) and is not tagged image-inputs")"
+check "the path query starts from the untagged targets" \
+  "$(is "$(grep -cxF "somepath(//... except attr(tags, \"\\bimage-inputs\\b\", //...), $context)" "$work/untagged/queries")" 1)"
+check "only image-inputs-tagged fails" "$(is "$(grep '^FAIL: ' "$work/untagged.out")" "FAIL: image-inputs-tagged")"
+
+echo "image-inputs none tagged"
+dir=$(case_dir untagged_none)
+: > "$dir/image-inputs"
+run untagged_none
+check "it fails" "$(is "$(cat "$work/untagged_none.status")" 1)"
+check "it says the case checks nothing" \
+  "$(contains "$(cat "$work/untagged_none.out")" "^::error::no target is tagged image-inputs, so this case checks nothing")"
+check "it asks for no context" "$(is "$(grep -c '^filter(' "$work/untagged_none/queries" || true)" 0)"
 
 echo "query fails"
 touch "$(case_dir query)/query-fails"
@@ -239,4 +287,4 @@ check "it fails" "$(is "$status" 1)"
 check "it names the file it could not read" "$(contains "$(cat "$work/missing_execution.out")" 'cannot read the ExecutedByCI JSON')"
 check "it asks Bazel nothing" "$(is "$([ -e "$work/missing_execution/queries" ] && echo asked || echo none)" none)"
 
-summary "graph_inputs.py holds what CI executes, the directories steps read whole, the pins, the ignored directories and the tree aggregates to the graph"
+summary "graph_inputs.py holds what CI executes, the directories steps read whole, the pins, the ignored directories, the tree aggregates and the image-inputs tag to the graph"

@@ -52,6 +52,19 @@ harness_test(
     ],
 )
 
+# Job test-arm64: image-contexts-unfetched.sh over a scratch output base and a stand-in Bazel: an
+# output base that holds a context repository of the worker image, as a directory or a symbolic
+# link, fails naming it; one with no repository, or none at all, is UNKNOWN and fails; a failing
+# bazel info fails by name; ordinary repositories, worker_pool among them, pass.
+harness_test(
+    name = "image_contexts_unfetched_test",
+    src = "image-contexts-unfetched.test.sh",
+    data = [
+        "image-contexts-unfetched.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
 # Job test-arm64: test-inventory.sh over a scratch checkout and a stand-in Bazel. The wrappers'
 # inner tests (tag ci-inner): a wrapper and its inner pass; an inner without manual, one tagged
 # manual alone that a wrapper holds, one no test holds in its data, one only another inner holds,

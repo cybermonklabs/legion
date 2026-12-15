@@ -126,23 +126,40 @@ A local caller runs the same command with no list of its own.
 Both workflow placements read `ci-executed.json`, which `targets` wrote before its selection and keeps in the `ci-targets` artifact.
 `.github/scripts/ci-route.test.sh` reuses every route and refusal fixture and the shared workflow-expression evaluator to check job admission, actual matrix rows and exactly one invocation in the correct job and leg.
 Its controls remove or duplicate either placement, remove job and leg gates, omit merge-group admission, duplicate the `targets` gate only on release, and gate the checks on a leg a one-leg selection does not start; each changes the observed invocation list.
-The command runs three checks, each to its end and each under its own ceiling, and fails when any fails:
+The command runs four checks, each to its end and each under its own ceiling, and fails when any fails:
 
 - the image trigger check, `.github/scripts/check-image-trigger-paths.sh`, 600 seconds;
 - the test inventory, `bazel/test-inventory.sh`, 360 seconds: every test file in a target, each wrapper's inner, and the lock inputs of the Bun tests;
-- the graph-input audit, 600 seconds for `.github/scripts/graph_inputs.py` and then `.github/scripts/go_name_lists.py`.
+- the graph-input audit, 600 seconds for `.github/scripts/graph_inputs.py` and then `.github/scripts/go_name_lists.py`;
+- the context-repository reading, `bazel/image-contexts-unfetched.sh`, 60 seconds: the bound of one `bazel info`, which may start a Bazel server, and one directory listing.
 
 `graph_inputs.py` reads what CI executes from `bazel run //tools/bazelci/cmd/ci-executed`, the same list the selection widens on, never from a catalog.
-Its cases: every executed or read file is read by a test target; each test that reads a directory whole holds every file there; no ignored directory holds a tracked file; Bazel's version pin and rc file are inputs of every test and Bun's version pin of every Bun test, each pin an executed file names is an input of some test, and bazel-diff's go.work answer names its tests; and the tree aggregates are whole.
+Its cases: every executed or read file is read by a test target; each test that reads a directory whole holds every file there; no ignored directory holds a tracked file; Bazel's version pin and rc file are inputs of every test and Bun's version pin of every Bun test, each pin an executed file names is an input of some test, and bazel-diff's go.work answer names its tests; the tree aggregates are whole; and every target that reaches a context repository of the worker image is tagged `image-inputs` (`image-inputs-tagged`).
 No CI step names a `.bazelrc` configuration other than `ci`, so no case holds the tag configurations to a reader.
 A ceiling is a bound, not a measured time: a check past it is stopped and fails as incomplete, never given more time, and the command prints each check's seconds.
 
 The inventory's 360 seconds are three times its slowest run seen, rounded up to a minute.
-Most of its time is not its own work: its queries are the first in the job to load the packages of every test's dependencies, which the graph-input audit's `rdeps(tests(//...), ...)` queries would load if it did not.
+Most of its time is not its own work: its queries are the first in the job to load the packages of every test's dependencies, which the graph-input audit's `rdeps` queries over the tests would load if it did not.
 In the targets job of run 49568906214 its two queries that load them took 25 s and 37 s; the same inventory run again on that runner took 18 s in all.
 On 22 of the 23 targets jobs of this layout run from 2026-12-14 to 2026-12-15 it took 55 to 113 s, median 74 s, and on the 56 `test-arm64` leg jobs 22 to 99 s, median 40 s.
 The 23rd, job 152612172345, stopped it at its old 120 s on a runner slow throughout: its graph-input audit took 79 s there, against 43 s on other runners.
 At that runner's 1.8 times the median, the inventory takes about 136 s, and 118 s without the 9.6 s (times 1.8) that its exclusion loop no longer spends; three times 118 s, rounded up to a minute, is 360 s.
+
+### The worker image's context repositories
+
+The worker image's build reads 48 context repositories (`packages/daemon/docker/contexts.bzl`): its base images and each download, gigabytes in all.
+Only the image leg reads them, through the remote cache's downloader (`.github/ci-notes/ci-caches.md#the-remote-downloader`).
+Every target whose analysis reaches one carries the tag `image-inputs` (`bazel/oci/defs.bzl`), and every whole-graph query these checks and the `targets` job run leaves those targets out, since a query over a closure loads each package in it, and loading a context repository's package fetches it:
+
+- the graph-input audit holds the step files, `.bazelversion` and the shell pins to `tests(//...) except attr(tags, "\bimage-inputs\b", tests(//...))`.
+  That leaves no file unchecked: a smaller universe reports more unread files, never fewer, and each `image-inputs` test holds `.bazelversion` all the same, since it is a `harness_test`, which adds `//:bazel_pins` to every test's data.
+- the test inventory's remedy query and its wrappers' query take the same universe.
+  An `image-inputs` test holds no test file and no inner test: `oci_archive_test` refuses a `data` argument.
+- the other queries read attributes alone, or one named target's dependencies, or the bazel-diff hashes of `impacted.sh`, which read repositories through `bazel mod show_repo` and fetch none.
+
+`image-inputs-tagged` fails an untagged target whose dependencies reach a context repository, naming the context and the path from the target, and fails when no target is tagged at all, since it would then check nothing.
+The reading `bazel/image-contexts-unfetched.sh` fails a run whose output base holds a repository named `worker_<kind>_<name>` (the kinds of `contexts.bzl`): the graph checks' fourth check, the last step of `targets`, and the end of the shared repository-cache fill (`bazel/cache-fill.sh`) each run it.
+An output base with no repository at all reads as UNKNOWN and fails, since it cannot tell whether a context repository would have been fetched.
 
 ## The comparison base
 
