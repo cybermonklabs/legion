@@ -19,14 +19,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // The proofs of dispatch://INFRA-3320's checks k1 and k2 on the person-handover rig
@@ -1284,19 +1282,13 @@ func TestBasisGateRefusals(t *testing.T) {
 	// the same transaction, as it stands open while the daemon merges P: an admission pass
 	// releases a root at a running status that no live tree holds (admit's releaseUnslotted).
 	r.quiet(parent.Key)
-	project, err := claim.ProjectToken(r.cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: parent.Key, Repo: "acme/widgets", DefaultBranch: "main",
+		if err := record.NewStore().PutIssue(ctx, tx, record.Issue{Key: parent.Key, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Tree: parent.Key, Project: r.cfg.Project, Title: parent.Key, Phase: phase.Merging, Generation: 1,
 			Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"}); err != nil {
 			return err
 		}
-		_, err := records.OpenTreeLifecycle(ctx, tx, project, parent.Key, treelifecycle.AuthorityWorkflow)
-		return err
+		return openTreeTx(ctx, tx, r.cfg.Project, parent.Key)
 	}); err != nil {
 		t.Fatalf("write %s's record in merging and open its tree: %v", parent.Key, err)
 	}
