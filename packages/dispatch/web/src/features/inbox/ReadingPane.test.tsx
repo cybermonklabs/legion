@@ -14,7 +14,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
@@ -60,7 +60,7 @@ import { inboxOpenResultSelector } from "./inbox-open-timing";
 import { mockMissingCommentReads } from "./inbox-page-fixture";
 import type { InboxListRow } from "./list-row";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
-import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
+import { DOCUMENT_SETTLE_MS, EARLY_READ_GRACE_MS } from "./PaneDocument";
 import { ReadingPane } from "./ReadingPane";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
@@ -4839,6 +4839,157 @@ test("a decision whose document is retired after its live editor drew the block 
     expect(early?.textContent?.includes("This document is retired.")).toBe(true);
     expect(view.container.querySelector("[data-inbox-retired-context]") !== null).toBe(true);
     expect(view.container.querySelector('[role="status"][aria-label^="Opening"]')).toBeNull();
+  } finally {
+    view.unmount();
+    realClock();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// The base opens a decision in its document whatever its readiness does, and so does the column
+// once the early form's reads have stayed out past the open's target, which they have missed.
+test("a decision whose readiness stays out past the open's target is shown in its built document", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(() => new Promise(() => {}));
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (client) => {
+      seedDocument(client, document());
+      client.setQueryData(["asks", "CORE-1"], [ask]);
+    },
+  });
+  try {
+    await tick(DOCUMENT_SETTLE_MS + EARLY_READ_GRACE_MS);
+    await onRealTurns(() => runtime.connections.length === 1, "the document's room opened");
+    act(() => runtime.sync());
+    await tick(100);
+    await onRealTurns(
+      () =>
+        view.container.querySelector(
+          '[data-dispatch-ask-block="ship_it"] [data-dispatch-ask-footer] [data-ask-card]'
+        ) !== null,
+      "the decision drawn in its block"
+    );
+  } finally {
+    view.unmount();
+    realClock();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// A readiness read that says retired only after the open's target finds the live document built in
+// the meantime: the retired correction takes that room away, places the decision in the
+// document's current text, and keeps what the reader typed meanwhile.
+test("a decision whose readiness says retired only past the open's target leaves no live room and is placed in the current text, keeping the reader's answer", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const held = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(() => held.promise);
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue(
+    retiredText(`# Plan\n\n${SHIP_IT_BLOCK}`)
+  );
+  const asks = mockAskReads([ask]);
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (client) => {
+      seedDocument(client, document());
+      client.setQueryData(["asks", "CORE-1"], [ask]);
+    },
+  });
+  try {
+    await tick(DOCUMENT_SETTLE_MS + EARLY_READ_GRACE_MS);
+    await onRealTurns(() => runtime.connections.length === 1, "the document's room opened");
+    act(() => runtime.sync());
+    await tick(100);
+    const liveBoxSelector =
+      '[data-dispatch-ask-block="ship_it"] [data-dispatch-ask-footer] textarea';
+    await onRealTurns(
+      () => view.container.querySelector(liveBoxSelector) !== null,
+      "the live block's answer box"
+    );
+    const liveBox = view.container.querySelector<HTMLTextAreaElement>(liveBoxSelector);
+    if (liveBox === null) throw new Error("the live block draws no answer box");
+    act(() => {
+      fireEvent.change(liveBox, { target: { value: "Ship it after the fix" } });
+    });
+    await tick(100);
+
+    await act(async () => held.resolve(readinessOf(retired("writable"))));
+    await tick(100);
+    const placedSelector = `[data-inbox-retired-context] [data-block-id="ship_it"] [data-inbox-placed="${ask.id}"]`;
+    await onRealTurns(
+      () => view.container.querySelector(placedSelector) !== null,
+      "the decision placed in the current text"
+    );
+    const placed = view.container.querySelector<HTMLElement>(placedSelector);
+    if (placed === null) throw new Error("the decision is not placed in the current text");
+    expect(screen.getByTestId("inbox-pane")).toHaveTextContent("This document is retired.");
+    expect(within(placed).getByRole<HTMLTextAreaElement>("textbox", ANSWER_BOX).value).toBe(
+      "Ship it after the fix"
+    );
+    expect(runtime.connections.every((connection) => connection.destroyed)).toBe(true);
+    expect(runtime.editors.every((editor) => editor.destroyed)).toBe(true);
+    expect(view.container.querySelector("[data-dispatch-ask-block]")).toBeNull();
+  } finally {
+    view.unmount();
+    realClock();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// Early-form reads answered within the open's target are the open's normal case: the early form
+// draws before the editor's build, even where the document is ready first.
+test("a decision whose readiness answers within the open's target draws its early form before its ready document is built", async () => {
+  jest.useFakeTimers();
+  const hold = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness").mockImplementation((_artifact, blockId) =>
+    blockId === HOLD_IT_DECISION.ask.block_id ? hold.promise : new Promise(() => {})
+  );
+  const decisions = [SHIP_IT_DECISION.ask, HOLD_IT_DECISION.ask];
+  const asks = mockAskReads(decisions);
+  const documentRead = Promise.withResolvers<Artifact>();
+  getArtifact.mockImplementation(() => documentRead.promise);
+  const { rerender, runtime, view } = renderPane({
+    ask: SHIP_IT_DECISION.ask,
+    seed: (client) => {
+      seedDocument(client, document());
+      client.removeQueries({ exact: true, queryKey: ["artifact", "artifact-1"] });
+      client.setQueryData(["asks", "CORE-1"], decisions);
+    },
+  });
+  try {
+    // The column has settled on the document, whose read is still out, when the reader moves to
+    // its next decision: that document is ready the moment its read lands.
+    await tick(DOCUMENT_SETTLE_MS * 2);
+    act(() => rerender(HOLD_IT_DECISION.ask));
+    await act(async () => documentRead.resolve(document()));
+    await tick(EARLY_READ_GRACE_MS / 2);
+    expect(runtime.connections).toHaveLength(0);
+    await act(async () =>
+      hold.resolve(readinessOf({ state: "writable" }, {}, HOLD_IT_DECISION.markdown))
+    );
+    await onRealTurns(
+      () =>
+        view.container
+          .querySelector('[data-inbox-pane-early] section[aria-label="Decision"]')
+          ?.textContent?.includes("Hold the rollout?") === true,
+      "the decision's early form drawn"
+    );
+    expect(runtime.connections).toHaveLength(0);
+    // The early form's first content is drawn two frames on, and the document is built then.
+    await tick(100);
+    await onRealTurns(
+      () => runtime.connections.length === 1,
+      "the document built once the early form drew"
+    );
   } finally {
     view.unmount();
     realClock();

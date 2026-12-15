@@ -33,8 +33,8 @@ import {
   DocumentOwner,
   DocumentPane,
   type DocumentPaneProps,
+  EARLY_READ_GRACE_MS,
   type PaneThread,
-  THREAD_READ_GRACE_MS,
 } from "./PaneDocument";
 import { ThreadPane } from "./ThreadPane";
 
@@ -325,7 +325,7 @@ test("a ready document is built and placed at its section while its thread read 
     const writes = recordScrollWrites(scroller);
     await tick(DOCUMENT_SETTLE_MS);
     expect(getArtifact).toHaveBeenCalledWith("artifact-1");
-    await tick(THREAD_READ_GRACE_MS);
+    await tick(EARLY_READ_GRACE_MS);
     await onRealTurns(() => runtime.connections.length === 1, "the document's room opened");
     act(() => runtime.sync());
     await onRealTurns(
@@ -374,7 +374,7 @@ test("a thread whose read answers within the open's target draws before its read
     await tick(DOCUMENT_SETTLE_MS * 2);
     act(() => rerender(SECOND_THREAD));
     await act(async () => documentRead.resolve(spec("artifact-1")));
-    await tick(THREAD_READ_GRACE_MS / 2);
+    await tick(EARLY_READ_GRACE_MS / 2);
     expect(runtime.connections).toHaveLength(0);
     await act(async () => second.resolve(SECOND_THREAD_READ));
     await onRealTurns(
@@ -1220,8 +1220,9 @@ const SECTION_AT = MARK_AT + MARK_HEIGHT - COLUMN_HEIGHT;
  *     once they run out, but for rule 2;
  *  8. a fall-back whose card would stand wholly outside the column where the column stood - down
  *     in the document, past the card at its top - opens the card at its first unread reply under
- *     Oldest first, whether or not the column is held, once its read has answered; while any part
- *     of the card is in the column, a fall-back after the opening makes no scroll.
+ *     Oldest first, whether or not the column is held, once its read has answered and while it
+ *     still stands fallen back; while any part of the card is in the column, a fall-back after
+ *     the opening makes no scroll.
  *  Whether the thread is done opening, or fell back before it was, is worked out from where the
  *  events leave the document and the thread's read, and nothing else. */
 function outcomesOf(order: readonly OpenEvent[], newest = false): OpenOutcome[] {
@@ -1288,7 +1289,7 @@ function outcomesOf(order: readonly OpenEvent[], newest = false): OpenOutcome[] 
     }
     // A fall-back the column still holds with the thread opened keeps its reply in place (rule 3).
     if (!wasFallen && fallen() && at === "document" && !(held && doneBefore)) outside = true;
-    if (placed()) outside = false;
+    if (!fallen()) outside = false;
     if (!opened && !placed() && read === "answered") {
       opened = true;
       if (held && !newest) {
@@ -1315,7 +1316,7 @@ const DOCUMENT_EVENTS: readonly OpenEvent[] = ["D+", "D-", "D-+", "Dg", "Ds", "D
 /** Every order the events of one open can come in: the thread's read answers or gives up, once;
  *  the document draws, draws a block with no slot, fails, draws without the block, fails and comes
  *  back before it draws, fails once drawn, or loses the thread's block once drawn; a document is
- *  built once it is read, whether or not the thread's read is done. */
+ *  built once it is read and the thread's read is done or has stayed out past the open's target. */
 const OPEN_ORDERS: readonly (readonly OpenEvent[])[] = [
   ["T+", "D+"],
   ["D+", "T+"],
@@ -1364,6 +1365,17 @@ const NEWEST_ORDERS: readonly (readonly OpenEvent[])[] = [
   ["D+", "T+", "R", "Dg"],
 ];
 
+/** Orders whose document fails once drawn and lands again while the thread's read is still out,
+ *  with the reader's wheel before, during and after the fall-back: the thread then opens standing
+ *  alone with its fall-back over (rule 8). The document that lands is not drawn again in them, so
+ *  none leaves the thread for another, whose hold only that drawing's clocks would end. */
+const RETURN_ORDERS: readonly (readonly OpenEvent[])[] = [
+  ["D+", "D-", "D-+", "T+"],
+  ["D+", "R", "D-", "D-+", "T+"],
+  ["D+", "D-", "R", "D-+", "T+"],
+  ["D+", "D-", "D-+", "R", "T+"],
+];
+
 interface OpenRow {
   readonly newest: boolean;
   readonly order: readonly OpenEvent[];
@@ -1371,7 +1383,8 @@ interface OpenRow {
 
 /** Each order alone; with the reader's wheel before each event and after the last; with the
  *  reader leaving the thread after each event; and with the placement's clocks running out after
- *  each event of the document's and before each of the thread's read. Then `NEWEST_ORDERS`. */
+ *  each event of the document's and before each of the thread's read. Then `NEWEST_ORDERS`, and
+ *  `RETURN_ORDERS` as they stand. */
 const OPEN_ROWS: readonly OpenRow[] = [
   ...OPEN_ORDERS.flatMap((order) => [
     order,
@@ -1395,6 +1408,7 @@ const OPEN_ROWS: readonly OpenRow[] = [
       .map((at) => [...order.slice(0, at), "C" as const, ...order.slice(at)]),
   ]).map((order) => ({ newest: false, order })),
   ...NEWEST_ORDERS.map((order) => ({ newest: true, order })),
+  ...RETURN_ORDERS.map((order) => ({ newest: false, order })),
 ];
 
 /** The first turn of the column's thread that reaches into the column, and where it stands. */

@@ -83,12 +83,14 @@ import { holdSection, type SectionHold } from "./pane-placement";
 export const DOCUMENT_SETTLE_MS = 200;
 
 /**
- * How long a thread's own read may stay out before its document is built without waiting for it:
- * the open's 200 ms target. A read answered within the target is the open's normal case, whose
- * first draw the editor's build must not delay; one still out past it has missed the target
- * already, so the document is built then and shows at its section in about the base's time.
+ * How long the reads an item's early stage draws from - a thread's own read, or a decision's
+ * readiness and its owner's closed state - may stay out before its document is built without
+ * waiting for them: the open's 200 ms target. Reads answered within the target are the open's
+ * normal case, whose first draw the editor's build must not delay; reads still out past it have
+ * missed the target already, so the document is built then and shows at its section in about the
+ * base's time.
  */
-export const THREAD_READ_GRACE_MS = 200;
+export const EARLY_READ_GRACE_MS = 200;
 
 /** The document the column shows, under the document page's own key. */
 export const artifactQueryOptions = (artifactId: string) =>
@@ -994,10 +996,10 @@ function earlyDecisionOf(
  * block's header, its question and the footer the placed card would choose for the same facts,
  * all at once; until then it draws the skeleton, and a readiness read that fails leaves it to
  * the path with no early form. Its document is built once the selection has settled on it and
- * that first content has drawn - or its read gave up, or stayed out past the open's target
- * (`THREAD_READ_GRACE_MS`), or the open's bound passed - so the build never delays that draw; a
- * read still out past the target has missed it already, and its document is built as the base
- * builds it. A document already built for another item of it stays. Once the editor draws the
+ * that first content has drawn - or the reads it draws from gave up, or stayed out past the open's
+ * target (`EARLY_READ_GRACE_MS`), or the open's bound passed - so the build never delays that
+ * draw; reads still out past the target have missed it already, and the document is built as the
+ * base builds it. A document already built for another item of it stays. Once the editor draws the
  * block, the thread, or the decision's footer, moves into it with no further press: it is drawn
  * once, through a portal into an element this pane owns, and that element is moved into the
  * block's slot, so React keeps every instance in it. A decision's footer has an element of its
@@ -1030,8 +1032,8 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   const placedRef = useRef(false);
   // The item whose first content has drawn, given up its read, or outlived the open's bound.
   const [drawnItem, setDrawnItem] = useState<string | undefined>(undefined);
-  // The item whose thread's own read has stayed out past `THREAD_READ_GRACE_MS` with nothing yet
-  // drawn (`placement.reading`).
+  // The item whose early stage's reads have stayed out past `EARLY_READ_GRACE_MS` with nothing yet
+  // drawn: a thread's own read (`placement.reading`), or a decision's early-form reads.
   const [readingItem, setReadingItem] = useState<string | undefined>(undefined);
   // The document whose editor this pane has built.
   const [builtFor, setBuiltFor] = useState<string | undefined>(undefined);
@@ -1168,6 +1170,17 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
           document.isClosed,
           { artifactId, ask: decisionAsk, blockId }
         );
+  // A decision whose early form's reads stay out past the open's target is built into its
+  // document then, as a thread whose own read does (`placement.reading`).
+  const earlyReadsOut = decision !== undefined && earlyForm?.kind === "waiting";
+  useEffect(() => {
+    if (!earlyReadsOut) return;
+    const grace = window.setTimeout(() => setReadingItem(item), EARLY_READ_GRACE_MS);
+    return () => {
+      window.clearTimeout(grace);
+      setReadingItem((current) => (current === item ? undefined : current));
+    };
+  }, [earlyReadsOut, item]);
   // A retired document whose disposition is known opens no live room: its question completes
   // from its readiness, and its current text is drawn without one (`RetiredContext`). One whose
   // facts could not be read opens none either, and shows its fall-back as a failed open.
@@ -1304,7 +1317,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
       },
       reading: (threadId) => {
         if (threadId !== itemRef.current) return () => {};
-        const grace = window.setTimeout(() => setReadingItem(threadId), THREAD_READ_GRACE_MS);
+        const grace = window.setTimeout(() => setReadingItem(threadId), EARLY_READ_GRACE_MS);
         return () => {
           window.clearTimeout(grace);
           setReadingItem((current) => (current === threadId ? undefined : current));
@@ -1369,9 +1382,11 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   // column go once it is done opening, and a document that comes back before then leaves the
   // placement on. Its card opens at its first unread reply where it would stand wholly outside the
   // column where the column stood, as the base's lone thread opens, even once the column is the
-  // reader's; while any part of it is in the column, the column stays where the reader has it.
+  // reader's; while any part of it is in the column, the column stays where the reader has it. A
+  // fall-back that ends, its document back, opens nothing the reader has not asked for.
   useLayoutEffect(() => {
     fellBeforeOpening.current = false;
+    fallenOutside.current = false;
     if (!hasThread || !fallsBack) return;
     const column = scroller.current;
     const card = host.closest("[data-inbox-pane-fallback]");
