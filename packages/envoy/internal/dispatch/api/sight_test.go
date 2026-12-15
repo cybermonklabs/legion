@@ -8,9 +8,11 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -613,6 +616,84 @@ func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 	}
 	if !seenByControl {
 		t.Fatal("no references read named HIDDEN's document or issue to a member who sees HIDDEN, so the reads above could not have shown a leak")
+	}
+}
+
+// TestTheLegionReadOfASeenIssueNamesNoHiddenIssue: SEEN's daemon reports SEEN's issue blocked by
+// HIDDEN's issue, by an issue of HIDDEN that no row holds, and by a key of no project at all; the
+// Legion read of SEEN's issue, v1 and the v2 member, names sightOutsider and sightRestricted
+// neither HIDDEN key and keeps the key of no project, while sightControl, who sees HIDDEN, is named
+// all three.
+func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	handler := f.rig.handler
+	unheld, foreign := sightHidden+"-404", "NOPROJECT-7"
+	daemon := newFakeLegionDaemon(t, handler, sightSeen)
+	daemon.read(t, f.rig.database, fmt.Sprintf(`{"daemon":{"project":%[1]q,"stateSeq":1,"stateId":"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47"},
+		"settings":{"dispatch_url":"http://dispatch.internal.example"},
+		"admission":{"cap":2,"active":[%[2]q],"waiting":[],"blocked":[{"issue":%[2]q,"blockedBy":[%[3]q,%[4]q,%[5]q]}]},
+		"issues":{%[2]q:{"key":%[2]q,"phase":"implementing"}}}`,
+		sightSeen, f.seen.issue, f.hidden.issue, unheld, foreign))
+	for _, path := range []string{"/api/v1/issues/" + f.seen.issue + "/legion", "/api/v2/issues/" + f.seen.issue + "?include=legion"} {
+		named := func(login string) []string {
+			read := dispatchRequest(t, handler, http.MethodGet, path, nil, login)
+			if read.Code != http.StatusOK {
+				t.Fatalf("GET %s as %s: %d %s", path, login, read.Code, read.Body.String())
+			}
+			var blockers []string
+			for _, key := range []string{f.hidden.issue, unheld, foreign} {
+				if strings.Contains(read.Body.String(), key) {
+					blockers = append(blockers, key)
+				}
+			}
+			return blockers
+		}
+		if control := named(sightControl); !slices.Equal(control, []string{f.hidden.issue, unheld, foreign}) {
+			t.Fatalf("GET %s as %s, who sees HIDDEN, names %v, want all three blockers", path, sightControl, control)
+		}
+		for _, login := range []string{sightOutsider, sightRestricted} {
+			if blockers := named(login); !slices.Equal(blockers, []string{foreign}) {
+				t.Errorf("GET %s as %s names %v, want only %s, the key of no project", path, login, blockers, foreign)
+			}
+		}
+	}
+}
+
+// TestCoverageCountsNoCheckOfAHiddenChild: a check in HIDDEN's issue, a child of SEEN's, serves a
+// requirement of SEEN's spec; the coverage of SEEN's issue counts it for sightControl, who sees
+// HIDDEN, and for neither sightOutsider nor sightRestricted, who are told the requirement has no
+// check.
+func TestCoverageCountsNoCheckOfAHiddenChild(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	handler := f.rig.handler
+	root := createInteractionIssue(t, handler, sightSeen, "Covered", twoRequirements)
+	child := createdIssue(t, "file HIDDEN's child of SEEN's covered issue", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": sightHidden, "title": "A hidden child", "parent": root.Key, "force": true}, "alice")).Key
+	uploadDocument(t, handler, "/api/v1/issues/"+child, "verification.md",
+		checkServing("k1", "dispatch://"+root.Key+"/spec#b-r1"))
+	checksOf := func(login string) int {
+		read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+root.Key+"/coverage", nil, login)
+		if read.Code != http.StatusOK {
+			t.Fatalf("GET the coverage of %s as %s: %d %s", root.Key, login, read.Code, read.Body.String())
+		}
+		coverage := decodeBody[displaymodel.IssueCoverage](t, read)
+		for _, requirement := range coverage.Requirements {
+			if strings.HasSuffix(requirement.Ref, "#b-r1") {
+				return requirement.Checks
+			}
+		}
+		t.Fatalf("the coverage of %s as %s names no r1: %s", root.Key, login, read.Body.String())
+		return 0
+	}
+	if control := checksOf(sightControl); control != 1 {
+		t.Fatalf("the coverage of %s as %s, who sees HIDDEN, counts %d checks of r1, want the hidden child's one", root.Key, sightControl, control)
+	}
+	for _, login := range []string{sightOutsider, sightRestricted} {
+		if checks := checksOf(login); checks != 0 {
+			t.Errorf("the coverage of %s as %s counts %d checks of r1, want none: the only check is of a hidden child", root.Key, login, checks)
+		}
 	}
 }
 
