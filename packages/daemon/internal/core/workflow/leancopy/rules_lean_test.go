@@ -398,3 +398,175 @@ var r3WorkflowSettleRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.S
 func TestLean_SettleRules_settle_start_runs_end_step(t *testing.T) {
 	r3WorkflowSettleRules.Check(t, "Workflow.settle_start_runs_end_step")
 }
+
+var r3bAcceptanceWorkflowAttestingStillDropsMergerOwed = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.AttestingStillDropsMergerOwed",
+	"AccWf.AttestingStillDropsMergerOwed.case_facts",
+	"AccWf.AttestingStillDropsMergerOwed.merger_completion_lost",
+	"AccWf.AttestingStillDropsMergerOwed.pre_settles",
+	"AccWf.AttestingStillDropsMergerOwed.refutes",
+	"AccWf.AttestingStillDropsMergerOwed.refutes_rule",
+	"AccWf.AttestingStillDropsMergerOwed.satisfies_c5",
+	"AccWf.AttestingStillDropsMergerOwed.settle_keeps_mergerOwed",
+	"AccWf.AttestingStillDropsMergerOwed.stays_refuted")
+
+func TestLean_Acc_AttestingStillDropsMergerOwed_case_facts(t *testing.T) {
+	r3bAcceptanceWorkflowAttestingStillDropsMergerOwed.Check(t, "AccWf.AttestingStillDropsMergerOwed.case_facts")
+}
+
+func TestLean_Acc_AttestingStillDropsMergerOwed_merger_completion_lost(t *testing.T) {
+	r3bAcceptanceWorkflowAttestingStillDropsMergerOwed.Check(t, "AccWf.AttestingStillDropsMergerOwed.merger_completion_lost")
+}
+
+func TestLean_Acc_AttestingStillDropsMergerOwed_pre_settles(t *testing.T) {
+	r3bAcceptanceWorkflowAttestingStillDropsMergerOwed.Check(t, "AccWf.AttestingStillDropsMergerOwed.pre_settles")
+}
+
+func TestLean_Acc_AttestingStillDropsMergerOwed_refutes(t *testing.T) {
+	r3bAcceptanceWorkflowAttestingStillDropsMergerOwed.Check(t, "AccWf.AttestingStillDropsMergerOwed.refutes")
+}
+
+func TestLean_Acc_AttestingStillDropsMergerOwed_refutes_rule(t *testing.T) {
+	r3bAcceptanceWorkflowAttestingStillDropsMergerOwed.Check(t, "AccWf.AttestingStillDropsMergerOwed.refutes_rule")
+}
+
+func TestLean_Acc_AttestingStillDropsMergerOwed_satisfies_c5(t *testing.T) {
+	r3bAcceptanceWorkflowAttestingStillDropsMergerOwed.Check(t, "AccWf.AttestingStillDropsMergerOwed.satisfies_c5")
+}
+
+func TestLean_Acc_AttestingStillDropsMergerOwed_settle_keeps_mergerOwed(t *testing.T) {
+	r3bAcceptanceWorkflowAttestingStillDropsMergerOwed.Check(t, "AccWf.AttestingStillDropsMergerOwed.settle_keeps_mergerOwed")
+}
+
+func TestLean_Acc_AttestingStillDropsMergerOwed_stays_refuted(t *testing.T) {
+	r3bAcceptanceWorkflowAttestingStillDropsMergerOwed.Check(t, "AccWf.AttestingStillDropsMergerOwed.stays_refuted")
+}
+
+var r3bAcceptanceWorkflowInvalidSpendsKey = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.InvalidSpendsKey",
+	"AccWf.InvalidSpendsKey.case_facts",
+	"AccWf.InvalidSpendsKey.correction_refused",
+	"AccWf.InvalidSpendsKey.refutes",
+	"AccWf.InvalidSpendsKey.refutes_rule",
+	"AccWf.InvalidSpendsKey.rule15_case",
+	"AccWf.InvalidSpendsKey.satisfies_c5")
+
+func TestLean_Acc_InvalidSpendsKey_case_facts(t *testing.T) {
+	r3bAcceptanceWorkflowInvalidSpendsKey.Check(t, "AccWf.InvalidSpendsKey.case_facts")
+}
+
+func TestLean_Acc_InvalidSpendsKey_correction_refused(t *testing.T) {
+	r3bAcceptanceWorkflowInvalidSpendsKey.Check(t, "AccWf.InvalidSpendsKey.correction_refused")
+}
+
+func TestLean_Acc_InvalidSpendsKey_refutes(t *testing.T) {
+	r3bAcceptanceWorkflowInvalidSpendsKey.Check(t, "AccWf.InvalidSpendsKey.refutes")
+}
+
+func TestLean_Acc_InvalidSpendsKey_refutes_rule(t *testing.T) {
+	r3bAcceptanceWorkflowInvalidSpendsKey.Check(t, "AccWf.InvalidSpendsKey.refutes_rule")
+}
+
+func TestLean_Acc_InvalidSpendsKey_rule15_case(t *testing.T) {
+	r3bAcceptanceWorkflowInvalidSpendsKey.Check(t, "AccWf.InvalidSpendsKey.rule15_case")
+}
+
+func TestLean_Acc_InvalidSpendsKey_satisfies_c5(t *testing.T) {
+	r3bAcceptanceWorkflowInvalidSpendsKey.Check(t, "AccWf.InvalidSpendsKey.satisfies_c5")
+}
+
+var r3bAcceptanceWorkflowLeftForgetsHeldStart = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.LeftForgetsHeldStart",
+	"AccWf.LeftForgetsHeldStart.broken_other",
+	"AccWf.LeftForgetsHeldStart.case_facts",
+	"AccWf.LeftForgetsHeldStart.differs",
+	"AccWf.LeftForgetsHeldStart.held_starts_refutes",
+	"AccWf.LeftForgetsHeldStart.pre_settles",
+	"AccWf.LeftForgetsHeldStart.refutes",
+	"AccWf.LeftForgetsHeldStart.refutes_rule",
+	"AccWf.LeftForgetsHeldStart.start_lost")
+
+func TestLean_Acc_LeftForgetsHeldStart_broken_other(t *testing.T) {
+	r3bAcceptanceWorkflowLeftForgetsHeldStart.Check(t, "AccWf.LeftForgetsHeldStart.broken_other")
+}
+
+func TestLean_Acc_LeftForgetsHeldStart_case_facts(t *testing.T) {
+	r3bAcceptanceWorkflowLeftForgetsHeldStart.Check(t, "AccWf.LeftForgetsHeldStart.case_facts")
+}
+
+func TestLean_Acc_LeftForgetsHeldStart_differs(t *testing.T) {
+	r3bAcceptanceWorkflowLeftForgetsHeldStart.Check(t, "AccWf.LeftForgetsHeldStart.differs")
+}
+
+func TestLean_Acc_LeftForgetsHeldStart_held_starts_refutes(t *testing.T) {
+	r3bAcceptanceWorkflowLeftForgetsHeldStart.Check(t, "AccWf.LeftForgetsHeldStart.held_starts_refutes")
+}
+
+func TestLean_Acc_LeftForgetsHeldStart_pre_settles(t *testing.T) {
+	r3bAcceptanceWorkflowLeftForgetsHeldStart.Check(t, "AccWf.LeftForgetsHeldStart.pre_settles")
+}
+
+func TestLean_Acc_LeftForgetsHeldStart_refutes(t *testing.T) {
+	r3bAcceptanceWorkflowLeftForgetsHeldStart.Check(t, "AccWf.LeftForgetsHeldStart.refutes")
+}
+
+func TestLean_Acc_LeftForgetsHeldStart_refutes_rule(t *testing.T) {
+	r3bAcceptanceWorkflowLeftForgetsHeldStart.Check(t, "AccWf.LeftForgetsHeldStart.refutes_rule")
+}
+
+func TestLean_Acc_LeftForgetsHeldStart_start_lost(t *testing.T) {
+	r3bAcceptanceWorkflowLeftForgetsHeldStart.Check(t, "AccWf.LeftForgetsHeldStart.start_lost")
+}
+
+var r3bAcceptanceWorkflowStartOutputCorrupted = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.StartOutputCorrupted",
+	"AccWf.StartOutputCorrupted.corruptAux_is_wrong",
+	"AccWf.StartOutputCorrupted.refutes")
+
+func TestLean_Acc_StartOutputCorrupted_corruptAux_is_wrong(t *testing.T) {
+	r3bAcceptanceWorkflowStartOutputCorrupted.Check(t, "AccWf.StartOutputCorrupted.corruptAux_is_wrong")
+}
+
+func TestLean_Acc_StartOutputCorrupted_refutes(t *testing.T) {
+	r3bAcceptanceWorkflowStartOutputCorrupted.Check(t, "AccWf.StartOutputCorrupted.refutes")
+}
+
+var r3bWorkflowProofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
+	"Workflow.gateHolds_copy",
+	"Workflow.gateLets_copy",
+	"Workflow.gateShut_iff",
+	"Workflow.validReportAdvancesRule_iff",
+	"Workflow.valid_report_advances_rule")
+
+func TestLean_Proofs_gateHolds_copy(t *testing.T) {
+	r3bWorkflowProofs.Check(t, "Workflow.gateHolds_copy")
+}
+
+func TestLean_Proofs_gateLets_copy(t *testing.T) {
+	r3bWorkflowProofs.Check(t, "Workflow.gateLets_copy")
+}
+
+func TestLean_Proofs_gateShut_iff(t *testing.T) {
+	r3bWorkflowProofs.Check(t, "Workflow.gateShut_iff")
+}
+
+func TestLean_Proofs_validReportAdvancesRule_iff(t *testing.T) {
+	r3bWorkflowProofs.Check(t, "Workflow.validReportAdvancesRule_iff")
+}
+
+func TestLean_Proofs_valid_report_advances_rule(t *testing.T) {
+	r3bWorkflowProofs.Check(t, "Workflow.valid_report_advances_rule")
+}
+
+var r3bWorkflowReportRuleSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReportRuleSettle",
+	"Workflow.settlesRule_of",
+	"Workflow.validReportAdvancesRuleSettle_of",
+	"Workflow.valid_report_advances_rule_settle")
+
+func TestLean_ReportRuleSettle_settlesRule_of(t *testing.T) {
+	r3bWorkflowReportRuleSettle.Check(t, "Workflow.settlesRule_of")
+}
+
+func TestLean_ReportRuleSettle_validReportAdvancesRuleSettle_of(t *testing.T) {
+	r3bWorkflowReportRuleSettle.Check(t, "Workflow.validReportAdvancesRuleSettle_of")
+}
+
+func TestLean_ReportRuleSettle_valid_report_advances_rule_settle(t *testing.T) {
+	r3bWorkflowReportRuleSettle.Check(t, "Workflow.valid_report_advances_rule_settle")
+}
