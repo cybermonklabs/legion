@@ -240,3 +240,54 @@ var proofsSettleFrame = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proof
 func TestLean_settle_moves_frame(t *testing.T) {
 	proofsSettleFrame.Check(t, "Workflow.settle_moves_frame")
 }
+
+var roundRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.RoundRules",
+	"Workflow.RoundRules.reviewRound_rule", "Workflow.RoundRules.pullRound_rule",
+	"Workflow.RoundRules.mergeOutcomeOf_eq")
+
+func TestLean_RoundRules_reviewRound_rule(t *testing.T) {
+	roundRules.Check(t, "Workflow.RoundRules.reviewRound_rule")
+}
+func TestLean_RoundRules_pullRound_rule(t *testing.T) {
+	roundRules.Check(t, "Workflow.RoundRules.pullRound_rule")
+}
+func TestLean_RoundRules_mergeOutcomeOf_eq(t *testing.T) {
+	roundRules.Check(t, "Workflow.RoundRules.mergeOutcomeOf_eq")
+}
+
+var attestRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.AttestRules",
+	"Workflow.AttestRules.attestationOf_code", "Workflow.AttestRules.report_rule")
+
+func TestLean_AttestRules_attestationOf_code(t *testing.T) {
+	attestRules.Check(t, "Workflow.AttestRules.attestationOf_code")
+}
+func TestLean_AttestRules_report_rule(t *testing.T) {
+	attestRules.Check(t, "Workflow.AttestRules.report_rule")
+}
+
+var proofsBaseAttest = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsBase",
+	"Workflow.attestationRefused_copy")
+
+func TestLean_attestationRefused_copy(t *testing.T) {
+	proofsBaseAttest.Check(t, "Workflow.attestationRefused_copy")
+}
+
+var attestNamesOnly = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttestNamesOnly",
+	"Workflow.Faults.AttestNamesOnly.refutes", "Workflow.Faults.AttestNamesOnly.controls")
+
+func TestLean_Faults_AttestNamesOnly_refutes(t *testing.T) {
+	attestNamesOnly.Check(t, "Workflow.Faults.AttestNamesOnly.refutes")
+}
+func TestLean_Faults_AttestNamesOnly_controls(t *testing.T) {
+	attestNamesOnly.Check(t, "Workflow.Faults.AttestNamesOnly.controls")
+}
+
+var roundStuckOpened = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RoundStuckOpened",
+	"Workflow.Faults.RoundStuckOpened.refutes", "Workflow.Faults.RoundStuckOpened.controls")
+
+func TestLean_Faults_RoundStuckOpened_refutes(t *testing.T) {
+	roundStuckOpened.Check(t, "Workflow.Faults.RoundStuckOpened.refutes")
+}
+func TestLean_Faults_RoundStuckOpened_controls(t *testing.T) {
+	roundStuckOpened.Check(t, "Workflow.Faults.RoundStuckOpened.controls")
+}
