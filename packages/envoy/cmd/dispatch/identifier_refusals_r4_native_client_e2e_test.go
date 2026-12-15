@@ -1988,6 +1988,25 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 	if warn != nil {
 		wIssue = r4NativeCreateIssue(t, warn, "P05 resolve error")
 	}
+	// A comment writes its author's person graph node where the stack holds none yet, and only the
+	// earlier cases on a shared role stack decide whether it does; one comment as that person on
+	// each side before the first window leaves every window finding the node.
+	for _, seed := range []struct {
+		s     *identifierRoleStack
+		issue string
+	}{{warn, wIssue}, {base, bIssue}, {head, hIssue}} {
+		if seed.s == nil {
+			continue
+		}
+		body, _ := json.Marshal(map[string]any{"body": "P05 resolve error person seed"})
+		ans, _, _ := seed.s.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPost, Path: "/api/v1/issues/" + seed.issue + "/comments", Body: string(body),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-re-person-seed-" + seed.s.Role),
+		})
+		if ans.status != http.StatusCreated {
+			t.Fatalf("%s seed the person's comment: status=%d", seed.s.Role, ans.status)
+		}
+	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

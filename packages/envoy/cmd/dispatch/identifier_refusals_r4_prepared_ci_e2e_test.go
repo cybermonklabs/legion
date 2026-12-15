@@ -90,6 +90,9 @@ type r4PreparedCIGitHub struct {
 	// downloads counts GET /actions/artifacts/{id}/zip per run id.
 	downloads  map[int64]*atomic.Int64
 	runFetches map[int64]*atomic.Int64
+	// pass is the one CI reconcile pass a leased drive lets run (r4OnePass), which takes the lease
+	// back for the stack as that pass lists the runs; nil outside such a drive.
+	pass *r4OnePass
 }
 
 func r4PreparedNewCIGitHub(t *testing.T) *r4PreparedCIGitHub {
@@ -101,6 +104,14 @@ func r4PreparedNewCIGitHub(t *testing.T) *r4PreparedCIGitHub {
 	}
 	g.server = githubtest.Serve(t, githubtest.Spec{Handle: g.serve})
 	return g
+}
+
+// holdPass makes each listing of the runs a pass makes from now on take the lease back for pass's
+// stack (r4OnePass.inPass); nil makes none take it.
+func (g *r4PreparedCIGitHub) holdPass(pass *r4OnePass) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.pass = pass
 }
 
 func (g *r4PreparedCIGitHub) addRun(spec r4PreparedCIRunSpec) {
@@ -182,6 +193,12 @@ func (g *r4PreparedCIGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			"token": "ghs_r4p_ci", "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 		})
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.EscapedPath(), repoPrefix+"/actions/workflows/") && strings.HasSuffix(r.URL.Path, "/runs"):
+		g.mu.Lock()
+		pass := g.pass
+		g.mu.Unlock()
+		if pass != nil {
+			pass.inPass()
+		}
 		if strings.Contains(r.URL.EscapedPath(), "ci-results-push") {
 			writeJSON(http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 			return
@@ -472,41 +489,52 @@ func r4PreparedCIRefusalSpecs(kind string) []r4PreparedCIRunSpec {
 	return nil
 }
 
-// r4PreparedCIDrive has s read each spec's run once through entry: the leased reconcile's pass a
-// restart starts, or one webhook envelope each through the shared intake. The intake reads
+// r4PreparedCIDrive has s read each spec's run once through entry and answers, on the leased entry,
+// the registry instance of the process whose pass read them. Where it has obs, the read is one R4
+// window, whose rows go on obs as prefix+"drive" with the settings s's process runs with.
+//
+// The leased entry reads through exactly one pass of the product's own CI reconcile loop
+// (r4PreparedCIPass). The stack holds the loop's lease, so each tick, one as the loop starts and
+// then one each second (r4PreparedCIEnv), is skipped until the pass's window gives the lease back.
+// At the first drive the process starts again before the window, the CI-results read's lines of
+// the process it replaces going on obs under prefix; the restart only sets the pass up, so no
+// window holds it. The process's first tick is seen skipped before the window opens.
+//
+// The webhook entry publishes one envelope each through the shared intake. The intake reads
 // envelopes concurrently, so each is published once the one before it is recorded, and every
-// program records the runs, and lists them in its results, in one order. On the webhook entry it
-// adds to obs, under prefix, the intake's deliveries and redeliveries, and on the leased entry's
-// restart the CI-results read's lines of the process it replaces. Where it has obs, the drive is
-// one R4 window, whose rows go on obs as prefix+"drive".
-func r4PreparedCIDrive(t *testing.T, s *r4PreparedStack, js natsgo.JetStreamContext, entry string, specs []r4PreparedCIRunSpec, seq int, obs *r4Observation, prefix string) {
+// program records the runs, and lists them in its results, in one order; the intake's deliveries
+// and redeliveries go on obs under prefix.
+func r4PreparedCIDrive(t *testing.T, s *r4PreparedStack, js natsgo.JetStreamContext, gh *r4PreparedCIGitHub, entry string, specs []r4PreparedCIRunSpec, seq int, obs *r4Observation, prefix string) string {
 	t.Helper()
-	if obs == nil {
-		r4PreparedCIDriveRuns(t, s, js, entry, specs, seq, nil, "")
-		return
-	}
-	window := beginR4Window(t, s.Pool, s.Role+" CI drive")
-	r4PreparedCIDriveRuns(t, s, js, entry, specs, seq, obs, prefix)
-	r4ObserveWindow(obs, prefix+"drive", window.end(t))
-}
-
-func r4PreparedCIDriveRuns(t *testing.T, s *r4PreparedStack, js natsgo.JetStreamContext, entry string, specs []r4PreparedCIRunSpec, seq int, obs *r4Observation, prefix string) {
-	t.Helper()
-	if entry == "leased" {
-		passes := len(ciReconcilePasses(s.Process.Output.String()))
+	leased := entry == "leased"
+	instance := ""
+	if leased {
 		if seq == 1 {
 			if obs != nil {
 				r4PreparedObserveLog(obs, prefix+"boot|ci-log", r4PreparedProducerLines(s.Process.Output.String(), r4PreparedCILogged))
 			}
 			s.restart(t, nil)
-			passes = 0
 		}
-		r4PreparedAwaitCIRecPass(t, s, passes+1)
-		for _, spec := range specs {
-			r4PreparedAwaitCIRow(t, s, spec.runID)
-		}
-		return
+		instance = r4PreparedAwaitCIStart(t, s)
 	}
+	mark := len(s.Process.Output.String())
+	var window *identifierR4Window
+	if obs != nil {
+		window = beginR4Window(t, s.Pool, s.Role+" CI drive")
+	}
+	if leased {
+		r4PreparedCIPass(t, s, gh, specs, mark)
+	} else {
+		r4PreparedCIIntake(t, s, js, specs, seq, obs, prefix)
+	}
+	if obs != nil {
+		r4ObserveWindow(obs, prefix+"drive", r4PreparedWindowSettings(window.end(t), s))
+	}
+	return instance
+}
+
+func r4PreparedCIIntake(t *testing.T, s *r4PreparedStack, js natsgo.JetStreamContext, specs []r4PreparedCIRunSpec, seq int, obs *r4Observation, prefix string) {
+	t.Helper()
 	r4PreparedAwaitIntakeBound(t, js)
 	infoBefore, err := js.ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 	if err != nil {
@@ -524,6 +552,80 @@ func r4PreparedCIDriveRuns(t *testing.T, s *r4PreparedStack, js natsgo.JetStream
 	}
 }
 
+// r4PreparedCILease is the CI reconcile's lease (cireconcile.Lease, cireconcile/cireconcile.go:133 at
+// W 6cece6d2, :130 at B d4ead431 and H).
+const r4PreparedCILease = "ci-reconcile"
+
+// r4PreparedAwaitCIStart waits until s's process has registered and logged its CI reconcile loop's
+// first tick, which comes as the loop starts (DISPATCH_TEST_CI_RECONCILE_AT_START) and, the stack
+// holding the loop's lease, is a skip (duty/exclusive.go:336 at W 6cece6d2, :335 at B d4ead431 and
+// H), and answers the instance the process registered under (identifierStackProcessOf), under which
+// each of its passes records its counts (ci_reconcile_passes.instance).
+func r4PreparedAwaitCIStart(t *testing.T, s *r4PreparedStack) string {
+	t.Helper()
+	var instance string
+	r4PreparedPoll(t, s.Role+" CI reconcile loop's first tick, skipped", r4PreparedWait, func() (string, bool) {
+		output := s.Process.Output.String()
+		instance = identifierStackProcessOf(output).Instance
+		skipped := false
+		for line := range strings.SplitSeq(output, "\n") {
+			fields := parseSlogTextLine(strings.TrimSpace(line))
+			if fields["lease"] == r4PreparedCILease && fields["msg"] == "dispatch duty: leased pass skipped" {
+				skipped = true
+				break
+			}
+		}
+		return fmt.Sprintf("registered=%t skipped=%t", instance != "", skipped), instance != "" && skipped
+	})
+	return instance
+}
+
+// r4PreparedCIPass gives the CI reconcile's lease back for one pass of s's process (r4OnePass), which
+// takes the lease back for the stack from the stand-in's listing of the runs, waits for each spec's
+// row and the pass's own line, and fails unless the process's lines past mark record exactly that
+// one pass (r4OnePassIn).
+func r4PreparedCIPass(t *testing.T, s *r4PreparedStack, gh *r4PreparedCIGitHub, specs []r4PreparedCIRunSpec, mark int) {
+	t.Helper()
+	pass := newR4OnePass(s.identifierRoleStack, r4PreparedCILease)
+	gh.holdPass(pass)
+	pass.drive(t, s.Role+" CI drive")
+	gh.holdPass(nil)
+	for _, spec := range specs {
+		r4PreparedAwaitCIRow(t, s, spec.runID)
+	}
+	since := func() string { return s.Process.Output.String()[mark:] }
+	r4PreparedPoll(t, s.Role+" CI drive's pass line", r4PreparedWait, func() (string, bool) {
+		passes := r4LeasedPassesIn(since(), r4PreparedCILease)
+		return fmt.Sprintf("passes=%d", passes), passes > 0
+	})
+	if err := r4OnePassIn(since(), r4PreparedCILease); err != nil {
+		t.Errorf("%s CI drive: %v", s.Role, err)
+	}
+}
+
+// r4PreparedCIBindInstances binds, in cfg, the instance of the process each of left's leased drives
+// read its runs through to right's of the same drive, each read from that process's own
+// registration line (r4PreparedAwaitCIStart): the instance each side's window pass records in
+// ci_reconcile_passes, whose registration the restart outside the window leaves out of it.
+func r4PreparedCIBindInstances(t *testing.T, cfg *r4ComparisonConfig, left, right []string) {
+	t.Helper()
+	if left == nil || right == nil {
+		return
+	}
+	if len(left) != len(right) {
+		t.Errorf("ci-refusal: %d leased drives on the left and %d on the right", len(left), len(right))
+		return
+	}
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = newIdentifierIDBinder()
+	}
+	for i := range left {
+		if err := cfg.IDBinder.BindPair(left[i], right[i], "server_processes.instance"); err != nil {
+			t.Errorf("ci-refusal: leased drive %d's process instances: %v", i, err)
+		}
+	}
+}
+
 func r4PreparedCIRefusal(t *testing.T, h *identifierRefusalsHarness, entry, kind string) {
 	roles := r4PreparedRolesOf(h)
 	specs := r4PreparedCIRefusalSpecs(kind)
@@ -532,13 +634,13 @@ func r4PreparedCIRefusal(t *testing.T, h *identifierRefusalsHarness, entry, kind
 		return
 	}
 
-	run := func(role r4PreparedRole) (*r4Observation, map[int64]map[string]any) {
+	run := func(role r4PreparedRole) (*r4Observation, map[int64]map[string]any, []string) {
 		obs := r4PreparedNewObservation(role.Name)
 		gh := r4PreparedNewCIGitHub(t)
 		for _, spec := range specs {
 			gh.addRun(spec)
 		}
-		s := r4PreparedStart(t, h, role, r4PreparedStackOptions{GitHubURL: gh.server.URL, Env: r4PreparedCIEnv(t, entry), Label: "ci-" + entry + "-" + kind, Background: r4PreparedCIBackground(entry)})
+		s := r4PreparedStart(t, h, role, r4PreparedStackOptions{GitHubURL: gh.server.URL, Env: r4PreparedCIEnv(t, entry), Label: "ci-" + entry + "-" + kind})
 		defer s.stop(t)
 		r4PreparedSeedCIProject(t, s, entry)
 		js, err := s.Probes.NATSConn.JetStream()
@@ -546,7 +648,7 @@ func r4PreparedCIRefusal(t *testing.T, h *identifierRefusalsHarness, entry, kind
 			t.Fatal(err)
 		}
 		before := r4PreparedCIReadCounts(gh, specs)
-		r4PreparedCIDrive(t, s, js, entry, specs, 1, obs, "")
+		instances := []string{r4PreparedCIDrive(t, s, js, gh, entry, specs, 1, obs, "")}
 		rows, logged := r4PreparedObserveCI(t, obs, "", s, 0)
 		r4PreparedObserveCIReads(obs, "", gh, specs, before)
 		for _, spec := range specs {
@@ -559,7 +661,7 @@ func r4PreparedCIRefusal(t *testing.T, h *identifierRefusalsHarness, entry, kind
 		if kind == "existing-key" {
 			// The key is read again: the recorded refusal is neither overwritten nor fetched anew.
 			again := r4PreparedCIReadCounts(gh, specs)
-			r4PreparedCIDrive(t, s, js, entry, specs, 2, obs, "repeat|")
+			instances = append(instances, r4PreparedCIDrive(t, s, js, gh, entry, specs, 2, obs, "repeat|"))
 			repeated, _ := r4PreparedObserveCI(t, obs, "repeat|", s, logged)
 			if !reflect.DeepEqual(rows, repeated) {
 				t.Errorf("%s ci-refusal/%s/%s: repeating the run changed its stored row", role.Name, entry, kind)
@@ -568,18 +670,19 @@ func r4PreparedCIRefusal(t *testing.T, h *identifierRefusalsHarness, entry, kind
 			r4PreparedRequireNoCIReads(t, role.Name, gh, specs, again)
 		}
 		r4PreparedObserveSources(t, obs, s)
-		return obs, rows
+		return obs, rows, instances
 	}
 
 	var wObs, bObs *r4Observation
 	var wRows, bRows map[int64]map[string]any
+	var wInstances, bInstances []string
 	if roles.Warning != nil {
-		wObs, wRows = run(*roles.Warning)
+		wObs, wRows, wInstances = run(*roles.Warning)
 	}
 	if roles.Base != nil {
-		bObs, bRows = run(*roles.Base)
+		bObs, bRows, bInstances = run(*roles.Base)
 	}
-	hObs, hRows := run(roles.Head)
+	hObs, hRows, hInstances := run(roles.Head)
 
 	for _, spec := range specs {
 		label := fmt.Sprintf("ci-refusal/%s/%s/run-%d", entry, kind, spec.runID)
@@ -592,9 +695,9 @@ func r4PreparedCIRefusal(t *testing.T, h *identifierRefusalsHarness, entry, kind
 		}
 	}
 	// The head is compared with B, or in production mode, which runs no B, with W.
-	left, leftRows := bObs, bRows
+	left, leftRows, leftInstances := bObs, bRows, bInstances
 	if left == nil {
-		left, leftRows = wObs, wRows
+		left, leftRows, leftInstances = wObs, wRows, wInstances
 	}
 	var permitted []r4PermittedTransform
 	for _, spec := range specs {
@@ -603,7 +706,12 @@ func r4PreparedCIRefusal(t *testing.T, h *identifierRefusalsHarness, entry, kind
 			permitted = append(permitted, r4PreparedPermitCopies("P14-ci-words", left, reason)...)
 		}
 	}
-	r4PreparedCompare(t, fmt.Sprintf("ci-refusal/%s/%s", entry, kind), wObs, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted})
+	wToB, bToH := r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted}
+	if entry == "leased" {
+		r4PreparedCIBindInstances(t, &wToB, wInstances, bInstances)
+		r4PreparedCIBindInstances(t, &bToH, leftInstances, hInstances)
+	}
+	r4PreparedCompare(t, fmt.Sprintf("ci-refusal/%s/%s", entry, kind), wObs, nil, bObs, hObs, wToB, bToH)
 }
 
 // r4PreparedCIHistorical has B record the refused run, read the same key once more itself, and
@@ -622,20 +730,26 @@ func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry st
 	gh := r4PreparedNewCIGitHub(t)
 	gh.addRun(specs[0])
 	env := r4PreparedCIEnv(t, entry)
-	recordAndRepeat := func(role r4PreparedRole) (*r4Observation, *r4PreparedStack, natsgo.JetStreamContext, map[int64]map[string]any) {
+	recordAndRepeat := func(role r4PreparedRole) (*r4Observation, *r4PreparedStack, natsgo.JetStreamContext, map[int64]map[string]any, string) {
 		// The observation opens before the first record, whose times the repeat reads back.
 		obs := r4PreparedNewObservation(role.Name)
-		s := start(t, h, role, r4PreparedStackOptions{GitHubURL: gh.server.URL, Env: env, Label: "ci-hist-" + role.Name, Background: r4PreparedCIBackground(entry)})
+		s := start(t, h, role, r4PreparedStackOptions{GitHubURL: gh.server.URL, Env: env, Label: "ci-hist-" + role.Name})
 		r4PreparedSeedCIProject(t, s, entry)
 		js, err := s.Probes.NATSConn.JetStream()
 		if err != nil {
 			t.Fatal(err)
 		}
-		r4PreparedCIDrive(t, s, js, entry, specs, 1, nil, "")
+		r4PreparedCIDrive(t, s, js, gh, entry, specs, 1, nil, "")
 		// The repeat's lines are those past the first record's, which the first observation takes.
 		first, logged := r4PreparedObserveCI(t, r4PreparedNewObservation(role.Name+"-first"), "", s, 0)
 		before := r4PreparedCIReadCounts(gh, specs)
-		r4PreparedCIDrive(t, s, js, entry, specs, 2, obs, "")
+		if entry == "leased" {
+			// The repeat is the baseline of H's read, which a process started on this database
+			// makes, so it reads through the first pass of a process started for it too.
+			s.restart(t, nil)
+			logged = 0
+		}
+		instance := r4PreparedCIDrive(t, s, js, gh, entry, specs, 2, obs, "")
 		rows, _ := r4PreparedObserveCI(t, obs, "", s, logged)
 		r4PreparedObserveCIReads(obs, "", gh, specs, before)
 		if !reflect.DeepEqual(first, rows) {
@@ -643,15 +757,16 @@ func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry st
 		}
 		r4PreparedRequireNoCIReads(t, role.Name, gh, specs, before)
 		r4PreparedObserveSources(t, obs, s)
-		return obs, s, js, rows
+		return obs, s, js, rows, instance
 	}
 	var wObs *r4Observation
+	var wInstance string
 	if roles.Warning != nil {
 		var warning *r4PreparedStack
-		wObs, warning, _, _ = recordAndRepeat(*roles.Warning)
+		wObs, warning, _, _, wInstance = recordAndRepeat(*roles.Warning)
 		warning.stop(t)
 	}
-	bObs, base, js, rows := recordAndRepeat(producer)
+	bObs, base, js, rows, bInstance := recordAndRepeat(producer)
 	if reason, _ := rows[specs[0].runID]["reason"].(string); !r4PreparedHoldsLoneCR(reason) {
 		t.Fatalf("%s historical CI refusal row holds no lone CR (%s)", producer.Name, r4PreparedShape(reason))
 	}
@@ -662,7 +777,7 @@ func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry st
 	defer head.stop(t)
 	hObs := r4PreparedNewObservation(roles.Head.Name)
 	before := r4PreparedCIReadCounts(gh, specs)
-	r4PreparedCIDrive(t, head, js, entry, specs, 3, hObs, "")
+	hInstance := r4PreparedCIDrive(t, head, js, gh, entry, specs, 3, hObs, "")
 	headRows, _ := r4PreparedObserveCI(t, hObs, "", head, 0)
 	if !reflect.DeepEqual(rows, headRows) {
 		t.Errorf("%s historical CI refusal: reading %s's row changed it", roles.Head.Name, producer.Name)
@@ -670,7 +785,7 @@ func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry st
 	r4PreparedObserveCIReads(hObs, "", gh, specs, before)
 	r4PreparedRequireNoCIReads(t, roles.Head.Name, gh, specs, before)
 	r4PreparedObserveSources(t, hObs, head)
-	bToH := r4ComparisonConfig{}
+	wToB, bToH := r4ComparisonConfig{}, r4ComparisonConfig{}
 	if entry == "webhook" {
 		// H publishes into B's stream, whose message-id dedupe would drop an envelope that repeats
 		// the id of B's repeat, so each side's drive names its envelopes apart.
@@ -681,7 +796,13 @@ func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry st
 			}
 		}
 	}
-	r4PreparedCompare(t, "ci-refusal/"+entry+"/historical-row", wObs, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
+	if entry == "leased" {
+		if wObs != nil {
+			r4PreparedCIBindInstances(t, &wToB, []string{wInstance}, []string{bInstance})
+		}
+		r4PreparedCIBindInstances(t, &bToH, []string{bInstance}, []string{hInstance})
+	}
+	r4PreparedCompare(t, "ci-refusal/"+entry+"/historical-row", wObs, nil, bObs, hObs, wToB, bToH)
 }
 
 func r4PreparedCIEnv(t *testing.T, entry string) map[string]string {
@@ -700,15 +821,6 @@ func r4PreparedCIEnv(t *testing.T, entry string) map[string]string {
 	return env
 }
 
-// r4PreparedCIBackground is the idle duty whose pass an entry's drive runs: the leased entry's CI
-// reconcile; the webhook entry reads through the delivery intake, which holds no idle duty.
-func r4PreparedCIBackground(entry string) []string {
-	if entry == "leased" {
-		return []string{"ci-reconcile"}
-	}
-	return nil
-}
-
 func r4PreparedSeedCIProject(t *testing.T, s *r4PreparedStack, entry string) {
 	t.Helper()
 	if _, err := s.Pool.Exec(context.Background(), `
@@ -721,14 +833,6 @@ func r4PreparedSeedCIProject(t *testing.T, s *r4PreparedStack, entry string) {
 	if entry == "leased" {
 		makeCIStateBucket(t, s.NATSURL)
 	}
-}
-
-func r4PreparedAwaitCIRecPass(t *testing.T, s *r4PreparedStack, want int) {
-	t.Helper()
-	r4PreparedPoll(t, fmt.Sprintf("%s >=%d ci reconcile pass(es)", s.Role, want), r4PreparedWait, func() (string, bool) {
-		got := len(ciReconcilePasses(s.Process.Output.String()))
-		return fmt.Sprintf("passes=%d want=%d", got, want), got >= want
-	})
 }
 
 func r4PreparedRequireNoCIReads(t *testing.T, role string, github *r4PreparedCIGitHub, specs []r4PreparedCIRunSpec, before map[string]int64) {

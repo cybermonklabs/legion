@@ -13290,8 +13290,9 @@ func identifierRunsListingCreated(call map[string]any) (string, bool) {
 // created=<since>..<until> member fetchWorkflowRunsPage formats from the two ends it is handed
 // (delivery/github_runs.go:264 at W 6cece6d2, :314 at B d4ead431, :352 at H), and the raw query
 // and request URI that carry it, each byte of which outside the range compares exactly. Each side's
-// range binds to its own side's code and window, both sides' to one form of that code
-// (identifierRunsListingOwn). It binds only where both windows carry their stacks' settings.
+// range binds to its own side's code, window and the time its GitHub front received the call
+// (received_at), both sides' to one form of that code (identifierRunsListingOwn). It binds only
+// where both windows carry their stacks' settings.
 func (c *identifierEffectContext) bindRunsListing(at string, l, r map[string]any, times map[string]identifierTimestampBinding) {
 	lCreated, lok := identifierRunsListingCreated(l)
 	rCreated, rok := identifierRunsListingCreated(r)
@@ -13299,14 +13300,15 @@ func (c *identifierEffectContext) bindRunsListing(at string, l, r map[string]any
 		return
 	}
 	lWin, rWin, _ := c.windows()
+	lReceived, rReceived := identifierCallReceivedAt(l), identifierCallReceivedAt(r)
 	own := func() error {
 		lPeriod, lErr := identifierSettingDuration(c.left.Settings, identifierCIReconcileIntervalSetting, identifierCIReconcileInterval)
 		rPeriod, rErr := identifierSettingDuration(c.right.Settings, identifierCIReconcileIntervalSetting, identifierCIReconcileInterval)
 		if lErr != nil || rErr != nil {
 			return fmt.Errorf("%s: left %v, right %v", identifierCIReconcileIntervalSetting, lErr, rErr)
 		}
-		lForm, lErr := identifierRunsListingOwn(lCreated, lWin, lPeriod)
-		rForm, rErr := identifierRunsListingOwn(rCreated, rWin, rPeriod)
+		lForm, lErr := identifierRunsListingOwn(lCreated, lReceived, lWin, lPeriod)
+		rForm, rErr := identifierRunsListingOwn(rCreated, rReceived, rWin, rPeriod)
 		switch {
 		case lErr != nil || rErr != nil:
 			return fmt.Errorf("left %v, right %v", lErr, rErr)
@@ -13315,7 +13317,7 @@ func (c *identifierEffectContext) bindRunsListing(at string, l, r map[string]any
 		}
 		return nil
 	}
-	const source = "each end of each side's range from its own CI reconcile's code and clock"
+	const source = "each end of each side's range from its own CI reconcile's code and clock, before its front received the call"
 	times[at+".query.created[0]"] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 		if err := own(); err != nil {
 			res.differ(fmt.Sprintf("%s created range is not its own side's: %v", path, err), identifierGeneratedFact("runs-listing", path, "created range is not its own side's", left, right))
@@ -13341,32 +13343,46 @@ func (c *identifierEffectContext) bindRunsListing(at string, l, r map[string]any
 	}
 }
 
+// identifierCallReceivedAt is the time a call's front received it (identifierCapturedRequest's
+// ReceivedAt), zero where the front kept none.
+func identifierCallReceivedAt(call map[string]any) time.Time {
+	text, _ := call["received_at"].(string)
+	at, _ := time.Parse(time.RFC3339Nano, text)
+	return at
+}
+
 // identifierRunsListingOwn is the form of the code that wrote created, a listing's
-// <since>..<until>, each end time.RFC3339 in UTC, on a side whose window is win and whose CI
-// reconcile's period is period, or why it is no form of it. readCIResultsRuns takes until from the
-// clock (cireconcile/ciresults.go:176 at W 6cece6d2, :173 at B d4ead431 and H), so it lies in the
-// window to the second the format keeps. since is the clock less a span, in one of three forms:
-// recent, a process's first pass's recentSince, the clock as that pass began less the period and
-// CIResultsRecentReach (pass.go:234 at W, :237 at B and H), a clock that lies in the window and is
-// no later than until's, since recentUntil is the until of that same pass (ciresults.go:249 at W,
-// :233 at B and H); sweep, until less CIResultsSweepReach (:311 at W, :295 at B and H); and
+// <since>..<until>, each end time.RFC3339 in UTC, on a side whose window is win, whose GitHub front
+// received the call at received, and whose CI reconcile's period is period, or why it is no form
+// of it. readCIResultsRuns takes until from the clock before it lists (cireconcile/ciresults.go:176
+// at W 6cece6d2, :173 at B d4ead431 and H), so until lies in the window and is no later than the
+// call's receive time, which itself lies in the window. since is a clock less a span, in one of
+// three forms: recent, a process's first pass's recentSince, the clock as that pass began less the
+// period and CIResultsRecentReach (r.clock().Add(-r.period() - CIResultsRecentReach), pass.go:234
+// at W, :237 at B and H), so the pass's start is since plus that span, which lies in the window
+// and is no later than until, since recentUntil is the until of that same pass (ciresults.go:249
+// at W, :233 at B and H); sweep, until less CIResultsSweepReach (:311 at W, :295 at B and H); and
 // retention, until less CIResultsRetention, where the watermark the process keeps in memory is
 // earlier (:307 at W, :291 at B and H). The code reads no end from storage.
-func identifierRunsListingOwn(created string, win identifierTimeWindow, period time.Duration) (string, error) {
+func identifierRunsListingOwn(created string, received time.Time, win identifierTimeWindow, period time.Duration) (string, error) {
 	sinceText, untilText, ok := strings.Cut(created, "..")
 	since, sErr := time.Parse(time.RFC3339, sinceText)
 	until, uErr := time.Parse(time.RFC3339, untilText)
 	if !ok || sErr != nil || uErr != nil {
 		return "", fmt.Errorf("created %q is no range of two times", created)
 	}
-	if win.Start.IsZero() || win.End.IsZero() {
-		return "", fmt.Errorf("no capture window")
+	if win.Start.IsZero() || win.End.IsZero() || received.IsZero() {
+		return "", fmt.Errorf("no capture window or no receive time of the call")
 	}
-	// The format drops the clock's fraction of a second, so a clock end at t stands for a sample in
-	// [t, t+1s), which must meet the window.
-	inWindow := func(t time.Time) bool { return !t.After(win.End) && t.Add(time.Second).After(win.Start) }
-	if !inWindow(until) {
-		return "", fmt.Errorf("until %s is outside its window", untilText)
+	if !win.contains(received) {
+		return "", fmt.Errorf("the call's receive time %s is outside its window", received.Format(time.RFC3339Nano))
+	}
+	// The format cuts each clock sample to the second, so a sample cut to t lies in the window where
+	// t plus a second is after its start; with the code's spans whole seconds, the cut keeps the
+	// samples' order.
+	sampled := func(t time.Time) bool { return t.Add(time.Second).After(win.Start) }
+	if !sampled(until) || until.After(received) {
+		return "", fmt.Errorf("until %s is outside its window or after the call's receive time", untilText)
 	}
 	switch {
 	case since.Equal(until.Add(-identifierCIResultsSweepReach)):
@@ -13374,7 +13390,7 @@ func identifierRunsListingOwn(created string, win identifierTimeWindow, period t
 	case since.Equal(until.Add(-identifierCIResultsRetention)):
 		return "retention", nil
 	}
-	if began := since.Add(period + identifierCIResultsRecentReach); inWindow(began) && began.Before(until.Add(time.Second)) {
+	if began := since.Add(period + identifierCIResultsRecentReach); sampled(began) && !began.After(until) {
 		return "recent", nil
 	}
 	return "", fmt.Errorf("since %s is no end its code takes for until %s", sinceText, untilText)
@@ -14630,6 +14646,9 @@ func identifierUnexaminedEffectDimensions(d *identifierRequestEffectDelta) []str
 	return slices.Sorted(maps.Keys(missing))
 }
 
+// identifierCapturedRequest is one call as a front captured it. ReceivedAt is when the front
+// received it, which the R4 GitHub front keeps (r4StartGitHubFront) to witness the clock ends a
+// listing of runs carries (identifierRunsListingOwn), zero elsewhere.
 type identifierCapturedRequest struct {
 	Host        string
 	EscapedPath string
@@ -14641,6 +14660,7 @@ type identifierCapturedRequest struct {
 	Body        []byte
 	BodySHA256  string
 	BodyError   string
+	ReceivedAt  time.Time
 }
 
 func identifierEffectHeaders(header map[string][]string) map[string]any {
@@ -14701,6 +14721,9 @@ func identifierProbeCall(method, path string, status int, request *identifierCap
 		}
 		if request.BodyError != "" {
 			out["body_error_sha256"] = request.BodyError
+		}
+		if !request.ReceivedAt.IsZero() {
+			out["received_at"] = request.ReceivedAt.UTC().Format(time.RFC3339Nano)
 		}
 	}
 	return out
@@ -17777,12 +17800,13 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 
 	t.Run("a-runs-listing's-created-range-binds-each-end-to-its-own-side's-code", func(t *testing.T) {
 		const path = "/repos/acme/widgets/actions/workflows/ci-results.yaml/runs"
-		listing := func(win identifierTimeWindow, since, until time.Time) *identifierRequestEffectDelta {
+		listing := func(win identifierTimeWindow, since, until, received time.Time) *identifierRequestEffectDelta {
 			created := since.UTC().Format(time.RFC3339) + ".." + until.UTC().Format(time.RFC3339)
 			rawQuery := "created=" + url.QueryEscape(created) + "&per_page=10&page=1"
 			call := identifierProbeCall(http.MethodGet, path, http.StatusOK, &identifierCapturedRequest{
 				Host: "github.example", EscapedPath: path, RawQuery: rawQuery, RequestURI: path + "?" + rawQuery,
-				Query: map[string]any{"created": []any{created}, "per_page": []any{"10"}, "page": []any{"1"}},
+				Query:      map[string]any{"created": []any{created}, "per_page": []any{"10"}, "page": []any{"1"}},
+				ReceivedAt: received,
 			})
 			d := delta(win, 0, nil, map[string][]map[string]any{"github": {call}}, nil)
 			d.Settings = map[string]string{identifierCIReconcileIntervalSetting: "1s"}
@@ -17802,26 +17826,42 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		another := map[string]string{"recent": "sweep", "sweep": "retention", "retention": "recent"}
 		for form, span := range forms {
-			l := listing(lSec, lUntil.Add(-span), lUntil)
-			if res := effects(l, listing(rSec, rUntil.Add(-span), rUntil)); !res.Equal || !bound(res, "runs-listing", "") {
+			at := func(win identifierTimeWindow, since, until time.Time) *identifierRequestEffectDelta {
+				return listing(win, since, until, until.Add(100*time.Millisecond))
+			}
+			l := at(lSec, lUntil.Add(-span), lUntil)
+			if res := effects(l, at(rSec, rUntil.Add(-span), rUntil)); !res.Equal || !bound(res, "runs-listing", "") {
 				t.Fatalf("%s: each side's range from its own clock and its code's span must bind: %v", form, res.Differences)
 			}
-			elsewhere := listing(rSec, rUntil.Add(-span), rUntil)
+			elsewhere := at(rSec, rUntil.Add(-span), rUntil)
 			call := elsewhere.Calls["github"][0]
 			call["request_uri"] = append([]byte("/elsewhere"), call["request_uri"].([]byte)...)
 			for name, r := range map[string]*identifierRequestEffectDelta{
-				"since-a-second-earlier":         listing(rSec, rUntil.Add(-span-time.Second), rUntil),
-				"since-a-second-later":           listing(rSec, rUntil.Add(-span+time.Second), rUntil),
-				"until-a-second-earlier":         listing(rSec, rUntil.Add(-span), rUntil.Add(-time.Second)),
-				"until-a-second-later":           listing(rSec, rUntil.Add(-span), rUntil.Add(time.Second)),
+				"since-a-second-earlier":         at(rSec, rUntil.Add(-span-time.Second), rUntil),
+				"since-a-second-later":           at(rSec, rUntil.Add(-span+time.Second), rUntil),
+				"until-a-second-earlier":         at(rSec, rUntil.Add(-span), rUntil.Add(-time.Second)),
+				"until-a-second-later":           listing(rSec, rUntil.Add(-span), rUntil.Add(time.Second), rUntil.Add(100*time.Millisecond)),
 				"bytes-outside-the-range":        elsewhere,
-				"another-form-on-the-right":      listing(rSec, rUntil.Add(-forms[another[form]]), rUntil),
-				"the-left's-window-on-the-right": listing(rSec, lUntil.Add(-span), lUntil),
+				"another-form-on-the-right":      at(rSec, rUntil.Add(-forms[another[form]]), rUntil),
+				"the-left's-window-on-the-right": at(rSec, lUntil.Add(-span), lUntil),
+				"no-receive-time":                listing(rSec, rUntil.Add(-span), rUntil, time.Time{}),
 			} {
 				if effects(l, r).Equal {
 					t.Errorf("%s %s: a range off its own side's code must fail", form, name)
 				}
 			}
+		}
+		// In a window that spans two seconds, an until and a pass start in the second second can
+		// still lie past the call's receive time in the first, which the code cannot write.
+		wide := identifierTimeWindow{Start: rWin.Start.Add(200 * time.Millisecond), End: rWin.Start.Add(1700 * time.Millisecond)}
+		until := wide.Start.Add(1100 * time.Millisecond)
+		recent := forms["recent"]
+		l := listing(lSec, lUntil.Add(-recent), lUntil, lUntil.Add(100*time.Millisecond))
+		if res := effects(l, listing(wide, until.Add(-recent), until, until.Add(200*time.Millisecond))); !res.Equal {
+			t.Fatalf("an until and a pass start before the call's receive time must bind: %v", res.Differences)
+		}
+		if effects(l, listing(wide, until.Add(-recent), until, until.Add(-400*time.Millisecond))).Equal {
+			t.Error("an until and a pass start past the call's receive time must fail")
 		}
 	})
 

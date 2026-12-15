@@ -849,7 +849,8 @@ func (fp *r4NativeFaultProxy) Calls() []listenerProxyCall {
 // r4StartGitHubFront is the GitHub an R4 stack's process calls: a proxy in front of standIn, the
 // stand-in that answers, which logs each call on probes as the role stack's stand-in logs its own
 // (startIdentifierGitHubStandIn), counted on GitHubRequests as it arrives and logged once answered,
-// and whose host is the stack's GitHub endpoint (effectEndpoints, GitHubURL).
+// and whose host is the stack's GitHub endpoint (effectEndpoints, GitHubURL). Each logged call keeps
+// the time the front received it, which witnesses the clock values the call carries.
 // The stand-in receives each call as the process sent it, its Host the front's, so a URL it builds
 // from the request's Host leads back through the front, and each over a connection of its own,
 // which no transport retries. A call whose connection the stand-in drops has the process's dropped
@@ -888,12 +889,14 @@ func r4ServeGitHubFront(t *testing.T, standIn string, probesOf func() *identifie
 		},
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received := time.Now()
 		probes := probesOf()
 		if probes == nil {
 			http.Error(w, "no stack of the case runs on this GitHub front", http.StatusBadGateway)
 			return
 		}
 		request := captureIdentifierHTTPRequest(r)
+		request.ReceivedAt = received
 		probes.GitHubRequests.Add(1)
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		defer func() {
