@@ -333,8 +333,6 @@ func (c *steppedClock) clock() *clocktest.Fake {
 	return c.fake
 }
 
-// hostRateReading is the reading newHostRateReading makes with client on clk, its lines as JSON
-// into written.
 func hostRateReading(client *githubapp.Client, written *logtest.Buffer, clk *clocktest.Fake) *rateReading {
 	return newHostRateReading(client, slog.New(slog.NewJSONHandler(written, nil)), clk, githubrate.BeforeReset)
 }

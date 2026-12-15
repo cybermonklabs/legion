@@ -310,7 +310,6 @@ func wantHourCounts(t *testing.T, line map[string]any, want [ciRevisionOutcomes]
 // ciTestStart is the moment every test run's times are counted from: GitHub's start of a run.
 var ciTestStart = time.Date(2026, time.December, 9, 9, 0, 0, 0, time.UTC)
 
-// ciTestHead is the head of acme/widgets whose commit is n, written as 40 hex digits.
 func ciTestHead(n int) cievidence.Head {
 	return cievidence.Head{Owner: "acme", Repo: "widgets", SHA: fmt.Sprintf("%040x", n)}
 }

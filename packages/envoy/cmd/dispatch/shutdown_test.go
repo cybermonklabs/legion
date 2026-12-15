@@ -86,7 +86,6 @@ const quickHTTPDrain = 200 * time.Millisecond
 // view names a session uuid.
 const streamedSessionID = "01a0e090-4848-7473-acc5-fc96e6a646d3"
 
-// noAfterDrain is the after-drain work of a row whose server has none: each hook returns at once.
 var noAfterDrain = afterDrainHooks{drained: func() {}, abandoned: func(string) {}}
 
 func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {

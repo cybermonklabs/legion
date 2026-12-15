@@ -33,9 +33,11 @@ type gateContentsToken struct {
 	expires time.Time
 }
 
-// NewGateReader reads through deps and the same conflict worker that the window uses.
+// NewGateReader reads through deps and the same conflict worker that the window uses. Its reads
+// compare nothing with the copy of intake's CI evidence: the parity record holds the writer-
+// authorized reads of the two results routes alone, and this server keeps no parity counts.
 func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
-	return &GateReader{s: &server{deps: deps}, worker: worker}
+	return &GateReader{s: &server{deps: deps, ciParity: ciParityState{off: true}}, worker: worker}
 }
 
 // ResultsAt reads issueKey's owner acceptance and before_merge checks for pull request number in

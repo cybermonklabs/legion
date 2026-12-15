@@ -245,9 +245,9 @@ func liveHeadsCases() []liveHeadsCase {
 			outside: []delivery.CIHead{head(liveHeadsWidgets, liveHeadsClosed), head(liveHeadsWidgets, liveHeadsUnrelated)},
 		},
 		{
-			// No pull request of the issue is open, and #101 holds no time of its merge though the
-			// rule this build judges by has offered it, so no read gives it one: the reads of the
-			// issue's scope answer that they cannot order its merges and select no head
+			// No pull request of the issue is open, and acme/widgets#101 holds no time of its merge
+			// though the rule this build judges by has offered it, so no read gives it one: the reads
+			// of the issue's scope answer that they cannot order its merges and select no head
 			// (fillMergeTimes). The retention keeps both heads all the same: an open pull request
 			// that later appears in the scope, or a time of merge a later read learns, makes each
 			// of them a head a read selects again, at a read that names its commit, so they are
@@ -347,12 +347,12 @@ func liveHeadsCases() []liveHeadsCase {
 		},
 		{
 			// No pull request of the issue is open. acme/widgets#140, on the part's branch, merged
-			// with a time of merge; #141, on the issue's own branch, merged later and holds none,
-			// which no read gives it, so every read of the issue's whole scope answers that it
-			// cannot order the merges and selects no head, as in "merges the read cannot order". A
-			// check that names the part's branch reads #140 alone, whose merge needs no order, and
-			// selects its final head now (headBases): the retention keeps the head a branch-scoped
-			// check reads.
+			// with a time of merge; acme/widgets#141, on the issue's own branch, merged later and
+			// holds none, which no read gives it, so every read of the issue's whole scope answers
+			// that it cannot order the merges and selects no head, as in "merges the read cannot
+			// order". A check that names the part's branch reads acme/widgets#140 alone, whose merge
+			// needs no order, and selects its final head now (headBases): the retention keeps the
+			// head a branch-scoped check reads.
 			name: "a part's merge that a check naming its branch reads", project: "LIVEN",
 			seed: func(t *testing.T, world liveHeadsWorld, issue string) {
 				writeHead(t, world.database, liveHeadsWidgets, 140, liveHeadsPartMerge, "merged", issue)

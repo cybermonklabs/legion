@@ -51,7 +51,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 		go gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default())
 	}
 
-	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, gitHubCalls)
+	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, 0, gitHubCalls)
 	if err != nil {
 		slog.Error("dispatch: open webhook redelivery", "error", err)
 		os.Exit(1)
@@ -62,7 +62,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	}
 	if sweeper != nil {
 		sweeper.GitHubReads = recordGitHubRead
-		slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval)
+		slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval, "hook", sweeper.Hook)
 		go sweeper.Run(ctx, redeliveryInterval, redeliverLeases)
 	} else {
 		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
@@ -163,7 +163,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 		// head that left the merge queue, reading GitHub outside the window's passes. A repository
 		// DISPATCH_MERGE_BOT_MODES leaves off gets nothing recorded.
 		worker := appCtx.ConflictWorker()
-		bot := newMergeBot(boot.MergeBotModes, boot.MergeBotGroupSizes, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker)
+		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
 			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes, "approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID,

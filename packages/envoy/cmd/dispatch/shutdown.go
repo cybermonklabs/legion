@@ -101,11 +101,6 @@ const drainPollInterval = 250 * time.Millisecond
 // on the wall clock, so a test whose database stops answering waits out silentProbes before exit.
 // probeTimeout can only shorten a probe: HealthyOn derives the store's deadline from its context,
 // so a shorter context ends the probe sooner, and none waits past the store's bound.
-// Three tests use a clocktest.Fake with production's probe and pause: closePool's row
-// (TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering), the late join's row
-// whose database stops answering (TestShutdownFlushesParityAfterHTTPDrainAndJoinsLateDetachedWork),
-// and the stop with the database unanswering, on the fake its other waits run on
-// (TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget).
 type silenceBounds struct {
 	clock               clock.Clock
 	probeTimeout, pause time.Duration

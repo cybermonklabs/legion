@@ -34,6 +34,13 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`).
   Dispatch records GitHub's commit statuses, which the listener drops since they name no pull request; a commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
+- Dispatch keeps a copy of intake's CI evidence in Postgres, written from intake's revisions stream in intake's source order through the public `cievidence` contract, so that its CI reads can move from GitHub to intake's record.
+  A head of the copy is its lowercased repository and its SHA, with no mapping of renamed repositories.
+  The reader binds its durable and never creates, changes or deletes a consumer or a stream: the stream keeps a revision only until its consumers acknowledge it, so a consumer deleted and made again would lose the revisions it held.
+  Until the reads move, a writer's results read compares its CI answer from GitHub with the copy, records each difference and each head the copy lacks, and serves GitHub's answer.
+  A read-only read and the merge bot's read of a pull request's checks compare nothing, so a read-only token's read writes nothing and the parity record holds the writer's reads of the two results routes alone.
+  A backfill asks intake for each head the copy lacks, and the copy keeps at any age each head that the stored pull request rows let a results read select.
+
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
@@ -98,6 +105,6 @@ The three share one module, which pins their dependency versions, and one image;
 
 The notes in `.dispatch/architecture/` at the repository root that describe this module:
 
-- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the MCP bridge and the contracts.
+- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `mcp-bridge.md`, `contracts.md` and `envoy-ci-evidence.md` describe the listener, the MCP bridge, the contracts and intake's CI evidence contract, which Dispatch's copy of that evidence reads.
 
 - `dispatch-server.md`: the Dispatch server; each note whose `parent` chain leads to it describes one part of the server.

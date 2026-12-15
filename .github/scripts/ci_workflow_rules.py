@@ -30,8 +30,8 @@ import yaml
 from workflow_expressions import (STRING, Evaluator, Refused, Unknown, Unresolved, embedded_expressions, input_enabled,
                                   interpolate, resolved_matrix, runs, substitute_embedded, text_of, workflow_inputs)
 
-from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
-                            merge_group_check_name, one_line)
+from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, STAGING_CHECK_IF,
+                            UniqueKeyLoader, events, merge_group_check_name, one_line)
 
 WORKFLOW = ".github/workflows/ci.yaml"
 # The workflow that fills, on a push to main, the Go and Bazel cache families WORKFLOW's jobs restore.
@@ -1986,10 +1986,8 @@ UNREPORTED_CALLS = frozenset({f"{WORKFLOW_DIR}/ci-image-build.yaml"})
 # is_main=true only for exactly refs/heads/main, and the changes job hands it on as REF_OUTPUT.
 # pr-title needs no job, so it cannot read that output, and its name carries the event alone.
 #
-# A MERGE_GROUP_CHECKS check (workflow_paths.py) is posted on a pull request's head by another
-# workflow, so its ci.yaml job runs on a merge group's first attempt and on a scheduled run
-# (MERGE_GROUP_CHECK_JOB_IF) and carries merge_group_check_name's expression, which is the check on
-# that attempt alone.
+# A MERGE_GROUP_CHECKS check is posted on a pull request's head by another workflow. Its ci.yaml
+# job also runs on a staging dispatch under a distinct name when that input is declared.
 VERDICT_JOB = "ci-ok"
 REF_OUTPUT = "ref_is_main"
 REF_OUTPUT_VALUE = "${{ steps.ref.outputs.is_main }}"
@@ -2029,8 +2027,9 @@ RECONCILE_STEP = "Set every other ci-ok on this head to this job's conclusion"
 HOLD_TERM = "steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1'"
 
 
-def reconcile_condition(limited: str) -> str:
-    return f"${{{{ always() && !({limited}) && !({HOLD_TERM}) }}}}"
+def reconcile_condition(limited: str, staging: bool = False) -> str:
+    staging_guard = f" && !({STAGING_CHECK_IF})" if staging else ""
+    return f"${{{{ always() && !({limited}){staging_guard} && !({HOLD_TERM}) }}}}"
 
 
 # ci.yaml's env entry naming the jobs outside ci-ok's accounting: the job that exists to stop a
@@ -2085,12 +2084,10 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     file that carries the name dispatch_name gives it, or for a MERGE_GROUP_CHECKS name the one
     merge_group_check_name gives it, no other job carries it or a name expression that can
     evaluate to it, VERDICT_JOB's reconcile step (RECONCILE_STEP) carries reconcile_condition, and
-    VERDICT_JOB must need every job of the file but itself and the exempt ones: a job outside its
-    needs: ends after the verdict that says nothing about it. A job EXEMPT_LIST names is outside
-    all of that: it is in no class, it needs no report step, and it must carry none, since ci-ok.sh
-    fails a result for a job in no class; it passes no `ci-ok-changes` either, the input a called
-    workflow's report step reads. A job that can carry VERDICT_JOB, by any of the three names
-    check_ci_ok_cancellation reads, must not call always() in its job-level `if:`.
+    VERDICT_JOB must need every job of the file but itself and the exempt ones, except that it also
+    needs MERGE_GROUP_CHECKS on a staging-aware workflow. An exempt job is in no class, needs no
+    report step and must carry none; it passes no `ci-ok-changes` either.
+    A job that can carry VERDICT_JOB must not call always() in its job-level `if:`.
 
     It judges ci.yaml's jobs alone: the classes are read off ci.yaml's jobs, and a job that gave
     its steps to a called file keeps its caller here, which is the job ci-ok's verdict needs and the
@@ -2102,8 +2099,9 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     check_ci_ok_cancellation(document, problems)
     dispatch = events(document).get("workflow_dispatch") or {}
     deep_dispatch = "formal-models-deep" in ((dispatch.get("inputs") or {}) if isinstance(dispatch, dict) else {})
+    staging_dispatch = "merge-bot-staging" in ((dispatch.get("inputs") or {}) if isinstance(dispatch, dict) else {})
     limited = limited_dispatch(deep_dispatch)
-    reconcile_if = reconcile_condition(limited)
+    reconcile_if = reconcile_condition(limited, staging_dispatch)
     jobs = document.get("jobs") or {}
     env = document.get("env") or {}
     for name in OLD_CLASS_LISTS:
@@ -2141,7 +2139,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
         named = str((job or {}).get("name", job_id))
         if job_id in REQUIRED_CHECKS:
             merge_group = job_id in MERGE_GROUP_CHECKS
-            want_name = merge_group_check_name(job_id) if merge_group else dispatch_name(job_id, limited)
+            want_name = merge_group_check_name(job_id, staging_dispatch) if merge_group else dispatch_name(job_id, limited)
             if named != want_name:
                 carried = f"carries `name: {named}`" if "name" in (job or {}) else "carries no `name:`"
                 kind = " that another workflow posts on a pull request's head" if merge_group else ""
@@ -2217,11 +2215,13 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                                         f"GitHub writes for a job it skips"))
     for check in MERGE_GROUP_CHECKS:
         merge_job = jobs.get(check)
-        if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != MERGE_GROUP_CHECK_JOB_IF:
+        wanted_if = MERGE_GROUP_CHECK_JOB_IF + (f" || ({STAGING_CHECK_IF})" if staging_dispatch else "")
+        if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != wanted_if:
+            when = ("on a merge group's first attempt, on a scheduled run and on a staging dispatch"
+                    if staging_dispatch else "on a merge group's first attempt and on a scheduled run")
             problems.append(error(WORKFLOW, f"job {check} carries `if: {squash(str(merge_job.get('if', '')))}`: "
-                                            f"give it `if: {MERGE_GROUP_CHECK_JOB_IF}`, the conditions its name "
-                                            f"holds, so it runs on a merge group's first attempt and on a scheduled "
-                                            f"run, and nowhere else"))
+                                            f"give it `if: {wanted_if}`, the conditions its name "
+                                            f"holds, so it runs {when}, and nowhere else"))
     verdict = jobs.get(VERDICT_JOB)
     if verdict is None:
         problems.append(error(WORKFLOW, f"this file has no {VERDICT_JOB} job, the check main's ruleset "
@@ -2232,6 +2232,8 @@ def check_ci_ok(documents: dict, problems: list) -> None:
         needed = verdict.get("needs") or []
         needed = [needed] if isinstance(needed, str) else [str(job_id) for job_id in needed]
         want = set(jobs) - {VERDICT_JOB} - set(exempt)
+        if staging_dispatch:
+            want.update(MERGE_GROUP_CHECKS)
         if VERDICT_JOB not in exempt:
             problems.append(error(WORKFLOW, f"{EXEMPT_LIST} does not name {VERDICT_JOB}, which reports no "
                                             f"verdict to itself: every other job is judged through this one's needs:, "
