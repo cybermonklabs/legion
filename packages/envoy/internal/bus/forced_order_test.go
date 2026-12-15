@@ -756,19 +756,13 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 	})
 }
 
-// The outside-removal row's own order, forced on an R1 cluster: the removal's delete is answered by
-// the member that stores the consumer once it has applied the removal (nats-server v2.15.1
-// processClusterDeleteConsumer), and the meta leader, another member, applies it later. Until it
-// does, no member answers a read of the consumer (jsConsumerInfoRequest: the storing member holds
-// no assignment of it any more, and the meta leader holds the assignment of a group it is no member
-// of), and the registration's read of its current, which consumernames sends once, waits out the
-// whole request bound (storedMessageWait). Here the meta leader is held before it applies a decoy consumer's
-// assignment, committed before the removal, and let go once its API worker has taken a second read
-// of the removed consumer, which only a removal that reads the consumer again sends
-// (forcedorder's RemoveFromOutside). The registration after the removal must be answered with a
-// new consumer.
-// A removal that does not wait for the meta leader to apply it fails here every time, with the
-// row's own error.
+// The outside-removal row's own order, forced on an R1 cluster
+// (forcedorder.Servers.HoldTheMetaLeaderBeforeTheRemoval): until the meta leader applies the
+// removal no member answers a read of the consumer, and the registration's read of its current,
+// which consumernames sends once, waits out the whole request bound (storedMessageWait). The
+// registration after the removal (forcedorder.Servers.RemoveFromOutside) must be answered with a new
+// consumer. A removal that does not wait for the meta leader to apply it fails here every time, with
+// the row's own error.
 func TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMetaLeaderAppliedTheRemoval(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
 	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
@@ -783,49 +777,7 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMet
 	if err != nil {
 		t.Fatalf("register %s: %v", id, err)
 	}
-	hosts := r.Hosts(t, r.conn, Stream, start.Name)
-	if len(hosts) != 1 {
-		t.Fatalf("consumer %s of the R1 stream is stored on %d members, want 1", start.Name, len(hosts))
-	}
-	host := r.Cluster.Member(hosts[0].Name())
-	// The storing member, as meta leader, applies the removal before it answers the delete, so the
-	// order needs the meta leader elsewhere.
-	if r.Cluster.MetaLeader() == host {
-		r.Cluster.MoveMetaLeader(t, (host+1)%len(r.Cluster.Servers))
-		t.Logf("moved the meta leader off %s, the member that stores %s", r.Cluster.Name(host), start.Name)
-	}
-	leader := r.Cluster.MetaLeader()
-	if leader < 0 || leader == host {
-		t.Fatalf("control: the meta leader is member %d and the consumer's is %d; want another member to lead the meta group", leader, host)
-	}
-	onLeader := testnats.OnServer(r.Servers.Servers[leader])
-	const decoy = "forced-removal-decoy"
-	meta := r.Hooks.Hold(testnats.MetaApply, onLeader, testnats.Stream(Stream), testnats.Consumer(decoy))
-	js, err := r.conn.JetStream(natsgo.MaxWait(30 * time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := js.AddConsumer(Stream, &natsgo.ConsumerConfig{Durable: decoy, AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
-		t.Fatalf("control: create the decoy %s: %v", decoy, err)
-	}
-	t.Logf("held the meta leader %s before the decoy's assignment: %s", r.Cluster.Name(leader), meta.Reached(t))
-	info := consumerAPI("INFO", start.Name)
-	mark := r.Hooks.Mark()
-	reads := func() int {
-		return len(r.Hooks.Events(testnats.APIWorker, onLeader, testnats.Subject(info), testnats.After(mark)))
-	}
-	stop := make(chan struct{})
-	defer close(stop)
-	go func() {
-		for reads() < 2 {
-			select {
-			case <-stop:
-				return
-			case <-time.After(10 * time.Millisecond):
-			}
-		}
-		meta.Release()
-	}()
+	meta, reads := r.HoldTheMetaLeaderBeforeTheRemoval(t, r.conn, Stream, start.Name)
 	r.RemoveFromOutside(t, r.conn, Stream, start.Name)
 	again, err := r.consumers.Ensure(ctx, id, []string{agent}, 0)
 	if err != nil {
