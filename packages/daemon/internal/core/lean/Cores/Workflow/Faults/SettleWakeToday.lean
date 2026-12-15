@@ -1,16 +1,17 @@
 import Cores.Workflow.Rows.SettleWake
 
 /-!
-# The planted faults of LEGION's rule (4): today's settlement wake, the gate over today's read, and a start
-with no checks
+# The planted faults of LEGION's rule (4): today's settlement wake, two half gates, and a start with no checks
 
 - Today's wake (`todayWake`, wake.go:590) runs before the core: it reads the task's steps before the settlement
-  applies, no start the core owes, and an outbox that does not yet hold the core's start. Where a CI check fails
-  at the head of a task standing at its implementation step, with its implementer's pod released, it starts the
-  implementer's claim, which the core's `head_failed` then owes a start too: the claim is started twice
-  (`refutes_today`).
+  applies and no start the core owes. Where a CI check fails at the head of a task standing at its
+  implementation step, with its implementer's pod released, it starts the implementer's claim, which the core's
+  `head_failed` then owes a start too: the claim is started twice (`refutes_today`).
 - `beforeGated` skips the claims the core owes, but reads the steps as they stood before the settlement applied:
   where the task stands at its tester, it wakes the tester, whose run the core ended (`refutes_before_gated`).
+- `effectsGate` reads the steps after the apply, but skips only the claims this apply's effects owe. A later
+  settlement that raises nothing, while the implementer's start is still owed in the core's state, starts that
+  claim a second time (`refutes_effects_gate`).
 - The copy's `head_failed` names no check: its one start's reason, "a CI check failed at head a1 of task a of
   LEG-7", holds no list of failing checks, so `CarriesRule` fails (`copy_fails_carrying`).
 -/
@@ -19,9 +20,13 @@ namespace Workflow.Faults.SettleWakeToday
 
 open Workflow Workflow.Rows Workflow.Rows.HeadFailed Workflow.Rows.SettleWake
 
-/-- The rule's gate on the core's owed starts, over today's read. -/
+/-- The rule's gate on the claims the core owes, over today's read. -/
 def beforeGated : WakeFn := fun r core =>
-  wakeOver r r.queued (fun c => (owedClaims core.2).contains c) (readBefore r).1 (readBefore r).2
+  wakeOver r r.queued (fun c => (owedBy core).contains c) (readBefore r).1 (readBefore r).2
+
+/-- The rule's read after the apply, gated only on the starts this apply's effects owe. -/
+def effectsGate : WakeFn := fun r core =>
+  wakeOver r r.queued (fun c => (owedClaims core.2).contains c) (readAfter r core.1).1 (readAfter r core.1).2
 
 def implSettled : Read := settledAt "a1" [implStep]
 def testSettled : Read := settledAt "a1" [testStep]
@@ -30,6 +35,9 @@ def testSettled : Read := settledAt "a1" [testStep]
 theorem today_starts_twice : startsOf implClaim (compose todayWake atImplementation 200 implSettled) = 2 := by
   decide
 
+/-- info: 'Workflow.Faults.SettleWakeToday.today_starts_twice' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms today_starts_twice
+
 /-- Reachable: with the gate over today's read, the wake wakes the tester, whose run the core ended. -/
 theorem wakes_ended_tester :
     endedClaims (coreOf atTester 200 testSettled).2 = [testClaim] ∧
@@ -37,10 +45,27 @@ theorem wakes_ended_tester :
         [{ claim := testClaim, role := Tester, task := "a", checks := ["lint"] }] := by
   decide
 
+/-- info: 'Workflow.Faults.SettleWakeToday.wakes_ended_tester' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms wakes_ended_tester
+
+/-- Reachable: after the first red settlement, a passing re-run raises nothing, and the gate over the apply's
+effects wakes the implementer, whose start the core's state still owes. -/
+theorem effects_gate_starts_owed :
+    owedBy (coreOf returned 300 (passedAt [implStep])) = [implClaim] ∧
+      (compose effectsGate returned 300 (passedAt [implStep])).wakes =
+        [{ claim := implClaim, role := Implementer, task := "a", checks := [] }] := by
+  decide
+
+/-- info: 'Workflow.Faults.SettleWakeToday.effects_gate_starts_owed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms effects_gate_starts_owed
+
 theorem impl_premises :
     CIFailure atImplementation implSettled ∧ Agrees implSettled (coreOf atImplementation 200 implSettled).1 ∧
       returnClaim atImplementation implSettled = implClaim := by
   decide
+
+/-- info: 'Workflow.Faults.SettleWakeToday.impl_premises' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms impl_premises
 
 theorem refutes_today : ¬ Clauses todayWake := by
   intro h
@@ -65,11 +90,25 @@ theorem refutes_before_gated : ¬ Clauses beforeGated := by
 /-- info: 'Workflow.Faults.SettleWakeToday.refutes_before_gated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes_before_gated
 
+theorem refutes_effects_gate : ¬ Clauses effectsGate := by
+  intro h
+  have h1 := (h.1 returned 300 (passedAt [implStep])).1
+  obtain ⟨howed, hwakes⟩ := effects_gate_starts_owed
+  rw [hwakes] at h1
+  exact h1 _ (List.mem_singleton_self _)
+    (by show implClaim ∈ owedBy (coreOf returned 300 (passedAt [implStep])); rw [howed]; exact List.mem_singleton_self _)
+
+/-- info: 'Workflow.Faults.SettleWakeToday.refutes_effects_gate' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes_effects_gate
+
 /-- Reachable: the core's one start of the implementer's claim holds no list of failing checks. -/
 theorem start_names_no_check :
     (coreOf atImplementation 200 implSettled).2.any
       (fun e => coreStart e && !infixB ("failing: " ++ ", ".intercalate ["lint"]).toList e.owe.reason.toList) = true := by
   decide
+
+/-- info: 'Workflow.Faults.SettleWakeToday.start_names_no_check' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms start_names_no_check
 
 theorem copy_fails_carrying : ¬ CarriesRule := by
   intro h
