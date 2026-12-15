@@ -46,8 +46,9 @@ interface WorkflowRun {
 
 type ChecksVerdict = "failure" | "pending" | "success";
 
-/** The checks' verdict and what decided it: GitHub's own answer, or Dispatch's copy of the CI
- *  evidence, which Dispatch stored at `storedAt` (the copy's `revision_at`). */
+/** The checks' verdict, always GitHub's, and what the badge says decided it: GitHub alone, or
+ *  Dispatch's copy of the CI evidence, stored at `storedAt` (the copy's `revision_at`), which
+ *  GitHub's check runs agree with. */
 type ChecksAnswer =
   | { readonly source: "github"; readonly verdict: ChecksVerdict }
   | { readonly source: "copy"; readonly storedAt: string | null; readonly verdict: ChecksVerdict };
@@ -233,12 +234,12 @@ async function countedOnGitHub(
 }
 
 /**
- * Only a complete, settled revision can decide a verdict, with no check unresolved or running. A
- * stored failure decides alone, since it errs on the safe side. A stored success is drawn only
- * where GitHub's own counted check runs pass too, and GitHub's answer where they do not: a newer
- * run the copy never received would otherwise stay hidden behind it, since nothing brings a lost
- * revision of a held head back. The copy has workflow events but no workflow names. When names
- * could split a check, they are listed once and kept for GitHub's check runs.
+ * The checks' verdict is always GitHub's own counted check runs: a copy never overrules GitHub,
+ * and nothing brings a lost revision of a held head back, so a stored verdict alone could hide a
+ * newer run. The copy supplies the workflow events that spare GitHub's workflow listing, and the
+ * badge names it, with its age, where it held a complete, settled revision with no check
+ * unresolved or running whose verdict GitHub's non-empty answer matches. The copy has no workflow
+ * names. When names could split a check, they are listed once and kept for GitHub's check runs.
  */
 async function checksFromCopy(
   head: CiHeadV2,
@@ -274,18 +275,15 @@ async function checksFromCopy(
     known.bySuite,
     actionsAppsOf(checkRuns, known.bySuite, actionsApps)
   );
-  if (counted.length > 0 && !counted.some(({ unresolved }) => unresolved === true)) {
-    const verdict = verdictOf(counted);
-    if (verdict === "failure") return { source: "copy", storedAt: head.revision_at, verdict };
-    if (verdict === "success") {
-      const github = await countedOnGitHub(repositoryPath, headSHA, known);
-      return github.length > 0 && verdictOf(github) === "success"
-        ? { source: "copy", storedAt: head.revision_at, verdict }
-        : { source: "github", verdict: verdictOf(github) };
-    }
-  }
   const github = await countedOnGitHub(repositoryPath, headSHA, known);
-  return { source: "github", verdict: verdictOf(github) };
+  const verdict = verdictOf(github);
+  const stored =
+    counted.length > 0 && !counted.some(({ unresolved }) => unresolved === true)
+      ? verdictOf(counted)
+      : undefined;
+  return github.length > 0 && stored !== "pending" && stored === verdict
+    ? { source: "copy", storedAt: head.revision_at, verdict }
+    : { source: "github", verdict };
 }
 
 /** A commit as Dispatch's copy of the CI evidence keys a head: its whole SHA, in lower case. The
@@ -302,8 +300,8 @@ async function copiedHead(repository: string, headSHA: string): Promise<CiHeadV2
   }
 }
 
-/** The pull request's checks at its head, `headSHA`, as one verdict and what decided it:
- *  Dispatch's copy of the CI evidence where it decides (`checksFromCopy`), else GitHub. */
+/** The pull request's checks at its head, `headSHA`: GitHub's verdict, naming Dispatch's copy of
+ *  the CI evidence where it agrees (`checksFromCopy`). */
 async function readChecks(address: GitHubAddress, headSHA: string): Promise<ChecksAnswer> {
   const repository = `${address.owner}/${address.name}`;
   const repositoryPath = `repos/${repository}`;
@@ -316,9 +314,9 @@ async function readChecks(address: GitHubAddress, headSHA: string): Promise<Chec
 }
 
 /** What decided a pull request's checks, after their verdict: GitHub, or Dispatch's stored copy of
- *  the CI evidence and how long ago Dispatch stored it, which for a success GitHub's check runs
- *  confirmed (`checksFromCopy`). Inside `NoTooltips` its words are the page's, and the time also
- *  says its instant. */
+ *  the CI evidence, how long ago Dispatch stored it, and that GitHub's check runs agree
+ *  (`checksFromCopy`). Inside `NoTooltips` its words are the page's, and the time also says its
+ *  instant. */
 function ChecksSource({ answer }: { answer: ChecksAnswer }): ReactNode {
   const page = usePageWords();
   const words =
@@ -339,7 +337,7 @@ function ChecksSource({ answer }: { answer: ChecksAnswer }): ReactNode {
           <Timestamp at={answer.storedAt} exact />
         </>
       )}
-      {answer.verdict === "success" ? `; ${words.agrees}` : null}
+      {`; ${words.agrees}`}
     </span>
   );
 }

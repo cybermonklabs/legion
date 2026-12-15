@@ -1037,15 +1037,15 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   focus_branch: "Focus branch",
   /** How many checks a pull request has, before the count GitHub gives. */
   github_checks: "checks",
-  /** After a pull request's checks that Dispatch's stored CI evidence decided as a success, and
-   *  its age: GitHub's own check runs, read now, pass too. Today's pages say "GitHub agrees";
+  /** After a pull request's checks that Dispatch's stored CI evidence named, and its age:
+   *  GitHub's own check runs, read now, agree. Today's pages say "GitHub agrees";
    *  this list names neither GitHub nor Dispatch (`INTERNAL_WORD` and the rule on what the page
    *  draws unasked, in `page-words.test.ts`). */
   github_checks_confirmed: "confirmed now",
-  /** After a pull request's checks that GitHub's own answer decided, read now. */
+  /** After a pull request's checks that GitHub's own answer, read now, gave alone. */
   github_checks_read_now: "read now",
-  /** After a pull request's checks that Dispatch's stored CI evidence decided, before how long
-   *  ago it was stored. */
+  /** After a pull request's checks that Dispatch's stored CI evidence agreed with, before how
+   *  long ago it was stored. */
   github_checks_stored: "stored",
   /** The labels of the issue's three sentences, each before its sentence in the order the spec's
    *  summary holds them: what the issue is, why it matters, and what is true when it is done

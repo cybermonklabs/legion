@@ -385,7 +385,7 @@ function storedHead(
 interface GitHubCheckRun {
   readonly app: { readonly id: number } | null;
   readonly check_suite: { readonly id: number };
-  readonly conclusion: string;
+  readonly conclusion: string | null;
   readonly id: number;
   readonly name: string;
   readonly status: string;
@@ -399,12 +399,13 @@ interface GitHubWorkflowRun {
   readonly name: string;
 }
 
-/** A completed check run of GitHub Actions unless `app` names another App, or none (`null`). */
+/** A check run of GitHub Actions unless `app` names another App, or none (`null`); completed
+ *  unless its conclusion is `null`. */
 function githubRun(
   id: number,
   name: string,
   suite: number,
-  conclusion: string,
+  conclusion: string | null,
   app: number | null = ACTIONS_APP
 ): GitHubCheckRun {
   return {
@@ -413,7 +414,7 @@ function githubRun(
     conclusion,
     id,
     name,
-    status: "completed",
+    status: conclusion === null ? "in_progress" : "completed",
   };
 }
 
@@ -429,16 +430,17 @@ const CI_WORKFLOWS = [
 ];
 
 /** A pull request's checks at a whole head: what the copy answers, and GitHub's check runs and
- *  workflow runs; then the verdict the badge draws, what it says decided it, and every GitHub read
- *  after the pull request's, in order. Where the copy holds checks it must not decide on, their
- *  verdict differs from GitHub's, so the badge shows which of the two decided. */
+ *  workflow runs; then the verdict the badge draws, which is always GitHub's, whether the badge
+ *  names the copy (`stored`, with its age and that GitHub agrees) or GitHub alone, and every
+ *  GitHub read after the pull request's, in order. In a row of a guard that keeps the copy off
+ *  the badge, the copy's verdict matches GitHub's, so only the guard decides the naming. */
 interface CopyRow {
   readonly name: string;
   readonly copy: CiHeadV2 | Error;
   readonly checkRuns: readonly GitHubCheckRun[];
   readonly workflowRuns: readonly GitHubWorkflowRun[];
   readonly verdict: "failure" | "pending" | "success";
-  readonly decidedBy: "GitHub" | "stored" | "stored, GitHub agrees";
+  readonly decidedBy: "GitHub" | "stored";
   readonly reads: readonly string[];
 }
 
@@ -469,16 +471,25 @@ const notHeld: CiHeadV2 = {
 
 const COPY_ROWS: readonly CopyRow[] = [
   {
-    name: "a stored failure decides alone, and GitHub's checks are not read",
+    name: "a stored failure GitHub's check runs agree with is named beside GitHub's failure",
     copy: storedHead([lintFailed]),
-    checkRuns: [githubRun(9101, "lint", 701, "success")],
+    checkRuns: [githubRun(9101, "lint", 701, "failure")],
     workflowRuns: CI_WORKFLOWS,
     verdict: "failure",
     decidedBy: "stored",
-    reads: [],
+    reads: [CHECK_RUNS_READ],
   },
   {
-    name: "a stored success is drawn once GitHub's check runs agree, whose suites the copy names",
+    name: "a stored failure beside a newer passing run on GitHub draws GitHub's success",
+    copy: storedHead([lintFailed]),
+    checkRuns: [githubRun(9101, "lint", 701, "failure"), githubRun(9104, "lint", 701, "success")],
+    workflowRuns: CI_WORKFLOWS,
+    verdict: "success",
+    decidedBy: "GitHub",
+    reads: [CHECK_RUNS_READ],
+  },
+  {
+    name: "a stored success GitHub's check runs agree with is named, and the copy names their suites",
     copy: storedHead([
       lintPassed,
       storedCheck({ conclusion: "success", id: 9102, name: "test", suite: 702 }),
@@ -486,7 +497,7 @@ const COPY_ROWS: readonly CopyRow[] = [
     checkRuns: [githubRun(9101, "lint", 701, "success"), githubRun(9102, "test", 702, "success")],
     workflowRuns: CI_WORKFLOWS,
     verdict: "success",
-    decidedBy: "stored, GitHub agrees",
+    decidedBy: "stored",
     reads: [CHECK_RUNS_READ],
   },
   {
@@ -517,8 +528,8 @@ const COPY_ROWS: readonly CopyRow[] = [
     reads: [CHECK_RUNS_READ],
   },
   {
-    name: "a copy that is not complete leaves the checks to GitHub",
-    copy: storedHead([lintFailed], { complete: false }),
+    name: "a copy that is not complete is not named, though its verdict is GitHub's",
+    copy: storedHead([lintPassed], { complete: false }),
     checkRuns: [githubRun(9101, "lint", 701, "success")],
     workflowRuns: CI_WORKFLOWS,
     verdict: "success",
@@ -526,8 +537,8 @@ const COPY_ROWS: readonly CopyRow[] = [
     reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
   },
   {
-    name: "a copy that is not settled leaves the checks to GitHub",
-    copy: storedHead([lintFailed], { settled: false }),
+    name: "a copy that is not settled is not named, though its verdict is GitHub's",
+    copy: storedHead([lintPassed], { settled: false }),
     checkRuns: [githubRun(9101, "lint", 701, "success")],
     workflowRuns: CI_WORKFLOWS,
     verdict: "success",
@@ -535,9 +546,9 @@ const COPY_ROWS: readonly CopyRow[] = [
     reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
   },
   {
-    name: "an unresolved stored check leaves the checks to GitHub, keyed by the suites the copy names",
+    name: "an unresolved stored check is not named, keyed by the suites the copy names",
     copy: storedHead([
-      storedCheck({ conclusion: "failure", id: 9101, name: "lint", suite: 701, unresolved: true }),
+      storedCheck({ conclusion: "success", id: 9101, name: "lint", suite: 701, unresolved: true }),
     ]),
     checkRuns: [githubRun(9101, "lint", 701, "success")],
     workflowRuns: CI_WORKFLOWS,
@@ -546,7 +557,7 @@ const COPY_ROWS: readonly CopyRow[] = [
     reads: [CHECK_RUNS_READ],
   },
   {
-    name: "a settled copy with no checks leaves the checks to GitHub",
+    name: "a settled copy with no checks is not named",
     copy: storedHead([]),
     checkRuns: [githubRun(9101, "lint", 701, "success")],
     workflowRuns: CI_WORKFLOWS,
@@ -555,11 +566,11 @@ const COPY_ROWS: readonly CopyRow[] = [
     reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
   },
   {
-    name: "a stored check still running leaves the checks to GitHub",
+    name: "a stored check still running is not named, though GitHub's is running too",
     copy: storedHead([storedCheck({ conclusion: null, id: 9101, name: "lint", suite: 701 })]),
-    checkRuns: [githubRun(9101, "lint", 701, "success")],
+    checkRuns: [githubRun(9101, "lint", 701, null)],
     workflowRuns: CI_WORKFLOWS,
-    verdict: "success",
+    verdict: "pending",
     decidedBy: "GitHub",
     reads: [CHECK_RUNS_READ],
   },
@@ -612,21 +623,21 @@ const COPY_ROWS: readonly CopyRow[] = [
     reads: [CHECK_RUNS_READ, WORKFLOW_RUNS_READ],
   },
   {
-    name: "two suites of one check that are two workflows: the names make the stored failure count, and it decides alone",
+    name: "two suites of one check that are two workflows: the names make the stored failure count, as GitHub's does",
     copy: storedHead(twoBuildSuites),
     checkRuns: githubTwoBuildSuites,
     workflowRuns: [githubWorkflow(801, "CI"), githubWorkflow(802, "Release")],
     verdict: "failure",
     decidedBy: "stored",
-    reads: [WORKFLOW_RUNS_READ],
+    reads: [WORKFLOW_RUNS_READ, CHECK_RUNS_READ],
   },
   {
-    name: "two suites of one check that are one workflow's rerun: the newer success is drawn once GitHub agrees, with the names listed once",
+    name: "two suites of one check that are one workflow's rerun: the newer success is named once GitHub agrees, with the names listed once",
     copy: storedHead(twoBuildSuites),
     checkRuns: githubTwoBuildSuites,
     workflowRuns: [githubWorkflow(801, "CI"), githubWorkflow(802, "CI")],
     verdict: "success",
-    decidedBy: "stored, GitHub agrees",
+    decidedBy: "stored",
     reads: [WORKFLOW_RUNS_READ, CHECK_RUNS_READ],
   },
   {
@@ -635,7 +646,7 @@ const COPY_ROWS: readonly CopyRow[] = [
     checkRuns: [...githubTwoBuildSuites, githubRun(9300, "coverage", 900, "success", OTHER_APP)],
     workflowRuns: [githubWorkflow(801, "CI"), githubWorkflow(802, "CI")],
     verdict: "success",
-    decidedBy: "stored, GitHub agrees",
+    decidedBy: "stored",
     reads: [WORKFLOW_RUNS_READ, CHECK_RUNS_READ],
   },
   {
@@ -676,9 +687,8 @@ for (const row of COPY_ROWS) {
         expect(stored).toBeNull();
       } else {
         expect(stored?.getAttribute("datetime")).toBe(STORED_AT);
-        const agrees = row.decidedBy === "stored, GitHub agrees" ? "; GitHub agrees" : "";
         expect(badge.textContent).toBe(
-          `checks: ${row.verdict} · Dispatch, stored ${stored?.textContent}${agrees}`
+          `checks: ${row.verdict} · Dispatch, stored ${stored?.textContent}; GitHub agrees`
         );
       }
       expect(getCiHead.mock.calls).toEqual([["acme/widgets", HEAD]]);
