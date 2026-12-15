@@ -42,6 +42,7 @@ const wakePluginCause = "it ran an older plugin and was started again on the cur
 // stale-caller refusal, the stale registration's answer and split relaunch prompt each fail at a
 // different runtime boundary.
 func TestWakePacingAndLoadedPluginCutoverLive(t *testing.T) {
+	// Not parallel: each run sets the daemon log's path in the process environment (t.Setenv of liveDaemonLogEnv in wakePluginRig) and gives the process back the operator's own environment (fixtureenv.Live, which startRig calls first).
 	t.Run("no-rate-wave-and-pause", wakePluginNoRate)
 	t.Run("explicit-rate-zero-pause", wakePluginRateZeroPause)
 	for _, controller := range []bool{true, false} {
