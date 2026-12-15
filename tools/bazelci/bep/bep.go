@@ -5,7 +5,8 @@
 // The reader follows the messages of Bazel 8.9.0's build_event_stream.proto
 // (https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/java/com/google/devtools/build/lib/buildeventstream/proto/build_event_stream.proto)
 // in their proto3 JSON form. It keeps BuildStarted, UnstructuredCommandLine, the "command
-// options" of the StructuredCommandLine labelled canonical, TargetConfigured, TargetCompleted (or
+// options" of the StructuredCommandLine labelled canonical, each Configuration's mnemonic,
+// TargetConfigured, TargetCompleted (or
 // its Aborted payload), each TestResult whole (its full BuildEventId.TestResultId and every
 // testActionOutput reference), TestSummary and BuildFinished, each with the ordinal of its event:
 // the event's line in the stream, from 0.
@@ -40,12 +41,15 @@ type Stream struct {
 	CommandLine *CommandLine
 	// Canonical is the StructuredCommandLine labelled canonical: the options after Bazel
 	// expanded every --config and rc file, as the command ran them.
-	Canonical     *CanonicalCommandLine
-	Configured    []Configured
-	Completed     []Completed
-	TestResults   []TestResult
-	TestSummaries []TestSummary
-	Finished      *Finished
+	Canonical *CanonicalCommandLine
+	// Configurations are the Configuration events: each configuration id with the output
+	// directory name (mnemonic) Bazel writes its files under, bazel-out/<mnemonic>/.
+	Configurations []Configuration
+	Configured     []Configured
+	Completed      []Completed
+	TestResults    []TestResult
+	TestSummaries  []TestSummary
+	Finished       *Finished
 	// AnnouncedTargets and AnnouncedTests are the native child ids, including events that
 	// have not arrived. A prefix reader must not mistake an absent child for a success.
 	AnnouncedTargets []TargetID
@@ -77,6 +81,14 @@ type CommandLine struct {
 type CanonicalCommandLine struct {
 	Event   int
 	Options []string
+}
+
+// Configuration is a Configuration event: the opaque id that TestResult and TargetCompleted ids
+// name, and its mnemonic, the directory of bazel-out its outputs are under.
+type Configuration struct {
+	Event    int
+	ID       string
+	Mnemonic string
 }
 
 // Configured is TargetConfigured.
@@ -301,8 +313,9 @@ func (c *configurationJSON) id() string {
 }
 
 type eventIDJSON struct {
-	Started                 *struct{} `json:"started"`
-	UnstructuredCommandLine *struct{} `json:"unstructuredCommandLine"`
+	Started                 *struct{}          `json:"started"`
+	Configuration           *configurationJSON `json:"configuration"`
+	UnstructuredCommandLine *struct{}          `json:"unstructuredCommandLine"`
 	TargetConfigured        *struct {
 		Label  string `json:"label"`
 		Aspect string `json:"aspect"`
@@ -338,6 +351,9 @@ type eventJSON struct {
 		Command          string `json:"command"`
 		BuildToolVersion string `json:"buildToolVersion"`
 	} `json:"started"`
+	Configuration *struct {
+		Mnemonic string `json:"mnemonic"`
+	} `json:"configuration"`
 	StructuredCommandLine *struct {
 		Sections []struct {
 			SectionLabel string `json:"sectionLabel"`
@@ -501,6 +517,16 @@ func (s *Stream) event(line []byte) error {
 				}
 			}
 			s.Canonical = c
+		}
+	case id.Configuration != nil:
+		c := Configuration{Event: n, ID: id.Configuration.ID}
+		if e.Configuration != nil {
+			c.Mnemonic = e.Configuration.Mnemonic
+		}
+		if i := slices.IndexFunc(s.Configurations, func(o Configuration) bool { return o.ID == c.ID }); i >= 0 && s.Configurations[i].Mnemonic != c.Mnemonic {
+			return fmt.Errorf("configuration %s names mnemonic %q, and event %d named %q", c.ID, c.Mnemonic, s.Configurations[i].Event, s.Configurations[i].Mnemonic)
+		} else if i < 0 {
+			s.Configurations = append(s.Configurations, c)
 		}
 	case id.UnstructuredCommandLine != nil:
 		if e.UnstructuredCommandLine == nil {

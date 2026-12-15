@@ -1,5 +1,10 @@
 {
   "about": "Configured target populations and their unchanged dedicated source executors. Patterns are authoritative here; matrix coordinates retain source leg identity.",
+  "evidence_attempt": {
+    "about": "The flaky-test record's evidence attempt (docs/testing/the-flaky-test-record.md): each Bazel test group of a merge-group run, of the merge bot's staging dispatch (merge-bot-staging true) and of a dispatch of a branch below takes these flags, unless it sets --flaky_test_attempts itself. A failed test runs once more, and a pass at the same input key shows it flaky; the native verdict still fails the run.",
+    "flags": ["--flaky_test_attempts=2"],
+    "branches": ["force-march/", "automation/merge-bot/"]
+  },
   "configurations": [
     {
       "name": "broker-client",
@@ -1590,6 +1595,37 @@
         {
           "from": "envoy-smoke/smoke-image",
           "patterns": ["//packages/envoy:smoke_image", "//.github/ci/jobs:envoy-smoke_steps"]
+        }
+      ]
+    },
+    {
+      "name": "flake-drill",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [
+        "--flaky_test_attempts=2",
+        "--nocache_test_results",
+        "--strategy=TestRunner=local",
+        "--test_env=FLAKE_DRILL_MARKER_DIR=/tmp/legion-flake-drill",
+        "--test_env=FLAKE_DRILL_BREAK"
+      ],
+      "profile": "drill",
+      "executor": {
+        "workflow": ".github/workflows/ci-job-test.yaml",
+        "job": "flake-drill",
+        "matrix": [{}],
+        "deadline_minutes": 30,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "flake-drill/flake-drill",
+          "patterns": [
+            "//tools/bazelci/testdata/flakedrill:flaky_test",
+            "//tools/bazelci/testdata/flakedrill:broken_test",
+            "//.github/ci/jobs:flake-drill_steps"
+          ]
         }
       ]
     },

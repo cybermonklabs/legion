@@ -52,6 +52,11 @@ type Run struct {
 	UpdatedAt      time.Time   `json:"updated_at"`
 	Repository     Repository  `json:"repository"`
 	HeadRepository *Repository `json:"head_repository"`
+	// HeadCommit is the run's head commit, with the tree it holds.
+	HeadCommit *struct {
+		ID     string `json:"id"`
+		TreeID string `json:"tree_id"`
+	} `json:"head_commit"`
 }
 
 // Fork says the run's head repository is another than the repository's own, by id and by name,
@@ -71,8 +76,11 @@ type Artifact struct {
 	// ExpiresAt is the end of the artifact's retention, when GitHub expires it.
 	ExpiresAt   time.Time `json:"expires_at"`
 	WorkflowRun struct {
-		ID      int64  `json:"id"`
-		HeadSHA string `json:"head_sha"`
+		ID               int64  `json:"id"`
+		HeadSHA          string `json:"head_sha"`
+		HeadBranch       string `json:"head_branch"`
+		RepositoryID     int64  `json:"repository_id"`
+		HeadRepositoryID int64  `json:"head_repository_id"`
 	} `json:"workflow_run"`
 }
 
@@ -81,16 +89,18 @@ var ErrNotFound = errors.New("not found")
 
 // Client reads one repository's runs through the REST API.
 type Client struct {
-	base  string
-	repo  string
-	token string
-	http  *http.Client
+	base   string
+	repo   string
+	token  string
+	http   *http.Client
+	budget *budget
 }
 
 // NewClient is a client of the repository repo (owner/name) at the REST API base, whose requests
 // carry token; an empty token sends none.
 func NewClient(base, repo, token string) *Client {
-	return &Client{base: strings.TrimSuffix(base, "/"), repo: repo, token: token, http: &http.Client{}}
+	b := &budget{}
+	return &Client{base: strings.TrimSuffix(base, "/"), repo: repo, token: token, http: &http.Client{Transport: b.transport(http.DefaultTransport)}, budget: b}
 }
 
 // newRequest is a request of the repository's path, with the API's headers.
@@ -121,6 +131,9 @@ func unwrapURL(err error) error {
 // get reads the repository's path, refusing an answer other than 200: a 404 is ErrNotFound.
 // Transport errors unwrap *url.Error so redirected signed storage URLs never appear in error text.
 func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
+	if err := c.budget.check(ctx); err != nil {
+		return nil, fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, err)
+	}
 	req, err := c.newRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, fmt.Errorf("GET /repos/%s%s: %w", c.repo, path, unwrapURL(err))

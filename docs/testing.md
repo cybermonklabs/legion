@@ -8,6 +8,8 @@ No test compares, counts, requires or forbids words of a prompt part, a skill or
 
 Shared Actions artifact and log proof readers run through `.github/workflows/ci-proof-reader.yaml` and `tools/bazelci/cmd/ci-test-results`: [`docs/testing/shared-actions-proof-reader.md`](testing/shared-actions-proof-reader.md) states the contract.
 
+The flaky-test record the merge bot reads, its daily reading and its drill: [`docs/testing/the-flaky-test-record.md`](testing/the-flaky-test-record.md).
+
 The leak guard's recording push tests require the pinned strace recorder: [`docs/testing/prepush-strace-recorder.md`](testing/prepush-strace-recorder.md) documents `LEGION_PREPUSH_STRACE` and installation.
 
 Each heading below is a section this file held before its rules moved to files of their own.

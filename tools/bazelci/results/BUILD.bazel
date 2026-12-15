@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "results",
+    srcs = ["rows.go"],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/results",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//tools/bazelci/bep",
+        "//tools/bazelci/execlog",
+    ],
+)
+
+go_test(
+    name = "results_test",
+    srcs = ["rows_test.go"],
+    data = [
+        # Bazel's captured build events and execution logs (testdata/bazel).
+        "//tools:bazelci_testdata",  # keep
+    ],
+    deps = [
+        ":results",
+        "//tools/bazelci/bep",
+        "//tools/bazelci/execlog",
+    ],
+)

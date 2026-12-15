@@ -17,7 +17,7 @@ Their retired generators' original commands remain as provenance in their `comma
 | `capture-playwright/` | A browser-free Playwright spec that fails without its marker, writes the marker, and passes on its retry (`retries: 1`). |
 | `capture-playwright-projects/` | A browser-free spec with the named projects `chromium` and `firefox` and a nested `describe` suite. One chromium row fails and then passes on retry; other rows pass or are skipped. |
 
-These are test data, not packages of the repository's own build.
+These are test data, not packages of the repository's own build, but for `flakedrill/`: the flaky-test record's drill, two `manual` targets that only `ci.yaml`'s flake-drill dispatch runs (`docs/testing/the-flaky-test-record.md`).
 
 ## Native and Playwright captures
 

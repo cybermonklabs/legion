@@ -1,0 +1,24 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/go:defs.bzl", "all_files")
+
+all_files()
+
+# The drill of the flaky-test record (docs/testing/the-flaky-test-record.md). Both targets are
+# manual, so no wildcard pattern selects them: only ci.yaml's flake-drill dispatch runs them, by name,
+# with --flaky_test_attempts=2 (.github/ci/configurations.json, configuration flake-drill).
+
+# Fails on an attempt that finds no marker in $FLAKE_DRILL_MARKER_DIR, after leaving one there, and
+# passes on the attempt after it: a flaky test whose two attempts have one input key.
+sh_test(
+    name = "flaky_test",
+    srcs = ["flaky_test.sh"],
+    tags = ["manual"],
+)
+
+# Passes, unless $FLAKE_DRILL_BREAK is 1: then it fails on every attempt, a real defect whose key
+# differs from its passing key by that variable.
+sh_test(
+    name = "broken_test",
+    srcs = ["broken_test.sh"],
+    tags = ["manual"],
+)

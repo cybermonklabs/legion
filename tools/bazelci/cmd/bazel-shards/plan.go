@@ -110,9 +110,11 @@ type planOptions struct {
 	noBase, quality               bool
 	only                          string
 	deep                          bool
-	reached                       map[string]bool
-	changedWorkflows              map[string]bool
-	bazelrcOptionsChanged         bool
+	// evidence are the flags of the catalog's evidence attempt where this run takes it.
+	evidence              []string
+	reached               map[string]bool
+	changedWorkflows      map[string]bool
+	bazelrcOptionsChanged bool
 }
 
 func gitOutput(root string, args ...string) (string, error) {
@@ -182,6 +184,16 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 		d.query = func(expression string) ([]target, error) { return bazelQuery(*bazel, *root, scratch, expression) }
 	}
 	opts := planOptions{root: *root, base: resolvedBase, head: head, event: *event, mode: *mode, noBase: *noBase, quality: *quality, only: only, deep: deep}
+	if e := file.EvidenceAttempt; e != nil {
+		evidence, err := evidenceRun(*event, *eventPath, e.Branches)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
+		if evidence {
+			opts.evidence = e.Flags
+		}
+	}
 	// Only pull requests use graph reach. Groups and workflow_dispatch trains request the full
 	// required eligible population; their actual comparison base still reaches history readers.
 	if (*event == "pull_request" || *quality) && !*noBase {
@@ -291,7 +303,8 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 			continue
 		}
 		caller, unit, _ := strings.Cut(c.PatternSets[0].From, "/")
-		eligible := !(c.Profile == "pull-request" && p.Profile != "pull-request" && opts.event != "schedule" || c.Profile == "full" && p.Profile == "pull-request") && (opts.only == "" || caller == opts.only)
+		eligible := !(c.Profile == "pull-request" && p.Profile != "pull-request" && opts.event != "schedule" || c.Profile == "full" && p.Profile == "pull-request") && (opts.only == "" || caller == opts.only) &&
+			(c.Profile != "drill" || caller == opts.only)
 		expression := c.Expression()
 		targets, ok := queried[expression]
 		if !ok {
@@ -323,6 +336,11 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 		flags := slices.Clone(nonNil(c.Flags))
 		if opts.quality && c.Command == "test" {
 			flags = append(flags, "--config=quality")
+		}
+		// The evidence attempt: a failed test runs again, and its passing attempt shows it flaky
+		// at one input key; the native verdict still fails it.
+		if c.Execution == "bazel" && c.Command == "test" && !slices.ContainsFunc(flags, func(flag string) bool { return strings.HasPrefix(flag, "--flaky_test_attempts") }) {
+			flags = append(flags, opts.evidence...)
 		}
 		if opts.noBase {
 			for i, flag := range flags {

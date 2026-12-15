@@ -1,4 +1,6 @@
-// ci-test-results runs fixed proof readers on explicitly bound Actions artifacts.
+// ci-test-results runs fixed proof readers on explicitly bound Actions artifacts, and the daily
+// reading of the flaky-test record: collect, analyze and main-record (collect.go, analyze.go,
+// mainrecord.go).
 package main
 
 import (
@@ -76,7 +78,7 @@ func main() {
 
 func command(ctx context.Context, args []string) (int, error) {
 	if len(args) == 0 {
-		return 2, fmt.Errorf("use proof, diagnose, record, profiles, train-lines or reading-report")
+		return 2, fmt.Errorf("use proof, diagnose, record, profiles, train-lines, reading-report, collect, analyze or main-record")
 	}
 	switch args[0] {
 	case "profiles":
@@ -102,6 +104,12 @@ func command(ctx context.Context, args []string) (int, error) {
 		return trainLinesCommand(ctx, args[1:])
 	case "reading-report":
 		return readingReportCommand(ctx, args[1:])
+	case "collect":
+		return collectCommand(ctx, args[1:])
+	case "analyze":
+		return analyzeCommand(ctx, args[1:])
+	case "main-record":
+		return mainRecordCommand(ctx, args[1:])
 	case "proof", "diagnose", "record":
 	default:
 		return 2, fmt.Errorf("unknown command %q", args[0])

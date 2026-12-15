@@ -1,11 +1,19 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "github",
     srcs = [
+        "budget.go",
         "github.go",
         "jobs.go",
+        "lists.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/github",
     visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "github_test",
+    srcs = ["budget_test.go"],
+    embed = [":github"],
 )

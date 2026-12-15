@@ -4,6 +4,7 @@ go_test(
     name = "bazel-shards_test",
     srcs = [
         "base_hashes_test.go",
+        "drill_test.go",
         "plan_test.go",
         "run_test.go",
     ],

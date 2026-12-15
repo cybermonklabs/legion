@@ -1039,6 +1039,17 @@ job_steps_test(
     ],
 )
 
+# flake-drill: .github/workflows/ci-job-test.yaml.
+job_steps_test(
+    name = "flake-drill_steps",
+    data = [
+        ":action_bazel_test",
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        "//:.github/workflows/ci-job-test.yaml",
+    ],
+)
+
 # formal-models: .github/workflows/ci-job-formal-models.yaml. Its unit is the selection's alone: no
 # step runs it with bazel test, and the models command runs every model, one leg each, once Bazel
 # reaches a target of the unit. So this target holds what that command reads beside the steps'

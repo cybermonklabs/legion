@@ -20,8 +20,38 @@ import (
 
 // File is the single target-membership catalog, .github/ci/configurations.json.
 type File struct {
-	About          string          `json:"about,omitempty"`
-	Configurations []Configuration `json:"configurations"`
+	About string `json:"about,omitempty"`
+	// EvidenceAttempt is nil in a catalog that gives no run an evidence attempt.
+	EvidenceAttempt *EvidenceAttempt `json:"evidence_attempt,omitempty"`
+	Configurations  []Configuration  `json:"configurations"`
+}
+
+// EvidenceAttempt is the flaky-test record's evidence attempt (docs/testing/the-flaky-test-record.md):
+// the flags the planner adds to each Bazel test group of a merge-group run, of the merge bot's
+// staging dispatch and of a dispatch of a branch under one of Branches, where a group sets no
+// --flaky_test_attempts of its own. A pass on the later attempt changes no verdict.
+type EvidenceAttempt struct {
+	About string   `json:"about,omitempty"`
+	Flags []string `json:"flags"`
+	// Branches are branch-name prefixes, each ending in a slash.
+	Branches []string `json:"branches"`
+}
+
+func (e EvidenceAttempt) validate() error {
+	if len(e.Flags) == 0 || len(e.Branches) == 0 {
+		return fmt.Errorf("evidence_attempt needs flags and branches")
+	}
+	for _, flag := range e.Flags {
+		if !strings.HasPrefix(flag, "--") || strings.Contains(flag, "${{") || strings.ContainsAny(flag, " \t\r\n") {
+			return fmt.Errorf("evidence_attempt: nonliteral flag %q", flag)
+		}
+	}
+	for _, branch := range e.Branches {
+		if !strings.HasSuffix(branch, "/") || strings.ContainsAny(branch, "*?[ \t\r\n") || strings.HasPrefix(branch, "/") {
+			return fmt.Errorf("evidence_attempt: branch prefix %q must end in a slash and hold no pattern", branch)
+		}
+	}
+	return nil
 }
 
 // Configuration describes an invocation before its sorted labels are divided into dedicated legs.
@@ -90,6 +120,11 @@ func Read(path, workflowPath string) (*File, error) {
 	}
 	if len(file.Configurations) == 0 {
 		return nil, fmt.Errorf("%s: no configurations", path)
+	}
+	if e := file.EvidenceAttempt; e != nil {
+		if err := e.validate(); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
 	}
 	raw, err = os.ReadFile(workflowPath)
 	if err != nil {
@@ -235,7 +270,9 @@ func (c Configuration) validate() error {
 	if c.Execution != "bazel" && c.Execution != "native" {
 		return fmt.Errorf("execution must be bazel or native")
 	}
-	if !slices.Contains([]string{"", "pull-request", "full"}, c.Profile) {
+	// drill: a configuration the planner admits only in the dispatch that names its caller
+	// (eventScope), never in another run, so a target that fails on purpose fails no other run.
+	if !slices.Contains([]string{"", "pull-request", "full", "drill"}, c.Profile) {
 		return fmt.Errorf("invalid profile %q", c.Profile)
 	}
 	if c.Tag != "" && (!slices.Contains([]string{"memory", "multiprocess", "serverchange", "natslive", "twobuild"}, c.Tag) || c.Command != "test") {

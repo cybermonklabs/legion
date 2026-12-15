@@ -1,0 +1,64 @@
+name: CI main record
+
+# Publishes the flaky-test record the merge bot reads (docs/testing/the-flaky-test-record.md): the
+# artifact main-record, holding main-record.json alone, projected from the newest main-confirmed
+# evidence of .github/workflows/ci-test-daily.yaml on main. The bot takes this workflow's
+# publications on main alone, so the job refuses to run anywhere else. It holds no credential but
+# its own read-only GITHUB_TOKEN, and the record holds public facts alone: targets, input keys,
+# commits and run ids.
+on:
+  workflow_run:
+    workflows: [CI test daily]
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-main-record
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Require this workflow on main
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/ci-main-record.yaml@refs/heads/main"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Build the publisher
+        timeout-minutes: 4
+        run: GOWORK=off go -C tools build -o "$RUNNER_TEMP/ci-test-results" ./bazelci/cmd/ci-test-results
+
+      - name: Project the newest evidence into main-record.json
+        timeout-minutes: 5
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          "$RUNNER_TEMP/ci-test-results" main-record --out "$RUNNER_TEMP/main-record"
+          cat "$RUNNER_TEMP/main-record/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish the record
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: main-record
+          path: ${{ runner.temp }}/main-record/main-record.json
+          if-no-files-found: error
+          retention-days: 90

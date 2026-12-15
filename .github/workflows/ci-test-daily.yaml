@@ -1,0 +1,110 @@
+name: CI test daily
+
+# The daily reading of the flaky-test record (docs/testing/the-flaky-test-record.md). collect reads
+# one day's test results of ci.yaml's runs from their bazel-bep-* artifacts into the artifact
+# ci-test-rows; analyze joins those rows with the six days before them and writes main-confirmed:
+# each test that failed and passed at one input key that a run on main shows, and each failure at
+# main's key. .github/workflows/ci-main-record.yaml publishes the merge bot's record from it.
+#
+# The job reads with its own GITHUB_TOKEN, read-only, and keeps headroom in the hourly budget every
+# run of this repository shares: under the smaller of 5,000 calls and half the limit it waits for
+# the budget's reset, and once it can wait no longer it names each artifact it did not read, which
+# leaves the reading incomplete.
+#
+# Only a run on main feeds a later reading and the record: analyze --previous and main-record take
+# artifacts of this workflow's runs on main alone. A dispatch of another branch is a reading to
+# diagnose with, of up to the window's seven days at once.
+on:
+  schedule:
+    # 06:17 UTC reads the day that ended at 00:00: that day's runs of ci.yaml have ended by then
+    # (ci-ok holds a failing merge group for up to 189 minutes), and no other daily schedule starts
+    # at that minute.
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      through:
+        description: >-
+          The end of the days to read, RFC 3339 at 00:00Z; empty for today's. A dispatch for an
+          earlier day writes that day's rows where its daily run left them incomplete or missing.
+        type: string
+        required: false
+      days:
+        description: The days before `through` that collect reads, 1 to 7.
+        type: choice
+        options: ["1", "2", "3", "4", "5", "6", "7"]
+        default: "1"
+      failure-hours:
+        description: The hours before `through` in which a failure can confirm a flaky test.
+        type: string
+        default: "24"
+
+permissions: {}
+
+concurrency:
+  group: ci-test-daily-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  read:
+    runs-on: ubuntu-24.04
+    # The reading may wait out the hourly budget's reset more than once: collect reads for at most
+    # 300 minutes, within the step's 320 and GitHub's 360 for a job.
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Build the reader
+        timeout-minutes: 4
+        run: GOWORK=off go -C tools build -o "$RUNNER_TEMP/ci-test-results" ./bazelci/cmd/ci-test-results
+
+      - name: Read the days' test results
+        timeout-minutes: 320
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          THROUGH: ${{ inputs.through }}
+          DAYS: ${{ inputs.days || '1' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/rows"
+          "$RUNNER_TEMP/ci-test-results" collect --through "$THROUGH" --hours "$((24 * DAYS))" --read-for 300m \
+            --out "$RUNNER_TEMP/rows/rows.json"
+
+      - name: Keep the days' rows
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-test-rows
+          path: ${{ runner.temp }}/rows/rows.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Confirm flaky tests at main's key over the week
+        timeout-minutes: 20
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          THROUGH: ${{ inputs.through }}
+          FAILURE_HOURS: ${{ inputs.failure-hours || '24' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          "$RUNNER_TEMP/ci-test-results" analyze --through "$THROUGH" --failure-hours "$FAILURE_HOURS" \
+            --rows "$RUNNER_TEMP/rows/rows.json" --previous \
+            --out "$RUNNER_TEMP/evidence/main-confirmed.json" --summary "$RUNNER_TEMP/summary.md"
+          cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: main-confirmed
+          path: ${{ runner.temp }}/evidence/main-confirmed.json
+          if-no-files-found: error
+          retention-days: 90

@@ -1,10 +1,11 @@
 name: CI job test
 
-# The steps of `.github/workflows/ci.yaml#test` and `.github/workflows/ci.yaml#tooling-checks` jobs, in a file of their own.
+# The steps of `.github/workflows/ci.yaml#test`, `.github/workflows/ci.yaml#tooling-checks` and
+# `.github/workflows/ci.yaml#flake-drill` jobs, in a file of their own.
 # ci.yaml's job of each id calls this file and passes its own id as `job`, and the job of this
-# file named for it runs while the other is skipped. Each caller keeps `needs: changes` and the
-# whole `if:` that decides whether its job runs, so the `if:` here only picks which of the two
-# that is. The two share a file because ci.yaml already calls as many reusable workflows as
+# file named for it runs while the others are skipped. Each caller keeps `needs: changes` and the
+# whole `if:` that decides whether its job runs, so the `if:` here only picks which one that is.
+# The three share a file because ci.yaml already calls as many reusable workflows as
 # .github/scripts/check-workflow-files.sh allows it.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
@@ -33,6 +34,8 @@ name: CI job test
 # .github/workflows/ci-job-private-names-port.yaml's.
 #
 # The test job runs its complete native post-cutover suite, with no path or graph gates.
+# flake-drill runs the flaky-test record's drill (docs/testing/the-flaky-test-record.md): the two
+# manual targets of tools/bazelci/testdata/flakedrill, which only a flake-drill dispatch selects.
 # tooling-checks remains modelled and runs the reached targets of its Bazel unit.
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
@@ -59,8 +62,8 @@ on:
     inputs:
       job:
         description: >-
-          The id of ci.yaml's job that calls this file, `test` or `tooling-checks`: the job of
-          this file of that id runs, and the other is skipped.
+          The id of ci.yaml's job that calls this file, `test`, `tooling-checks` or `flake-drill`:
+          the job of this file of that id runs, and the others are skipped.
         type: string
         required: true
       ci-ok-changes:
@@ -69,6 +72,13 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
+      flake-drill-break:
+        description: >-
+          For the flake-drill job: true sets FLAKE_DRILL_BREAK to 1, so the drill's broken test
+          fails on every attempt, at a key its passing runs never had.
+        type: boolean
+        required: false
+        default: false
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -397,5 +407,54 @@ jobs:
         uses: ./.github/actions/ci-ok-report
         with:
           job: tooling-checks
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  flake-drill:
+    name: flake-drill-share
+    if: inputs.job == 'flake-drill'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      CONFIGURED_GROUP: flake-drill/flake-drill
+      # The flake-drill configuration passes it to the tests (--test_env), so it is part of each
+      # test's input key: empty on an ordinary drill, 1 on a drill that breaks broken_test.
+      FLAKE_DRILL_BREAK: ${{ inputs.flake-drill-break && '1' || '' }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+
+      # flaky_test leaves its marker here on its first attempt and passes on the next; the
+      # configuration runs the tests outside the sandbox (--strategy=TestRunner=local) to reach it.
+      - name: Empty the drill's marker directory
+        run: rm -rf /tmp/legion-flake-drill && mkdir /tmp/legion-flake-drill
+
+      - name: Run the flake drill's two targets with Bazel
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: flake-drill
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: flake-drill
+
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: flake-drill
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}

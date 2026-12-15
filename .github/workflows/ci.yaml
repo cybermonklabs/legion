@@ -44,6 +44,14 @@ on:
         type: choice
         options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
         default: default
+      flake-drill:
+        description: >-
+          Run the flaky-test record's drill alone (docs/testing/the-flaky-test-record.md): run runs
+          both drill targets; break also makes broken_test fail on every attempt. Dispatch a
+          branch, not main.
+        type: choice
+        options: [none, run, break]
+        default: none
   schedule:
     # 16:37 UTC: an hour with few merge-group runs and no other daily schedule, and off the
     # hour, since GitHub's load at the start of an hour can delay or drop a scheduled run.
@@ -76,7 +84,7 @@ jobs:
     outputs:
       typecheck: ${{ steps.select.outputs.typecheck }}
       # Native fallbacks retain their complete commands, independently of graph admission.
-      test: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
+      test: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && !steps.scope.outputs.flake_drill && 'true' || 'false' }}
       tooling_checks: ${{ steps.select.outputs.tooling_checks }}
       daemon_go_tests: ${{ steps.select.outputs.daemon_go_tests }}
       plugin_pack: ${{ steps.select.outputs.plugin_pack }}
@@ -101,7 +109,7 @@ jobs:
       dispatch_browser: ${{ steps.select.outputs.dispatch_browser }}
       dispatch_browser_pr: ${{ steps.select.outputs.dispatch_browser_pr }}
       claude_envoy: ${{ steps.select.outputs.claude_envoy }}
-      envoy_go: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
+      envoy_go: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && !steps.scope.outputs.flake_drill && 'true' || 'false' }}
       envoy_go_build: ${{ steps.select.outputs.envoy_go_build }}
       envoy_go_checks: ${{ steps.select.outputs.envoy_go_checks }}
       envoy_infra_go: ${{ steps.select.outputs.envoy_infra_go }}
@@ -110,7 +118,7 @@ jobs:
       envoy_go_race: ${{ steps.select.outputs.envoy_go_race }}
       envoy_go_race_api: ${{ steps.select.outputs.envoy_go_race_api }}
       envoy_go_claim_model: ${{ steps.select.outputs.envoy_go_claim_model }}
-      envoy_go_race_docs: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
+      envoy_go_race_docs: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && !steps.scope.outputs.flake_drill && 'true' || 'false' }}
       dispatch_memory: ${{ steps.select.outputs.dispatch_memory }}
       dispatch_multiprocess: ${{ steps.select.outputs.dispatch_multiprocess }}
       dispatch_two_builds: ${{ steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds }}
@@ -124,6 +132,7 @@ jobs:
       envoy_refill: ${{ steps.select.outputs.envoy_refill }}
       go_notices: ${{ steps.select.outputs.go_notices }}
       ci_filters: ${{ steps.select.outputs.ci_filters }}
+      flake_drill: ${{ steps.select.outputs.flake_drill }}
       ci_images: ${{ steps.select.outputs.ci_images }}
       tool_fallback: ${{ steps.select.outputs.tool_fallback }}
       proof_sdk_offline: ${{ steps.select.outputs.proof_sdk_offline }}
@@ -148,6 +157,7 @@ jobs:
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
           FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
           MIGRATION_BASE: ${{ inputs.migration-base }}
+          FLAKE_DRILL: ${{ inputs.flake-drill }}
         run: |
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
           if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
@@ -159,6 +169,11 @@ jobs:
             echo "::error::formal-models-deep runs alone: dispatch a branch without every-job or two-builds-previous" >&2
             exit 1
           fi
+          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${FLAKE_DRILL:-none}" != none ] && f=true || f=
+          if [ -n "$f" ] && [[ $IS_MAIN == true || $EVERY_JOB == true || -n $t || -n $d ]]; then
+            echo "::error::flake-drill runs the drill alone: dispatch a branch (one at main's head tests main's tree), not main, without every-job, two-builds-previous or formal-models-deep" >&2
+            exit 1
+          fi
           # The base step needs the commit main pointed at before the push a dispatch of main tests.
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]; then
             echo "::error::a dispatch of main must name migration-base, the commit main pointed at before the push it tests; main-bypass-check.yaml passes it" >&2
@@ -166,6 +181,7 @@ jobs:
           fi
           echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
           echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
+          echo "flake_drill=$f" >> "$GITHUB_OUTPUT"
           [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 3
@@ -356,6 +372,17 @@ jobs:
     with:
       job: tooling-checks
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+  flake-drill:
+    needs: changes
+    if: needs.changes.outputs.flake_drill == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions: *bazel-cache
+    secrets: *cache-secrets
+    uses: ./.github/workflows/ci-job-test.yaml
+    with:
+      job: flake-drill
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+      flake-drill-break: ${{ inputs.flake-drill == 'break' }}
 
   daemon-go:
     needs: changes
@@ -901,6 +928,7 @@ jobs:
       - typecheck
       - test
       - tooling-checks
+      - flake-drill
       - daemon-go
       - plugin-pack
       - step-models-chain
