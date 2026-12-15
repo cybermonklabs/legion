@@ -1224,7 +1224,7 @@ func (r *fakeReplica) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			r.insert(w, req, match[1], body)
 			return
 		}
-		r.outsideContract(w, query, statement)
+		r.outsideContract(w, req, query, statement)
 		return
 	}
 	if r.answerRead(w, req, statement) {
@@ -1235,12 +1235,14 @@ func (r *fakeReplica) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		r.optimize(w, match[1])
 		return
 	}
-	r.outsideContract(w, query, statement)
+	r.outsideContract(w, req, query, statement)
 }
 
-// outsideContract answers a request the writer's contract does not name, and fails the test.
-func (r *fakeReplica) outsideContract(w http.ResponseWriter, query, statement string) {
-	r.cluster.t.Errorf("fake replica %s: request outside the contract: query %q, body %q", r.name, query, statement)
+// outsideContract answers a request the writer's contract does not name, and fails the test. It
+// names the request's method, URI, client address and headers, so a request that no part of the
+// test sent shows where it came from.
+func (r *fakeReplica) outsideContract(w http.ResponseWriter, req *http.Request, query, statement string) {
+	r.cluster.t.Errorf("fake replica %s: request outside the contract: query %q, body %q (method %s, URI %q, from %s, headers %v)", r.name, query, statement, req.Method, req.RequestURI, req.RemoteAddr, req.Header)
 	fakeException(w, 62, "SYNTAX_ERROR", "the fake replicas answer only the writer's contract")
 }
 
