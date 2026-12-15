@@ -24,6 +24,7 @@ go_test(
     name = "natsd_test",
     srcs = ["main_test.go"],
     embed = [":natsd_lib"],
+    tags = ["no-remote-exec"],  # runs go build, which reads the job's Go module cache (GOMODCACHE)
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",

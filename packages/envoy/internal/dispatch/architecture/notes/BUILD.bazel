@@ -25,7 +25,10 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":notes"],
-    tags = ["x86_64"],
+    tags = [
+        "no-remote-exec",  # reads testdata in the checkout (testcheckout), where link.md is a symlink no input tree keeps
+        "x86_64",
+    ],
     deps = [
         "//packages/envoy/internal/runnerlog",
         "//packages/envoy/testcheckout",
