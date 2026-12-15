@@ -2814,7 +2814,9 @@ func (s *server) claimsOfPod(ctx context.Context, pod runtime.CallerPod) ([]supe
 //
 // It is the one writer of a response body in this package: the encoding and the write are its
 // own, and no other function of the package writes a body, so a body written around it is one
-// a route writes by hand, which is a body no contract shaped.
+// a route writes by hand, which is a body no contract shaped. A stale registration's early
+// refusal is written by it too, into a heldAnswer, and registration passes those bytes on
+// unchanged with their length stated.
 //
 // It is also where the pair a write makes — the route's own pattern and the answer id it writes
 // under — is told to answerWritten, so that the package's own census can hold each pair to the
@@ -2833,15 +2835,9 @@ func (s *server) writeAnswerFrom(w http.ResponseWriter, r *http.Request, id Answ
 		http.Error(w, `{"error":"encode failed"}`, http.StatusInternalServerError)
 		return
 	}
-	encoded = append(encoded, '\n')
 	w.Header().Set("Content-Type", "application/json")
-	// The stated length makes an answer flushed before its handler returns whole on the wire at the
-	// flush, rather than a chunked body whose last chunk waits for that return: a stale
-	// registration's refusal is flushed so before its decision goes on to stop the agent's process
-	// (registration).
-	w.Header().Set("Content-Length", strconv.Itoa(len(encoded)))
 	w.WriteHeader(status)
-	if _, err := w.Write(encoded); err != nil {
+	if _, err := w.Write(append(encoded, '\n')); err != nil {
 		slog.Debug("api: write response", "error", err)
 	}
 }
