@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -732,6 +733,10 @@ type heldWrites struct {
 	waiting atomic.Int32
 	// dataOnly leaves control frames alone, so a ping cannot reach the gate before the data write.
 	dataOnly bool
+	// deadlines ends a write waiting at the gate at its write deadline, as the kernel ends a write
+	// that a client reading nothing has blocked, with the timeout a real connection's write returns.
+	// Without it a write waits for the row's release alone.
+	deadlines bool
 }
 
 // listen is newRelaySocketRig's: every connection the server accepts writes through the gate.
@@ -791,9 +796,10 @@ func (l heldListener) Accept() (net.Conn, error) {
 	return &heldConn{Conn: conn, held: l.held}, nil
 }
 
-// heldConn is one accepted connection whose writes wait at the gate. A write waits there for the
-// row's release alone: the write deadline the writer set moves on by the time the write waited, so
-// a release later than that deadline still lets the write through rather than failing it.
+// heldConn is one accepted connection whose writes wait at the gate. Without heldWrites.deadlines a
+// write waits there for the row's release alone: the write deadline the writer set moves on by the
+// time the write waited, so a release later than that deadline still lets the write through rather
+// than failing it. With it, a write still at the gate at its deadline fails as a timeout.
 type heldConn struct {
 	net.Conn
 	held     *heldWrites
@@ -819,6 +825,9 @@ func (c *heldConn) setWriteDeadline(at time.Time) {
 
 func (c *heldConn) Write(p []byte) (int, error) {
 	if gate := c.held.current(); gate != nil && (!c.held.dataOnly || len(p) > 0 && p[0]&0x0f == websocket.TextMessage) {
+		if c.held.deadlines {
+			return c.writeByDeadline(gate, p)
+		}
 		reached := time.Now()
 		c.held.waiting.Add(1)
 		<-gate
@@ -833,6 +842,31 @@ func (c *heldConn) Write(p []byte) (int, error) {
 		}
 	}
 	return c.Conn.Write(p)
+}
+
+// writeByDeadline is Write's wait at gate under heldWrites.deadlines: the write goes on at the
+// row's release, or fails at the write deadline its writer set, with the timeout a real
+// connection's blocked write fails with, whichever comes first. A write with no deadline waits for
+// the release alone.
+func (c *heldConn) writeByDeadline(gate chan struct{}, p []byte) (int, error) {
+	c.mu.Lock()
+	deadline := c.deadline
+	c.mu.Unlock()
+	var expired <-chan time.Time
+	if !deadline.IsZero() {
+		timer := time.NewTimer(time.Until(deadline))
+		defer timer.Stop()
+		expired = timer.C
+	}
+	c.held.waiting.Add(1)
+	select {
+	case <-gate:
+		c.held.waiting.Add(-1)
+		return c.Conn.Write(p)
+	case <-expired:
+		c.held.waiting.Add(-1)
+		return 0, &net.OpError{Op: "write", Net: c.LocalAddr().Network(), Source: c.LocalAddr(), Addr: c.RemoteAddr(), Err: os.ErrDeadlineExceeded}
+	}
 }
 
 // awaitControlWriteWaiting returns once a goroutine of the process waits in gorilla/websocket's
@@ -877,17 +911,5 @@ func flood(t *testing.T, url, session string, n int) {
 	}
 	if err := publisher.Flush(); err != nil {
 		t.Fatalf("flush the frames: %v", err)
-	}
-}
-
-// awaitBlockedWrite returns once socket holds a frame behind the one it is writing to its
-// client, failing the test when it never does within 10 s.
-func awaitBlockedWrite(t *testing.T, socket *relaySocket) {
-	t.Helper()
-	if !testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, func() bool {
-		frames, _ := socket.held()
-		return frames > 1
-	}) {
-		t.Fatal("the socket never held a frame behind the one it was writing")
 	}
 }
