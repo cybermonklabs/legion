@@ -103,6 +103,12 @@ func (e *Engine) applyCommittedFinals(ctx context.Context, tx pgx.Tx, count reco
 		if final.SetModel != "" {
 			span.setModel = final.SetModel
 		}
+		e.logUsedRead(ctx, stepRead{
+			step: count.Record.ID, issue: count.Issue,
+			place:     record.StepPlace{Task: count.Record.Task, Kind: count.Record.Kind, Place: count.Record.Step},
+			startedAt: count.StartedAt, side: "end", key: record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: awaited.Generation},
+			read: *launch.Final, final: true, endedBy: count.EndedBy,
+		})
 	}
 	return spans, missing, nil
 }

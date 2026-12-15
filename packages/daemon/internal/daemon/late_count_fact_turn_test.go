@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -171,5 +172,75 @@ func TestABootCountsStoredLateFinals(t *testing.T) {
 	}
 	if pending != 0 || !strings.Contains(r.logs.String(), workflow.LateCountLine) {
 		t.Fatalf("after boot %d counts remain; want none and a counted-final log; log: %s", pending, r.logs.String())
+	}
+}
+
+// A final may commit before the step end that awaits it commits its count. The production count
+// waits for the fact lock so it sees that count after the end commits.
+func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dsn := testpg.Clone(t, "legion_late_count_order_test")
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Repositories: testRepositories}, quietLogger())
+	sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+	s := &supervision{log: quietLogger(), supervisor: sup, finalKept: engine.CountLateFinal}
+	agent, err := claim.NewToken("legion", "LEGION-208", claim.RolePlanner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := record.LateCount{
+		Project: "LEGION", Issue: "LEGION-208",
+		Record: record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 1,
+			Kind: "step", Role: "planner", Agent: string(agent), Generation: 1},
+		Spans: []record.CountSpan{{Start: &shimwire.Totals{}}}, Awaits: []record.AwaitedEnd{{Span: 0, Generation: 2}},
+	}
+	key := record.LaunchKey{Claim: agent, Generation: 2}
+	final := record.LaunchRead{Totals: shimwire.Totals{SetModel: "model", Counts: []shimwire.ModelCount{{Model: "model", Calls: 2}}}}
+	fact, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fact.Rollback(ctx)
+	if err := intake.SerializeFacts(ctx, fact); err != nil {
+		t.Fatal(err)
+	}
+	if err := records.KeepLateCount(ctx, fact, count); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return records.KeepFinal(ctx, tx, key, final, "")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	observer := databaseSession(t, dsn, "late-count ordering observer")
+	done := make(chan struct{})
+	go func() {
+		s.countLateFinal(key, final)
+		close(done)
+	}()
+	if !testwait.Holds(5*time.Second, 10*time.Millisecond, func() bool {
+		var waiting bool
+		err := observer.QueryRow(ctx, `select exists(select 1 from pg_locks where locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database()))`).Scan(&waiting)
+		return err == nil && waiting
+	}) {
+		t.Fatal("the production late count did not wait for the fact lock")
+	}
+	if err := fact.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the late count to finish", done)
+	var calls int
+	if err := st.Pool().QueryRow(ctx, `select (payload->'answers'->0->>'calls')::int from outbox where kind = $1 and issue = $2`,
+		string(record.OutboxKindStepRecord), count.Issue).Scan(&calls); err != nil {
+		t.Fatalf("read the late record: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("the late record counted %d calls, want 2", calls)
 	}
 }

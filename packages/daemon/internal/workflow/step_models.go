@@ -530,6 +530,8 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, issue string, place
 			return err
 		}
 		count.Project = e.cfg.Project
+		count.StartedAt = start.StartedAt
+		count.EndedBy = endedBy(ctx, agent)
 		if err := e.store.KeepLateCount(ctx, tx, count); err != nil {
 			return err
 		}

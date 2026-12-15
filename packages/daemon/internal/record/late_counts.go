@@ -21,13 +21,15 @@ const LateCountKept = 10 * time.Minute
 // totals kept yet and no read of it, so the end wrote that it does not know its calls: once those
 // final totals are kept, the run is counted and its calls written onto the record that ended
 // (workflow's CountLateFinal). Issue is the run's issue, and Record the identity of its record:
-// the id, task, step, kind, role, type, agent and generation, which every write of the record
-// carries. Spans is each launch of the run as the end saw it, with no end where it awaits final
-// totals, and Awaits each such launch: its place in Spans and its generation. SetModelWritten says
-// the end wrote the run's set model, which a write of the late count then leaves out.
+// the id, task, step, kind, role, type, agent and generation. StartedAt and EndedBy describe the
+// end for the log line of each final read it later uses. Spans is each launch of the run as the
+// end saw it, with no end where it awaits final totals, and Awaits each such launch: its place in
+// Spans and its generation. SetModelWritten says the end wrote the run's set model.
 type LateCount struct {
 	Project         string       `json:"project"`
 	Issue           string       `json:"issue"`
+	StartedAt       time.Time    `json:"startedAt"`
+	EndedBy         string       `json:"endedBy,omitempty"`
 	Record          StepRecord   `json:"record"`
 	Spans           []CountSpan  `json:"spans"`
 	Awaits          []AwaitedEnd `json:"awaits"`
