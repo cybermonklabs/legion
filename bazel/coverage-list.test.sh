@@ -4,8 +4,10 @@
 # artifact holds (a go test without -json, a Bun file with no test case, a Lake library, a harness
 # a step runs by its path), a Go run keeps every tag it ran under, a record it cannot read fails the
 # list and names it, a BEP file of a run under Bazel lists the tests of the targets its legs ran
-# under the race flag and tags they ran with, and --compare passes when every test is held, fails
-# naming a test no target of a unit holds, and lists a test the head deleted with its reason.
+# under the race flag and tags they ran with, the head's graph gives a unit the tests of the test a
+# with_tools_test of it runs and no unit a whole run of a rig part, and --compare passes when every
+# test is held, fails naming a test no target of a unit holds, and lists a test the head deleted
+# with its reason.
 #
 # The fixtures under testdata/coverage-list/ (not testdata/coverage/, a name .gitignore leaves out)
 # are captured from the real systems and trimmed (no file over 100 KB; each file's lines are the
@@ -427,6 +429,8 @@ for arg in "$@"; do
 done
 if [ "$format" = streamed_jsonproto ] && { [ "$query" = 'tests("//...")' ] || [ "$query" = 'set(//manual:chosen)' ]; }; then
   cat "$STUB_QUERY"
+elif [ "$format" = label ] && [[ "$query" == 'labels(binaries, '* ]]; then
+  : # This graph has no rig_binaries collector.
 elif [ "$format" = label ] && [[ "$query" == *'@external//:suite'* ]]; then
   printf '%s\n' '//manual:plain' '//manual:idle'
   if [[ "$query" != *'- "//manual:chosen"'* ]]; then printf '%s\n' '//manual:chosen'; fi
@@ -477,6 +481,108 @@ check "manual BEP inventory exits 0" "$(is "$status" 0)"
 check "manual BEP inventory says nothing on stderr" "$(is "$(cat "$work/err")" "")"
 check "the BEP reader keeps the manual test that actually ran" \
   "$(has "$list" "harness${tab}manual/chosen.test.sh${tab}text-checks/wildcard${tab}//manual:chosen (leg 1)")"
+
+# A with_tools_test (bazel/tools/defs.bzl) runs the manual test of its data whole, so the unit that
+# holds the wrapper runs that test's tests, under the unit's own modes. A rig_binaries collector
+# (packages/daemon/rig_binaries.bzl) in a held target's deps gives the skill-scenario rig test
+# executables it runs cases of: they run in a job, but no unit runs their tests whole. The
+# controls stay under no-unit: a manual test only a wildcard reaches, a manual test in the data of
+# a held target that is no wrapper, and the part of a collector only an unheld target reaches. The
+# stand-in answers the graph from wrapper-query.jsonl, the rig query with the parts of each
+# collector whose holder the deps it asks of name, and --from-bep's two queries; each query's text
+# is logged.
+echo "case: a with_tools_test's wrapped test is its unit's, and a held collector's rig parts are no unit's full run"
+root="$work/root-wrappers"
+cp -r "$work/root-bep" "$root"
+printf 'build:race --@rules_go//go/config:race\n' > "$root/.bazelrc"
+cat > "$work/wrapper-query.jsonl" <<'JSON'
+{"type":"RULE","rule":{"name":"//tools/ci:ci_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/tools:with-tools.sh"]},{"name":"data","stringListValue":["//tools/ci:ci_test_inner","//bazel/tools:go_sdk"]}]}}
+{"type":"RULE","rule":{"name":"//tools/ci:ci_test_inner","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//tools/ci:ci_test.go"]},{"name":"tags","stringListValue":["manual"]}]}}
+{"type":"RULE","rule":{"name":"//tools/other:other_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//tools/other:other.test.sh"]},{"name":"data","stringListValue":["//tools/other:data_test"]}]}}
+{"type":"RULE","rule":{"name":"//tools/other:data_test","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//tools/other:data_test.go"]},{"name":"tags","stringListValue":["manual"]}]}}
+{"type":"RULE","rule":{"name":"//tools/idle:idle_test","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//tools/idle:idle_test.go"]},{"name":"tags","stringListValue":["manual"]}]}}
+{"type":"RULE","rule":{"name":"//packages/pi:rig_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//packages/pi:rig.test.sh"]}]}}
+{"type":"RULE","rule":{"name":"//packages/daemon/api:rig_binary","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//packages/daemon/api:api_test.go"]},{"name":"tags","stringListValue":["manual"]}]}}
+{"type":"RULE","rule":{"name":"//packages/web:rig_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//packages/web:rig.test.sh"]},{"name":"tags","stringListValue":["manual"]}]}}
+{"type":"RULE","rule":{"name":"//packages/daemon/web:rig_binary","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//packages/daemon/web:web_test.go"]},{"name":"tags","stringListValue":["manual"]}]}}
+JSON
+cat > "$work/wrapper-units.json" <<'JSON'
+{
+  "text-checks": {
+    "tools": {"patterns": ["//tools/..."], "runs": [{"steps": [{"command": "test", "flags": ["--config=race"]}]}]},
+    "packages": {"patterns": ["//packages/..."]}
+  }
+}
+JSON
+cat > "$work/wrapper-bazel" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+query=
+format=label
+for arg in "$@"; do
+  case $arg in
+    --query_file=*) query=$(cat "${arg#--query_file=}") ;;
+    --output=*) format=${arg#--output=} ;;
+  esac
+done
+printf '%s\n' "$query" >> "$STUB_LOG"
+rule() { grep -F "\"name\":\"$1\"," "$STUB_QUERY"; }
+if [ "$format" = streamed_jsonproto ] && [ "$query" = 'tests("//...")' ]; then
+  cat "$STUB_QUERY"
+elif [ "$format" = streamed_jsonproto ] && [ "$query" = 'set(//tools/ci:ci_test)' ]; then
+  rule //tools/ci:ci_test
+elif [ "$format" = streamed_jsonproto ] && [[ "$query" == 'tests(set('*'//tools/ci:ci_test_inner'*'))' ]]; then
+  rule //tools/ci:ci_test_inner
+elif [ "$format" = label ] && [[ "$query" == 'labels(binaries, kind("^rig_binaries rule$", deps(set('*'))))' ]]; then
+  # Bazel's answer: the parts of each collector in the deps of the targets the query names.
+  if [[ "$query" == *'//packages/pi:rig_test'* ]]; then echo //packages/daemon/api:rig_binary; fi
+  if [[ "$query" == *'//packages/web:rig_test'* ]]; then echo //packages/daemon/web:rig_binary; fi
+else
+  echo "stand-in bazel: unexpected $format query $query" >&2
+  exit 2
+fi
+STUB
+chmod +x "$work/wrapper-bazel"
+status=0
+list=$(BAZEL="$work/wrapper-bazel" STUB_LOG="$work/wrapper-stub.log" STUB_QUERY="$work/wrapper-query.jsonl" \
+  python3 "$tool" --from-graph --root "$root" --units "$work/wrapper-units.json" 2> "$work/err") || status=$?
+check "wrapper graph inventory exits 0" "$(is "$status" 0)"
+check "wrapper graph inventory says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "the wrapped manual test's package is the wrapper's unit's, under that unit's race flag" \
+  "$(has "$list" "go${tab}tools/ci tags=- race=on${tab}text-checks/tools${tab}//tools/ci:ci_test_inner run by //tools/ci:ci_test")"
+check "the wrapped test is no unheld target" "$(lacks "$list" "^target${tab}//tools/ci:ci_test_inner${tab}")"
+check "its package is not under no-unit" "$(lacks "$list" "^go${tab}tools/ci [^${tab}]*${tab}no-unit${tab}")"
+check "a held collector's rig part is no unheld target" "$(lacks "$list" "^target${tab}//packages/daemon/api:rig_binary${tab}")"
+check "no line, of a unit or of no-unit, says the rig part's package ran whole" "$(lacks "$list" "^go${tab}packages/daemon/api ")"
+check "one rig query for the listing, though two units hold targets" \
+  "$(is "$(count "$(cat "$work/wrapper-stub.log")" '^labels(binaries, ')" 1)"
+check "a manual test only a wildcard reaches, which no wrapper runs and no collector gives the rig, is an unheld target" \
+  "$(has "$list" "target${tab}//tools/idle:idle_test${tab}no-unit${tab}a test target in no job's unit")"
+check "its package is under no-unit" "$(has "$list" "go${tab}tools/idle tags=- race=off${tab}no-unit${tab}//tools/idle:idle_test")"
+check "a manual test in the data of a held target that is no wrapper is an unheld target" \
+  "$(has "$list" "target${tab}//tools/other:data_test${tab}no-unit${tab}a test target in no job's unit")"
+check "no unit holds its package" "$(lacks "$list" "^go${tab}tools/other [^${tab}]*${tab}text-checks/")"
+check "a rig part whose collector only an unheld target reaches is an unheld target" \
+  "$(has "$list" "target${tab}//packages/daemon/web:rig_binary${tab}no-unit${tab}a test target in no job's unit")"
+printf '%s\n' "$list" > "$work/wrapper-head.list"
+printf 'go\ttools/ci tags=- race=on\ttext-checks\ttext-checks / text-checks: go-test-events-1/tools.jsonl\n' > "$work/wrapper-run.list"
+status=0
+out=$(python3 "$tool" --compare "$work/wrapper-run.list" "$work/wrapper-head.list" --root "$root") || status=$?
+check "--compare passes a run of the wrapped test's package" "$(is "$status" 0)"
+check "it is held by the wrapper's unit" \
+  "$(has "$out" "held${tab}go${tab}tools/ci tags=- race=on${tab}text-checks${tab}text-checks/tools //tools/ci:ci_test_inner run by //tools/ci:ci_test")"
+
+echo "case: a BEP event of a with_tools_test lists the tests of the test it ran"
+mkdir -p "$work/wrapper-bep/bazel-bep-text-checks-tools-1"
+printf '%s\n' '{"id":{"testResult":{"label":"//tools/ci:ci_test","run":1,"shard":1,"attempt":1}},"testResult":{"status":"PASSED"}}' \
+  > "$work/wrapper-bep/bazel-bep-text-checks-tools-1/bep.json"
+status=0
+list=$(BAZEL="$work/wrapper-bazel" STUB_LOG="$work/wrapper-stub.log" STUB_QUERY="$work/wrapper-query.jsonl" \
+  python3 "$tool" --from-bep "$work/wrapper-bep" --root "$root" --units "$work/wrapper-units.json" 2> "$work/err") || status=$?
+check "wrapper BEP inventory exits 0" "$(is "$status" 0)"
+check "wrapper BEP inventory says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "the wrapped test's package is the leg's, under the flags the leg ran with" \
+  "$(has "$list" "go${tab}tools/ci tags=- race=off${tab}text-checks/tools${tab}//tools/ci:ci_test_inner run by //tools/ci:ci_test (leg 1)")"
 
 # --------------------------------------------------------------------------------- --compare
 
@@ -665,6 +771,7 @@ case "$query" in
       *) echo "stand-in bazel: unsupported output $format" >&2; exit 2 ;;
     esac
     ;;
+  'labels(binaries, '*) ;; # This graph has no rig_binaries collector.
   tests\(*) ;;
   *) echo "stand-in bazel: unexpected query $query" >&2; exit 2 ;;
 esac

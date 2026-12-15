@@ -26,8 +26,9 @@ the job's name or the file that recorded the test. In the head's list the third 
 of a job that runs in every merge group, and the fourth the target's label; a `job` line names
 each job of the head's ci.yaml that
 runs in a merge group, with why (its units, or the class ci-ok-classes.jq reads off its if:). A test
-target that no unit names runs in no job: --from-graph lists it on a `target` line, and each test it
-holds, with `no-unit` as the third field, which holds nothing in --compare.
+target that no unit holds (--from-graph below says what a unit holds) runs in no job: --from-graph
+lists it on a `target` line, and each test it holds, with `no-unit` as the third field, which holds
+nothing in --compare.
 
 --from-run <dir>: the run's list, from what `gh run download` and `gh api` put in <dir> (the five
 output shapes of the CI before Bazel chose the jobs' work):
@@ -100,7 +101,8 @@ output shapes of the CI before Bazel chose the jobs' work):
 name both hold dashes). Its testResult events are the targets the leg ran; its canonical command
 line, which holds the build settings each --config expands to (`--@@rules_go+//go/config:race=true`),
 says the tags and race those Go targets ran under. The tests each target holds are read from the
-head's graph, as --from-graph reads them (`bazel query` of those labels).
+head's graph, as --from-graph reads them (`bazel query` of those labels), a with_tools_test's with
+those of the test it runs (a second query, of the tests of its data).
 
 --from-graph: the head's list from its graph: `bazel query --output=streamed_jsonproto
 'tests("//...")'` (each test target's srcs, data and args) and `bazel_patterns.configured_units`
@@ -124,6 +126,14 @@ A target holds, by its rule:
   job-steps.sh         each test file among its job's step files, which run when the job does;
   any other sh_test    its srcs, the harness itself;
 and any test target, each lean_exe and lean_lib of a lakefile in its data.
+A unit holds the targets its patterns name, a manual one only where a positive pattern of its
+configuration names it (bazel_patterns.Graph, as the planner reads them), and the tests of each
+held with_tools_test's data (bazel/tools/defs.bzl: an sh_test whose one src is with-tools.sh, which
+execs the manual `<name>_inner` there whole), listed under that unit with its modes; no other
+target's data tests count. A Go test executable that a rig_binaries collector
+(packages/daemon/rig_binaries.bzl) in the deps of a held target gives the skill-scenario rig is on
+no line: the rig runs cases of it, so no unit runs its tests whole, and it runs in a job, so it is
+no `no-unit` target either (one `bazel query` of the deps of every held target).
 Jobs in ci-ok's always_run class and native fallbacks from ci_ok_classes.native_fallbacks
 also hold the tests their native steps run.
 Only native execution units count here, not modelled siblings in the same reusable workflow.
@@ -203,6 +213,9 @@ HARNESS_RUNNER = "//bazel/sh:harness.sh"
 CHECKOUT_RUNNER = "//bazel/sh:checkout.sh"
 JOB_STEPS = "//bazel/sh:job-steps.sh"
 RUNNERS = {BUN_RUNNER, PYTHON_UNITTEST, HARNESS_RUNNER, CHECKOUT_RUNNER, JOB_STEPS}
+# The program of every with_tools_test (bazel/tools/defs.bzl), which execs the test of its data, a
+# manual `<name>_inner` no wildcard runs alone, whole.
+WITH_TOOLS = "//bazel/tools:with-tools.sh"
 
 BUN_FILE = re.compile(r"\.test\.tsx?$")
 # The files `bun test` finds by itself (bun's test file patterns).
@@ -1283,10 +1296,38 @@ def job_steps(checkout, document, job, source, seen, native_only=False, inputs=N
                        "_matrix": (definition.get("strategy") or {}).get("matrix") or {}}
 
 
+def runs_whole(label, rules):
+    """(target, detail) of each test target that running label runs whole: label itself, and where
+    it is a with_tools_test (its one src WITH_TOOLS), each test of its data, the manual
+    `<name>_inner` with-tools.sh execs. A test in another target's data does not count: that
+    target's own command decides whether it runs it, and how much of it."""
+    yield label, label
+    rule = rules[label]
+    if rule["srcs"] == [WITH_TOOLS]:
+        for item in rule["data"]:
+            if item in rules:
+                yield item, f"{item} run by {label}"
+
+
+def rig_parts(held):
+    """The test executables that a rig_binaries collector (packages/daemon/rig_binaries.bzl) in the
+    deps of the held targets gives the skill-scenario rig, which runs cases of each with its own
+    -test.run: they run in a job, but no unit runs their tests whole. One query for the listing."""
+    if not held:
+        return set()
+    targets = " ".join(json.dumps(label) for label in sorted(held))
+    try:
+        return set(bazel_patterns.query(f'labels(binaries, kind("^rig_binaries rule$", deps(set({targets}))))'))
+    except bazel_patterns.QueryFailed as error:
+        raise Failed(str(error)) from error
+
+
 def held_by_units(units, rules, checkout, listing):
     """Each unit's tests, from its patterns read against every test target (bazel_patterns.Graph,
-    as the first job reads them), or bazel query where a pattern is of a shape Graph cannot read.
-    Returns the labels some unit holds."""
+    as the first job reads them), or bazel query where a pattern is of a shape Graph cannot read,
+    and those of each test a with_tools_test among them runs (runs_whole), under the unit's modes.
+    Returns the labels some unit holds or runs so, and the rig parts they give the skill-scenario
+    rig (rig_parts), whose tests no unit holds."""
     graph = Graph(rules, manual=(label for label, rule in rules.items() if "manual" in rule["tags"]))
     covered = set()
     for job, job_units in units.items():
@@ -1300,11 +1341,13 @@ def held_by_units(units, rules, checkout, listing):
                     raise Failed(str(error)) from error
             modes = unit_modes(checkout, entry)
             for label in sorted(tests):
-                if label in rules:
-                    covered.add(label)
-                    for kind, test in holds(label, rules[label], modes, checkout):
-                        listing.add(kind, test, f"{job}/{unit}", label)
-    return covered
+                if label not in rules:
+                    continue
+                for target, detail in runs_whole(label, rules):
+                    covered.add(target)
+                    for kind, test in holds(target, rules[target], modes, checkout):
+                        listing.add(kind, test, f"{job}/{unit}", detail)
+    return covered | rig_parts(covered)
 
 
 def from_graph(checkout, units_file):
@@ -1312,7 +1355,8 @@ def from_graph(checkout, units_file):
     rules = query_rules('tests("//...")')
     listing = Listing()
     covered = held_by_units(units, rules, checkout, listing)
-    # A test target no unit names runs in no job: it is listed, and so is each test it holds, under
+    # A test target that no unit holds, no held with_tools_test runs and no held rig_binaries
+    # collector gives the rig runs in no job: it is listed, and so is each test it holds, under
     # NO_UNIT, which --compare counts as no holder, so the gap shows in the comparison.
     plain = unit_modes(checkout, {})
     for label in sorted(set(rules) - covered):
@@ -1366,6 +1410,12 @@ def from_bep(directory, checkout, units_file):
         raise Failed(f"{directory} holds no bazel-bep-*/bep.json")
     labels = sorted({label for _, _, ran in legs for label in ran})
     rules = query_rules("set(" + " ".join(labels) + ")") if labels else {}
+    # The test a with_tools_test runs has no testResult of its own: the rules of the tests of each
+    # such target's data are read too, so runs_whole finds them.
+    wrapped = sorted({item for rule in rules.values() if rule["srcs"] == [WITH_TOOLS]
+                      for item in rule["data"] if item.startswith("//")} - set(rules))
+    if wrapped:
+        rules.update(query_rules("tests(set(" + " ".join(json.dumps(item) for item in wrapped) + "))"))
     listing = Listing()
     for (job, unit, leg), options, ran in legs:
         mode = go_mode(options)
@@ -1373,8 +1423,9 @@ def from_bep(directory, checkout, units_file):
             if label not in rules:
                 listing.problems.append(f"bazel-bep-{job}-{unit}-{leg}: the head's graph has no {label}")
                 continue
-            for kind, test in holds(label, rules[label], {mode}, checkout):
-                listing.add(kind, test, f"{job}/{unit}", f"{label} (leg {leg})")
+            for target, detail in runs_whole(label, rules):
+                for kind, test in holds(target, rules[target], {mode}, checkout):
+                    listing.add(kind, test, f"{job}/{unit}", f"{detail} (leg {leg})")
     head_jobs(checkout, units, listing)
     return listing
 
