@@ -483,7 +483,9 @@ func (s *KnownSessions) startWatch(kv bus.KeyValue) {
 		return
 	default:
 	}
-	options := append([]kvwatch.Option{kvwatch.WithLogger(s.log)}, s.watchOptions...)
+	// The watcher's Rewatch opens the bucket again with the serve wait the open gave it, on the
+	// legacy handle (WithRequestWait) and on the jetstream one (bus.KeyValue.DefaultWait).
+	options := append([]kvwatch.Option{kvwatch.WithLogger(s.log), kvwatch.WithRequestWait(s.serveWait)}, s.watchOptions...)
 	s.watcher = kvwatch.New("known session store", kv, knownCache{s}, options...)
 	s.watcher.Start()
 }

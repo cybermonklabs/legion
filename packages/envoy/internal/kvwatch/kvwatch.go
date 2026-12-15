@@ -400,13 +400,21 @@ func (w *Watcher) Start() {
 // delete, which nats.go gives no context, are waited for only until it ends (bus.OpenKeyValue,
 // watch). So a move on a connection that drops ends at the drop; the watcher a move installs does
 // not end with ctx (watch). The legacy lookup of the bucket's open and the legacy handle the move
-// installs use the watcher's request wait as their JetStream MaxWait (WithRequestWait).
+// installs use the watcher's request wait as their JetStream MaxWait (WithRequestWait). A handle
+// opened with a default wait for its jetstream requests (bus.OpenKeyValueWaiting, read back by
+// bus.KeyValue.DefaultWait) is opened again with the same wait, so a write with no deadline of its
+// own waits as long after the move as before it.
 func (w *Watcher) Rewatch(ctx context.Context, conn *nats.Conn) error {
 	js, err := bus.JetStreamOn(conn, nats.MaxWait(w.requestWait))
 	if err != nil {
 		return fmt.Errorf("open %s JetStream: %w", w.name, err)
 	}
-	kv, err := bus.OpenKeyValue(ctx, conn, js, w.bucket)
+	var kv bus.KeyValue
+	if wait := w.KV().DefaultWait(); wait > 0 {
+		kv, err = bus.OpenKeyValueWaiting(ctx, conn, js, w.bucket, wait)
+	} else {
+		kv, err = bus.OpenKeyValue(ctx, conn, js, w.bucket)
+	}
 	if err != nil {
 		return fmt.Errorf("open %s KV bucket: %w", w.name, err)
 	}

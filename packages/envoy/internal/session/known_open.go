@@ -100,10 +100,15 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.Ke
 // fixture).
 //
 // The handle it returns waits serveWait (knownBucketServeWait, the wait the listener's other
-// stores give their bucket calls, unless a test set another, WithKnownSessionServeWait), so writes
-// and watches do not give up on a cluster that is merely slow. The caller's context and loss of the
-// connection the write went out on also bound a write (RecordWithin, bus.BoundedOn). The open's
-// shorter wait is for the attempt a start waits on, not the work that follows.
+// stores give their bucket calls, unless a test set another, WithKnownSessionServeWait) for each
+// call whose context names no deadline, so a write does not give up on a cluster that is merely
+// slow: its legacy handle through the JetStream context's MaxWait, and its jetstream handle, which
+// a write under its caller's context goes through, through that handle's default timeout
+// (bus.OpenKeyValueWaiting), where nats.go would otherwise give such a call five seconds. The
+// watcher's Rewatch opens the bucket again with the same waits (startWatch). The caller's context
+// and loss of the connection the write went out on also bound a write (RecordWithin,
+// bus.BoundedOn). The open's shorter wait is for the attempt a start waits on, not the work that
+// follows.
 func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWait, serveWait time.Duration) (bus.KeyValue, error) {
 	opening, err := knownJetStream(conn, openWait)
 	if err != nil {
@@ -131,5 +136,5 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWai
 	if err != nil {
 		return bus.KeyValue{}, err
 	}
-	return bus.OpenKeyValue(ctx, conn, serving, bus.KnownSessionBucket)
+	return bus.OpenKeyValueWaiting(ctx, conn, serving, bus.KnownSessionBucket, serveWait)
 }
