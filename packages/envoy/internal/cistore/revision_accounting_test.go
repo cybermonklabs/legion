@@ -1744,6 +1744,43 @@ func TestTheAccountingStateTable(t *testing.T) {
 		}
 	})
 
+	t.Run("a read that finds only another series' receipt", func(t *testing.T) {
+		r, a := newStateRig(t, evidenceBucketConfig(), 2*time.Second)
+		observeEvidence(t, r.store, o)
+		r.awaitPast(t, r.store, head)
+		if outcome, err := r.store.expireHead(testwait.Context(t), head); err != nil || outcome != expiryWritten {
+			t.Fatalf("the sweep of the due series answered %v, %v", outcome, err)
+		}
+		key := indexKey(head)
+		testwait.Until(t, "the receipt applied", func() (bool, bool) {
+			a.loop.mu.Lock()
+			defer a.loop.mu.Unlock()
+			row := a.loop.rows[key]
+			return true, row != nil && row.expired
+		})
+		// The row names an earlier series of the head that owes a revision, which the stream holds
+		// nothing of: the receipt the stream holds is of the series the head had since.
+		a.loop.mu.Lock()
+		const gone = "a series the stream no longer holds"
+		a.loop.rows[key] = &revisionRow{head: head, series: gone, count: 1, owed: [2]owedRange{{1, 1}}, segment: a.loop.acct.segment}
+		a.loop.repoLocked(repo).owed++
+		read := kvwatch.Read{Epoch: 1, LastSeq: a.loop.acct.applied}
+		a.loop.read++
+		a.loop.beginReadLocked(read)
+		a.loop.completeReadLocked(read)
+		lost := a.loop.rows[key] == nil
+		a.loop.mu.Unlock()
+		missing := 0
+		for _, line := range loggedLines(r.logs, "ci revision expiry outcome missing") {
+			if line["sha"] == head.SHA && line["series"] == gone {
+				missing++
+			}
+		}
+		if !lost || missing != 1 {
+			t.Fatalf("the read kept the row of a series the stream holds nothing of (lost %t, %d missing-outcome lines), on another series' receipt", lost, missing)
+		}
+	})
+
 	t.Run("a rolling overlap", func(t *testing.T) {
 		r := newRevisionRig(t, evidenceBucketConfig())
 		r.makeStream(t, nil)
