@@ -67,6 +67,7 @@ go_test(
         "rows_test.go",
         "save_paths_test.go",
         "scope_test.go",
+        "sign_off_rows_test.go",
         "standing_test.go",
         "stop_test.go",
         "sweep_error_test.go",
