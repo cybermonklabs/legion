@@ -35,7 +35,8 @@ With `--no-transcript` it also writes no transcript row.
 - Case 2 delivers one message through the fake with `--no-transcript`.
   It must be answered "Claude Code ended the step without taking the delivery", and the bridge must write it to Claude Code again within its 30 s.
 
-- Case 3 delivers case 1's two bodies to the pinned Claude Code, launched as `claude-bridge-stop.sh` launches it, through its tap (`claude-bridge-stop-probe.ts tap`).
+- Case 3 delivers case 1's two bodies to the pinned Claude Code, through its tap (`claude-bridge-stop-probe.ts tap`).
+  The bridge runs a script in the case's directory that starts the tap, so the bridge's `--version` probe reads the pinned Claude Code's version, not Bun's, and `trace.jsonl` records that probe's answer too.
   Each must pass case 1's conditions, the bridge must have sent it with its UUID, Claude Code's transcript must hold a row of that UUID, and the bridge must log that its transcript reader found it.
 
 The script prints the private evidence directory and keeps it on exit, then one `PASS` or `FAIL` line for each case.

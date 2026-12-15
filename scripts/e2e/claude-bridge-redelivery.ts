@@ -98,6 +98,10 @@ function projectOf(cwd: string): string {
   return cwd.replace(/[^A-Za-z0-9]/g, "-");
 }
 
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 // The fake Claude Code: stream-json on stdin and stdout. Each user message but the seed's
 // `/rename` gets a transcript row of the message's own uuid (one of its own where the message
 // names none), unless --no-transcript, before an init, an assistant line and a result. It writes
@@ -593,6 +597,8 @@ async function main() {
         "case-3",
         messages,
         (launch) => {
+          const cache = process.env.BUN_INSTALL_CACHE_DIR;
+          if (!cache) throw new Error("claude-bridge-redelivery.sh sets BUN_INSTALL_CACHE_DIR");
           const mcp = join(launch.dir, "mcp.json");
           writeFileSync(mcp, JSON.stringify({ mcpServers: {} }));
           const prompt = join(launch.dir, "prompt.txt");
@@ -600,7 +606,12 @@ async function main() {
             prompt,
             "This is a local proof. Follow the current user message literally. Use no tools.\n"
           );
-          return [
+          // The bridge reads the version of the Claude Code it runs as `<argv[0]> --version` with
+          // only PATH and HOME (claudeVersionOf), so argv[0] is a script that runs the tap, whose
+          // bunx answers for the pinned Claude Code, and not bun, which would answer its own
+          // version. The script names bunx's cache itself, since that probe drops it.
+          const claude = join(launch.dir, "claude");
+          const tap = [
             process.execPath,
             join(import.meta.dir, "claude-bridge-stop-probe.ts"),
             "tap",
@@ -608,6 +619,14 @@ async function main() {
             keyFile,
             bunx,
             pin,
+          ];
+          writeFileSync(
+            claude,
+            `#!/bin/sh\nexport BUN_INSTALL_CACHE_DIR=${shellQuote(cache)}\nexec ${tap.map(shellQuote).join(" ")} "$@"\n`,
+            { mode: 0o700 }
+          );
+          return [
+            claude,
             ...stream,
             "--strict-mcp-config",
             "--mcp-config",
