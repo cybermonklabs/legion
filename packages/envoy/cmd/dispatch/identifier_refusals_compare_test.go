@@ -495,17 +495,26 @@ type identifierEffectConfig struct {
 
 // identifierConcurrentCalls names calls of one log that a producer makes at once, so their order
 // is not part of what it does: each side's run of them is compared as a set. Source cites the code
-// that makes them. Query, where set, is a query member each named call carries. Apart names calls
-// one goroutine makes in order while another makes, in order, the calls of the kinds Beside names:
-// the two sequences are compared each in its order, their interleaving is not part of what the
-// producer does, and a call of the log neither names is one the cited code does not make.
+// that makes them. Query, where set, is a query member each named call carries; Paths, where set,
+// names them by their whole escaped path, one of Paths, in place of PathPrefix. Apart names calls
+// one goroutine makes in order while another makes, in order, the calls of the kinds Beside names,
+// or with BesideRest every call whose escaped path is none of the named calls' paths: the two
+// sequences are compared each in its order, their interleaving is not part of what the producer
+// does, and a call of the log neither names is one the cited code does not make. First, where
+// set, is the escaped path the named sequence begins with. Launched applies the spec only to the
+// calls of a window that launched exactly one process (identifierRequestEffectDelta.Launched);
+// elsewhere the log's calls keep their one order.
 type identifierConcurrentCalls struct {
 	Log        string
 	Method     string
 	PathPrefix string
+	Paths      []string
 	Query      string
 	Apart      bool
 	Beside     []identifierCallKind
+	BesideRest bool
+	First      string
+	Launched   bool
 	Source     string
 }
 
@@ -515,8 +524,9 @@ type identifierCallKind struct {
 }
 
 func (c identifierConcurrentCalls) equal(o identifierConcurrentCalls) bool {
-	return c.Log == o.Log && c.Method == o.Method && c.PathPrefix == o.PathPrefix && c.Query == o.Query &&
-		c.Apart == o.Apart && slices.Equal(c.Beside, o.Beside) && c.Source == o.Source
+	return c.Log == o.Log && c.Method == o.Method && c.PathPrefix == o.PathPrefix && slices.Equal(c.Paths, o.Paths) && c.Query == o.Query &&
+		c.Apart == o.Apart && slices.Equal(c.Beside, o.Beside) && c.BesideRest == o.BesideRest && c.First == o.First &&
+		c.Launched == o.Launched && c.Source == o.Source
 }
 
 type identifierComparisonResult struct {
@@ -10915,6 +10925,10 @@ type identifierRequestEffectDelta struct {
 	// held, which each change row a window judged on its own logs must pass
 	// (identifierDeliveryChangesOwn).
 	DeliveryChangesSeqBefore int64 `json:",omitempty"`
+	// Launched is how many Dispatch processes the stack launched inside an R4 window, each named by
+	// its own registration line (identifierWindowProcesses), whose start the window's calls may
+	// hold (identifierStartReadingApart).
+	Launched int `json:",omitempty"`
 	// EffectConfig is how the stack this delta was read on signs the calls it sends, and the calls
 	// its request makes at once, for a comparison whose own configuration names neither: an R4
 	// window's (r4WindowFronts), whose case configures no answer's effects. A comparison takes it
@@ -14177,22 +14191,37 @@ func identifierInterestReads(right *identifierRequestEffectDelta, rule string, r
 // compared as sets. For an Apart spec it moves the calls spec names after the log's other calls
 // instead, each keeping its order, so the two goroutines' sequences compare whatever their
 // interleaving and each in its own order, with every call counted; it answers too the index of each
-// call that is of neither goroutine's kinds (identifierConcurrentCalls.Beside).
+// call that is of neither goroutine's kinds (identifierConcurrentCalls.Beside, BesideRest), and of
+// a named sequence's first call where it is not of the path First names.
 func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrentCalls) ([]map[string]any, []int) {
 	out := slices.Clone(calls)
-	matches := func(call map[string]any) bool {
+	onPath := func(call map[string]any) bool {
 		path, _ := call["escaped_path"].(string)
+		if spec.Paths != nil {
+			return slices.Contains(spec.Paths, path)
+		}
+		return strings.HasPrefix(path, spec.PathPrefix)
+	}
+	matches := func(call map[string]any) bool {
 		query, _ := call["query"].(map[string]any)
 		_, queried := query[spec.Query]
-		return call["method"] == spec.Method && strings.HasPrefix(path, spec.PathPrefix) && (spec.Query == "" || queried)
+		return call["method"] == spec.Method && onPath(call) && (spec.Query == "" || queried)
 	}
 	if spec.Apart {
 		var unassigned []int
+		named := 0
 		for i, call := range calls {
 			path, _ := call["escaped_path"].(string)
-			if !matches(call) && !slices.ContainsFunc(spec.Beside, func(kind identifierCallKind) bool {
+			beside := spec.BesideRest && !onPath(call) || slices.ContainsFunc(spec.Beside, func(kind identifierCallKind) bool {
 				return call["method"] == kind.Method && strings.HasPrefix(path, kind.PathPrefix)
-			}) {
+			})
+			switch {
+			case matches(call):
+				if named == 0 && spec.First != "" && path != spec.First {
+					unassigned = append(unassigned, i)
+				}
+				named++
+			case !beside:
 				unassigned = append(unassigned, i)
 			}
 		}
@@ -14359,14 +14388,17 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 		}
 	}
 	for _, spec := range cfg.Effects.ConcurrentCalls {
+		applied := false
 		for _, side := range []struct {
-			name  string
-			calls map[string][]map[string]any
-		}{{"left", leftCalls}, {"right", rightCalls}} {
+			name     string
+			calls    map[string][]map[string]any
+			launched int
+		}{{"left", leftCalls, left.Launched}, {"right", rightCalls, right.Launched}} {
 			calls, ok := side.calls[spec.Log]
-			if !ok {
+			if !ok || spec.Launched && side.launched != 1 {
 				continue
 			}
+			applied = true
 			ordered, unassigned := identifierOrderConcurrent(calls, spec)
 			side.calls[spec.Log] = ordered
 			for _, i := range unassigned {
@@ -14378,7 +14410,9 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 				res.differ(at+" is a call of no goroutine the request's code runs", fact)
 			}
 		}
-		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "effect:" + spec.Log + "-calls", Kind: "concurrent-set", Source: spec.Source})
+		if applied {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "effect:" + spec.Log + "-calls", Kind: "concurrent-set", Source: spec.Source})
+		}
 	}
 	ctx.lCalls, ctx.rCalls = leftCalls, rightCalls
 	compareEffectCounters(left.Probes, rightProbes, res)
@@ -14880,6 +14914,27 @@ func identifierCommentSendsApart(method, path string) []identifierConcurrentCall
 // (identifierBroadcastLookups, identifierCommentSendsApart).
 func identifierRouteConcurrentCalls(method, path string) []identifierConcurrentCalls {
 	return append(identifierBroadcastLookups(method, path), identifierCommentSendsApart(method, path)...)
+}
+
+// identifierStartReadingApart names, among an R4 window's GitHub calls, the start reading of the
+// one Dispatch process the window launched, which reads GitHub on a goroutine of its own beside the
+// pass the window holds: the process starts it as it starts (cmd/dispatch/startup_github_loops.go:226,
+// go runRateReading, ratereading.go:124 and :136), and its first pass runs at once (run, :208-:211),
+// listing the App's installations (pass, :240, GET /app/installations), reading the App where the
+// list names no App id and slug (:244, app, :400, GET /app), then writing its line (:249 and :321,
+// :256, or :297), the same lines at B d6f876b1 and H. Those calls form one sequence, which begins
+// with the list, every other call is the pass's, and each sequence compares in its own order; a
+// call on their paths with another method is of neither. A pass's own list or App read
+// (cireconcile/apps.go:49, delivery/github_prs.go:431, prclose/records.go:214) is the same request
+// (githubapp/client.go listInstallations and AppIdentity), which no front can tell from the
+// reading's, so in such a window it joins the reading's sequence, and only its place among the
+// pass's other calls goes uncompared. A window that launched no process, or more than one, keeps
+// its calls in one order, so a periodic reading inside it differs by its place, beside the window's
+// own failure where it reaches a process's next reading (r4WindowReachesRateReading).
+var identifierStartReadingApart = identifierConcurrentCalls{
+	Log: "github", Method: http.MethodGet, Paths: []string{"/app/installations", "/app"}, First: "/app/installations",
+	Apart: true, BesideRest: true, Launched: true,
+	Source: "cmd/dispatch/startup_github_loops.go:226 starts the launched process's rate reading (ratereading.go:240, :400) beside the window's pass, at B d6f876b1 and H",
 }
 
 // identifierVerifiedJWT decodes an RS256 JSON Web Token whose signature verifies under the key its
@@ -15910,6 +15965,47 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if !equal(reads(lWin, role, a, stray, role, b, publish), reads(rWin, role, a, stray, role, b, publish), message) {
 			t.Error("a message's calls, compared in their one order, take no goroutine kinds")
+		}
+	})
+
+	t.Run("a-launched-process's-start-reading-and-the-pass-compare-each-in-its-order-whatever-their-interleaving", func(t *testing.T) {
+		list, app := call(http.MethodGet, "h", "/app/installations", nil), call(http.MethodGet, "h", "/app", nil)
+		mint, runs, head := call(http.MethodPost, "h", "/app/installations/1/access_tokens", nil), call(http.MethodGet, "h", "/repos/acme/deploy/actions/runs", nil), call(http.MethodGet, "h", "/repos/acme/deploy/pulls/1", nil)
+		reads := func(win identifierTimeWindow, launched int, calls ...map[string]any) *identifierRequestEffectDelta {
+			d := delta(win, 0, nil, map[string][]map[string]any{"github": calls}, nil)
+			d.Launched = launched
+			return d
+		}
+		cfg := identifierComparisonConfig{Effects: identifierEffectConfig{ConcurrentCalls: []identifierConcurrentCalls{identifierStartReadingApart}}}
+		l := reads(lWin, 1, mint, list, runs, app, head)
+		if !equal(l, reads(rWin, 1, list, app, mint, runs, head), cfg) {
+			t.Fatal("a launched process's start reading and the pass in another interleaving must compare equal")
+		}
+		for name, r := range map[string]*identifierRequestEffectDelta{
+			"the-reading's-calls-out-of-order": reads(rWin, 1, mint, app, runs, list, head),
+			"a-pass-call-out-of-order":         reads(rWin, 1, list, runs, mint, app, head),
+			"an-extra-reading-call":            reads(rWin, 1, mint, list, runs, app, app, head),
+			"an-extra-pass-call":               reads(rWin, 1, mint, list, runs, runs, app, head),
+			"no-launch-on-the-right":           reads(rWin, 0, list, app, mint, runs, head),
+		} {
+			if equal(l, r, cfg) {
+				t.Errorf("%s: must fail", name)
+			}
+		}
+		for launched, name := range map[int]string{0: "a-window-that-launched-no-process", 2: "a-window-that-launched-two-processes"} {
+			if equal(reads(lWin, launched, mint, list, runs, app, head), reads(rWin, launched, list, app, mint, runs, head), cfg) {
+				t.Errorf("%s: its calls keep their one order, so another interleaving must fail", name)
+			}
+			if !equal(reads(lWin, launched, mint, list, runs, app, head), reads(rWin, launched, mint, list, runs, app, head), cfg) {
+				t.Errorf("%s: calls in one order must compare equal", name)
+			}
+		}
+		post := call(http.MethodPost, "h", "/app/installations", nil)
+		if equal(reads(lWin, 1, list, post, app), reads(rWin, 1, list, post, app), cfg) {
+			t.Error("a call on a reading's path with another method must fail, though both sides made it")
+		}
+		if equal(reads(lWin, 1, app, mint, list), reads(rWin, 1, app, mint, list), cfg) {
+			t.Error("a reading that does not begin with its installations list must fail, though both sides made it")
 		}
 	})
 

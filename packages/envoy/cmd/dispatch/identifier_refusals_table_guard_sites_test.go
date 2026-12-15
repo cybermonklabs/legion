@@ -424,8 +424,10 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 		if len(waits) == 0 {
 			database := w.pool.Config().ConnString()
 			processes := w.processLogs(t, after)
-			violations, drop, changes, refreshes := identifierJudgeR4Window(database, w.before, after, w.images, processes, identifierPresentedSince(database, w.presentedAt), time.Now(), w.caseTables)
-			delta.SignInRefreshes = refreshes
+			closed := time.Now()
+			violations, drop, changes, refreshes := identifierJudgeR4Window(database, w.before, after, w.images, processes, identifierPresentedSince(database, w.presentedAt), closed, w.caseTables)
+			_, launched := identifierWindowProcesses(processes, identifierTimeWindow{Start: w.before.At, End: closed})
+			delta.SignInRefreshes, delta.Launched = refreshes, len(launched)
 			for _, violation := range violations {
 				t.Errorf("%s R4 window: %s", w.label, violation)
 			}
@@ -565,7 +567,7 @@ func (w *identifierR4Window) endFronts(t *testing.T, delta *identifierRequestEff
 	if err := w.stack.settleListenerWakes(ctx); err != nil {
 		t.Fatalf("%s R4 window: %v", w.label, err)
 	}
-	effects := &identifierEffectConfig{TokenKeys: r4WindowTokenKeys(t, w.stack.Rig), S3Secret: idRefS3Secret}
+	effects := &identifierEffectConfig{TokenKeys: r4WindowTokenKeys(t, w.stack.Rig), S3Secret: idRefS3Secret, ConcurrentCalls: []identifierConcurrentCalls{identifierStartReadingApart}}
 	if err := r4WindowFronts(delta, w.fronts, w.readFronts(t, ctx), w.stack.effectEndpoints(), effects); err != nil {
 		t.Fatalf("%s R4 window calls: %v", w.label, err)
 	}
@@ -627,10 +629,11 @@ func r4WindowFronts(delta *identifierRequestEffectDelta, before, after identifie
 
 // r4WindowRoute names on delta, the window of one request of method and path whose stack's fronts
 // it read, the calls that request makes at once (identifierRouteConcurrentCalls), which its
-// comparison then compares as the core's comparison of the same request does. It answers delta.
+// comparison then compares as the core's comparison of the same request does, beside the start
+// reading of a process the window launched (identifierStartReadingApart). It answers delta.
 func r4WindowRoute(delta *identifierRequestEffectDelta, method, path string) *identifierRequestEffectDelta {
 	if delta.EffectConfig != nil {
-		delta.EffectConfig.ConcurrentCalls = identifierRouteConcurrentCalls(method, path)
+		delta.EffectConfig.ConcurrentCalls = append(identifierRouteConcurrentCalls(method, path), identifierStartReadingApart)
 	}
 	return delta
 }
