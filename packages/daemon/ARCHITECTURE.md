@@ -193,6 +193,10 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   Every session using that App on the owner shares its GitHub hourly budget.
   A task subagent claims no Legion role and inherits its parent's GitHub configuration and App identity.
 
+- The daemon shares repository visibility reads across its project through a launch-authenticated API (`internal/daemon/repository_visibility.go`).
+  Public answers last one hour; private and internal answers last at most two minutes from the GitHub read.
+  The leak guard falls back to its own reads when the daemon is unavailable, and its fresh reads bypass the shared cache.
+
 - Commit attribution is written by the pane's jj overlay and the `legion git` wrapper, not by roles: `Omp-Session:` and `Legion-Role:` (`packages/pi-shared/src/jj-attribution.ts`, `cmd/legion/git_commit.go`).
   The jj overlay also writes `Dispatch:` in the repositories the deployment names.
 

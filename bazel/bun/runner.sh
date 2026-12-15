@@ -31,6 +31,9 @@
 #                         inside the repository's root, which a store outside the copy is not
 # $BUN_RUNNER_BEFORE, when set, is a bash script that runs from the copy's root before the
 # command, with the same environment: a step a target's tests need first (a build in the copy).
+# BUN_RUNNER_RUNFILE_ONLY_<name> names a declared rlocationpath consumed from TEST_SRCDIR,
+# not the copy. Its _main path is omitted from the copy unless it collides with checkout source,
+# in which case the runner refuses the action.
 set -euo pipefail
 
 bun="$TEST_SRCDIR/$1"
@@ -79,7 +82,37 @@ if [ "$checkout" = true ]; then
 else
   ws="$TEST_TMPDIR/ws"
   mkdir -p "$ws"
-  cp -RL "$TEST_SRCDIR/_main/." "$ws/"
+  # These declared executable runfiles are read through TEST_SRCDIR, not from the checkout.
+  # Copying them into the synthetic Git tree makes every tree_key hash their large contents.
+  # Refuse a source collision instead of concealing a checkout file from the copied tree.
+  excludes=()
+  runfile_only=()
+  while IFS= read -r name; do runfile_only+=("$name"); done < <(compgen -A variable BUN_RUNNER_RUNFILE_ONLY_ || true)
+  for name in "${runfile_only[@]}"; do
+    value=${!name:-}
+    case "$value" in
+      _main/*)
+        relative=${value#_main/}
+        if [[ -z "$relative" || "/$relative/" = */../* || "/$relative/" = */./* ]]; then
+          echo "runner.sh: invalid $name runfile path: $value" >&2
+          exit 2
+        fi
+        source_root=$(checkout_root)
+        if [ -e "$source_root/$relative" ] || [ -L "$source_root/$relative" ] ||
+          [ -n "$(git -C "$source_root" ls-files -- "$relative")" ]; then
+          echo "runner.sh: $name collides with checkout path $relative" >&2
+          exit 2
+        fi
+        excludes+=("--exclude=./$relative")
+        ;;
+    esac
+  done
+  if [ "${#excludes[@]}" = 0 ]; then
+    cp -RL "$TEST_SRCDIR/_main/." "$ws/"
+  else
+    tar --dereference --no-wildcards "${excludes[@]}" -C "$TEST_SRCDIR/_main" -cf - . |
+      tar -C "$ws" -xf -
+  fi
 fi
 
 if [ "$git_index" = true ]; then

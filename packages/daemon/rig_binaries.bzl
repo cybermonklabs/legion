@@ -1,0 +1,29 @@
+"""Collect the skill-scenario rig's Go test executables with the e2e tag."""
+
+def _rig_binaries_impl(ctx):
+    output = ctx.actions.declare_directory(ctx.label.name)
+    args = ctx.actions.args()
+    args.add(output.path)
+    inputs = []
+    for target, name in ctx.attr.binaries.items():
+        executable = target[DefaultInfo].files_to_run.executable
+        if executable == None:
+            fail("%s is not an executable" % target.label)
+        inputs.append(executable)
+        args.add(name)
+        args.add(executable)
+    ctx.actions.run_shell(
+        command = 'out=$1; shift; mkdir -p "$out"; while [ "$#" -gt 0 ]; do cp -- "$2" "$out/$1"; shift 2; done',
+        arguments = [args],
+        inputs = inputs,
+        outputs = [output],
+        mnemonic = "RigTestBinaries",
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+
+rig_binaries = rule(
+    implementation = _rig_binaries_impl,
+    attrs = {
+        "binaries": attr.label_keyed_string_dict(mandatory = True),
+    },
+)
