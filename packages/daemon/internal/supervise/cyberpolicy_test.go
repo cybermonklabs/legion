@@ -92,6 +92,86 @@ func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingPromptAsItIs(t *testing
 	}
 }
 
+// OpenAI's cyber_policy refusal ends only the operation that got it (dispatch://INFRA-9170): the
+// claim is not failed and its session goes on, on each of the two paths the daemon judges a
+// refused turn by. On the provider-error path, a prompt's result (providerErrored), the refused
+// turn ends and its task is taken back, and that task goes to the same session again at the
+// ladder's first step. On the turn-outcome path, the report of a turn that ran no prompt of the
+// daemon's (unprompted, unpromptedTurnEnded), the refused turn ends with no task of its own, and
+// the task the daemon queued while it ran goes to the same session at its end. Each refusal comes
+// with a 400, the status that fails the claim on either path when the refusal has no class, and
+// that same 400 with no class is the control: it fails the claim on each path, so the reads below
+// can see a failed claim.
+func TestACyberPolicyRefusalEndsOnlyItsOperationOnEitherPath(t *testing.T) {
+	for _, refusal := range []struct {
+		name string
+		code string
+		// live is whether the claim outlives the refusal.
+		live bool
+	}{
+		{"OpenAI's cyber_policy refusal", codeCyberPolicy, true},
+		{"a 400 with no class, the control", "", false},
+	} {
+		t.Run("a prompt's result/"+refusal.name, func(t *testing.T) {
+			h := workingClaim(t)
+			before := h.claim()
+
+			h.errorTurn(StreamPromptResult{Error: "400 synthetic refusal text", HTTPStatus: 400,
+				Provider: "openai", Model: "gpt-5.5", Code: refusal.code})
+
+			if !h.outlivesTheRefusal(before, refusal.live) {
+				return
+			}
+			if p := h.pending(); !p.ConfirmedAt.IsZero() || p.ProviderErrorRetries != 1 {
+				t.Fatalf("the refused turn's task is %+v, want it taken back unconfirmed and counted 1 send", p)
+			}
+			if message := h.climbs(1, promptRetryFirst); !strings.HasSuffix(message, providerErrorTaskText) {
+				t.Fatalf("the ladder's first step sent %q, want the refused turn's task again", message)
+			}
+		})
+		t.Run("an unprompted turn's report/"+refusal.name, func(t *testing.T) {
+			h := idleClaim(t)
+			before := h.claim()
+			sent := len(h.prompts())
+			h.must(StreamTurnStart{Claim: h.token})
+			h.must(RequestDeliver{Claim: h.token, Task: providerErrorTaskText, Phase: phase.Implementing, Generation: 7, Entry: 1})
+
+			h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true,
+				Message: "400 synthetic refusal text", HTTPStatus: 400, Unprompted: true, Code: refusal.code})
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+
+			if !h.outlivesTheRefusal(before, refusal.live) {
+				h.wantPrompts(sent)
+				return
+			}
+			if prompts := h.wantPrompts(sent + 1); !strings.HasSuffix(prompts[sent].Message, providerErrorTaskText) {
+				t.Fatalf("the refused turn's end sent %q, want the task queued while it ran", prompts[sent].Message)
+			}
+		})
+	}
+}
+
+// outlivesTheRefusal holds the claim a refused turn left to what live says, and answers live. A
+// claim that outlives it carries no failure record and keeps the session and the launch generation
+// it had before the refusal (before), so no relaunch and no new session took the session's place.
+// A claim that does not is failed under provider_error.
+func (h *harness) outlivesTheRefusal(before Claim, live bool) bool {
+	h.t.Helper()
+	c := h.claim()
+	if !live {
+		if c.State != StateFailed || c.FailureCause != CauseProviderError {
+			h.t.Fatalf("the claim is %s with cause %q, want it failed under %q", c.State, c.FailureCause, CauseProviderError)
+		}
+		return false
+	}
+	h.wantNoFailure()
+	if c.State == StateFailed || c.Session != before.Session || c.Generation != before.Generation {
+		h.t.Fatalf("the claim is %s in session %q at generation %d, want it live in session %q at generation %d",
+			c.State, c.Session, c.Generation, before.Session, before.Generation)
+	}
+	return true
+}
+
 // heldForCyberPolicyFailure is the sentence a daemon before this one wrote when it failed a claim
 // for OpenAI's cyber-policy refusal of a turn that ran no prompt of the daemon's.
 const heldForCyberPolicyFailure = "a provider error that cannot clear ended a turn this claim's agent ran with no prompt of the daemon's: OpenAI's cyber_policy refusal of this session's content"

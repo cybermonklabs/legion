@@ -93,12 +93,14 @@ func withoutUnadmittedFailureCauses(issue Issue, restore int) (Issue, bool) {
 }
 
 // failureCauseStandIn is the word an older reader is served for a failure cause it does not admit
-// (withoutUnadmittedFailureCauses): `provider_error` for `cyber_policy`, since a cyber-policy
-// refusal is a provider error that cannot clear and that reader was told it under that word;
-// `launch_refused` for `assigned_head_moved` (reviewAssignmentContract), a launch the daemon refused
-// until the budget ran out, which that reader was told it under; and `unrecorded`, the word for a
-// failure whose cause the reader was not told, for any word the table names no stand-in for. All
-// three arrived with the field, so every reader that knows it admits them.
+// (withoutUnadmittedFailureCauses): `provider_error` for `cyber_policy`, which only a daemon before
+// this one wrote, failing a claim for OpenAI's cyber-policy refusal as a provider error that
+// cannot clear, and which that reader was told under `provider_error` (this daemon fails nothing
+// for that refusal: supervise's classifyProviderError); `launch_refused` for `assigned_head_moved`
+// (reviewAssignmentContract), a launch the daemon refused until the budget ran out, which that
+// reader was told it under; and `unrecorded`, the word for a failure whose cause the reader was
+// not told, for any word the table names no stand-in for. All three arrived with the field, so
+// every reader that knows it admits them.
 func failureCauseStandIn(cause supervise.FailureCause) supervise.FailureCause {
 	switch cause {
 	case supervise.CauseCyberPolicy:
