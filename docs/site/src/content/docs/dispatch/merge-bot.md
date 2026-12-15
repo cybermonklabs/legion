@@ -348,7 +348,9 @@ it waits **2 minutes** after the send, then binds the lowest run id carrying the
 later copy listed before the bot's own run cannot win. If none is visible after **5 minutes**, it
 may send again with the same identity. Where several matching runs exist, the first binding stays
 canonical, and only matching unfinished extras can be cancelled. A send is attempted at most
-**3 times**. Check posts also have persisted claims and
+**3 times**, and a merge-base comparison GitHub fails counts as one failed send, so a comparison
+that keeps failing ends the check as "CI could not be started". Check posts also have persisted
+claims and
 read-before-post recovery rather than relying on process memory. The check run's `external_id` is a
 stable hash of the intent, not the intent, and the tree-check report omits the intent; only the
 title of the run the bot dispatched carries it.

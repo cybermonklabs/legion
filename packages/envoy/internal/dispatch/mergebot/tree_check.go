@@ -277,6 +277,7 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 	for range 12 {
 		from, to := c.State, c
 		var dispatchBase string
+		var baseErr error
 		switch from {
 		case TreeBinding:
 			next, ready, err := b.bindTreeCheck(ctx, c, now)
@@ -294,16 +295,19 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 			}
 		case TreeCIIntended:
 			readCtx, cancel := context.WithTimeout(ctx, OutcomeReadTimeout)
-			var err error
-			dispatchBase, err = b.TreeGitHub.MergeBase(readCtx, c.Repo, c.HeadSHA)
+			dispatchBase, baseErr = b.TreeGitHub.MergeBase(readCtx, c.Repo, c.HeadSHA)
 			cancel()
-			if err != nil {
-				return err
+			// The pass's own read budget and a stopping process are no answer from GitHub, so they
+			// spend no send; the next pass reads again.
+			if errors.Is(baseErr, errTreeReadBudget) || ctx.Err() != nil {
+				return baseErr
 			}
-			if dispatchBase == "" {
-				return errors.New("merge-group comparison answered no base")
+			if baseErr == nil && dispatchBase == "" {
+				baseErr = errors.New("merge-group comparison answered no base")
 			}
 			// Persist the send before making the request. A stopped sender resumes by lookup.
+			// A comparison that failed is a failed send: it starts no run, so after DispatchGrace
+			// the check sends again, and at CISendLimit it ends as "CI could not be started".
 			to.State = TreeCISending
 		case TreeCISending, TreeCIDispatched:
 			run, found, err := b.treeCIRun(ctx, c, now)
@@ -384,6 +388,9 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 		if from == TreeCIIntended {
 			c.CISends++
 			c.SendingAt = now
+			if baseErr != nil {
+				return baseErr
+			}
 			to = c
 			if b.CIMode == "dispatch" {
 				// The staging route answers the run it started, so the claim binds it at once.
