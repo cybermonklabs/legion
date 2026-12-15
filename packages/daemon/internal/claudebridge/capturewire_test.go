@@ -300,7 +300,7 @@ func TestAHandoverWaitingOnTheCaptureKeepsReadingClaudeCodesOutput(t *testing.T)
 		// One batch takes more than 8 MiB of the journal, which holds its bytes base64-encoded.
 		return size > 8<<20 && time.Since(grew) > time.Second
 	})
-	const laterUUID = settledUUID
+	const laterUUID = exactUUID
 	later := r.dialInbox()
 	later.writeLine(marked("later", laterUUID, "script queued,started,init,echo,assistant,completed,result:self:1"))
 	r.logged("Envoy delivery later waits for the next step")
