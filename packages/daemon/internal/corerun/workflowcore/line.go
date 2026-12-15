@@ -22,16 +22,20 @@ type line struct {
 }
 
 // linesOf is the line of each task of stored, in task id order, and the one line of today's steps
-// for a run with no plan rows, which merges.
+// for a run with no plan rows, which merges. A plan with no one task that merges
+// (record.StoredPlan.MergingTask: more than one task no task needs, which plan.Supported refuses)
+// gives the line of a task that stands at its retro or its merge that retro and merge, as the
+// engine's walk resolves those places of any task (Walk.resolveSite), so the runs of that place
+// read as the core's own and not as runs of no place.
 func linesOf(stored *record.StoredPlan) []line {
 	if stored == nil {
 		return []line{{steps: record.TodaysSteps, phases: phase.Order}}
 	}
-	merging, _ := stored.MergingTask()
+	merging, one := stored.MergingTask()
 	lines := make([]line, len(stored.Tasks))
 	for i, task := range stored.Tasks {
 		steps := stored.Steps[task.Task]
-		merges := task.Task == merging
+		merges := task.Task == merging || !one && (task.Place.Kind == record.PlaceMerge || task.Place.Kind == record.PlaceRetro)
 		phases := record.Line(steps, merges)
 		if merges && stored.RetroBesideMerge {
 			phases = append(record.Line(steps, false), phase.Merging)

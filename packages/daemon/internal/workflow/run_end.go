@@ -143,7 +143,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 				own = append(own, key)
 			}
 		}
-		if len(own) == 0 {
+		if len(own) == 0 && len(runs.unrested) == 0 && !runs.closedUnread(lingered) {
 			return e.giveBusyStarts(ctx, tx, runs, "")
 		}
 		if err := e.settleBeside(ctx, tx, runs, own, settled, lingered); err != nil {
@@ -162,6 +162,17 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 	}
+}
+
+// closedUnread says whether the fact closed the linger of a tree whose runs the settle has not read
+// yet (lingered): the close writes no record of its own, so no issue the fact wrote names it.
+func (runs *factRuns) closedUnread(lingered map[string]bool) bool {
+	for tree := range runs.closed {
+		if !lingered[tree] {
+			return true
+		}
+	}
+	return false
 }
 
 // settleBeside is the settle of what a fact leaves of the issues beside own, the issues the workflow

@@ -220,7 +220,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 	}
-	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l); err != nil {
+	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, t.State == workflow.TaskHeldForChildren); err != nil {
 		return workflow.Task{}, err
 	}
 	return t, nil
@@ -249,22 +249,36 @@ func (c Core) retroRun(ctx context.Context, tx pgx.Tx, issue record.Issue, l lin
 }
 
 // retroHeldTold is each hold of l's retro its owner was told for the retro's latest run, sorted.
-func (c Core) retroHeldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) ([]string, error) {
+// Where the task already stands held before its retro (held) and no release of this kind entered
+// that run's hold (no retro-held-entered mark), the hold of the issues beneath it counts as told:
+// a release before this one held the parent for them alone and told its owner then, so a later read
+// tells it nothing again, as the engine's tellRetroHeld reads the mark.
+func (c Core) retroHeldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, held bool) ([]string, error) {
 	run, err := c.retroRun(ctx, tx, issue, l)
 	if err != nil || run == "" {
 		return nil, err
 	}
-	var held []string
+	var told []string
 	for _, code := range retroHeldCodes {
 		marked, err := c.store.Processed(ctx, tx, "retro-held-told", run+":"+code)
 		if err != nil {
 			return nil, err
 		}
 		if marked {
-			held = append(held, code)
+			told = append(told, code)
 		}
 	}
-	return held, nil
+	if held && !slices.Contains(told, retroHeldCodes[0]) {
+		entered, err := c.store.Processed(ctx, tx, "retro-held-entered", run)
+		if err != nil {
+			return nil, err
+		}
+		if !entered {
+			told = append(told, retroHeldCodes[0])
+		}
+	}
+	slices.Sort(told)
+	return told, nil
 }
 
 // subjectOf reads what the core reads of task, the task the event names: its pull request, the
