@@ -2,15 +2,16 @@ import Cores.Workflow.ProofsBase
 import Cores.Workflow.ProofsAttest
 
 /-!
-# What the settle of the attestations moves: `settle_moves`
+# What the settle of the attestations may move: `settle_moves_frame`
 
-`Proofs.lean` reads `settleAttestations`, the last act of every taken report, through `settle_moves`
+`Proofs.lean` reads `settleAttestations`, the last act of every taken report, through `settle_moves_frame`
 (INFRA-6532 R4): the settle keeps the keys, `movedAt` and every task's id, only adds effects, and
 leaves each task as it was, made done, or, where it waited for its attestation or implements
-nothing, held waiting for attestation or moved with an `end_step` or a `join` of its id.
+nothing, held waiting for attestation or moved with an `end_step` or a `join` of its id. What the rule makes the
+settle do, `settle_moves`, is in `SettleAttest.lean`.
 
 The settle finds a task by its id (`taskIndex` answers the first task of that id), so where two
-tasks share an id, one task's pass of the loop moves the other. `settle_moves` takes distinct ids;
+tasks share an id, one task's pass of the loop moves the other. `settle_moves_frame` takes distinct ids;
 `settle_moves_false_dup` is a plan with a shared id where the statement fails.
 -/
 
@@ -1057,12 +1058,12 @@ end SettleFrame
 
 open SettleFrame in
 /--
-INFRA-6532 R4, what the settle of the attestations moves. On a plan that does not attest, or a tree that lingers,
+INFRA-6532 R4, what the settle of the attestations may move. On a plan that does not attest, or a tree that lingers,
 it is nothing. Else it keeps the keys, `movedAt` and every task's id, only adds effects `m`, and leaves each task
 as it was, or made done with its wait cleared (Go's `finishAttested`, which reads no wait), or, only where the task
 waited for its attestation or implements nothing, waiting for its attestation, or ended (`end_step`) or asked to
-rejoin (`join`) by an effect of `m` that names it.
-
+rejoin (`join`) by an effect of `m` that names it. `settle_moves` in `SettleAttest.lean` adds what the rule makes it
+do.
 `hN` is the input State's distinct-task-ids contract. The runner loads `State.tasks` from the
 `plan_tasks` rows of `State.generation` only (`TestLoadOnlyIncludesTasksOfTheCurrentGeneration`,
 `infra-3570/co-composed` at `c693bf2499b7`); the State type alone does not enforce that.
@@ -1073,7 +1074,7 @@ task or role blocks (`packages/daemon/internal/plan/blocks.go:46-53,66-69`; test
 `(issue, generation, task)` (`packages/daemon/internal/store/migrations/20261117034837_issue_plans.up.sql:75-95`).
 The hypothesis is not implied by the Lean State type: `settle_moves_false_dup` shows why it is needed.
 -/
-theorem settle_moves (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
+theorem settle_moves_frame (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     let out := settleAttestations st
     ((st.s.attests = false ∨ st.s.lingers = true) → out = st) ∧
     out.s.applied = st.s.applied ∧ out.s.movedAt = st.s.movedAt ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
@@ -1089,8 +1090,8 @@ theorem settle_moves (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
   exact ⟨settle_idle st, ha, hm, hid, m, he, fun j => (hM j).stated⟩
 
 /--
-Without distinct ids the statement fails: in `dupCase` the second task's pass of the settle finds the first task by
-their shared id and moves it on. The first task implements and waited for nothing, and ends passed.
+Without distinct ids `settle_moves_frame`'s statement fails: in `dupCase` the second task's pass of the settle finds
+the first task by their shared id and moves it on. The first task implements and waited for nothing, and ends passed.
 -/
 theorem settle_moves_false_dup :
     ¬ ∀ st : Stepping,
@@ -1127,8 +1128,8 @@ theorem settle_moves_coverage :
       (fun f => f.kind == EffectEndStep && f.step.task == "x") = true := by
   decide
 
-/-- info: 'Workflow.settle_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_moves
+/-- info: 'Workflow.settle_moves_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settle_moves_frame
 
 /--
 info: 'Workflow.settle_moves_false_dup' depends on axioms: [propext, Classical.choice, Quot.sound]
