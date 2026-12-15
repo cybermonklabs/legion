@@ -111,8 +111,8 @@ func (e *RefusedError) Is(target error) bool {
 // code beside it: runtime.OutcomeAgentBusy where the code is shimwire.CodeSessionBusy, the agent
 // saying it is busy (each refusal that code covers); runtime.OutcomePromptRefused for any other
 // code; and runtime.OutcomeUnrecognised for a refusal with no code, which names nothing the daemon
-// can tell apart. It reads both refusal frames of a prompt, before its acknowledgement
-// (RefusedError) and after it (LateRefusal).
+// can tell apart. It reads both refusal frames of a prompt the stream passes on: one answering the
+// request that waits on it (RefusedError), and one a LateRefusal carries.
 //
 // The refusal's words are never read to decide. They are a sentence for a person, free to change
 // with any release of the agent, and an outcome read from them would fail without a sound when
@@ -203,10 +203,13 @@ type Conn struct {
 	// back (worker-rpc.ts:359-368). It is set by the reader when the answer is read, so it
 	// follows wire order rather than the order the waiting goroutine wakes in.
 	acked *ackedPrompt
-	// sent holds the request ids of the prompts this connection wrote. A prompt refusal naming one
-	// it did not write was replayed from the shim's backlog, answering a prompt an earlier
-	// connection sent (runtime.SendDelivery).
-	sent   map[string]struct{}
+	// sent holds the request id of each prompt this connection wrote, with whether its wait ran
+	// out with no answer (request, unansweredWait). A prompt refusal naming one it did not write was
+	// replayed from the shim's backlog, answering a prompt an earlier connection sent; one naming a
+	// prompt whose wait ran out answers that prompt after the daemon stopped waiting. Either, where
+	// its request id names a delivery (runtime.SendDelivery), is an unawaited LateRefusal of that
+	// delivery.
+	sent   map[string]bool
 	closed bool
 	done   chan struct{}
 	// workspaceUnread is the error of OMP's refusal of a workspace read on this connection: the
@@ -252,7 +255,7 @@ func newConn(nc net.Conn, token claim.Token, rpcTimeout time.Duration, log *slog
 		log:             log,
 		events:          events,
 		pending:         map[string]pendingRequest{},
-		sent:            map[string]struct{}{},
+		sent:            map[string]bool{},
 		done:            make(chan struct{}),
 		workspaceAsking: make(chan struct{}, 1),
 		negotiation:     make(chan struct{}, 1),
@@ -304,7 +307,7 @@ func (c *Conn) Prompt(ctx context.Context, send runtime.Send, message string) er
 	_, err := c.call(ctx, shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message}, send.ID, send.Delivery)
 	var written *writtenError
 	if errors.As(err, &written) {
-		if errors.Is(err, runtime.ErrNoAnswer) || errors.Is(err, context.DeadlineExceeded) {
+		if unansweredWait(err) {
 			return fmt.Errorf("%w: %w", runtime.ErrPromptUnanswered, err)
 		}
 		if errors.Is(err, ErrClosed) {
@@ -712,7 +715,8 @@ func (c *Conn) callWithin(ctx context.Context, frame shimwire.Frame, id, deliver
 // request: its wait for the writer, its write and its wait for the answer. That context is the
 // caller's, narrowed by bound where bound is above 0. A bound of 0 leaves the caller's context
 // alone. A wait for the answer that the context ends, and a close of the connection while that
-// wait runs, are both a *writtenError, since only then was the frame written whole.
+// wait runs, are both a *writtenError, since only then was the frame written whole; an answer the
+// reader took as the wait ended is still the answer (waitEnded).
 func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID string, bound time.Duration) (shimwire.Frame, error) {
 	if bound > 0 {
 		var cancel context.CancelFunc
@@ -727,7 +731,7 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID
 	}
 	c.pending[id] = pendingRequest{answer: answer, deliveryID: deliveryID}
 	if deliveryID != "" {
-		c.sent[id] = struct{}{}
+		c.sent[id] = false
 		// A new prompt supersedes the last one's claim to a late refusal (worker-rpc.ts:450).
 		c.acked = nil
 	}
@@ -754,8 +758,37 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID
 		}
 		return nil, &writtenError{fmt.Errorf("worker-stream: %s %s: %w before it was answered", c.claim, frame.FrameType(), ErrClosed)}
 	case <-ctx.Done():
-		return nil, &writtenError{fmt.Errorf("worker-stream: %s %s: %w", c.claim, frame.FrameType(), context.Cause(ctx))}
+		return c.waitEnded(frame, id, deliveryID, answer, context.Cause(ctx))
 	}
+}
+
+// waitEnded ends the wait of a written request whose context ended with cause. An answer the
+// reader already took off pending is the request's answer, since the reader hands every answer it
+// takes over (answer, answerShim): a success or a refusal that came as the wait ended is not lost.
+// Otherwise nothing waits on the request any more, and a prompt whose wait ran out
+// (unansweredWait) is marked, so that a refusal of it answers it as an unawaited LateRefusal
+// (answer).
+func (c *Conn) waitEnded(frame shimwire.Frame, id, deliveryID string, answer <-chan shimwire.Frame, cause error) (shimwire.Frame, error) {
+	c.mu.Lock()
+	_, waiting := c.pending[id]
+	if waiting {
+		delete(c.pending, id)
+		if deliveryID != "" && unansweredWait(cause) {
+			c.sent[id] = true
+		}
+	}
+	c.mu.Unlock()
+	if !waiting {
+		return <-answer, nil
+	}
+	return nil, &writtenError{fmt.Errorf("worker-stream: %s %s: %w", c.claim, frame.FrameType(), cause)}
+}
+
+// unansweredWait is whether err, the end of a written request's wait, is that wait running out:
+// the request's own bound (runtime.ErrNoAnswer) or its caller's deadline. A prompt's wait that
+// ends so is runtime.ErrPromptUnanswered (Prompt).
+func unansweredWait(err error) bool {
+	return errors.Is(err, runtime.ErrNoAnswer) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // writtenError marks a failure after a frame was written whole. The request's bound also covers
@@ -1015,17 +1048,18 @@ func (c *Conn) answerShim(id string, frame shimwire.Frame) {
 // answer routes a response to the request waiting on its id. One nobody is waiting on is either
 // a success for a request that gave up — the shim fans OMP's one answer out to every request id
 // of a retried delivery (worker-shim.ts:254-270), and a retry's earlier ids are long abandoned —
-// or a refusal. A refusal reverses the acknowledged prompt it names; one of a prompt this
-// connection never sent, replayed from the shim's backlog, is a replayed LateRefusal for the
-// delivery its request id names; any other is logged. The request id, the words and the code are
-// the far side's: each is cut before a line or an event reads it, the code once its outcome is
-// read whole (dispatch).
+// or a refusal. A refusal reverses the acknowledged prompt it names. One of a prompt this
+// connection never sent, replayed from the shim's backlog, or of a prompt it sent whose wait ran
+// out with no answer, whose request id names a delivery (runtime.SendDelivery), is an unawaited
+// LateRefusal for that delivery: it answers a send the daemon no longer waits on. Any other is
+// logged. The request id, the words and the code are the far side's: each is cut before a line or
+// an event reads it, the code once its outcome is read whole (dispatch).
 func (c *Conn) answer(response shimwire.Response) {
 	c.mu.Lock()
 	request, waiting := c.pending[response.ID]
-	_, sentHere := c.sent[response.ID]
+	ranOut, sentHere := c.sent[response.ID]
 	var late *ackedPrompt
-	var earlier string
+	var unawaited string
 	refusal := response.Command == shimwire.TypePrompt && !response.Success
 	switch {
 	case waiting:
@@ -1035,8 +1069,8 @@ func (c *Conn) answer(response shimwire.Response) {
 		}
 	case refusal && c.acked != nil && c.acked.requestID == response.ID:
 		late, c.acked = c.acked, nil
-	case refusal && !sentHere:
-		earlier = runtime.SendDelivery(response.ID)
+	case refusal && (!sentHere || ranOut):
+		unawaited = runtime.SendDelivery(response.ID)
 	}
 	c.mu.Unlock()
 
@@ -1049,12 +1083,12 @@ func (c *Conn) answer(response shimwire.Response) {
 			"claim", c.claim, "deliveryId", late.deliveryID, "error", reason}, paneuser.CutAttrs("code", response.Code)...)...)
 		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: late.deliveryID, SendID: late.requestID, Error: reason,
 			Outcome: c.promptRefusal(reason, response.Code), ConnSequence: c.seq})
-	case earlier != "":
-		reason, delivery := paneuser.CutText(response.Error), paneuser.CutText(earlier)
-		c.log.Warn("worker-stream: a refusal replayed from an earlier connection names its delivery", append([]any{
-			"claim", c.claim, "deliveryId", delivery, "error", reason}, paneuser.CutAttrs("code", response.Code)...)...)
+	case unawaited != "":
+		reason, delivery := paneuser.CutText(response.Error), paneuser.CutText(unawaited)
+		c.log.Warn("worker-stream: a refusal of an earlier connection's prompt, or of one whose wait ran out, names its delivery", append([]any{
+			"claim", c.claim, "deliveryId", delivery, "replayed", !sentHere, "error", reason}, paneuser.CutAttrs("code", response.Code)...)...)
 		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: delivery, SendID: paneuser.CutText(response.ID), Error: reason,
-			Outcome: c.promptRefusal(reason, response.Code), Replayed: true, ConnSequence: c.seq})
+			Outcome: c.promptRefusal(reason, response.Code), Unawaited: true, ConnSequence: c.seq})
 	case refusal:
 		c.log.Warn("worker-stream: refusal for a prompt request this connection is not waiting on", append([]any{
 			"claim", c.claim, "error", paneuser.CutText(response.Error)}, paneuser.CutAttrs("request", response.ID)...)...)

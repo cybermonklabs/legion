@@ -846,7 +846,7 @@ func consumeBridgeConsumerUntil(t *testing.T, h *harness, listener *stream.Liste
 		case stream.LateRefusal:
 			seen.lateRefusal = true
 			h.mustQuiet(StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, Error: ev.Error,
-				Outcome: ev.Outcome, Replayed: ev.Replayed, ConnSequence: ev.ConnSequence})
+				Outcome: ev.Outcome, Unawaited: ev.Unawaited, ConnSequence: ev.ConnSequence})
 		case stream.ToolStep:
 			if ev.Tool != boundary {
 				t.Fatalf("unexpected tool step %q, want %q", ev.Tool, boundary)

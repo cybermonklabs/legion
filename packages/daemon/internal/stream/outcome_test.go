@@ -127,7 +127,7 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 		replacement.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: "busy",
 			Code: shimwire.CodeSessionBusy})
 		want := LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, Error: "busy",
-			Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: replaced.Sequence()}
+			Outcome: runtime.OutcomeAgentBusy, Unawaited: true, ConnSequence: replaced.Sequence()}
 		if got := h.next(); got != want {
 			t.Fatalf("event = %#v, want %#v", got, want)
 		}

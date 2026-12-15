@@ -86,7 +86,7 @@ func TestAfterARestartTheMarkingPromptsRefusalStillClearsTheMark(t *testing.T) {
 	h.restart()
 	replacement := fake.NewConn()
 	h.conns.Register(testToken, replacement)
-	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID, Error: "the model provider refused the request", Replayed: true,
+	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID, Error: "the model provider refused the request", Unawaited: true,
 		ConnSequence: replacement.Sequence()})
 
 	if p := h.pending(); !p.DeliveredAt.IsZero() {
@@ -117,7 +117,7 @@ func TestAReplayedRefusalOnlyClearsTheMarkItsPromptSet(t *testing.T) {
 	waitFor(t, "the re-send", gated.entered)
 	// The backlog is read before the re-send is answered.
 	if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID,
-		Error: busyWords, Outcome: runtime.OutcomeAgentBusy, Replayed: true,
+		Error: busyWords, Outcome: runtime.OutcomeAgentBusy, Unawaited: true,
 		ConnSequence: gated.Sequence()}); err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestAReplayedCopyOfAnAnsweredRefusalChargesNothing(t *testing.T) {
 	}
 	charged := h.claim().Budgets
 
-	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID, Error: "the model provider refused the request", Replayed: true,
+	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID, Error: "the model provider refused the request", Unawaited: true,
 		ConnSequence: h.conn.Sequence()})
 
 	if got := h.claim().Budgets; got != charged {
@@ -181,7 +181,7 @@ func TestAReplayedRefusalOfTheReSentDeliveryLeavesTheEarlierMark(t *testing.T) {
 
 	next := fake.NewConn()
 	h.conns.Register(testToken, next)
-	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: resent.DeliveryID, Error: "Agent is busy", Replayed: true,
+	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: resent.DeliveryID, Error: "Agent is busy", Unawaited: true,
 		ConnSequence: next.Sequence()})
 
 	if p := h.pending(); p.DeliveredAt.IsZero() || p.MarkedBy != first.DeliveryID {
@@ -255,7 +255,7 @@ func TestAReplayedRefusalTakesBackATaskAForeignTurnConfirmed(t *testing.T) {
 			charged := h.claim().Budgets
 			sent := len(conn.Prompts())
 
-			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: id, Error: busy, Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: conn.Sequence()})
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: id, Error: busy, Outcome: runtime.OutcomeAgentBusy, Unawaited: true, ConnSequence: conn.Sequence()})
 			if p := h.pending(); !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 				t.Fatalf("pending after the replayed refusal = %+v, want it taken back unread", p)
 			}
@@ -281,9 +281,9 @@ func TestAReplayedRefusalTakesBackATaskAForeignTurnConfirmed(t *testing.T) {
 // end the daemon.
 func TestARefusalOfATaskRetiredUnderItHasNothingToDo(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		replayed bool
-		hold     func(h *harness, failure error) string
+		name      string
+		unawaited bool
+		hold      func(h *harness, failure error) string
 	}{
 		{name: "suspended", hold: func(h *harness, failure error) string {
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
@@ -292,7 +292,7 @@ func TestARefusalOfATaskRetiredUnderItHasNothingToDo(t *testing.T) {
 			_ = h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
 			return id
 		}},
-		{name: "suspended, replayed", replayed: true, hold: func(h *harness, failure error) string {
+		{name: "suspended, replayed", unawaited: true, hold: func(h *harness, failure error) string {
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
 			id := h.pending().ID
 			h.store.fail("RetireDelivery", failure)
@@ -324,7 +324,7 @@ func TestARefusalOfATaskRetiredUnderItHasNothingToDo(t *testing.T) {
 					h.advance(testProbe)
 				}
 
-				h.must(StreamLateRefusal{Claim: testToken, DeliveryID: id, Error: "the model provider refused the request", Replayed: tc.replayed})
+				h.must(StreamLateRefusal{Claim: testToken, DeliveryID: id, Error: "the model provider refused the request", Unawaited: tc.unawaited})
 
 				if p := h.claim().Pending; p != nil {
 					t.Fatalf("pending after the refusal = %+v, want the task retired", p)
@@ -382,7 +382,7 @@ func TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask(t *testing
 				t.Fatalf("pending once the turn started = %+v, want %s confirmed under %s's mark", p, resent, marking)
 			}
 
-			if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: testToken, DeliveryID: resent, Error: "Agent is busy", Replayed: true,
+			if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: testToken, DeliveryID: resent, Error: "Agent is busy", Unawaited: true,
 				ConnSequence: gated.Sequence()}); err != nil {
 				t.Fatal(err)
 			}
@@ -433,7 +433,7 @@ func TestAReplayedRefusalLeavesTheReSendUnderItsIdUnanswered(t *testing.T) {
 		t.Fatalf("pending once the turn started = %+v, want %s confirmed by it: this test proves nothing", p, first)
 	}
 
-	handle(StreamLateRefusal{Claim: testToken, DeliveryID: first, Error: busyWords, Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: gated.Sequence()})
+	handle(StreamLateRefusal{Claim: testToken, DeliveryID: first, Error: busyWords, Outcome: runtime.OutcomeAgentBusy, Unawaited: true, ConnSequence: gated.Sequence()})
 	handle(StreamTurnEnd{Claim: testToken})
 	if c := h.claim(); c.Pending == nil || c.Pending.ID != first || c.ServingGeneration == 7 {
 		t.Fatalf("after the turn's end, read before the re-send's acknowledgement: pending %+v serving %d, want %s kept for the re-send's answer: the replayed refusal answered the earlier connection's prompt", c.Pending, c.ServingGeneration, first)
@@ -502,7 +502,7 @@ func TestAReplayedRefusalLeavesATaskThisConnectionReSent(t *testing.T) {
 			if ack == "after another connection's hello and the refusal" {
 				replay(StreamHello{Claim: testToken, Generation: h.generation()})
 			}
-			replay(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: gated.Sequence()})
+			replay(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Unawaited: true, ConnSequence: gated.Sequence()})
 			if strings.HasPrefix(ack, "after") {
 				acknowledge()
 			}
@@ -681,7 +681,7 @@ func TestAReplayedRefusalOfAnUnconfirmedTaskKeepsItsWait(t *testing.T) {
 			}
 			replacement.SetStreaming(tc.streaming)
 
-			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: tc.refusal, Outcome: tc.outcome, Replayed: true,
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: tc.refusal, Outcome: tc.outcome, Unawaited: true,
 				ConnSequence: replacement.Sequence()})
 			if p := h.pending(); p.ID != d || !p.DeliveredAt.IsZero() || h.claim().Budgets != charged {
 				t.Fatalf("after the replayed refusal: pending %+v budgets %+v, want %s kept, its mark cleared, nothing charged",
@@ -709,7 +709,7 @@ func TestAReplayedRefusalOfAnotherDeliveryLeavesAConfirmedTask(t *testing.T) {
 		t.Fatalf("pending before the refusal = %+v, want it confirmed by the running turn", before)
 	}
 
-	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: "delivery-elsewhere", Error: "refused", Replayed: true, ConnSequence: replacement.Sequence()})
+	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: "delivery-elsewhere", Error: "refused", Unawaited: true, ConnSequence: replacement.Sequence()})
 	if p := h.pending(); p.ID != before.ID || !p.ConfirmedAt.Equal(before.ConfirmedAt) || !p.DeliveredAt.Equal(before.DeliveredAt) {
 		t.Fatalf("pending after the refusal = %+v, want it untouched: %+v", p, before)
 	}
@@ -758,7 +758,7 @@ func TestAReplayedRefusalLeavesATaskItsConnectionSentBeforeItsHello(t *testing.T
 			handle(StreamTurnStart{Claim: testToken}) // the agent's own turn, replayed
 			replacement.release <- struct{}{}
 			h.m.Wait()
-			handle(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: replacement.Sequence()})
+			handle(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Unawaited: true, ConnSequence: replacement.Sequence()})
 
 			replacement.Conn.FailPrompt(busyRefusal())
 			go func() {
@@ -808,7 +808,7 @@ func TestARefusalWhoseWriteFailedIsWrittenBeforeARestartReadsIt(t *testing.T) {
 		h.must(StreamTurnStart{Claim: testToken})
 		replacement := reconnect(h, true)
 		h.store.fail("PutDelivery", errBoom)
-		_ = h.handle(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: replacement.Sequence()})
+		_ = h.handle(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Unawaited: true, ConnSequence: replacement.Sequence()})
 		h.store.fail("PutDelivery", nil)
 		h.observe(runtime.Alive)
 
@@ -825,7 +825,7 @@ func TestARefusalWhoseWriteFailedIsWrittenBeforeARestartReadsIt(t *testing.T) {
 		d := h.wantPrompts(1)[0].DeliveryID
 		replacement := reconnect(h, false)
 		h.store.fail("PutDelivery", errBoom)
-		_ = h.handle(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: replacement.Sequence()})
+		_ = h.handle(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Unawaited: true, ConnSequence: replacement.Sequence()})
 		h.store.fail("PutDelivery", nil)
 		h.observe(runtime.Alive)
 
@@ -889,7 +889,7 @@ func TestAReplayedRefusalLeavesATaskANewerConnectionReSent(t *testing.T) {
 			if ack == "between the start and the refusal" {
 				acknowledge()
 			}
-			handle(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: backlog.Sequence()})
+			handle(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Unawaited: true, ConnSequence: backlog.Sequence()})
 			if ack == "after the refusal" {
 				acknowledge()
 			}
@@ -946,7 +946,7 @@ func TestAFailedConfirmIsWrittenAgainWholeBeforeARestartReadsIt(t *testing.T) {
 			if !foreign {
 				return
 			}
-			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: replacement.Sequence()})
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Unawaited: true, ConnSequence: replacement.Sequence()})
 			if p := h.pending(); !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 				t.Fatalf("pending after the replayed refusal = %+v, want it taken back unread", p)
 			}

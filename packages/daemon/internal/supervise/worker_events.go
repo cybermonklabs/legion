@@ -197,13 +197,14 @@ func (m *Machine) recordPromptConfirmed(ctx context.Context, deliveryID, sendID 
 
 // recordPromptRefused records the worker refusing a send, under the id of the send the refusal
 // names, whatever the machine then does with it: one of the pending delivery, of an earlier one
-// still outstanding after a re-queue, of a send the machine forgot, or of a send an earlier
-// connection made, which the shim replays from its backlog.
+// still outstanding after a re-queue, of a send the machine forgot, of a send an earlier
+// connection made, which the shim replays from its backlog, or of a send whose wait ran out, which
+// the connection that sent it passes on after that wait ended (StreamLateRefusal.Unawaited).
 //
 // A send this machine remembers (Machine.sends) and the worker acknowledged is refused after
-// acceptance. A refusal of a written but unanswered send, including a replay, also names that send.
-// A replayed refusal of a send answered otherwise records nothing: it may be the answer fanned out
-// to a send the shim held.
+// acceptance. A refusal of a written but unanswered send, including an unawaited one, also names
+// that send. An unawaited refusal of a send answered otherwise records nothing: it may be the
+// answer fanned out to a send the shim held.
 // A refusal of a send this machine holds no record of (an earlier daemon's, or one older than
 // maxRecordedSends) is recorded as that send's result, `refused`: this machine has no record of it
 // being accepted, so it cannot say the worker took it first. A second refusal of one send records
@@ -217,7 +218,7 @@ func (m *Machine) recordPromptRefused(ctx context.Context, r StreamLateRefusal) 
 	if at := m.sendAt(r.SendID); at >= 0 {
 		send, known = m.sends[at], true
 	}
-	if send.refused || (r.Replayed && send.answered && !send.accepted && !send.unansweredWritten) || send.session == "" {
+	if send.refused || (r.Unawaited && send.answered && !send.accepted && !send.unansweredWritten) || send.session == "" {
 		return
 	}
 	event := WorkerEvent{Kind: WorkerEventPromptRefused, Issue: m.claim.Issue, Role: string(m.claim.Role),

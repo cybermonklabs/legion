@@ -219,6 +219,7 @@ go_test(
         "turnlog_test.go",
         "turnlogforeign_test.go",
         "turnoutcome_test.go",
+        "unawaited_refusal_test.go",
         "unpromptedturn_test.go",
         "view_test.go",
         "wake_cause_test.go",

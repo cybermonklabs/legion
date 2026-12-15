@@ -40,7 +40,7 @@ func TestClosedSendCanBeConfirmedOrRefused(t *testing.T) {
 			if scenario == "replayed refusal" {
 				shim.AgentFrame(shimwire.Response{ID: first.SendID, Command: shimwire.TypePrompt, Success: false})
 				r := sendRefusal(h, first, runtime.OutcomeAgentBusy, h.conn.Sequence()+1)
-				r.Replayed = true
+				r.Unawaited = true
 				h.must(r)
 				if got := sendReading(events(), first.SendID); got != readNotDelivered {
 					t.Fatalf("refused closed send reads %q, want not delivered: %v", got, factsOf(events(), first.SendID))

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 // The rows of this file are one boundary: a prompt of the claim's task and its turn around a
@@ -232,6 +233,69 @@ func TestAPromptHeldPastItsWaitWhoseTurnNeverStartsGoesAgainUncharged(t *testing
 	prompts := gated.Prompts()
 	if len(prompts) != 2 || prompts[1].DeliveryID != sent {
 		t.Fatalf("the prompts are %+v, want the task and then the task again under %s", prompts, sent)
+	}
+}
+
+// The same held send, and once the compaction is over Oh My Pi takes the prompt it parked and
+// refuses it. The refusal reaches the machine as an unawaited one, on the connection that sent the
+// prompt or replayed on a later one, and it is the agent's refusal of the task's prompt
+// (namesHeldPrompt, lateRefused): the held entry goes and the task is taken back unread at once,
+// under a new id, not left to the wait for the held prompt's turn. A busy answer records the claim
+// working, charged nothing, and the end of that turn sends the task again; any other refusal is
+// charged as a refused prompt. Dropped as stale, as it was on both paths, the refusal changed
+// nothing, and the wait for the turn sent the task again under the refused prompt's id.
+func TestARefusalOfThePromptTheHandoffHeldTakesTheTaskBackAtOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		outcome runtime.Outcome
+		// later is how many connections after the send's own the refusal arrives on.
+		later uint64
+	}{
+		{name: "busy, on the connection that sent it", outcome: runtime.OutcomeAgentBusy},
+		{name: "busy, replayed on a later connection", outcome: runtime.OutcomeAgentBusy, later: 1},
+		{name: "refused, on the connection that sent it", outcome: runtime.OutcomePromptRefused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			gated, sent, release, compacted := takeCompactionWithSendInFlight(t, h, unansweredPrompt)
+			sendRunsOutUnderTheHandoff(t, h, gated, sent)
+			release()
+			if err := <-compacted; err != nil {
+				t.Fatalf("compact: %v", err)
+			}
+			h.m.Wait()
+			before := h.claim().Budgets
+
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: sent, SendID: gated.lastSend().ID, Error: "refused",
+				Outcome: tc.outcome, Unawaited: true, ConnSequence: gated.Sequence() + tc.later})
+			h.m.Wait()
+
+			c := h.claim()
+			if c.Pending == nil || c.Pending.ID == sent || !c.Pending.DeliveredAt.IsZero() {
+				t.Fatalf("after the refusal the claim holds %+v, want the task taken back unread under a new id", c.Pending)
+			}
+			busy := tc.outcome == runtime.OutcomeAgentBusy
+			if charged := c.Budgets != before; charged == busy {
+				t.Fatalf("budgets %+v after the refusal, were %+v; want a charge only for a refusal that is not busy", c.Budgets, before)
+			}
+			if busy {
+				if got := h.state(); got != StateWorking {
+					t.Fatalf("the claim is %s after the busy refusal, want working for the turn the agent is in", got)
+				}
+				h.must(StreamTurnEnd{Claim: testToken})
+				h.m.Wait()
+				if prompts := gated.Prompts(); len(prompts) != 2 || prompts[1].DeliveryID != c.Pending.ID {
+					t.Fatalf("the prompts are %+v, want the task and, at the turn's end, the task again under %s", prompts, c.Pending.ID)
+				}
+			}
+			// The wait for the held prompt's turn is over: running it out sends nothing under the
+			// refused prompt's id.
+			h.advance(2 * testRPC)
+			h.m.Wait()
+			if prompts := gated.Prompts(); slices.ContainsFunc(prompts[1:], func(p fake.Prompt) bool { return p.DeliveryID == sent }) {
+				t.Fatalf("the prompts are %+v, want none after the first under the refused prompt's id %s", prompts, sent)
+			}
+		})
 	}
 }
 

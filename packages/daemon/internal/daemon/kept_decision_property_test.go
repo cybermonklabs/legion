@@ -3234,7 +3234,7 @@ func (r *keptRun) lateRefusalAfterAConfirmation(tree *keptTree) {
 	// connection's (supervise's sentThrough).
 	r.sup.deps.Conns.(*fake.Conns).Register(tree.token, tree.conn)
 	r.handle(machine, supervise.StreamLateRefusal{Claim: tree.token, DeliveryID: sent, Error: keptBusy.reason,
-		Outcome: keptBusy.RefusalOutcome(), Replayed: true, ConnSequence: tree.conn.Sequence()})
+		Outcome: keptBusy.RefusalOutcome(), Unawaited: true, ConnSequence: tree.conn.Sequence()})
 	r.waitMachines()
 	r.noteTakeBack(tree, sent)
 	// The turn the agent was in ends, and its end sends the task again.

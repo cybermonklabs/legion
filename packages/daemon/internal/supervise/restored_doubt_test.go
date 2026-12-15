@@ -657,7 +657,7 @@ func TestATakeBackClearsAStoredResult(t *testing.T) {
 	// the task was not its own.
 	h.conns.Register(h.token, h.conn)
 	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
-	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: first, Error: busyWords, Outcome: runtime.OutcomeAgentBusy, Replayed: true,
+	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: first, Error: busyWords, Outcome: runtime.OutcomeAgentBusy, Unawaited: true,
 		ConnSequence: h.conn.Sequence()})
 	taken := h.store.load(h.token).Pending
 	if taken == nil || taken.ID == first || !taken.ConfirmedAt.IsZero() || taken.Ran {
@@ -1210,7 +1210,7 @@ func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T)
 			h.must(StreamHello{Claim: h.token, Generation: h.generation()})
 			refuseTheTakeBack(h, s, doubt, func() error {
 				return h.handle(StreamLateRefusal{Claim: h.token, DeliveryID: doubt, Error: busyWords, Outcome: runtime.OutcomeAgentBusy,
-					Replayed: true, ConnSequence: h.conn.Sequence()})
+					Unawaited: true, ConnSequence: h.conn.Sequence()})
 			})
 			return h, doubt
 		}},

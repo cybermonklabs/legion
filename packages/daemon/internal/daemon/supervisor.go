@@ -849,7 +849,7 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 			TurnSequence: ev.TurnSequence}, nil
 	case stream.LateRefusal:
 		return supervise.StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, SendID: ev.SendID, Error: ev.Error, Outcome: ev.Outcome,
-			Replayed: ev.Replayed, ConnSequence: ev.ConnSequence}, nil
+			Unawaited: ev.Unawaited, ConnSequence: ev.ConnSequence}, nil
 	case stream.Answered:
 		return supervise.StreamAnswered{Claim: ev.Claim, Model: shimwire.ModelName(ev.Provider, ev.Model), Generation: ev.Generation}, nil
 	case stream.Closed:

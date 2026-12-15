@@ -554,7 +554,7 @@ func TestARefusalReadTwiceIsRecordedOnce(t *testing.T) {
 	h.m.Wait()
 	h.must(sendRefusal(h, sent, runtime.OutcomeAgentBusy, h.conn.Sequence()))
 	replayed := sendRefusal(h, sent, runtime.OutcomeAgentBusy, h.conn.Sequence()+1)
-	replayed.Replayed = true
+	replayed.Unawaited = true
 	h.must(replayed)
 	h.m.Wait()
 	if facts, want := factsOf(events(), sent.SendID), []string{"prompt:operator task", "prompt_result:sent", "prompt_refused:agent_busy"}; !slices.Equal(facts, want) {
@@ -611,7 +611,7 @@ func TestAReplayedRefusalOfAnEarlierSendLeavesTheReSendDelivered(t *testing.T) {
 		t.Fatalf("the restart re-sent %s, want %s: this test proves nothing", resend.Delivery, first.DeliveryID)
 	}
 	replayed := sendRefusal(h, first, runtime.OutcomeAgentBusy, gated.Sequence())
-	replayed.Replayed = true
+	replayed.Unawaited = true
 	if err := h.m.Handle(h.ctx, replayed); err != nil {
 		t.Fatal(err)
 	}
@@ -652,7 +652,7 @@ func TestAReplayedCopyOfAnOutrightRefusalRecordsNoRefusal(t *testing.T) {
 		t.Fatalf("the re-send went under %s, want the lost send's %s: this test proves nothing", second.DeliveryID, first.DeliveryID)
 	}
 	replayed := sendRefusal(h, first, runtime.OutcomeUnrecognised, h.conn.Sequence())
-	replayed.Replayed = true
+	replayed.Unawaited = true
 	h.must(replayed)
 	h.m.Wait()
 	for _, event := range events() {
@@ -691,7 +691,7 @@ func TestAReplayedRefusalLeavesTheReSendDeliveredInEitherOrder(t *testing.T) {
 				t.Fatal(err)
 			}
 			replayed := sendRefusal(h, first, runtime.OutcomeAgentBusy, gated.Sequence())
-			replayed.Replayed = true
+			replayed.Unawaited = true
 			if refusalFirst {
 				if err := h.m.Handle(h.ctx, replayed); err != nil {
 					t.Fatal(err)
@@ -1013,31 +1013,47 @@ func TestALaneWriteTheDaemonsStopCutShortIsLoggedAtInfo(t *testing.T) {
 	}
 }
 
-// A send whose wait ran out was never answered, so a refusal of it the shim replays on a later
-// connection is its answer: it is recorded under the send, which reads not delivered.
-func TestAReplayedRefusalOfASendWhoseWaitRanOutIsRecorded(t *testing.T) {
-	h := newBareHarness(t)
-	events := workerFacts(h)
-	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	h.start(c)
-	h.reach(StateReady)
-	h.conn.FailPrompt(fmt.Errorf("%w: %w", runtime.ErrPromptUnanswered, runtime.ErrNoAnswer))
-	h.must(RequestDeliver{Claim: h.token, Task: "the task", Generation: 7})
-	sent := h.wantPrompts(1)[0]
-	h.m.Wait()
-	replayed := sendRefusal(h, sent, runtime.OutcomeAgentBusy, h.conn.Sequence()+1)
-	replayed.Replayed = true
-	h.must(replayed)
-	h.m.Wait()
-	got := events()
-	if facts, want := factsOf(got, sent.SendID), []string{"prompt:implementer start", "prompt_result:timeout", "prompt_refused:agent_busy"}; !slices.Equal(facts, want) {
-		t.Fatalf("facts of the send whose wait ran out = %v, want %v", facts, want)
-	}
-	if r := sendReading(got, sent.SendID); r != readNotDelivered {
-		t.Fatalf("the send reads %q, want %q", r, readNotDelivered)
+// A send whose wait ran out was never answered, so a refusal of it is its answer, whether the shim
+// replays it on a later connection or the connection that sent the send passes it on after that
+// wait ended (StreamLateRefusal.Unawaited): it is recorded under the send, which reads not
+// delivered. The rows differ only in the connection the refusal arrived on (ConnSequence), which
+// the record does not read, so both reach the same code; the stream's passing on of a refusal on
+// the connection that sent the send is tested end to end in
+// TestARefusalOnTheConnectionOfASendWhoseWaitRanOutIsRecorded.
+func TestAnUnawaitedRefusalOfASendWhoseWaitRanOutIsRecorded(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// later is how many connections after the send's own the refusal arrives on.
+		later uint64
+	}{
+		{name: "on the connection that sent it"},
+		{name: "replayed on a later connection", later: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			events := workerFacts(h)
+			c := queuedClaim()
+			if err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			h.reach(StateReady)
+			h.conn.FailPrompt(fmt.Errorf("%w: %w", runtime.ErrPromptUnanswered, runtime.ErrNoAnswer))
+			h.must(RequestDeliver{Claim: h.token, Task: "the task", Generation: 7})
+			sent := h.wantPrompts(1)[0]
+			h.m.Wait()
+			refusal := sendRefusal(h, sent, runtime.OutcomeAgentBusy, h.conn.Sequence()+tc.later)
+			refusal.Unawaited = true
+			h.must(refusal)
+			h.m.Wait()
+			got := events()
+			if facts, want := factsOf(got, sent.SendID), []string{"prompt:implementer start", "prompt_result:timeout", "prompt_refused:agent_busy"}; !slices.Equal(facts, want) {
+				t.Fatalf("facts of the send whose wait ran out = %v, want %v", facts, want)
+			}
+			if r := sendReading(got, sent.SendID); r != readNotDelivered {
+				t.Fatalf("the send reads %q, want %q", r, readNotDelivered)
+			}
+		})
 	}
 }
 
@@ -1082,7 +1098,7 @@ func TestARefusalOfASendThisDaemonNeverMadeIsItsResult(t *testing.T) {
 	h.m.Wait()
 	earlier := fake.Prompt{DeliveryID: sent.DeliveryID, SendID: sent.DeliveryID + runtime.SendSeparator + "ANEARLIERDAEMONSSEND"}
 	replayed := sendRefusal(h, earlier, runtime.OutcomeUnrecognised, h.conn.Sequence())
-	replayed.Replayed = true
+	replayed.Unawaited = true
 	h.must(replayed)
 	h.m.Wait()
 	got := events()

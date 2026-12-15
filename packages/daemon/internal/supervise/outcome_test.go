@@ -199,7 +199,7 @@ func TestABusyAnswerOnEachPromptPathKeepsTheClaimAndTheTaskWaitsUnread(t *testin
 			// The shim replays what Oh My Pi answered an earlier send of this same task: it is
 			// in a turn of its own. The wait for this send's turn is still armed, and runs out.
 			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: h.pending().ID, Error: busyWords,
-				Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: h.conn.Sequence()})
+				Outcome: runtime.OutcomeAgentBusy, Unawaited: true, ConnSequence: h.conn.Sequence()})
 			h.advance(2 * testRPC)
 		}},
 	} {

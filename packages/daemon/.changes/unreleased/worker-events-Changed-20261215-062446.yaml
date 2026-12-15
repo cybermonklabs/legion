@@ -1,0 +1,15 @@
+kind: Changed
+body: >-
+  A worker's refusal of a prompt whose wait ran out with no answer, on the connection that sent it,
+  now reaches the daemon's supervisor as an answer to that send, as a refusal the shim replays on a
+  later connection already did: it is recorded under the send, and clears the task's read mark
+  where an acknowledgement under the same delivery set it. Before, the stream logged it as
+  "worker-stream: refusal for a prompt request this connection is not waiting on" and dropped it.
+  The stream now logs both kinds under one line, "worker-stream: a refusal of an earlier
+  connection's prompt, or of one whose wait ran out, names its delivery", whose `replayed` field
+  says which; it replaces "worker-stream: a refusal replayed from an earlier connection names its
+  delivery". The supervisor's line "supervise: a refused prompt had marked the task as read; the
+  mark is cleared" names the kind in an `unawaited` field, which replaces its `replayed` field.
+time: 2026-12-15T06:24:46Z
+custom:
+    Issue: worker-events

@@ -3609,6 +3609,16 @@ func (m *Machine) heldPrompt() (string, bool) {
 	return m.outstanding[at].id, true
 }
 
+// namesHeldPrompt is whether r names the task's held prompt (heldPrompt): Oh My Pi took the prompt
+// it parked behind the handoff and refused it, so that prompt ran no turn. Its refusal is the
+// agent's answer to a prompt of the task, read as one after its acknowledgement is (lateRefused),
+// and not an earlier send's (refusedElsewhere); the shim forwards one send of a delivery and
+// answers each later one itself, so the delivery id names the prompt whichever send it carries.
+func (m *Machine) namesHeldPrompt(r StreamLateRefusal) bool {
+	id, held := m.heldPrompt()
+	return held && r.DeliveryID == id
+}
+
 // forgetOutstanding ends the wait for every prompt of the pending task at once
 // (Machine.outstanding): a turn's result, the sweep's answer that the agent is in no prompt, a
 // let-go, a take-back of a task whose turn its process can no longer finish, and a retirement

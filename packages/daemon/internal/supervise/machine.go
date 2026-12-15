@@ -4387,13 +4387,15 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		}
 	case StreamLateRefusal:
 		// A refusal naming the prompt that set the mark always reaches the table. One naming the
-		// pending id, or a prompt of the pending task still outstanding, does when its connection
-		// sent that prompt, or when it takes back a task a turn not its own confirmed
-		// (takesBackConfirmed): a replayed refusal answers an earlier send, and the pending id may be
-		// the one its connection re-sent.
+		// pending id, or a prompt of the pending task still outstanding, does when it is no unawaited
+		// refusal (it answers its connection's acknowledged prompt), when it names the task's held
+		// prompt (namesHeldPrompt: Oh My Pi took the prompt it parked behind the handoff and refused
+		// it, which nothing else the machine waits on answers), or when it takes back a task a turn
+		// not its own confirmed (takesBackConfirmed): an unawaited refusal answers an earlier send,
+		// and the pending id may be the one its connection re-sent.
 		named := pending != nil && pending.MarkedBy == ev.DeliveryID
-		pendingNamed := pending != nil && (pending.ID == ev.DeliveryID || m.outstandingPrompt(ev.DeliveryID)) && !ev.Replayed
-		if pending == nil || !(named || pendingNamed || m.takesBackConfirmed(ev)) {
+		pendingNamed := pending != nil && (pending.ID == ev.DeliveryID || m.outstandingPrompt(ev.DeliveryID)) && !ev.Unawaited
+		if pending == nil || !(named || pendingNamed || m.namesHeldPrompt(ev) || m.takesBackConfirmed(ev)) {
 			m.dropStale("StreamLateRefusal", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}
