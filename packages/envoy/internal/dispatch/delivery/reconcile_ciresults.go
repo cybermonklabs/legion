@@ -64,9 +64,10 @@ const CIResultsReadsPerPass = 100
 // pass, one part in CIResultsShare: its bound, ReconcileInterval/CIResultsShare, a minute of the
 // five-minute interval (repairCIResultsRuns). The steps a backlog can make long run after the
 // repair, so their backlog never keeps an owed run from being read, and the bound keeps the repair
-// from holding those steps back by more than that minute. The rows the repair leaves at its bound
-// stay owed for the next pass. At its pace (ciResultsPace) a minute holds at most about 120 of its
-// calls of GitHub.
+// from holding those steps back by more than that minute. A row whose read or listing the bound
+// cuts is owed again after the backoff of a failed one, so the next pass begins at the row after
+// it, and the rows the repair did not reach stay owed as they were. At its pace (ciResultsPace) a
+// minute holds at most about 120 of its calls of GitHub.
 const CIResultsShare = 5
 
 // ciResultsPace is the pause the repair leaves between two of its calls of GitHub (paceCIResults),
@@ -93,9 +94,10 @@ var (
 // these. failed counts the runs whose read failed and those whose record of a read or projects the
 // repair could not ask Postgres for, capped the runs it left unread once it had read
 // CIResultsReadsPerPass, unowned the rows of a repository no project defaults to any more, which it
-// deletes unread, and expired the rows it dropped past CIResultsReportReach.
+// deletes unread, cut the row whose read or listing the repair's bound cut short, owed again after
+// its backoff, and expired the rows it dropped past CIResultsReportReach.
 type ciResultsCounts struct {
-	calls, pages, listed, read, recorded, refused, pending, superseded, failed, capped, unowned, expired int
+	calls, pages, listed, read, recorded, refused, pending, superseded, failed, capped, unowned, cut, expired int
 }
 
 // runRead is what readRun made of one run.
@@ -112,17 +114,21 @@ const (
 	// runLeft: the repair read nothing of the run: the cap, or Postgres not answering whether its
 	// read is recorded.
 	runLeft
-	// runStopped: the repair ends at the run: its context ended, or a rate limit.
+	// runStopped: the repair ends at the run: a rate limit, or its context ended before the read
+	// began.
 	runStopped
+	// runCut: the end of the repair's context cut the read short. The repair ends there, and the
+	// row that owes the read is owed again as a failed read's is.
+	runCut
 )
 
 // repairCIResultsRuns reads the CI-results runs failed reads left owed (readOwedCIResults), as of
 // now, under a bound of its own, and logs one INFO line of what it did: how many rows were owed as
 // it began and how many remain as it ends, what it dropped as expired, the pages it asked GitHub
 // for, the runs it listed, read, recorded, refused, found pending, found superseded, failed on and
-// left to the cap, the rows of a repository no project defaults to, whether a rate limit ended it,
-// with where, and whether its bound had passed when it ended. With no GitHub App there is no
-// reader, and it does nothing.
+// left to the cap, the rows of a repository no project defaults to, the row whose read or listing
+// its end cut short, whether a rate limit ended it, with where, and whether its bound had passed
+// when it ended. With no GitHub App there is no reader, and it does nothing.
 //
 // It runs once in each pass, after the head pass, the prune of applied deliveries and the close
 // step, and before the pass reads its delivery settings (runOnce): an owed run is a project's
@@ -153,7 +159,7 @@ func (r *Reconcile) repairCIResultsRuns(ctx context.Context, now time.Time) {
 	attrs := []any{
 		"owed", owed, "remain", countOwedCIResults(pass, r.pool), "expired", c.expired, "pages", c.pages, "listed", c.listed,
 		"read", c.read, "recorded", c.recorded, "refused", c.refused, "pending", c.pending, "superseded", c.superseded,
-		"failed", c.failed, "capped", c.capped, "unowned", c.unowned, "rate_limited", limit != nil,
+		"failed", c.failed, "capped", c.capped, "unowned", c.unowned, "cut", c.cut, "rate_limited", limit != nil,
 		"bound_reached", ctx.Err() != nil && pass.Err() == nil,
 	}
 	if limit != nil {
@@ -169,9 +175,11 @@ func (r *Reconcile) repairCIResultsRuns(ctx context.Context, now time.Time) {
 // projects default to, naming them.
 //
 // The end of its context, the pass's under the repair's bound (repairCIResultsRuns), ends it where
-// it stands. A rate limit, one GitHub answers or one the shared ledger holds, which the client
-// refuses the request with (githubapp's Limits), ends it at the listing or the run it reached, and
-// it answers that limit, with where. Each row it did not reach stays owed as it was.
+// it stands: a read or a listing it cuts short is owed again after the backoff of a failed one, so
+// the next pass begins at the row after it. A rate limit, one GitHub answers or one the shared
+// ledger holds, which the client refuses the request with (githubapp's Limits), ends it at the
+// listing or the run it reached, and it answers that limit, with where; that row stays owed as it
+// was, since the limit holds every row alike. Each row it did not reach stays owed as it was.
 func (r *Reconcile) readOwedCIResults(ctx context.Context, c *ciResultsCounts, now time.Time) (*githubapp.RateLimitError, string) {
 	r.dropExpired(ctx, c, now)
 	projects := map[string]string{}
@@ -224,7 +232,9 @@ func (r *Reconcile) projectOf(ctx context.Context, projects map[string]string, r
 // due first, for its repository's project (projectOf). A read recorded or refused, before or by
 // this one, deletes the run's row, as does a later attempt GitHub names its latest, and a
 // repository no project defaults to any more. A read that is pending or fails keeps the row for a
-// read ciResultsOwedBackoff later. ended reports that the repair ends here (readRun's runStopped).
+// read ciResultsOwedBackoff later, and so does a read the end of the repair's context cut short,
+// so the next pass begins at the row after it. ended reports that the repair ends here (readRun's
+// runStopped and runCut).
 func (r *Reconcile) readOwedRuns(ctx context.Context, c *ciResultsCounts, projects map[string]string, now time.Time) (limit *githubapp.RateLimitError, where string, ended bool) {
 	owed, err := owedCIResultsRuns(ctx, r.pool, now, CIResultsReadsPerPass)
 	if err != nil {
@@ -259,11 +269,16 @@ func (r *Reconcile) readOwedRuns(ctx context.Context, c *ciResultsCounts, projec
 			continue
 		case runSuperseded:
 			c.superseded++
+		case runCut:
+			c.cut++
 		}
-		if err := settleOwedCIResultsRun(ctx, r.pool, run, outcome == runAgain, now); err != nil && ctx.Err() == nil {
+		if err := settleOwedCIResultsRun(ctx, r.pool, run, outcome == runAgain || outcome == runCut, now); err != nil {
 			slog.Warn("dispatch delivery: did not settle an owed read of a CI-results run",
 				"repository", run.key.Repository, "run_id", run.key.RunID, "attempt", run.key.Attempt, "error", err)
 			githubreads.NoteFailuref(ctx, "settle the owed read of run %d attempt %d of %s: %w", run.key.RunID, run.key.Attempt, run.key.Repository, err)
+		}
+		if outcome == runCut {
+			return nil, "", true
 		}
 	}
 	return nil, "", false
@@ -273,9 +288,10 @@ func (r *Reconcile) readOwedRuns(ctx context.Context, c *ciResultsCounts, projec
 // project (projectOf), until the repair has read CIResultsReadsPerPass runs (listOwed). A listing
 // that finished, every run it named done, deletes its row, as does a repository no project
 // defaults to any more; one that failed, or named a run not completed, pending or failed, keeps the
-// row for a listing ciResultsOwedBackoff later; one the cap, the repair's bound or a rate limit cut
-// short keeps its due time. Each row kept records how far its listing got (listOwed's through),
-// where its next listing starts. ended reports that the repair ends here.
+// row for a listing ciResultsOwedBackoff later, and so does one the end of the repair's context cut
+// short, so the next pass begins at the listing after it; one the cap or a rate limit cut short
+// keeps its due time. Each row kept records how far its listing got (listOwed's through), where its
+// next listing starts. ended reports that the repair ends here.
 func (r *Reconcile) readOwedListings(ctx context.Context, c *ciResultsCounts, projects map[string]string, now time.Time) (limit *githubapp.RateLimitError, where string, ended bool) {
 	owed, err := owedCIResultsListings(ctx, r.pool, now)
 	if err != nil {
@@ -306,13 +322,16 @@ func (r *Reconcile) readOwedListings(ctx context.Context, c *ciResultsCounts, pr
 		} else {
 			outcome, through, limit, where = r.listOwed(ctx, c, project, listing)
 		}
-		if err := settleOwedCIResultsListing(ctx, r.pool, listing, outcome == runDone, outcome == runAgain, through, now); err != nil {
+		if outcome == runCut {
+			c.cut++
+		}
+		if err := settleOwedCIResultsListing(ctx, r.pool, listing, outcome == runDone, outcome == runAgain || outcome == runCut, through, now); err != nil {
 			slog.Warn("dispatch delivery: did not settle an owed listing of CI-results runs",
 				"repository", listing.repository, "path", listing.path, "created_until", listing.until, "error", err)
 			githubreads.NoteFailuref(ctx, "settle the owed listing of %s runs of %s: %w", listing.path, listing.repository, err)
 		}
 		switch outcome {
-		case runStopped:
+		case runStopped, runCut:
 			return limit, where, true
 		case runLeft:
 			return nil, "", false
@@ -326,10 +345,11 @@ func (r *Reconcile) readOwedListings(ctx context.Context, c *ciResultsCounts, pr
 // completed one for project, its latest attempt (readRun). It answers runDone where every run it
 // named is done, or GitHub holds no such workflow (noRunsListed); runAgain where a run is not
 // completed or its read is not done, or the listing failed; runLeft where the cap left a run
-// unread; and runStopped, with the limit and where it ended, at the end of the repair's context or
-// a rate limit. through is the end of the longest prefix of the windows it visited in which every
-// run was done, zero where it finished none: a window that holds a run not done ends the prefix,
-// so the next listing lists that run again.
+// unread; runCut where the end of the repair's context ended it once it had called GitHub; and
+// runStopped, with the limit and where it ended, at a rate limit, or at that end before its first
+// call. through is the end of the longest prefix of the windows it visited in which every run was
+// done, zero where it finished none: a window that holds a run not done ends the prefix, so the
+// next listing lists that run again.
 func (r *Reconcile) listOwed(ctx context.Context, c *ciResultsCounts, project string, listing owedCIResultsListing) (outcome runRead, through time.Time, limit *githubapp.RateLimitError, where string) {
 	owner, name, err := refs.SplitGitHubRepo(listing.repository)
 	if err != nil {
@@ -337,12 +357,18 @@ func (r *Reconcile) listOwed(ctx context.Context, c *ciResultsCounts, project st
 		return runDone, through, nil, ""
 	}
 	open, prefix := false, true
-	capped := c.capped
+	capped, calls := c.capped, c.calls
+	ended := func() runRead {
+		if c.calls > calls {
+			return runCut
+		}
+		return runStopped
+	}
 	err = ListWorkflowRuns(ctx, r.clock, r.github, owner, name, listing.path, listing.from, listing.until, workflowRunsPageSize, func() error {
+		r.paceCIResults(ctx, c)
 		if ctx.Err() != nil {
 			return errRunsEnded
 		}
-		r.paceCIResults(ctx, c)
 		c.calls++
 		c.pages++
 		return nil
@@ -361,7 +387,7 @@ func (r *Reconcile) listOwed(ctx context.Context, c *ciResultsCounts, project st
 			}
 			read, runLimit, runWhere := r.readRun(ctx, c, project, specresults.RunKey{Repository: listing.repository, RunID: run.RunID, Attempt: attempt})
 			switch read {
-			case runStopped:
+			case runStopped, runCut:
 				limit, where = runLimit, runWhere
 				return errRunsEnded
 			case runDone:
@@ -379,8 +405,10 @@ func (r *Reconcile) listOwed(ctx context.Context, c *ciResultsCounts, project st
 		return nil
 	})
 	switch {
-	case errors.Is(err, errRunsEnded):
+	case errors.Is(err, errRunsEnded) && limit != nil:
 		return runStopped, through, limit, where
+	case errors.Is(err, errRunsEnded):
+		return ended(), through, nil, ""
 	case errors.Is(err, errRunsCapped):
 		return runLeft, through, nil, ""
 	case err == nil && open:
@@ -392,7 +420,7 @@ func (r *Reconcile) listOwed(ctx context.Context, c *ciResultsCounts, project st
 		return runStopped, through, limited, "the owed listing of the " + listing.path + " runs of " + listing.repository
 	}
 	if ctx.Err() != nil {
-		return runStopped, through, nil, ""
+		return ended(), through, nil, ""
 	}
 	if noRunsListed(err) {
 		return runDone, through, nil, ""
@@ -405,8 +433,7 @@ func (r *Reconcile) listOwed(ctx context.Context, c *ciResultsCounts, project st
 
 // paceCIResults leaves ciResultsPace on the pass's clock before each call of GitHub the repair
 // makes but its first (ciResultsCounts.calls), so a repair of one call takes no longer than that
-// call. The end of the repair's context ends the pause, and the call after it then fails on that
-// context.
+// call. The end of the repair's context ends the pause, and the repair then ends before the call.
 func (r *Reconcile) paceCIResults(ctx context.Context, c *ciResultsCounts) {
 	if c.calls == 0 {
 		return
@@ -426,7 +453,9 @@ func noRunsListed(err error) bool {
 // readRun reads attempt key.Attempt of run key.RunID for project, unless a read of it is recorded
 // already (specresults.ReadOf), which costs no request, or the repair has read
 // CIResultsReadsPerPass runs already, which leaves it to the next pass; and it counts what the read
-// did. It answers what it made of the run (runRead), and at a rate limit the limit, with where.
+// did. It answers what it made of the run (runRead): runStopped where the repair's context ended
+// before the read began, runCut where it ended during the read, and at a rate limit runStopped with
+// the limit and where.
 func (r *Reconcile) readRun(ctx context.Context, c *ciResultsCounts, project string, key specresults.RunKey) (runRead, *githubapp.RateLimitError, string) {
 	_, found, err := specresults.ReadOf(ctx, r.pool, key)
 	switch {
@@ -445,10 +474,10 @@ func (r *Reconcile) readRun(ctx context.Context, c *ciResultsCounts, project str
 		c.capped++
 		return runLeft, nil, ""
 	}
+	r.paceCIResults(ctx, c)
 	if ctx.Err() != nil {
 		return runStopped, nil, ""
 	}
-	r.paceCIResults(ctx, c)
 	c.calls++
 	read, err := r.ciResults.Read(ctx, project, key)
 	if err != nil {
@@ -456,7 +485,7 @@ func (r *Reconcile) readRun(ctx context.Context, c *ciResultsCounts, project str
 			return runStopped, limited, fmt.Sprintf("run %d attempt %d of %s", key.RunID, key.Attempt, key.Repository)
 		}
 		if ctx.Err() != nil {
-			return runStopped, nil, ""
+			return runCut, nil, ""
 		}
 		c.read++
 		if errors.Is(err, ErrAttemptNotLatest) {

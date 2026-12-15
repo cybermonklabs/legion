@@ -242,24 +242,32 @@ func windowRunOfCopy(check *CopiedCheck) (windowCheckRun, windowRunClass) {
 // does not hold can decide over in's. So in applies, at the same runs too, unless the row's run of
 // some name decides over in's (RunRank.DecidesOver) and in's run of no name decides over the
 // row's, which only a row the release before reduced from a listener settlement can hold ahead of
-// the copy; then only a status in it created after the row's status of its context applies, and
-// nothing else. A row the release before wrote kept each name's run of the highest id, so it can
-// hold a skipped run of a higher id than in's concluded run of that name: in's run decides over
-// it, and in applies. Applied, it decides every name it reports at the run of that name that
-// decides over both (applyWindowChecks), and a failure or cancellation held of a name it leaves out
-// stays. The view keeps held's generation, so a process of the release before, which orders the
-// listener's settlements by their generations, compares its own alone.
+// the copy. Such a row keeps its runs, and of the copy's reports of them only those of a run the
+// row holds not yet concluded that the copy holds concluded apply: the copy is behind the row at
+// one name, so its report of a run the row holds concluded may be older than the row's, but a
+// report of a run concluded is never older than a report of it not yet concluded, and a row that
+// kept such a run running would hold its head running for good. Of in's statuses only one created
+// after the row's status of its context applies. A row the release before wrote kept each name's
+// run of the highest id, so it can hold a skipped run of a higher id than in's concluded run of
+// that name: in's run decides over it, and in applies. Applied, it decides every name it reports at
+// the run of that name that decides over both (applyWindowChecks), and a failure or cancellation
+// held of a name it leaves out stays. The view keeps held's generation, so a process of the release
+// before, which orders the listener's settlements by their generations, compares its own alone.
 func reduceWindowCopy(held *windowChecks, in windowChecks, copied []CopiedCheck) windowChecks {
 	if held == nil {
 		return in
 	}
 	in.Generation = held.Generation
 	known := windowCheckRuns(*held)
+	concluded := map[string]windowRun{}
 	for i := range copied {
 		check := &copied[i]
 		if run, found := known[check.Name]; found && run.ref.ID == uint64(check.ID) {
 			ref, class := windowRunOfCopy(check)
 			known[check.Name] = windowRun{ref: ref, class: class}
+			if notConcluded(run.ref) && !notConcluded(ref) {
+				concluded[check.Name] = windowRun{ref: ref, class: class}
+			}
 		}
 	}
 	var ahead, behind bool
@@ -272,15 +280,24 @@ func reduceWindowCopy(held *windowChecks, in windowChecks, copied []CopiedCheck)
 			behind = true
 		}
 	}
-	switch {
-	case ahead || !behind:
+	if ahead || !behind {
 		return applyWindowChecks(*held, known, in)
-	case windowStatusNews(held.Statuses, in.Statuses):
-		view := *held
-		view.Statuses = mergeWindowStatuses(held.Statuses, in.Statuses, true)
-		return view
 	}
-	return *held
+	view := *held
+	if len(concluded) > 0 {
+		runs := windowCheckRuns(*held)
+		maps.Copy(runs, concluded)
+		view = applyWindowChecks(*held, runs, windowChecks{Generation: held.Generation})
+	}
+	if windowStatusNews(held.Statuses, in.Statuses) {
+		view.Statuses = mergeWindowStatuses(held.Statuses, in.Statuses, true)
+	}
+	return view
+}
+
+// notConcluded reports whether a view's report of run says GitHub has not concluded it.
+func notConcluded(run windowCheckRun) bool {
+	return cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassNotCompleted
 }
 
 // windowCheckResults is what the reduced view s says of each check name, as the merge window's

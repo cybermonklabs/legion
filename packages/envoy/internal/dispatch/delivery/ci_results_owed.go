@@ -73,11 +73,12 @@ type owedCIResultsListing struct {
 	reads              int64
 }
 
-// ciResultsProgressTimeout bounds each write of an owed listing (settleOwedCIResultsListing),
-// which runs on a context of its own: the repair's bound and a rate limit are what cut a listing
-// short, and the progress it made must outlive them, or a window longer than one pass's bound is
-// listed again from its start in every pass and never finished.
-const ciResultsProgressTimeout = 5 * time.Second
+// ciResultsSettleTimeout bounds each write that settles an owed row (settleOwedCIResultsRun,
+// settleOwedCIResultsListing), which runs on a context of its own: the repair's bound is what cuts
+// a read or a listing short, and what the write keeps must outlive it. A row the bound cut left due
+// would be the first row of every pass and be cut again, so no row after it would be read, and a
+// window longer than one pass's bound would be listed again from its start in every pass.
+const ciResultsSettleTimeout = 5 * time.Second
 
 // oweCIResultsRun owes the read of key from at. A read owed already stays as it is.
 func oweCIResultsRun(ctx context.Context, pool *store.Pool, key specresults.RunKey, at time.Time) error {
@@ -135,8 +136,11 @@ func owedCIResultsListings(ctx context.Context, q store.Queryer, now time.Time) 
 }
 
 // settleOwedCIResultsRun deletes run's row, or, where again, keeps it for its next read: one more
-// read, due ciResultsOwedBackoff after now.
+// read, due ciResultsOwedBackoff after now. It writes on a context of its own
+// (ciResultsSettleTimeout), so a read the repair's bound cut is owed again.
 func settleOwedCIResultsRun(ctx context.Context, pool *store.Pool, run owedCIResultsRun, again bool, now time.Time) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ciResultsSettleTimeout)
+	defer cancel()
 	key := run.key
 	if !again {
 		_, err := pool.Exec(ctx, `delete from ci_results_runs_owed where repository = $1 and run_id = $2 and attempt = $3`,
@@ -152,10 +156,10 @@ func settleOwedCIResultsRun(ctx context.Context, pool *store.Pool, run owedCIRes
 // settleOwedCIResultsListing deletes listing's row, where done; or else keeps it with its listing
 // done through through, a zero through where none of its windows was, never moving listed_through
 // back; and, where again, makes one more read, due as settleOwedCIResultsRun makes a run's. It
-// writes on a context of its own (ciResultsProgressTimeout), so the progress of a listing the
-// repair's bound ended is kept.
+// writes on a context of its own (ciResultsSettleTimeout), so the progress of a listing the
+// repair's bound cut is kept, and the listing is owed again.
 func settleOwedCIResultsListing(ctx context.Context, pool *store.Pool, listing owedCIResultsListing, done, again bool, through, now time.Time) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ciResultsProgressTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ciResultsSettleTimeout)
 	defer cancel()
 	if done {
 		_, err := pool.Exec(ctx, `delete from ci_results_listings_owed where repository = $1 and workflow_path = $2 and created_until = $3`,

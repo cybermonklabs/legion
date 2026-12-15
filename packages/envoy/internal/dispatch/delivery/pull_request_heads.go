@@ -265,7 +265,11 @@ func markHeadNotStored(err error) error {
 // judged by this build's rule. A test that needs a row of an older rule sets attribution_rule
 // itself, with one update.
 //
-// ci_read_sha (migration 20261130021129) is read and written by no code.
+// ci_read_sha is the head commit the commit status recovery pass last took up for the row
+// (cmd/dispatch's statusRecovery, migration 20261130021129), and no write here touches it: every
+// write that moves head_sha leaves the row's head unread for that pass, since the two then differ,
+// and a write that keeps the head keeps the head the pass took up. That difference is the one rule
+// of which heads the pass takes up; it reads no other column of the row's freshness.
 //
 // A merged pull request's merge commit is recorded as on its base branch, for good, as soon as
 // this row is written: GitHub completing the merge is itself the proof that the branch held

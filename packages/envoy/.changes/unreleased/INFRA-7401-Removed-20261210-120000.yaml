@@ -3,15 +3,20 @@ body: |-
   Dispatch no longer runs its CI reconcile pass or its CI verify loop, but for the commit statuses:
   it reads no check run or check suite from GitHub and writes no check run, verify mark or
   read-request answer in the listener's CI bucket. A listener with `ENVOY_CI_VERIFY=on` settles a
-  head only once intake answers its verify request. No event delivers a commit status while the
-  GitHub App is not subscribed to `status` events, so a status-only pass stays: every 5 minutes,
-  under the lease `ci-reconcile`, one process takes up the open heads the CI reconcile took up, reads
-  the combined status of each whose CI record does not carry it, and writes each status in
-  `success`, `failure` or `error` through the CI store's writer. Each pass logs one INFO line,
-  `dispatch ci statuses: recovered the commit statuses no event delivered`, with `heads`,
-  `heads_carried`, `heads_compared`, `statuses_compared`, `recovered_statuses_new`, `failed_reads`,
-  `heads_given_up`, `heads_without_statuses`, `github_calls`, `rate_limited`, `deadline_reached`,
-  `clean` and `duration`. The rate reading counts the pass's calls to GitHub under `ci_statuses`,
+  head only once intake answers its verify request, and nothing answers the listener's `read.`
+  requests any more, so no listener build that writes them may run beside this build. No event
+  delivers a commit status while the GitHub App is not subscribed to `status` events, so a
+  status-only pass stays: every 5 minutes, under the lease `ci-reconcile`, one process takes up the
+  open heads the CI reconcile took up, reads the combined status of each whose CI record does not
+  carry it, and writes each status in `success`, `failure` or `error` through the CI store's
+  writer. Each pass logs one INFO line, `dispatch ci statuses: recovered the commit statuses no
+  event delivered`, with `heads`, `heads_carried`, `heads_compared`, `statuses_compared`,
+  `recovered_statuses_new`, `failed_reads`, `heads_given_up`, `heads_without_statuses`,
+  `github_calls`, `rate_limited`, `deadline_reached`, `clean`, `clean_no_status` and `duration`.
+  The pass goes after 7 days in which no pass failed a read or recovered a status and the passes
+  compared statuses, with the App subscribed to `status` events, or after 7 days in which no pass
+  failed a read or compared a status and each day has a pass that logs `clean_no_status=true`. The
+  rate reading counts the pass's calls to GitHub under `ci_statuses`,
   and those of the delivery reconcile's repair of the CI-results reads a failure left owed under
   `ci_results_repair`; no call counts under `ci_reconcile` or `ci_verify`. The results read sends
   GitHub no check-run read, and `results` now counts every call it still makes, those of its

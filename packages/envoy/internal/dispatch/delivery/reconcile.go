@@ -75,8 +75,8 @@ type Reconcile struct {
 	// again only once the test moves the fake past the wait before it.
 	clock reconcileClock
 	// ciResults is the reader of CI-results runs the pass's repair reads each owed run with
-	// (repairCIResultsRuns): NewReconcile builds it on the pool, the App client and the
-	// attributor's rename pairs, and nil without the App, which repairs nothing.
+	// (repairCIResultsRuns): NewReconcile builds it on the pool and the App client, and nil without
+	// the App, which repairs nothing.
 	ciResults *CIResults
 	// ciResultsDeadline is the end a test gives the repair's bound in place of
 	// ReconcileInterval/CIResultsShare (repairCIResultsRuns). Its zero value, which NewReconcile

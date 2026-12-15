@@ -1,7 +1,7 @@
 -- 20261215041015_ci_results_rollout_listings.up.sql
 --
--- The release before this one owed no read of a CI-results run: its delivery reconcile listed the
--- runs of both CI-results workflows of every default repository itself, on every pass. This
+-- The release before this one owed no read of a CI-results run: its CI reconcile listed the runs
+-- of both CI-results workflows of every default repository itself, on every pass. This
 -- release reads only what a failed read owed (20261215034029), so a completed run whose read the
 -- release before acknowledged undone, and which its own listing had not yet reached when it
 -- stopped, would be read by nothing. This migration owes, once, one listing of each CI-results

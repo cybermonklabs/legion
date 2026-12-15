@@ -15,12 +15,26 @@ package main
 // written, and read again on ciStatusesReadBackoff while its pull request is open at that commit
 // and its record carries nothing.
 //
-// The pass goes when, with the GitHub App subscribed to `status` events, a 7-day window passes in
-// which every pass logs failed_reads=0 and recovered_statuses_new=0, the window's heads_compared
-// and statuses_compared are above zero, and the heads whose only CI evidence is commit statuses
-// answer from delivered `status` events. A head given up for a failure no later read mends counts
-// in heads_given_up and in no compared count, never in failed_reads, so a window whose heads were
-// all given up has heads_compared=0 and does not count.
+// The pass goes at the first of two exits, each read from seven days of its lines:
+//
+//   - Statuses unchanged: with the GitHub App subscribed to `status` events, a 7-day window passes
+//     in which every pass logs failed_reads=0 and recovered_statuses_new=0, the window's
+//     heads_compared and statuses_compared are above zero, and the heads whose only CI evidence is
+//     commit statuses answer from delivered `status` events.
+//   - No status: a 7-day window passes in which every pass logs failed_reads=0 and
+//     statuses_compared=0 and every day holds a pass that logs heads_compared above zero, which
+//     with the other two is a pass that logs clean_no_status=true. No head the pass read in it holds
+//     a settled commit status in GitHub's answer, so nothing is left for it to recover; the webhook
+//     redelivery sweep stays the recovery of a `status` delivery that fails after it goes.
+//
+// statuses_compared counts the statuses of GitHub's combined status of each head the pass reads,
+// each one it writes, never a status the head's record held already: while the listener drops
+// `status` events a record holds a status only once this pass wrote it, so a count of the record
+// would read zero for every status GitHub holds that the pass has not yet written. A status still
+// pending is not counted, since the record takes none, and is counted at the read that finds it
+// settled, while the pull request is open at that commit. A head given up for a failure no later
+// read mends counts in heads_given_up and in no compared count, never in failed_reads, so a window
+// whose heads were all given up has heads_compared=0 and meets neither exit.
 
 import (
 	"cmp"
@@ -157,10 +171,18 @@ type statusCounts struct {
 	deadline bool
 }
 
-// clean reports whether the pass counts toward the pass's removal: it compared at least one head
-// and one status, no read or write failed and nothing it compared was new.
+// clean reports whether the pass counts toward the first exit of the pass's removal, statuses
+// unchanged: it compared at least one head and one status, no read or write failed and nothing it
+// compared was new.
 func (c *statusCounts) clean() bool {
 	return c.headsCompared > 0 && c.statusesCompared > 0 && c.failed == 0 && c.recovered == 0
+}
+
+// cleanNoStatus reports whether the pass counts toward the second exit, no status: it compared at
+// least one head, found no settled status to write on any head it read, and no read or write
+// failed.
+func (c *statusCounts) cleanNoStatus() bool {
+	return c.headsCompared > 0 && c.statusesCompared == 0 && c.failed == 0
 }
 
 // statusRecovery is the commit status recovery pass. One process runs it at a time, under
@@ -620,7 +642,8 @@ func (r *statusRecovery) clock() time.Time {
 // (recovered_statuses_new), the heads whose read or write failed (failed_reads), it gave up
 // (heads_given_up) or whose token holds no Commit statuses (heads_without_statuses), the GitHub
 // requests it sent (github_calls), the rate limit that ended it, whether its bound ended it,
-// whether it counts as clean (statusCounts.clean) and how long it took.
+// whether it counts toward either exit of the pass's removal (clean, statusCounts.clean;
+// clean_no_status, statusCounts.cleanNoStatus) and how long it took.
 func (r *statusRecovery) report(c *statusCounts, calls int64, took time.Duration) {
 	attrs := []any{
 		"heads", c.heads,
@@ -637,6 +660,6 @@ func (r *statusRecovery) report(c *statusCounts, calls int64, took time.Duration
 	if c.limit != nil {
 		attrs = append(attrs, "rate_limit_scope", c.limit.scope, "rate_limit_until", c.limit.until.UTC().Format(time.RFC3339))
 	}
-	attrs = append(attrs, "deadline_reached", c.deadline, "clean", c.clean(), "duration", took.String())
+	attrs = append(attrs, "deadline_reached", c.deadline, "clean", c.clean(), "clean_no_status", c.cleanNoStatus(), "duration", took.String())
 	r.logger.Info(statusPassLine, attrs...)
 }

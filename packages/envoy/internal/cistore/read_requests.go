@@ -24,12 +24,13 @@ import (
 // run ended. A delivery GitHub never made, or one the redelivery sweep gave up after GitHub's 72
 // hours, leaves the record waiting for ever, and no settlement of the head is ever published. The
 // summary loop already names such a record once it has had no event for heldAfter (verdictStuck,
-// the held line). A record held that way on a run or a suite that has not finished asks Dispatch,
-// through the CI bucket, to read the head from GitHub once: it writes a read request, the key
-// readKey of the head. Dispatch's CI verify loop lists the read requests (Writer.ReadRequests),
-// reads each head whole, writes what it read into the record by the record's own rules, and deletes
-// the request (Writer.DoneReading). A run GitHub finished is then in the record, and the head
-// settles as any other.
+// the held line). A record held that way on a run or a suite that has not finished asks, through
+// the CI bucket, for the head to be read from GitHub once: it writes a read request, the key
+// readKey of the head. Whoever answers it lists the read requests (Writer.ReadRequests), reads each
+// head whole, writes what it read into the record by the record's own rules, and deletes the
+// request (Writer.DoneReading); a run GitHub finished is then in the record, and the head settles
+// as any other. Dispatch's CI verify loop answered them, and no Dispatch build after that loop's
+// removal does: a request then stays until the bucket's TTL, and its head stays held.
 //
 // A read changes nothing where GitHub still runs the run, and the record's snapshot then stays as
 // it was. So the loop asks again for the same snapshot only after a wait that doubles at each ask,

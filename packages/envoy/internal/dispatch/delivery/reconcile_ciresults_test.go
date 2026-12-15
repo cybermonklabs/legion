@@ -540,8 +540,9 @@ func TestTheRolloutReadsACIResultsRunTheReleaseBeforeLeftUnread(t *testing.T) {
 // A rollout listing too long for one pass's bound goes on where it stopped. The window of
 // ci-results.yaml holds 640 runs whose reads are recorded already, so only its pages cost calls,
 // more than 120 at ten runs a window and two calls a second: the repair's one-minute bound cuts the
-// walk, and the row keeps how far it got. The next pass, of a process restarted since, lists from
-// there alone, asking GitHub for no window the first pass finished, and finishes the listing.
+// walk, and the row keeps how far it got and is owed again after a failed listing's backoff. The
+// next pass after that backoff, of a process restarted since, lists from there alone, asking GitHub
+// for no window the first pass finished, and finishes the listing.
 func TestARolloutListingLongerThanItsBoundGoesOnWhereItStopped(t *testing.T) {
 	t.Parallel()
 	h := newRepairRig(t)
@@ -585,7 +586,7 @@ func TestARolloutListingLongerThanItsBoundGoesOnWhereItStopped(t *testing.T) {
 	resume := through.Truncate(time.Second)
 	asked := len(h.github.windows(0))
 	h.useClient(h.github.client)
-	h.advance(ReconcileInterval)
+	h.advance(repairFirstBackoff)
 
 	h.pass()
 
@@ -779,8 +780,9 @@ func TestACIResultsRunIsReadInAPassBehindADeliveryBacklog(t *testing.T) {
 }
 
 // The repair has its own one-minute deadline, not a deadline on the delivery pass. Owed reads
-// longer than that bound stop at it, the rows it did not reach left as they were, while delivery
-// still records a run; the next pass reads the rows the first left.
+// longer than that bound stop at it, the read it cut owed again after its backoff as the reads
+// that failed before it are, the rows it did not reach left as they were, while delivery still
+// records a run; the next pass reads the rows the first left.
 func TestACIResultsRepairLongerThanItsBoundStopsThereAndTheDeliveryStepsRun(t *testing.T) {
 	t.Parallel()
 	h := newRepairRig(t)
