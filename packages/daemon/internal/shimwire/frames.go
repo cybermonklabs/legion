@@ -937,10 +937,10 @@ type PromptResult struct {
 // Code is Oh My Pi's class of the failure, when it gives one, and it declares three values there:
 // `cost_cap`, the session reached `session.maxCost` and Oh My Pi sent no request; `session_busy`,
 // the agent was busy: the prompt was refused, or it waited at least 30 s and another run still
-// held the agent; and `cyber_policy`, OpenAI refused the session's content for cybersecurity risk,
-// or Oh My Pi held the request after such a refusal. A `cyber_policy` failure always has Retryable
-// false, and the status it carries is whatever a gateway relayed the refusal under, a 503 among
-// them (`promptError` in packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts there).
+// held the agent; and `cyber_policy`, OpenAI refused the session's content for cybersecurity risk.
+// A `cyber_policy` failure always has Retryable false, and the status it carries is whatever a
+// gateway relayed the refusal under, a 503 among them (`promptError` in
+// packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts there).
 //
 // Message is the reason a failed prompt is recorded with (PromptResult.Reason), for a person to
 // read, and internal/stream carries Retryable, HTTPStatus, Provider, Model and Code onto its own
