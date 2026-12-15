@@ -1140,8 +1140,8 @@ test("the Verification view keeps its rows when its document's blocks read fails
 // not load the verification document, in one line with a Retry, and draws no card, no row and
 // nothing its reads do not say; once the refusal is lifted, that Retry asks the read again and the
 // view settles on each statement's check.
-// SLOW(>=2s): a whole seeded issue loaded three times, two of them read for 1.5 s each while the
-// blocks read is held or refused, then the refused read asked again by Retry.
+// SLOW(>=2s): a whole seeded issue loaded three times: settled, with the blocks read held, and
+// with it refused, then asked again by Retry.
 test("the Verification view says nothing of a check's statements before the Verification document's blocks are read", async ({
   browser,
 }) => {
@@ -1160,18 +1160,13 @@ test("the Verification view says nothing of a check's statements before the Veri
         answered(`/api/v1/issues/${seeded.key}/coverage`),
         answered(`/api/v1/issues/${seeded.key}/results`),
       ]);
-    // Every contradiction of the settled view the page draws over `ms`, read every 100 ms.
-    const contradictedOver = async (ms: number): Promise<string[]> => {
-      const end = Date.now() + ms;
-      const seen = new Set<string>();
-      while (Date.now() < end) {
-        // One reading at one instant is the point here: a contradiction drawn at any moment
-        // fails the row.
-        for (const one of contradictions(truth, await readServed(page, ids))) seen.add(one);
-        // The gap between two readings of the view: a contradiction must not be drawn at any reading of the window, and the held or refused read keeps one on screen for the whole window, so a reading every 100 ms cannot miss it.
-        await page.waitForTimeout(100);
-      }
-      return [...seen];
+    // Every contradiction of the settled view the page draws once it has drawn what its reads
+    // hold: read after two of the page's frames, so the frame that draws an answer that has
+    // reached the page has run, and once is enough, since the held or refused read leaves the
+    // view as it is, a contradiction drawn with it included.
+    const contradictedNow = async (): Promise<string[]> => {
+      await nextFrames(page);
+      return contradictions(truth, await readServed(page, ids));
     };
 
     // The blocks read held: the coverage and results reads answer, the blocks read does not.
@@ -1183,9 +1178,10 @@ test("the Verification view says nothing of a check's statements before the Veri
     await page.route(blocksRoute, hold);
     const heldReads = readsAnswered();
     await openPreset(page, seeded.key, "verification");
-    await heldReads;
+    // Each read's whole body has reached the page, not its head alone.
+    await Promise.all((await heldReads).map((response) => response.finished()));
     expect(
-      await contradictedOver(1500),
+      await contradictedNow(),
       "the view draws what its reads do not say while the Verification document's blocks read is out"
     ).toEqual([]);
     held.resolve();
@@ -1218,8 +1214,11 @@ test("the Verification view says nothing of a check's statements before the Veri
       verificationUnreadable(page),
       "the view draws a failed-read line for a read that answered"
     ).toHaveCount(1);
+    // The failed-read line is drawn above, by the render that took the third refusal, which
+    // draws the rest of the view too, so what the view draws once its blocks read failed is on
+    // the page now.
     expect(
-      await contradictedOver(1500),
+      await contradictedNow(),
       "the view draws what its reads do not say once the Verification document's blocks read failed"
     ).toEqual([]);
     await expect(

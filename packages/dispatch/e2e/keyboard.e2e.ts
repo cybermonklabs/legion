@@ -149,10 +149,13 @@ test("Shift+L/H move a focused card to the top of the adjacent status through th
     await golfCard.focus();
     await page.keyboard.press("Shift+H");
     // Triage has no status before it, so Shift+H writes nothing, and a write that never happens
-    // marks nothing to wait on: this window is the check. A PATCH would leave the page in the
-    // task of the keypress and `page.on` above records it as it goes, so 300 ms of real time is
-    // many frames past where it would show.
-    await page.waitForTimeout(300);
+    // marks nothing to wait on. A PATCH would leave the page in the task of the keypress, so a
+    // read the page sends after it and reads whole says it was seen: the browser reports each
+    // request the page starts ahead of a later one's answer (`round-trips.ts`, whose read this
+    // is: the reader's own state, which writes nothing).
+    await page.evaluate(async () => {
+      await (await fetch("/api/v1/me/state")).text();
+    });
     expect(patches).toEqual([]);
     await expect(golfCard).toBeFocused();
   } finally {
