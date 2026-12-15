@@ -36,6 +36,7 @@ jobs:
       - name: Build the executor image into ttl.sh and pin bazel/rbe's platforms to it
         run: |
           set -euo pipefail
+          [ "$(tr -d '[:space:]' < .github/rbe-probe.mode)" != stats ] || exit 0
           ref="ttl.sh/legion-rbe-probe-${GITHUB_RUN_ID}-$(uname -m):24h"
           docker buildx build --push --provenance=false --metadata-file "$RUNNER_TEMP/image.json" \
             -t "$ref" -f .github/rbe-executor/rbe-executor.Dockerfile .github/rbe-executor

@@ -59,6 +59,18 @@ controls() { # <results.jsonl>
 }
 
 case "$mode" in
+  stats)
+    # Each invocation id of .github/rbe-probe.invocations: BuildBuddy's cache statistics, read
+    # with the key from the credential helper's file once each invocation has ended.
+    key="$RUNNER_TEMP/buildbuddy/key"
+    while read -r label id; do
+      [ -n "$id" ] || continue
+      curl -sS -o "$out/stats-$label.json" -H @<(printf 'x-buildbuddy-api-key: %s' "$(cat "$key")") \
+        -H 'Content-Type: application/json' -d "{\"lookup\":{\"invocationId\":\"$id\"}}" \
+        https://app.buildbuddy.io/rpc/BuildBuddyService/GetInvocation
+      echo "rbe-probe: stats $label $id $(jq -c '[.. | objects | select(has("cacheStats")) | .cacheStats] | first' "$out/stats-$label.json")"
+    done < .github/rbe-probe.invocations
+    ;;
   rbe | rbe-warm)
     tags_of_tests
     filter=-no-remote-exec,-local,-exclusive,-no-remote,-manual,-external
