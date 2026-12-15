@@ -10,10 +10,11 @@
 //
 // The checkout defaults to BUILD_WORKSPACE_DIRECTORY, which `bazel run` sets. It reads every Go
 // file git tracks there, under testdata too, parses each that names ReadDir, Walk or Glob (and the
-// files beside it, for their constants), and prints one line `listing <path>:<line>` for each
-// listing, then `read <n> Go files; parsed <m> that name a listing call, <k> of which do not parse;
-// <u> could not be read`. It exits 0, 1 when git cannot list the checkout's files, and 2 on a wrong
-// usage.
+// files of its Go package beside it, for their constants), and prints one line `listing
+// <path>:<line>` for each listing, then `read <n> Go files; parsed <m> that name a listing call`.
+// A tracked Go file it cannot read, or one of those it cannot parse, is a scan it cannot vouch for:
+// it names each on stderr and exits 1, as it does when git cannot list the checkout's files. It
+// exits 0 otherwise, and 2 on a wrong usage.
 package main
 
 import (
@@ -26,6 +27,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,25 +54,37 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	tracked := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
-	result := find(*workspace, tracked)
+	return report(find(*workspace, tracked), stdout, stderr)
+}
+
+// report prints the listings and the counts, or the files the scan could not read or parse.
+func report(result found, stdout, stderr io.Writer) int {
 	for _, listing := range result.listings {
 		fmt.Fprintf(stdout, "listing %s\n", listing)
 	}
-	fmt.Fprintf(stdout, "read %d Go files; parsed %d that name a listing call, %d of which do not parse; %d could not be read\n",
-		result.read, result.parsed, result.unparsed, result.unreadable)
+	fmt.Fprintf(stdout, "read %d Go files; parsed %d that name a listing call\n", result.read, result.parsed)
+	for _, failure := range result.failures {
+		fmt.Fprintf(stderr, "own-listings: %s\n", failure)
+	}
+	if len(result.failures) > 0 {
+		fmt.Fprintf(stderr, "own-listings: %d Go files could not be read or parsed, so the scan names no listing of theirs\n", len(result.failures))
+		return 1
+	}
 	return 0
 }
 
-// found is each listing, as `<path>:<line>`, in the Go files of tracked, and how many Go files were
-// read, parsed for listings, not parsed, and not read.
+// found is each listing, as `<path>:<line>`, in the Go files of tracked; how many Go files were
+// read and parsed for listings; and each file that could not be read or parsed, with why.
 type found struct {
-	listings                           []string
-	read, parsed, unparsed, unreadable int
+	listings     []string
+	read, parsed int
+	failures     []string
 }
 
 func find(workspace string, tracked []string) found {
 	packages := map[string]bool{}
 	byDirectory := map[string][]string{}
+	leftOut := map[string][]string{}
 	for _, p := range tracked {
 		base := path.Base(p)
 		if base == "BUILD.bazel" || base == "BUILD" {
@@ -79,11 +93,8 @@ func find(workspace string, tracked []string) found {
 		if strings.HasSuffix(p, ".go") {
 			byDirectory[dirOf(p)] = append(byDirectory[dirOf(p)], p)
 		}
-	}
-	leftOut := map[string][]string{}
-	for _, p := range tracked {
-		if leftOutName.MatchString(path.Base(p)) {
-			leftOut[dirOf(p)] = append(leftOut[dirOf(p)], path.Base(p))
+		if leftOutName.MatchString(base) {
+			leftOut[dirOf(p)] = append(leftOut[dirOf(p)], base)
 		}
 	}
 	var out found
@@ -93,12 +104,14 @@ func find(workspace string, tracked []string) found {
 	}
 	sort.Strings(directories)
 	for _, directory := range directories {
+		files := byDirectory[directory]
+		sort.Strings(files)
 		sources := map[string][]byte{}
 		var candidates []string
-		for _, p := range byDirectory[directory] {
+		for _, p := range files {
 			source, err := os.ReadFile(filepath.Join(workspace, p))
 			if err != nil {
-				out.unreadable++
+				out.failures = append(out.failures, fmt.Sprintf("%s: %v", p, err))
 				continue
 			}
 			out.read++
@@ -110,24 +123,36 @@ func find(workspace string, tracked []string) found {
 		if len(candidates) == 0 {
 			continue
 		}
-		constants := map[string]string{}
-		for p, source := range sources {
-			declared, err := fileConstants(p, source)
+		// The constants of each Go package of the directory (p and its external test p_test
+		// apart), each name with every value its files give it.
+		packageOf := map[string]string{}
+		constants := map[string]map[string][]string{}
+		for _, p := range files {
+			source, ok := sources[p]
+			if !ok {
+				continue
+			}
+			pkg, declared, err := fileConstants(p, source)
 			if err != nil {
 				continue
 			}
+			packageOf[p] = pkg
+			if constants[pkg] == nil {
+				constants[pkg] = map[string][]string{}
+			}
 			for name, value := range declared {
-				constants[name] = value
+				if !slices.Contains(constants[pkg][name], value) {
+					constants[pkg][name] = append(constants[pkg][name], value)
+				}
 			}
 		}
 		// A test runs in its Bazel package's directory, the nearest with a BUILD file.
-		names := leftOut[packageOf(directory, packages)]
-		sort.Strings(candidates)
+		names := leftOut[bazelPackageOf(directory, packages)]
 		for _, p := range candidates {
 			out.parsed++
-			lines, err := sourceListings(p, sources[p], names, constants)
+			lines, err := sourceListings(p, sources[p], names, constants[packageOf[p]])
 			if err != nil {
-				out.unparsed++
+				out.failures = append(out.failures, fmt.Sprintf("%s does not parse: %v", p, err))
 				continue
 			}
 			for _, line := range lines {
@@ -145,7 +170,7 @@ func dirOf(p string) string {
 	return ""
 }
 
-func packageOf(directory string, packages map[string]bool) string {
+func bazelPackageOf(directory string, packages map[string]bool) string {
 	for {
 		if packages[directory] || directory == "" {
 			return directory

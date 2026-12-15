@@ -16,15 +16,16 @@ import (
 // fs.ReadDir of it in an os.DirFS of it, or filepath.Glob there, or fs.Glob in an os.DirFS of it,
 // of a pattern that, as filepath.Match reads it, names one of leftOut (the files of the package a
 // Go test's data leaves out). A root or a pattern is a string constant: a literal, a name the file
-// declares as one (a constant, a variable or a := of one value), or one of the package's other
-// constants (packageConstants); a root computed when the test runs is not seen.
-func sourceListings(name string, source []byte, leftOut []string, packageConstants map[string]string) ([]int, error) {
+// binds to one and never writes again (a constant, a variable, a :=), or a constant of another
+// file of its Go package (packageConstants, each name with every value a file gives it, so a
+// variant of another build constraint counts too). A root computed when the test runs is not seen.
+func sourceListings(name string, source []byte, leftOut []string, packageConstants map[string][]string) ([]int, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, name, source, 0)
 	if err != nil {
 		return nil, err
 	}
-	c := checker{imports: imports(file), constants: packageConstants}
+	c := checker{imports: imports(file), constants: packageConstants, written: written(file)}
 	lines := map[int]bool{}
 	ast.Inspect(file, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -41,32 +42,32 @@ func sourceListings(name string, source []byte, leftOut []string, packageConstan
 	return out, nil
 }
 
-// fileConstants is each package-level string constant or variable of one value that the Go source
-// declares, by name, for the other files of its package.
-func fileConstants(name string, source []byte) (map[string]string, error) {
+// fileConstants is the Go package the source is of, and each package-level string constant it
+// declares, by name, for the other files of that package.
+func fileConstants(name string, source []byte) (string, map[string]string, error) {
 	file, err := parser.ParseFile(token.NewFileSet(), name, source, 0)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	c := checker{}
+	c := checker{written: written(file)}
 	out := map[string]string{}
 	for _, decl := range file.Decls {
 		gen, ok := decl.(*ast.GenDecl)
-		if !ok || (gen.Tok != token.CONST && gen.Tok != token.VAR) {
+		if !ok || gen.Tok != token.CONST {
 			continue
 		}
 		for _, spec := range gen.Specs {
 			value := spec.(*ast.ValueSpec)
 			for i, ident := range value.Names {
 				if i < len(value.Values) {
-					if s, ok := c.str(value.Values[i], 0); ok {
-						out[ident.Name] = s
+					if values := c.strs(value.Values[i], 0); len(values) == 1 {
+						out[ident.Name] = values[0]
 					}
 				}
 			}
 		}
 	}
-	return out, nil
+	return file.Name.Name, out, nil
 }
 
 // imports is the import path of each name the file imports a package as.
@@ -88,9 +89,33 @@ func imports(file *ast.File) map[string]string {
 	return out
 }
 
+// written is each object of the file that a statement writes after its declaration: the left side
+// of an assignment, a := that declares it again in a list, or an operand of &, through which a
+// write is not seen.
+func written(file *ast.File) map[*ast.Object]bool {
+	out := map[*ast.Object]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range x.Lhs {
+				if id, ok := ast.Unparen(lhs).(*ast.Ident); ok && id.Obj != nil && (x.Tok != token.DEFINE || id.Obj.Decl != x) {
+					out[id.Obj] = true
+				}
+			}
+		case *ast.UnaryExpr:
+			if id, ok := ast.Unparen(x.X).(*ast.Ident); ok && x.Op == token.AND && id.Obj != nil {
+				out[id.Obj] = true
+			}
+		}
+		return true
+	})
+	return out
+}
+
 type checker struct {
 	imports   map[string]string
-	constants map[string]string
+	constants map[string][]string
+	written   map[*ast.Object]bool
 }
 
 // lists says whether the call lists the directory the test runs in.
@@ -125,9 +150,9 @@ func (c checker) callee(call *ast.CallExpr) (string, string) {
 	return c.imports[x.Name], sel.Sel.Name
 }
 
+// here says whether e can be "." or "./", the directory the test runs in.
 func (c checker) here(e ast.Expr) bool {
-	s, ok := c.str(e, 0)
-	return ok && (s == "." || s == "./")
+	return slices.ContainsFunc(c.strs(e, 0), func(s string) bool { return s == "." || s == "./" })
 }
 
 // hereFS says whether e is an os.DirFS of the directory the test runs in, or a name bound to one.
@@ -149,57 +174,61 @@ func (c checker) hereFS(e ast.Expr, depth int) bool {
 
 // globNames says whether a glob of the pattern e in the test's directory names one of leftOut.
 func (c checker) globNames(e ast.Expr, leftOut []string) bool {
-	pattern, ok := c.str(e, 0)
-	if !ok {
-		return false
-	}
-	pattern = strings.TrimPrefix(pattern, "./")
-	if strings.Contains(pattern, "/") {
-		return false
-	}
-	for _, name := range leftOut {
-		if matched, err := filepath.Match(pattern, name); err == nil && matched {
-			return true
+	for _, pattern := range c.strs(e, 0) {
+		pattern = strings.TrimPrefix(pattern, "./")
+		if strings.Contains(pattern, "/") {
+			continue
+		}
+		for _, name := range leftOut {
+			if matched, err := filepath.Match(pattern, name); err == nil && matched {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// str is the value of a string constant expression: a literal, a concatenation of them, or a name
-// bound to one.
-func (c checker) str(e ast.Expr, depth int) (string, bool) {
+// strs is each value a string constant expression can have: a literal, a concatenation of them,
+// a name bound to one, or a constant of another file of the package, with each value a file of it
+// gives the name. It is empty where e is not such an expression.
+func (c checker) strs(e ast.Expr, depth int) []string {
 	if depth > 8 {
-		return "", false
+		return nil
 	}
 	switch x := ast.Unparen(e).(type) {
 	case *ast.BasicLit:
 		if x.Kind == token.STRING {
-			s, err := strconv.Unquote(x.Value)
-			return s, err == nil
+			if s, err := strconv.Unquote(x.Value); err == nil {
+				return []string{s}
+			}
 		}
 	case *ast.BinaryExpr:
 		if x.Op == token.ADD {
-			a, ok1 := c.str(x.X, depth+1)
-			b, ok2 := c.str(x.Y, depth+1)
-			return a + b, ok1 && ok2
+			var out []string
+			for _, a := range c.strs(x.X, depth+1) {
+				for _, b := range c.strs(x.Y, depth+1) {
+					out = append(out, a+b)
+				}
+			}
+			return out
 		}
 	case *ast.Ident:
 		if x.Obj == nil {
-			s, ok := c.constants[x.Name]
-			return s, ok
+			return c.constants[x.Name]
 		}
 		if value := c.boundValue(x); value != nil {
-			return c.str(value, depth+1)
+			return c.strs(value, depth+1)
 		}
 	}
-	return "", false
+	return nil
 }
 
-// boundValue is the one value the declaration of the name binds it to: a constant or variable
-// declared with a value, or a := of one value. A parameter, a range variable or a name of a
-// declaration of several values from one call has none.
+// boundValue is the one value the declaration of the name binds it to, where nothing writes it
+// again: a constant or variable declared with a value, or a := of one value. A parameter, a range
+// variable, a name of a declaration of several values from one call, or a name written again has
+// none.
 func (c checker) boundValue(x *ast.Ident) ast.Expr {
-	if x.Obj == nil {
+	if x.Obj == nil || c.written[x.Obj] {
 		return nil
 	}
 	switch decl := x.Obj.Decl.(type) {
