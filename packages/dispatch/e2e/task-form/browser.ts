@@ -15,9 +15,70 @@ export async function editorTree(page: Page): Promise<Node> {
   });
 }
 
+/** A JS chunk the app served, as `keepMarkdownHandle` rewrote it: what `route.fulfill` answers the
+ *  page, and how many setMarkdown call sites the rewrite replaced. */
+interface RewrittenChunk {
+  readonly answer: {
+    readonly body: string;
+    readonly headers: Record<string, string>;
+    readonly status: number;
+  };
+  readonly sites: number;
+  readonly cacheable: boolean;
+}
+
+/** Content-addressed `/assets/` chunks rewritten in this worker, by their full URL, so different
+ *  stacks cannot share an answer. Keep the in-flight fetch too: two pages can ask for one chunk
+ *  before either receives it. Redirects and refusals are not immutable chunks. */
+const rewrittenChunks = new Map<string, Promise<RewrittenChunk>>();
+
+/** Fetches and rewrites `route`'s script, releasing the response body once it has been copied. */
+async function rewriteChunk(route: Route): Promise<RewrittenChunk> {
+  const response = await route.fetch();
+  try {
+    let sites = 0;
+    const body = (await response.text()).replace(/\.setMarkdown\(/g, () => {
+      sites++;
+      return '["__taskFormMarkdown"](';
+    });
+    const headers = { ...response.headers() };
+    delete headers["content-encoding"];
+    delete headers["content-length"];
+    const status = response.status();
+    return {
+      answer: { body, headers, status },
+      cacheable: status === 200 && response.url() === route.request().url(),
+      sites,
+    };
+  } finally {
+    await response.dispose();
+  }
+}
+
+/** Shares only immutable asset fetches. A page whose peer closed during a shared fetch uses its
+ *  own route rather than failing with the peer's request context (as `countedAsset` does). */
+function rewrittenChunk(route: Route): Promise<RewrittenChunk> {
+  const request = route.request();
+  const url = request.url();
+  if (request.method() !== "GET" || !new URL(url).pathname.startsWith("/assets/")) {
+    return rewriteChunk(route);
+  }
+  const kept = rewrittenChunks.get(url);
+  if (kept !== undefined) return kept.catch(() => rewriteChunk(route));
+  const chunk = rewriteChunk(route);
+  rewrittenChunks.set(url, chunk);
+  const forget = () => {
+    if (rewrittenChunks.get(url) === chunk) rewrittenChunks.delete(url);
+  };
+  void chunk.then((served) => {
+    if (!served.cacheable) forget();
+  }, forget);
+  return chunk;
+}
+
 /** Capture the receiver of an actual setMarkdown call without replacing the parser or its result.
  *  Dispose of the chunk rewrite route once the page has retained that receiver. */
-async function keepMarkdownHandle(
+export async function keepMarkdownHandle(
   page: Page
 ): Promise<{ sites: () => number; dispose: () => Promise<void> }> {
   let sites = 0;
@@ -32,16 +93,9 @@ async function keepMarkdownHandle(
   });
   const pattern = /\.js(\?|$)/;
   const rewrite = async (route: Route): Promise<void> => {
-    const response = await route.fetch();
-    const source = await response.text();
-    const body = source.replace(/\.setMarkdown\(/g, () => {
-      sites++;
-      return '["__taskFormMarkdown"](';
-    });
-    const headers = { ...response.headers() };
-    delete headers["content-encoding"];
-    delete headers["content-length"];
-    await route.fulfill({ body, headers, status: response.status() });
+    const chunk = await rewrittenChunk(route);
+    sites += chunk.sites;
+    await route.fulfill(chunk.answer);
   };
   await page.route(pattern, rewrite);
   return { dispose: () => page.unroute(pattern, rewrite), sites: () => sites };
