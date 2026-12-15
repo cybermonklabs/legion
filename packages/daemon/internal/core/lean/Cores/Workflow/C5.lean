@@ -266,7 +266,7 @@ theorem MootOK.kind {s : State} {e : Event} {effs : List Effect} {f : Effect} (h
     f.moot.kind = ObligationStep ∨ f.moot.kind = "start" := by
   rcases h with ⟨_, _, hm, _⟩ | hk
   · exact Or.inl (by rw [hm])
-  · exact Or.inr hk
+  · exact Or.inr hk.1
 
 theorem MootOK.not_notice {s : State} {e : Event} {effs : List Effect} {f : Effect} (h : MootOK s e effs f) :
     f.moot.kind ≠ ObligationNotice := by
@@ -681,63 +681,30 @@ theorem Ok.removeAgentWait {st : Stepping} {i : Nat} (h : Ok s e A st) :
 
 theorem Ok.setAgentWaitFailure {st : Stepping} {episode : Core.EffectID} {failed : FailedInput} (h : Ok s e A st) :
     Ok s e A (setAgentWaitFailure st episode failed) := by
-  simp only [Workflow.setAgentWaitFailure, Id.run, pure, Id.pure]
-  suffices ∀ n (st' : Stepping), Ok s e A st' → Ok s e A (Id.run (forIn (st'.s.agentWaiters.drop n) (n, st') fun w ⟨i, st⟩ =>
-    if w.episode == episode then pure (ForInStep.done (i, { st with s.agentWaiters := st.s.agentWaiters.set i { w with start.failed := failed } }))
-    else pure (ForInStep.yield (i + 1, st))).2) from this 0 st h
-  intro n st' h'
-  induction st'.s.agentWaiters.drop n generalizing n st' with
-  | nil => exact h'
-  | cons w rest ih =>
-    simp only [List.forIn_cons, Id.run_bind, Id.run_pure, id_pure, id_run]
-    split
-    · exact ⟨h'.issue, h'.owner, h'.applied, h'.good, h'.owed, h'.lines, h'.pull⟩
-    · exact ih (n + 1) st' h'
+  ok_unfold [Workflow.setAgentWaitFailure]
+  repeat' ok_step
 
 theorem Ok.mootAgentWait {st : Stepping} {i : Nat} {by_ : Core.Withdrawal} (h : Ok s e A st)
     (hw : StartWithdrawalWord by_) :
     Ok s e A (mootAgentWait st i by_) := by
-  simp only [Workflow.mootAgentWait, Workflow.removeAgentWait, emit]
-  have hq : (emit st { (default : Effect) with kind := EffectMoot,
-    moot := { kind := "start", subject := agentWaitSubject st.s.issue (st.s.agentWaiters.getD i default),
-              episode := (st.s.agentWaiters.getD i default).episode, by_ } }).2.s.issue = st.s.issue := by
-    simp [emit]
-  refine ⟨by simp [emit, h.issue], by simp [emit, h.owner], by simp [emit, h.applied], ?_, ?_,
+  unfold Workflow.mootAgentWait
+  apply Ok.removeAgentWait
+  have hmk : EffectMoot ≠ EffectOpen := by decide
+  have hne : EffectMoot ≠ EffectClose := by decide
+  refine ⟨by simp [emit, h.issue], by simp [emit, h.owner], by simp [emit, h.applied],
+    good_append h.good (paired_cons_plain hmk ?_ trivial) ?_ ?_, ?_,
     by simpa [emit] using h.lines, by simpa [emit] using h.pull⟩
-  · refine good_append h.good (paired_cons_plain (by decide) ?_ trivial) ?_ ?_
-    · simp only [expects]; split <;> simp
-    · intro f hf hk; simp only [List.mem_singleton] at hf; subst hf; decide
-    · intro f hf hk; simp only [List.mem_singleton] at hf; subst hf
-      exact Or.inr ⟨rfl, hw⟩
-  · intro o ho
-    simp only [emit] at ho
-    exact Or.inl ho
+  · simp only [expects]; split <;> simp
+  · intro f hf hk; simp only [List.mem_singleton] at hf; subst hf; exact absurd hk hne
+  · intro f hf hk; simp only [List.mem_singleton] at hf; subst hf
+    exact Or.inr ⟨rfl, hw⟩
+  · intro o ho; simp only [emit] at ho; exact Or.inl ho
 
 theorem Ok.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal} (h : Ok s e A st)
     (hw : StartWithdrawalWord by_) :
     Ok s e A (mootAgentTask st task by_) := by
-  simp only [Workflow.mootAgentTask, Id.run, pure, Id.pure]
-  suffices ∀ n (st' : Stepping), Ok s e A st' → Ok s e A (Id.run (forIn (st'.s.agentWaiters.drop n) (n, st') fun _ ⟨i, st⟩ =>
-    let w := st.s.agentWaiters.getD i default
-    if w.task != task then pure (ForInStep.yield (i + 1, st))
-    else if w.episode == 0 then pure (ForInStep.yield (i, removeAgentWait st i))
-    else pure (ForInStep.yield (i, mootAgentWait st i (if w.generation != st.s.generation then Core.RunEnd else by_)))).2) from
-    this 0 st h
-  intro n st' h'
-  induction st'.s.agentWaiters.drop n generalizing n st' with
-  | nil => exact h'
-  | cons w rest ih =>
-    simp only [List.forIn_cons, Id.run_bind, Id.run_pure, id_pure, id_run]
-    split
-    · exact ih (n + 1) st' h'
-    · split
-      · exact ih n (removeAgentWait st' n) (Ok.removeAgentWait h')
-      · have hwi : StartWithdrawalWord (if (st'.s.agentWaiters.getD n default).generation != st'.s.generation
-            then Core.RunEnd else by_) := by
-          split
-          · exact Or.inr (Or.inr (Or.inl rfl))
-          · exact hw
-        exact ih n (mootAgentWait st' n _) (Ok.mootAgentWait h' hwi)
+  ok_unfold [Workflow.mootAgentTask]
+  repeat' ok_step
 
 theorem Ok.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Ok s e A st) :
     Ok s e A (queueAttestationRead st s' t) := by
