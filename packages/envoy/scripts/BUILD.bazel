@@ -887,7 +887,9 @@ bun_script_test(
 # which the target holds in its data and whose copy the leg names in LEGION_ENVOY_STACK_BIN, which
 # the target inherits (.github/scripts/ci-leg.sh prepare), and migrates a database of its own on the
 # leg's Postgres service (DISPATCH_TEST_DATABASE_URL, which the macros give each external target).
-# It runs outside the sandbox with a 900-second deadline.
+# It reads the bundle nowhere in its own copy of the tree, so the BUN_RUNNER_RUNFILE_ONLY_ entry
+# keeps the bundle out of that copy (bazel/bun/runner.sh). It runs outside the sandbox with a
+# 900-second deadline.
 bun_script_test(
     name = "count_filters",
     before = GEN_API,
@@ -898,6 +900,9 @@ bun_script_test(
     data = _COUNT_FILTERS_DATA + ["//packages/envoy:envoy_stack_binaries"],
     deadline = 900,
     directory = "",
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+    },
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     tags = [
         "no-sandbox",

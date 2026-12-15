@@ -422,8 +422,10 @@ go build -o <dir>/agent-secrets ./cmd/cipher
 A CI leg whose part holds a test that inherits the variable builds
 `//packages/envoy:envoy_stack_binaries`, all of the commands above, through Bazel, copies it into
 the leg's runtime directory before testing, and exports `LEGION_ENVOY_STACK_BIN`. Each consumer
-declares that bundle as data. Without it, each stack builds its own binaries in its scratch
-directory, which can take longer under load than the guard allows.
+declares that bundle as data, for its test's key, and keeps it out of its own copy of the tree
+with a `BUN_RUNNER_RUNFILE_ONLY_` entry (`bazel/bun/runner.sh`), since it reads the binaries in
+`LEGION_ENVOY_STACK_BIN` and never in that copy. Without the variable, each stack builds its own
+binaries in its scratch directory, which can take longer under load than the guard allows.
 
 `test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
 a real Dispatch server: by default the `dispatch` of the directory `LEGION_ENVOY_STACK_BIN` names,
