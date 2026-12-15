@@ -342,7 +342,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			}
 			return stagingCAS(b.Stagings.RecordStagingRun(ctx, s.Repo, s.ID, push.N, run))
 		}
-		if !started.IsZero() && dbNow.Sub(started) > StagingRunGrace {
+		if !started.IsZero() && dbNow.Sub(started) > b.intervals().StagingRunGrace {
 			return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
 		}
 		return false, nil
@@ -367,7 +367,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 				return stagingCAS(bound, nil)
 			}
 		}
-		if dbNow.Sub(push.SentAt) > StagingRunGrace {
+		if dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
 			return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
 		}
 		return false, nil
@@ -397,7 +397,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			}
 			return true, nil
 		}
-		if completionErr == nil && dbNow.Sub(push.SentAt) > StagingRunGrace &&
+		if completionErr == nil && dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace &&
 			!slices.ContainsFunc(runs, func(run StagingRun) bool { return run.ID == push.Run && run.Branch == push.Ref }) {
 			return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
 		}
