@@ -101,7 +101,7 @@ theorem f0_only {f : Effect} (hf : f ∈ (broken (at_ 1) e0).2) : f.kind = Effec
   rw [hf]; exact f0_facts.1
 
 theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro s e
     by_cases h : s = at_ 1 ∧ e = e0
     · obtain ⟨rfl, rfl⟩ := h
@@ -198,6 +198,9 @@ theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
       decide +kernel
     · rw [broken_other h]
       exact waiters_keep_order s e ho
+  · intro s t hN
+    rw [broken_kind (show ¬ EventSettle = EventReport by decide)]
+    exact settle_passes_step s t hN
 
 /-- After the copy's refusal the same report with its body is taken and the planner's task moves on; after `broken`'s,
 it is refused HANDOFF_RETRY_CHANGED. -/

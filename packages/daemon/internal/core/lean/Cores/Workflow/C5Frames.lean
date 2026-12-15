@@ -158,7 +158,9 @@ def ReportEntry (s : State) (r : Report) (task : String) (place : Int64) : Prop 
   task = source.id ∧
     (place = source.«at» + 1 ∨ place = r.returnTo ∨ place = returnTarget source ∨ place = source.«at»)
 
-/-- A failed attestation returns an input to its last implementation. -/
+/-- A failed attestation can return an input to its last implementation: any task of the input there, where the plan
+attests. It reads no failed attestation, so it is exact only together with the report statement
+`ValidReportAdvancesRule` (`Proofs.lean`), which fixes which inputs a taken report returns. -/
 def InputReturnEntry (s : State) (task : String) (place : Int64) : Prop :=
   s.attests = true ∧ ∃ input ∈ s.tasks, input.id = task ∧ place = lastImplementation input
 
@@ -171,9 +173,10 @@ task runs there (`doc.go`: "AwaitAgent at time t takes AgentStart where its Task
 def AwaitEntry (s : State) (o : Owe) (task : String) (place : Int64) : Prop :=
   task = o.task ∧ place = o.place ∧ ∃ t ∈ s.tasks, t.id = task ∧ t.«at» = place ∧ t.state = TaskRunning
 
-/-- A `Settle` releases a task held for its children where it stands: at its retro or, on a line whose retro is
+/-- A `Settle` can release a task held for its children where it stands: at its retro or, on a line whose retro is
 beside the merge, at its merge (`doc.go`, "A Settle at time t"). The place is one where an input task of that id
-has its retro, or its merge on a line with no retro step. -/
+has its retro, or its merge on a line with no retro step. It reads no hold, so it is exact only together with the
+settle statement `SettlePassesAt` (`SettlePasses.lean`), which fixes which tasks a `Settle` releases. -/
 def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ t ∈ s.tasks, t.id = task ∧ ((stepAt t place).1.phase = Retro ∨
     (stepAt t place).1.phase = Merging ∧ (t.line.any fun step => step.phase == Retro) = false)
@@ -212,9 +215,12 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place) ∨
     e.kind = EventHeadFailed ∧ HeadFailedEntry s e.headFailed task place
 
-/-- The event rejoins task `task` (doc.go:325-327; the copy's `rejoinAttester`, which only `settleAttestations`
-calls): the settle pass runs at a taken report and at a `Settle`, where the plan attests and does not linger, and
-rejoins a task that implements nothing, at its first attesting step. -/
+/-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
+only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests and does not linger, of a task
+that implements nothing, at its first attesting step. It reads none of the pass's guards (ready inputs, a current
+join, rejected work), so it is exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`)
+at a `Settle` and the report statement `ValidReportAdvancesRule` at a taken report, which fix whom the pass
+rejoins. -/
 def JoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
   (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true ∧ s.lingers = false ∧
     ∃ t ∈ s.tasks, t.id = task ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true

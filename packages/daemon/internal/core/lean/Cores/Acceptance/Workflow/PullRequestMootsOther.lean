@@ -32,8 +32,8 @@ imported. `paired` keeps the planted moot's pairing fact.
 
 ## Restated when C5 gated the join cause
 
-C5's join cause now asks that the event rejoin the task (`C5Frames.JoinedByEvent`): only the settle pass of a taken
-report or a `Settle` joins, so a pull request event rejoins nothing. `moot_refused`, in place of `moot_ok`, proves the
+C5's join cause now asks that the event run the settle pass (`C5Frames.JoinedByEvent`): only a taken report or a
+`Settle` runs it, so a join at a pull request event answers for nothing. `moot_refused`, in place of `moot_ok`, proves the
 planted moot is no `MootOK`, and `refutes_moot` that `broken` does not meet `MootOnlyAtWithdrawal`.
 -/
 
