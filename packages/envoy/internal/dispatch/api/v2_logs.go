@@ -657,13 +657,35 @@ func dismissedThreadPosition(name, raw string) (*myRepliesCursor, error) {
 	return &myRepliesCursor{at: at, thread: parsed.String()}, nil
 }
 
+// myDismissedReachesSeenQuery is myDismissedReachesQuery for a caller that does not see every row,
+// with its viewer bound at $4: it counts a Reply row of a project the viewer sees
+// (myRepliesSeenBy) and an Agent root the viewer may read (myAgentRootSeenBy) and no other, which
+// are the rows readMyReplies holds the Dismissed view to.
+var myDismissedReachesSeenQuery = `
+	select exists (
+		select 1 from user_threads u
+		where u.login = $1 and u.dismissed_at is not null
+		  and (u.dismissed_at, u.thread_id) >= ($2::text::timestamptz, $3::uuid)` + myRepliesSeenBy(4) + `
+	) or exists (
+		select 1 from user_agent_thread_dismissed d
+		where d.login = $1 and (d.dismissed_at, d.message_id) >= ($2::text::timestamptz, $3::uuid)
+		  and ` + myAgentRootSeenBy("d.message_id", "$4") + `
+	)`
+
 // dismissedAfterWritten refuses an after above the last position the caller's dismissed threads
 // hold, 400 POSITION_INVALID naming after and the two fields (R5): no thread has been dismissed at
-// or after it, so it names no row this log has written.
+// or after it, so it names no row this log has written. A caller the sight gate holds to its viewer
+// (viewerHidesRows) reads a log of the threads it may read alone (readMyReplies), so it counts only
+// their dismissals (myDismissedReachesSeenQuery): an after above all of them and below a thread it
+// may not read is refused as an after above every dismissal is.
 func (s *server) dismissedAfterWritten(ctx context.Context, caller model.Actor, raw string, after *myRepliesCursor) error {
+	statement, args := myDismissedReachesQuery, []any{model.CanonicalLogin(caller.ID), after.at, after.thread}
+	if viewerHidesRows(ctx) {
+		viewer, _ := viewerFrom(ctx)
+		statement, args = myDismissedReachesSeenQuery, append(args, access.VisibilityArgument(viewer))
+	}
 	var reached bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, myDismissedReachesQuery,
-		model.CanonicalLogin(caller.ID), after.at, after.thread).Scan(&reached); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(ctx, statement, args...).Scan(&reached); err != nil {
 		return fmt.Errorf("read the newest dismissal of %s: %w", caller.ID, err)
 	}
 	if !reached {

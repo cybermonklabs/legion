@@ -103,7 +103,9 @@ type userStateStaleError struct {
 // read mark and the asks they dismissed, each field the body names, against the seq the body
 // may give as its precondition. It runs in the two phases every write route runs in: a read
 // phase holding no transaction id, which takes the project's owner lock and reads the row under
-// it, and a write phase of the row's upsert and the event's append, back to back.
+// it, and a write phase of the row's upsert and the event's append, back to back. A key no issue
+// holds, and the key of an issue the caller does not see, are 404 ISSUE_NOT_FOUND, the issue
+// mark's refusal under /api/v2 (markTargetMissing), and write nothing.
 func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 	var input userIssueStateInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -137,7 +139,7 @@ func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if hidden {
-			s.writeHandlerError(w, r, issueStateMissing(key))
+			s.writeHandlerError(w, r, markTargetMissing("issue", key))
 			return
 		}
 	}
@@ -175,13 +177,6 @@ type userStateStale struct {
 
 func (stale *userStateStale) Error() string { return "user state was updated by another write" }
 
-// issueStateMissing is the error of a write of the caller's state on an issue no row holds, which
-// the insert's foreign key raised when that insert came first, and which PUT
-// /api/v1/me/issues/{key}/state answers an issue the caller does not see with too.
-func issueStateMissing(key string) error {
-	return fmt.Errorf("user state names %s, which no issue row holds", key)
-}
-
 // writeUserIssueState is PUT /api/v1/me/issues/{key}/state's write in a transaction of its own
 // (writeUserIssueStateIn), its event appended and published once it commits.
 func (s *server) writeUserIssueState(ctx context.Context, actor model.Actor, key string, input userIssueStateInput) (userIssueState, error) {
@@ -214,12 +209,12 @@ func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	// plainly: it names the owner whose lock the event's append would otherwise be the first to
 	// take (projectOwner, events' lockEventOwner), and a route that waited for that lock holding
 	// an id - which the row's `select ... for update` assigned before anything was judged - holds
-	// back every reader's snapshot for as long as it waits. A key no issue row holds is the error
-	// the insert's foreign key raised when that insert came first, and is answered as it was.
+	// back every reader's snapshot for as long as it waits. A key no issue row holds is refused
+	// here, before anything is written.
 	var project string
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return userIssueState{}, model.Event{}, issueStateMissing(key)
+			return userIssueState{}, model.Event{}, markTargetMissing("issue", key)
 		}
 		return userIssueState{}, model.Event{}, err
 	}

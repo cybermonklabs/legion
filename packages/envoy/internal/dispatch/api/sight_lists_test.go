@@ -22,15 +22,11 @@ import (
 
 func init() {
 	sightWalkSeeds = append(sightWalkSeeds, seedHiddenConversation)
-	for name, reason := range map[string]string{
-		"GET /api/v2/me/asks/waiting-count": "a count of the Inbox's asks waiting on the caller, which names no row: " +
-			"TestTheInboxCountsCountOnlyTheAsksTheirViewerSees holds it to the asks its caller sees",
-		"GET /api/v2/me/asks/by-session": "counts of the Inbox's asks by the session that asked, which name no row of HIDDEN's: " +
-			"TestTheInboxCountsCountOnlyTheAsksTheirViewerSees holds it to the asks its caller sees",
-	} {
-		sightBlindExempt[name] = reason
-	}
 }
+
+// countReads are the held reads that answer counts, which name no row: a count holds no marker,
+// so TestTheInboxCountsCountOnlyTheAsksTheirViewerSees holds them to the asks their caller sees.
+var countReads = []string{"GET /api/v2/me/asks/waiting-count", "GET /api/v2/me/asks/by-session"}
 
 // seedHiddenConversation writes, before HIDDEN turns private, what the reads of conversations and
 // of the caller's own rows read at HIDDEN's values:
@@ -144,8 +140,8 @@ var eventLogReads = []string{"GET /api/v1/events/log", "GET /api/v2/events"}
 // fixture with every seed of it:
 //   - no answer to sightRestricted or sightOutsider names anything of HIDDEN (hiddenMarkers) beyond
 //     the values the request sent;
-//   - sightControl, who sees HIDDEN, reads something of HIDDEN in each read but the counts that name
-//     no row (sightBlindExempt);
+//   - sightControl, who sees HIDDEN, reads something of HIDDEN in each read but the counts
+//     (countReads);
 //   - each answer to sightControl, read while HIDDEN is private and so held to what sightControl
 //     sees, which is every project, is byte for byte the answer to the same request once no project
 //     is private, which every statement answers as it did before any viewer was held: an event log
@@ -187,7 +183,7 @@ func TestEachListAnswersAHiddenViewerWithoutTheHiddenRows(t *testing.T) {
 				held = append(held, heldRead{route: route, call: call, body: response.Body.String()})
 			}
 		}
-		if _, exempt := sightBlindExempt[name]; !seen && !exempt {
+		if !seen && !slices.Contains(countReads, name) {
 			t.Errorf("%s: no answer to %s holds anything of HIDDEN, which %s sees", name, sightControl, sightControl)
 		}
 	}
