@@ -31,6 +31,7 @@ go_test(
         "budget_test.go",
         "config_test.go",
         "github_delivery_key_test.go",
+        "github_identity_bounds_test.go",
         "github_log_lines_test.go",
         "github_payload_digest_test.go",
         "github_test.go",

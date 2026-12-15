@@ -974,4 +974,3 @@ func TestGitHubDeliveryOutcomeFollowsProcessing(t *testing.T) {
 		})
 	}
 }
-

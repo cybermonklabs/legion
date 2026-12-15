@@ -121,6 +121,7 @@ belongs to. Both fields are empty when the event has no such value. The digest i
 raw signed body with its top-level `installation` member and its comma removed. Each successful
 CI observation store logs `github recorded` with
 `delivery`, `target_id`, `kind`, `repository`, `object_id`, `head_sha`, `status` and `conclusion`.
+Body-derived string fields in these two lines are cut to their first 256 bytes before quoting.
 A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`
 and `effect`: `published`, `ci-recorded` or `ignored`. A CI-branch outcome also has `records`, the
 number of successful stores, including zero when all observations were ignored. A failed delivery

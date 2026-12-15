@@ -152,7 +152,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		action, _ := payload["action"].(string)
 		headSHA, parent := githubDeliveryContext(event, payload)
 		log.Printf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q payload_digest=%q head_sha=%q parent=%q",
-			delivery, event, action, repository, objectID, changeKey, targetID, digest, headSHA, parent)
+			delivery, event, githubLogBodyField(action), githubLogBodyField(repository),
+			githubLogBodyField(objectID), githubLogBodyField(changeKey), targetID, digest,
+			githubLogBodyField(headSHA), githubLogBodyField(parent))
 		// The body's signature covers neither these two headers nor X-GitHub-Delivery, so a signed
 		// body replayed with forged headers chooses them. Each line logs what it holds of them
 		// quoted (%q): the github sender line target_type, target_id and delivery, the github
@@ -176,7 +178,8 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			recorded := 0
 			logRecorded := func(o contracts.CIObservation) {
 				log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
-					delivery, targetID, event, repository, objectID, o.SHA, o.Status, o.Conclusion)
+					delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
+					githubLogBodyField(o.SHA), githubLogBodyField(o.Status), githubLogBodyField(o.Conclusion))
 			}
 			for _, o := range obs {
 				if o.CheckName == "" {
@@ -328,6 +331,13 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n += int64(n)
 	return n, err
+}
+
+func githubLogBodyField(value string) string {
+	if len(value) > 256 {
+		return value[:256]
+	}
+	return value
 }
 
 func githubIdentityValue(body map[string]any, path ...string) (string, bool) {
