@@ -473,10 +473,11 @@ type obligationKey struct {
 
 // TestWorkflowAndDeliveryNoticesOfOneNameStayDistinct models the composed step's obligation table:
 // the workflow core's notice for task "a" of LEG-7 and a delivery notice named "LEG-7/a" open two
-// entries, and delivery's carriage ends only its own. The workflow Open is generated here, with the
-// same episode as delivery's, since each core numbers its episodes independently; the delivery Open
-// and NoticeCarried come from the delivery core. It does not exercise the real composed table or
-// the workflow core, neither of which is in this package.
+// entries, and delivery's carriage, at the end of the turn that showed the notice, ends only its
+// own. The workflow Open is generated here, with the same episode as delivery's, since each core
+// numbers its episodes independently; the delivery Open and NoticeCarried come from the delivery
+// core. It does not exercise the real composed table or the workflow core, neither of which is in
+// this package.
 func TestWorkflowAndDeliveryNoticesOfOneNameStayDistinct(t *testing.T) {
 	t.Parallel()
 	if err := noticeProducersStayDistinct(t, false); err != nil {
@@ -527,6 +528,15 @@ func noticeProducersStayDistinct(t *testing.T, unqualified bool) error {
 		Notice:  notice,
 		Attempt: publish.Publish.Attempt,
 	}))
+	isCarried := func(f any) bool {
+		e, ok := f.(delivery.Effect)
+		return ok && e.Kind == delivery.EffectNoticeCarried
+	}
+	if n := p.count(isCarried); n != 0 {
+		return fmt.Errorf("notice_shown carried the notice %d times before its turn ended", n)
+	}
+	p.delivery(delivery.NewTurnEnded(10_300, delivery.Turn{Agent: publish.Publish.Recipient, Launch: publish.Publish.Launch,
+		Obs: delivery.Obs{Conn: 1, Frame: 3}}))
 	carried := p.deliveryEffect(delivery.EffectNoticeCarried).NoticeCarried
 	if carried.Subject != opened.Subject || carried.Episode != opened.Episode {
 		return fmt.Errorf("carriage reported %q/%d, want %q/%d", carried.Subject, carried.Episode, opened.Subject, opened.Episode)

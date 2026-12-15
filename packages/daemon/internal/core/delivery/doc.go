@@ -28,8 +28,8 @@
 //     flight; Started, Doubt, SendAt, Deadline, ProviderErrors, Interrupted, Note, and Withdrawn, the
 //     word its records were mooted by.
 //   - Notices, by Seq: each notice owed to To: its Route, Phase (waiting, publishing, accepted), the
-//     current Attempt (N, Recipient, Launch, Effect, AcceptedAt), Attempts, RetryAt, Telling (a
-//     notice the composed step made to tell an owner, no obligation of its own) and Cause.
+//     current Attempt (N, Recipient, Launch, Effect, AcceptedAt, Shown), Attempts, RetryAt, Telling
+//     (a notice the composed step made to tell an owner, no obligation of its own) and Cause.
 //   - Owed, by (Kind, Subject): each obligation this core opened and has not ended, with its Episode
 //     and, for a deliver obligation, the Carrier: <agent>/<task id> of the task that carries it now.
 //   - Pending, by ID: each effect whose result is awaited, Begun once an executor claimed it, Cancel
@@ -76,8 +76,12 @@
 // recipient no longer takes, keep the order of its route, wait out RetryAt, publish it, or tell its
 // need). Emit work per session in key order; then the alarm.
 //
-// Within a step a carried notice emits no_need, then notice_carried, and a withdrawn notice emits
-// no_need, then moot.
+// A notice is carried, and its obligation ends, at the turn_ended of the turn that showed it:
+// notice_shown records that a turn of the attempt's launch showed the notice, and the turn_ended of
+// that launch carries it. Within that step the carried notice emits no_need, then notice_carried. A
+// down of that launch before the turn ended voids the attempt as for any accepted notice: the notice
+// stays owed, its need stays told, and it goes again to the next launch, so a turn that a pod loss
+// cut carries nothing. A withdrawn notice emits no_need, then moot.
 //
 // # Rules no single function shows
 //
@@ -85,15 +89,17 @@
 //     Owes is Activity turn or a task not withdrawn; Queued is a queued task not withdrawn whose
 //     SendAt has come; Quiet is not Busy, no Background, no task's effect in flight and no
 //     compaction.
-//   - A publish goes to an agent only when it is Known, its session is Up on the launch its facts
-//     name, and the facts say Ready and Recipient: the composed step applies a down before the facts
-//     that follow it, so a voided notice is never published again to the launch that ended.
+//   - A publish goes to an agent only when it is Known and not blocked, its session is Up on the
+//     launch its facts name, and the facts say Ready and Recipient: the composed step applies a down
+//     before the facts that follow it, so a voided notice is never published again to the launch
+//     that ended, and no blocked agent is ever published to.
 //   - Routing: a notice to an agent that is blocked or has no Known session goes to the controller;
 //     else to the first of the agent and its Owners that is a recipient; else to the controller. The
-//     controller is the agent whose Known facts say Controller, and "operator" where none does; a
-//     notice to "operator" goes there. A notice routed to "operator" is never published or needed:
-//     it waits for the composed step to take it to a person, and since a waiting notice is routed
-//     again in every round, it leaves "operator" once a controller's facts come.
+//     controller is the agent whose Known facts say Controller, and "operator" where none does or
+//     where that agent is itself blocked; a notice to "operator" goes there. A notice routed to
+//     "operator" is never published or needed: it waits for the composed step to take it to a
+//     person, and since a waiting notice is routed again in every round, it leaves "operator" once
+//     an unblocked controller's facts come.
 //   - Every event that carries an Obs and passes its guard advances Seen when that Obs is newer,
 //     prompt_result and turn_outcome included; prompt_result and late_refusal advance it only when
 //     they name the session's launch. Such an event changes Activity only when its Obs is newer,
@@ -123,9 +129,9 @@
 //     nothing left to say by NothingToTell; a block by Backlog when the facts say backlog, by
 //     ProjectPause when they say paused, and by TaskStopped otherwise. A superseded entry moots
 //     nothing: its records pass to the task that supersedes it.
-//   - A carriage report carries a notice whose exact attempt (N, recipient, launch) is publishing or
-//     accepted: it may come before the publish's result, which then finds no notice and only leaves
-//     Pending.
+//   - A show report records a notice whose exact attempt (N, recipient, launch) is publishing or
+//     accepted, and may come before the publish's result. Only the turn_ended of that launch's turn
+//     carries the notice.
 //   - A refused start at the branch tells the owner once per invocation (Inv.RefusalTold), under the
 //     notice id refused:<agent>/<task>:<invocation>, so two agents' tasks of one id each tell their
 //     own owner.
