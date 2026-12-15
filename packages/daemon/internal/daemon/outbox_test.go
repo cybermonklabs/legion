@@ -2495,6 +2495,31 @@ func TestOutboxRoleMessageInTheWokenRolesTopicClaimIsHeldThenDelivered(t *testin
 	}
 }
 
+// A released role's debt is read from its resume first: a claim with no open resume ends the row
+// undelivered on that one read, and the reads of whether its issue can be woken, which can fail on
+// their own, are not made. The claim here is of an issue the daemon keeps no record of, so a read
+// of the issue would fail the row's run.
+func TestOutboxRoleMessageToAReleasedRoleReadsItsResumeFirst(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	publisher := &outboxPublisher{}
+	runner, sup, _ := hookRunner(t, publisher)
+	token := mustClaimToken(t, "LEGION-999", claim.RoleImplementer)
+	if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-999", Issue: "LEGION-999",
+		Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+		Session: "ses-implementer", SessionFile: t.TempDir() + "/session.jsonl"}, ""); err != nil {
+		t.Fatalf("create the released implementer: %v", err)
+	}
+	row := mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute))
+	row.ID = 65
+	if err := runner.execute(ctx, row); err != nil {
+		t.Fatalf("the row's run = %v, want it to end undelivered on the resume read", err)
+	}
+	if published := publisher.publishes(); len(published) != 0 {
+		t.Fatalf("publishes = %#v, want none to a released role with no wake coming", published)
+	}
+}
+
 func TestOutboxGateSeedAppliesApprovedFactAndReturnsApprovalFailure(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

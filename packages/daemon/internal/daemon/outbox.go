@@ -3146,7 +3146,8 @@ const roleTopicClaimWindow = 61 * time.Second
 // topic in a call of its own once that turn starts. The debt ends undelivered when that resume
 // closes with no first turn, as a later release closes it, when the window passes, when the claim
 // is gone (supervise.Claim.Gone) and not released, and when a released claim's issue can no longer
-// be woken (wakeableIssue). It ends delivered when a publish reaches the session. A claim this
+// be woken (wakeableIssue), which is read only once its resume is open, so a row retried while no
+// wake is coming costs one read. It ends delivered when a publish reaches the session. A claim this
 // daemon does not supervise has the zero view and is owed nothing.
 func (r *outbox) wokenMessageOwed(ctx context.Context, view supervise.ClaimView) (bool, error) {
 	if view.Issue == "" || (view.Gone() && !view.Released()) {
@@ -3155,11 +3156,11 @@ func (r *outbox) wokenMessageOwed(ctx context.Context, view supervise.ClaimView)
 	if !view.Released() {
 		return r.trees.ResumeClaimingTopic(ctx, r.project, view.Issue, view.Token, r.now().UTC().Add(-roleTopicClaimWindow))
 	}
-	if _, wakeable, err := r.wakeableIssue(ctx, view.Issue, view.Token); err != nil || !wakeable {
+	if _, _, open, err := r.trees.OpenPodResume(ctx, r.project, view.Issue, view.Token); err != nil || !open {
 		return false, err
 	}
-	_, _, open, err := r.trees.OpenPodResume(ctx, r.project, view.Issue, view.Token)
-	return open, err
+	_, wakeable, err := r.wakeableIssue(ctx, view.Issue, view.Token)
+	return wakeable, err
 }
 
 // phaseEnded publishes the message of a phase-ended row (record.PhaseEnded) to the Envoy topic of
