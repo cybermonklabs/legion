@@ -15,18 +15,18 @@ DISPATCH_TEST_DATABASE_URL=<test Postgres URL> bun packages/envoy/scripts/count-
 ```
 
 `run.ts` starts `startDispatchStack` from `packages/envoy-client/test/dispatch-stack.ts` with cookie identity and loopback-only dev sign-in.
-The shared launcher builds this checkout's real Dispatch (or copies it from `LEGION_ENVOY_STACK_BIN`, as the `envoy-session-stall` job does), owns its held port, creates and migrates an isolated database on `DISPATCH_TEST_DATABASE_URL`, waits for readiness, and stops the server and drops that database at the end.
+The shared launcher builds this checkout's real Dispatch (or copies it from `LEGION_ENVOY_STACK_BIN`, as a CI leg's run does), owns its held port, creates and migrates an isolated database on `DISPATCH_TEST_DATABASE_URL`, waits for readiness, and stops the server and drops that database at the end.
 The shared launcher gives out no database URL, so the runner reads its database's name through the stack's `readDatabase` and gives the driver that database on the `DISPATCH_TEST_DATABASE_URL` server, which is where the launcher made it.
 The runner names `alice` and `bob` as the two dev sign-in logins, runs the driver in a child process, propagates its exit status, and stops the stack even when the driver fails.
 Its scratch directory is under `TMPDIR` and is removed after the stack stops.
 No fake roster is needed.
 For a negative control, set `DISPATCH_COUNT_FILTERS_BINARY` to the absolute path of an existing Dispatch binary; the launcher runs that binary on its own isolated database instead of building this checkout.
 
-The existing `envoy-session-stall` job runs two Bazel targets of `packages/envoy/scripts/BUILD.bazel` in its step **Run the reached session-stall suites with Bazel**: `count_filters_typecheck` typechecks this program, and `count_filters` runs `run.ts`.
-The step fails when one fails and prints the log of each target that failed; the job keeps each target's `test.log`.
-Both targets hold the imported web rules and what they import (`//packages/dispatch:count_filters_reads`), so a change to them selects the same job.
+CI runs two Bazel targets of `packages/envoy/scripts/BUILD.bazel` in the test-arm64 leg: `count_filters_typecheck` typechecks this program, and `count_filters` runs `run.ts`, with the Dispatch server from `//packages/envoy:envoy_stack_binaries`.
+The leg fails when one fails and prints the log of each target that failed, and keeps each target's `test.log`.
+Both targets hold the imported web rules and what they import (`//packages/dispatch:count_filters_reads`), so a change to them selects both.
 The `envoy-go-checks` unit excludes `count_filters` because it has no test Postgres.
-It excludes `count_filters_typecheck` because `envoy-session-stall` already runs that check.
+It excludes `count_filters_typecheck` because the test-arm64 leg already runs that check.
 
 ## Seed, reads and verdict
 

@@ -94,7 +94,9 @@
 #             with the tests that read them in leg/images, one `<variable>=<tag> <label>...` line
 #             each; every later subcommand exports each recorded variable, so the ordinary and daily
 #             runs pass it to the tests that inherit it; where a test of the part inherits LEGION_ENVOY_STACK_BIN
-#             (the same query), natsd, fixturebuckets and the listener, built by Bazel as
+#             (the same query), every command of packages/envoy the stacks start (natsd,
+#             fixturebuckets, the listener, the Dispatch server and the rest STACK_COMMANDS in
+#             packages/envoy-client/test/envoy-stack.ts names), built by Bazel as
 #             //packages/envoy:envoy_stack_binaries and copied once into
 #             $RUNNER_TEMP/envoy-stack-bin before any test runs. Each consumer declares the bundle
 #             as data, so its bytes affect the test key. The build fails the leg by name on error
@@ -463,10 +465,10 @@ cmd_prepare() {
       --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE \
       "$HELD_PORT_IMAGE_TARGET"
   fi
-  # The tests that start an Envoy stack (packages/envoy-client/test/envoy-stack.ts) and the role
-  # takeover smoke start natsd, fixturebuckets and the listener from the directory
-  # LEGION_ENVOY_STACK_BIN names and build none of them, so no build runs beside their rows that
-  # read real clocks.
+  # The tests that start an Envoy stack, a Dispatch stack or a CI results stack
+  # (packages/envoy-client/test/*-stack.ts) and the role takeover smoke take every command they
+  # start from the directory LEGION_ENVOY_STACK_BIN names and build none of them, so no build runs
+  # beside their rows that read real clocks, and none compiles in its own copy of the tree.
   local stack
   stack=$(inheritors LEGION_ENVOY_STACK_BIN)
   if [ -n "$stack" ]; then

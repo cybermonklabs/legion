@@ -116,6 +116,27 @@ const TAIL_LINES = 10;
 /** How long `stopProcess` gives a process to stop on its signal before it kills it. */
 export const STOP_GRACE_MS = 10_000;
 
+/**
+ * Every command of packages/envoy that a stack or a suite starts, by the file name it takes, and
+ * the main package it is built from. buildGoBinaries builds no other, so this is the whole list a
+ * reader of LEGION_ENVOY_STACK_BIN can ask for; //packages/envoy:envoy_stack_binaries holds each
+ * one, and test/stack-commands-bundle.ts (//packages/envoy-client:stack_commands_bundle) fails when
+ * the bundle lacks a name here.
+ */
+export const STACK_COMMANDS: Readonly<Record<string, string>> = {
+  natsd: "./internal/testnats/cmd/natsd",
+  fixturebuckets: "./internal/testnats/cmd/fixturebuckets",
+  listener: "./cmd/listener",
+  dispatch: "./cmd/dispatch",
+  calloutd: "./internal/testnats/cmd/calloutd",
+  cipherd: "./cmd/cipherd",
+  "dev-oidc-issuer": "./cmd/dev-oidc-issuer",
+  "dev-proxy-stands": "./cmd/dev-proxy-stands",
+  cipher: "./cmd/cipher",
+  "ci-report": "./cmd/ci-report",
+  "spec-check": "./cmd/spec-check",
+};
+
 /** What a rig builds, and how it names itself when the build cannot run. */
 export interface GoBuild {
   /** The directory the binaries go in, one named after each package's own directory. */
@@ -158,12 +179,19 @@ function stackBinDirectory(binaries: readonly string[]): string | undefined {
 /**
  * Builds `build.packages` from `build.module` into `build.bin`, a binary each. A build of this
  * checkout's module with no environment of its own, where LEGION_ENVOY_STACK_BIN is set, copies
- * each binary from that directory instead and runs no `go`; a binary it lacks fails the build.
+ * each binary from that directory instead and runs no `go`; a binary it lacks fails the build. A
+ * package {@link STACK_COMMANDS} does not name fails it too, before anything runs.
  */
 export async function buildGoBinaries(build: GoBuild): Promise<void> {
   const module = build.module ?? ENVOY_MODULE;
   // A main package's binary is named after the package's directory, as `go build -o <dir>/` names it.
   const binaries = build.packages.map((pkg) => path.basename(pkg));
+  const unlisted = build.packages.filter((pkg) => STACK_COMMANDS[path.basename(pkg)] !== pkg);
+  if (unlisted.length > 0) {
+    throw new Error(
+      `STACK_COMMANDS (packages/envoy-client/test/envoy-stack.ts) names no ${unlisted.join(" and no ")}: add each there and to //packages/envoy:envoy_stack_binaries`
+    );
+  }
   const prebuilt =
     build.env === undefined && path.resolve(module) === ENVOY_MODULE
       ? stackBinDirectory(binaries)

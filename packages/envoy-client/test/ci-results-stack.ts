@@ -310,14 +310,15 @@ export interface CIResultsStackOptions {
 /**
  * Reserves the directory one stack works in, as dispatch-stack.ts's `useDispatchStackDirectory`
  * does: call it once, at a test file's module scope, and hand the path to
- * {@link startCIResultsStack}. The directory holds the four binaries the stack builds, and its
- * `afterAll` waits for its removal, for the reason `useEnvoyStackDirectory` states.
+ * {@link startCIResultsStack}. The directory holds the four binaries the stack builds or copies,
+ * and its `afterAll` waits for its removal, for the reason `useEnvoyStackDirectory` states.
  */
 export function useCIResultsStackDirectory(): string {
   return temporaryDirectory("ci-results-stack");
 }
 
-// The broker migrates a database of its own as it boots, after a cold build of four commands.
+// The broker migrates a database of its own as it boots, after a cold build of four commands where
+// LEGION_ENVOY_STACK_BIN names no prebuilt ones.
 const BROKER_READY: ReadyBudget = { timeoutMs: 120_000, tailLines: 20 };
 // dev-proxy-stands binds its sockets and writes its report before anything else.
 const FRONT_READY: ReadyBudget = { timeoutMs: 30_000, tailLines: 20 };

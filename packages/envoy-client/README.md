@@ -424,7 +424,7 @@ start refuses a relative directory or a binary that is not a regular file, and `
 refuses a command `STACK_COMMANDS` does not name. A CI leg whose part holds a test that inherits the
 variable builds `//packages/envoy:envoy_stack_binaries` through Bazel, copies it into the leg's
 runtime directory before testing, and exports `LEGION_ENVOY_STACK_BIN`. Each consumer declares that
-bundle as data, and `//packages/envoy-client:stack_commands_test` fails when `STACK_COMMANDS`
+bundle as data, and `//packages/envoy-client:stack_commands_bundle` fails when `STACK_COMMANDS`
 names a command the bundle lacks. To run these scripts locally, build them first and add
 `LEGION_ENVOY_STACK_BIN=<dir>` to each command above. Without it, each stack builds its own
 binaries in its scratch directory, which can take longer under load than the guard allows.

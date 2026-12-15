@@ -173,7 +173,8 @@ bun_test(
 )
 
 # Job test-arm64: the broker credential test on a hub behind the auth service (one test, by name),
-# which builds the auth callout service beside the hub.
+# which starts the auth callout service beside the hub (copied from LEGION_ENVOY_STACK_BIN, or
+# built without it).
 bun_test(
     name = "bun_test_nats_credential",
     srcs = ["src/__tests__/nats-credential.test.ts"],
@@ -194,8 +195,9 @@ bun_test(
     tags = _STALL_TAGS,
 )
 
-# Job test-arm64: the fixture CI job's results through ci-report, the two files below, which build
-# ci-report and spec-check beside the broker's stack. ci-report.live.test.ts imports
+# Job test-arm64: the fixture CI job's results through ci-report, the two files below, which start
+# ci-report and spec-check beside the broker's stack (copied from LEGION_ENVOY_STACK_BIN, or built
+# without it). ci-report.live.test.ts imports
 # test/route-answers.ts, so the copy assembles the API document first (GEN_API).
 bun_test(
     name = "bun_test_ci_report",
@@ -283,6 +285,19 @@ bun_test(
         ("issue_blocker", "src/__tests__/issue-blocker.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
     ]
 ]
+
+# Job test-arm64: the drift check of //packages/envoy:envoy_stack_binaries. It fails when
+# STACK_COMMANDS (test/envoy-stack.ts), the only commands buildGoBinaries builds and so the whole
+# list a reader of LEGION_ENVOY_STACK_BIN asks for, names one the bundle lacks; its control takes
+# calloutd out of a copy of the bundle and shows the check and buildGoBinaries refusing it by name.
+# The file's name holds no .test, so bun_test's glob leaves it out and this target runs it by path.
+bun_test(
+    name = "stack_commands_bundle",
+    srcs = ["test/stack-commands-bundle.ts"],
+    bun_args = ["./test/stack-commands-bundle.ts"],
+    data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
+    script = None,
+)
 
 # The sources a package that imports @legion/envoy-client reads: its modules, the manifest,
 # tsconfig.json and bunfig.toml, and the workspace packages they import.

@@ -106,6 +106,18 @@ test("a command LEGION_ENVOY_STACK_BIN does not hold fails the build, naming it,
   expect(ranGo).toBe(false);
 });
 
+test("a command STACK_COMMANDS does not name fails the build, naming it, and runs no go", () => {
+  const { output, ranGo } = run(
+    "unlisted",
+    { dispatch: "prebuilt dispatch", "not-a-stack-command": "prebuilt" },
+    { packages: ["./cmd/dispatch", "./cmd/not-a-stack-command"] }
+  );
+
+  expect(output).toStartWith("threw: STACK_COMMANDS ");
+  expect(output).toContain("names no ./cmd/not-a-stack-command:");
+  expect(ranGo).toBe(false);
+});
+
 test("a build of another checkout's module runs go, whatever LEGION_ENVOY_STACK_BIN holds", () => {
   const other = makeDirectory("other-checkout");
   const { output, ranGo } = run(
