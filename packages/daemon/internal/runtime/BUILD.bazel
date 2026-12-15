@@ -10,7 +10,6 @@ go_library(
         "locator.go",
         "outcome.go",
         "paneenv.go",
-        "podimage.go",
         "runtime.go",
         "secretfiles.go",
         "secretname.go",

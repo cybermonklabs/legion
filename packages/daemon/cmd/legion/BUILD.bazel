@@ -97,7 +97,6 @@ go_library(
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
-        "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/podsafety",

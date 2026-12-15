@@ -195,7 +195,6 @@ go_test(
         "pod_wait_test.go",
         "podat_test.go",
         "podcontract_test.go",
-        "podimage_test.go",
         "probe_test.go",
         "prober_test.go",
         "reap_guard_test.go",

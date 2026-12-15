@@ -566,4 +566,3 @@ go_srcs(
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":workflow_test"],
 )
-
