@@ -410,9 +410,11 @@ remain `UNKNOWN`. `packages/envoy/githubrate/native-cost.md` holds the full vers
 result fields and the shared fixtures that the emitters' tests and the command use.
 
 `scripts/github-apps/create.ts` registers all three from the manifests beside it:
-`scripts/github-apps/implement.json` and `review.json` hold the permissions above and carry no
-webhook, and `scripts/github-apps/envoy.json` is the App whose webhook carries GitHub's events to
-Envoy. Its manifest grants read access to checks.
+`scripts/github-apps/implement.json` and `review.json` carry no webhook. The implement App
+declares checks and statuses at write for Dispatch's verification writer, while key-mode role
+tokens request read. The review App declares those permissions at read.
+`scripts/github-apps/envoy.json` is the App whose webhook carries GitHub's events to Envoy; its
+manifest grants read access to checks.
 To run the merge window, the deployment needs separate approval for Checks write, Merge queues
 read and the `merge_group` event on the App that serves the window.
 The script serves a page on this machine's loopback address with one Create button per App.
