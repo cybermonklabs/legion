@@ -180,9 +180,9 @@ func sessionIn(v reflect.Value, field reflect.StructField) bool {
 	return !sibling || v.FieldByName(kind).String() == "session"
 }
 
-// sessionOf is the session a value of a field tagged tag names, and false for none: the value
+// taggedSession is the session a value of a field tagged tag names, and false for none: the value
 // itself, or, for `sight:"target"`, the id of a "session:<id>" target.
-func sessionOf(tag, value string) (string, bool) {
+func taggedSession(tag, value string) (string, bool) {
 	if tag == "target" {
 		return strings.CutPrefix(value, "session:")
 	}
@@ -240,7 +240,7 @@ func collectWriters(v reflect.Value, sight writerSight) {
 	}
 }
 
-// taggedSessions is the sessions a field tagged tag holds (sessionOf): a string's, a *string's,
+// taggedSessions is the sessions a field tagged tag holds (taggedSession): a string's, a *string's,
 // each of a []string's, and each key of a map keyed by string.
 func taggedSessions(tag string, v reflect.Value) []string {
 	var values []string
@@ -262,7 +262,7 @@ func taggedSessions(tag string, v reflect.Value) []string {
 	}
 	var sessions []string
 	for _, value := range values {
-		if session, named := sessionOf(tag, value); named {
+		if session, named := taggedSession(tag, value); named {
 			sessions = append(sessions, session)
 		}
 	}
@@ -416,12 +416,12 @@ func fieldChanges(v reflect.Value, sight writerSight, prefix []int, changes []fi
 	return changes
 }
 
-// maskSessions is a field tagged tag with each session sight hides answered empty (sessionOf): a
+// maskSessions is a field tagged tag with each session sight hides answered empty (taggedSession): a
 // string's emptied, a *string's made nil, and such values left out of a []string and such keys out
 // of a map keyed by string.
 func maskSessions(tag string, v reflect.Value, sight writerSight) (reflect.Value, bool) {
 	hides := func(value string) bool {
-		session, named := sessionOf(tag, value)
+		session, named := taggedSession(tag, value)
 		return named && sight.sessions[session]
 	}
 	switch {
