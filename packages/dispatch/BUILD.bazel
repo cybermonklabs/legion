@@ -126,7 +126,10 @@ _BLACKHOLE_TESTS = [
 bun_test(
     name = "bun_test_harness_cached",
     timeout = "long",
-    srcs = glob(["e2e/**/*.test.ts"], exclude = _BLACKHOLE_TESTS),
+    srcs = glob(
+        ["e2e/**/*.test.ts"],
+        exclude = _BLACKHOLE_TESTS,
+    ),
     before = _SAME_TEST_SCRIPT + GEN_API + "\ncd packages/dispatch && bun run build:contracts\n",
     bun_args = ["e2e/__tests__"],
     data = _LANE_DATA + glob([
