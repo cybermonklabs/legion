@@ -2806,6 +2806,8 @@ func recoveryStartLocalDispatch(t *testing.T, dbURL, binary string, in recoveryI
 		}
 	})
 	proc.waitHealthy(t)
+	identifierServesDatabase(proc.url(""), dbURL)
+	identifierRecordLaunch(dbURL, proc.Output.String)
 	return proc
 }
 

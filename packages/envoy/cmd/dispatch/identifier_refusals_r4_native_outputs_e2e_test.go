@@ -526,7 +526,7 @@ func r4NativeCreateIssueForced(t *testing.T, stack *identifierRoleStack, title s
 	})
 	ans, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
 		Method: http.MethodPost, Path: "/api/v1/issues", Body: string(body),
-		Credential: credPersonalPerson, UserAgent: "r4-create-issue-forced-" + stack.Role,
+		Credential: credPersonalPerson, UserAgent: stack.nextUserAgent("r4-create-issue-forced-" + stack.Role),
 	})
 	var out struct {
 		Key string `json:"key"`

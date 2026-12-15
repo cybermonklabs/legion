@@ -266,6 +266,8 @@ func famMiscRunStructuredMember(t *testing.T, h *identifierRefusalsHarness) {
 			Env:        map[string]string{"ENVOY_URL": registry.URL},
 		})
 		auxH.waitHealthy(t)
+		identifierServesDatabase(auxH.url(""), upgraded.DatabaseURL)
+		identifierRecordLaunch(upgraded.DatabaseURL, auxH.Output.String)
 		defer func() {
 			auxH.Terminate(t)
 			auxH.WaitExit(t, "stop structured-member aux H")

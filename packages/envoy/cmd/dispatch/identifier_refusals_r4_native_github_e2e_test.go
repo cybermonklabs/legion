@@ -766,7 +766,7 @@ func r4NativePutDeliverySettings(t *testing.T, s *identifierRoleStack, deployRep
 		Path:       "/api/v1/settings/delivery",
 		Body:       string(body),
 		Credential: credPersonalPerson,
-		UserAgent:  "r4-put-delivery-settings-" + s.Role,
+		UserAgent:  s.nextUserAgent("r4-put-delivery-settings-" + s.Role),
 	})
 	return ans
 }

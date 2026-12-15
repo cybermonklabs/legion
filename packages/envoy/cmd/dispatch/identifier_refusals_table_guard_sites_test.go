@@ -2111,8 +2111,9 @@ func TestIdentifierR4WindowComparesItsCalls(t *testing.T) {
 // TestIdentifierR4WindowJudgesTheTokensTheRigPresents holds an R4 stack's senders to the ledger
 // of presented credentials its windows judge token rows by (identifierRecordPresentation): a
 // token that a request presents to a process registered as an R4 stack's launch registers its own
-// (identifierServesDatabase), sent by the prepared rig's call or by r4PreparedSend, may move its
-// row's last_used_at, and a token no request presented still may not.
+// (identifierServesDatabase), sent by the prepared rig's call or by r4PreparedSend, each with the
+// User-Agent its access line repeats, may move its row's last_used_at where that line names the
+// token's owner, and a token no request presented still may not.
 func TestIdentifierR4WindowJudgesTheTokensTheRigPresents(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -2148,17 +2149,24 @@ func TestIdentifierR4WindowJudgesTheTokensTheRigPresents(t *testing.T) {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+tokens["sent"])
+	request.Header.Set("User-Agent", "r4-window-sent")
 	if sent := r4PreparedSend(server.Client(), request); sent.err != nil || sent.answer.status != http.StatusNoContent {
 		t.Fatalf("r4PreparedSend: status=%d err=%v", sent.answer.status, sent.err)
 	}
 	window.End = time.Now()
 	used := window.End.UTC().Format(time.RFC3339Nano)
+	const owner = "ada@example.com"
 	before, after := map[string]map[string]any{}, map[string]map[string]any{}
 	for name, token := range tokens {
-		before[name] = map[string]any{"id": name, "token_hash": `\x` + sha256HexString(token), "last_used_at": nil}
-		after[name] = map[string]any{"id": name, "token_hash": `\x` + sha256HexString(token), "last_used_at": used}
+		before[name] = map[string]any{"id": name, "owner": owner, "token_hash": `\x` + sha256HexString(token), "last_used_at": nil}
+		after[name] = map[string]any{"id": name, "owner": owner, "token_hash": `\x` + sha256HexString(token), "last_used_at": used}
 	}
-	violations := identifierOwnRequestRowChanges("agent_tokens", before, after, identifierPresentedSince(s.DatabaseURL, from), window)
+	presented := identifierPresentedSince(s.DatabaseURL, from)
+	var lines []identifierAccessLine
+	for _, p := range presented {
+		lines = append(lines, identifierAccessLine{UserAgent: p.UserAgent, CallerKind: "token", Caller: owner})
+	}
+	violations := identifierOwnRequestRowChanges("agent_tokens", before, after, presented, lines, window)
 	if want := "agent_tokens row unpresented is the row of no token a request in the window presented"; len(violations) != 1 || violations[0] != want {
 		t.Fatalf("violations=%q, want only %q", violations, want)
 	}
