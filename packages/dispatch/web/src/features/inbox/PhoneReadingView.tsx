@@ -20,6 +20,7 @@ import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { theAnswerKeeperMovedIt } from "./answer-place";
 import { type InboxListRow, rowId } from "./list-row";
+import { thePlacementLeftItThere } from "./pane-placement";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -209,9 +210,10 @@ export function PhoneReadingView({
       const top = scroller.scrollTop;
       const moved = top - last;
       last = top;
-      // The answer keeper's correction holds the answer under the reader's pointer, so it is no
+      // The answer keeper's correction holds the answer under the reader's pointer, and the
+      // placement's own write opens the row, which opens with the strip in place: neither is a
       // move of theirs to slide the strip for.
-      if (theAnswerKeeperMovedIt(scroller)) return;
+      if (theAnswerKeeperMovedIt(scroller) || thePlacementLeftItThere(scroller)) return;
       if (top <= STRIP_HEIGHT || moved < -SCROLL_SLACK) {
         setStripHiddenFor(undefined);
       } else if (moved > SCROLL_SLACK) {

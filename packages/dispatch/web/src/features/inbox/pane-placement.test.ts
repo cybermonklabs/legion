@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 
 import { nextFrame } from "../../__tests__/frames";
 import { moveTheBox } from "../doc/readers-place";
-import { holdSection } from "./pane-placement";
+import { holdSection, thePlacementLeftItThere } from "./pane-placement";
 
 // The hold's two clocks are timers of the test's own process, so every row runs them on Bun's
 // fake clock and moves it to the millisecond a clock should end the hold, and to the one
@@ -383,4 +383,42 @@ test("a released hold stays let go, whatever the reader does next", () => {
   inside.dispatchEvent(new Event("pointerdown", { bubbles: true }));
   expect(hold.writes()).toBe(false);
   box.remove();
+});
+
+// The phone view's strip reads it: a scroll the page writes while a placement holds the column
+// opens its item, no move of the reader's, and a browser can report that scroll only after the
+// placement has let the column go.
+test("the column stands where its placement left it from the page's write while held, and after the placement lets go until it stands anywhere else", () => {
+  const { box } = column();
+  try {
+    moveTheBox(box, 100);
+    expect(thePlacementLeftItThere(box)).toBe(false);
+
+    const hold = holdSection(box);
+    moveTheBox(box, 100);
+    expect(thePlacementLeftItThere(box)).toBe(true);
+    moveTheBox(box, 100);
+    hold.release();
+    expect(thePlacementLeftItThere(box)).toBe(true);
+
+    moveTheBox(box, 100);
+    expect(thePlacementLeftItThere(box)).toBe(false);
+    moveTheBox(box, -100);
+    expect(thePlacementLeftItThere(box)).toBe(false);
+  } finally {
+    box.remove();
+  }
+});
+
+test("a scroll of a held column nothing on the page wrote is no placement's", () => {
+  const { box } = column();
+  const hold = holdSection(box);
+  try {
+    moveTheBox(box, 100);
+    box.scrollTop = 220;
+    expect(thePlacementLeftItThere(box)).toBe(false);
+  } finally {
+    hold.release();
+    box.remove();
+  }
 });

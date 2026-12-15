@@ -36,6 +36,7 @@ import { FIRST_SCREEN_TARGETS } from "../../lib/browser-timings";
 import type { rumMark } from "../../lib/rum";
 import { PRESS_LIMIT_MS, TIMING_MARK } from "../../lib/timing-contract";
 import { focusVisibleRing } from "../../theme/shell-classes";
+import { moveTheBox } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
@@ -61,6 +62,7 @@ import {
   shortRow,
   soon,
 } from "./inbox-page-fixture";
+import { holdSection } from "./pane-placement";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -689,6 +691,69 @@ test("at 390 px x on a control of the reading strip moves the focus to the same 
     await user.keyboard("x");
     await screen.findByText("1 selected");
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(viewMark())));
+  } finally {
+    unmount();
+    disarm();
+    restoreViewport();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// At 390 px the strip slides away from a scroll of the item the reader asked for, Skip to the
+// answer's among them, which lets the column's placement go first. The scroll the placement
+// itself writes while it holds the column (`thePlacementLeftItThere`) opens the row, which opens
+// with the strip in place, so the strip stays for it, also where the browser reports it only after
+// the placement has let go, as WebKit does once its next rendering update comes; a scroll nothing
+// on the page wrote is somebody's move all the same. happy-dom scrolls nothing and reports no
+// scroll, so each step writes the offset and reports the scroll as a browser would.
+test("at 390 px the strip stays for the scroll the column's placement writes, reported before or after it lets go, and slides away from the page's next scroll and from one the page did not write", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = phoneViewport();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(SNOOZED_ROWS);
+  const getAsk = mockAskReads(SNOOZED_ROWS);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox();
+  const strip = () => {
+    const drawn = screen
+      .getByTestId("inbox-reading-view")
+      .querySelector<HTMLElement>("[data-inbox-reading-bar]");
+    if (drawn === null) throw new Error("the reading view draws no strip");
+    return drawn;
+  };
+  const reported = (scroller: HTMLElement) =>
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await user.click(shortRow("ask-b"));
+    await screen.findByTestId("inbox-reading-view");
+    const scroller = viewMark();
+
+    const placement = holdSection(scroller);
+    moveTheBox(scroller, 600);
+    reported(scroller);
+    expect(strip()).not.toHaveAttribute("data-inbox-strip-hidden");
+
+    moveTheBox(scroller, 600);
+    placement.release();
+    reported(scroller);
+    expect(strip()).not.toHaveAttribute("data-inbox-strip-hidden");
+
+    moveTheBox(scroller, 600);
+    reported(scroller);
+    expect(strip()).toHaveAttribute("data-inbox-strip-hidden", "");
+
+    scroller.scrollTop = 0;
+    reported(scroller);
+    expect(strip()).not.toHaveAttribute("data-inbox-strip-hidden");
+    const next = holdSection(scroller);
+    scroller.scrollTop = 600;
+    reported(scroller);
+    expect(strip()).toHaveAttribute("data-inbox-strip-hidden", "");
+    next.release();
   } finally {
     unmount();
     disarm();

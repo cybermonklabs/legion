@@ -158,6 +158,7 @@ export function holdSection(
     window.clearTimeout(limit);
     holds.delete(release);
     anchoring.release();
+    keepWherePlaced(column);
   };
   // The drawing has been quiet for `quietMs`. A diagram still waiting will move the text above
   // the reader and raise the next drawing pass itself, so the quiet is waited out again rather
@@ -193,4 +194,30 @@ export function holdSection(
   holds.add(release);
   anchoring.hold(column);
   return { drawing, release, writes: () => writes };
+}
+
+/** Where the page's own last write left each column as a placement let it go, while the column
+ *  stood there: a browser can report the scroll of that write after the placement has let go, as
+ *  WebKit does at its next rendering update. */
+const placedAt = new WeakMap<HTMLElement, number>();
+
+function keepWherePlaced(column: HTMLElement): void {
+  const left = whereThePageLeftIt(column);
+  if (left !== undefined && thePageLeftItThere(column)) placedAt.set(column, left);
+  else placedAt.delete(column);
+}
+
+/** Whether `column` stands where a placement's own write left it: one the page made while a
+ *  placement held it, or the page's last write before a placement let it go, so long as the column
+ *  has stood nowhere else since this was last asked. Such a scroll opens the column's item and is
+ *  no move of the reader's: the phone view's strip stays for it (`PhoneReadingView.tsx`). */
+export function thePlacementLeftItThere(column: HTMLElement): boolean {
+  if (!thePageLeftItThere(column)) {
+    placedAt.delete(column);
+    return false;
+  }
+  if ((columnHolds.get(column)?.size ?? 0) > 0) return true;
+  if (placedAt.get(column) === column.scrollTop) return true;
+  placedAt.delete(column);
+  return false;
 }
