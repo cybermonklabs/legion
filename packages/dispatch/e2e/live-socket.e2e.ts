@@ -498,6 +498,8 @@ async function expectRetirementNotice(page: Page, sockets: LiveSockets) {
 // socket opening and starting its feed is also what reads that no earlier row left the build
 // retired: the next reset puts back what this row's retire changed, wherever this row stopped
 // (`retireTheServedBuild`, e2e/seed.ts).
+// SLOW(>=2s): an Activity load whose live socket starts its feed, the build retired, then the
+// next socket closed with 4002 and the notice drawn; WebKit's load is the slow half.
 test("a page whose build Dispatch retired stops its live socket and offers Reload @webkit", async ({
   browser,
 }) => {
