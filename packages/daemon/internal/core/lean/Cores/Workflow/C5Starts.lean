@@ -1,5 +1,6 @@
 import Cores.Workflow.C5Answers
 import Cores.Workflow.C5Settle
+import Cores.Workflow.C5Queue
 
 /-!
 # C5 for a held start: it leaves `AgentWaiters` only where the step ends it
@@ -31,6 +32,12 @@ other function by the head of each term of its body, as `adds_step` (`C5Settle.l
 `Cores/Acceptance/Workflow/AwaitAcceptForgetsClosed.lean` and `AwaitMoveForgetsClosed.lean` refute the statement
 with the worker's three planted steps, and `AwaitAcceptForgetsClosed.refutes_rewrite` with a step that keeps the held
 start's episode but rewrites the start.
+
+The same frame carries the queue's order (`WaitersKeepOrder`, `C5Queue.lean`, `doc.go:108-109`): `KeepsStarts a b`
+also says that `b` holds its held starts in order by (Since, Task, Episode) where `a` holds them so. A removal keeps
+the order, the failed input written in place keeps each start's Since, task and episode, and `waitAgent`'s insert is
+`put_waitersOrdered`. `waiters_keep_order` proves the rule of the copy; `Faults/QueueReversed.lean` refutes it with a
+step that reverses the queue, which meets `HeldStartsKept`, `StartPointRule` and `AgentAvailableRule`.
 -/
 
 namespace Workflow
@@ -114,38 +121,42 @@ theorem StartEnded.congr {effs : List Effect} {issue : String} {x w : AgentWaite
   obtain ⟨f, hf, hr⟩ := h
   exact ⟨f, hf, hr.congr hk⟩
 
-/-- `b` keeps `a`'s issue and every effect of `a`, up to the failed input an owe may carry (`strip`), and ends every
-core-owned held start of `a` that it no longer holds as it was. -/
+/-- `b` keeps `a`'s issue and every effect of `a`, up to the failed input an owe may carry (`strip`), ends every
+core-owned held start of `a` that it no longer holds as it was, and holds its held starts in the queue's order where
+`a` holds them so. -/
 def KeepsStarts (a b : Stepping) : Prop :=
   b.s.issue = a.s.issue ∧ (∀ f ∈ a.effects, ∃ g ∈ b.effects, strip g = strip f) ∧
-  ∀ w ∈ a.s.agentWaiters, w.episode ≠ 0 → (∀ x ∈ b.s.agentWaiters, ¬ HeldAs b.effects x w) →
-    StartEnded b.effects a.s.issue w
+  (∀ w ∈ a.s.agentWaiters, w.episode ≠ 0 → (∀ x ∈ b.s.agentWaiters, ¬ HeldAs b.effects x w) →
+    StartEnded b.effects a.s.issue w) ∧
+  (WaitersOrdered a.s.agentWaiters → WaitersOrdered b.s.agentWaiters)
 
 theorem KeepsStarts.refl (a : Stepping) : KeepsStarts a a :=
-  ⟨rfl, fun f hf => ⟨f, hf, rfl⟩, fun w hw _ hmiss => (hmiss w hw (HeldAs.refl _ w)).elim⟩
+  ⟨rfl, fun f hf => ⟨f, hf, rfl⟩, fun w hw _ hmiss => (hmiss w hw (HeldAs.refl _ w)).elim, id⟩
 
 theorem KeepsStarts.trans {a b c : Stepping} (h1 : KeepsStarts a b) (h2 : KeepsStarts b c) : KeepsStarts a c := by
-  refine ⟨h2.1.trans h1.1, fun f hf => ?_, fun w hw hep hmiss => ?_⟩
+  refine ⟨h2.1.trans h1.1, fun f hf => ?_, fun w hw hep hmiss => ?_, fun ho => h2.2.2.2 (h1.2.2.2 ho)⟩
   · obtain ⟨g, hg, hs⟩ := h1.2.1 f hf
     obtain ⟨g', hg', hs'⟩ := h2.2.1 g hg
     exact ⟨g', hg', hs'.trans hs⟩
   by_cases hb : ∃ x ∈ b.s.agentWaiters, HeldAs b.effects x w
   · obtain ⟨x, hx, hxw⟩ := hb
     have hk := hxw.keys
-    have hc := h2.2.2 x hx (by rw [hk.2.2.2]; exact hep) fun y hy hyx => hmiss y hy (hyx.trans (hxw.mono h2.2.1))
+    have hc := h2.2.2.1 x hx (by rw [hk.2.2.2]; exact hep) fun y hy hyx => hmiss y hy (hyx.trans (hxw.mono h2.2.1))
     rw [h1.1] at hc
     exact hc.congr hk
-  · exact (h1.2.2 w hw hep fun y hy hyw => hb ⟨y, hy, hyw⟩).mono h2.2.1
+  · exact (h1.2.2.1 w hw hep fun y hy hyw => hb ⟨y, hy, hyw⟩).mono h2.2.1
 
-/-- A stepping that keeps the issue, every held start and every effect of `x`. -/
+/-- A stepping that keeps the issue, every held start and every effect of `x`, and the queue's order. -/
 theorem KeepsStarts.of_sub {x y : Stepping} (hi : y.s.issue = x.s.issue)
-    (hw : ∀ w ∈ x.s.agentWaiters, w ∈ y.s.agentWaiters) (he : ∀ f ∈ x.effects, f ∈ y.effects) : KeepsStarts x y :=
-  ⟨hi, fun f hf => ⟨f, he f hf, rfl⟩, fun w hww _ hmiss => (hmiss w (hw w hww) (HeldAs.refl _ w)).elim⟩
+    (hw : ∀ w ∈ x.s.agentWaiters, w ∈ y.s.agentWaiters) (he : ∀ f ∈ x.effects, f ∈ y.effects)
+    (ho : WaitersOrdered x.s.agentWaiters → WaitersOrdered y.s.agentWaiters) : KeepsStarts x y :=
+  ⟨hi, fun f hf => ⟨f, he f hf, rfl⟩, fun w hww _ hmiss => (hmiss w (hw w hww) (HeldAs.refl _ w)).elim, ho⟩
 
 theorem KeepsStarts.of_eq {x y : Stepping} (hi : y.s.issue = x.s.issue) (hw : y.s.agentWaiters = x.s.agentWaiters)
     (he : ∃ l, y.effects = x.effects ++ l) : KeepsStarts x y := by
   obtain ⟨l, hl⟩ := he
   exact KeepsStarts.of_sub hi (fun w h => by rw [hw]; exact h) (fun f hf => by rw [hl]; exact List.mem_append_left _ hf)
+    (fun h => by rw [hw]; exact h)
 
 /-! ### The functions that keep `AgentWaiters` -/
 
@@ -201,7 +212,8 @@ theorem KeepsStarts.rememberHeldRetroAgent {a x : Stepping} {task : String} (h :
 theorem KeepsStarts.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {why : FailedInput}
     (h : KeepsStarts a x) : KeepsStarts a { x with effects := oweFailedFrom x.effects «from» id why } := by
   have hm := (oweFailedFrom_strip x.effects «from» id why).symm
-  exact h.trans ⟨rfl, fun f hf => mem_strip hm hf, fun w hw _ hmiss => (hmiss w hw (HeldAs.refl _ w)).elim⟩
+  exact h.trans ⟨rfl, fun f hf => mem_strip hm hf, fun w hw _ hmiss => (hmiss w hw (HeldAs.refl _ w)).elim,
+    fun ho => ho⟩
 
 /-! ### The functions that write `AgentWaiters` -/
 
@@ -224,7 +236,7 @@ theorem mem_removeAt {l : List AgentWaiter} {w : AgentWaiter} (i : Nat) (hw : w 
 theorem KeepsStarts.endAt {a x : Stepping} {f : Effect} {i : Nat} (h : KeepsStarts a x)
     (hf : EndsStart f x.s.issue (x.s.agentWaiters.getD i default)) :
     KeepsStarts a (removeAgentWait (Workflow.emit x f).2 i) := by
-  refine h.trans ⟨rfl, fun g hg => ⟨g, ?_, rfl⟩, fun w hw hep hmiss => ?_⟩
+  refine h.trans ⟨rfl, fun g hg => ⟨g, ?_, rfl⟩, fun w hw hep hmiss => ?_, fun ho => ?_⟩
   · simp only [removeAgentWait, emit_eq]
     exact List.mem_append_left _ hg
   · rcases mem_removeAt i hw with hk | hk
@@ -234,6 +246,9 @@ theorem KeepsStarts.endAt {a x : Stepping} {f : Effect} {i : Nat} (h : KeepsStar
         exact List.mem_append_right _ (List.mem_singleton_self _)
       · rw [hk]
         exact hf
+  · simp only [removeAgentWait, emit_eq]
+    rw [← List.eraseIdx_eq_take_drop_succ]
+    exact ho.sublist (List.eraseIdx_sublist _ _)
 
 theorem KeepsStarts.mootAgentWait {a x : Stepping} {i : Nat} {by_ : Core.Withdrawal} (h : KeepsStarts a x) :
     KeepsStarts a (mootAgentWait x i by_) := by
@@ -259,7 +274,7 @@ theorem startWithdrawals_ends {issue : String} {gen : Int64} {task : String} {by
 theorem KeepsStarts.mootAgentTask {a x : Stepping} {task : String} {by_ : Core.Withdrawal} (h : KeepsStarts a x) :
     KeepsStarts a (mootAgentTask x task by_) := by
   have hspec := mootAgentTask_spec x task by_
-  refine h.trans ⟨by rw [hspec], fun g hg => ⟨g, ?_, rfl⟩, fun w hw hep hmiss => ?_⟩
+  refine h.trans ⟨by rw [hspec], fun g hg => ⟨g, ?_, rfl⟩, fun w hw hep hmiss => ?_, fun ho => ?_⟩
   · rw [hspec]
     exact List.mem_append_left _ hg
   · rw [hspec] at hmiss ⊢
@@ -268,6 +283,8 @@ theorem KeepsStarts.mootAgentTask {a x : Stepping} {task : String} {by_ : Core.W
         (last := x.s.lastEffect) hw ht hep
       exact ⟨f, List.mem_append_right _ hf, hr⟩
     · exact (hmiss w (List.mem_filter.mpr ⟨hw, by simpa using ht⟩) (HeldAs.refl _ w)).elim
+  · rw [hspec]
+    exact List.Pairwise.filter _ ho
 
 /-- `waitAgent` withdraws the task's own held starts, which `mootAgentTask` ends, and adds one, keeping the rest. -/
 theorem KeepsStarts.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
@@ -278,7 +295,7 @@ theorem KeepsStarts.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {sta
   have hw : mid.s.agentWaiters = x.s.agentWaiters.filter (·.task != t.id) := by rw [hspec]
   unfold Workflow.waitAgent
   simp only [Id.run_bind, Id.run_pure, hmid, emit_eq]
-  refine KeepsStarts.of_sub rfl (fun y hy => ?_) (fun f hf => ?_)
+  refine KeepsStarts.of_sub rfl (fun y hy => ?_) (fun f hf => ?_) (fun ho => put_waitersOrdered ho _)
   · dsimp only
     refine mem_put_of_mem hy fun hcmp => ?_
     have hyt := waiterOrder_task hcmp
@@ -372,7 +389,7 @@ theorem KeepsStarts.setAgentWaitFailure {a x : Stepping} {episode : Core.EffectI
   · rw [he]
     exact KeepsStarts.refl x
   · rw [he]
-    refine ⟨rfl, fun f hf => ⟨f, hf, rfl⟩, fun y hy _ hmiss => ?_⟩
+    refine ⟨rfl, fun f hf => ⟨f, hf, rfl⟩, fun y hy _ hmiss => ?_, fun ho => ho.set_keys hj ⟨rfl, rfl, rfl⟩⟩
     obtain ⟨k, hk⟩ := List.mem_iff_getElem?.mp hy
     by_cases hkj : k = j
     · subst hkj
@@ -870,18 +887,20 @@ theorem KeepsStarts.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before 
 
 /-! ## The events -/
 
-/-- The held starts of `s` that `out` no longer holds as they were are ended among its effects. -/
+/-- The held starts of `s` that `out` no longer holds as they were are ended among its effects, and `out` holds its
+held starts in the queue's order where `s` holds them so. -/
 def KeptBy (s : State) (out : State × List Effect) : Prop :=
-  ∀ w ∈ s.agentWaiters, w.episode ≠ 0 → (∀ x ∈ out.1.agentWaiters, ¬ HeldAs out.2 x w) →
-    ∃ f ∈ out.2, EndsStart f s.issue w
+  (∀ w ∈ s.agentWaiters, w.episode ≠ 0 → (∀ x ∈ out.1.agentWaiters, ¬ HeldAs out.2 x w) →
+    ∃ f ∈ out.2, EndsStart f s.issue w) ∧
+  (WaitersOrdered s.agentWaiters → WaitersOrdered out.1.agentWaiters)
 
 theorem keptBy_same {s S : State} (hw : S.agentWaiters = s.agentWaiters) : KeptBy s (S, []) :=
-  fun w hw' _ hmiss => (hmiss w (by rw [hw]; exact hw') (HeldAs.refl _ w)).elim
+  ⟨fun w hw' _ hmiss => (hmiss w (by rw [hw]; exact hw') (HeldAs.refl _ w)).elim, fun ho => by rw [hw]; exact ho⟩
 
 theorem keptBy_of {s : State} {a X : Stepping} (h : KeepsStarts a X) (hw : a.s.agentWaiters = s.agentWaiters)
     (hi : a.s.issue = s.issue := by rfl) : KeptBy s (X.s, X.effects) := by
-  intro w hw' hep hmiss
-  have hc := h.2.2 w (by rw [hw]; exact hw') hep hmiss
+  refine ⟨fun w hw' hep hmiss => ?_, fun ho => h.2.2.2 (by rw [hw]; exact ho)⟩
+  have hc := h.2.2.1 w (by rw [hw]; exact hw') hep hmiss
   rw [hi] at hc
   exact hc
 
@@ -1054,7 +1073,11 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
     exact keptBy_same rfl
 
 /-- C5 for a held start: the copy leaves no core-owned held start without its `Close` or its `Moot`. -/
-theorem held_starts_kept : HeldStartsKept step := fun s e => step_keptBy s e
+theorem held_starts_kept : HeldStartsKept step := fun s e => (step_keptBy s e).1
+
+/-- The queue's order (`doc.go:108-109`): every step of the copy leaves held starts it is given in order by (Since,
+Task, Episode) in that order. -/
+theorem waiters_keep_order : WaitersKeepOrder step := fun s e => (step_keptBy s e).2
 
 /-- A step that, at one input, leaves the copy's state with `AgentWaiters` emptied and emits the copy's effects, none
 of which ends a held start of the input, breaks the rule: the shape of the acceptance worker's planted W-D4 steps. -/
@@ -1076,6 +1099,21 @@ def heldImpl : State := (step (at_ 2) (NewAwaitAgent 300 implStart)).1
 /-- An agent-available fact of `heldImpl`'s generation. -/
 def agentFree : Event := NewAgentAvailable 400 3
 
+/-- `freed` with a task `c`, a copy of task `a` at place 2 that waits for nothing, and a wait of no episode of `c`'s
+implementer start, of generation 3, since 100: the engine's legacy wait, before `a`'s held start (since 200). -/
+def legacyC : State :=
+  { freed with
+    tasks := freed.tasks ++ [{ freed.tasks.getD 0 default with id := "c", wait := "" }]
+    agentWaiters :=
+      { freed.agentWaiters.getD 0 default with task := "c", since := 100, episode := 0, start := default } ::
+        freed.agentWaiters }
+
+/-- Task `c`'s implementer start at place 2, found busy at time 250. -/
+def heldC : Event := NewAwaitAgent 250 { implStart with task := "c" }
+
+/-- `legacyC` after `heldC`: `c`'s start held at the legacy wait's Since, before `a`'s. -/
+def queued : State := (step legacyC heldC).1
+
 end C5Witness
 
 open C5Witness in
@@ -1087,11 +1125,29 @@ theorem held_starts_kept_coverage :
       f.close.episode == 1 && f.close.outcome == Core.Started) = true := by
   decide +kernel
 
+open C5Witness in
+/-- The rule's case occurs with an insert inside the queue: `legacyC` holds `c`'s legacy wait (since 100) before `a`'s
+held start (since 200), in order. At `heldC` (time 250) the copy holds `c`'s start from the legacy wait's Since, so it
+keeps its place in the queue, before `a`'s (`doc.go:399-400`), and the queue stays in order. At an agent-available
+fact the copy then starts `c`, the first of the queue, and not `a`, whose agent `c` then holds. -/
+theorem waiters_keep_order_coverage :
+    WaitersOrdered legacyC.agentWaiters ∧
+    legacyC.agentWaiters.map (fun w => (w.task, w.since, w.episode)) = [("c", 100, 0), ("a", 200, 1)] ∧
+    WaitersOrdered queued.agentWaiters ∧
+    queued.agentWaiters.map (fun w => (w.task, w.since)) = [("c", 100), ("a", 200)] ∧
+    queued.agentWaiters.all (·.episode != 0) = true ∧
+    ((step queued agentFree).2.filter (·.kind == EffectOweTask)).map (·.owe.task) = ["c"] := by
+  decide +kernel
+
 /-! ## The axioms check -/
 
 /-- info: 'Workflow.held_starts_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms held_starts_kept
 /-- info: 'Workflow.held_starts_kept_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms held_starts_kept_coverage
+/-- info: 'Workflow.waiters_keep_order' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms waiters_keep_order
+/-- info: 'Workflow.waiters_keep_order_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms waiters_keep_order_coverage
 
 end Workflow

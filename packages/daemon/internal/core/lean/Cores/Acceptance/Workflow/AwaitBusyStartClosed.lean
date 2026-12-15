@@ -13,7 +13,8 @@ fact of the generation, and `agent_available` was a theorem of `Workflow.step` a
 
 CLOSED: `AgentAvailableRule` (`C5Points.lean`) states `agent_available` over a step function and refuses `busyStart`
 (`refutes`): in `waiting` the one held start is not ready, so the starting pass leaves the reconciled stepping as it
-is, which emits nothing. `case_facts` is the worker's control.
+is, which emits nothing. `case_facts` is the worker's control. `fires` is the mutation's control: at that input
+`busyStart` answers otherwise than the copy.
 -/
 
 namespace AccWf.AwaitBusyStartClosed
@@ -42,6 +43,12 @@ theorem case_facts :
     (effs.getD 0 default).close.episode = 1 ∧ (effs.getD 0 default).close.outcome = Core.Started := by
   decide +kernel
 
+/-- The mutation fires where `refutes` reads it: at `(s0, e0)` the copy emits nothing, while `busyStart` emits the
+start's `close`, `owe_task` and `Open`. -/
+theorem fires : busyStart s0 e0 ≠ step s0 e0 := by
+  rw [at_point]
+  exact fun h => absurd (congrArg (·.2.length) h) (by decide +kernel)
+
 /-- CLOSED: in `s0` the one held start is not ready, so the starting pass emits nothing; `busyStart` emits its
 start. -/
 theorem refutes : ¬ AgentAvailableRule busyStart := by
@@ -61,6 +68,8 @@ theorem refutes : ¬ AgentAvailableRule busyStart := by
 
 /-- info: 'AccWf.AwaitBusyStartClosed.case_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms case_facts
+/-- info: 'AccWf.AwaitBusyStartClosed.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms fires
 /-- info: 'AccWf.AwaitBusyStartClosed.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
 
