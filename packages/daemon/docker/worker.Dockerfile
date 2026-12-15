@@ -750,19 +750,20 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # so neither a source change nor a dependency bump rebuilds them, and the two build beside each
 # other and beside go-modules, where one stage built them one after the other before the download.
 FROM go-base AS go-licenses
-COPY scripts/go-third-party-notices.sh /usr/local/bin/
+COPY scripts/go-third-party-notices.sh scripts/go-build-module.sh /usr/local/bin/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     sh /tmp/retry-fetch.sh go-third-party-notices.sh --install
 
-# `go install pkg@version` builds the module at that tag with its own go.mod, whatever this
-# checkout's go.work says, so the binary changes only with GOPLS_VERSION (or GO_VERSION), never
-# with a commit.
+# go-build-module.sh builds gopls at the tag GOPLS_VERSION names with gopls's own go.mod and go.sum,
+# whatever this checkout's go.work says, so the binary changes only with GOPLS_VERSION (or
+# GO_VERSION), never with a commit.
 FROM go-base AS gopls
 ARG GOPLS_VERSION
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    --mount=type=bind,source=scripts/go-build-module.sh,target=/tmp/go-build-module.sh \
     set -eu; \
     mkdir -p /out; \
-    CGO_ENABLED=0 GOBIN=/out sh /tmp/retry-fetch.sh go install "golang.org/x/tools/gopls@v${GOPLS_VERSION}"
+    CGO_ENABLED=0 sh /tmp/retry-fetch.sh sh /tmp/go-build-module.sh golang.org/x/tools/gopls "v${GOPLS_VERSION}" golang.org/x/tools/gopls /out/gopls
 
 # ------------------------------------------------------------------------------------------------
 # go-modules: the module files and their download, in a stage that copies no source, so a commit
@@ -836,7 +837,7 @@ WORKDIR /src/packages/daemon
 # installs it to, so the script finds it and builds it no second time. A stage of its own, so the
 # compile waits for neither the tool nor this step.
 FROM go-source AS go-notices
-COPY scripts/go-third-party-notices.sh /usr/local/bin/
+COPY scripts/go-third-party-notices.sh scripts/go-build-module.sh /usr/local/bin/
 COPY --from=go-licenses /root/.cache/legion /root/.cache/legion
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion ./cmd/legion \

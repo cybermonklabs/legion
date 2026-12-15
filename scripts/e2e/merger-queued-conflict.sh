@@ -116,7 +116,7 @@
 # pod mounts the gateway's key), which must be readable and hold a key.
 # MERGER_QUEUED_CONFLICT_MODEL names the model (default claude-opus-5-5, at the xhigh thinking
 # level). The lib's broker is a nats-server from LEGION_E2E_NATS_BIN, or the pinned one the lib
-# installs with `go install`, and the driver runs natsd beside it.
+# builds, and the driver runs natsd beside it.
 # MERGER_QUEUED_CONFLICT_EVIDENCE_DIR (default a fresh directory under TMPDIR, or /tmp when it is
 # unset, kept and printed) keeps this script's transcript and, in a fresh runs.* directory of its
 # own, the lib's: its transcript, the nats-server's log, the daemon's (daemon.log), Dispatch's

@@ -279,6 +279,23 @@ exports_files(
     ],
 )
 
+# go-build-module.sh, for each target that runs it: the notices script's go-licenses build (the
+# notices steps of //.github/ci/jobs and the image targets, whose builds copy it), lint's boundary
+# step, the source scan's shfmt build (//scripts/e2e/lib:bun_test), the NATS render's helm build
+# (//packages/envoy/loadtest:cluster_test) and the natslive tests of //packages/envoy/infra/gcp.
+# keep
+exports_files(
+    ["go-build-module.sh"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/daemon:__pkg__",
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/infra/gcp:__pkg__",
+        "//packages/envoy/loadtest:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
+)
+
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
 # .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.

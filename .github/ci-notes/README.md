@@ -14,7 +14,7 @@ It also refuses, in every action file under `.github/actions`, a `${{` outside `
 The number is 64,000 because GitHub starts no run at all for a workflow file above its cap of 500 KB and signals that only as a run with no jobs in it, so the limit a reader is held to is a readable file rather than a parser's limit.
 The `.github/workflows/ci.yaml#ci-filters` job runs the check, and `.github/workflows/workflow-files.yaml` runs it a second time in a file small enough to start when `ci.yaml` is too large to.
 actionlint 1.7.12 checks every workflow file in those same two places, with `.github/actionlint.yaml`, and the shellcheck 0.11.0 it hands each inline `run:` body reads at warning severity, so a finding of either fails the pull request.
-Run what CI runs before you push a workflow change, from the root of a git checkout, since actionlint finds no project outside one: `SHELLCHECK_OPTS=--severity=warning GOFLAGS=-mod=mod go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck='uvx --from shellcheck-py@0.11.0.1 shellcheck' -verbose`
+Run what CI runs before you push a workflow change, from the root of a git checkout, since actionlint finds no project outside one: the `docker run` of `.github/workflows/workflow-files.yaml`'s step "Check every workflow file with actionlint", whose image carries that actionlint and that shellcheck.
 
 The shared YAML loader used by the workflow checks separately refuses scalar keys with repeated raw text (excluding merge-tagged keys) and key-position aliases of merge-tagged scalars, including in action metadata and program-check specs read through that loader.
 It does not refuse every alias key.

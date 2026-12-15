@@ -892,17 +892,25 @@ describe("without the parser the scan refuses", () => {
   // The scan reads shell through shfmt's syntax tree. Where shfmt cannot be built it must fail
   // naming the build, not pass over every script as one it read.
   test("a go that cannot build shfmt fails the scan, naming the build", () => {
+    // The first go on PATH fails every command, as one that cannot fetch the module would.
+    const bin = trees();
+    writeFileSync(join(bin, "go"), "#!/bin/sh\necho 'stand-in go: cannot build' >&2\nexit 1\n", {
+      mode: 0o755,
+    });
     const run = spawnSync(
       process.execPath,
       [
         "-e",
         `import { scanSources } from ${JSON.stringify(join(import.meta.dir, "source-scan.ts"))}; scanSources("/", []); console.log("scanned");`,
       ],
-      { env: { ...process.env, SOURCE_SCAN_GO: "/no/such/go" }, encoding: "utf8" }
+      { env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` }, encoding: "utf8" }
     );
     expect(run.status).not.toBe(0);
     expect(run.stdout).not.toContain("scanned");
-    expect(run.stderr).toContain("go install mvdan.cc/sh/v3/cmd/shfmt@v3.14.1");
+    expect(run.stderr).toContain(
+      "go-build-module.sh mvdan.cc/sh/v3 v3.14.1 mvdan.cc/sh/v3/cmd/shfmt "
+    );
+    expect(run.stderr).toContain("stand-in go: cannot build");
   });
 });
 

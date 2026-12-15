@@ -103,8 +103,8 @@
 # the unchanged archive on a PATH with no curl and no jq, with no call that bash's search of that
 # PATH could not find, equal to the committed file (else it says it skipped that). That render
 # runs the helm on PATH where it answers the version render-nats.sh's HELM pins, as CI's
-# .github/actions/install-helm installs it, and needs no network; otherwise it runs helm through
-# `go run`, so it needs go's module proxy, or offline
+# .github/actions/install-helm installs it, and needs no network; otherwise it builds helm with
+# scripts/go-build-module.sh, so it needs go's module proxy, or offline
 # GOPROXY=file://$(go env GOMODCACHE)/cache/download with helm in the module cache; it
 # fails rather than skips without one, so that a helm pin go cannot fetch fails CI; (i) the run's
 # residual notes are replay-residual.md's lines, then the seed

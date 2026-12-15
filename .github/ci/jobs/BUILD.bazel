@@ -869,6 +869,7 @@ job_steps_test(
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
         "//packages/envoy:tree",
         "//packages/envoy/internal/dispatch/pmdoc/gen:differential.sh",
+        "//scripts:go-build-module.sh",
         "//scripts:go-third-party-notices.sh",
         "//scripts:tree",
     ],
@@ -1459,6 +1460,8 @@ job_steps_test(
         # reads internal/dispatch/specform/ste's the same way, for a command that links that
         # package, and none of these commands does.
         "//packages/envoy/infra/internal/natschart:all_files",
+        # go-third-party-notices.sh builds go-licenses with it.
+        "//scripts:go-build-module.sh",
         "//scripts:go-third-party-notices.sh",
     ],
 )
@@ -1488,6 +1491,8 @@ job_steps_test(
         "//.github/scripts:dispatch-modules-mode.sh",
         # dispatch-modules-mode.sh fetches the first parent of the run's commit through it.
         "//.github/scripts:fetch-depth-if-shallow.sh",
+        # The step builds golangci-lint with it.
+        "//scripts:go-build-module.sh",
         # The workspace and module files the host go reads, packages/envoy/go.mod among them, whose
         # ignore lines check reads.
         "//:go_work",

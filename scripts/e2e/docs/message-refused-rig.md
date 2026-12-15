@@ -40,7 +40,7 @@ Its inputs:
 
 - `LEGION_OMP_PATH`, required: the Oh My Pi every pane runs, an executable.
 
-- `LEGION_E2E_NATS_BIN`, optional: the nats-server to run; when it is unset, the run installs [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s pin with `go install`.
+- `LEGION_E2E_NATS_BIN`, optional: the nats-server to run; when it is unset, the run builds [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s pin from `packages/envoy`.
 
 - `MESSAGE_REFUSED_RIG_EVIDENCE_DIR`, optional: the evidence directory, kept and printed, by default a fresh one under `TMPDIR` (or `/tmp` when it is unset).
 

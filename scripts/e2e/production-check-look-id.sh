@@ -106,7 +106,7 @@
 # --base-commit the same guard runs first, before the base tree is taken, and a refusal of the base
 # run is this script's exit 2 as well.
 # The broker is the run's own: a nats-server from LEGION_E2E_NATS_BIN, or the pinned
-# one this script installs with `go install` into a GOBIN of its own, started with JetStream on a
+# one this script builds into a directory of its own, started with JetStream on a
 # port of the run's own and stopped on any exit. PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR (default a
 # fresh directory under TMPDIR, or /tmp when it is unset, kept and printed) keeps the transcript,
 # the nats-server's log, the daemon's own and the driver's output (proof.log); the run's work

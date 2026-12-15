@@ -33,8 +33,8 @@ The `driver` check builds with it, and so does a caller that builds the driver b
 `require_test_pg_dsn` and `require_nats_server` are the two parts of `prerequisites` that [`lib/live-rig.sh`](./live-rig.md#liblive-rigsh)'s run makes too, so both runs make them in the same words.
 Each caller hands `require_test_pg_dsn` its own list of the tools that must be on PATH, `python3` among them, since the loopback guard runs it.
 `require_test_pg_dsn TOOL...` refuses, through `refuse` (exit 2), a `LEGION_TEST_PG_DSN` that is unset, fails, through `fail` (exit 1), for each `TOOL` that is not on PATH, and then, once it has unset `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`, refuses one whose host is not loopback (`require_loopback_env`), in the order each run made those checks before.
-`require_nats_server` sets the caller's `nats_bin` to `LEGION_E2E_NATS_BIN`, or, when that names none, to `nats_version` installed with `go install` into the run's own GOBIN, `$work/bin`, by the toolchain's own `go` under its own `GOROOT`, since mise's go shim replaces a caller's `GOBIN` and an activated shell exports mise's Go's `GOROOT`.
-It fails, through `fail` (exit 1), when it can install none or `nats_bin` names no executable, and notes the server's `--version`.
+`require_nats_server` sets the caller's `nats_bin` to `LEGION_E2E_NATS_BIN`, or, when that names none, to `nats_version` built into the run's own `$work/bin` from `packages/envoy` of the checkout the file was sourced from, even where a caller later sets `root` to a base tree (`lib/nats-server.sh`'s `build_nats_server`).
+It fails, through `fail` (exit 1), when it can build none or `nats_bin` names no executable, and notes the server's `--version`.
 
 The caller sets `set -euo pipefail` and `root`, the checkout.
 `live_daemon_proof` starts the transcript ([`lib/transcript.sh`](./transcript.md#libtranscriptsh)) in the evidence directory, then runs the four checks each script's section lists

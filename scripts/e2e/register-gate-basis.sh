@@ -42,7 +42,7 @@
 # with lib/loopback-dsn.sh's require_loopback_dsn and refuses a host that is not 127.0.0.1,
 # localhost or ::1 with exit 2, before it builds or starts anything. This script starts no
 # database. The broker is the run's own: a nats-server from LEGION_E2E_NATS_BIN, or the pinned one
-# installed with `go install`; a LEGION_TEST_NATS_URL of the caller's is not read.
+# built from packages/envoy; a LEGION_TEST_NATS_URL of the caller's is not read.
 # REGISTER_GATE_BASIS_TOOL_ROOT (default this checkout; a relative path is read from the directory
 # the script runs in) names the checkout whose packages/pi-legion tool the run drives. A checkout
 # of the commit the branch starts from, with this checkout's

@@ -26,9 +26,11 @@ on:
       - ".dockerignore"
       - ".bun-version"
       - ".github/workflows/release-envoy-listener.yaml"
-      # The image's and the binaries' third-party notices, and the archives' target list.
+      # The image's and the binaries' third-party notices, the script the Go notices build
+      # go-licenses with, and the archives' target list.
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
+      - "scripts/go-build-module.sh"
       - "scripts/assemble-third-party-notices.sh"
       - ".github/go-release-targets.json"
       - ".github/agent-secrets-client-targets.json"

@@ -204,7 +204,7 @@ legion_test w1capture_<run>_<epoch>), each NATS server one of the capture's own
 
 The subscriber, started on each NATS server before the run's first write, kept each message's raw
 body, one envelope a line:
-  GOBIN="$CAP/bin" go install github.com/nats-io/natscli/nats@v0.5.2
+  scripts/go-build-module.sh github.com/nats-io/natscli v0.5.2 github.com/nats-io/natscli/nats "$CAP/bin/nats"
   "$CAP/bin/nats" --server nats://127.0.0.1:<NATS port> sub --raw 'notifications.dispatch.issue.>' >>"$CAP/raw/bus-<run>.jsonl"
 
 The writes, in order, each with curl against BASE=http://127.0.0.1:<port>, as:

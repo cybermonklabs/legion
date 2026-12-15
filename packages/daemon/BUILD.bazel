@@ -78,6 +78,7 @@ step_test(
         "//scripts:bundled-dependencies.ts",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:daemon-contract.sh",
+        "//scripts:go-build-module.sh",
         "//scripts:go-third-party-notices.sh",
         "//scripts:pi-plugin-prepack.sh",
         "//scripts:third-party-notices.ts",

@@ -47,10 +47,12 @@ on:
       # the module it runs to list the packages a plugin's tarball bundles whole.
       - "scripts/pi-plugin-prepack.sh"
       - "scripts/bundled-dependencies.ts"
-      # The notices each artifact ships: the bundles', the Go binaries' and the worker image's, and
-      # the Go archives' target list.
+      # The notices each artifact ships: the bundles', the Go binaries' and the worker image's, the
+      # script the Go notices build go-licenses with, which the worker image builds gopls with too,
+      # and the Go archives' target list.
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
+      - "scripts/go-build-module.sh"
       - "scripts/assemble-third-party-notices.sh"
       - ".github/go-release-targets.json"
       # The daemon API contract's two scripts: legion_build's stamp, pi_legion_build's number, and

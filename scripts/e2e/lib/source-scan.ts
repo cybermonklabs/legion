@@ -44,8 +44,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-/** The parser, pinned: the module `go install` builds, once per build directory (shfmt). */
-const shfmtModule = "mvdan.cc/sh/v3/cmd/shfmt@v3.14.1";
+/** The parser, pinned: shfmt of the module mvdan.cc/sh/v3 at this version, which
+ *  scripts/go-build-module.sh builds once per build directory. */
+const shfmtBuild = ["mvdan.cc/sh/v3", "v3.14.1", "mvdan.cc/sh/v3/cmd/shfmt"];
+const goBuildModule = join(import.meta.dir, "..", "..", "go-build-module.sh");
 
 /** What the scan found. */
 export interface SourceScan {
@@ -292,12 +294,12 @@ export function buildShfmtIn(directory: string | undefined): void {
   shfmtHome = directory;
 }
 
-/** The shfmt binary, built with `go install` in the caller's directory (buildShfmtIn) or in a
- *  directory of the scan's own, which the process's exit removes. It is built again where that
- *  directory has changed or the binary is gone, as the next file of a bun process finds once the
- *  first file's afterAll has removed its directory. Throws, naming the build, when it cannot be
- *  built: the scan cannot read shell without it, and must not pass over it. A directory of the
- *  scan's own is removed before that throw. */
+/** The shfmt binary, built with scripts/go-build-module.sh, which runs the go first on PATH, in
+ *  the caller's directory (buildShfmtIn) or in a directory of the scan's own, which the process's
+ *  exit removes. It is built again where that directory has changed or the binary is gone, as the
+ *  next file of a bun process finds once the first file's afterAll has removed its directory.
+ *  Throws, naming the build, when it cannot be built: the scan cannot read shell without it, and
+ *  must not pass over it. A directory of the scan's own is removed before that throw. */
 function shfmt(): string {
   if (
     shfmtPath !== undefined &&
@@ -305,12 +307,13 @@ function shfmt(): string {
     existsSync(shfmtPath)
   )
     return shfmtPath;
-  const go = process.env.SOURCE_SCAN_GO ?? "go";
   const own = shfmtHome === undefined;
   const bin = shfmtHome ?? mkdtempSync(join(tmpdir(), "source-scan-shfmt-"));
   if (own) process.on("exit", () => rmSync(bin, { recursive: true, force: true }));
-  const built = spawnSync(go, ["install", shfmtModule], {
-    env: { ...process.env, GOBIN: bin, GOTOOLCHAIN: "local", GOFLAGS: "" },
+  const out = join(bin, "shfmt");
+  const args = [...shfmtBuild, out];
+  const built = spawnSync(goBuildModule, args, {
+    env: { ...process.env, GOTOOLCHAIN: "local", GOFLAGS: "" },
     encoding: "utf8",
     timeout: 150_000,
   });
@@ -320,9 +323,11 @@ function shfmt(): string {
       built.error !== undefined
         ? `could not run (${built.error.message})`
         : `exited ${built.status}: ${built.stderr.trim()}`;
-    throw new Error(`the source scan cannot parse shell: \`${go} install ${shfmtModule}\` ${how}`);
+    throw new Error(
+      `the source scan cannot parse shell: \`${[goBuildModule, ...args].join(" ")}\` ${how}`
+    );
   }
-  shfmtPath = join(bin, "shfmt");
+  shfmtPath = out;
   return shfmtPath;
 }
 

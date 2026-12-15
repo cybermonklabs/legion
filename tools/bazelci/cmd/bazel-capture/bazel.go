@@ -44,23 +44,50 @@ func (o *options) bazelCommand(args ...string) command {
 
 // bazelCommandIn is a bazel command of --bazel-version in the workspace dir with the startup
 // flags of the pod (tools/bazelci/testdata/README.md), in an environment of PATH, HOME, USER and
-// TMPDIR alone (and Go's own variables for go run), so the build events' --client_env holds no
-// other variable of the machine.
+// TMPDIR alone, so the build events' --client_env holds no other variable of the machine.
 func (o *options) bazelCommandIn(dir string, args ...string) command {
-	keep := []string{"PATH", "HOME", "USER", "TMPDIR"}
-	argv := []string{o.bazel}
-	if o.bazel == "" {
-		argv = []string{"go", "run", "github.com/bazelbuild/bazelisk@" + bazeliskVersion}
-		keep = append(keep, "GOPATH", "GOMODCACHE", "GOCACHE", "GOPROXY", "GOFLAGS", "GOTOOLCHAIN")
-	}
-	argv = append(argv, "--output_user_root="+o.outputUserRoot, "--host_jvm_args=-Xmx1536m")
-	argv = append(argv, args...)
+	argv := append([]string{o.bazel, "--output_user_root=" + o.outputUserRoot, "--host_jvm_args=-Xmx1536m"}, args...)
 	return command{
 		dir:  dir,
-		keep: keep,
+		keep: []string{"PATH", "HOME", "USER", "TMPDIR"},
 		env:  []string{"USE_BAZEL_VERSION=" + o.bazelVersion, "BAZELISK_HOME=" + o.bazeliskHome},
 		args: argv,
 	}
+}
+
+// goBuildModule is the repository's scripts/go-build-module.sh, from the tools module's root, where
+// the capture runs and which --testdata's default is from too.
+const goBuildModule = "../scripts/go-build-module.sh"
+
+// buildGoTools builds into dir, with goBuildModule, bazelisk at bazeliskVersion unless --bazel
+// names a binary and bazel-remote at bazelRemoteVersion unless --bazel-remote names one, and
+// records each build.
+func (o *options) buildGoTools(ctx context.Context, rec *recorder, dir string) error {
+	script, err := filepath.Abs(goBuildModule)
+	if err != nil {
+		return err
+	}
+	// Each tool's main package is its module's root package.
+	for _, tool := range []struct {
+		path                  *string
+		module, version, name string
+	}{
+		{&o.bazel, "github.com/bazelbuild/bazelisk", bazeliskVersion, "bazelisk"},
+		{&o.bazelRemote, "github.com/buchgr/bazel-remote/v2", bazelRemoteVersion, "bazel-remote"},
+	} {
+		if *tool.path != "" {
+			continue
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		bin := filepath.Join(dir, tool.name)
+		if err := rec.expect(ctx, command{dir: dir, args: []string{"sh", script, tool.module, tool.version, tool.module, bin}}, 0); err != nil {
+			return err
+		}
+		*tool.path = bin
+	}
+	return nil
 }
 
 // otherVersionShapes are the shapes another Bazel version than the tree's (--bazel-version) runs.
@@ -116,6 +143,9 @@ func (o *options) captureBazel(ctx context.Context, stderr io.Writer) (err error
 		return err
 	}
 	session := &recorder{stderr: stderr}
+	if err := o.buildGoTools(ctx, session, filepath.Join(scratch, "bin")); err != nil {
+		return err
+	}
 	defer func() {
 		if serr := session.expect(context.WithoutCancel(ctx), o.bazelCommand("shutdown"), 0); err == nil {
 			err = serr

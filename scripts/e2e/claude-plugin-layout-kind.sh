@@ -36,6 +36,8 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 old_image=ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
@@ -128,8 +130,7 @@ mkdir -p "$work/bin" "$work/tmp"
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/claude-plugin-layout.test" ./internal/daemon || fail "build the static driver"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener || fail "build the static Envoy listener"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets || fail "build the static fixturebuckets"
-goroot=$(go env GOROOT)
-CGO_ENABLED=0 GOBIN="$work/bin" GOROOT=$goroot "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" || fail "install nats-server $nats_version"
+CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$work/bin/nats-server" || fail "build nats-server $nats_version"
 # The driver container has no kubectl; it runs the host's for the pod-file reads the plan names.
 cp -- "$(command -v kubectl)" "$work/bin/kubectl"
 docker run --rm -v "$work:$work" --user "$(id -u):$(id -g)" "$kind_busybox" "$work/bin/kubectl" version --client=true >/dev/null ||

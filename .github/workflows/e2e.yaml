@@ -65,7 +65,7 @@ permissions:
 # proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
 # go.sum already holds (sjawhar/legion#2512); with `|direct` the command fetches the same bytes
 # straight from the source and checks them against go.sum, so this is a second path, not a weaker
-# check. Each proof here builds Go binaries and installs a pinned nats-server.
+# check. Each proof here builds Go binaries, a pinned nats-server among them.
 env:
   GOPROXY: https://proxy.golang.org|direct
 

@@ -1148,9 +1148,39 @@ echo 'Listening for client connections on 127.0.0.1:4222'
 echo 'Server is ready'
 exec sleep 30`
   );
+  // The runner takes the nats-server release .github/ci-tools.yaml pins and holds it to that row's
+  // digest: here a manifest whose rows name tarballs of the stand-in above, by file:// address.
+  const release = join(dir, "release");
+  const manifest = join(dir, "ci-tools.yaml");
+  const rows = [
+    ["nats-server", "amd64"],
+    ["nats-server-aarch64", "arm64"],
+  ].map(([row, arch]) => {
+    const top = `nats-server-v2.15.3-linux-${arch}`;
+    mkdirSync(join(dir, "tarball", top), { recursive: true });
+    copyFileSync(join(bin, "nats-server"), join(dir, "tarball", top, "nats-server"));
+    const at = join(release, "nats-io/nats-server/releases/download/v2.15.3");
+    mkdirSync(at, { recursive: true });
+    const tarball = join(at, `${top}.tar.gz`);
+    const packed = Bun.spawnSync(["tar", "-czf", tarball, "-C", join(dir, "tarball"), top]);
+    if (packed.exitCode !== 0) throw new Error(`tar: ${packed.stderr.toString()}`);
+    const digest = new Bun.CryptoHasher("sha256").update(readFileSync(tarball)).digest("hex");
+    return `  - name: ${row}
+    version: 2.15.3
+    digest: ${digest}
+    primary_source: github-release
+    primary: file://${tarball}
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+`;
+  });
+  writeFileSync(manifest, `registry: ghcr.io/example/ci-tools\ntools:\n${rows.join("")}`);
   program(
     "go",
-    `if [ "$1" = install ]; then cp "$FAKE_NATS" "$GOBIN/nats-server"; exit 0; fi
+    `if [ "$1" = install ]; then echo "the runner ran go install: $*" >&2; exit 1; fi
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
 test -z "\${OUTPUT+x}\${INPUT+x}\${CONFIG+x}"
 printf '%s\\n' "$LEGION_EXAMPLE" >> "$LEGION_GO_JOB_ARTIFACTS/env.txt"
@@ -1195,7 +1225,7 @@ esac`
       INPUT: "private-input",
       CONFIG: "private-config",
       CGO_ENABLED: "0",
-      FAKE_NATS: join(bin, "nats-server"),
+      CI_TOOLS_MANIFEST: manifest,
       PATH: `${bin}:${process.env.PATH}`,
     },
     stdout: "pipe",

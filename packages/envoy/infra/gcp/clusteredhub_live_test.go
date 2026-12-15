@@ -41,13 +41,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
-// natslive tag. They need no container runtime: each installs the tools it runs with go install,
-// at the versions chart 2.15.1 runs by default, into its own temporary directory, and a tool that
-// does not install fails the test. The chart is the vendored archive, so no test reaches the chart
-// repository.
+// natslive tag. They need no container runtime: each builds the tools it runs with the checkout's
+// scripts/go-build-module.sh, at the versions chart 2.15.1 runs by default, into its own temporary
+// directory, and a tool that does not build fails the test. The chart is the vendored archive, so
+// no test reaches the chart repository.
 //
 // The tools are the helm pulumi-kubernetes v4.35.0's provider renders charts with (its
 // provider/go.mod), and the nats-server, config reloader and exporter chart 2.15.1 runs by default
@@ -56,39 +57,43 @@ import (
 // the release packages/envoy/go.mod links; a deployment's natsImage may pin a later 2.15 release in
 // its place, and the clustered hub's 2.15.3 (testnats.HubImage) is run by the core natslive tests
 // of the rendered authorization, not by these.
-const (
-	helmTool       = "helm.sh/helm/v3/cmd/helm@v3.20.2"
-	natsServerTool = "github.com/nats-io/nats-server/v2@v2.15.1"
-	reloaderTool   = "github.com/nats-io/nack/cmd/nats-server-config-reloader@v0.24.0"
-	exporterTool   = "github.com/nats-io/prometheus-nats-exporter@v0.20.2"
+var (
+	helmTool       = liveTool{"helm.sh/helm/v3", "v3.20.2", "helm.sh/helm/v3/cmd/helm", "helm"}
+	natsServerTool = liveTool{"github.com/nats-io/nats-server/v2", "v2.15.1", "github.com/nats-io/nats-server/v2", "nats-server"}
+	reloaderTool   = liveTool{"github.com/nats-io/nack", "v0.24.0", "github.com/nats-io/nack/cmd/nats-server-config-reloader", "nats-server-config-reloader"}
+	exporterTool   = liveTool{"github.com/nats-io/prometheus-nats-exporter", "v0.20.2", "github.com/nats-io/prometheus-nats-exporter", "prometheus-nats-exporter"}
+)
 
+const (
 	// clusteredHubChartSHA256 is the SHA-256 the chart index
 	// (https://nats-io.github.io/k8s/helm/charts/index.yaml) publishes for nats 2.15.1.
 	clusteredHubChartSHA256 = "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"
 )
 
-// installTool installs module, a main package at a pinned version, with go install into dir, and
-// returns the path of its binary, named binary, or why it did not install. ctx bounds the install:
-// untilTheTestDeadline, since an install on an empty build cache takes minutes.
-func installTool(ctx context.Context, dir, module, binary string) (string, error) {
-	cmd := exec.CommandContext(ctx, "go", "install", module)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOBIN="+dir, "GOWORK=off")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("go install %s: %v\n%s", module, err, out)
+// liveTool is a main package (pkg), the module that provides it, that module's pinned version,
+// and the name of the binary installTool writes.
+type liveTool struct{ module, version, pkg, binary string }
+
+// installTool builds tool with the checkout's scripts/go-build-module.sh into dir, and returns the
+// path of its binary or why it did not build. ctx bounds the build: untilTheTestDeadline, since a
+// build on an empty build cache takes minutes.
+func installTool(ctx context.Context, dir string, tool liveTool) (string, error) {
+	pkg, err := testcheckout.Find()
+	if err != nil {
+		return "", err
 	}
-	path := filepath.Join(dir, binary)
-	if _, err := os.Stat(path); err != nil {
-		return "", fmt.Errorf("go install %s wrote no %s: %w", module, binary, err)
+	script := filepath.Join(pkg, "..", "..", "..", "..", "scripts", "go-build-module.sh")
+	path := filepath.Join(dir, tool.binary)
+	cmd := exec.CommandContext(ctx, "sh", script, tool.module, tool.version, tool.pkg, path)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("scripts/go-build-module.sh %s %s %s: %v\n%s", tool.module, tool.version, tool.pkg, err, out)
 	}
 	return path, nil
 }
 
-// liveTool is a main package at a pinned version and the name of the binary it installs.
-type liveTool struct{ module, binary string }
-
-// installTools installs each of tools with installTool into dir, all at once, and returns their
-// binaries' paths in tools' order, failing the test with each tool that did not install.
+// installTools builds each of tools with installTool into dir, all at once, and returns their
+// binaries' paths in tools' order, failing the test with each tool that did not build.
 func installTools(t *testing.T, dir string, tools ...liveTool) []string {
 	t.Helper()
 	paths := make([]string, len(tools))
@@ -96,7 +101,7 @@ func installTools(t *testing.T, dir string, tools ...liveTool) []string {
 	var wg sync.WaitGroup
 	ctx := gcp.UntilTheTestDeadline(t)
 	for i, tool := range tools {
-		wg.Go(func() { paths[i], errs[i] = installTool(ctx, dir, tool.module, tool.binary) })
+		wg.Go(func() { paths[i], errs[i] = installTool(ctx, dir, tool) })
 	}
 	wg.Wait()
 	require.NoError(t, errors.Join(errs...))
@@ -201,13 +206,13 @@ func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredN
 	}
 	data := r.one(t, "ConfigMap", release+"-config")["data"].(map[string]any)
 	r.natsConf, r.authConf = data["nats.conf"].(string), data[clusteredHubAuthConfKey].(string)
-	t.Logf("%s rendered release %s in namespace %s from %s (sha256 %s) with the values of the hub's chart registration: %d manifests",
-		helmTool, release, namespace, archive, clusteredHubChartSHA256, len(r.manifests))
+	t.Logf("helm %s rendered release %s in namespace %s from %s (sha256 %s) with the values of the hub's chart registration: %d manifests",
+		helmTool.version, release, namespace, archive, clusteredHubChartSHA256, len(r.manifests))
 	return r
 }
 
 // helmTemplate is helm template's manifests of the chart archive under release name release in
-// namespace, from values, with helm at helmTool's version installed into a directory of its own.
+// namespace, from values, with helm at helmTool's version built into a directory of its own.
 func helmTemplate(t *testing.T, archive, release, namespace string, values any) []map[string]any {
 	t.Helper()
 	dir := t.TempDir()
@@ -215,7 +220,7 @@ func helmTemplate(t *testing.T, archive, release, namespace string, values any) 
 	require.NoError(t, err)
 	valuesFile := filepath.Join(dir, "values.json")
 	require.NoError(t, os.WriteFile(valuesFile, encoded, 0o600))
-	helm, err := installTool(gcp.UntilTheTestDeadline(t), dir, helmTool, "helm")
+	helm, err := installTool(gcp.UntilTheTestDeadline(t), dir, helmTool)
 	require.NoError(t, err)
 	home := filepath.Join(dir, "helm-home")
 	cmd := exec.CommandContext(gcp.ScriptContext(t), helm, "template", release, archive, "-n", namespace, "-f", valuesFile)
@@ -1074,7 +1079,7 @@ func awaitLastSeqs(t *testing.T, ports []int, stream string, want int, value flo
 func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
 	t.Parallel()
 	r := renderClusteredHub(t)
-	natsServer := installTools(t, t.TempDir(), liveTool{natsServerTool, "nats-server"})[0]
+	natsServer := installTools(t, t.TempDir(), natsServerTool)[0]
 	host := testport.LoopbackIP().String()
 	var attempts [][]*hubServer
 	servers := startHubServers(t, "the hub's three servers", host, 3, func(ports []int) []*hubServer {
@@ -1131,10 +1136,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	t.Parallel()
 	r := renderClusteredHub(t)
 	bin := t.TempDir()
-	tools := installTools(t, bin,
-		liveTool{natsServerTool, "nats-server"},
-		liveTool{reloaderTool, "nats-server-config-reloader"},
-		liveTool{exporterTool, "prometheus-nats-exporter"})
+	tools := installTools(t, bin, natsServerTool, reloaderTool, exporterTool)
 	natsServer, reloader, exporter := tools[0], tools[1], tools[2]
 
 	host := testport.LoopbackIP().String()

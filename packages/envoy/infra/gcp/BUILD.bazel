@@ -152,6 +152,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy:listener_go_srcs",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
+        "//scripts:go-build-module.sh",  # keep
     ],
     embed = [":gcp"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
@@ -175,6 +176,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
         "@com_github_nats_io_jwt_v2//:jwt",

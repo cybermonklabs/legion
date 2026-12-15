@@ -49,14 +49,18 @@ EOF
 # the directory's name: a cache entry that another CPU filled can bring its go-licenses here, and
 # that binary is then at another host's path, so this one is built rather than the foreign one run
 # (an x86_64 lint that ran an arm64 one failed with "Exec format error", run 44437023306). The
-# install names those two values as its GOOS and GOARCH, where an empty value would fall back to a
+# build names those two values as its GOOS and GOARCH, where an empty value would fall back to a
 # `go env -w` file's, and it builds with CGO_ENABLED=0, so whether the tool links a C library no
-# longer depends on which caller's environment builds it first.
+# longer depends on which caller's environment builds it first. go-build-module.sh, which sits
+# beside this script in the checkout and in each image that copies the two, builds it with the go
+# first on PATH, so PATH starts with this toolchain's own bin.
 tool_dir="${XDG_CACHE_HOME:-$HOME/.cache}/legion/go-licenses-$GO_LICENSES_VERSION-$go_version-$go_hostos-$go_hostarch"
 tool="$tool_dir/go-licenses"
 if [ ! -x "$tool" ]; then
-  (cd / && GOOS="$go_hostos" GOARCH="$go_hostarch" CGO_ENABLED=0 GOFLAGS='' GOBIN="$tool_dir" \
-    "$go_cmd" install "github.com/google/go-licenses/v2@$GO_LICENSES_VERSION")
+  mkdir -p "$tool_dir"
+  PATH="$goroot/bin:$PATH" GOOS="$go_hostos" GOARCH="$go_hostarch" CGO_ENABLED=0 GOFLAGS='' \
+    "$(dirname "$0")/go-build-module.sh" github.com/google/go-licenses/v2 "$GO_LICENSES_VERSION" \
+    github.com/google/go-licenses/v2 "$tool"
 fi
 if [ "$1" = --install ]; then
   exit 0

@@ -16,9 +16,10 @@
 # It needs sha256sum, and one of two helms. Where the helm on PATH answers that version to
 # `helm version --template '{{.Version}}'`, it runs that helm and needs no go: CI's
 # .github/actions/install-helm installs it, from the helm row of .github/ci-tools.yaml, which
-# .github/scripts/check-ci-tools.sh holds to HELM. Otherwise it needs go, and runs
-# `go run "$HELM"`, which builds that helm from its module and fetches the module through go's
-# module proxy where the module cache does not hold it.
+# .github/scripts/check-ci-tools.sh holds to HELM. Otherwise it needs go: once the chart passes its
+# check, scripts/go-build-module.sh builds that helm from its module into the render's scratch
+# directory, fetching the module through go's module proxy where the module cache does not hold
+# it, and the render runs that build.
 #
 # --out FILE writes FILE instead of manifests/nats.yaml. --pin-from FILE takes each image's digest
 # from FILE (an earlier render) instead of the registry, and then needs no curl and no jq.
@@ -80,13 +81,14 @@ for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || die "render-nats.sh needs $tool on PATH"
 done
 # The helm that renders: the one on PATH where it answers the version HELM names, else that
-# version built from its module with go run, which is the one path that needs go.
+# version built from its module below, which is the one path that needs go.
 helm_version=${HELM##*@}
+helm_package=${HELM%@*}
 if command -v helm >/dev/null && [ "$(helm version --template '{{.Version}}' 2>/dev/null)" = "$helm_version" ]; then
   helm=(helm)
 else
   command -v go >/dev/null || die "render-nats.sh needs helm $helm_version or go on PATH, and finds neither"
-  helm=(go run "$HELM")
+  helm=()
 fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/render-nats.XXXXXX")
@@ -114,6 +116,12 @@ for entry in "${IMAGES[@]}"; do
   sets+=(--set "$key.fullImageName=$pinned")
   pins+=("$ref -> $pinned")
 done
+
+if [ ${#helm[@]} -eq 0 ]; then
+  "$REPO_DIR/scripts/go-build-module.sh" "${helm_package%/cmd/helm}" "$helm_version" "$helm_package" "$tmp/helm" ||
+    die "scripts/go-build-module.sh could not build $HELM"
+  helm=("$tmp/helm")
+fi
 
 (cd -- "$tmp" && "${helm[@]}" template nats nats.tgz --skip-tests -f "$here/nats-values.yaml" "${sets[@]}") >"$tmp/rendered.yaml" ||
   die "helm template failed"

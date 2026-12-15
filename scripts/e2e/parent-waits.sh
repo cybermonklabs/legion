@@ -81,8 +81,8 @@
 # address, and this script starts none. That server must be this machine's: prerequisites reads
 # the DSN with lib/loopback-dsn.sh's require_loopback_dsn and refuses a host that is not 127.0.0.1,
 # localhost or ::1 with exit 2, before it builds or starts anything. The broker is the run's own: a
-# nats-server from LEGION_E2E_NATS_BIN, or the pinned one this script installs with `go install`
-# into a GOBIN of its own. Each test gets a fresh broker and JetStream store, stopped on any exit;
+# nats-server from LEGION_E2E_NATS_BIN, or the pinned one this script builds into a directory
+# of its own. Each test gets a fresh broker and JetStream store, stopped on any exit;
 # one built driver binary runs the nineteen tests. PARENT_WAITS_EVIDENCE_DIR (default a fresh
 # directory under TMPDIR, or /tmp when unset, kept and printed) keeps the transcript, plus each
 # test's broker, daemon and driver logs under released-child/, close-before-echo/,

@@ -27,6 +27,39 @@ daemon_go_results() {
   ' "$log"
 }
 
+# daemon_go_nats_server <dir>: puts at <dir>/nats-server the nats-server release CI pins for this
+# machine's architecture: the row of .github/ci-tools.yaml (CI_TOOLS_MANIFEST where set) names the
+# release tarball (primary) and its sha256 (digest), and a tarball of another digest is refused.
+# The row is read here rather than through .github/scripts/ci-tools.sh, which picks its fetch
+# function at run time by a name the source scan of lib/start-settings.test.ts cannot read in a file
+# a script of scripts/e2e sources. Run from the checkout's root.
+daemon_go_nats_server() {
+  local dir=$1 row arch url digest version
+  case $(uname -m) in
+    x86_64) row=nats-server arch=amd64 ;;
+    aarch64) row=nats-server-aarch64 arch=arm64 ;;
+    *) echo "no nats-server row of .github/ci-tools.yaml is built for $(uname -m)" >&2; return 1 ;;
+  esac
+  { read -r url && read -r digest && read -r version; } < <(
+    python3 - "${CI_TOOLS_MANIFEST:-.github/ci-tools.yaml}" "$row" <<'EOF'
+import sys
+import yaml
+
+with open(sys.argv[1]) as manifest:
+    row = next(row for row in yaml.safe_load(manifest)["tools"] if row["name"] == sys.argv[2])
+for field in ("primary", "digest", "version"):
+    print(row[field])
+EOF
+  ) && [ -n "$url" ] && [ -n "$digest" ] && [ -n "$version" ] ||
+    { echo "the $row row of .github/ci-tools.yaml could not be read" >&2; return 1; }
+  curl -fsSL --retry 3 -o "$dir/nats-server.tar.gz" "$url" || { echo "the pinned nats-server could not be fetched from $url" >&2; return 1; }
+  echo "$digest  $dir/nats-server.tar.gz" | sha256sum -c --status - ||
+    { echo "$url is not the nats-server .github/ci-tools.yaml pins (sha256 $digest)" >&2; return 1; }
+  echo "nats-server $version: $url, sha256 $digest"
+  tar -xzf "$dir/nats-server.tar.gz" -C "$dir" --strip-components=1 "nats-server-v$version-linux-$arch/nats-server" || return 1
+  rm -f "$dir/nats-server.tar.gz"
+}
+
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where row port nats_pid=''
   local -a verdict_rows=() step_codes=()
@@ -64,7 +97,7 @@ daemon_go_main() {
   local -a package_parallel=()
   if [ "$(jq -r '.nats' "$config")" = true ]; then
     package_parallel=(-p 1)
-    GOBIN="$scratch/bin" go install github.com/nats-io/nats-server/v2@v2.15.3
+    daemon_go_nats_server "$scratch/bin" || return 3
     # The log exists before the start: the server's own redirect opens it in the background child,
     # which can run after the first grep below, and grep then says on stderr that it has no file.
     : >"$out/nats.log"

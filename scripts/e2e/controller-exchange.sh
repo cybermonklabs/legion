@@ -27,6 +27,8 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 check=prerequisites
 started=$SECONDS
@@ -93,7 +95,7 @@ CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/cipherd" ./cmd/
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/dispatch" ./cmd/dispatch
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/listener" ./cmd/listener
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
-CGO_ENABLED=0 GOBIN="$work/bin" go install github.com/nats-io/nats-server/v2@v2.15.1
+CGO_ENABLED=0 build_nats_server "$source/packages/envoy" v2.15.1 "$work/bin/nats-server"
 
 build_driver() {
   CGO_ENABLED=0 go -C "$1/packages/daemon" test -c -tags e2e -o "$2" ./internal/daemon

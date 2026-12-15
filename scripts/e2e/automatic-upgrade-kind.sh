@@ -46,6 +46,8 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 # The store's image: the pinned Postgres with pgvector the repository's CI tests against, by the
 # digest of .github/ci-images.yaml's copy (Envoy's testpg.Image).
@@ -139,9 +141,8 @@ CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" .
   fail "the Envoy listener did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "fixturebuckets did not build"
-goroot=$(go env GOROOT) || fail "go env GOROOT failed"
-CGO_ENABLED=0 GOBIN="$work/bin" GOROOT=$goroot "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||
-  fail "could not install nats-server $nats_version"
+CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$work/bin/nats-server" ||
+  fail "could not build nats-server $nats_version"
 note "static driver, listener, fixturebuckets and nats-server $nats_version in $work"
 pass
 

@@ -247,13 +247,14 @@ namespace (every role of an issue pod shares the pod's) that name it by the same
 at a time, under any `-p`; on darwin, those that share `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
-and otherwise as
-`go run github.com/nats-io/nats-server/v2@v2.15.3 -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
+and otherwise, after
+`sh scripts/go-build-module.sh github.com/nats-io/nats-server/v2 v2.15.3 github.com/nats-io/nats-server/v2 "$TMPDIR/nats-server"`,
+as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 on ports no other role of the pod holds.
 That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:
 an older server's stream delete can start a cleanup of the account's directories after it answers,
 and a create that comes before that cleanup has run can lose its stream's directory to it.
-Both commands above end in `&` and start the server in the background, and `go run` builds it before it listens:
+Both commands above end in `&` and start the server in the background:
 start the tests only once `curl -fsS http://127.0.0.1:<monitor port>/varz` succeeds, since `testnats` reads that version once and a read that fails fails the test.
 Only that read is not tried again: the later waits, for the server's client connections to end and for its JetStream API to answer, keep trying until their own time limit.
 Any nats-server an Envoy of your own runs against must be 2.12 or later, since an older one answers a retry of a
@@ -269,7 +270,8 @@ A change worth a changelog line adds a fragment to each package it changes that
 number, then run, in the package:
 
 ```sh
-go run github.com/miniscruff/changie@v1.26.0 new --kind <Added|Changed|Removed|Fixed> --body '<text>' --custom Issue=pr<number>
+sh "$(git rev-parse --show-toplevel)/scripts/go-build-module.sh" github.com/miniscruff/changie v1.26.0 github.com/miniscruff/changie "${TMPDIR:-/tmp}/changie"
+"${TMPDIR:-/tmp}/changie" new --kind <Added|Changed|Removed|Fixed> --body '<text>' --custom Issue=pr<number>
 ```
 
 Two such runs for one package and kind in the same second write one file, and the first entry is
