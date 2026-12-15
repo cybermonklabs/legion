@@ -502,7 +502,8 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 		b.recordDecided(s, d, found, JournalRecord{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: JournalEvidenceRow, RowFound: found})
 	case s.output || forwarded:
 		b.leaveUndecided(s, d, "the journal holds output, a failed write or a model response of its capture after its handover, and no take of it")
-	case s.stopIntent() && h.Message != "":
+	// The stop's intent names the Send, also of claude-envoy 7.3.0's card, whose handover names none.
+	case s.stopIntent():
 		if why := b.absenceUnproved(s, read); why != "" {
 			b.leaveUndecided(s, d, "a stop targeted it, and its absence proves no withdrawal without the capture's witness: "+why)
 			return
@@ -568,6 +569,9 @@ func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 // once the record is durable (replyWithdrawals), since the stop's answer never named it.
 func (b *bridge) withdrawStopped(s *attemptState, d delivery) {
 	reason := s.stopTarget.Reason
+	// claude-envoy 7.3.0's card names its Send only in its envelope, so its handover names none;
+	// the stop's intent names the Send whichever frame it targeted.
+	d.message = s.stopTarget.Message
 	b.log.Printf("the restart withdraws attempt %s, which a stop targeted: the journal holds no take of it and the capture's witness that its turn reached no model, and the restored transcript no row of it", d.uuid)
 	s.outcome = recoveredWithdrawn
 	if b.withdrawnSends == nil {
