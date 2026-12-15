@@ -59,13 +59,13 @@ func serveWebhookRoutes(t *testing.T, bodyBudget int64, opts ...webhook.HandlerO
 	}
 	gate := newStartingGate("webhook", logging.NewWithWriter("test", io.Discard))
 	refusals := metrics.New()
-	hooks := webhookRoutes(cfg, refusals.NewCounter(webhookBodyRefusedMetric, "test"), opts...)
+	hooks := webhookRoutes(cfg, refusals.NewCounter(webhookBodyRefusedMetric, "test"), refusals.NewCounter(webhookCILaneMetric, "test"), opts...)
 	mux := http.NewServeMux()
 	for _, hook := range hooks {
 		mux.Handle(hook.path, gate)
 	}
 	publisher := &slowBodyPublisher{}
-	openWebhooks(gate, hooks, publisher, nil)
+	openWebhooks(gate, hooks, publisher, publisher, nil)
 	server := newHTTPServer(mux, 10*time.Second)
 	go func() { _ = server.Serve(ln) }()
 	t.Cleanup(func() { _ = server.Close() })
@@ -454,5 +454,32 @@ func TestTheRecordersGhostWisprPublishIsStoredOnce(t *testing.T) {
 	}
 	if stored.Source != "ghostwispr" || stored.Topic != topic || stored.DedupeKey != "publish."+idempotencyKey {
 		t.Fatalf("stored source %q topic %q dedupe key %q, want ghostwispr, %s and publish.%s", stored.Source, stored.Topic, stored.DedupeKey, topic, idempotencyKey)
+	}
+}
+
+// The listener's GitHub route takes a signed workflow_job onto the CI lane alone: it answers 200,
+// the lane is handed one envelope on the repository's notifications.ci subject whose payload is
+// the body, and the listener's metrics count it stored, beside each other result at 0.
+func TestTheListenersGitHubRouteTakesAWorkflowJobOntoTheCILane(t *testing.T) {
+	t.Parallel()
+	addr, publisher, registry := serveWebhookRoutes(t, webhook.DefaultBodyBudget)
+	body := []byte(`{"action":"queued","workflow_job":{"id":1,"run_id":2,"name":"lint","status":"queued"},"repository":{"name":"widgets","full_name":"acme/widgets","owner":{"login":"acme"}}}`)
+	headers := githubHeaders(webhookTestSecret, "d-job", body)
+	headers["X-GitHub-Event"] = contracts.GithubWorkflowJob
+	if answer := postWebhook(t, testwait.Context(t), addr, "/webhook/github", headers, body); answer.status != http.StatusOK {
+		t.Fatalf("the route answered %d %q, want 200", answer.status, answer.body)
+	}
+	publisher.mu.Lock()
+	published := append([]contracts.Envelope(nil), publisher.published...)
+	publisher.mu.Unlock()
+	if len(published) != 1 || published[0].Topic != "notifications.ci.acme.widgets.workflow_job" || published[0].Payload != string(body) {
+		t.Fatalf("published %+v, want one envelope on notifications.ci.acme.widgets.workflow_job carrying the body", published)
+	}
+	scrape := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for _, want := range []string{webhookCILaneMetric + `{result="stored"} 1`, webhookCILaneMetric + `{result="full"} 0`} {
+		if !strings.Contains(scrape.Body.String(), want) {
+			t.Errorf("the listener's metrics read\n%s\nwant a line %s", scrape.Body.String(), want)
+		}
 	}
 }

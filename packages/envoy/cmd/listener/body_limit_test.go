@@ -86,9 +86,9 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 		GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion"},
 		Slack:      &webhook.SlackWebhook{Secret: webhookSecret},
 		BodyBudget: webhook.DefaultBodyBudget,
-	}, nil, webhook.WithSlackClock(fake), webhook.WithSlackAnswerClock(fake))
+	}, nil, nil, webhook.WithSlackClock(fake), webhook.WithSlackAnswerClock(fake))
 	gate := newStartingGate("webhook", logging.New("test"))
-	openWebhooks(gate, hooks, client, ciStore)
+	openWebhooks(gate, hooks, client, client, ciStore)
 	var webhookPaths []string
 	for _, hook := range hooks {
 		webhookPaths = append(webhookPaths, hook.path)

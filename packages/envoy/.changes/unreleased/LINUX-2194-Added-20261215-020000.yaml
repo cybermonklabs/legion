@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The webhook listener stores each GitHub `workflow_job` delivery, of every action and every
+  repository, raw, on `notifications.ci.<owner>.<repo>.workflow_job` in a stream of its own,
+  `ENVOY_CI_EVENTS`, which `envoy-infra topology apply` makes (`topology.Declared()`: 6-hour age,
+  2-minute duplicate window, discard new, 75,504 MiB). No session's consumer reads it, and a full CI
+  stream refuses CI events alone. The route answers each `workflow_job` 200, and counts it in
+  `envoy_webhook_ci_lane_total{result}` as stored, duplicate, full, refused or failed. The envoy
+  image carries `envoy-infra`, so the hub's provisioning Job runs on it.
+time: 2026-12-15T02:00:00Z
+custom:
+    Issue: LINUX-2194

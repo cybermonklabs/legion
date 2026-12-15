@@ -136,7 +136,7 @@ func run(ctx context.Context, args []string, mode string, stdout, stderr io.Writ
 	})
 }
 
-// madeLines are the five exact change lines an empty fixed-mode hub requires, in table order.
+// madeLines are the six exact change lines an empty fixed-mode hub requires, in table order.
 func madeLines() []string {
 	return []string{
 		"made stream ENVOY_CI_REVISIONS",
@@ -144,6 +144,7 @@ func madeLines() []string {
 		"made stream KV_envoy_listener",
 		"made stream ENVOY_MEASURE",
 		"made stream KV_legion_tasks",
+		"made stream ENVOY_CI_EVENTS",
 	}
 }
 
@@ -209,6 +210,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 		"stream KV_envoy_listener is missing",
 		"stream ENVOY_MEASURE is missing",
 		"stream KV_legion_tasks is missing",
+		"stream ENVOY_CI_EVENTS is missing",
 	}, lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")

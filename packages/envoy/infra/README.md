@@ -5041,11 +5041,19 @@ flag and this section.
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
 The table contains `ENVOY_CI_REVISIONS`, its pull durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE` and the bucket `legion_tasks`.
+`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and `ENVOY_CI_EVENTS`.
 The revisions stream uses interest retention, file storage, three replicas and discard new.
 It has no age limit: its byte limit is a capacity budget, not an expiry.
 Its durable must exist before publication starts, because interest retention keeps no revision
 when no consumer wants it.
+`ENVOY_CI_EVENTS` is the CI lane's stream: the webhook listener stores each GitHub `workflow_job`
+delivery there, raw, on `notifications.ci.<owner>.<repo>.workflow_job`.
+It captures `notifications.ci.>` alone, keeps limits retention, file storage and three replicas,
+and discards new, so a full CI stream refuses CI events and nothing else.
+Its age is 6 hours and its duplicate window 2 minutes, and its byte limit holds ten times the
+modelled workflow_job bytes of that age at 70% (`topology` package, `ciEventsMaxBytes`).
+It must exist before the webhook listener takes `workflow_job`: until it does, the route counts
+each delivery `failed` and answers 200.
 
 ```sh
 envoy-infra topology apply --servers nats://hub.internal.example:4222 \
@@ -6650,7 +6658,7 @@ either entry, as an entry of an unknown kind.
 `natsgrant.Topology()` is the grant of the topology service, the provisioning Job that makes and
 checks the stores of the public `topology` table (`envoy-infra topology apply` and `check`,
 below): `ENVOY_CI_REVISIONS` with its durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE` and the bucket `legion_tasks`. Its lists are built from that
+`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and `ENVOY_CI_EVENTS`. Its lists are built from that
 table (`topology.Declared()`), so a store reaches the grant only through a row of the table. It
 publishes `$JS.API.INFO`; for each declared stream, a bucket's `KV_<bucket>` included,
 `$JS.API.STREAM.INFO.<name>`, `$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>`

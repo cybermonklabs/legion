@@ -1,19 +1,23 @@
 package topology_test
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"math/big"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -21,6 +25,10 @@ import (
 // revisionsMaxBytes is R2's byte limit at the fixture's readings: ⌈3,600 × 10 × r × s ÷ 0.7⌉,
 // rounded up to 48,424 MiB.
 const revisionsMaxBytes = 50_776_244_224
+
+// ciEventsMaxBytes is the CI events stream's byte limit, 75,504 MiB
+// (TestTheCIEventsLimitHoldsTenTimesTheModelledWorkflowJobsOverItsAge).
+const ciEventsMaxBytes = 79_171_682_304
 
 // inputsOfNone is the value of envoy.topology.inputs for an apply that takes no inputs: "sha256:"
 // and the lowercase hex SHA-256 of the bytes `{}`.
@@ -47,10 +55,10 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
-// The table holds exactly four stores and one durable in declaration order, with the declared
+// The table holds exactly five stores and one durable in declaration order, with the declared
 // settings, each row naming its owner and the source of its settings; the revisions subjects
 // lie outside the notification stream's.
-func TestTheTableDeclaresExactlyTheFourStoresAndOneDurable(t *testing.T) {
+func TestTheTableDeclaresExactlyTheFiveStoresAndOneDurable(t *testing.T) {
 	t.Parallel()
 	stores := topology.Declared()
 	var names, consumers []string
@@ -69,14 +77,14 @@ func TestTheTableDeclaresExactlyTheFourStoresAndOneDurable(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks"}; !slices.Equal(names, want) {
+	if want := []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks", "ENVOY_CI_EVENTS"}; !slices.Equal(names, want) {
 		t.Fatalf("Declared() names %v, want exactly %v", names, want)
 	}
 	if want := []string{"ENVOY_CI_REVISIONS/dispatch-ci-revisions"}; !slices.Equal(consumers, want) {
 		t.Fatalf("Declared() declares the consumers %v, want exactly %v", consumers, want)
 	}
 
-	revisions, listener, measure, tasks := stores[0].Stream, stores[1].Bucket, stores[2].Stream, stores[3].Bucket
+	revisions, listener, measure, tasks, ciEvents := stores[0].Stream, stores[1].Bucket, stores[2].Stream, stores[3].Bucket, stores[4].Stream
 	durable := stores[0].Consumers[0].Config
 	for _, row := range []struct {
 		field     string
@@ -114,6 +122,14 @@ func TestTheTableDeclaresExactlyTheFourStoresAndOneDurable(t *testing.T) {
 		{"legion_tasks storage", tasks.Storage, nats.FileStorage},
 		{"legion_tasks replicas", tasks.Replicas, 3},
 		{"legion_tasks byte limit (none)", tasks.MaxBytes, int64(0)},
+		{"ENVOY_CI_EVENTS subjects", ciEvents.Subjects, []string{"notifications.ci.>"}},
+		{"ENVOY_CI_EVENTS retention", ciEvents.Retention, nats.LimitsPolicy},
+		{"ENVOY_CI_EVENTS storage", ciEvents.Storage, nats.FileStorage},
+		{"ENVOY_CI_EVENTS replicas", ciEvents.Replicas, 3},
+		{"ENVOY_CI_EVENTS discard", ciEvents.Discard, nats.DiscardNew},
+		{"ENVOY_CI_EVENTS age", ciEvents.MaxAge, 6 * time.Hour},
+		{"ENVOY_CI_EVENTS duplicate window", ciEvents.Duplicates, 2 * time.Minute},
+		{"ENVOY_CI_EVENTS byte limit", ciEvents.MaxBytes, int64(ciEventsMaxBytes)},
 	} {
 		if !reflect.DeepEqual(row.got, row.want) {
 			t.Errorf("%s = %v, want %v", row.field, row.got, row.want)
@@ -235,5 +251,108 @@ func TestTheRevisionsRowNamesEachInputWithItsSource(t *testing.T) {
 	}
 	if limit.Source == "" {
 		t.Error("the row names no source of its multiplier, budget and fill")
+	}
+}
+
+// The CI events stream's one subject is the CI lane's family, which the webhook route publishes
+// on (contracts.CITopicPrefix), and no subject of the notification stream, nor of any other row,
+// overlaps it: a full CI stream refuses CI events alone, and no session's consumer, which reads the
+// notification stream, is handed one.
+func TestTheCIEventsSubjectsAreTheCILaneAloneAndNoOtherStreams(t *testing.T) {
+	t.Parallel()
+	row := rowNamed(t, topology.CIEventsStream)
+	if want := []string{contracts.CITopicPrefix + ">"}; !slices.Equal(row.Stream.Subjects, want) {
+		t.Fatalf("ENVOY_CI_EVENTS captures %v, want exactly %v, the CI lane's family", row.Stream.Subjects, want)
+	}
+	if bus.CIEventsStream != row.Stream.Name {
+		t.Fatalf("the bus publishes the CI lane to %s, the table declares %s", bus.CIEventsStream, row.Stream.Name)
+	}
+	others := slices.Clone(bus.StreamCarriedSubjects())
+	for _, store := range topology.Declared() {
+		if store.Name() != topology.CIEventsStream {
+			others = append(others, store.Config().Subjects...)
+		}
+	}
+	for _, other := range others {
+		if bus.SubjectsOverlap(topology.CIEventsSubjects, other) {
+			t.Errorf("%s overlaps %s, which another stream captures", topology.CIEventsSubjects, other)
+		}
+	}
+	if !bus.SubjectsOverlap(topology.CIEventsSubjects, contracts.GithubCISubject("acme", "site.io", contracts.GithubWorkflowJob)) {
+		t.Error("the stream does not capture the subject of a workflow_job of a dotted repository")
+	}
+}
+
+// modelledWorkflowJobBytes72h is the raw bytes of workflow_job deliveries per 72 hours at today's
+// demand in INFRA-8514's census model (topology's ciEventsModel).
+const modelledWorkflowJobBytes72h = 58_201_874_522
+
+// storedPerRawByte is what the CI lane stores of the four recorded workflow_job examples, each
+// compacted as GitHub sends a body: the encoded envelope with its subject and the two headers
+// bus.PublishCI writes, over the bodies' own bytes. The ids are 32 hex digits, as id.New makes.
+func storedPerRawByte(t *testing.T) *big.Rat {
+	t.Helper()
+	const delivery = "72d3162e-cc78-11e3-81ab-4c9367dc0958"
+	var rawTotal, storedTotal int64
+	for _, action := range []string{"queued", "waiting", "in_progress", "completed"} {
+		indented, err := os.ReadFile(filepath.Join("..", "scripts", "fixtures", "github", "recorded", "workflow_job-"+action+".json"))
+		if err != nil {
+			t.Fatalf("read the recorded workflow_job %s: %v", action, err)
+		}
+		var raw bytes.Buffer
+		if err := json.Compact(&raw, indented); err != nil {
+			t.Fatalf("compact the recorded workflow_job %s: %v", action, err)
+		}
+		body := map[string]any{}
+		if err := json.Unmarshal(raw.Bytes(), &body); err != nil {
+			t.Fatalf("decode the recorded workflow_job %s: %v", action, err)
+		}
+		item := contracts.GithubWorkflowJobEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: delivery, Body: body, EventID: strings.Repeat("e", 32), TraceID: strings.Repeat("t", 32)}, raw.Bytes())
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		headers := len(nats.MsgIdHdr+": "+item.DedupeKey) + len(nats.ExpectedStreamHdr+": "+topology.CIEventsStream)
+		stored := len(encoded) + len(item.Topic) + headers
+		t.Logf("%s: body %d B, stored %d B", action, raw.Len(), stored)
+		rawTotal += int64(raw.Len())
+		storedTotal += int64(stored)
+	}
+	t.Logf("the four: body %d B, stored %d B", rawTotal, storedTotal)
+	return big.NewRat(storedTotal, rawTotal)
+}
+
+// ceilMiB is bytes rounded up to a whole MiB, in bytes.
+func ceilMiB(bytes *big.Rat) int64 {
+	mib := new(big.Rat).Quo(bytes, big.NewRat(1<<20, 1))
+	whole := new(big.Int).Quo(mib.Num(), mib.Denom())
+	if new(big.Int).Mul(whole, mib.Denom()).Cmp(mib.Num()) != 0 {
+		whole.Add(whole, big.NewInt(1))
+	}
+	return whole.Int64() << 20
+}
+
+// The CI events stream's byte limit is ten times the model's raw workflow_job bytes over the
+// stream's age, as the CI lane stores them, filling 70% of it, rounded up to a MiB: so an envelope
+// that grows, or an age that changes, fails this until the limit follows. One sized for one time
+// the model is another value, so the comparison tells them apart.
+func TestTheCIEventsLimitHoldsTenTimesTheModelledWorkflowJobsOverItsAge(t *testing.T) {
+	t.Parallel()
+	row := rowNamed(t, topology.CIEventsStream).Stream
+	ratio := storedPerRawByte(t)
+	limitAt := func(times int64) int64 {
+		bytes := new(big.Rat).SetInt64(modelledWorkflowJobBytes72h * times)
+		bytes.Mul(bytes, big.NewRat(int64(row.MaxAge), int64(72*time.Hour)))
+		bytes.Mul(bytes, ratio)
+		return ceilMiB(bytes.Quo(bytes, big.NewRat(7, 10)))
+	}
+	if want := limitAt(10); row.MaxBytes != want {
+		t.Fatalf("ENVOY_CI_EVENTS declares a byte limit of %d bytes, want ten times the model's %d bytes per 72 hours over its %s age, stored at %s bytes per byte of body, ÷ 0.7, rounded up to a MiB: %d bytes (%d MiB)", row.MaxBytes, int64(modelledWorkflowJobBytes72h), row.MaxAge, ratio.FloatString(4), want, want>>20)
+	}
+	if once := limitAt(1); once == row.MaxBytes {
+		t.Fatalf("a limit sized at one time the model is %d bytes, the declared one too: the comparison cannot tell them apart", once)
+	}
+	if row.Duplicates >= row.MaxAge {
+		t.Errorf("the duplicate window %s is not shorter than the age %s: each id of the window costs each server heap", row.Duplicates, row.MaxAge)
 	}
 }

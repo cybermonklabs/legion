@@ -1,7 +1,8 @@
 // Package topology declares JetStream stores of Envoy's hub that no serving program makes for
 // itself, each with its consumers and the source of its settings (Declared): the CI revisions
-// stream with Dispatch's durable, the listener state bucket, the measurement job's stream and the
-// Legion task bucket. Each call to Declared returns fresh values that callers may change.
+// stream with Dispatch's durable, the listener state bucket, the measurement job's stream, the
+// Legion task bucket and the CI events stream. Each call to Declared returns fresh values that
+// callers may change.
 //
 // The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
 // for the task bucket's name, and nothing else of the Envoy module. natsgrant builds the topology
@@ -35,6 +36,13 @@ const (
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
+	// CIEventsStream is the CI lane's stream: each workflow_job delivery the webhook listener
+	// takes, of every action and every repository, kept raw on CIEventsSubjects for the event
+	// store's writer to read.
+	CIEventsStream = "ENVOY_CI_EVENTS"
+	// CIEventsSubjects is CIEventsStream's one subject, the CI lane's family
+	// notifications.ci.<owner>.<repo>.<kind>, which the notification stream does not capture.
+	CIEventsSubjects = "notifications.ci.>"
 )
 
 // ciRevisionsSubjects is the one subject of CIRevisionsStream, and the filter of its durable.
@@ -75,6 +83,32 @@ const revisionsMaxBytes = 48_424 << 20
 // measureMaxBytes is MeasureStream's byte limit: the stream stores nothing, and an account may
 // require a limit.
 const measureMaxBytes = 1 << 20
+
+// ciEventsMaxAge is CIEventsStream's age. The event store's writer reads each message within a
+// minute, so the age is what the stream keeps through a stopped writer: a rollout and its
+// rollback, and an operator's repair after the writer's freshness alert, within one working
+// session.
+const ciEventsMaxAge = 6 * time.Hour
+
+// ciEventsDuplicates is CIEventsStream's duplicate window. The one repeat of a delivery the
+// stream sees is the listener's own resend after a lost acknowledgement, seconds later: GitHub
+// sends a delivery again only when asked, and the webhook route answers every workflow_job 200,
+// so the redelivery sweep asks for none. Each message id in the window costs each server about
+// 147 bytes of heap, so a 6-hour window at ten times would hold 6.3 million of them.
+const ciEventsDuplicates = 2 * time.Minute
+
+// ciEventsMaxBytes is CIEventsStream's byte limit: ten times the modelled raw workflow_job bytes
+// of ciEventsMaxAge, as stored, fill 70% of it, rounded up to a whole MiB. The model gives
+// 58,201,874,522 bytes of raw workflow_job deliveries per 72 hours at today's demand
+// (ciEventsModel). The stream stores each as its envelope, subject and two headers, 36,945 bytes
+// for the four recorded examples' 32,333 bytes of body. So ⌈58,201,874,522 × 10 × 6 ÷ 72 ×
+// 36,945 ÷ 32,333 ÷ 0.7⌉ is 79,171,223,202 bytes, 75,503.6 MiB, so 75,504 MiB, 79,171,682,304
+// bytes (73.73 GiB).
+const ciEventsMaxBytes = 75_504 << 20
+
+// ciEventsModel is the source of ciEventsMaxBytes' raw bytes: INFRA-8514's census model, a model
+// and not a measurement, with no confidence interval and a provisional list of installations.
+const ciEventsModel = "dispatch://INFRA-8514/artifact/ci-census-model-b2eaf9dd549baaad79d1f768db5230aef31c1b9787ab469fde13b06243c18a6d@v1 (sha256:b2eaf9dd549baaad79d1f768db5230aef31c1b9787ab469fde13b06243c18a6d), its workflow_job row as dispatch://INFRA-7052/comment/6f32fb7a-38f8-4b67-b5c8-f10d91175e6e states it"
 
 // Store is one row of the table: a stream or a bucket, its declared consumers, its owner and the
 // source of its settings. Exactly one of Stream and Bucket is set.
@@ -165,9 +199,9 @@ func ciRevisionsLimit() *ByteLimit {
 }
 
 // Declared is the table, in this order: CIRevisionsStream with its one consumer,
-// DispatchCIRevisionsDurable; the bucket ListenerStateBucket; MeasureStream; and the bucket
-// legiontasks.Bucket. Every row is on file storage at 3 replicas. Each call returns fresh values,
-// so a caller may change its copy.
+// DispatchCIRevisionsDurable; the bucket ListenerStateBucket; MeasureStream; the bucket
+// legiontasks.Bucket; and CIEventsStream. Every row is on file storage at 3 replicas. Each call
+// returns fresh values, so a caller may change its copy.
 func Declared() []Store {
 	return []Store{
 		{
@@ -230,6 +264,21 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-8492",
 			Source: "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config)",
+		},
+		{
+			Stream: &nats.StreamConfig{
+				Name:       CIEventsStream,
+				Subjects:   []string{CIEventsSubjects},
+				Retention:  nats.LimitsPolicy,
+				Storage:    nats.FileStorage,
+				Replicas:   3,
+				Discard:    nats.DiscardNew,
+				MaxAge:     ciEventsMaxAge,
+				Duplicates: ciEventsDuplicates,
+				MaxBytes:   ciEventsMaxBytes,
+			},
+			Owner:  "dispatch://LINUX-2194",
+			Source: `dispatch://LINUX-2194/spec, Design, "The event store, and one record of each event (R23)", on dispatch://INFRA-6725/spec#b-ev-ci-job-capacity and dispatch://INFRA-7052/spec#b-storage-ci-stream: notifications.ci.> alone, limits retention, discard new, three file copies, a short age; the byte limit is ciEventsMaxBytes, from ` + ciEventsModel,
 		},
 	}
 }

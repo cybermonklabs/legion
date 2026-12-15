@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -40,6 +41,14 @@ func (p *slowBodyPublisher) PublishEachWithin(_ context.Context, e contracts.Env
 		published(e.Topic, false, false)
 	}
 	return nil
+}
+
+// PublishCI records e as the CI lane's publisher stores it.
+func (p *slowBodyPublisher) PublishCI(_ context.Context, e contracts.Envelope) (bus.StoredAck, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.published = append(p.published, e)
+	return bus.StoredAck{}, nil
 }
 
 type noCI struct{}

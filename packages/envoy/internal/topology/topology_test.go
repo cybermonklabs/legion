@@ -336,6 +336,7 @@ func TestApplyMakesTheRevisionsStreamAndDispatchsDurable(t *testing.T) {
 		{Stream: "KV_envoy_listener"},
 		{Stream: "ENVOY_MEASURE"},
 		{Stream: "KV_legion_tasks"},
+		{Stream: "ENVOY_CI_EVENTS"},
 	}
 	if !slices.Equal(changes, want) {
 		t.Fatalf("the apply returned %v, want %v", changes, want)

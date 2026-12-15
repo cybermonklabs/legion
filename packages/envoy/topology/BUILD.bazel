@@ -15,10 +15,13 @@ go_library(
 go_test(
     name = "topology_test",
     srcs = ["topology_test.go"],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
+    ],
     deps = [
         ":topology",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/legiontasks",
         "@com_github_nats_io_nats_go//:nats_go",
     ],

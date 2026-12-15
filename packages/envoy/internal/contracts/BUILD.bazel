@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "contracts",
     srcs = [
+        "ci_lane.go",
         "dedupe.go",
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
@@ -101,6 +102,7 @@ go_test(
     name = "contracts_test",
     srcs = [
         "approval_frame_test.go",
+        "ci_lane_test.go",
         "ci_observations_test.go",
         "dedupe_test.go",
         "dispatch_frame_test.go",
@@ -126,6 +128,7 @@ go_test(
         "//packages/contracts:fixtures/dispatch-frame-verdicts.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
     ],
     embed = [":contracts"],
     deps = [

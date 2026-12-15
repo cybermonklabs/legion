@@ -481,11 +481,18 @@ filegroup(
     ],
 )
 
+# The recorded GitHub examples, which the corpus generator reads and the CI lane's tests send and
+# measure.
 # keep
 filegroup(
     name = "files_fixtures_github_recorded_any",
     srcs = glob(["fixtures/github/recorded/*"]),
-    visibility = ["//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/webhook:__pkg__",
+        "//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__",
+        "//packages/envoy/topology:__pkg__",
+    ],
 )
 
 # Slack's published bodies, read by the corpus generator's tests.

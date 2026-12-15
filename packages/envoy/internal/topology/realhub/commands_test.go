@@ -124,11 +124,11 @@ func stepApplyCheck(t *testing.T, h *hub) {
 	h.topology(t, "apply", service("topology"), "").want(t, 0)
 }
 
-// stepDeclaredSettings reads, as the jsread service, the four streams and the one durable by their
+// stepDeclaredSettings reads, as the jsread service, the five streams and the one durable by their
 // names, and requires their settings. Those settings are literals here, not values read from
 // topology.Declared(), so a declaration that drifts from them fails this step. Only the revisions
 // stream's byte limit is the declared value, since it is sized from measured readings in
-// topology/testdata/revisions-measured.json. topology.Declared() must name exactly these four
+// topology/testdata/revisions-measured.json. topology.Declared() must name exactly these five
 // streams and this one durable, so a table that grows or shrinks fails here too.
 func stepDeclaredSettings(t *testing.T, h *hub) {
 	var declared []string
@@ -173,6 +173,14 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, []string{"$KV.legion_tasks.>"}, got.Subjects, "subjects")
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
+		}},
+		{"ENVOY_CI_EVENTS", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"notifications.ci.>"}, got.Subjects, "subjects")
+			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
+			require.Equal(t, 6*time.Hour, got.MaxAge, "age limit")
+			require.Equal(t, 2*time.Minute, got.Duplicates, "duplicate window")
+			require.Equal(t, int64(79_171_682_304), got.MaxBytes, "byte limit")
 		}},
 	}
 	var names []string
