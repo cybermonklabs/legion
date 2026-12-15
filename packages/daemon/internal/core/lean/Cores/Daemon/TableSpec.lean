@@ -42,27 +42,29 @@ def PermittedEnd (x : Entry) (e : TableEvent) : Prop :=
     (e.kind = "moot" ∧ mootID e.moot = x.id ∧ withdrawing e.moot.by_ = true)
 
 /-- `notice_discharge`: a held notice obligation leaves the table only at a Moot naming it by one of
-the shared leaf's withdrawals (`LeafWithdrawal`, `core.go:98-119`). R7's table of kinds gives a
-notice no work outcome ("none: only telling closes it"), and R7 "Discharge" adds the withdrawals
-("closed as moot when the event that created it is undone by a named withdrawing event of its
-producer"). R7's telling, a turn that carries the notice, is no event of this slice:
-`table.go:27-30`, "Notice obligations have no valid Close: they end only by withdrawal in this
-slice, since no event carries a notice until the session feed returns with the stop route". Tests:
-`TestStepTable` "a notice's close is refused and no other event ends it, so it ends only by
-withdrawal" (`table_test.go:152`) and "notice can end by withdrawal" (`table_test.go:166`). -/
+the shared leaf's withdrawals (`LeafWithdrawal`, `core.go:90-109`). R7's notice row closes it when
+"the work that the notice asks for happens", and "A turn that reads the notice closes nothing"; R7
+"Discharge" adds the withdrawals ("closed as moot when the event that created it is undone by a
+named withdrawing event of its producer"). No event of this slice does a notice's work or carries
+a notice: `table.go:27-30`, "Notice obligations have no valid Close: they end only by withdrawal in
+this slice, since no event carries a notice until the session feed returns with the stop route".
+No core opens a notice at this head (`OpenedKind`), but the table still takes one (`Limits.Work`
+names `NoticeBound`, `table.go:83-84`), and this is its rule for it. Tests: `TestStepTable` "a
+notice's close is refused and no other event ends it, so it ends only by withdrawal"
+(`table_test.go:152`) and "notice can end by withdrawal" (`table_test.go:166`). -/
 def NoticeDischarge (step : StepFn) : Prop :=
   ∀ l t e id x, id.kind = "notice" → find? id t.entries = some x →
     find? id (step l t e).1.entries = none →
     e.kind = "moot" ∧ mootID e.moot = id ∧ LeafWithdrawal e.moot.by_
 
 /-- R7's permitted ends of entry `x` at event `e`, from the rules, not from the copy (INFRA-6532
-R7, "Discharge": "The obligation closes at one of its work outcomes, or when a turn of its owner's or
-the controller's session carries its notice ... An obligation is also closed as moot when the event
-that created it is undone by a named withdrawing event of its producer"):
+R7, "Discharge": "The obligation closes only at one of its work outcomes, when the work that it asks
+for happens. A turn that reads its notice does not close it ... An obligation is also closed as
+moot when the event that created it is undone by a named withdrawing event of its producer"):
 
 - a Close naming it with one of its kind's work outcomes, `R7Outcome` (`TableRules.lean`), which
-  names none for a notice ("only telling closes it") and none for a kind no core opens;
-- a Moot naming it by one of the shared leaf's withdrawals, `LeafWithdrawal` (`core.go:98-119`: "The
+  names none for a notice (no event of this slice does its work) and none for a kind no core opens;
+- a Moot naming it by one of the shared leaf's withdrawals, `LeafWithdrawal` (`core.go:90-109`: "The
   composed step ends a Moot's entry by it, so each core maps its own reasons onto these words and on
   no other").
 

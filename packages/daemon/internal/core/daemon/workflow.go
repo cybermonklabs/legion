@@ -103,9 +103,6 @@ func (st *workflowRouting) core(issue string, e workflow.Event) {
 func (st *workflowRouting) coreEffect(issue string, at core.Time, f workflow.Effect) {
 	switch f.Kind {
 	case workflow.EffectOpen:
-		if f.Open.Kind == workflow.ObligationNotice {
-			return
-		}
 		st.give(OpenEvent(at, f.Open))
 	case workflow.EffectClose:
 		st.give(CloseEvent(at, f.Close))

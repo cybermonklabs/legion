@@ -55,9 +55,9 @@ theorem zeroIds_fst (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
 
 theorem zeroIds_created : WorkflowCreated zeroIds := by
   intro l s e
-  obtain ⟨c1, c2, c3, c4, c5, c6⟩ := workflow_obligation_created l s e
+  obtain ⟨c1, c2, c3, c4, c5⟩ := workflow_obligation_created l s e
   rw [zeroIds_fst]
-  refine ⟨?_, c2, ?_, c4, ?_, c6⟩
+  refine ⟨?_, c2, ?_, c4, ?_⟩
   · intro f hf hp
     obtain ⟨g, hg, rfl⟩ := mem_zero hf
     simp only [clearId_part, clearId_kind] at hp ⊢
@@ -199,6 +199,8 @@ theorem zeroIds_rejected : ¬ WorkflowEffectIds zeroIds := by
   revert this
   decide
 
+/-- info: 'AcceptDaemon.RouteEffectIds.zeroIds_created' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms zeroIds_created
 /-- info: 'AcceptDaemon.RouteEffectIds.zeroIds_satisfies_others' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms zeroIds_satisfies_others
 /-- info: 'AcceptDaemon.RouteEffectIds.zeroIds_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/

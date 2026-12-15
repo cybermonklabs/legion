@@ -125,7 +125,7 @@ func TestFixedSeedsReachEveryRoutedR9Input(t *testing.T) {
 		}
 	}
 	for _, run := range []func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent){
-		wfFaultRun, wfStopRun,
+		wfFaultRun, wfRunAgainRun,
 		func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(false) },
 		func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(true) },
 	} {
