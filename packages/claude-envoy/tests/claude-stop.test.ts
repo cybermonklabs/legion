@@ -414,7 +414,12 @@ for (const unanswered of [true, false]) {
       const active = await rig.next(0)
       const pending = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
       const extra = unanswered ? { interrupt_unanswered: true as const } : {}
-      ;(await rig.next(1)).answer({ ok: true, outcome: "stopped", withdrawn: [messageId(1)], ...extra })
+      ;(await rig.next(1)).answer({
+        ok: true,
+        outcome: "stopped",
+        withdrawn: [messageId(1)],
+        ...extra,
+      })
       expect(await pending).toEqual({
         outcome: "stopped",
         withdrawn: [messageId(1)],
