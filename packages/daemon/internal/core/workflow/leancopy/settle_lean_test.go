@@ -151,3 +151,24 @@ func TestLean_Faults_ReleaseKeepsOwed_refutes(t *testing.T) {
 func TestLean_Faults_ReleaseKeepsOwed_unchanged(t *testing.T) {
 	releaseKeepsOwed.Check(t, "Workflow.Faults.ReleaseKeepsOwed.unchanged")
 }
+
+var awaitAgentRepeat = leanlink.NewTheorems("../../lean", "Cores.Workflow.AwaitAgentRepeat",
+	"Workflow.await_agent_again_changes_nothing", "Workflow.await_agent_again_takes_at_episode0",
+	"Workflow.await_agent_twice_coverage")
+
+func TestLean_await_agent_again_changes_nothing(t *testing.T) {
+	awaitAgentRepeat.Check(t, "Workflow.await_agent_again_changes_nothing")
+}
+func TestLean_await_agent_again_takes_at_episode0(t *testing.T) {
+	awaitAgentRepeat.Check(t, "Workflow.await_agent_again_takes_at_episode0")
+}
+func TestLean_await_agent_twice_coverage(t *testing.T) {
+	awaitAgentRepeat.Check(t, "Workflow.await_agent_twice_coverage")
+}
+
+var awaitAgentRetakes = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AwaitAgentRetakes",
+	"Workflow.Faults.AwaitAgentRetakes.refutes")
+
+func TestLean_Faults_AwaitAgentRetakes_refutes(t *testing.T) {
+	awaitAgentRetakes.Check(t, "Workflow.Faults.AwaitAgentRetakes.refutes")
+}

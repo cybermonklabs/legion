@@ -371,6 +371,26 @@
       "test": "TestLean_Faults_ReleaseKeepsOwed_unchanged"
     },
     {
+      "name": "Workflow.await_agent_again_changes_nothing",
+      "module": "Cores.Workflow.AwaitAgentRepeat",
+      "test": "TestLean_await_agent_again_changes_nothing"
+    },
+    {
+      "name": "Workflow.await_agent_again_takes_at_episode0",
+      "module": "Cores.Workflow.AwaitAgentRepeat",
+      "test": "TestLean_await_agent_again_takes_at_episode0"
+    },
+    {
+      "name": "Workflow.await_agent_twice_coverage",
+      "module": "Cores.Workflow.AwaitAgentRepeat",
+      "test": "TestLean_await_agent_twice_coverage"
+    },
+    {
+      "name": "Workflow.Faults.AwaitAgentRetakes.refutes",
+      "module": "Cores.Workflow.Faults.AwaitAgentRetakes",
+      "test": "TestLean_Faults_AwaitAgentRetakes_refutes"
+    },
+    {
       "name": "Workflow.Witnesses.ReturnSettle.return_ends_wait",
       "module": "Cores.Workflow.Witnesses.ReturnSettle",
       "test": "TestLean_Witnesses_ReturnSettle_return_ends_wait"
@@ -1270,6 +1290,14 @@
       "test": "TestLean_Faults_ReleaseKeepsOwed_refutes",
       "valid": "Workflow.Faults.ReleaseKeepsOwed.unchanged",
       "valid_test": "TestLean_Faults_ReleaseKeepsOwed_unchanged"
+    },
+    {
+      "id": "await-agent-retakes",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AwaitAgentRetakes",
+      "refutes": "Workflow.await_agent_again_changes_nothing",
+      "witness": "Workflow.Faults.AwaitAgentRetakes.refutes",
+      "test": "TestLean_Faults_AwaitAgentRetakes_refutes"
     },
     {
       "id": "c5-moot-unentered-take",
