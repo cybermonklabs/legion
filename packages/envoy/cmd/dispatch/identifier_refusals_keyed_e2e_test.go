@@ -131,7 +131,9 @@ var (
 const famKeyedRefusedRunEntry = "r05-patch-api-v1-issues-key-labels"
 
 func init() {
-	registerIdentifierWarningSeeder("famKeyed-warning-seeds", famKeyedSeedWarning)
+	// The control forms of the architecture-source and deploy entries read GitHub through the App
+	// (registerIdentifierGitHubEntries).
+	registerIdentifierWarningSeeder(identifierWarningSeedHook{Name: "famKeyed-warning-seeds", App: true, Seed: famKeyedSeedWarning})
 	registerIdentifierFamily(identifierFamilyHook{
 		Name:            "keyed",
 		Modes:           []string{idRefModeComplete, idRefModeProduction},

@@ -126,7 +126,7 @@ func init() {
 		}
 		env["DISPATCH_SPEC_ROOTS"] = famReplaySpecRoot
 	})
-	registerIdentifierWarningSeeder("famReplay-stored-refusals", famReplaySeedWarning)
+	registerIdentifierWarningSeeder(identifierWarningSeedHook{Name: "famReplay-stored-refusals", Seed: famReplaySeedWarning})
 	registerIdentifierFamily(identifierFamilyHook{
 		Name:            "keyed/legacy-refusal-replay",
 		Modes:           []string{idRefModeComplete, idRefModeProduction},

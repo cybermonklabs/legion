@@ -49,7 +49,7 @@ var (
 )
 
 func init() {
-	registerIdentifierWarningSeeder("famMisc-warning-seeds", famMiscSeedWarning)
+	registerIdentifierWarningSeeder(identifierWarningSeedHook{Name: "famMisc-warning-seeds", Seed: famMiscSeedWarning})
 	registerIdentifierFamily(identifierFamilyHook{
 		Name:            "structured-member",
 		Modes:           []string{idRefModeComplete, idRefModeProduction},
