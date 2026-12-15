@@ -1394,10 +1394,6 @@ func (b *bridge) fromClaude(line []byte) {
 			break
 		}
 		uuid := decoded[string](head.UUID)
-		if !b.echoTakes(uuid) {
-			b.log.Printf("Claude Code echoed %s with no started state since the bridge wrote it, as it answers a line whose UUID it already read: the echo takes nothing", uuid)
-			break
-		}
 		b.echoed(uuid)
 	case "system":
 		if head.Subtype == "init" {
