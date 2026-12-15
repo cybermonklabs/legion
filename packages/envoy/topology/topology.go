@@ -80,10 +80,10 @@ const revisionsMaxBytes = 48_424 << 20
 // require a limit.
 const measureMaxBytes = 1 << 20
 
-// The CI evidence bucket's limits (dispatch://INFRA-8376/artifact/plan-md, D16). Its byte limit is
-// D16's budget ⌈10 × [P(2s + 4,096) + 8,192A + 4,096X + 1,024W + 65,536] ÷ 0.7⌉, rounded up to a
-// whole MiB, with P = X = W = 2N and A = 3N at the posted N = 107,851 heads and s = 13,905 bytes: a
-// tenfold term of 106,371,939,640 bytes over 0.7 gives 144,920.27 MiB, so 144,921 MiB.
+// The CI evidence bucket's limits. Its byte limit is D16's budget
+// ⌈10 × [P(2s + 4,096) + 8,192A + 4,096X + 1,024W + 65,536] ÷ 0.7⌉, rounded up to a whole MiB,
+// with P = X = W = 2N and A = 3N at the posted N = 107,851 heads and s = 13,905 bytes: a tenfold
+// term of 106,371,939,640 bytes over 0.7 gives 144,920.27 MiB, so 144,921 MiB.
 const (
 	evidenceMaxAge        = 192 * time.Hour
 	evidenceMaxValueBytes = 960 << 10
@@ -255,8 +255,8 @@ func Declared() []Store {
 				Storage:      nats.FileStorage,
 				Replicas:     3,
 			},
-			Owner:  "dispatch://INFRA-8376",
-			Source: "dispatch://INFRA-8376/artifact/plan-md@v67, D16; byte limit at N = 107,851 and s = 13,905 from dispatch://INFRA-8727/comment/d250a5fa-30ab-4e91-80fc-e0664442f293",
+			Owner:  "cybermonklabs/legion#8560",
+			Source: "evidenceMaxAge, evidenceMaxValueBytes and evidenceMaxBytes; the byte limit is D16's budget at N = 107,851 heads and s = 13,905 bytes",
 		},
 	}
 }

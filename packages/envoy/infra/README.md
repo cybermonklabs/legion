@@ -6475,11 +6475,11 @@ An evidence reply under `_INBOX.` would reach every user that subscribes `_INBOX
 Each set keeps `_INBOX.>` for its program's other connections.
 A consumer create names its deliver subject in its body, which NATS checks against no grant, so the watcher's deliveries stay apart from other clients only while the webhook listener's client connects with its own prefix.
 Neither set holds the stream's create, update, delete, purge, snapshot or restore call (a roll-up write still empties it, above), pulls from a consumer or acknowledges one, so no serving process makes the bucket: the topology service makes it from its row of the `topology` table ([`envoy-infra topology`](#envoy-infra-topology)).
-Dispatch's sets hold no direct get, consumer create or delete, or flow-control reply on the bucket, and their entries go once Dispatch's reconcile stops writing it (dispatch://INFRA-6722).
+Dispatch's sets hold no direct get, consumer create or delete, or flow-control reply on the bucket, and their entries go once Dispatch's reconcile stops writing it.
 `HostPermissions`, `ListenerPermissions`, `ListenerHostPermissions`, `EdgePermissions` and every session's and the daemon's sets hold no call that reads or writes a value of the bucket, and subscribe neither prefix.
 The listener-based sets among them keep `$JS.API.STREAM.NAMES`, and `natsgrant.Measure()` and `natsgrant.JSRead()` read every stream's info, this one's included: its subjects and counts, and no value.
 Two routes stay open, as they are for every bucket.
-`HostPermissions` and every other set built on the listener grant but `EdgePermissions` hold the create and update of `ENVOY_NOTIFICATIONS` and of their own buckets' streams, so one of them can give such a stream the evidence bucket as a source and read the copies, until the production cut that takes every stream create and update from the serving grants (dispatch://INFRA-8495).
+`HostPermissions` and every other set built on the listener grant but `EdgePermissions` hold the create and update of `ENVOY_NOTIFICATIONS` and of their own buckets' streams, so one of them can give such a stream the evidence bucket as a source and read the copies, until the production cut that takes every stream create and update from the serving grants.
 `EdgePermissions` holds no stream create or update, and so no such route.
 Every client is in one account, `$G`, so any grant that holds a JetStream API request can name a key of the bucket as its reply subject and have the server store its answer there (`released`, below).
 

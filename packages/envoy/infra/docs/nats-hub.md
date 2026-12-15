@@ -220,7 +220,7 @@ Each is granted to every one of these users, and
 A listener whose user's grant does not yet carry `envoy_known_sessions` runs without that bucket
 until the grant reaches it ([Permission sets](../README.md#permission-sets)).
 `envoy_ci_evidence` is none of these buckets: the listener grant itself gains none of its calls, so `HostPermissions`, `ListenerPermissions`, `ListenerHostPermissions` and `EdgePermissions` hold none, and only `WebhookListenerHostPermissions` and `DispatchPermissions` hold them.
-A user built on the listener grant, `EdgePermissions` aside, can still give a stream it creates or updates the evidence bucket as a source and read the copies, until the production cut that takes every stream create and update from the serving grants (dispatch://INFRA-8495).
+A user built on the listener grant, `EdgePermissions` aside, can still give a stream it creates or updates the evidence bucket as a source and read the copies, until the production cut that takes every stream create and update from the serving grants.
 
 The listener's send route asks whether a session's plugin still holds a NATS connection with one
 core request on the session's relay subject, `notifications.envoy.deliver.<session id>`, answered

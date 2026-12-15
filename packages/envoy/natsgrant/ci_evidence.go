@@ -16,9 +16,9 @@ const ciEvidenceStream = kvStream + topology.CIEvidenceBucket
 // client connects with its own prefix. Two routes stay open as they are for every bucket. A grant
 // that creates or updates a stream outside topology.Declared(), as Host, Dispatch and the listener
 // grants do through ENVOY_NOTIFICATIONS and their buckets' streams, can give that stream this
-// bucket as a source and read the copies until dispatch://INFRA-8495's cut. Every client is in the
-// account $G, so any grant's JetStream request can name a key of the bucket as its reply subject
-// (operatorReleased's comment).
+// bucket as a source and read the copies until the production cut that takes every stream create
+// and update from the serving grants. Every client is in the account $G, so any grant's JetStream
+// request can name a key of the bucket as its reply subject (operatorReleased's comment).
 type ciEvidenceReader struct {
 	inbox   string
 	watches bool
@@ -26,7 +26,7 @@ type ciEvidenceReader struct {
 
 var webhookCIEvidence = ciEvidenceReader{inbox: ListenerCIEvidenceInbox, watches: true}
 
-// These entries are interim until dispatch://INFRA-6722 stops Dispatch's reconcile writing here.
+// These entries last only until Dispatch's reconcile stops writing this bucket.
 var dispatchCIEvidence = ciEvidenceReader{inbox: DispatchCIEvidenceInbox}
 
 func (r ciEvidenceReader) grantedTo(grant Permissions) Permissions {
