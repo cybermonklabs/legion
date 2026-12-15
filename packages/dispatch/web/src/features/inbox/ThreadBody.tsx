@@ -742,10 +742,7 @@ function AgentThreadBody({
       note = <LiveTurnNote sessionId={sessionId} withdrawn={false} />;
     } else if (
       latest !== undefined &&
-      (outcome === "pending" ||
-        outcome === "not-yet-known" ||
-        outcome === "unconfirmed" ||
-        outcome === "refused")
+      (outcome === "pending" || outcome === "unconfirmed" || outcome === "refused")
     ) {
       // The status ends at this session's latest attempt: no later attempt is this session's.
       // An attempt that recorded no session names the message's own address (`targetPart`): for

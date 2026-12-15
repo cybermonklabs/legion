@@ -8,9 +8,6 @@
 do $$
 begin
   lock table message_deliveries, session_holds in access exclusive mode;
-  if exists (select 1 from schema_migrations where version = 20261214211525) then
-    raise exception 'roll back 20261214211525_held_awaiting_take first: it replaces message_delivery_held_reason_valid and is still recorded';
-  end if;
   alter table message_deliveries drop constraint message_delivery_held_reason_valid;
   alter table message_deliveries add constraint message_delivery_held_reason_valid
     check (held_reason in ('record_unsaved', 'behind_undecided'));
