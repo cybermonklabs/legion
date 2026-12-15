@@ -891,6 +891,24 @@ func TestADroppedValueRepairKeepsTheStandingClaim(t *testing.T) {
 		c.settledAt(t, claimed, captured)
 	})
 
+	// The record another listener repairs is the record the authorization point judges again: a
+	// repair that finds nothing left to write still answers the record the leader holds.
+	t.Run("(1c) another listener repairs before publish's own repair", func(t *testing.T) {
+		c := newClaimRig(t, true, passed, failed, skipped)
+		claimed, wait := c.claimed(t)
+		c.answer(t, wait.requested)
+		answered := c.record(t)
+		frozenStrip(t, c.s, c.key)
+		plantRow(t, c.s, c.key, answered)
+		other, _ := c.peer(t, true)
+		repaired := c.repairFirst(t, c.s, other)
+		c.z.pass(t.Context(), c.pub, logging.New("test"), c.fake.Now().UnixMilli())
+		if !*repaired {
+			t.Fatal("no repair of the publishing store ran: the row did not test its schedule")
+		}
+		c.settledAt(t, claimed, captured)
+	})
+
 	t.Run("(1d) a named equal observation before the loop", func(t *testing.T) {
 		c := newClaimRig(t, true, passed, failed, skipped)
 		claimed, wait := c.claimed(t)
@@ -933,10 +951,29 @@ func TestADroppedValueRepairKeepsTheStandingClaim(t *testing.T) {
 		claimed := c.claimOnly(t)
 		c.fake.Advance(claimWindow(claimed.Claim, 0) + time.Second)
 		s2, z2 := c.peer(t, false)
-		c.stripAtFirstSwap(t, s2)
+		stripped := c.stripAtFirstSwap(t, s2)
 		c.passOf(t, s2, z2)
-		c.notReclaimed(t, claimed)
+		if !*stripped {
+			t.Fatal("no compare-and-swap of the renewing store ran: the row did not test its schedule")
+		}
+		c.settledAt(t, claimed, captured)
+	})
+
+	t.Run("(1g) another listener repairs before the refused renewal's own repair", func(t *testing.T) {
+		c := newClaimRig(t, false, passed, failed, skipped)
+		claimed := c.claimOnly(t)
+		c.fake.Advance(claimWindow(claimed.Claim, 0) + time.Second)
+		s2, z2 := c.peer(t, false)
+		stripped := c.stripAtFirstSwap(t, s2)
+		repaired := c.repairFirst(t, s2, c.s)
 		c.passOf(t, s2, z2)
+		if !*stripped || !*repaired {
+			t.Fatalf("the schedule did not run: stripped %t, repaired by the other listener %t", *stripped, *repaired)
+		}
+		if c.pub.count() == 0 {
+			// A pass that reclaimed publishes on the next: the settlement's generation shows it.
+			c.passOf(t, s2, z2)
+		}
 		c.settledAt(t, claimed, captured)
 	})
 
@@ -945,14 +982,12 @@ func TestADroppedValueRepairKeepsTheStandingClaim(t *testing.T) {
 		claimed := c.claimOnly(t)
 		c.fake.Advance(claimWindow(claimed.Claim, 0) + time.Second)
 		s2, z2 := c.peer(t, true)
-		c.stripAtFirstSwap(t, s2)
-		c.passOf(t, s2, z2)
-		c.notReclaimed(t, claimed)
+		stripped := c.stripAtFirstSwap(t, s2)
 		c.passOf(t, s2, z2)
 		renewed := c.record(t)
 		wait, ok := z2.waitOf(c.key)
-		if renewed.Claim == nil || !renewed.Claim.Verify || !renewed.publishingMarked() || renewed.Generation != claimed.Generation || !ok || wait.requested == 0 {
-			t.Fatalf("the verify-on renewal did not mark and ask at generation %d: %+v", claimed.Generation, renewed)
+		if !*stripped || renewed.Claim == nil || !renewed.Claim.Verify || !renewed.publishingMarked() || renewed.Generation != claimed.Generation || !ok || wait.requested == 0 {
+			t.Fatalf("the verify-on renewal did not mark and ask at generation %d (stripped %t): %+v", claimed.Generation, *stripped, renewed)
 		}
 		c.answer(t, wait.requested)
 		c.passOf(t, s2, z2)
@@ -1172,25 +1207,36 @@ func (c *claimRig) bareAnswer(t *testing.T, runs ...contracts.CIObservation) {
 }
 
 // stripAtFirstSwap has s's first compare-and-swap of the rig's record find it stripped
-// (frozenWrite) after its read and before its write.
-func (c *claimRig) stripAtFirstSwap(t *testing.T, s *Store) {
+// (frozenWrite) after its read and before its write, and answers whether the strip ran.
+func (c *claimRig) stripAtFirstSwap(t *testing.T, s *Store) *bool {
 	t.Helper()
+	stripped := new(bool)
 	s.casHook = func(key string) {
 		if key == c.key {
 			s.casHook = nil
 			frozenWrite(t, s, key, nil)
+			*stripped = true
 		}
 	}
+	return stripped
 }
 
-// notReclaimed fails t unless the record still carries claimed's claim at its generation, nothing
-// published.
-func (c *claimRig) notReclaimed(t *testing.T, claimed State) {
+// repairFirst has other, another listener's store, repair the rig's record (repairDropped) just
+// before s's first repair of it reads it, and answers whether other's repair wrote.
+func (c *claimRig) repairFirst(t *testing.T, s, other *Store) *bool {
 	t.Helper()
-	st := c.record(t)
-	if c.pub.count() != 0 || st.Generation != claimed.Generation || st.Claim == nil || !sameClaim(*st.Claim, *claimed.Claim) {
-		t.Fatalf("the refused renewal reclaimed or published: %d published, generation %d, claim %+v", c.pub.count(), st.Generation, st.Claim)
+	repaired := new(bool)
+	s.repairHook = func(key string) {
+		if key == c.key {
+			s.repairHook = nil
+			_, _, wrote, err := other.repairDropped(key)
+			if err != nil {
+				t.Errorf("the other listener's repair: %v", err)
+			}
+			*repaired = wrote
+		}
 	}
+	return repaired
 }
 
 // settledAt fails t unless the rig published exactly one settlement, of claimed's generation and

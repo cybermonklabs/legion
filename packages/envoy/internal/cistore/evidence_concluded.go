@@ -144,6 +144,9 @@ func (s *Store) droppedRestore(value evidenceValue, st State) (State, bool) {
 // and applies its own exact predicates to it. A write that lost its race is an error, so the caller
 // looks again later without dropping or reclaiming the claim.
 func (s *Store) repairDropped(key string) (State, uint64, bool, error) {
+	if s.repairHook != nil {
+		s.repairHook(key)
+	}
 	ctx, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	kv, epoch := s.watcher.Handle()

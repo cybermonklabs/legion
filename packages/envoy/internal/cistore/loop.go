@@ -704,8 +704,10 @@ func logHeld(logger *logging.Logger, line owedLine, st State) {
 // Where the cached row stands apart from its claim's snapshot at the claim's generation, as an
 // older writer's write leaves it (droppedUnderClaim), the repair of the values that writer dropped
 // (repairDropped) runs before takeover, renewal and reclaim judge the claim, and they judge the
-// record it answers rather than the row. A renewal that refuses where the repair then restores the
-// record never reclaims: a later pass renews it. A repair that fails reclaims nothing either.
+// record it answers rather than the row. A renewal that refuses is judged once more on the record a
+// repair then answers, whichever listener repaired it (renewStale), so a drop that raced the
+// renewal's compare-and-swap never reclaims a claim the repair restored. A repair that fails
+// reclaims nothing either.
 func (z *summarizer) settle(ctx context.Context, pub Publisher, logger *logging.Logger, key string, cached cachedRecord, now int64) {
 	store, debounce := z.store, z.debounce
 	if store.evidence.Opened() && droppedUnderClaim(cached.Claim, cached.Generation, cached.Hash()) {
@@ -731,26 +733,8 @@ func (z *summarizer) settle(ctx context.Context, pub Publisher, logger *logging.
 			return
 		}
 		claimGeneration := cached.Claim.Generation
-		if (!cached.Claim.Verify || cached.publishing) && claimGeneration == cached.Generation && cached.Claim.Hash == cached.Hash() {
-			state, renewed, err := store.RenewSettlement(key, claimGeneration, cached.Claim.Hash, staleBefore, now, debounce)
-			if err != nil {
-				logger.Warn("checks renew failed", slog.String("error", err.Error()), slog.String("sha", cached.SHA))
-				return
-			}
-			if renewed {
-				z.publishClaim(ctx, pub, logger, key, state, now)
-				return
-			}
-			if store.evidence.Opened() {
-				_, _, restored, err := store.repairDropped(key)
-				if err != nil {
-					logger.Warn("checks dropped values not repaired", slog.String("error", err.Error()), slog.String("sha", cached.SHA))
-					return
-				}
-				if restored {
-					return
-				}
-			}
+		if z.renewStale(ctx, pub, logger, key, cached, staleBefore, now) {
+			return
 		}
 		reclaimed, err := store.ReclaimSettlement(key, claimGeneration, staleBefore)
 		if err != nil {
@@ -771,6 +755,44 @@ func (z *summarizer) settle(ctx context.Context, pub Publisher, logger *logging.
 		return
 	}
 	z.publishClaim(ctx, pub, logger, key, state, now)
+}
+
+// renewStale renews the stale claim cached carries (RenewSettlement) where the renewal's precheck
+// holds of it (renewable), and answers whether that ended the look: the claim renewed, and then
+// published or asked (publishClaim), or an error that keeps the claim for a later pass. A renewal
+// the record refuses is judged once more, with an evidence bucket, on the record the repair of
+// values an older writer dropped then answers (repairDropped), whether this listener's repair or
+// another's restored it: a refusal of that second look, like any refusal with no evidence bucket,
+// leaves the claim to the caller's reclaim.
+func (z *summarizer) renewStale(ctx context.Context, pub Publisher, logger *logging.Logger, key string, cached cachedRecord, staleBefore, now int64) bool {
+	store := z.store
+	for judged := false; renewable(cached); judged = true {
+		state, renewed, err := store.RenewSettlement(key, cached.Claim.Generation, cached.Claim.Hash, staleBefore, now, z.debounce)
+		if err != nil {
+			logger.Warn("checks renew failed", slog.String("error", err.Error()), slog.String("sha", cached.SHA))
+			return true
+		}
+		if renewed {
+			z.publishClaim(ctx, pub, logger, key, state, now)
+			return true
+		}
+		if judged || !store.evidence.Opened() {
+			return false
+		}
+		repaired, revision, _, err := store.repairDropped(key)
+		if err != nil {
+			logger.Warn("checks dropped values not repaired", slog.String("error", err.Error()), slog.String("sha", cached.SHA))
+			return true
+		}
+		cached = cachedOf(repaired, revision)
+	}
+	return false
+}
+
+// renewable reports whether r carries a claim RenewSettlement may renew: of r's generation and
+// snapshot, and taken with verify off or marked publishing, so its holder may have published.
+func renewable(r cachedRecord) bool {
+	return r.Claim != nil && (!r.Claim.Verify || r.publishing) && r.Claim.Generation == r.Generation && r.Claim.Hash == r.Hash()
 }
 
 // publishClaim waits only where the claim's durable Verify field requires it. ClaimSettlement
@@ -802,11 +824,11 @@ const (
 //
 // With an evidence bucket, an authorization point that refuses a record standing apart from the
 // claim's snapshot at the claim's generation (droppedUnderClaim) first has the values an older
-// writer dropped repaired (repairDropped) and reads the record again; the bridge then restores any
-// evidence an older writer dropped, and the authorization point reads the record again. A verify
-// claim is then marked publishing and checked once more on the store's clock: a stale or replaced
-// holder publishes nothing, and a publishing mark keeps the delivery identity across a crash before
-// MarkSettled.
+// writer dropped repaired (repairDropped), whichever listener's repair restores them, and reads the
+// record again; the bridge then restores any evidence an older writer dropped, and the
+// authorization point reads the record again. A verify claim is then marked publishing and checked
+// once more on the store's clock: a stale or replaced holder publishes nothing, and a publishing
+// mark keeps the delivery identity across a crash before MarkSettled.
 //
 // The success line includes record_seq so a reader can match the settlement to its evidence
 // revision. An unmarked successful publication is logged separately because a later pass can
@@ -824,8 +846,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	own := SettlementClaim{ID: claimID, Generation: generation, Hash: snapshot, ClaimedAt: claimedAt}
 	state, held, err := store.ClaimStillHeld(key, generation, snapshot, claimID, claimedAt, requested, now, z.debounce)
 	if err == nil && !held && store.evidence.Opened() && droppedUnderClaim(state.Claim, state.Generation, state.Hash()) {
-		var restored bool
-		if _, _, restored, err = store.repairDropped(key); err == nil && restored {
+		if _, _, _, err = store.repairDropped(key); err == nil {
 			state, held, err = store.ClaimStillHeld(key, generation, snapshot, claimID, claimedAt, requested, now, z.debounce)
 		}
 	}

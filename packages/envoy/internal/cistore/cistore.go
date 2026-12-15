@@ -787,6 +787,10 @@ type Store struct {
 	// reads the record again. A test stands the holder still at either point, past its claim's
 	// life or while another listener writes. Nil in every store but a test's.
 	markHook func(committed bool)
+	// repairHook, when set, runs with a record's key each time a repair of values an older writer
+	// dropped (repairDropped) is about to read the record: a test lands another listener's write
+	// there. Nil in every store but a test's.
+	repairHook func(key string)
 	// queueHook, when set, runs with a record's key after each place where a caller may have
 	// joined or left that record's queue of callers waiting to be written (update, leave,
 	// writeBatch), once combineMu is let go. It runs where the queue did not change too: leave runs
