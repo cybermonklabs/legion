@@ -341,14 +341,14 @@ fill's build and needed the module cache made writable first.
 
 go-envoy-race holds the race build of every package of the envoy race jobs (`envoy-go-race`,
 `envoy-go-race-api` and `envoy-go-race-docs`), the modules they need, and the plain build of the
-connection sizing program each of those jobs' pg-connection-ceiling.sh step runs
+connection sizing program the Postgres-backed legs' pg-connection-ceiling.sh steps run
 (`go run ./internal/dispatch/store/cmd/connections`). The envoy-race job fills it on
 ubuntu-24.04-arm, the runner of all three jobs, on every push to main, as the other families are
 filled; every leg of the three jobs restores it.
 
 `envoy-go-race-docs` keeps its native `go test -race` run and reads this entry's race objects and modules.
 The other race lanes use Bazel under `--config=race`, whose objects Bazel's caches hold.
-Every leg's native sizing step also reads the sizing program's objects and modules.
+Each Postgres-backed leg's native sizing step also reads the sizing program's objects and modules.
 The `forced-order` unit of `envoy-go-race`
 (`forced_order_test`, `forced_order_linked_test`, `forced_order_v2_15_3_test` and
 `forced_order_v2_10_29_test`) reads the race standard library, reusable objects from the fill's

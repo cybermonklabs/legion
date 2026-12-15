@@ -135,8 +135,18 @@ var buildCount struct {
 	n int
 }
 
-// prebuiltCommand resolves a declared command and its flag-to-runfile map. A missing entry is a
-// failure, not permission to build from the host checkout.
+// prebuiltFlag rejects JSON null instead of decoding it as an empty Go string.
+type prebuiltFlag string
+
+func (f *prebuiltFlag) UnmarshalJSON(raw []byte) error {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return fmt.Errorf("a prebuilt flag must be a string")
+	}
+	return json.Unmarshal(raw, (*string)(f))
+}
+
+// prebuiltCommand resolves a declared command and its flag-to-runfile variants. A missing entry
+// is a failure, not permission to build from the host checkout.
 func prebuiltCommand(c Command) (string, bool, error) {
 	raw, configured := os.LookupEnv("ENVOY_TEST_BINARIES")
 	if !configured {
@@ -148,8 +158,8 @@ func prebuiltCommand(c Command) (string, bool, error) {
 	var manifest struct {
 		Command  string `json:"command"`
 		Binaries []struct {
-			Flags []string `json:"flags"`
-			Path  string   `json:"path"`
+			Flags []prebuiltFlag `json:"flags"`
+			Path  string         `json:"path"`
 		} `json:"binaries"`
 	}
 	if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
@@ -164,7 +174,9 @@ func prebuiltCommand(c Command) (string, bool, error) {
 		if binary.Flags == nil {
 			return "", true, fmt.Errorf("declared binary for %s has no flag list", c.Name)
 		}
-		if !slices.Equal(binary.Flags, c.Flags) {
+		if !slices.EqualFunc(binary.Flags, c.Flags, func(flag prebuiltFlag, requested string) bool {
+			return string(flag) == requested
+		}) {
 			continue
 		}
 		if found {

@@ -1,9 +1,9 @@
 """The groups of //packages/envoy/cmd/listener's top-level tests that its race legs run apart,
 each as long as one leg.
 
-The first group runs in a go_test_part with a -test.run of its names. The package's go_test
-skips that group and the separate host-Go guards, and runs every other test, including tests
-added later. Moving names between groups rebalances the legs.
+The first group runs in a go_test_part with a -test.run of its names. The package's go_test skips
+that group and runs every other test in its sources. The two host-Go guard files compile in a
+separate external target. Moving names between groups rebalances the legs.
 """
 
 GROUPS = [

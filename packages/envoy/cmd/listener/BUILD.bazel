@@ -1,6 +1,10 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load(":test_groups.bzl", "GROUPS")  # keep
 
+# These host-Go tests are compiled only by listener_source_guards_test.
+# gazelle:exclude edge_link_guard_test.go
+# gazelle:exclude inbox_prefix_test.go
+
 go_library(
     name = "listener_lib",
     srcs = [
@@ -217,11 +221,6 @@ _LISTENER_BINARIES = [
     for name, defs in _LISTENER_DEFS.items()
 ]
 
-_HOST_GO_GUARDS = [
-    "TestEdgeListenerLinksNoDispatchStore",
-    "TestTheListenerNamesEveryInboxByItsConnection",
-]
-
 go_test(
     name = "listener_test",
     timeout = "eternal",  # keep
@@ -320,7 +319,6 @@ go_test(
         "heartbeat_wiring_test.go",
         "heartbeat_writes_test.go",
         "held_answer_test.go",
-        "inbox_prefix_test.go",
         "infra_stop_budget_test.go",
         "interest_key_refused_list_test.go",
         "interest_read_routes_test.go",
@@ -590,7 +588,7 @@ go_test(
     # The race legs' second group, and every test no group names (test_groups.bzl).
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + _HOST_GO_GUARDS),
+        anchored(GROUPS[0]),
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":listener_test_default",  # keep
@@ -712,13 +710,17 @@ go_test_part(
 
 # These guards inspect the host Go dependency graph and remain external until that graph is a
 # declared Bazel input. The race unit runs them separately from listener_test.
-go_test_part(
+# keep
+go_test(
     name = "listener_source_guards_test",
-    of = "listener_test",
-    args = ["-test.run", anchored(_HOST_GO_GUARDS)],
-    env = {},
-    services = [],
+    srcs = [
+        "edge_link_guard_test.go",
+        "inbox_prefix_test.go",
+    ],
+    data = ["//packages/envoy:tree"],
+    embed = [":listener_lib"],
     tags = ["no-sandbox", "requires-network"],
+    deps = ["//packages/envoy/testcheckout"],
 )
 
 # The natslive unit tests the deployed NATS image through the host Docker daemon. Manual keeps

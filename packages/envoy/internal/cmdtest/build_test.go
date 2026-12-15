@@ -123,6 +123,10 @@ func TestPrebuiltCommandKeepsFlagBoundaries(t *testing.T) {
 			t.Errorf("manifest %q with no flag list: configured %t, error %v; want refusal", raw, configured, err)
 		}
 	}
+	t.Setenv("ENVOY_TEST_BINARIES", `{"command":"example","binaries":[{"flags":[null],"path":"_main/first"}]}`)
+	if _, configured, err := prebuiltCommand(Command{Name: "example", Flags: []string{""}}); !configured || err == nil {
+		t.Errorf("null flag element: configured %t, error %v; want refusal", configured, err)
+	}
 }
 
 func TestPrebuiltCommandDoesNotLogEnvironmentValues(t *testing.T) {
