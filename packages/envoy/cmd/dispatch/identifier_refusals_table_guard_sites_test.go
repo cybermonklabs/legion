@@ -153,6 +153,7 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 	t.Helper()
 	w := &identifierR4Window{pool: pool, label: label, stack: r4WindowStackOf(pool)}
 	if w.stack != nil {
+		r4AwaitDuePasses(t, w.stack, label, identifierCaptureReadyLead)
 		r4AwaitListenerReady(t, w.stack, label, identifierCaptureReadyLead)
 		if front := w.stack.Probes.BrokerFront; front != nil {
 			front.awaitAnswerCaches(true)
@@ -174,6 +175,73 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 		w.fronts = w.readFronts(t, ctx)
 	}
 	return w
+}
+
+// r4AwaitDuePasses waits, before a window opens on s, for the background passes the core's settle
+// waits out (quiesceResult, identifier_refusals_e2e_test.go), so that none an earlier write started
+// lands inside the window: the search coverage fold moving every delta row (search_coverage_deltas
+// empty, as quiesceResult's hasCoverageDeltas check), the search index draining its queue
+// (identifierSearchIndexBusy, its hasSearchItemsQueue check), each live document's settlement whose
+// timer may still be armed (doc_settlements_pending marked within 5 s of an artifact not deleted,
+// and no statement on that table running, its hasSettlements check), and a suggestion outcome pass
+// due within lead (identifierSuggestionPassOwed, its hasSuggestionCursor check). The rows one pass
+// leaves younger than its settle are judged by the next, a gap later, so the bound holds two passes;
+// a pass that does not come within it fails the case, named.
+func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead time.Duration) {
+	t.Helper()
+	r4PreparedPoll(t, label+" background passes due before the R4 window", max(r4WindowSettleBound, lead+2*identifierSuggestionPassGrace), func() (string, bool) {
+		ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+		defer cancel()
+		exists := func(table string) bool {
+			var ok bool
+			if err := s.Pool.QueryRow(ctx, `select to_regclass($1) is not null`, "public."+table).Scan(&ok); err != nil {
+				t.Fatalf("%s R4 window: find table %s: %v", label, table, err)
+			}
+			return ok
+		}
+		count := func(query string) int {
+			var n int
+			if err := s.Pool.QueryRow(ctx, query).Scan(&n); err != nil {
+				t.Fatalf("%s R4 window: read a background pass's backlog: %v", label, err)
+			}
+			return n
+		}
+		var busy []string
+		if exists("search_coverage_deltas") {
+			if n := count(`select count(*) from search_coverage_deltas`); n > 0 {
+				busy = append(busy, fmt.Sprintf("search coverage deltas the fold has not moved: %d", n))
+			}
+		}
+		if exists("search_items_queue") {
+			if reason, owed := identifierSearchIndexBusy(count(`select count(*) from search_items_queue`)); owed {
+				busy = append(busy, reason)
+			}
+		}
+		if exists("doc_settlements_pending") {
+			live := `select count(*) from doc_settlements_pending where marked_at > now() - interval '5 seconds'`
+			if exists("artifact_deletions") {
+				live = `select count(*) from doc_settlements_pending p where p.marked_at > now() - interval '5 seconds'
+					and not exists (select from artifact_deletions d where d.artifact_id = p.artifact_id and d.deleted_at is not null)`
+			}
+			if n := count(live); n > 0 {
+				busy = append(busy, fmt.Sprintf("doc_settlements_pending live documents: %d", n))
+			}
+			if n := count(`select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()
+				and state <> 'idle' and query ilike '%doc_settlements_pending%'`); n > 0 {
+				busy = append(busy, fmt.Sprintf("doc_settlements_pending active queries: %d", n))
+			}
+		}
+		if exists("suggestion_outcome_cursor") {
+			age, err := s.suggestionPendingAge(ctx)
+			if err != nil {
+				t.Fatalf("%s R4 window: read the suggestion outcome cursor: %v", label, err)
+			}
+			if dueIn, owed := identifierSuggestionPassOwed(age, lead); owed {
+				busy = append(busy, fmt.Sprintf("suggestion outcome pass due in %s", dueIn.Round(time.Millisecond)))
+			}
+		}
+		return strings.Join(busy, "; "), len(busy) == 0
+	})
 }
 
 // beginR4WindowAfterListenerReady is beginR4Window for a window whose own length, which its case
@@ -535,12 +603,11 @@ func r4WindowFronts(delta *identifierRequestEffectDelta, before, after identifie
 }
 
 // r4WindowRoute names on delta, the window of one request of method and path whose stack's fronts
-// it read, the calls that request makes at once (identifierBroadcastLookups), whose run its
-// comparison then compares as a set, as the core's comparison of the same request does. It answers
-// delta.
+// it read, the calls that request makes at once (identifierRouteConcurrentCalls), which its
+// comparison then compares as the core's comparison of the same request does. It answers delta.
 func r4WindowRoute(delta *identifierRequestEffectDelta, method, path string) *identifierRequestEffectDelta {
 	if delta.EffectConfig != nil {
-		delta.EffectConfig.ConcurrentCalls = identifierBroadcastLookups(method, path)
+		delta.EffectConfig.ConcurrentCalls = identifierRouteConcurrentCalls(method, path)
 	}
 	return delta
 }

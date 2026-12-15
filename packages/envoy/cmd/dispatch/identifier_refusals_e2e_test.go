@@ -4235,7 +4235,7 @@ func (h *identifierRefusalsHarness) effectConfig(t *testing.T, req identifierBui
 	return identifierEffectConfig{
 		TokenKeys:       keys,
 		S3Secret:        idRefS3Secret,
-		ConcurrentCalls: identifierBroadcastLookups(req.Method, req.Path),
+		ConcurrentCalls: identifierRouteConcurrentCalls(req.Method, req.Path),
 	}
 }
 

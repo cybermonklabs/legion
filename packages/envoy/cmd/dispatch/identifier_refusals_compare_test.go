@@ -450,10 +450,10 @@ type identifierComparisonConfig struct {
 	r4EffectCopies []identifierR4EffectCopy
 }
 
-// identifierR4EffectCopy is an effect-call permission (r4PermittedTransform at an r4LocEffectCall
-// location) as an answer's request-effect comparison takes it: Stored reads each side's stored
-// value the call's value copies, through the comparison's binder, and Check verifies the
-// permission's transform from B's value to H's.
+// identifierR4EffectCopy is an effect-call permission (r4EffectCopyPermission) as an answer's
+// request-effect comparison takes it: Stored reads each side's stored value the call's value
+// copies, through the comparison's binder, and Check verifies the case's rule from B's value to
+// H's.
 type identifierR4EffectCopy struct {
 	RuleID string
 	At     r4Location
@@ -478,11 +478,16 @@ type identifierEffectConfig struct {
 
 // identifierConcurrentCalls names calls of one log that a producer makes at once, so their order
 // is not part of what it does: each side's run of them is compared as a set. Source cites the code
-// that makes them.
+// that makes them. Query, where set, is a query member each named call carries. Apart names calls
+// one goroutine makes in order while another makes the log's other calls in order: the two
+// sequences are compared each in its order, and their interleaving is not part of what the producer
+// does.
 type identifierConcurrentCalls struct {
 	Log        string
 	Method     string
 	PathPrefix string
+	Query      string
+	Apart      bool
 	Source     string
 }
 
@@ -6826,11 +6831,6 @@ func identifierEffectCallPath(log string, index int, member string) string {
 	return fmt.Sprintf("effect:%s-calls[%d].%s", log, index, member)
 }
 
-// r4PermittedTransform names one R4 transform at Location. At an effect-call location it also
-// names Copies, the table-column location of the stored text the call's value copies, which
-// another R4 permission of the comparison must cover: on each side the call's value must equal
-// that side's stored value, and B's and H's values must differ by the permission's kind and slot,
-// so the call's value differs exactly as the stored text does.
 type r4PermittedTransform struct {
 	RuleID      string
 	Location    r4Location
@@ -6839,7 +6839,6 @@ type r4PermittedTransform struct {
 	Quoted      bool
 	Expected    string
 	AllowAbsent bool
-	Copies      r4Location
 }
 
 type r4TableRow struct {
@@ -6878,6 +6877,19 @@ type r4TablePermission struct {
 	AllowAbsent bool
 }
 
+// r4EffectCopyPermission lets the value at an effect-call location (r4EffectCallLocation) differ
+// from B to H only as a copy of the stored text at Copies, a table-column location another R4
+// permission of the comparison covers: on each side the call's value must equal that side's stored
+// value, and Check, given B's and H's values, errors unless H's is the value the case's own rule
+// (its kind and slot, or its projection) makes of B's, so the call's value differs exactly as the
+// stored text does (r4EffectCopiesOf).
+type r4EffectCopyPermission struct {
+	RuleID   string
+	Location r4Location
+	Copies   r4Location
+	Check    func(left, right any) error
+}
+
 type r4ComparisonConfig struct {
 	Mode              identifierComparisonMode
 	IDBinder          *identifierIDBinder
@@ -6891,6 +6903,7 @@ type r4ComparisonConfig struct {
 	TableCompatRules  []r4TableCompatibilityRule
 	Permitted         []r4PermittedTransform
 	TablePermissions  []r4TablePermission
+	EffectCopies      []r4EffectCopyPermission
 	// LogLeftLineFeeds names log attributes by path (log:<stream>[<index>].<attr>) whose left value
 	// every later check of the attribute reads with each lone CR written as LF.
 	LogLeftLineFeeds map[string]bool
@@ -6990,7 +7003,7 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 		res.Differences = append(res.Differences, "b-to-h R4 comparison forbids w-to-b compatibility rules")
 		return res
 	}
-	if cfg.Mode == compareWToB && (len(cfg.Permitted) > 0 || len(cfg.TablePermissions) > 0 || len(cfg.LogLeftLineFeeds) > 0) {
+	if cfg.Mode == compareWToB && (len(cfg.Permitted) > 0 || len(cfg.TablePermissions) > 0 || len(cfg.EffectCopies) > 0 || len(cfg.LogLeftLineFeeds) > 0) {
 		res.Differences = append(res.Differences, "w-to-b R4 comparison forbids R4 permitted transformations")
 		return res
 	}
@@ -7047,7 +7060,6 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 	}
 	logPerms := map[string]map[int]map[string]int{}
 	seenLoc := map[string]bool{}
-	var effectCalls []int
 
 	for idx, perm := range cfg.Permitted {
 		canon := perm.Location.canonicalPath()
@@ -7083,8 +7095,6 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 				logPerms[perm.Location.LogStream][perm.Location.LogIndex] = map[string]int{}
 			}
 			logPerms[perm.Location.LogStream][perm.Location.LogIndex][perm.Location.Attribute] = i
-		case r4LocEffectCall:
-			effectCalls = append(effectCalls, i)
 		default:
 			res.Differences = append(res.Differences, fmt.Sprintf("permitted R4 rule %s has unsupported location kind %q", perm.RuleID, perm.Location.Kind))
 		}
@@ -7130,22 +7140,36 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 	}
 	// An effect-call permission holds only beside the permission that covers the stored text its
 	// value copies, which either list may hold.
+	copyUsed := make([]bool, len(cfg.EffectCopies))
+	copyRegistered := make([]bool, len(cfg.EffectCopies))
 	effectCopies := map[string][]identifierR4EffectCopy{}
-	for _, i := range effectCalls {
-		p := cfg.Permitted[i]
-		if p.Location.Member == "" || p.Copies.Kind != r4LocTableColumn || !seenLoc[p.Copies.canonicalPath()] {
-			res.Differences = append(res.Differences, fmt.Sprintf("permitted R4 effect-call location %s (%s) names no member, or copies %s, which no R4 permission covers",
-				p.Location.canonicalPath(), p.RuleID, p.Copies.canonicalPath()))
+	for idx, p := range cfg.EffectCopies {
+		canon := p.Location.canonicalPath()
+		switch {
+		case p.Location.Kind != r4LocEffectCall || p.Location.Member == "" || p.Check == nil:
+			res.Differences = append(res.Differences, fmt.Sprintf("R4 effect-call permission %s at %s needs an effect-call location with a member and a Check", p.RuleID, canon))
+			continue
+		case p.Copies.Kind != r4LocTableColumn || !seenLoc[p.Copies.canonicalPath()]:
+			res.Differences = append(res.Differences, fmt.Sprintf("R4 effect-call permission %s at %s copies %s, which no R4 permission covers", p.RuleID, canon, p.Copies.canonicalPath()))
+			continue
+		case seenLoc[canon]:
+			res.Differences = append(res.Differences, fmt.Sprintf("duplicate permitted R4 location %s", canon))
 			continue
 		}
+		seenLoc[canon] = true
+		copyRegistered[idx] = true
+		i := idx
 		effectCopies[p.Location.Answer] = append(effectCopies[p.Location.Answer], identifierR4EffectCopy{
 			RuleID: p.RuleID, At: p.Location,
 			Stored: func(binder *identifierIDBinder) (any, any, error) {
 				return r4StoredCopies(left, right, p.Copies, binder)
 			},
 			Check: func(lv, rv any) error {
-				used[i] = true
-				return verifyR4Transform(p, lv, rv)
+				copyUsed[i] = true
+				if lv == nil || rv == nil {
+					return fmt.Errorf("presence mismatch: left_nil=%t right_nil=%t", lv == nil, rv == nil)
+				}
+				return p.Check(lv, rv)
 			},
 		})
 	}
@@ -7188,6 +7212,12 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 		}
 		res.Differences = append(res.Differences, fmt.Sprintf("permitted R4 location %s (%s) was absent on both %s and %s",
 			perm.Location.canonicalPath(), perm.RuleID, left.Role, right.Role))
+	}
+	for i, perm := range cfg.EffectCopies {
+		if !copyUsed[i] && copyRegistered[i] {
+			res.Differences = append(res.Differences, fmt.Sprintf("permitted R4 location %s (%s) was absent on both %s and %s",
+				perm.Location.canonicalPath(), perm.RuleID, left.Role, right.Role))
+		}
 	}
 	res.Equal = len(res.Differences) == 0
 	return res
@@ -7280,30 +7310,23 @@ func r4StoredCopies(left, right r4Observation, copies r4Location, binder *identi
 // or a listener call carries: a notification's envelope payload and a listener call's body payload.
 var r4EffectCopyTexts = map[string]string{"nats": "data.json.payload", "listener": "payload.json.payload"}
 
-// r4EffectCopyPermits is the effect-call permissions (r4EffectCallLocation) of answer's calls that
-// carry the stored text stored permits: each call of a log of r4EffectCopyTexts on the left side
-// whose JSON text holds, at member, the left side's stored value at stored's location, permitted
-// as a copy of that location with stored's rule, kind and slot. On the right side the calls of
-// each log holding the value stored's transform makes of that stored value must be as many, or it
-// fails: the comparison then holds each paired call to its own side's stored value.
-func r4EffectCopyPermits(left, right r4Observation, answer string, stored r4PermittedTransform, member string) ([]r4PermittedTransform, error) {
-	if stored.Location.Kind != r4LocTableColumn {
-		return nil, fmt.Errorf("%s: an effect-call permission copies a stored table column, not a %s", stored.Location.canonicalPath(), stored.Location.Kind)
-	}
-	row, ok := r4StoredRows(left, stored.Location)[stored.Location.PrimaryKey]
-	if !ok {
-		return nil, fmt.Errorf("%s holds no left row", stored.Location.canonicalPath())
-	}
-	value, _ := identifierJSONPathValue(row.Columns, "$."+stored.Location.Column)
-	lText, isText := value.(string)
-	if !isText {
-		return nil, fmt.Errorf("%s holds no stored text on the left", stored.Location.canonicalPath())
-	}
-	rText, err := computeR4Expected(stored, lText)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", stored.Location.canonicalPath(), err)
-	}
-	carriers := func(obs r4Observation, text string) map[string][]int {
+// r4EffectCopySource is a stored text a case permits H to change, and the rule it changes by: the
+// table-column location of the left side's copy (Stored), which another permission of the case
+// covers, the rule's id, and Transform, the value the rule makes of a B value.
+type r4EffectCopySource struct {
+	RuleID    string
+	Stored    r4Location
+	Transform func(bVal string) (string, error)
+}
+
+// r4EffectCopiesOf is the effect-call permissions (r4EffectCopyPermission) of the calls of answer
+// that carry one of sources' stored texts: each call of a log of r4EffectCopyTexts on the left side
+// whose JSON text holds, at one of members, the left side's stored value, permitted once as a copy
+// of the first source that names it, under that source's rule. On the right side as many calls of
+// each log must hold there the value the source's rule makes of that stored value, or it fails; the
+// comparison then holds each paired call to its own side's stored value.
+func r4EffectCopiesOf(left, right r4Observation, answer string, sources []r4EffectCopySource, members ...string) ([]r4EffectCopyPermission, error) {
+	carriers := func(obs r4Observation, member, text string) map[string][]int {
 		out := map[string][]int{}
 		effects := obs.Answers[answer].RequestEffects
 		if effects == nil {
@@ -7325,20 +7348,63 @@ func r4EffectCopyPermits(left, right r4Observation, answer string, stored r4Perm
 		}
 		return out
 	}
-	lCalls, rCalls := carriers(left, lText), carriers(right, rText)
-	var permits []r4PermittedTransform
-	for _, log := range slices.Sorted(maps.Keys(r4EffectCopyTexts)) {
-		if len(lCalls[log]) != len(rCalls[log]) {
-			return nil, fmt.Errorf("answer %s: %d left %s calls carry %s's stored text at %s, %d right calls its transform", answer, len(lCalls[log]), log, stored.Location.canonicalPath(), member, len(rCalls[log]))
+	seen := map[string]bool{}
+	var permits []r4EffectCopyPermission
+	for _, source := range sources {
+		at := source.Stored.canonicalPath()
+		if source.Stored.Kind != r4LocTableColumn {
+			return nil, fmt.Errorf("%s: an effect-call permission copies a stored table column", at)
 		}
-		for _, i := range lCalls[log] {
-			permits = append(permits, r4PermittedTransform{
-				RuleID: stored.RuleID, Location: r4EffectCallLocation(answer, log, i, r4EffectCopyTexts[log], member),
-				Kind: stored.Kind, Slot: stored.Slot, Quoted: stored.Quoted, Expected: stored.Expected, Copies: stored.Location,
-			})
+		row, ok := r4StoredRows(left, source.Stored)[source.Stored.PrimaryKey]
+		if !ok {
+			return nil, fmt.Errorf("%s holds no left row", at)
+		}
+		value, _ := identifierJSONPathValue(row.Columns, "$."+source.Stored.Column)
+		lText, isText := value.(string)
+		if !isText {
+			return nil, fmt.Errorf("%s holds no stored text on the left", at)
+		}
+		rText, err := source.Transform(lText)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", at, err)
+		}
+		for _, member := range members {
+			lCalls, rCalls := carriers(left, member, lText), carriers(right, member, rText)
+			for _, log := range slices.Sorted(maps.Keys(r4EffectCopyTexts)) {
+				if len(lCalls[log]) != len(rCalls[log]) {
+					return nil, fmt.Errorf("answer %s: %d left %s calls carry %s's stored text at %s, %d right calls its rule's value", answer, len(lCalls[log]), log, at, member, len(rCalls[log]))
+				}
+				for _, i := range lCalls[log] {
+					location := r4EffectCallLocation(answer, log, i, r4EffectCopyTexts[log], member)
+					if seen[location.canonicalPath()] {
+						continue
+					}
+					seen[location.canonicalPath()] = true
+					permits = append(permits, r4EffectCopyPermission{RuleID: source.RuleID, Location: location, Copies: source.Stored, Check: r4RuleCheck(source.Transform)})
+				}
+			}
 		}
 	}
 	return permits, nil
+}
+
+// r4RuleCheck is the check that H's value, given B's and H's, is the value transform makes of B's.
+func r4RuleCheck(transform func(bVal string) (string, error)) func(left, right any) error {
+	return func(left, right any) error {
+		bVal, bOK := left.(string)
+		hVal, hOK := right.(string)
+		if !bOK || !hOK {
+			return fmt.Errorf("expected string values, got left=%T right=%T", left, right)
+		}
+		want, err := transform(bVal)
+		if err != nil {
+			return err
+		}
+		if hVal != want {
+			return fmt.Errorf("H is not the rule's value of B (b_sha=%s h_sha=%s want_sha=%s)", sha256HexString(bVal)[:16], sha256HexString(hVal)[:16], sha256HexString(want)[:16])
+		}
+		return nil
+	}
 }
 
 func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePerms map[string]map[string]identifierR4Permission, tableCompat map[string][]scopedCompatRule, res *identifierComparisonResult) {
@@ -13408,12 +13474,20 @@ func identifierInterestReads(right *identifierRequestEffectDelta, rule string, r
 
 // identifierOrderConcurrent puts each run of calls spec names, which their producer makes at once,
 // in the order of their escaped path and then their whole value, so the two sides' runs are
-// compared as sets.
+// compared as sets. For an Apart spec it moves the calls spec names after the log's other calls
+// instead, each keeping its order, so the two goroutines' sequences compare whatever their
+// interleaving and each in its own order, with every call counted.
 func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrentCalls) []map[string]any {
 	out := slices.Clone(calls)
 	matches := func(call map[string]any) bool {
 		path, _ := call["escaped_path"].(string)
-		return call["method"] == spec.Method && strings.HasPrefix(path, spec.PathPrefix)
+		query, _ := call["query"].(map[string]any)
+		_, queried := query[spec.Query]
+		return call["method"] == spec.Method && strings.HasPrefix(path, spec.PathPrefix) && (spec.Query == "" || queried)
+	}
+	if spec.Apart {
+		others := slices.DeleteFunc(slices.Clone(out), matches)
+		return append(others, slices.DeleteFunc(out, func(call map[string]any) bool { return !matches(call) })...)
 	}
 	key := func(call map[string]any) string {
 		raw, _ := json.Marshal(call)
@@ -14020,6 +14094,36 @@ func identifierBroadcastLookups(method, path string) []identifierConcurrentCalls
 		Log: "listener", Method: http.MethodGet, PathPrefix: "/v1/registry/",
 		Source: "internal/dispatch/api/broadcasts.go resolveBroadcastSessions (one errgroup read per session)",
 	}}
+}
+
+var identifierIssueCommentRoute = regexp.MustCompile(`^/api/v[12]/issues/[^/]+/comments$`)
+
+// identifierCommentSendsApart names the listener reads an issue comment's write makes on two
+// goroutines at once: once the comment commits, the handler queues each mention's send on the
+// mention sender (api/comment_create.go:1246), which serves it on a goroutine of its own
+// (comment_mention_sender.go:451 m.work.Go), reading the mention's target and sending to it there,
+// while the handler answers (comment_create.go:1254) through the writer that names the write's
+// recipients (write_recipients.go:188), reading the listener's interests in each subject the write
+// stored its events on, one after another (write_recipients.go:274), the same lines at B d4ead431
+// and H. W makes no interests read of a write (write_recipients.go is absent at 6cece6d2). Each
+// goroutine's reads keep their order; only how the two interleave is not part of what the write
+// does. A message's write sends before it answers (messages.go:713 and :115 at B, :714 and :116 at
+// H), so its reads keep the one order the code fixes.
+func identifierCommentSendsApart(method, path string) []identifierConcurrentCalls {
+	route, _, _ := strings.Cut(path, "?")
+	if method != http.MethodPost || !identifierIssueCommentRoute.MatchString(route) {
+		return nil
+	}
+	return []identifierConcurrentCalls{{
+		Log: "listener", Method: http.MethodGet, PathPrefix: "/v1/interests/", Query: "subject", Apart: true,
+		Source: "internal/dispatch/api comment_create.go:1246 queues the mention sends a goroutine of comment_mention_sender.go:451 serves, beside write_recipients.go:274's interests reads in the answer",
+	}}
+}
+
+// identifierRouteConcurrentCalls is every set of calls a request of method and path makes at once
+// (identifierBroadcastLookups, identifierCommentSendsApart).
+func identifierRouteConcurrentCalls(method, path string) []identifierConcurrentCalls {
+	return append(identifierBroadcastLookups(method, path), identifierCommentSendsApart(method, path)...)
 }
 
 // identifierVerifiedJWT decodes an RS256 JSON Web Token whose signature verifies under the key its
@@ -15007,6 +15111,40 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if equal(l, lookups(rWin, "b", "c"), broadcast) {
 			t.Fatal("a broadcast that looks up another session must fail")
+		}
+	})
+
+	t.Run("a-comment's-two-goroutines'-reads-compare-each-in-its-order-whatever-their-interleaving", func(t *testing.T) {
+		interests := func(subject string) map[string]any {
+			query := "subject=" + url.QueryEscape(subject)
+			return identifierProbeCall(http.MethodGet, "/v1/interests/", http.StatusOK, &identifierCapturedRequest{
+				Host: "h", EscapedPath: "/v1/interests/", RawQuery: query, RequestURI: "/v1/interests/?" + query,
+				Query: map[string]any{"subject": []any{subject}}, Header: map[string]any{},
+			})
+		}
+		role, publish := call(http.MethodGet, "h", "/v1/roles/r", nil), call(http.MethodPost, "h", "/v1/messages/publish", nil)
+		a, b, c := interests("notifications.dispatch.issue.K-1.comment.created"), interests("notifications.dispatch.project.P.comment.created"), interests("notifications.dispatch.issue.K-2.comment.created")
+		reads := func(win identifierTimeWindow, calls ...map[string]any) *identifierRequestEffectDelta {
+			return delta(win, 0, nil, map[string][]map[string]any{"listener": calls}, nil)
+		}
+		comment := identifierComparisonConfig{Effects: identifierEffectConfig{ConcurrentCalls: identifierRouteConcurrentCalls(http.MethodPost, "/api/v1/issues/K-1/comments")}}
+		message := identifierComparisonConfig{Effects: identifierEffectConfig{ConcurrentCalls: identifierRouteConcurrentCalls(http.MethodPost, "/api/v1/issues/K-1/messages")}}
+		l := reads(lWin, role, a, role, b, publish)
+		if !equal(l, reads(rWin, role, role, a, publish, b), comment) {
+			t.Fatal("a comment's interests reads and its mention send's reads in another interleaving must compare equal")
+		}
+		if equal(l, reads(rWin, role, role, a, publish, b), message) {
+			t.Fatal("a message's reads, which its write makes in one order, must keep it")
+		}
+		for name, r := range map[string]*identifierRequestEffectDelta{
+			"an-extra-interests-read":                    reads(rWin, role, a, role, b, c, publish),
+			"an-extra-role-read":                         reads(rWin, role, a, role, role, b, publish),
+			"interests-reads-out-of-the-handler's-order": reads(rWin, role, b, role, a, publish),
+			"the-publish-before-its-role-read":           reads(rWin, role, a, publish, b, role),
+		} {
+			if equal(l, r, comment) {
+				t.Errorf("%s: must fail", name)
+			}
 		}
 	})
 
@@ -16736,37 +16874,45 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		stored := r4TableLocation("events", "id=5", "after.payload.error")
 		stored.Answer = "window:message"
 		storedPerm := r4PermittedTransform{RuleID: "R4/receipt-error", Location: stored, Kind: r4TransformWholeIdentifier, Slot: slot}
-		copyPerm := r4PermittedTransform{RuleID: "R4/receipt-error", Location: r4EffectCallLocation("window:message", "nats", 0, "data.json.payload", "$.payload.error"),
-			Kind: r4TransformWholeIdentifier, Slot: slot, Copies: stored}
+		rule := func(bVal string) (string, error) { return computeR4Expected(storedPerm, bVal) }
+		copyPerm := r4EffectCopyPermission{RuleID: "R4/receipt-error", Location: r4EffectCallLocation("window:message", "nats", 0, "data.json.payload", "$.payload.error"),
+			Copies: stored, Check: r4RuleCheck(rule)}
+		both := func(copies ...r4EffectCopyPermission) r4ComparisonConfig {
+			return r4ComparisonConfig{Permitted: []r4PermittedTransform{storedPerm}, EffectCopies: copies}
+		}
 		bText, hText := "session "+slot+" holds the claim", "session "+r4LoneCRWords+" holds the claim"
 		b, h := window(lWin, bText, bText), window(rWin, hText, hText)
-		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{storedPerm, copyPerm}}); !res.Equal || !bound(res, "r4-copy", "R4/receipt-error") {
+		if res := compareR4BToH(b, h, both(copyPerm)); !res.Equal || !bound(res, "r4-copy", "R4/receipt-error") {
 			t.Fatalf("a payload each side copied from its own stored text, which differs as its permission allows, must pass: %v", res.Differences)
 		}
-		if compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{storedPerm}}).Equal {
+		if compareR4BToH(b, h, both()).Equal {
 			t.Fatal("the same payload with no effect-call permission must fail")
 		}
-		res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{copyPerm}})
+		res := compareR4BToH(b, h, r4ComparisonConfig{EffectCopies: []r4EffectCopyPermission{copyPerm}})
 		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "which no R4 permission covers") }) {
 			t.Fatalf("an effect-call permission copying a stored text no permission covers must fail: %v", res.Differences)
 		}
 		bSent, hSent := "session "+slot+" held the claim", "session "+r4LoneCRWords+" held the claim"
-		res = compareR4BToH(window(lWin, bText, bSent), window(rWin, hText, hSent), r4ComparisonConfig{Permitted: []r4PermittedTransform{storedPerm, copyPerm}})
+		res = compareR4BToH(window(lWin, bText, bSent), window(rWin, hText, hSent), both(copyPerm))
 		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "is not its side's stored value") }) {
-			t.Fatalf("a payload that differs from its side's stored value must fail, though B's and H's payloads differ by the permission's kind: %v", res.Differences)
+			t.Fatalf("a payload that differs from its side's stored value must fail, though B's and H's payloads differ by the permission's rule: %v", res.Differences)
+		}
+		if compareR4WToB(b, h, r4ComparisonConfig{EffectCopies: []r4EffectCopyPermission{copyPerm}}).Equal {
+			t.Fatal("a W-to-B comparison must refuse an effect-call permission")
 		}
 
-		permits, err := r4EffectCopyPermits(b, h, "window:message", storedPerm, "$.payload.error")
-		if err != nil || len(permits) != 1 || permits[0] != copyPerm {
+		source := []r4EffectCopySource{{RuleID: "R4/receipt-error", Stored: stored, Transform: rule}}
+		permits, err := r4EffectCopiesOf(b, h, "window:message", source, "$.payload.error")
+		if err != nil || len(permits) != 1 || permits[0].Location != copyPerm.Location || permits[0].Copies != stored {
 			t.Fatalf("the helper must permit exactly the call each side copied its stored text into: %+v %v", permits, err)
 		}
-		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: append([]r4PermittedTransform{storedPerm}, permits...)}); !res.Equal {
+		if res := compareR4BToH(b, h, both(permits...)); !res.Equal {
 			t.Fatalf("the helper's permissions beside the stored text's must pass: %v", res.Differences)
 		}
-		if _, err := r4EffectCopyPermits(b, window(rWin, hText, hSent), "window:message", storedPerm, "$.payload.error"); err == nil {
+		if _, err := r4EffectCopiesOf(b, window(rWin, hText, hSent), "window:message", source, "$.payload.error"); err == nil {
 			t.Fatal("the helper must fail where the right side's call carries no copy of its stored text")
 		}
-		if permits, err := r4EffectCopyPermits(window(lWin, bText, bSent), window(rWin, hText, hSent), "window:message", storedPerm, "$.payload.error"); err != nil || len(permits) != 0 {
+		if permits, err := r4EffectCopiesOf(window(lWin, bText, bSent), window(rWin, hText, hSent), "window:message", source, "$.payload.error"); err != nil || len(permits) != 0 {
 			t.Fatalf("the helper must permit no call that carries no copy of its side's stored text: %+v %v", permits, err)
 		}
 	})

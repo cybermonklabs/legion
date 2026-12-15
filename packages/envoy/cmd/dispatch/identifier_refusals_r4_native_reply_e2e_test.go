@@ -488,7 +488,7 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 			window := beginR4Window(t, s.Pool, side+" role post")
 			id, _ := rr.post(t, h, kind, "kept for the role's next holder")
 			state, session, _ := rr.settled(t, kind, id)
-			posts[kind.name] = window.end(t)
+			posts[kind.name] = r4WindowRoute(window.end(t), http.MethodPost, "/api/v1/issues/"+rr.issue+"/"+kind.path)
 			out.ids[kind.name] = id
 			states = append(states, fmt.Sprintf("%s=%s", kind.name, state))
 			kept = kept && state == "queued" && session == ""
@@ -812,7 +812,7 @@ func r4NativeRolePublishAttemptForm(t *testing.T, h *identifierRefusalsHarness, 
 				out.receipts[kind.name] = rr.receiptError(t, kind, id)
 				out.lines[kind.name] = lines
 				attempts := r4NativeCaptureAttemptSet(t, s, commentID, messageID, start, sendsBefore)
-				r4ObserveWindow(&attempts.obs, "post", window.end(t))
+				r4ObserveWindow(&attempts.obs, "post", r4WindowRoute(window.end(t), http.MethodPost, "/api/v1/issues/"+rr.issue+"/"+kind.path))
 				out.attempts[kind.name] = attempts
 				out.logs[kind.name] = mark.collect(t, nil, r4NativeLogRoleLines(role)...)
 				stop()
