@@ -405,6 +405,109 @@ theorem NoticeFrame.applyRestart (st : Delivery.St) (e : Delivery.Event)
   rw [h]
   exact NoticeFrame.restart _
 
+theorem NoticeFrame.requeued (st : Delivery.St) (seq : Int64) : NoticeFrame st (st.requeued seq) := by
+  unfold Delivery.St.requeued
+  repeat' (first | dsimp only | split)
+  all_goals first | exact NoticeFrame.refl _ | exact NoticeFrame.openDeliver _ _ _
+
+theorem NoticeFrame.requeueOrDrop (st : Delivery.St) (seq : Int64) :
+    NoticeFrame st (st.requeueOrDrop seq) := by
+  unfold Delivery.St.requeueOrDrop
+  dsimp only
+  apply NoticeFrame.trans (NoticeFrame.dropWithdrawn _ _)
+  split
+  · exact NoticeFrame.refl _
+  · exact NoticeFrame.requeued _ _
+
+theorem NoticeFrame.downNotices (st : Delivery.St) (agent : String) (launch : Int64) :
+    NoticeFrame st (st.downNotices agent launch) := by
+  unfold Delivery.St.downNotices
+  apply NoticeFrame.foldSt
+  intro s id
+  repeat' (first | dsimp only | split)
+  all_goals first
+    | exact NoticeFrame.refl _
+    | exact NoticeFrame.cancel _ _
+    | (apply NoticeFrame.onNotice; intro; rfl)
+    | (apply NoticeFrame.trans (NoticeFrame.cancel _ _)
+       apply NoticeFrame.onNotice
+       intro
+       rfl)
+
+def downTask (ev : Delivery.Down) (st : Delivery.St) (seq : Int64) : Delivery.St :=
+  match st.taskBySeq seq with
+  | none => st
+  | some u =>
+    if u.agent != ev.agent then st else
+    if u.phase == Delivery.TaskQueued then
+      if u.inv.id != 0 && u.inv.launch == ev.launch then st.onTask seq Delivery.closeInvocation else st
+    else
+      let st := if u.phase == Delivery.TaskRunning && ev.cut then
+        let st := st.onTask seq fun v => { v with interrupted := true }
+        st.emit (Delivery.invalidateEffect ⟨u.agent, u.id, u.inv.id⟩)
+      else st
+      let st := st.onTask seq fun v => { Delivery.closeInvocation v with
+        phase := Delivery.TaskQueued, doubt := false, effect := 0 }
+      st.requeueOrDrop seq
+
+section
+attribute [local irreducible] Delivery.St.requeueOrDrop Delivery.St.onTask Delivery.St.emit
+
+theorem NoticeFrame.downTask (ev : Delivery.Down) (st : Delivery.St) (seq : Int64) :
+    NoticeFrame st (downTask ev st seq) := by
+  unfold Daemon.downTask
+  repeat' (first
+    | exact NoticeFrame.refl _
+    | exact NoticeFrame.onTask _ _ _
+    | refine NoticeFrame.trans ?_ (NoticeFrame.requeueOrDrop _ _)
+    | refine NoticeFrame.trans ?_ (NoticeFrame.onTask _ _ _)
+    | refine NoticeFrame.trans ?_ (NoticeFrame.emit _ _)
+    | dsimp only
+    | split)
+end
+
+theorem NoticeFrame.down (st : Delivery.St) (ev : Delivery.Down) : NoticeFrame st (st.down ev) := by
+  unfold Delivery.St.down
+  dsimp only
+  split
+  · exact NoticeFrame.refl _
+  · rename_i x hx
+    let before := if x.launch == ev.launch then
+      st.onSession ev.agent fun y => { y with
+        up := false, activity := Delivery.ActivityUnknown, turnBy := "" }
+      else st
+    let after := (before.s.tasks.map (·.seq)).foldl (Daemon.downTask ev) before
+    let finish := if ev.cause != "" then
+      after.onSession ev.agent fun y => { y with endToTell := ev.cause, endOOM := ev.oom }
+      else after
+    have hbefore : NoticeFrame st before := by
+      dsimp only [before]
+      split
+      · exact NoticeFrame.onSession _ _ _
+      · exact NoticeFrame.refl _
+    have hafter : NoticeFrame before after :=
+      NoticeFrame.foldSt (Daemon.downTask ev) (fun st seq => NoticeFrame.downTask ev st seq) _ _
+    have hfinish : NoticeFrame after finish := by
+      dsimp only [finish]
+      split
+      · exact NoticeFrame.onSession _ _ _
+      · exact NoticeFrame.refl _
+    change NoticeFrame st (finish.downNotices ev.agent ev.launch)
+    exact hbefore.trans (hafter.trans (hfinish.trans (NoticeFrame.downNotices _ _ _)))
+
+theorem NoticeFrame.applyDown (st : Delivery.St) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventDown) : NoticeFrame st (st.apply e) := by
+  have h : st.apply e = st.down e.down := by
+    unfold Delivery.St.apply
+    simp +decide [hk, Delivery.EventDown]
+  rw [h]
+  exact NoticeFrame.down _ _
+
+theorem down_notice_frame (dl : Delivery.Limits) (s : Delivery.State) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventDown) :
+    (Delivery.step dl s e).1.notices.map noticeKey = s.notices.map noticeKey :=
+  NoticeFrame.step dl s e (fun st => NoticeFrame.applyDown st e hk)
+
 theorem tick_notice_frame (dl : Delivery.Limits) (s : Delivery.State) (e : Delivery.Event)
     (hk : e.kind = Delivery.EventTick) :
     (Delivery.step dl s e).1.notices.map noticeKey = s.notices.map noticeKey :=
@@ -572,6 +675,20 @@ theorem external_notice_ready_preserves (l : Limits) (dl : Delivery.Limits) (s :
 #guard_msgs in #print axioms NoticeFrame.restart
 /-- info: 'Daemon.NoticeFrame.applyRestart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms NoticeFrame.applyRestart
+/-- info: 'Daemon.NoticeFrame.requeued' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.requeued
+/-- info: 'Daemon.NoticeFrame.requeueOrDrop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.requeueOrDrop
+/-- info: 'Daemon.NoticeFrame.downNotices' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.downNotices
+/-- info: 'Daemon.NoticeFrame.downTask' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.downTask
+/-- info: 'Daemon.NoticeFrame.down' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.down
+/-- info: 'Daemon.NoticeFrame.applyDown' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.applyDown
+/-- info: 'Daemon.down_notice_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms down_notice_frame
 /-- info: 'Daemon.tick_notice_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms tick_notice_frame
 /-- info: 'Daemon.up_notice_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
