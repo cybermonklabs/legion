@@ -7,10 +7,13 @@ description: >-
   .github/scripts/ci-tools.sh and held to the row's one digest, from the release asset or, where
   that does not serve the bytes, from the copy in ghcr.io/cybermonklabs/legion/ci.
 
-  It then writes ~/.bazelrc, which every Bazel command of the job reads (bazel-diff's queries
-  among them), with a repository cache at /tmp/legion-bazel/repository-cache: one fixed path
-  outside the runner's work directory, which a `container:` job's steps see as the same string as
-  a bare job's, so a container job restores what a fill on a bare runner saved
+  It then writes ~/.bazelrc, which each Bazel command a later step of the job runs reads, since
+  none passes --nohome_rc or --ignore_all_rc_files: a unit's tests and builds, `bazel run` steps,
+  the planner's queries, and bazel-diff's `info`, `query` and `mod` in the planner's worktree of
+  the base commit. Its first line holds a repository cache at
+  /tmp/legion-bazel/repository-cache: one fixed path outside the runner's work directory, which a
+  `container:` job's steps see as the same string as a bare job's, so a container job restores
+  what a fill on a bare runner saved
   (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel says why).
   ~/.bazelrc also names a downloader config, which fetches the rules_jvm_external 6.3 archive from
   mirror.bazel.build first and from its GitHub release URL second.
@@ -33,6 +36,13 @@ description: >-
   GITHUB_SHA) to $RUNNER_TEMP/run-identity.env, which no test declares as an input: a browser
   target reads it when it runs (.github/scripts/dispatch-browser-run-identity.sh), so no per-run
   value enters a test's action key.
+
+  In a job that builds or tests, it allows unprivileged user namespaces, fails where the job gets
+  none, a container job's included, and otherwise adds the option lines of its `sandbox.bazelrc`
+  to ~/.bazelrc, so the sandboxed actions of those commands run under linux-sandbox, with a digest
+  of the lines in each test's key (`LEGION_TEST_SANDBOX`). bazel-diff's commands over the base
+  commit read them too, harmlessly: they are plain options that a Bazel over any tree accepts, and
+  `info`, `query` and `mod` run no sandboxed action.
 
   In a job that builds or tests (`restore-cache` is not 'false'), it reads and writes the remote
   cache when the run is not from a fork: in R2 when its four R2 inputs (`cache-r2-endpoint`,
@@ -207,6 +217,37 @@ runs:
         # why: .github/ci-notes/ci-caches.md#the-downloader-config
         downloader_config=$(bash "$GITHUB_ACTION_PATH/home-rc.sh")
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel, downloader config $downloader_config"
+
+    # sandbox.bazelrc runs every sandboxed action under linux-sandbox and makes Bazel refuse to start
+    # where linux-sandbox is not registered (.github/ci-notes/ci-caches.md#the-sandbox). Bazel
+    # registers it only where the job gets unprivileged user namespaces, which Ubuntu 24.04's
+    # AppArmor refuses until the sysctl below (a container job reaches the host's sysctl only when its
+    # container is privileged), so the step fails first, and says why, where it cannot get one, and
+    # adds the lines only once it has one. sandbox-rc.sh adds LEGION_TEST_SANDBOX beside them, a
+    # digest of the option lines, so a result made under other options is never served to this
+    # job's tests.
+    - if: inputs.restore-cache != 'false'
+      name: Allow linux-sandbox's user namespaces
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+        if ! unshare --user --map-root-user true; then
+          echo "::error::setup-bazel: this job gets no unprivileged user namespace, so Bazel cannot run linux-sandbox and block-network would block nothing" >&2
+          exit 1
+        fi
+        bash "$GITHUB_ACTION_PATH/sandbox-rc.sh" >> "$HOME/.bazelrc"
+        # linux-sandbox mounts all but an action's own directories read-only. A test that runs go
+        # writes the build and module caches export-go-env passes it (.bazelrc's GOCACHE and
+        # GOMODCACHE, which are in each test's key); those writes reach no result, since go keys
+        # each entry by its inputs.
+        for cache in "${GOCACHE:-}" "${GOMODCACHE:-}"; do
+          if [ -n "$cache" ]; then
+            mkdir -p "$cache"
+            echo "build --sandbox_writable_path=$cache" >> "$HOME/.bazelrc"
+          fi
+        done
+        echo "setup-bazel: user namespaces allowed for linux-sandbox"
 
     # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
     # bazel-repository job saves it under this key). At the exact commit a fill saved (a branch

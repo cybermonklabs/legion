@@ -13,6 +13,7 @@ go_library(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testservicetiming",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -50,6 +51,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testservicetiming",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

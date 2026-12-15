@@ -139,6 +139,7 @@ func TestBrowserServiceRefusesMissingInputs(t *testing.T) {
 		want   string
 	}{
 		{"unknown lane", func(t *testing.T, b *Browser) { b.Lane = "nightly" }, `unknown browser lane "nightly"`},
+		{"obsolete lane", func(t *testing.T, b *Browser) { b.Lane = "references" }, `unknown browser lane "references": want full or pull-request`},
 		{"missing contracts", func(t *testing.T, b *Browser) {
 			removeFixture(t, b.Root+"/packages/contracts/dist")
 		}, "browser runtime input is missing or empty: packages/contracts/dist"},
