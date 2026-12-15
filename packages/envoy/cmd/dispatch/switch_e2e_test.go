@@ -138,9 +138,9 @@ var deletedLoopLines = []string{
 //
 // The delivery reconcile runs every second here, before, during and after the read, and its pass
 // sends GitHub nothing in this setup: the head is stored as read now (checked_at) under this
-// build's attribution rule, so the head pass refreshes no row; the project names no default
-// repository and the issue none, so the repair of CI-results runs reads no repository; and with no
-// delivery settings the pass ends there. The checks name no repository (`ci_repo`), so the results
+// build's attribution rule, so the head pass refreshes no row; no failed read owes a CI-results
+// run, so the repair of CI-results runs reads nothing; and with no delivery settings the pass ends
+// there. The checks name no repository (`ci_repo`), so the results
 // read takes the issue's heads of every repository, and the pull request's own row names
 // cybermonklabs/legion. So every request the stand-in took over the whole run is one the rate
 // reading sends at the start (rateReadingPath) or one of the webhook redelivery sweep's

@@ -568,9 +568,9 @@ The second kind is a part of its read that a loop gives up:
   and PR-checks workflow runs, or the attribution inputs of stored pull requests); or the pass
   gives up one row of such a step: a pull request head it cannot read again, a head it attributes
   without its commit messages, a partial pull request it cannot complete, or a stored pull request
-  whose attribution inputs it cannot read; or its repair of CI-results runs fails a listing of a
-  workflow's runs, a read of a run, or a read of Postgres for them (the projects' default
-  repositories, a repository's projects, or whether a run's read is recorded).
+  whose attribution inputs it cannot read; or its repair of the CI-results reads a failure left
+  owed fails a read of an owed run, a listing of an owed window's runs, or a read of Postgres for
+  them (the owed rows, a repository's projects, or whether a run's read is recorded).
 
 At those points a failure counts whatever caused it, a database error inside the step included,
 because that error also ends that part of the read. The cause is the loop's own error, which
@@ -580,9 +580,9 @@ These answers are not failures. The loop takes each one as data and goes on, so 
 `succeeded`:
 
 - a delivery that GitHub no longer has (the sweep marks it expired);
-- a listing of a CI-results workflow's runs that GitHub answers `404 Not Found`, in a repository
-  that holds no such workflow, or of an owner on whose repositories the App is not installed (the
-  repair lists no run there);
+- an owed listing of a CI-results workflow's runs that GitHub answers `404 Not Found`, in a
+  repository that holds no such workflow, or of an owner on whose repositories the App is not
+  installed (the repair is owed nothing more there);
 - a pull request or a workflow run that GitHub says is gone, or whose repository the App is no
   longer installed on (the delivery reconcile marks it as one it cannot fetch);
 - a pull request head that GitHub no longer has, or of a repository the App cannot read (the

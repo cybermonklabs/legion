@@ -35,17 +35,21 @@ import (
 // repo_projects, the event log, the text of documents, comments, asks and messages, the reference
 // tables read from that text (refs, block_refs, graph_edges), architecture_snapshots.files, a
 // daemon's own readings (legion_current, legion_observations), the results of spec checks
-// (spec_check_results), github_rate_limits, whose scope names no repository, or the head
-// repository and the cited issues of a pull request's texts (pull_request_texts.head_repo and
+// (spec_check_results), github_rate_limits, whose scope names no repository, the reads of
+// CI-results runs a failed read left owed (ci_results_runs_owed, ci_results_listings_owed), or the
+// head repository and the cited issues of a pull request's texts (pull_request_texts.head_repo and
 // .cited_issues). A row of spec_check_results is the record of one CI run, with its repository
 // as the run's results token named it, or as Dispatch's read of a CI-results run read it from
 // GitHub, which the row's in-toto statement holds too: nothing
 // updates or deletes such a row, and no read selects or compares by its repository column. The
 // record of Dispatch's own read of a CI-results run (spec_check_run_reads) is written, since its
-// repository is its key (its line, below). No statement of the server writes a pull_request_texts
-// row, and the table's trigger (pull_request_texts_keys) sets cited_issues from the row's body
-// again at each insert and update, so a write of that column would not hold. A texts row's repo
-// follows its head row's new name through its foreign key (on update cascade).
+// repository is its key (its line, below). An owed read lives until the repair reads it, which
+// reads a project's default repository and the run under the name each has now
+// (delivery.CIResults.Read), and deletes the row by the name it holds. No statement of the server
+// writes a pull_request_texts row, and the table's trigger (pull_request_texts_keys) sets
+// cited_issues from the row's body again at each insert and update, so a write of that column
+// would not hold. A texts row's repo follows its head row's new name through its foreign key (on
+// update cascade).
 //
 // A line whose table has a key with the repository in it can meet a collision: the new name gives
 // a row the key of another row. Two keys are equal when their repository is equal in lower case.

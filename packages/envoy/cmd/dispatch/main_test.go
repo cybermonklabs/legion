@@ -543,16 +543,17 @@ func lastSequence(t *testing.T, js natsgo.JetStreamContext, bucket string) uint6
 	return info.State.LastSeq
 }
 
-// The delivery reconcile reads a CI-results run that no event brought. The real binary starts with
-// a GitHub App whose every call goes to a loopback GitHub, no NATS, so no intake hears of any run,
-// no delivery settings, and a delivery reconcile every second. A project defaults to acme/results,
-// where GitHub lists one completed scheduled run of ci-results.yaml at main whose commit holds no
-// spec directory and whose attempt ran no job, so a read of the run records it with no result.
+// The delivery reconcile reads a CI-results run a failed read left owed. The real binary starts
+// with a GitHub App whose every call goes to a loopback GitHub, no NATS, so no intake hears of any
+// run, no delivery settings, and a delivery reconcile every second. A project defaults to
+// acme/results, and ci_results_runs_owed owes the read of one completed scheduled run of
+// ci-results.yaml at main, as the intake owes one whose read failed, whose commit holds no spec
+// directory and whose attempt ran no job, so a read of the run records it with no result.
 // duty.Exclusive writes a delivery reconcile pass's line only once the whole pass has run, so when
-// the first such line is written, that pass's repair of the CI-results runs is over and its read of
-// the run is recorded: spec_check_run_reads holds the read of that run's attempt, for the project,
-// with the run's workflow, event and commit. No other part of the server lists the runs of the
-// CI-results workflows, so a pass without that repair records no read and fails the test.
+// the first such line is written, that pass's repair of the CI-results runs is over: its read of
+// the run is recorded in spec_check_run_reads, for the project, with the run's workflow, event and
+// commit, and the run is owed no more. No pass lists the runs of either CI-results workflow: the
+// fake refuses such a listing and the test fails naming it.
 func TestTheDeliveryReconcileStillRecordsACIResultsRunOnceCIReconcileIsGone(t *testing.T) {
 	t.Parallel()
 	const (
@@ -567,9 +568,11 @@ func TestTheDeliveryReconcileStillRecordsACIResultsRunOnceCIReconcileIsGone(t *t
 		values ($1, 'CI results', 'alice', $2)`, project, repository); err != nil {
 		t.Fatalf("seed the project that defaults to %s: %v", repository, err)
 	}
+	if _, err := database.Pool.Exec(t.Context(), `insert into ci_results_runs_owed (repository, run_id, attempt, owed_at, next_read_at)
+		values ($1, $2, $3, now() - interval '1 minute', now() - interval '1 minute')`, repository, runID, attempt); err != nil {
+		t.Fatalf("owe the read of run %d attempt %d of %s: %v", runID, attempt, repository, err)
+	}
 
-	// Created before the process starts, so both the process's first listing of recent runs and its
-	// sweep list the run.
 	created := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
 	run, err := json.Marshal(map[string]any{
 		"id": runID, "run_attempt": attempt, "head_sha": headSHA, "head_branch": "main", "event": "schedule",
@@ -580,16 +583,13 @@ func TestTheDeliveryReconcileStillRecordsACIResultsRunOnceCIReconcileIsGone(t *t
 	if err != nil {
 		t.Fatalf("encode the run: %v", err)
 	}
-	listing := "/repos/" + repository + "/actions/workflows/" + contracts.CIResultsPath + "/runs"
 	runRead := fmt.Sprintf("/repos/%s/actions/runs/%d", repository, runID)
 	var (
 		mu    sync.Mutex
 		asked []string
 	)
-	// GitHub as githubFakeAnswer gives it, with the run in the listing of ci-results.yaml's runs
-	// created in a window that holds it, and the run's own read. The listing of
-	// ci-results-push.yaml's runs is empty, the commit's spec directory GitHub's 404 and the
-	// attempt's jobs an empty listing.
+	// GitHub as githubFakeAnswer gives it, with the run's own read. The commit's spec directory is
+	// GitHub's 404 and the attempt's jobs an empty listing.
 	github := githubtest.Server(t, githubtest.Spec{
 		Record: func(r *http.Request) {
 			mu.Lock()
@@ -598,22 +598,11 @@ func TestTheDeliveryReconcileStillRecordsACIResultsRunOnceCIReconcileIsGone(t *t
 		},
 		Handle: func(w http.ResponseWriter, r *http.Request) {
 			status, body := githubFakeAnswer(r)
-			switch r.URL.Path {
-			case listing:
-				window := r.URL.Query().Get("created")
-				since, until, cut := strings.Cut(window, "..")
-				from, fromErr := time.Parse(time.RFC3339, since)
-				to, toErr := time.Parse(time.RFC3339, until)
-				if !cut || fromErr != nil || toErr != nil {
-					t.Errorf("GitHub was asked for the runs of %s created in %q, which is no window of two moments", contracts.CIResultsPath, window)
-					status, body = http.StatusUnprocessableEntity, `{"message":"Validation Failed"}`
-					break
-				}
-				status, body = http.StatusOK, `{"total_count":0,"workflow_runs":[]}`
-				if !created.Before(from) && !created.After(to) {
-					body = `{"total_count":1,"workflow_runs":[` + string(run) + `]}`
-				}
-			case runRead:
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/repos/"+repository+"/actions/workflows/"):
+				t.Errorf("GitHub was asked %s %s: no pass lists a CI-results workflow's runs", r.Method, r.URL)
+				status, body = http.StatusNotFound, `{"message":"Not Found"}`
+			case r.URL.Path == runRead:
 				status, body = http.StatusOK, string(run)
 			}
 			w.WriteHeader(status)
@@ -645,6 +634,13 @@ func TestTheDeliveryReconcileStillRecordsACIResultsRunOnceCIReconcileIsGone(t *t
 	want := storedRead{project: project, workflowPath: contracts.CIResultsPath, event: "schedule", headSHA: headSHA, outcome: "recorded"}
 	if stored != want {
 		t.Errorf("the record of the read of run %d attempt %d of %s = %+v, want %+v", runID, attempt, repository, stored, want)
+	}
+	var owed int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from ci_results_runs_owed`).Scan(&owed); err != nil {
+		t.Fatalf("count the owed reads: %v", err)
+	}
+	if owed != 0 {
+		t.Errorf("after the pass recorded the read, %d reads are owed, want none", owed)
 	}
 }
 

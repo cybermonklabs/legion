@@ -10,7 +10,9 @@
 // handed back to NATS for a bounded number of redeliveries instead (ErrHeadNotStored,
 // Intake.deliver, headWriteMaxDeliveries), and so is the record of a merge group event of a
 // repository the merge-group cancel acts on (errMergeGroupNotRecorded), which is written before the
-// message is acknowledged and which nothing else would write. The intake also
+// message is acknowledged and which nothing else would write, and so is a completed CI-results
+// run whose read the intake could neither record nor owe the reconcile (errCIResultsReadNotOwed),
+// since the reconcile reads only the runs a failed read owed. The intake also
 // hands a push of a branch to the architecture importer (PushImports), so a component source's
 // branch is imported when it moves rather than at the importer's next five-minute pass; a hand-off
 // that fails is logged and the message acked too, and that five-minute pass is its catch-up.
@@ -354,45 +356,101 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 // The envelope names the run and the attempt alone: the reader reads every fact it records from
 // GitHub, so an envelope a bearer forged can have Dispatch read a run, and never record one GitHub
 // does not hold. The run is read for the first of the projects by key, and the read refuses a run of
-// a repository two projects default to, naming them. A read that is pending, an attempt GitHub has
-// not completed or names no such attempt of yet, a read that failed, and an envelope whose run_id
-// or run_attempt is malformed are answered as an error, which deliver logs at WARN
-// (`process event`) and acknowledges, as it does a failed read of a deploy run: the delivery
-// reconcile's repair lists every completed run no read is recorded of and reads it. A recorded and a refused read
-// are logged at INFO. A run_attempt past the int32 range is malformed: an attempt is a small
-// number, spec_check_run_reads keeps it in an integer (int4) column, and the reader converts it to
-// int, which is 32 bits wide on a 32-bit platform.
+// a repository two projects default to, naming them. A recorded and a refused read are logged at
+// INFO. A read that is pending, an attempt GitHub has not completed or names no such attempt of
+// yet, a read that failed, a failed read of the projects, and an envelope whose run_id or
+// run_attempt is malformed are answered as an error, which deliver logs at WARN (`process event`)
+// and acknowledges, as it does a failed read of a deploy run, once the read is owed for the
+// delivery reconcile's repair (oweCIResultsRead). A run_attempt past the int32 range is malformed:
+// an attempt is a small number, spec_check_run_reads keeps it in an integer (int4) column, and the
+// reader converts it to int, which is 32 bits wide on a 32-bit platform.
 func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]string) (bool, error) {
 	if payload["action"] != "completed" || !contracts.IsCIResultsPath(payload["path"]) {
 		return false, nil
 	}
 	repository := payload["repo"]
+	key, malformed := ciResultsRunOf(in.attributor.renames, payload)
 	projects, err := specresults.DefaultRepositoryProjects(ctx, in.pool, in.attributor.renames, repository)
 	if err != nil {
-		return true, fmt.Errorf("CI-results run %s of %s: %w", payload["run_id"], repository, err)
+		return true, in.oweCIResultsRead(ctx, payload, key, malformed == nil, fmt.Errorf("CI-results run %s of %s: %w", payload["run_id"], repository, err))
 	}
 	if len(projects) == 0 {
 		return false, nil
 	}
-	runID, err := strconv.ParseInt(payload["run_id"], 10, 64)
-	if err != nil {
-		return true, fmt.Errorf("CI-results workflow envelope of %s: malformed run_id %q: %w", repository, payload["run_id"], err)
+	if malformed != nil {
+		return true, in.oweCIResultsRead(ctx, payload, key, false, malformed)
 	}
-	attempt, err := strconv.ParseInt(payload["run_attempt"], 10, 32)
-	if err != nil {
-		return true, fmt.Errorf("CI-results workflow envelope of %s run %d: malformed run_attempt %q: %w", repository, runID, payload["run_attempt"], err)
-	}
-	read, err := in.ciResults.Read(ctx, projects[0], specresults.RunKey{Repository: repository, RunID: runID, Attempt: attempt})
+	read, err := in.ciResults.Read(ctx, projects[0], key)
 	switch {
 	case err != nil:
-		return true, err
+		return true, in.oweCIResultsRead(ctx, payload, key, true, err)
 	case read.Outcome == CIRunPending:
-		return true, fmt.Errorf("CI-results run %d attempt %d of %s is not completed at GitHub, so its read is pending until the delivery reconcile reads it after completion", runID, attempt, repository)
+		return true, in.oweCIResultsRead(ctx, payload, key, true, fmt.Errorf("CI-results run %d attempt %d of %s is not completed at GitHub, so its read is pending until the delivery reconcile reads it after completion", key.RunID, key.Attempt, repository))
 	case read.Outcome == specresults.ReadRecorded, read.Outcome == specresults.ReadRefused:
-		in.tuning.log.Info("dispatch delivery: read a CI-results run", "repo", repository, "run_id", runID, "attempt", attempt,
+		in.tuning.log.Info("dispatch delivery: read a CI-results run", "repo", repository, "run_id", key.RunID, "attempt", key.Attempt,
 			"project", projects[0], "outcome", read.Outcome, "results", read.Results, "code", read.Code)
 	}
 	return true, nil
+}
+
+// errNoRunNumber is a run_id or run_attempt of a workflow envelope that parses as a number no run
+// or attempt has: zero or below.
+var errNoRunNumber = errors.New("not a positive number")
+
+// ciResultsRunOf is the run and the attempt payload names, its repository under the name it has
+// now (renames), lowercased, and the error that says why the payload names none, where it does
+// not; the key then holds the repository alone.
+func ciResultsRunOf(renames refs.Renames, payload map[string]string) (specresults.RunKey, error) {
+	repository := payload["repo"]
+	key := specresults.RunKey{Repository: strings.ToLower(renames.Canonical(repository))}
+	runID, err := strconv.ParseInt(payload["run_id"], 10, 64)
+	if err == nil && runID <= 0 {
+		err = errNoRunNumber
+	}
+	if err != nil {
+		return key, fmt.Errorf("CI-results workflow envelope of %s: malformed run_id %q: %w", repository, payload["run_id"], err)
+	}
+	attempt, err := strconv.ParseInt(payload["run_attempt"], 10, 32)
+	if err == nil && attempt <= 0 {
+		err = errNoRunNumber
+	}
+	if err != nil {
+		return key, fmt.Errorf("CI-results workflow envelope of %s run %d: malformed run_attempt %q: %w", repository, runID, payload["run_attempt"], err)
+	}
+	key.RunID, key.Attempt = runID, attempt
+	return key, nil
+}
+
+// errCIResultsReadNotOwed is readCIResultsRun's answer where the envelope's run has no read
+// recorded and its read could not be owed either: nothing else would read the run, so deliver
+// hands the envelope back, as it does a head row that was not stored.
+var errCIResultsReadNotOwed = errors.New("the read of a CI-results run was neither recorded nor owed")
+
+// ciResultsOweTimeout bounds the write of an owed read (oweCIResultsRead), which runs on a context
+// of its own: one row, which Postgres answers in milliseconds, and within the intake's stop budget
+// (intakeStopBudget), so a stop waits no longer for it than for the handler it ends.
+const ciResultsOweTimeout = 5 * time.Second
+
+// oweCIResultsRead owes the read failure left undone: key's, where named, or else one listing of
+// the envelope's workflow over its window (ciResultsOwedWindow), so the delivery reconcile's repair
+// reads it (repairCIResultsRuns). The write runs on a context that ctx's end does not end, since a
+// read that ran out of the message's time is one most in need of its owe. It answers failure, joined
+// with errCIResultsReadNotOwed where the owe was not written.
+func (in *Intake) oweCIResultsRead(ctx context.Context, payload map[string]string, key specresults.RunKey, named bool, failure error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ciResultsOweTimeout)
+	defer cancel()
+	now := in.clock.Now()
+	var err error
+	if named {
+		err = oweCIResultsRun(ctx, in.pool, key, now)
+	} else {
+		since, until := ciResultsOwedWindow(payload["updated_at"], now)
+		err = oweCIResultsListing(ctx, in.pool, key.Repository, payload["path"], since, until, now)
+	}
+	if err != nil {
+		return errors.Join(failure, fmt.Errorf("%w: %w", errCIResultsReadNotOwed, err))
+	}
+	return failure
 }
 
 // errMalformedPayload is an envelope payload route cannot read: not a JSON object, or a kind that
@@ -567,6 +625,12 @@ func consumerGenerationMetadata() map[string]string {
 // finds the event: it leaves an open event, and one decided cancelled or kept, as it stands, and
 // opens again one decided failed or handed_off (cancel.RecordEvent).
 //
+// A completed CI-results run whose read is neither recorded nor owed (errCIResultsReadNotOwed,
+// readCIResultsRun) is handed back the same way, under the same bound: the delivery reconcile reads
+// only the runs a failed read owed, so an acknowledged envelope loses the run's results. A
+// redelivery reads the run again, and owing it again where the owe had in fact landed writes
+// nothing.
+//
 // That hand-back is this process's own answer to the durable, and it is made only while the
 // hold still covers it (intakeDelivery.mayAnswer): a hand-back a process makes after its hold
 // has lapsed reaches the durable a take-over created again or kept under the same name, where it
@@ -591,9 +655,9 @@ func consumerGenerationMetadata() map[string]string {
 // made, and nothing else calls deliver.
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
-	// notStored is set by the two route errors NATS must redeliver, a head row and a merge group
-	// record that were not stored, which the deferred answer below reads: every other path
-	// acknowledges.
+	// notStored is set by the three route errors NATS must redeliver, a head row, a merge group
+	// record and an owed read of a CI-results run that were not stored, which the deferred answer
+	// below reads: every other path acknowledges.
 	notStored := false
 	defer func() {
 		if handling.Err() != nil {
@@ -635,6 +699,11 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			"dispatch delivery: a merge group event was not recorded for the merge-group cancel; handing the envelope back",
 			"delivery_guid", envelope.SourceEventID)
 		return
+	case errors.Is(err, errCIResultsReadNotOwed):
+		notStored = in.notStoredHandBack(msg, err,
+			"dispatch delivery: the read of a CI-results run could be neither recorded nor owed in the deliveries allowed; acknowledging the envelope, whose run's results Dispatch does not record",
+			"dispatch delivery: the read of a CI-results run was neither recorded nor owed; handing the envelope back")
+		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
 		return
@@ -647,9 +716,9 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 }
 
 // notStoredHandBack reports whether deliver hands msg back, an envelope whose write failed with
-// err (ErrHeadNotStored, errMergeGroupNotRecorded): false once it has spent the deliveries allowed
-// (headWriteMaxDeliveries), logged at ERROR as spent, and true before, logged at WARN as
-// handBack. fields follow the subject in both lines.
+// err (ErrHeadNotStored, errMergeGroupNotRecorded, errCIResultsReadNotOwed): false once it has
+// spent the deliveries allowed (headWriteMaxDeliveries), logged at ERROR as spent, and true
+// before, logged at WARN as handBack. fields follow the subject in both lines.
 func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack string, fields ...any) bool {
 	delivered, done := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	attrs := append([]any{"subject", msg.Subject}, fields...)

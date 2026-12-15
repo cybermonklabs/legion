@@ -192,6 +192,8 @@ const tables = [
   // scenario's fake answers again under the same names.
   "spec_check_results",
   "spec_check_run_reads",
+  "ci_results_runs_owed",
+  "ci_results_listings_owed",
   "commit_holds",
   "commit_pull_reads",
   "deploys",

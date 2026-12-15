@@ -16,6 +16,7 @@ go_library(
         "ci_head_retention.go",
         "ci_hour_counts.go",
         "ci_results.go",
+        "ci_results_owed.go",
         "commit_held.go",
         "commit_pull_reads.go",
         "containment.go",

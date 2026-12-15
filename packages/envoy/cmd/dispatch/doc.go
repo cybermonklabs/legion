@@ -205,8 +205,9 @@
 // head pull requests, the close step, workflow runs or stored attribution inputs. It reports a head
 // it cannot reread or attribute with its commit messages. It also reports an unreadable partial
 // pull request or unreadable stored attribution inputs when those responses cannot be treated as
-// missing data, and a CI-results repair that cannot list or read workflow runs or read their stored
-// read records. This includes a 403 that prevents completion of a partial pull request.
+// missing data, and a CI-results repair that cannot read an owed run, list an owed window's runs,
+// or read its owed rows and their stored read records. This includes a 403 that prevents completion
+// of a partial pull request.
 //
 // Both the client and loop can note the same failure. The first note supplies the cause.
 //

@@ -74,24 +74,15 @@ type Reconcile struct {
 	// which names the pass's moment and on which a page GitHub answered its own timeout is asked
 	// again only once the test moves the fake past the wait before it.
 	clock reconcileClock
-	// ciResults is the reader of CI-results runs the pass's repair reads each run an event missed
-	// with (repairCIResultsRuns): NewReconcile builds it on the pool, the App client and the
-	// attributor's rename pairs, and nil without the App, which repairs nothing. ciRuns is the
-	// state of each listing of a CI-results workflow's runs of a repository (ciRunsListing). It is
-	// in memory alone, so a process's first pass sweeps. Only runOnce touches them.
+	// ciResults is the reader of CI-results runs the pass's repair reads each owed run with
+	// (repairCIResultsRuns): NewReconcile builds it on the pool, the App client and the
+	// attributor's rename pairs, and nil without the App, which repairs nothing.
 	ciResults *CIResults
-	ciRuns    map[ciRunsKey]ciRunsListing
 	// ciResultsDeadline is the end a test gives the repair's bound in place of
 	// ReconcileInterval/CIResultsShare (repairCIResultsRuns). Its zero value, which NewReconcile
 	// leaves, is production's; no end at all leaves the repair under the pass's context alone,
 	// for a test that moves the pass's clock past each wait armed on it.
 	ciResultsDeadline clock.Deadline
-	// recentSince and recentUntil fix the creation window of this process's first listings
-	// (readRecentRuns), including retries in later passes. The first pass sets recentSince one
-	// loop period and CIResultsRecentReach before its start. The first recent listing fixes
-	// recentUntil at the repair's start. Neither end moves while a listing remains unfinished.
-	// Runs created outside this window are still the watermark's and the sweep's to list.
-	recentSince, recentUntil time.Time
 }
 
 // reconcileClock is the part of a clock a reconcile pass reads: its moment (Now), the waits of
@@ -105,9 +96,9 @@ type reconcileClock interface {
 
 // NewReconcile builds a Reconcile, which attributes pull requests and keys their head rows with
 // attributor, the Attributor of the rename pairs the process read at boot, reads the CI-results
-// runs no event brought with a reader of CI-results runs (NewCIResults) on pool, github and those
-// pairs, and whose passes read their moment, and whose page reads wait between their tries, on the
-// real clock. A nil github builds no reader.
+// runs failed reads left owed with a reader of CI-results runs (NewCIResults) on pool, github and
+// those pairs, and whose passes read their moment, and whose page reads wait between their tries,
+// on the real clock. A nil github builds no reader.
 func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *Attributor) *Reconcile {
 	r := &Reconcile{pool: pool, github: github, events: broker, attributor: attributor, branches: &Branches{}, clock: clock.Real()}
 	if github != nil {
@@ -206,8 +197,8 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 }
 
 // runOnce runs one reconcile pass at the pass's moment on its clock: it refreshes pull request
-// heads, then runs the close step if enabled, then repairs the CI-results runs no event brought
-// (repairCIResultsRuns). Where delivery is configured, it also checks permissions (so a missing
+// heads, then runs the close step if enabled, then reads the CI-results runs failed reads left
+// owed (repairCIResultsRuns). Where delivery is configured, it also checks permissions (so a missing
 // Actions or Pull-requests read grant is named, never confused with a transient failure), searches
 // for merged pull requests, reads the deploy and PR-checks workflows' runs and jobs, and completes
 // any partial rows.
@@ -235,16 +226,17 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 // A person must grant that permission. Waiting for the grant is not a failed read and does not
 // leave last_reconcile_at or the Delivery page's freshness row stale.
 //
-// The repair of the CI-results runs no event brought runs next, once in the pass and before the
-// settings are read: it reads each project's default repository and no delivery setting, so it
-// runs whatever the settings say, with delivery settings missing or malformed too. It also runs
-// before every step a backlog can make long: the merged pull-request search, both workflows'
-// runs, the runs backfills and the attribution steps. A pass has no time bound (duty.Exclusive
-// runs it for as long as its work takes), and those steps share the installation's rate limit, so
-// a repair behind their backlog could find the pass long and the limit reached in every pass. The
-// repair's own bound (ReconcileInterval/CIResultsShare) ends the repair alone, so it holds the
-// steps after it back by at most that bound, and the next pass goes on with what it left. Its
-// failures are its own: none reaches last_error or holds last_reconcile_at back.
+// The repair of the CI-results runs failed reads left owed runs next, once in the pass and before
+// the settings are read: an owed run is of a project's default repository, and the repair reads no
+// delivery setting, so it runs whatever the settings say, with delivery settings missing or
+// malformed too. It also runs before every step a backlog can make long: the merged pull-request
+// search, both workflows' runs, the runs backfills and the attribution steps. A pass has no time
+// bound (duty.Exclusive runs it for as long as its work takes), and those steps share the
+// installation's rate limit, so a repair behind their backlog could find the pass long and the
+// limit reached in every pass. The repair's own bound (ReconcileInterval/CIResultsShare) ends the
+// repair alone, so it holds the steps after it back by at most that bound, and the rows it left
+// stay owed for the next pass. Its failures are its own: none reaches last_error or holds
+// last_reconcile_at back.
 //
 // Every other step stays gated on the settings and on that check, in that order: the merged
 // pull-request search, the partial rows, both workflows' runs, the runs backfills, the
@@ -264,7 +256,7 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 // of its read it gives up on an answer the client leaves to it: the permission check, a step that
 // reads GitHub and fails (recordRead), a row of such a step it logs and skips
 // (reconcilePullRequestHeads, attributeHead, completePartialPullRequest, readAttributionInputs),
-// and a listing or a read of the repair that fails (readCIResultsRuns, readRunsOf, readRun). An
+// and a listing or a read of the repair that fails (readOwedRuns, listOwed, readRun). An
 // answer a step takes as data is no failure, and neither are the steps that read no GitHub nor
 // the runs backfills, which never fail the pass (the client still notes what they meet). It is
 // recorded on the context the lease handed the pass, so a pass this process's shutdown cut short
@@ -275,9 +267,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := r.clock.Now()
-	if r.recentSince.IsZero() {
-		r.recentSince = now.Add(-r.tickInterval() - CIResultsRecentReach)
-	}
 
 	headErr := r.reconcilePullRequestHeads(ctx, now)
 	// The intake records the effects of each delivery it applies whether or not delivery is

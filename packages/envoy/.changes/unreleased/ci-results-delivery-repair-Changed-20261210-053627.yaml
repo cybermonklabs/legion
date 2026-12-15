@@ -1,8 +1,10 @@
 kind: Changed
 body: |-
-  Dispatch repairs missed CI-results workflow runs in the delivery reconcile, after head refresh and close handling but before the settings-gated timeline work.
-  The repair runs without delivery settings and has its own one-minute deadline, so a delivery backlog cannot starve it and a long sweep does not consume the rest of the pass.
-  Later passes resume the watermark or sweep position; recent-first discovery, the 72-day daily sweep, the 100-run read cap and per-attempt result recording remain unchanged.
+  Dispatch reads a CI-results workflow run in the delivery reconcile only where a read of it failed: it no longer lists the runs of both CI-results workflows of every default repository on every pass, keeps no in-memory watermark, and runs no 72-day sweep at a process's start or once a day.
+  Where the GitHub intake's read of a completed run fails or is pending, it owes the read in `ci_results_runs_owed`, keyed by the repository, the run and the attempt, before it acknowledges the envelope; an envelope whose run id or attempt is malformed owes one listing of its workflow's runs over the day before the run's completion in `ci_results_listings_owed`, and one whose owe cannot be written is handed back to NATS. Migration `20261215034029_ci_results_reads_owed` creates both tables.
+  Each delivery pass reads the owed rows that are due, after head refresh and close handling but before the settings-gated timeline work, with its own one-minute deadline, at most 100 reads and 500 ms between calls; a pass that owes nothing asks GitHub nothing for CI-results runs.
+  A recorded or refused read deletes its row; a pending or failed one is read again after 10 minutes, doubling to at most 6 hours; a row no report of which can still be fresh, 72 days after it was owed, is dropped with a WARN line.
+  The pass's INFO line is now `dispatch delivery: read the CI-results runs failed reads left owed`, with `owed` and `remain` counts.
   Repair failures do not set the delivery timeline's error or prevent its successful reconciliation timestamp from advancing.
 time: 2026-12-10T05:36:27Z
 custom:

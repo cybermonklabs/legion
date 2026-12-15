@@ -214,11 +214,6 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		// Every App read of the repository looks its installation up and mints a token first,
 		// the delivery reconcile's as well as the window's, so neither is a window request.
 		window, answer = false, installation
-	case "GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
-		"GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results.yaml/runs":
-		// The delivery reconcile's repair of the CI-results runs no event brought lists the runs of
-		// the project's default repository: no run.
-		window, answer = false, `{"total_count":0,"workflow_runs":[]}`
 	case "GET " + windowOffRepoPath:
 		answer = `{"id":1,"full_name":"` + windowOffRepo + `"}`
 	case "POST /app/installations/1/access_tokens":

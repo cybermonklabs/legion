@@ -22,14 +22,14 @@ import (
 // `.git` suffix and holds the stored form to GitHub's names); anything else → 400 with code, the
 // write's own invalid-input code (INVALID_ISSUE, INVALID_PROJECT). An issue's own repository is a
 // column of the issue and a project's default repository a column of the project, so this is the
-// whole gate on the value, and the value goes on to GitHub reads of its own: the delivery
-// reconcile's CI-results repair asks GitHub about every distinct repository a project has as its
-// default, once a pass, and the Legion daemon prepares a working copy from it. A
-// name GitHub's rule refuses can only answer "no such repository" there, every pass, so it is
-// refused at the write instead. The rule is held here and not in the reading of an issue
-// reference's repository (refs.ParseExternalRef), because externalRef resolves a reference to an
-// external issue already linked (resolveIssueRef): a row written before this gate existed is still
-// to be found by the reference that names it, and refusing the rule there would answer
+// whole gate on the value, and the value goes on to GitHub reads of its own: Dispatch reads the
+// CI-results runs of a project's default repository, in the GitHub intake and in the delivery
+// reconcile's repair of the reads a failure left owed, and the Legion daemon prepares a working
+// copy from it. A name GitHub's rule refuses can only answer "no such repository" there, every
+// time, so it is refused at the write instead. The rule is held here and not in the reading of an
+// issue reference's repository (refs.ParseExternalRef), because externalRef resolves a reference
+// to an external issue already linked (resolveIssueRef): a row written before this gate existed is
+// still to be found by the reference that names it, and refusing the rule there would answer
 // INVALID_ISSUE_REF for a link the server itself stored.
 func parseIssueRepo(raw json.RawMessage, member string, code apicode.Code) (repo *string, provided bool, err error) {
 	if len(raw) == 0 {

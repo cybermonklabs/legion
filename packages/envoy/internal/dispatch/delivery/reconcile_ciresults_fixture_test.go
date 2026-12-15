@@ -28,18 +28,17 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The repair's bounds, written apart from the CIResults* constants so that a change of a constant
-// fails a test. The sweep covers a rerun started on day 30, running 35 days, with a report kept 7
-// days.
+// The repair's bounds, written apart from the CIResults* constants and the owed reads' own so that
+// a change of a constant fails a test. A report can be fresh until a rerun started on day 30,
+// running 35 days, with its report kept 7 days; an owed read waits two passes after the first read
+// that left it owed; an owed listing's window is the day before the run's completion.
 const (
-	repairRetention     = 7 * 24 * time.Hour
-	repairRerunLimit    = 30 * 24 * time.Hour
-	repairSweepReach    = (30 + 35 + 7) * 24 * time.Hour
-	repairSweepInterval = 24 * time.Hour
-	repairRecentReach   = time.Hour
-	repairReadsPerPass  = 100
-	repairRunsPerWindow = 10
-	repairProject       = "CIR1"
+	repairReportReach  = (30 + 35 + 7) * 24 * time.Hour
+	repairFirstBackoff = 2 * ReconcileInterval
+	repairBackoffLimit = 6 * time.Hour
+	repairWindowReach  = 24 * time.Hour
+	repairReadsPerPass = 100
+	repairProject      = "CIR1"
 )
 
 type repairWindow struct{ since, until time.Time }
@@ -238,17 +237,6 @@ func (g *repairGitHub) windows(from int) []repairWindow {
 	return slices.Clone(g.asked[from:])
 }
 
-// afterTheRecentListing checks the process-first recent window before returning the sweep's
-// windows. Its fixed start is one loop period and an hour before the first pass.
-func (h *repairRig) afterTheRecentListing(windows []repairWindow, at time.Time) []repairWindow {
-	h.t.Helper()
-	since := at.Add(-h.reconciler.tickInterval() - repairRecentReach)
-	if len(windows) == 0 || !windows[0].since.Equal(since) || !windows[0].until.Equal(at) {
-		h.t.Fatalf("the process's first pass asked for %v, want the recent window from %s to %s first", windows, since, at)
-	}
-	return windows[1:]
-}
-
 func (g *repairGitHub) count() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -314,7 +302,7 @@ func repairListing(path string) string {
 
 // repairRig calls the real delivery pass on storetest's database clone. Its
 // moments are independent of its fake waits, so driving request pacing or page
-// retries cannot move a later pass's watermark or sweep due time.
+// retries cannot move the moment a later pass finds an owed read due at.
 type repairRig struct {
 	t          *testing.T
 	ctx        context.Context
@@ -466,4 +454,31 @@ func (h *repairRig) owedListings() []string {
 		h.t.Fatalf("read the owed listings of CI-results runs: %v", err)
 	}
 	return owed
+}
+
+// oweRunAt owes the read of attempt of run id of the rig's repository from at, as the intake owes
+// one after its read failed.
+func (h *repairRig) oweRunAt(id, attempt int64, at time.Time) {
+	h.t.Helper()
+	if err := oweCIResultsRun(h.ctx, h.pool, specresults.RunKey{Repository: deliveryRepo, RunID: id, Attempt: attempt}, at); err != nil {
+		h.t.Fatalf("owe the read of run %d attempt %d: %v", id, attempt, err)
+	}
+}
+
+// oweRun owes the read of attempt of run id from the rig's moment.
+func (h *repairRig) oweRun(id, attempt int64) {
+	h.t.Helper()
+	h.oweRunAt(id, attempt, h.moments.Now())
+}
+
+// oweListing owes, from the rig's moment, a listing of the runs of path of the rig's repository
+// over the window an envelope that names no run and gives completed as its run's completion owes
+// (ciResultsOwedWindow), and answers that window.
+func (h *repairRig) oweListing(path string, completed time.Time) repairWindow {
+	h.t.Helper()
+	since, until := ciResultsOwedWindow(completed.UTC().Format(time.RFC3339), h.moments.Now())
+	if err := oweCIResultsListing(h.ctx, h.pool, deliveryRepo, path, since, until, h.moments.Now()); err != nil {
+		h.t.Fatalf("owe a listing of the %s runs created from %s to %s: %v", path, since, until, err)
+	}
+	return repairWindow{since: since, until: until}
 }

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -112,7 +114,8 @@ func TestIntakeReadsACompletedCIResultsRunAndRecordsItsResults(t *testing.T) {
 // attempt GitHub names in progress, one GitHub answers with a 502, and an envelope whose
 // run_attempt is past the int32 range, which readCIResultsRun answers as malformed, are logged at
 // WARN as the intake logs every failed read (`process event`), and the envelope is acknowledged
-// with nothing recorded: the delivery reconcile's repair reads the run once it can. The intake runs on a
+// with nothing recorded and the read owed to the delivery reconcile's repair: the run's, or, for
+// the envelope that names no run, a listing of its workflow's runs. The intake runs on a
 // fake clock of the row's own (intakeTuning.clock), which its reader of CI-results runs waits on
 // between the tries of a page read (newIntake): a read GitHub answers 502 asks again after 1 s and
 // then 2 s (githubPageRetryWait), and the row moves the fake past each of those waits and reads
@@ -124,11 +127,12 @@ func TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope(t *te
 		name, words, attempt string
 		change               func(*ciResultsGitHub)
 		waits                []time.Duration
+		owedRuns, owedLists  int
 	}{
-		{name: "a pending read", words: "its read is pending", attempt: "1", change: func(g *ciResultsGitHub) { g.run["status"] = "in_progress" }},
+		{name: "a pending read", words: "its read is pending", attempt: "1", change: func(g *ciResultsGitHub) { g.run["status"] = "in_progress" }, owedRuns: 1},
 		{name: "a failed read", words: "read CI-results run 7001 attempt 1", attempt: "1", change: func(g *ciResultsGitHub) { g.runStatus = http.StatusBadGateway },
-			waits: []time.Duration{githubPageRetryWait, 2 * githubPageRetryWait}},
-		{name: "an attempt past the int32 range", words: "malformed run_attempt", attempt: "2147483648", change: func(*ciResultsGitHub) {}},
+			waits: []time.Duration{githubPageRetryWait, 2 * githubPageRetryWait}, owedRuns: 1},
+		{name: "an attempt past the int32 range", words: "malformed run_attempt", attempt: "2147483648", change: func(*ciResultsGitHub) {}, owedLists: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := ciResultsIntakePool(t)
@@ -161,7 +165,81 @@ func TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope(t *te
 			if reads, err := specresults.ReadsAt(t.Context(), pool, ciResultsProject, ciResultsHead); err != nil || len(reads) != 0 {
 				t.Fatalf("the %s recorded the reads %+v, %v; want none", row.name, reads, err)
 			}
+			var runs, lists int
+			if err := pool.QueryRow(t.Context(), `
+				select (select count(*) from ci_results_runs_owed where repository = $1 and run_id = $2 and attempt = 1),
+					(select count(*) from ci_results_listings_owed where repository = $1 and workflow_path = $3)`,
+				deliveryRepo, ciResultsRunID, contracts.CIResultsPushPath).Scan(&runs, &lists); err != nil {
+				t.Fatalf("count the owed reads: %v", err)
+			}
+			if runs != row.owedRuns || lists != row.owedLists {
+				t.Fatalf("the %s owes %d reads of run %d and %d listings of its workflow, want %d and %d", row.name, runs, ciResultsRunID, lists, row.owedRuns, row.owedLists)
+			}
 		})
+	}
+}
+
+// TestIntakeHandsBackACIResultsRunWhoseReadItCouldNotOwe: a completed run whose read is pending is
+// owed to the delivery reconcile's repair, which reads no run no failure owed. Where the table of
+// owed reads is away, so the read is neither recorded nor owed, the intake hands the envelope back
+// rather than acknowledging it, and logs the hand-back at WARN; once the table is back a
+// redelivery owes the read and the envelope is acknowledged.
+func TestIntakeHandsBackACIResultsRunWhoseReadItCouldNotOwe(t *testing.T) {
+	t.Parallel()
+	pool := ciResultsIntakePool(t)
+	ctx := t.Context()
+	logs := captureIntakeLogs(t)
+	if _, err := pool.Exec(ctx, `alter table ci_results_runs_owed rename to ci_results_runs_owed_away`); err != nil {
+		t.Fatalf("take the owed reads' table away: %v", err)
+	}
+	github := newCIResultsGitHub(t)
+	github.change(func(g *ciResultsGitHub) { g.run["status"] = "in_progress" })
+	natsClient := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github.client, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
+	awaitBoundDurable(t, natsClient)
+	before := deliveryConsumerInfo(t, natsClient).Delivered.Consumer
+
+	topic := ciResultsSubject(contracts.CIResultsPushPath, "completed")
+	publishGitHubEnvelope(t, natsClient, topic, ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", "1"))
+	var info *natsgo.ConsumerInfo
+	waitFor(t, func() bool {
+		info = deliveryConsumerInfo(t, natsClient)
+		return info.Delivered.Consumer-before >= 2
+	}, func() string {
+		return fmt.Sprintf("the envelope was delivered %d time(s) and never handed back, though its read was neither recorded nor owed: %+v",
+			info.Delivered.Consumer-before, info)
+	})
+	handedBack := 0
+	for _, record := range logs() {
+		if record["level"] == "WARN" && record["subject"] == topic &&
+			record["msg"] == "dispatch delivery: the read of a CI-results run was neither recorded nor owed; handing the envelope back" {
+			handedBack++
+		}
+	}
+	if handedBack == 0 {
+		t.Fatalf("the intake logged no hand-back of %s: %v", topic, logs())
+	}
+
+	if _, err := pool.Exec(ctx, `alter table ci_results_runs_owed_away rename to ci_results_runs_owed`); err != nil {
+		t.Fatalf("put the owed reads' table back: %v", err)
+	}
+	stream, err := natsClient.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	waitFor(t, func() bool {
+		info = deliveryConsumerInfo(t, natsClient)
+		return info.AckFloor.Stream >= stream.State.LastSeq && info.NumAckPending == 0
+	}, func() string {
+		return fmt.Sprintf("the envelope handed back was never acknowledged once the owed reads' table was back: %+v", info)
+	})
+	var owed int
+	if err := pool.QueryRow(ctx, `select count(*) from ci_results_runs_owed where repository = $1 and run_id = $2 and attempt = 1`,
+		deliveryRepo, ciResultsRunID).Scan(&owed); err != nil {
+		t.Fatalf("count the owed reads: %v", err)
+	}
+	if owed != 1 {
+		t.Fatalf("once the envelope was acknowledged, run %d attempt 1 is owed %d times, want once", ciResultsRunID, owed)
 	}
 }
 
