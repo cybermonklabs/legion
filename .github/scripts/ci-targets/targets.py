@@ -56,14 +56,16 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      names it; without the table, 60 seconds each. A class takes one leg for each LEG_SECONDS of
      its estimated work, or of its longest test's where that is longer, since no leg ends before
      its longest test: at least one, never more legs than tests, and never more than its job's
-     maximum in JOBS. Its tests pack onto those legs longest processing time first, which, with
-     every estimate equal, deals the sorted labels to the legs in turn. The listener image's
-     readers all go to one more leg, test-x86_64's last, the image leg, whose preparation builds
-     the image once for them (ci-leg.sh prepare), and the class's other tests to the legs before
-     it, so only that leg builds the image and no other waits for it; a selection with no reader
-     has no image leg. A class that selects no test still takes one leg, with an empty part:
-     GitHub fails a job whose matrix has no row, and no job's `if:` reads a selection, so the
-     job's one leg validates its empty part and skips its setup (ci-leg.sh restores' empty=true).
+     maximum in JOBS. Its tests pack onto those legs longest processing time first, by the leg time
+     each holds: a test tagged exclusive counts LEG_CPUS times its work (pack says why). With every
+     estimate equal and no test exclusive, that deals the sorted labels to the legs in turn. The
+     listener image's readers all go to one more leg, test-x86_64's last, the image leg, whose
+     preparation builds the image once for them (ci-leg.sh prepare), and the class's other tests to
+     the legs before it, so only that leg builds the image and no other waits for it; a selection
+     with no reader has no image leg. A class that selects no test still takes one leg, with an
+     empty part: GitHub fails a job whose matrix has no row, and no job's `if:` reads a selection,
+     so the job's one leg validates its empty part and skips its setup (ci-leg.sh restores'
+     empty=true).
   5. For each leg: its labels; bun_checkout, true where a test of it reaches @bun_checkout's
      install through its data; playwright, true where one reaches //packages/dispatch:e2e_data,
      the data of every Dispatch Playwright target, whose contracts bundle the leg then builds;
@@ -126,6 +128,9 @@ JOBS = {"test-arm64": ("arm64", 12), "test-x86_64": ("x86_64", 15), "test-browse
 # small part of it. A class takes one leg for each such share of its work, or of its longest
 # test's where that is longer.
 LEG_SECONDS = 600
+# A hosted runner's CPUs, so the tests Bazel runs at once in a leg
+# (.github/ci-notes/ci-job-test-arm64.md#memory-what-bazel-reserves-for-the-largest-actions).
+LEG_CPUS = 4
 # The variables through which a test reads the listener image, which the image leg alone builds.
 IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
 # The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg
@@ -409,17 +414,22 @@ def leg_count(times, most):
     return max(1, min(most, len(times), math.ceil(sum(times.values()) / share)))
 
 
-def pack(times, legs):
-    """Longest processing time first: each test, the longest first, onto the leg with the least
-    time so far (the lower leg on a tie). With every estimate equal, as before a table exists, that
-    deals the sorted labels to the legs in turn. Returns the parts and their estimated serial test
-    work."""
-    parts, loads = [[] for _ in range(legs)], [0] * legs
-    for label in sorted(times, key=lambda label: (-times[label], label)):
+def pack(times, legs, exclusive=frozenset()):
+    """Longest processing time first, by the leg time each test holds: each test, the longest
+    first, onto the leg holding the least time so far (the lower leg on a tie). Bazel runs a test
+    tagged exclusive alone, after the leg's other tests, which share its LEG_CPUS, so the labels in
+    `exclusive` hold their leg LEG_CPUS times as long as the same work of other tests. With every
+    estimate equal and no test exclusive, as before a table exists, that deals the sorted labels to
+    the legs in turn. Returns the parts and their estimated serial test work, which the legs' time
+    limits read."""
+    held = {label: seconds * (LEG_CPUS if label in exclusive else 1) for label, seconds in times.items()}
+    parts, loads, work = [[] for _ in range(legs)], [0] * legs, [0] * legs
+    for label in sorted(held, key=lambda label: (-held[label], label)):
         leg = min(range(legs), key=lambda leg: (loads[leg], leg))
         parts[leg].append(label)
-        loads[leg] += times[label]
-    return [sorted(part) for part in parts], loads
+        loads[leg] += held[label]
+        work[leg] += times[label]
+    return [sorted(part) for part in parts], work
 
 
 def data_reach(labels, rules):
@@ -557,7 +567,8 @@ def select(args):
         times = estimates(chosen[job], table, job)
         image = sorted(label for label in readers if label in times)
         others = {label: seconds for label, seconds in times.items() if label not in image}
-        parts, predicted = pack(others, leg_count(others, most - 1 if image else most))
+        exclusive = {label for label in others if "exclusive" in tests[label]["tags"]}
+        parts, predicted = pack(others, leg_count(others, most - 1 if image else most), exclusive)
         if image:
             # The readers fill one more leg, the job's last, the image leg, alone.
             parts.append(image)

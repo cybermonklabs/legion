@@ -705,6 +705,24 @@ class Partition(unittest.TestCase):
         self.assertEqual(legs["3"]["labels"], labels[2::2])
         self.assertEqual(legs["2"]["predicted_test_seconds"], 600)
 
+    def test_an_exclusive_test_counts_the_leg_time_it_holds_alone(self):
+        # An exclusive test runs alone in its leg, while the leg's other tests share its CPUs, so
+        # it holds the leg LEG_PARALLELISM times as long as the same work of other tests does.
+        # Packed by serial work alone, the 400 s exclusive test would take the 200 s test beside
+        # it (legs of 600 and 600 s); by the time it holds the leg, it takes its leg alone.
+        fixture = {"//extra:solo_test": {"kind": "sh_test", "tags": ["exclusive"]},
+                   **{f"//extra:{name}_test": {"kind": "sh_test"} for name in ("a", "b", "c")}}
+        rows = {"//extra:solo_test": {"uncached_seconds": 400}, "//extra:a_test": {"uncached_seconds": 300},
+                "//extra:b_test": {"uncached_seconds": 300}, "//extra:c_test": {"uncached_seconds": 200}}
+        graph = Graph(graph=fixture, table={"targets": rows})
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        legs = graph.selection()["legs"]["test-arm64"]
+        self.assertEqual(sorted(legs, key=int), ["1", "2"])
+        self.assertEqual(legs["1"]["labels"], ["//extra:solo_test"])
+        self.assertEqual(legs["2"]["labels"], ["//extra:a_test", "//extra:b_test", "//extra:c_test"])
+        # The legs' estimates stay serial work, which their time limits read.
+        self.assertEqual([legs["1"]["predicted_test_seconds"], legs["2"]["predicted_test_seconds"]], [400, 800])
+
     def test_a_new_test_with_no_row_is_packed_at_its_jobs_p90(self):
         # //a:arm2_test is a test a change adds: the table holds no row for it. It runs, packed at
         # the nearest-rank 90th percentile of the measured times of its job's tests that have rows.
