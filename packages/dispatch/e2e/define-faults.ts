@@ -30,7 +30,8 @@ import {
 import type { FakeModelRequest, FakeModelRule } from "./fake-model";
 import { modelRequests, releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { processPinCookie } from "./harness-processes";
-import { killProcess, restoreProcesses } from "./process-control";
+import { forgetKilledProcess, liveProcesses } from "./killed-process";
+import { killProcess } from "./process-control";
 import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { sqlLiteral } from "./seed";
@@ -615,47 +616,6 @@ async function routedDefines(): Promise<ProxiedRequest[]> {
   );
 }
 
-/** Deletes the registry rows of the process (g) SIGKILLed, then starts A again, so the stack goes
- *  to the next row with the two registered live processes it had. A killed process runs no
- *  deregister (`processes.Registration.Deregister`), so its row would stay until the prune loop's
- *  ten-minute age (`processes.PruneAge`) beside the A the next reset starts, and a later row that
- *  counts the registry (schema-switch.multiprocess.e2e.ts) would read three rows. Of the processes
- *  live at the kill, the killed one is the one whose heartbeat stops: the other stamps its row
- *  again within one `processes.HeartbeatInterval` (5 s), the killed one never does. The delete is
- *  `processes.deregisterStatement`'s, the rows a process deletes when it stops itself. */
-async function forgetKilledProcess(liveAtKill: readonly string[], killedAt: string): Promise<void> {
-  const candidates = liveAtKill.map(sqlLiteral).join(", ");
-  let beating: string[] = [];
-  await expect
-    .poll(
-      async () => {
-        beating = (
-          await sql(
-            `select instance from server_processes where instance in (${candidates}) and heartbeat_at > ${sqlLiteral(killedAt)}::timestamptz`
-          )
-        )
-          .split("\n")
-          .filter((row) => row !== "");
-        return beating.length;
-      },
-      {
-        message: "(g) every process live at the kill but A stamped its heartbeat after it",
-        timeout: 30_000,
-      }
-    )
-    .toBe(liveAtKill.length - 1);
-  const killed = liveAtKill.filter((instance) => !beating.includes(instance));
-  expect(killed, "(g) one registered process stopped its heartbeat at the kill").toHaveLength(1);
-  await sql(`with removed as (
-      delete from server_processes where instance = ${sqlLiteral(killed[0] ?? "")}::uuid
-      returning instance
-    ), keywords as (
-      delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
-    )
-    delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`);
-  await restoreProcesses();
-}
-
 /** What the row did to a held Define, each on the clock a check reads it on. */
 interface Drive {
   /** When the row first saw the fault hold the Define, on both clocks. */
@@ -860,13 +820,7 @@ export async function checkDefineEnds(
           routed,
         });
         // Live by the registry's own rule: a heartbeat within processes.LiveWindow (15 s).
-        liveAtKill = (
-          await sql(
-            `select instance from server_processes where heartbeat_at > now() - interval '15 seconds' order by instance`
-          )
-        )
-          .split("\n")
-          .filter((row) => row !== "");
+        liveAtKill = await liveProcesses();
         await killProcess("a");
         killedAt = Date.now();
         killedAtDatabase = await sql("select now()");

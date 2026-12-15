@@ -2,7 +2,7 @@
  *  edits made against a history the document was rebuilt from, edits saved before a delete the
  *  document has had since, and edits of a document a database holds marked deleted; each kept
  *  stored, never sent, and listed with its text from the document's page, the Inbox and a fresh
- *  tab */
+ *  tab; and a row shown to the login that typed it whatever the read of its document answers */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import {
@@ -14,15 +14,19 @@ import {
 } from "./api";
 import { connectedDot, documentEditor } from "./editor";
 import {
+  deleteRows,
   keptEditEntry,
   keptEditsPanel,
   missingRows,
+  olderBuildCopies,
   openedOffline,
   openKeptEditsFromInbox,
+  removeDocumentRow,
   rowName,
   rowsStay,
   type SavedEditDocument,
   type StoredEditRow,
+  seedRows,
   storedRows,
   typedOffline,
 } from "./kept-edits";
@@ -250,6 +254,81 @@ test("a document a database holds marked deleted shows no Restore, says this Dis
     ).toBeVisible();
     await expect(keptEditEntry(panel, typed)).toBeVisible();
     expect(await missingRows(page, document.id, before.rows), "the rows saved before").toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two tabs type into a document offline, one tab's rows are written again as an older
+// build writes them, and the document's panel is read with its read refused, failed and removed.
+test("a row that names the signed-in login shows to that login when the read of its document is refused, fails or answers 404, where a row that names no login waits for a read that succeeds", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const document = await savedEditDocument("Login notes");
+  const own = "Typed by alice.";
+  const older = "Typed in an older tab.";
+  const alice = await asUser(browser, "alice");
+  try {
+    const ownTab = await openedOffline(alice, document);
+    const olderTab = await openedOffline(alice, document);
+    const ownRows = await ownTab.type(own);
+    const olderRows = await olderTab.type(older);
+    await ownTab.page.close();
+    expect(
+      ownRows.map((row) => row.login),
+      "the login each row the page saved names"
+    ).toEqual(ownRows.map(() => "alice"));
+    // The older tab's rows as a build before the kept rows writes them: under the document's id,
+    // with no login.
+    const noLogin = olderBuildCopies(document.id, olderRows, 4_000_000_003);
+    await seedRows(olderTab.page, noLogin);
+    await deleteRows(olderTab.page, olderRows);
+    await olderTab.page.close();
+
+    const page = await alice.newPage();
+    const textRead = new RegExp(`/api/v1/artifacts/${document.id}/text(\\?|$)`, "u");
+    const panel = keptEditsPanel(page);
+    const unread = panel.getByRole("heading", {
+      name: "Saved edits of a document this page could not read",
+    });
+
+    // The read refused: Dispatch scopes no person's read today, so the refusal is answered here.
+    await page.route(textRead, (route) =>
+      route.fulfill({
+        body: JSON.stringify({
+          code: "PROJECT_SCOPE",
+          error: "this token does not cover project KEPT",
+        }),
+        contentType: "application/json",
+        status: 403,
+      })
+    );
+    await page.goto(`/unsent-edits/${document.id}`);
+    await expect(unread).toBeVisible();
+    await expect(keptEditEntry(panel, own)).toBeVisible();
+    await expect(keptEditEntry(panel, older)).toHaveCount(0);
+    await page.unroute(textRead);
+
+    // The read failed: it never answers.
+    await page.route(textRead, (route) => route.abort("failed"));
+    await page.reload();
+    await expect(unread).toBeVisible();
+    await expect(keptEditEntry(panel, own)).toBeVisible();
+    await expect(keptEditEntry(panel, older)).toHaveCount(0);
+    await page.unroute(textRead);
+
+    // The read answers 404: the document is gone, and its rows show as they are, the one that
+    // names no login among them, since no access can be checked for a document that is gone.
+    await removeDocumentRow(document.id);
+    await page.reload();
+    await expect(panel.getByRole("heading", { name: "This document was removed" })).toBeVisible();
+    await expect(keptEditEntry(panel, own)).toBeVisible();
+    await expect(keptEditEntry(panel, older)).toBeVisible();
+    expect(
+      await missingRows(page, document.id, [...ownRows, ...noLogin]),
+      "the rows of both tabs, after the three reads"
+    ).toEqual([]);
   } finally {
     await alice.close();
   }

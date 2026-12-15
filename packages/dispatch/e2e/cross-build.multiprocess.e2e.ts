@@ -24,6 +24,7 @@ import { plannerMention, plannerSession, reviewerSession, setLiveSessions } from
 import {
   answerAsk,
   baseUrl,
+  changeIssueStatus,
   createAsk,
   createComment,
   createIssue,
@@ -45,7 +46,7 @@ import {
 import { measureBrowserLoad } from "./browser-consumption";
 import { expectBuildlessPageRefused } from "./cross-build-live";
 import { seedDeliveryFixture } from "./delivery-seed";
-import { connectedDot, documentEditor, typeAtEnd } from "./editor";
+import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { firstRolloutCommit, firstRolloutRefusal, type LiveFleet } from "./first-rollout";
 import {
@@ -67,13 +68,17 @@ import {
   keptEditsPanel,
   missingRows,
   olderBuildCopies,
+  openedOffline,
   openKeptEditsFromInbox,
   REMOVED_TEXT,
   removeDocumentRow,
   removedDocument,
+  rowName,
   rowsStay,
   type SavedEditDocument,
+  type StoredEditRow,
   seedRows,
+  storedRows,
   typedOffline,
 } from "./kept-edits";
 import {
@@ -91,6 +96,7 @@ import {
   watchWrites,
   watchWritesUnder,
 } from "./keyed-writes";
+import { forgetKilledProcess, liveProcesses } from "./killed-process";
 import {
   connect,
   isLiveSocketUrl,
@@ -98,7 +104,7 @@ import {
   watchLiveSocketHandshakes,
   watchLiveSockets,
 } from "./live-socket-watch";
-import { restoreProcesses, startProcess, stopProcess } from "./process-control";
+import { killProcess, restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { spawnPsql, sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
@@ -2278,64 +2284,158 @@ test(`saved edits (c-text-404): a page of ${builds.b} keeps its saved edits of a
   }
 });
 
-// SLOW(>=2s): a document typed into offline, a page of B that restores its rows, a page of B whose
-// admission meets the document's removal, and the Inbox and the kept edits of a page of A.
-test(`saved edits (c-pages): neither the restore nor the 404 of a page of ${builds.b} deletes the edits a page of ${builds.a} saved, and a page of ${builds.a} lists them after a reload`, async ({
+// SLOW(>=2s): another browser's edit that Dispatch A relays and loses when it is killed, a page of
+// A that types on that edit and parks the row, a page of B that restores the document and one that
+// is admitted read-only to it, and the Inbox and the kept edits of a page of A after a reload.
+test(`saved edits (c-pages, the root's test): neither the restore nor the read-only prune of a page of ${builds.b} deletes an edit a page of ${builds.a} typed on another browser's edit that failed to store, and a page of ${builds.a} shows it after a reload`, async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
   if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
   test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
   const [document] = await savedEditDocuments("Saved edits through a rollout", ["Rollout notes"]);
-  const typed = "Typed on this tree's page.";
+  if (document === undefined) throw new Error("one document");
+  const issue = document.path.split("/")[2] ?? "";
+  const elsewhere = " Typed in another browser.";
+  const typed = " Typed on it.";
+  const stored = " Typed and stored.";
   const context = await splitContext(browser, "a", "a");
   try {
-    const ours = await typedOffline(context, document, typed);
-    // The control of the restore: the same updates in the older build's own key, which its page's
-    // writable admission sends and drops.
-    const restoredCopies = olderBuildCopies(document.id, ours.rows, controlClients[0]);
-    await seedRows(ours.page, restoredCopies);
-    await ours.page.close();
+    // Another browser types an edit that A relays to this browser's tab and holds from its store;
+    // the tab then goes offline and types on that edit, and A is killed with the edit unstored.
+    // That edit never reaches the store, so the tab's row is typed on an edit the document lacks.
+    // A is killed while the other browser is still in the room: a room whose last page leaves
+    // closes, and its close writes what the hold kept back. The other browser's reconnects are
+    // held, so it sends the edit to no process once A is gone, and it is closed before A runs
+    // again.
+    const other = await splitContext(browser, "a", "a");
+    // The document's stored updates, and their count once A holds its appends of the document.
+    const storedUpdates = () =>
+      sql(`select count(*) from doc_updates where artifact_id = '${document.id}'`);
+    let heldFrom = "";
+    let rows: StoredEditRow[];
+    try {
+      const otherPage = await other.newPage();
+      const otherTransport = await documentTransport(otherPage);
+      await otherPage.goto(document.path);
+      await expect(documentEditor(otherPage)).toHaveAttribute("contenteditable", "true");
+      await expect(connectedDot(otherPage)).toHaveText("connected");
+      const ours = await openedOffline(context, document, async (page) => {
+        const origin = new URL(page.url()).origin;
+        const held = await page.request.post(
+          `${origin}/api/v1/artifacts/${document.id}/_test/hold-persistence`,
+          {
+            data: { duration: "120s" },
+            headers: { "Content-Type": "application/json", Origin: origin, ...pinnedTo("a") },
+          }
+        );
+        expect(held.status(), await held.text()).toBe(204);
+        heldFrom = await storedUpdates();
+        await typeAtEnd(otherPage, elsewhere);
+        await expect(documentEditor(page)).toContainText(elsewhere.trim());
+      });
+      rows = await ours.type(typed);
+      await ours.page.close();
+      otherTransport.hold();
+      const liveAtKill = await liveProcesses();
+      await killProcess("a");
+      await other.close();
+      await forgetKilledProcess(liveAtKill, await sql("select now()"));
+    } finally {
+      await other.close();
+    }
+    expect(
+      await storedUpdates(),
+      "the document's stored updates, after A was killed holding the other browser's edit"
+    ).toBe(heldFrom);
 
+    // A page of A parks the rows typed on the lost edit: it keeps them, marked, and sends none of
+    // them.
+    const ours = await context.newPage();
+    await ours.goto(document.path);
+    await expect(documentEditor(ours)).toContainText(savedEditText);
+    const names = new Set(rows.map(rowName));
+    const parkedRows = async () =>
+      (await storedRows(ours, document.id)).filter(
+        (row) => names.has(rowName(row)) && row.parked === true
+      );
+    await expect
+      .poll(async () => (await parkedRows()).length, {
+        message: `the rows ${builds.a}'s page typed on the lost edit, kept and marked parked`,
+      })
+      .toBeGreaterThanOrEqual(typed.length);
+    const parked = await parkedRows();
+    await ours.close();
+
+    // A tab's typing that a page of A then restores, which the document stores: the read-only
+    // prune's control below.
+    const storedTab = await typedOffline(context, document, stored);
+    await storedTab.page.close();
+    const restoring = await context.newPage();
+    await restoring.goto(document.path);
+    await expect(connectedDot(restoring)).toHaveText("connected");
+    await expect
+      .poll(async () => (await getArtifactText(document.id, { process: "a" })).markdown)
+      .toContain(stored.trim());
+    // The control of the count above: the restored rows the document now holds are stored
+    // updates it counts.
+    await expect
+      .poll(async () => Number(await storedUpdates()), {
+        message: "the document's stored updates, after a page of A restored the stored tab's rows",
+      })
+      .toBeGreaterThan(Number(heldFrom));
+    expect(
+      (await getArtifactText(document.id, { process: "a" })).markdown,
+      "the document, after the pages of A parked the rows typed on the lost edit"
+    ).not.toContain(typed.trim());
+
+    // The control of the restore: the parked rows in the older build's own key, which its page's
+    // writable admission drops as rows that park.
+    const restoredCopies = olderBuildCopies(document.id, parked, controlClients[0]);
+    await seedRows(restoring, restoredCopies);
+    await restoring.close();
     await pinContext(context, "b", "b");
     const older = await context.newPage();
     await older.goto(document.path);
-    await expect(documentEditor(older)).toContainText(savedEditText);
-    await expect(connectedDot(older)).toHaveText("connected");
+    await expect(documentEditor(older)).toContainText(stored.trim());
+    // The older page says it dropped rows that could not be applied: the control's copies.
+    await expect(connectedDot(older)).toContainText("connected");
     await expect
       .poll(() => missingRows(older, document.id, restoredCopies), {
-        message: `${builds.b}'s page restored and dropped the rows saved in its own key`,
+        message: `${builds.b}'s page restored the document and dropped the parked rows in its key`,
       })
       .toHaveLength(restoredCopies.length);
-    await expect
-      .poll(async () => (await getArtifactText(document.id, { process: "b" })).markdown)
-      .toContain(typed);
-    expect(
-      await missingRows(older, document.id, ours.rows),
-      `the rows ${builds.a}'s page saved, after ${builds.b}'s page restored the document`
-    ).toEqual([]);
-
-    // The control of the 404: the same updates in the older build's key once more, which its
-    // page's admission deletes when its server answers that the document is gone.
-    const deletedCopies = olderBuildCopies(document.id, ours.rows, controlClients[1]);
-    await seedRows(older, deletedCopies);
-    const answered = await admissionAnswered(older, document, () => older.reload());
-    expect(answered.code, `${builds.b}'s answer to the removed document's text`).toBe(
-      "404 ARTIFACT_NOT_FOUND"
+    await rowsStay(
+      older,
+      document.id,
+      parked,
+      `the rows ${builds.a}'s page parked, after ${builds.b}'s page restored the document`
     );
+
+    // The control of the prune: the stored tab's rows in the older build's own key, which the
+    // document now holds, so its page admitted read-only - the issue is closed - deletes them.
+    await changeIssueStatus(issue, { status: "done" }, { process: "a" });
+    const prunedCopies = olderBuildCopies(document.id, storedTab.rows, controlClients[1]);
+    await seedRows(older, prunedCopies);
+    await older.reload();
+    await expect(documentEditor(older)).toContainText(stored.trim());
     await expect
-      .poll(() => missingRows(older, document.id, deletedCopies), {
-        message: `${builds.b}'s page deleted the rows saved in its own key on the 404`,
+      .poll(() => missingRows(older, document.id, prunedCopies), {
+        message: `${builds.b}'s page admitted read-only pruned the rows in its key that change nothing`,
       })
-      .toHaveLength(deletedCopies.length);
-    expect(
-      await missingRows(older, document.id, ours.rows),
-      `the rows ${builds.a}'s page saved, after ${builds.b}'s page met the 404`
-    ).toEqual([]);
+      .toHaveLength(prunedCopies.length);
+    await rowsStay(
+      older,
+      document.id,
+      parked,
+      `the rows ${builds.a}'s page parked, after ${builds.b}'s page was admitted read-only`
+    );
 
     await pinContext(context, "a", "a");
     const panel = await openKeptEditsFromInbox(older, document.id);
-    await expect(panel.getByRole("heading", { name: "This document was removed" })).toBeVisible();
+    await expect(
+      panel.getByRole("heading", { name: "Saved edits that no longer fit this document" })
+    ).toBeVisible();
     await expect(keptEditEntry(panel, typed)).toBeVisible();
   } finally {
     await context.close();

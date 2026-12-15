@@ -113,6 +113,31 @@ export function olderBuildCopies(
   return rows.map(({ at, seq, update }) => ({ artifactId: id, at, clientId, seq, update }));
 }
 
+/** Deletes `rows` from the store of `page`'s origin, each by its exact key, as the person's
+ *  Discard of them would. */
+export async function deleteRows(page: Page, rows: readonly StoredEditRow[]): Promise<void> {
+  await page.evaluate(
+    async (keys) => {
+      const opened = Promise.withResolvers<IDBDatabase>();
+      const request = indexedDB.open("dispatch-pending-edits", 1);
+      request.onsuccess = () => opened.resolve(request.result);
+      request.onerror = () => opened.reject(request.error);
+      const database = await opened.promise;
+      try {
+        const transaction = database.transaction("edits", "readwrite");
+        for (const key of keys) transaction.objectStore("edits").delete(key);
+        const done = Promise.withResolvers<void>();
+        transaction.oncomplete = () => done.resolve();
+        transaction.onerror = () => done.reject(transaction.error);
+        await done.promise;
+      } finally {
+        database.close();
+      }
+    },
+    rows.map((row) => [row.artifactId, row.clientId, row.seq])
+  );
+}
+
 /** Which of `rows` the store of `page`'s origin no longer holds, by name. */
 export async function missingRows(
   page: Page,
@@ -152,15 +177,17 @@ export interface SavedEditDocument {
   readonly shows: string;
 }
 
-/** Opens `document` in a new tab of `context`, admitted writable and connected, and cuts its
- *  document socket and holds every reconnect. Answers the tab and a `type` that types `text` into
- *  it and answers once the browser's store holds a row of the tab's own for each character typed,
- *  with the rows the store did not hold just before the typing. A tab's writable admission
- *  restores every other tab's row it finds and sends it, so tabs whose rows must stay unsent each
- *  open before any of them types. */
+/** Opens `document` in a new tab of `context`, admitted writable and connected, runs `online` -
+ *  where the row has the tab take something over its socket first - and then cuts its document
+ *  socket and holds every reconnect. Answers the tab and a `type` that types `text` into it and
+ *  answers once the browser's store holds a row of the tab's own for each character typed, with
+ *  the rows the store did not hold just before the typing. A tab's writable admission restores
+ *  every other tab's row it finds and sends it, so tabs whose rows must stay unsent each open
+ *  before any of them types. */
 export async function openedOffline(
   context: BrowserContext,
-  document: SavedEditDocument
+  document: SavedEditDocument,
+  online: (page: Page) => Promise<void> = async () => {}
 ): Promise<{ page: Page; type: (text: string) => Promise<StoredEditRow[]> }> {
   const page = await context.newPage();
   const transport = await documentTransport(page);
@@ -168,6 +195,7 @@ export async function openedOffline(
   await expect(documentEditor(page)).toContainText(document.shows);
   await expect(connectedDot(page)).toHaveText("connected");
   await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
+  await online(page);
   transport.hold();
   await transport.sever();
   return {
