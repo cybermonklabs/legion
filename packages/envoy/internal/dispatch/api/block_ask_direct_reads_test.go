@@ -301,12 +301,20 @@ func TestAnAnswerToABlockAskReadsItsDocumentOnlyWhereItsStampReadsMath(t *testin
 		}
 		requireFlatTree(t, "the answer's chosen label", treeAt(t, handler, "/api/v1/asks/"+unread, "ask.answer.selected_trees.0"), label)
 
-		_, refused, _, _, _ := answer("Answer of a failing document", func(reads *askBlockReads) *atomic.Bool { return &reads.failing })
+		failed, refused, _, database, _ := answer("Answer of a failing document", func(reads *askBlockReads) *atomic.Bool { return &reads.failing })
 		switch {
 		case creating && (refused.Code != http.StatusServiceUnavailable || !strings.Contains(refused.Body.String(), "DOC_SERVICE_UNAVAILABLE")):
 			t.Fatalf("answer the block ask whose document's store fails: status=%d body=%s, want 503 DOC_SERVICE_UNAVAILABLE", refused.Code, refused.Body.String())
 		case !creating && refused.Code != http.StatusOK:
 			t.Fatalf("answer the block ask on the ordinary build beside a failing document service: status=%d body=%s, want the answer taken", refused.Code, refused.Body.String())
+		}
+		var state string
+		var holdsAnswer bool
+		if err := database.Pool.QueryRow(context.Background(), `select state, answer is not null from asks where id = $1::uuid`, failed).Scan(&state, &holdsAnswer); err != nil {
+			t.Fatalf("read the ask after its answer: %v", err)
+		}
+		if creating && (state != "open" || holdsAnswer) {
+			t.Fatalf("the refused answer left the ask %s, answered: %t, want it open with no answer", state, holdsAnswer)
 		}
 	})
 }
@@ -324,7 +332,7 @@ func TestAnEditOfABlockAskReadsItsDocumentOnlyWhereItsStampReadsMath(t *testing.
 		if creating {
 			question = "Ship x^2 now?"
 		}
-		handler, _, served := blockAskServer(t)
+		handler, database, served := blockAskServer(t)
 		_, ask := seedBlockAsk(t, handler, "Edited sources", "ship", ":::ask{#ship urgency=\"med\"}\nShip $x^2$ now?\n\n- Yes\n- No\n:::\n", question)
 		reads := &askBlockReads{API: served.deps.Docs}
 		served.deps.Docs = reads
@@ -353,6 +361,17 @@ func TestAnEditOfABlockAskReadsItsDocumentOnlyWhereItsStampReadsMath(t *testing.
 			t.Fatalf("edit the block ask whose document's store fails: status=%d body=%s, want 503 DOC_SERVICE_UNAVAILABLE", refused.Code, refused.Body)
 		case !creating && refused.Code != http.StatusOK:
 			t.Fatalf("edit the block ask on the ordinary build beside a failing document service: status=%d body=%s, want the edit made", refused.Code, refused.Body)
+		}
+		want := "Ship it next week?"
+		if creating {
+			want = "Ship it tomorrow?"
+		}
+		var stored string
+		if err := database.Pool.QueryRow(context.Background(), `select question from asks where id = $1::uuid`, ask).Scan(&stored); err != nil {
+			t.Fatalf("read the ask's question after its edits: %v", err)
+		}
+		if stored != want {
+			t.Fatalf("the ask's question is %q after its edits, want %q", stored, want)
 		}
 	})
 }

@@ -3,8 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -46,7 +44,7 @@ func (d *heldDocumentReads) AskRenderings(ctx context.Context, artifactID string
 		return d.API.AskRenderings(ctx, artifactID, blockIDs)
 	}
 	deadline, bounded := ctx.Deadline()
-	read := heldDocumentRead{began: time.Now(), deadline: deadline, bounded: bounded, noRecoveryWait: marksWithoutRecoveryWait(ctx)}
+	read := heldDocumentRead{began: time.Now(), deadline: deadline, bounded: bounded, noRecoveryWait: !docs.WaitsForRoomRecovery(ctx)}
 	d.mu.Lock()
 	d.seen = append(d.seen, read)
 	d.mu.Unlock()
@@ -59,15 +57,6 @@ func (d *heldDocumentReads) reads() []heldDocumentRead {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]heldDocumentRead(nil), d.seen...)
-}
-
-// marksWithoutRecoveryWait reports whether ctx carries the mark docs.WithoutRecoveryWait sets.
-// docs gives no reader of that mark, so this looks for it in the description the context package
-// writes of ctx, which names each value by its key's type, as that package describes the mark
-// set on an empty context.
-func marksWithoutRecoveryWait(ctx context.Context) bool {
-	mark := strings.TrimPrefix(fmt.Sprint(docs.WithoutRecoveryWait(context.Background())), fmt.Sprint(context.Background()))
-	return mark != "" && strings.Contains(fmt.Sprint(ctx), mark)
 }
 
 // A live frame's read of a block ask's document - the relay's and a subscription's replay's, each
@@ -100,8 +89,8 @@ func TestALiveFramesDocumentReadEndsAtTheRelaysOwnBound(t *testing.T) {
 		served.deps.Docs = documents
 
 		ctx := t.Context()
-		if _, bounded := ctx.Deadline(); bounded || marksWithoutRecoveryWait(ctx) {
-			t.Fatalf("the frame's own context has a deadline (%t) or waits for no room's recovery (%t), want neither, as the relay's", bounded, marksWithoutRecoveryWait(ctx))
+		if _, bounded := ctx.Deadline(); bounded || !docs.WaitsForRoomRecovery(ctx) {
+			t.Fatalf("the frame's own context has a deadline (%t) or waits for no room's recovery (%t), want neither, as the relay's", bounded, !docs.WaitsForRoomRecovery(ctx))
 		}
 		reader := served.liveEventTrees(ctx)
 		type encoded struct {

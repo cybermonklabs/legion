@@ -232,9 +232,11 @@ func (a *shapedAsk) shape(reader *displayTreeReader) {
 	}
 	if a.InBlock() {
 		document := a.BlockArtifactID
-		if a.BlockReadsMath != nil && !*a.BlockReadsMath {
+		if !blockMayReadMath(a.Ask) && !pmdoc.WritesMath(nil) {
 			// The stamp read beside the ask says its document reads no math, so every text draws
-			// from its row (readAskRenderings), with no read of the stamp again.
+			// from its row (readAskRenderings), with no read of the stamp again. That stamp was
+			// read before the write this ask's response follows, which on a build that creates
+			// math stamps the new version math, so there the document is read as it stands.
 			document = nil
 		}
 		reader.blockAskFields(document, *a.BlockID, &a.QuestionTree, a.Question, a.Options)
@@ -307,9 +309,9 @@ func askOptionReads(options []model.AskOption) []askOptionRead {
 }
 
 // newShapedAsk is one ask shaped for a response of its own: a write's answer, which reads its
-// texts where they stand, as main's does, and reads no table and stores none (sourcedDisplayTrees),
-// beside the chosen-label renderings and the block's question and option lines the write has
-// committed. A read of several asks shapes them through shapedAsks, over the request's own reader.
+// texts where they stand, as main's does, and reads no display-tree cache row and stores none
+// (sourcedDisplayTrees), beside the chosen-label renderings and the block's question and option
+// lines the write has committed. A read of several asks shapes them through shapedAsks, over the request's own reader.
 func (s *server) newShapedAsk(ctx context.Context, ask model.Ask, trees bool) (shapedAsk, error) {
 	read := shapedAsk{Ask: ask}
 	if err := s.shapeSourced(ctx, trees, read.shape); err != nil {

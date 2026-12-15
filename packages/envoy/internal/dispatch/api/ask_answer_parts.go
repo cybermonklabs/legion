@@ -81,7 +81,7 @@ func (r *displayTreeReader) resolveAnswerParts() error {
 	}
 	answers, sources, err := r.readAnswerPartSources()
 	if err != nil {
-		if !r.drawsFromRows(err) {
+		if !r.drawsFromRows() {
 			return err
 		}
 		slog.Warn("dispatch: read the answers of the block asks whose answer part a read copies failed; drawing each copy from its row",

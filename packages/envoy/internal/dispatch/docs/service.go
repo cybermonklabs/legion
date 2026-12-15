@@ -3994,7 +3994,7 @@ func (s *Service) awaitRoomRecovery(ctx context.Context, room string) error {
 			"room", room, "error", LoggedError(failure))
 		return fmt.Errorf("%w: %w", ErrServiceUnavailable, failure)
 	}
-	if ctx.Value(withoutRecoveryWait{}) != nil {
+	if !WaitsForRoomRecovery(ctx) {
 		// The caller logs what it went without, which says more than the room alone.
 		return fmt.Errorf("%w: %w", ErrServiceUnavailable, failure)
 	}
@@ -4011,11 +4011,17 @@ type withoutRecoveryWait struct{}
 // WithoutRecoveryWait marks ctx so that a document read under it fails with ErrServiceUnavailable
 // on a failed room instead of waiting for the room's eviction, as an operation inside a
 // transaction does (awaitRoomRecovery). It is for a read whose answer only decorates the response
-// it is part of - a comment's or ask's anchor_block - since the eviction compacts under the
-// document's advisory lock, which any transaction can hold, and a request's context carries no
-// deadline to end the wait.
+// it is part of - a comment's or ask's anchor_block, a live frame's block ask texts - since the
+// eviction compacts under the document's advisory lock, which any transaction can hold, and a
+// request's context carries no deadline to end the wait.
 func WithoutRecoveryWait(ctx context.Context) context.Context {
 	return context.WithValue(ctx, withoutRecoveryWait{}, true)
+}
+
+// WaitsForRoomRecovery reports whether a document read under ctx waits for a failed room's
+// eviction (awaitRoomRecovery) rather than failing at once, as WithoutRecoveryWait marks it to.
+func WaitsForRoomRecovery(ctx context.Context) bool {
+	return ctx.Value(withoutRecoveryWait{}) == nil
 }
 
 // queryFrom returns the caller's transaction when it is inside one. A document read made while

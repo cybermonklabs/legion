@@ -101,9 +101,10 @@ func TestAnAnswerPartsLabelThatAnExcerptCutsDrawsItsDollarsAsText(t *testing.T) 
 	})
 }
 
-// An answer that stored no rendering of its chosen labels - one given before the renderings were
-// stored, or whose row is gone - draws each label in its answer part as the flat text it is a copy
-// of. So on a build that creates math the part of an answer that chose `Pick \$n\$` with the words
+// An answer that stored no rendering of its chosen labels - an answer whose labels hold no formula,
+// as here even where its document reads math, one given before the renderings were stored, or one
+// whose row is gone - draws each label in its answer part as the flat text it is a copy of. So on a
+// build that creates math the part of an answer that chose `Pick \$n\$` with the words
 // `Use $x$` draws the label's `$n$` as the characters it holds beside the words' formula, as the
 // answer part draws with the rendering stored (answeredPartTrees), and on the ordinary build the
 // one reading of the whole part.
@@ -118,8 +119,12 @@ func TestAnAnswerPartsLabelWithNoStoredRenderingDrawsItsDollarsAsText(t *testing
 		if len(answers) != 1 {
 			t.Fatalf("the answered block ask holds the answer parts %v, want one", answers)
 		}
-		if _, err := database.Pool.Exec(t.Context(), `delete from ask_chosen_label_sources where ask_id = $1`, ask); err != nil {
-			t.Fatalf("delete the answer's stored label renderings: %v", err)
+		var stored int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from ask_chosen_label_sources where ask_id = $1`, ask).Scan(&stored); err != nil {
+			t.Fatalf("count the answer's stored label renderings: %v", err)
+		}
+		if stored != 0 {
+			t.Fatalf("the answer whose label holds no formula stored %d rendering(s) of it, want none", stored)
 		}
 		part := refs.BlockRef("dispatch://"+issue.Key+"/ask/"+ask, answers[0])
 		requireAnswerPartTree(t, "the part's text", treeAt(t, handler, "/api/v1/references?"+url.Values{"to": {part}}.Encode(), "node.text_tree"), creating)

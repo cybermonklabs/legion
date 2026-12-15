@@ -85,8 +85,10 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // since (commentListAnswer).
 //
 // A list or a page that drew a copy of a block ask's text as the flat text it is, after a read of
-// that copy's sources failed (displayTreeReader.degradedAnswer), is kept by no one and goes out
-// with no ETag, so neither this server nor a client holds it for a later read (withoutValidator).
+// that copy's sources failed (displayTreeReader.degradedAnswer), goes out with no ETag and its
+// bytes are kept under no key, so no client and no kept answer serves it to a later read
+// (withoutValidator). The comment list itself may be kept, since every later read draws each kept
+// row's copy of a block ask's text again (updateCommentList).
 //
 // A list at a cut is read whole every time, as a page of the feed at a cut is (listIssueEvents):
 // it reads no basis (readCommentListBasis), whose counters keep no history, and nothing kept, and

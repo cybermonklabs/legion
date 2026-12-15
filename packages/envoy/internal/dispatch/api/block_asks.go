@@ -193,7 +193,7 @@ func (r *displayTreeReader) readAskRenderings() (map[string]map[string]docs.AskB
 	if len(unknown) > 0 {
 		stamped, err := r.readMathDocuments(unknown)
 		if err != nil {
-			if !r.drawsFromRows(err) {
+			if !r.drawsFromRows() {
 				return nil, err
 			}
 			slog.Warn("dispatch: read which documents of a read's block asks read math failed; drawing their asks from their rows",
@@ -209,7 +209,7 @@ func (r *displayTreeReader) readAskRenderings() (map[string]map[string]docs.AskB
 		}
 		byBlock, err := r.readDocumentAsks(artifactID, blockIDs)
 		if err != nil {
-			if !r.drawsFromRows(err) {
+			if !r.drawsFromRows() {
 				return nil, err
 			}
 			if !errors.Is(err, docs.ErrAskBlocksNotRead) {
@@ -327,7 +327,7 @@ func (r *displayTreeReader) resolveAskQuestions() error {
 	}
 	blocks, err := r.readBlockAskPlaces()
 	if err != nil {
-		if !r.drawsFromRows(err) {
+		if !r.drawsFromRows() {
 			return err
 		}
 		slog.Warn("dispatch: read the block asks whose question a read copies failed; drawing each from its row",
@@ -402,15 +402,6 @@ func readApart(ctx context.Context, q queryer, read func(queryer) error) error {
 		return err
 	}
 	return savepoint.Commit(detached)
-}
-
-// documentReadsMath is documentReadsMathSQL of the document artifactID, read on q (readApart).
-func documentReadsMath(ctx context.Context, q queryer, artifactID string) (bool, error) {
-	var readsMath bool
-	err := readApart(ctx, q, func(q queryer) error {
-		return q.QueryRow(ctx, `select `+documentReadsMathSQL("$1::uuid"), artifactID).Scan(&readsMath)
-	})
-	return readsMath, err
 }
 
 // blockDocumentReadsMathSQL is documentReadsMathSQL of the document the block ask of asks row ask

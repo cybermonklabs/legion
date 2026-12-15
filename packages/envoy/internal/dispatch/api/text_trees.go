@@ -172,12 +172,12 @@ type displayTreeReader struct {
 // drawsFromRows reports whether a failed read of the sources a block ask's texts draw from - which
 // asks are block asks, their documents' stamps and blocks, their answers and the label renderings
 // those stored - lets each text draw from its row, as main draws it, and marks the read degraded
-// where it does. The failure's own error decides nothing, so it is not read: only the end of the
-// reader's own context fails the read, since nobody reads that answer. Every other error draws the
-// rows, a context's error among them: a live event's document read ends at a bound of its own
-// (liveEventTrees), and a failed room's cause can carry another request's cancellation, and
-// neither says that this reader's request ended.
-func (r *displayTreeReader) drawsFromRows(error) bool {
+// where it does. Only the end of the reader's own context fails the read, since nobody reads that
+// answer, so the failure's own error decides nothing: a context's error among them draws the rows,
+// since a live event's document read ends at a bound of its own (liveEventTrees) and a failed
+// room's cause can carry another request's cancellation, and neither says that this reader's
+// request ended.
+func (r *displayTreeReader) drawsFromRows() bool {
 	if r.ctx.Err() != nil {
 		return false
 	}
@@ -257,7 +257,8 @@ func (s *server) liveEventTrees(ctx context.Context) *displayTreeReader {
 // resident or cached document answers in milliseconds, and a cold fold that a read gives up on runs
 // on for the document's next read (docs' coldRead). So the bound costs a slow document's event only
 // its formulas, which it then draws from its asks' rows, and holds live delivery a few seconds at
-// most for each such event.
+// most for each such document an event's asks are in, since its documents are read one after
+// another (readAskRenderings).
 const liveDocumentReadTimeout = 3 * time.Second
 
 // builtDisplayTrees is the reader of an answer whose texts are read where they stand: a write's

@@ -77,12 +77,12 @@ func (f *fakeDispatch) EventsAfter(_ context.Context, key string, after int64) (
 	return f.events, nil
 }
 
-func (f *fakeDispatch) DocumentVersion(_ context.Context, id string, version int) (string, error) {
+func (f *fakeDispatch) DocumentVersion(_ context.Context, id string, version int) (string, *int, error) {
 	markdown, ok := f.closeWait[version]
 	if id != closeWaitID || !ok {
-		return "", &dispatch.Error{Status: 404, Code: "NOT_FOUND", Message: fmt.Sprintf("no version %d of %s", version, id)}
+		return "", nil, &dispatch.Error{Status: 404, Code: "NOT_FOUND", Message: fmt.Sprintf("no version %d of %s", version, id)}
 	}
-	return markdown, nil
+	return markdown, nil, nil
 }
 
 func (f *fakeDispatch) ArtifactChanges(_ context.Context, id string, from, to int) (dispatch.ArtifactChanges, error) {

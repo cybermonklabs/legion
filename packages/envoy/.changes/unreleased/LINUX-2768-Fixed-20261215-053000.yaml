@@ -16,19 +16,19 @@ body: |-
   keeps the formulas of the question and options it replaced for the ask's edit history. Every
   read of a block ask, an answer's labels and an edit's previous wording read its document only
   where the document's newest version is stamped to read math, so data main wrote reads no
-  document; a document read that fails for any reason but an ended request (a store or room
-  error, a history that does not load, an element only a newer build knows, a fold that panics
-  or runs past its time) gives the reads the rows' texts instead of failing them, as does a
+  document; a read's document read that fails for any reason but its own ended request (a store
+  or room error, a history that does not load, an element only a newer build knows, a fold that
+  panics or runs past its time) gives the read the rows' texts instead of failing it, as does a
   failed read of an answer's stored label renderings, which draws each label as its own text, or
   of a quoted answer part's answer, which matches the quote as main does, and an answer drawn so
   is neither kept nor validated by its basis; the live relay and its replay read such a document
-  without waiting for a failed room's recovery and under a short timeout of their own, so one
-  document cannot hold up live delivery; an answer or an edit of a block ask whose document is
-  stamped to read math fails under that document's store or room error, a plain ask's chosen
-  label whose render fails stores its plain text, and an answer whose chosen labels all draw as
-  their own text stores no rendering of them, so an answer, an edit and their responses on data
-  main wrote make main's statements; a cold read of a stored state it cannot render folds that
-  state once.
+  without waiting for a failed room's recovery and under a short timeout of their own for each
+  document read, so a slow document holds up live delivery a few seconds at most; an answer or
+  an edit of a block ask whose document is stamped to read math fails under that document's
+  store or room error, a plain ask's chosen label whose render fails stores its plain text, and
+  an answer whose chosen labels all draw as their own text stores no rendering of them, so an
+  answer, an edit and their responses on data main wrote make main's statements; a cold read of
+  a stored state it cannot render folds that state once.
 time: 2026-12-15T05:30:00Z
 custom:
     Issue: LINUX-2768

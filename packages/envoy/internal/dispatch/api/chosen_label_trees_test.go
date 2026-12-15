@@ -964,7 +964,7 @@ func TestAnAnswerWithNoStoredRenderingReadsItsLabelsOwnText(t *testing.T) {
 // An option's label and description each draw from the document's line only where that text
 // itself holds a formula, on either build: a formula in one never draws the other's marks and
 // links. So an answer that chose the label `**Wait** [here](…)`, beside the description `costs $b$`,
-// stores and draws its chosen label as the plain text `Wait here`.
+// draws its chosen label as the plain text `Wait here`.
 func TestAnOptionsLabelAndDescriptionDrawApart(t *testing.T) {
 	// Not parallel: seedMathBlockAsk and CreateStagedForTest change the process-wide creation policy.
 	for _, creating := range []bool{false, true} {

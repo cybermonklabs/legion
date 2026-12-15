@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 	"sort"
@@ -710,35 +709,25 @@ func (wording askWording) applyTo(ask model.Ask) model.Ask {
 	return ask
 }
 
-// blockReadsMath is whether the newest version of artifactID, the document of the block ask ask,
-// reads math by its stamp: the stamp read beside the ask where its read took it
-// (model.Ask.BlockReadsMath), else read on q apart from its transaction (documentReadsMath).
-func blockReadsMath(ctx context.Context, q queryer, ask model.Ask, artifactID string) (bool, error) {
-	if ask.BlockReadsMath != nil {
-		return *ask.BlockReadsMath, nil
-	}
-	return documentReadsMath(ctx, q, artifactID)
+// blockMayReadMath reports whether the document of the block ask ask may read math: unless the
+// stamp its transition read beside it (model.Ask.BlockReadsMath, which every transition read
+// takes) says that the document's newest version reads none. Only such a document can give a
+// write's texts or labels a formula.
+func blockMayReadMath(ask model.Ask) bool {
+	return ask.BlockReadsMath == nil || *ask.BlockReadsMath
 }
 
 // editPreviousSources is what the block of ask, a block ask whose document is artifactID, holds of
 // an edit's previous wording (docs.AskBlockRendering.EditSources), read before the block is
-// written. Only a document whose newest version reads math by its stamp can hold a previous text
-// with a formula, so only such a document is read: the stamp read beside the ask
-// (model.Ask.BlockReadsMath), else read on tx apart from it (documentReadsMath). A document that
-// does not, one whose stamp cannot be read, logged, and one the document service did not read give
-// none, so data main wrote reads no document and the edit is refused for no read main does not
-// make. The document is read on the edit's transaction, so a store or room failure of that read is
-// returned: the edit fails under that name rather than later, as a transaction a failed statement
-// aborted.
-func (s *server) editPreviousSources(ctx context.Context, tx pgx.Tx, ask model.Ask, artifactID string, previous model.AskEditPrevious) (*model.AskEditSources, error) {
+// written. Only a document that may read math by its stamp can hold a previous text with a
+// formula, so only such a document is read (blockMayReadMath); a document that does not, and one
+// the document service did not read, give none, so data main wrote reads no document and the edit
+// is refused for no read main does not make. The document is read on the edit's transaction, so a
+// store or room failure of that read is returned: the edit fails under that name rather than
+// later, as a transaction a failed statement aborted.
+func (s *server) editPreviousSources(ctx context.Context, ask model.Ask, artifactID string, previous model.AskEditPrevious) (*model.AskEditSources, error) {
 	blockID := *ask.BlockID
-	readsMath, err := blockReadsMath(ctx, tx, ask, artifactID)
-	if err != nil {
-		slog.Warn("dispatch: read whether an edited block ask's document reads math failed; the edit keeps no previous source",
-			"artifact_id", artifactID, "error", err)
-		return nil, nil
-	}
-	if !readsMath {
+	if !blockMayReadMath(ask) {
 		return nil, nil
 	}
 	renderings, err := s.deps.Docs.AskRenderings(ctx, artifactID, []string{blockID})
@@ -784,7 +773,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		if err != nil {
 			return model.Ask{}, previous, nil, err
 		}
-		if previousSources, err = s.editPreviousSources(ctx, tx, ask, blockArtifact, previous); err != nil {
+		if previousSources, err = s.editPreviousSources(ctx, ask, blockArtifact, previous); err != nil {
 			return model.Ask{}, previous, nil, err
 		}
 		// The block holds the question and the options as text, written as text or, for a

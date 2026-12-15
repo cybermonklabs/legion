@@ -211,8 +211,8 @@ func listedReplyTrees(t *testing.T, handler http.Handler, issue string, replies 
 // reply, as a read of the reply does and in the issue's comment list - draws as the flat text it
 // is a copy of where a read of its sources fails, the ask's document or its answer's stored label
 // renderings, and the failure is logged: the read answers, and every other text keeps its tree.
-// The comment list drawn so goes out with no validator and is kept by no one, so once the sources
-// answer again the next read draws each copy from them. A read of the document that fails because
+// The comment list drawn so goes out with no validator and its bytes are kept under no key, so
+// once the sources answer again the next read draws each copy from them. A read of the document that fails because
 // its request ended fails the read instead. On the ordinary build the document is never read for a
 // copy (its stamp reads no math), so only the answer's failure is logged.
 func TestACopyOfABlockAsksTextDrawsAsItsFlatTextWhereItsSourcesFail(t *testing.T) {

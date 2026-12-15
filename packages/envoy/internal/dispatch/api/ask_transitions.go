@@ -374,7 +374,7 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		if err != nil {
 			return model.Ask{}, err
 		}
-		if err := s.queueChosenLabelSources(ctx, tx, ledger, answered); err != nil {
+		if err := s.queueChosenLabelSources(ctx, ledger, answered); err != nil {
 			return model.Ask{}, err
 		}
 		return answered, nil

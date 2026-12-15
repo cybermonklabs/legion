@@ -52,16 +52,19 @@ func chosenKey(askID string, answer model.AskAnswer) chosenAnswerKey {
 }
 
 // queueChosenLabelSources stores, in the answer's own transaction, the rendering of each label the
-// answer chose. A block ask's label takes the first option of its document that carries it, and
-// keeps that option's native Markdown only where the label holds a formula; every other block ask
-// label - one that holds no formula, or that the document no longer carries, or whose block is
-// missing or cannot be read, or whose document does not read math or was not read
-// (answeredBlockOptions) - stores the plain label with no math grammar. The answer is validated
-// against the ask row before this runs, so no state of the document refuses it; only a store or
-// room failure of a document stamped to read math fails it, under its own name. Any other ask's
-// label stores its own text, rendered as its writer writes it, and its plain text with no math
-// grammar where that render fails, a render main does not make.
-func (s *server) queueChosenLabelSources(ctx context.Context, q queryer, ledger *docs.Ledger, ask model.Ask) error {
+// answer chose, where any of them may read otherwise than its own text; an answer whose labels all
+// draw as their own text stores none. A block ask's label takes the first option of its document
+// that carries it, and keeps that option's native Markdown only where the label holds a formula;
+// beside such a label every other block ask label - one that holds no formula, or that the
+// document no longer carries, or whose block is missing - stores the plain label with no math
+// grammar, and a document that may read no math or was not read (answeredBlockOptions) gives no
+// label a formula. The answer is validated against the ask row before this runs, so no state of
+// the document refuses it; only a store or room failure of a document stamped to read math fails
+// it, under its own name. Any other ask's labels are stored where one holds a `$` or the word math
+// (labelMayReadMath): that label rendered as its writer writes it, and its plain text with no math
+// grammar where that render fails, a render main does not make, and every other label its own
+// text.
+func (s *server) queueChosenLabelSources(ctx context.Context, ledger *docs.Ledger, ask model.Ask) error {
 	if ask.Answer == nil || len(ask.Answer.Selected) == 0 {
 		return nil
 	}
@@ -69,7 +72,7 @@ func (s *server) queueChosenLabelSources(ctx context.Context, q queryer, ledger 
 	var options []docs.AskOptionRendering
 	if native {
 		var err error
-		if options, err = s.answeredBlockOptions(ctx, q, ask); err != nil {
+		if options, err = s.answeredBlockOptions(ctx, ask); err != nil {
 			return err
 		}
 	}
@@ -97,9 +100,9 @@ func (s *server) queueChosenLabelSources(ctx context.Context, q queryer, ledger 
 		sources[index] = source
 	}
 	// An answer whose every label is plain - a block ask's whose option holds no formula, any
-	// other ask's that reads alike in either grammar - stores nothing: each label then reads as
-	// its own text, which draws what such a snapshot would (labelRead), so the answer makes
-	// main's statements.
+	// other ask's that holds no `$` and not the word math (labelMayReadMath) - stores nothing:
+	// each label then reads as its own text, which draws what such a snapshot would (labelRead),
+	// so the answer makes main's statements.
 	if !snapshot {
 		return nil
 	}
@@ -116,23 +119,16 @@ func (s *server) queueChosenLabelSources(ctx context.Context, q queryer, ledger 
 }
 
 // answeredBlockOptions is the options of the block of ask, an answered block ask, that its labels
-// take their renderings from: none where its document's newest version does not read math by its
-// stamp, which holds no formula a label can take - the stamp read beside the ask, else read on q,
-// the answer's own transaction, apart from it (blockReadsMath) - none where the stamp cannot be
-// read, logged, and none where the document service did not read the document
-// (docs.ErrAskBlocksNotRead), so data main wrote reads no document and the answer is refused for
-// no read main does not make. The document is read on the answer's transaction, so a store or room
-// failure of that read is returned: the answer fails under that name rather than later, as a
-// transaction a failed statement aborted.
-func (s *server) answeredBlockOptions(ctx context.Context, q queryer, ask model.Ask) ([]docs.AskOptionRendering, error) {
+// take their renderings from: none where the stamp its transition read beside it says that its
+// document's newest version reads no math (blockMayReadMath), which holds no formula a label can
+// take, and none where the document service did not read the document (docs.ErrAskBlocksNotRead),
+// so data main wrote reads no document and the answer is refused for no read main does not make.
+// The document is read on the answer's transaction, so a store or room failure of that read is
+// returned: the answer fails under that name rather than later, as a transaction a failed
+// statement aborted.
+func (s *server) answeredBlockOptions(ctx context.Context, ask model.Ask) ([]docs.AskOptionRendering, error) {
 	artifactID, blockID := *ask.BlockArtifactID, *ask.BlockID
-	readsMath, err := blockReadsMath(ctx, q, ask, artifactID)
-	if err != nil {
-		slog.Warn("dispatch: read whether an answered block ask's document reads math failed; its labels store their plain text",
-			"artifact_id", artifactID, "error", err)
-		return nil, nil
-	}
-	if !readsMath {
+	if !blockMayReadMath(ask) {
 		return nil, nil
 	}
 	renderings, err := s.deps.Docs.AskRenderings(ctx, artifactID, []string{blockID})
@@ -238,7 +234,7 @@ func chosenLabelSourcesOf(ctx context.Context, q queryer, askID string, answer m
 func (r *displayTreeReader) readChosenSources() (map[chosenAnswerKey][]chosenLabelSource, error) {
 	sources, err := r.readChosenSourcesOf(r.chosen)
 	if err != nil {
-		if !r.drawsFromRows(err) {
+		if !r.drawsFromRows() {
 			return nil, err
 		}
 		slog.Warn("dispatch: read the stored renderings of a read's chosen labels failed; drawing each label as its own text",

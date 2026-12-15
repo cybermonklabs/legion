@@ -115,7 +115,7 @@ func (s *server) drawBlockAskSnippets(ctx context.Context, results []displaymode
 	sources := &displayTreeReader{sources: s, ctx: ctx}
 	read, err := s.readBlockAskPieces(ctx, ids)
 	if err != nil {
-		if !sources.drawsFromRows(err) {
+		if !sources.drawsFromRows() {
 			return err
 		}
 		slog.Warn("dispatch: read the pieces of a search's block asks failed; each keeps the one read of its cut",
