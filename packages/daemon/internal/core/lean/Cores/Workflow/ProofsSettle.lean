@@ -255,6 +255,26 @@ theorem same_owe (a : Stepping) (k : EffectKind) (o : Owe) : Same a (owe a k o) 
   rw [owe_eq]
   exact ⟨rfl, rfl, rfl, _, rfl⟩
 
+set_option maxHeartbeats 1000000 in
+theorem frame_takeMerge (st : Stepping) (t : Task) (line : LineStep) (claim : String) (n : Notice)
+    (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) :
+    Frame j st (takeMerge st t line claim n) := by
+  have hf : (taskIndex st.s.tasks t.id).2 = true := by rw [hti]
+  have hid := taskIndex_found hf
+  rw [hti] at hid
+  let base : Stepping := { st with
+    s.mergerOwed := (entryRun st.s.runs t.id t.«at» line.role).2 &&
+      (entryRun st.s.runs t.id t.«at» line.role).1.given }
+  have hb : Same st base := ⟨rfl, rfl, rfl, [], by simp [base]⟩
+  have hx : (base.s.tasks.getD j default).id = t.id := hid
+  have hF := (hb.whole.frame j).trans (frame_set base j { t with state := TaskVerifying } hx)
+  unfold takeMerge
+  dsimp only [Id.run, pure, bind]
+  rw [hti]
+  change Frame j st (emit (tellEnded { base with
+    s.tasks := putTask base.s.tasks j ({ t with state := TaskVerifying }) } n) _).2
+  exact (hF.same (same_tellEnded _ _)).same (same_emit _ _)
+
 theorem same_queue (st : Stepping) (s : State) (T : Task) : Same st (queueAttestationRead st s T) := by
   unfold queueAttestationRead
   dsimp only
@@ -593,6 +613,7 @@ theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
     | exact frame_set _ _ _ hid
     | exact Frame.refl _ _
 
+set_option maxHeartbeats 1000000 in
 theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
     (hf : (taskIndex st.s.tasks t.id).2 = true) (hN : (st.s.tasks.map (·.id)).Nodup) :
     Frame (taskIndex st.s.tasks t.id).1 st (enter st t mb c reason n) := by
@@ -613,24 +634,23 @@ theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
       exact taskIndex_bound hf
     have hn : (st'.s.tasks.map (·.id)).Nodup := by rw [hH.1.2.2.1]; exact hN
     have hti : taskIndex st'.s.tasks t.id = ((taskIndex st.s.tasks t.id).1, true) := by
-      rw [← hj]
-      exact taskIndex_nodup hn hl
-    split
-    · exact hH.same ((show Same st' _ from ⟨rfl, rfl, rfl, [], by simp⟩).trans (same_tellEnded _ _))
-    split
-    · rw [hti]
-      exact (hH.trans (frame_set _ _ _ hj)).same ((same_emit _ _).trans (same_tellEnded _ _))
-    · split
-      all_goals
-        repeat' split
-        all_goals first
-          | (unfold takeMerge; dsimp only [Id.run, pure, bind]
-             simp only [mootOwed_tasks, hti]
-             refine Frame.same (Frame.same ?_ (same_tellEnded _ _)) (same_emit _ _)
-             refine Frame.trans ?_ (frame_set _ _ _ ?_)
-             · refine Frame.same hH ?_; repeat' same_step
-             · simpa only [mootOwed_tasks] using hj)
-          | (refine Frame.same hH ?_; repeat' same_step)
+      simpa only [hj] using taskIndex_nodup hn hl
+    by_cases haccept : ((stepAt t t.«at»).1.phase == Accepting) = true
+    · rw [ite_eq_left haccept]
+      exact hH.same ((show Same st' _ from ⟨rfl, rfl, rfl, [], by simp⟩).trans (same_tellEnded _ _))
+    · rw [ite_eq_right haccept]
+      by_cases hbusy : agentBusy st'.s t (stepAt t t.«at»).1 (claimOf st'.s t t.«at») = true
+      · rw [ite_eq_left hbusy, hti]
+        exact (hH.trans (frame_set st' _ { t with wait := WaitAgent } hj)).same ((same_emit _ _).trans (same_tellEnded _ _))
+      · rw [ite_eq_right hbusy]
+        split
+        all_goals
+          repeat' split
+          all_goals first
+            | (refine Frame.trans ?_ (frame_takeMerge _ _ _ _ _ _ ?_)
+               · refine Frame.same hH ?_; repeat' same_step
+               · simpa only [mootOwed_tasks] using hti)
+            | (refine Frame.same hH ?_; repeat' same_step)
   · exact hH
 
 /-! ### `moveOn` and `rejoinAttester` move the task at their index only -/
@@ -671,13 +691,15 @@ theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : S
         (same_tellEnded _ n))
       exact ⟨(end_frame hX w).1, Or.inr (end_frame hX w).2⟩
     · split
-      · unfold stopLost
+      · have hY := hF.trans (frame_set st1 j { T with
+            state := TaskStopped
+            stoppedReason := (stepAt T (T.«at» + 1)).1.lost } (by rw [hT]))
+        have hX := hY.same (same_mootOwed _ (fun o => o.task == T.id) Core.TaskStopped)
+        unfold stopLost
         dsimp only [Id.run, pure, bind]
-        refine ⟨(end_frame ?_ w).1, Or.inr (end_frame ?_ w).2⟩
-        all_goals
-          refine Frame.same (Frame.same ?_ (same_emit _ _)) (same_emit _ _)
-          exact (hF.trans (frame_set st1 j { T with state := TaskStopped,
-            stoppedReason := (stepAt T (T.«at» + 1)).1.lost } (by rw [hT]))).same (same_mootOwed _ _ _)
+        rw [hT]
+        exact ⟨(end_frame ((hX.same (same_emit _ _)).same (same_emit _ _)) w).1,
+          Or.inr (end_frame ((hX.same (same_emit _ _)).same (same_emit _ _)) w).2⟩
       · have hY := hF.trans (frame_set st1 j { T with «at» := T.«at» + 1 } (by rw [hT]))
         have hN2 : ((putTask st1.s.tasks j { T with «at» := T.«at» + 1 }).map (·.id)).Nodup := by
           rw [putTask, map_id_set (by rw [hT])]; exact hN1
@@ -693,7 +715,8 @@ theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : S
         rw [hti] at hE
         have hX := hY.trans hE
         exact ⟨(end_frame hX w).1, Or.inr (end_frame hX w).2⟩
-  · split
+  · simp only [↓reduceIte]
+    split
     · exact ⟨hF.same (same_emit _ _), Or.inr (end_frame hF w).2⟩
     · exact ⟨hF, Or.inl (hH rfl hj)⟩
 

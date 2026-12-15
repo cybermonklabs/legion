@@ -59,10 +59,10 @@ type WorkflowEffect struct {
 //   - The runner gives the table only point events, carried notices and restarts: an obligation is
 //     opened, closed or withdrawn only by its core's effect, and its owner is checked only after its
 //     core's step. Every effect of the table is an effect of the step, but AtWorkPoint.
-//   - At the work point of an obligation the workflow core opened (kind step or notice, its subject
-//     the issue's key and "/"), the core of that issue gets workflow.NewWorkPoint first, and its Open,
-//     Close and Moot go to the table; then the table gets the owner check, so a wait the core ends at
-//     its work point tells no one. The owner check follows every work point, of every kind.
+//   - At the work point of an obligation the workflow core opened, the core of that issue gets
+//     workflow.NewWorkPoint first, and its Open, Close and Moot go to the table; then the table gets
+//     the owner check, so a wait the core ends at its work point tells no one.
+//     The owner check follows every work point, of every kind.
 //
 // StepWorkflow returns nil for no effects.
 func StepWorkflow(l Limits, s WorkflowState, e WorkflowEvent) (WorkflowState, []WorkflowEffect) {
@@ -144,7 +144,11 @@ func (st *workflowRouting) tableEffect(at core.Time, f TableEffect) {
 
 func (st *workflowRouting) workPoint(at core.Time, ref ID) {
 	if ref.Kind == workflow.ObligationStep || ref.Kind == workflow.ObligationNotice {
-		if issue, _, cut := strings.Cut(ref.Subject, "/"); cut {
+		subject := ref.Subject
+		if ref.Kind == workflow.ObligationNotice {
+			subject = strings.TrimPrefix(subject, "workflow:")
+		}
+		if issue, _, cut := strings.Cut(subject, "/"); cut {
 			st.core(issue, workflow.NewWorkPoint(at, ref.Kind, ref.Subject, ref.Episode))
 		}
 	}

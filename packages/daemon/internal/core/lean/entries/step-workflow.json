@@ -34,6 +34,76 @@
       "test": "TestLean_resend_opens_nothing_coverage"
     },
     {
+      "name": "Workflow.returnAttested_input_trace",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_returnAttested_input_trace"
+    },
+    {
+      "name": "Workflow.returnInputTrace_inputs",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_returnInputTrace_inputs"
+    },
+    {
+      "name": "Workflow.returnInputTrace_loop",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_returnInputTrace_loop"
+    },
+    {
+      "name": "Workflow.returnInputTrace_coverage",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_returnInputTrace_coverage"
+    },
+    {
+      "name": "Workflow.returnInputTrace_round_coverage",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_returnInputTrace_round_coverage"
+    },
+    {
+      "name": "Workflow.returnAttested_coverage",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_returnAttested_coverage"
+    },
+    {
+      "name": "Workflow.oweFailedFrom_last_returned_owe",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_oweFailedFrom_last_returned_owe"
+    },
+    {
+      "name": "Workflow.returnInputStep_skipped",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_returnInputStep_skipped"
+    },
+    {
+      "name": "Workflow.failedTellSegments_coverage",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_failedTellSegments_coverage"
+    },
+    {
+      "name": "Workflow.oweFailedFrom_shape",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_oweFailedFrom_shape"
+    },
+    {
+      "name": "Workflow.oweFailedFrom_account",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_oweFailedFrom_account"
+    },
+    {
+      "name": "Workflow.merged_with_owed_counterexample",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_merged_with_owed_counterexample"
+    },
+    {
+      "name": "Workflow.PullRequestMergeWitness.merged_event_enters_merge",
+      "module": "Cores.Workflow.PullRequestMergeWitness",
+      "test": "TestLean_merged_event_enters_merge"
+    },
+    {
+      "name": "Workflow.PullRequestMergeWitness.merged_into_issue_base_enters_merge",
+      "module": "Cores.Workflow.PullRequestMergeWitness",
+      "test": "TestLean_merged_into_issue_base_enters_merge"
+    },
+    {
       "name": "Workflow.close_only_at_outcome",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_close_only_at_outcome"
@@ -60,6 +130,16 @@
     }
   ],
   "faults": [
+    {
+      "id": "return-owe-failure-omitted",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReturnOweFailure",
+      "refutes": "Workflow.oweFailedFrom_last_returned_owe",
+      "witness": "Workflow.Faults.ReturnOweFailure.refutes",
+      "test": "TestLean_Faults_ReturnOweFailure_refutes",
+      "valid": "Workflow.Faults.ReturnOweFailure.witness",
+      "valid_test": "TestLean_Faults_ReturnOweFailure_witness"
+    },
     {
       "id": "open-on-resend",
       "kind": "lean",

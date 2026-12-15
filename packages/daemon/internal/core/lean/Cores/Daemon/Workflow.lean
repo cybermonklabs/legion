@@ -85,10 +85,15 @@ def cut (s : String) : String × Bool :=
 def workPoint (l : Limits) (st : WorkflowRouting) (at_ : Time) (ref : ID) : WorkflowRouting :=
   let st :=
     if ref.kind = Workflow.ObligationStep ∨ ref.kind = Workflow.ObligationNotice then
-      let (issue, cut) := cut ref.subject
+      let subject := if ref.kind = Workflow.ObligationNotice then
+        (ref.subject.dropPrefix ("workflow:" : String)).toString else ref.subject
+      let (issue, cut) := cut subject
       if cut then core l st issue (Workflow.NewWorkPoint at_ ref.kind ref.subject ref.episode) else st
     else st
   give l st (ownerCheckEvent at_ ref)
+
+example : cut (("workflow:LEG-7/a" : String).dropPrefix ("workflow:" : String)).toString = ("LEG-7", true) := by
+  decide +kernel
 
 /-- `tableEffect`. -/
 def tableEffect (l : Limits) (at_ : Time) (st : WorkflowRouting) (f : TableEffect) : WorkflowRouting :=

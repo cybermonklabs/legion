@@ -334,6 +334,7 @@ var c5 = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.C5", 
 	"Workflow.refused_again_opens_nothing_coverage",
 	"Workflow.restart_changes_nothing", "Workflow.restart_changes_nothing_coverage",
 	"Workflow.resend_opens_nothing", "Workflow.resend_opens_nothing_coverage",
+	"Workflow.merged_with_owed_counterexample",
 }}
 
 func TestLean_open_once(t *testing.T)               { c5.Check(t, "Workflow.open_once") }
@@ -348,6 +349,10 @@ func TestLean_close_only_at_outcome_coverage(t *testing.T) {
 }
 func TestLean_moot_only_at_withdrawal_coverage(t *testing.T) {
 	c5.Check(t, "Workflow.moot_only_at_withdrawal_coverage")
+}
+
+func TestLean_merged_with_owed_counterexample(t *testing.T) {
+	c5.Check(t, "Workflow.merged_with_owed_counterexample")
 }
 func TestLean_work_point_closes_nothing_coverage(t *testing.T) {
 	c5.Check(t, "Workflow.work_point_closes_nothing_coverage")
@@ -424,4 +429,69 @@ func TestLean_Faults_RestartMoots_refutes(t *testing.T) {
 
 func TestLean_Faults_RestartMoots_refutes_moot(t *testing.T) {
 	restartMoots.Check(t, "Workflow.Faults.RestartMoots.refutes_moot")
+}
+
+var returnedInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsReturn",
+	"Workflow.returnAttested_input_trace", "Workflow.returnInputTrace_inputs", "Workflow.returnInputTrace_loop",
+	"Workflow.returnInputTrace_coverage", "Workflow.returnInputTrace_round_coverage",
+	"Workflow.oweFailedFrom_last_returned_owe", "Workflow.returnAttested_coverage",
+	"Workflow.returnInputStep_skipped", "Workflow.failedTellSegments_coverage",
+	"Workflow.oweFailedFrom_shape", "Workflow.oweFailedFrom_account",
+)
+
+func TestLean_returnAttested_input_trace(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.returnAttested_input_trace")
+}
+func TestLean_returnInputTrace_inputs(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.returnInputTrace_inputs")
+}
+func TestLean_returnInputTrace_loop(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.returnInputTrace_loop")
+}
+func TestLean_returnInputTrace_coverage(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.returnInputTrace_coverage")
+}
+func TestLean_returnInputTrace_round_coverage(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.returnInputTrace_round_coverage")
+}
+func TestLean_oweFailedFrom_last_returned_owe(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.oweFailedFrom_last_returned_owe")
+}
+func TestLean_returnAttested_coverage(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.returnAttested_coverage")
+}
+
+func TestLean_returnInputStep_skipped(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.returnInputStep_skipped")
+}
+func TestLean_failedTellSegments_coverage(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.failedTellSegments_coverage")
+}
+func TestLean_oweFailedFrom_shape(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.oweFailedFrom_shape")
+}
+func TestLean_oweFailedFrom_account(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.oweFailedFrom_account")
+}
+
+var returnOweFailure = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReturnOweFailure",
+	"Workflow.Faults.ReturnOweFailure.refutes", "Workflow.Faults.ReturnOweFailure.witness")
+
+func TestLean_Faults_ReturnOweFailure_refutes(t *testing.T) {
+	returnOweFailure.Check(t, "Workflow.Faults.ReturnOweFailure.refutes")
+}
+func TestLean_Faults_ReturnOweFailure_witness(t *testing.T) {
+	returnOweFailure.Check(t, "Workflow.Faults.ReturnOweFailure.witness")
+}
+
+var mergedEvent = leanlink.NewTheorems("../../lean", "Cores.Workflow.PullRequestMergeWitness",
+	"Workflow.PullRequestMergeWitness.merged_event_enters_merge",
+	"Workflow.PullRequestMergeWitness.merged_into_issue_base_enters_merge")
+
+func TestLean_merged_event_enters_merge(t *testing.T) {
+	mergedEvent.Check(t, "Workflow.PullRequestMergeWitness.merged_event_enters_merge")
+}
+
+func TestLean_merged_into_issue_base_enters_merge(t *testing.T) {
+	mergedEvent.Check(t, "Workflow.PullRequestMergeWitness.merged_into_issue_base_enters_merge")
 }

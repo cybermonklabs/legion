@@ -542,7 +542,7 @@ def stopEffects (s : State) (id : Core.EffectID) (T' : Task) (why : String) : Li
        why := stoppedSentence s.issue T'.id why } },
    { (default : Effect) with
      id := id + 1, kind := EffectOpen,
-     «open» := { kind := ObligationNotice, subject := s.issue ++ "/" ++ T'.id, episode := id,
+     «open» := { kind := ObligationNotice, subject := Core.workflowNoticeSubject s.issue T'.id, episode := id,
                  owner := s.owner, workLimit := Core.NoticeBound, «until» := 0 } }]
 
 /-- The review round of the reviewer's completion `r` (doc.go "The review round"), on the row it completes. -/
@@ -5820,7 +5820,7 @@ theorem n3_failed_report_stops_and_opens_notice :
            why := stoppedSentence "L-7" "b" (unreturnedReason 1 "auditor") } },
        { (default : Effect) with
          id := 2, kind := EffectOpen,
-         «open» := { kind := ObligationNotice, subject := "L-7/b", episode := 1, owner := "L-1/architect",
+         «open» := { kind := ObligationNotice, subject := "workflow:L-7/b", episode := 1, owner := "L-1/architect",
                      workLimit := Core.NoticeBound, «until» := 0 } },
        { (default : Effect) with
          id := 3, kind := EffectEndStep,

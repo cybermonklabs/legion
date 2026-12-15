@@ -1335,7 +1335,7 @@ func (g *stepGen) workPoint() workflow.Event {
 		return workflow.NewWorkPoint(g.at, workflow.ObligationStep,
 			fmt.Sprintf("%s/%s/%d/%s/%d", s.Issue, o.Task, o.Place, o.Role, o.Entry), int64(o.Effect))
 	case k < 3:
-		return workflow.NewWorkPoint(g.at, workflow.ObligationNotice, s.Issue+"/"+s.Tasks[r.IntN(len(s.Tasks))].ID,
+		return workflow.NewWorkPoint(g.at, workflow.ObligationNotice, core.WorkflowNoticeSubject(s.Issue, s.Tasks[r.IntN(len(s.Tasks))].ID),
 			int64(s.LastEffect))
 	}
 	return workflow.NewWorkPoint(g.at, "start", "LEG-9/x", int64(s.LastEffect)+7)

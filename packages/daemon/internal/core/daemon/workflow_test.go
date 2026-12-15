@@ -218,7 +218,7 @@ func TestStepWorkflow(t *testing.T) {
 			t.Fatalf("the auditor's obligation is still in the table after the core withdrew it as stopped")
 		}
 		stop := effects[0].Workflow
-		notice, held := wfFind(next.Table, daemon.ID{Kind: workflow.ObligationNotice, Subject: wfIssue + "/a",
+		notice, held := wfFind(next.Table, daemon.ID{Kind: workflow.ObligationNotice, Subject: core.WorkflowNoticeSubject(wfIssue, "a"),
 			Episode: int64(stop.ID)})
 		if !held || notice.WorkPoint != 5_000+l.WorkNotice {
 			t.Fatalf("the stop's notice in the table is %+v (held %v), want its work point at 5000 plus the notice limit",

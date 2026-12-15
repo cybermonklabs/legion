@@ -138,11 +138,11 @@ theorem ids_set {a : List Task} {k : Nat} {u : Task} (h : u.id = (a.getD k defau
   · simp only [List.length_map, Nat.not_lt] at hk ⊢
     exact List.set_eq_of_length_le (by simpa using hk)
 
-theorem getD_set_ne {a : List Task} {i j : Nat} {u : Task} (h : i ≠ j) :
+theorem getD_set_ne {α : Type} [Inhabited α] {a : List α} {i j : Nat} {u : α} (h : i ≠ j) :
     (a.set i u).getD j default = a.getD j default := by
   simp [List.getD_eq_getElem?_getD, List.getElem?_set_ne h]
 
-theorem getD_set_self {a : List Task} {i : Nat} {u : Task} (h : i < a.length) :
+theorem getD_set_self {α : Type} [Inhabited α] {a : List α} {i : Nat} {u : α} (h : i < a.length) :
     (a.set i u).getD i default = u := by
   simp [List.getD_eq_getElem?_getD, h]
 
@@ -326,7 +326,7 @@ theorem EnterShape.takeMerge {st q : Stepping} {t : Task} (h : EnterShape st q t
     (step : LineStep) (claim : String) (ended : Notice) :
     EnterShape st (takeMerge q t step claim ended) t := by
   have hi := h.index
-  unfold EnterShape takeMerge
+  unfold EnterShape Workflow.takeMerge
   simp only [Id.run_bind, Id.run_pure]
   rw [hi]
   write_shape h
@@ -339,12 +339,27 @@ theorem enter_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
   simp only [Id.run_bind, Id.run_pure]
   generalize holdsStart st t mb c ended = r at h ⊢
   have hidx := EnterShape.index h
-  repeat' split
-  all_goals try simp only [Id.run_pure]
-  all_goals try simp only [hidx]
-  all_goals first
-    | (apply EnterShape.takeMerge; write_shape h)
-    | write_shape h
+  obtain ⟨b, st'⟩ := r
+  cases b <;> dsimp only at h hidx ⊢
+  all_goals simp only [Bool.false_eq_true, ↓reduceIte]
+  all_goals try exact h
+  by_cases haccept : ((stepAt t t.«at»).1.phase == Accepting) = true
+  · rw [ite_eq_left haccept]
+    dsimp only [Id.run, pure]
+    write_shape h
+  · rw [ite_eq_right haccept]
+    by_cases hbusy : agentBusy st'.s t (stepAt t t.«at»).1 (claimOf st'.s t t.«at») = true
+    · rw [ite_eq_left hbusy, hidx]
+      dsimp only [Id.run, pure]
+      write_shape h
+    · rw [ite_eq_right hbusy]
+      dsimp only [Id.run, pure, bind]
+      repeat' split
+      all_goals try simp only [Id.run_pure]
+      all_goals try simp only [hidx]
+      all_goals first
+        | (apply EnterShape.takeMerge; write_shape h)
+        | write_shape h
 
 /-! ## One pass of the loop that returns the failed inputs -/
 
@@ -784,7 +799,7 @@ theorem failedTellSegments_effects (st : Stepping) (t : Task) (ids : List String
     rw [ih next]
     simp only [failedTellSegments, List.flatMap_cons, List.flatMap_nil]
     change next.effects ++ _ = st.effects ++ (next.effects.drop st.effects.length ++ _)
-    rw [hn, hd, List.append_assoc]
+    rw [hd, hn, List.append_assoc]
 
 def returnInputStep (st : Stepping) (t : Task) (row : Row) (carried : Handoff)
     (round : Bool) (id : String) : Stepping := Id.run do
@@ -793,7 +808,8 @@ def returnInputStep (st : Stepping) (t : Task) (row : Row) (carried : Handoff)
   let place := lastImplementation input
   if input.state != TaskPassed || place == 0 then
     return st
-  let why : FailedInput := { task := t.id, place := t.«at», input := id, head := input.passedHead,
+  let why : FailedInput := {
+    task := t.id, place := t.«at», input := id, head := input.passedHead
     reviewHead := row.decision.head, reviewBody := row.decision.body }
   let from_ := input.«at»
   input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
@@ -839,7 +855,7 @@ theorem returnInputStep_skipped (st : Stepping) (t : Task) (row : Row) (carried 
     (h : ((st.s.tasks.getD (taskIndex st.s.tasks id).1 default).state != TaskPassed ||
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) == 0) = true) :
     returnInputStep st t row carried round id = st := by
-  simp [returnInputStep, h]
+  simp only [returnInputStep, Id.run_bind, Id.run_pure, h, ↓reduceIte]
 
 theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff) (round : Bool)
     (ha : st.s.attests = true)
@@ -855,7 +871,7 @@ theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff
   unfold returnAttested
   simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
   rw [returnInputTrace_loop]
-  rfl
+  simp only [failedTells, returnInputStep, Id.run_bind, Id.run_pure]
 
 theorem waitAttestation_fields (st : Stepping) (ti : Nat) :
     (waitAttestation st ti).s.issue = st.s.issue ∧ (waitAttestation st ti).s.evidence = st.s.evidence ∧
@@ -883,7 +899,7 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff) (round : Boo
     returnAttested_tells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti)
   have hseg : tells = (failedTellSegments (waitAttestation st ti) (st.s.tasks.getD ti default)
       (failedFor st ti)).flatMap Prod.snd := by
-    exact List.append_left_cancel (htells.symm.trans (failedTellSegments_effects _ _ _))
+    exact List.append_cancel_left (htells.symm.trans (failedTellSegments_effects _ _ _))
   have hfirst : ∀ f ∈ tells, f.kind = EffectTell ∧ ∃ id ∈ failedFor st ti,
         f.tell.why = inputHeadWords id st.s.issue "failed"
           (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.readHead
@@ -1006,7 +1022,7 @@ theorem tellInputHead_single_ineligible (st : Stepping) (input source verdict he
       !((taskOf st.s.tasks id).1.state == TaskRunning || (taskOf st.s.tasks id).1.state == TaskStopped ||
         (taskOf st.s.tasks id).1.state == TaskPassed)) = true) :
     tellInputHead st input source verdict head = st := by
-  simp [tellInputHead, hw, bad]
+  simp only [tellInputHead, hw, List.forIn_cons, List.forIn_nil, Id.run_bind, Id.run_pure, bad, ↓reduceIte]
 
 theorem tellInputHead_single_no_run (st : Stepping) (input source verdict head id : String)
     (hw : tasksWaitingOn st.s.tasks input = [id])
@@ -1018,7 +1034,8 @@ theorem tellInputHead_single_no_run (st : Stepping) (input source verdict head i
           (taskOf st.s.tasks id).1.wait == WaitAttestation then
         lastImplementation (taskOf st.s.tasks id).1 else (taskOf st.s.tasks id).1.«at»)).2 = false) :
     tellInputHead st input source verdict head = st := by
-  simp [tellInputHead, hw, valid, hrun]
+  simp only [tellInputHead, hw, List.forIn_cons, List.forIn_nil, Id.run_bind, Id.run_pure,
+    valid, hrun, Bool.false_eq_true, ↓reduceIte]
 
 theorem tellInputHead_single_already_told (st : Stepping) (input source verdict head id : String)
     (hw : tasksWaitingOn st.s.tasks input = [id])
@@ -1029,10 +1046,12 @@ theorem tellInputHead_single_already_told (st : Stepping) (input source verdict 
       (if (taskOf st.s.tasks id).1.state == TaskPassed ||
           (taskOf st.s.tasks id).1.wait == WaitAttestation then
         lastImplementation (taskOf st.s.tasks id).1 else (taskOf st.s.tasks id).1.«at»)).2 = true)
-    (told : st.s.told.contains { kind := ToldInputHead,
+    (told : st.s.told.contains {
+      kind := ToldInputHead
       key := s!"{st.s.issue}:{st.s.generation}:{id}:{input}:{source}:{verdict}:{head}" } = true) :
     tellInputHead st input source verdict head = st := by
-  simp [tellInputHead, hw, valid, hrun, told]
+  simp only [tellInputHead, hw, List.forIn_cons, List.forIn_nil, Id.run_bind, Id.run_pure,
+    valid, hrun, told, Bool.false_eq_true, ↓reduceIte]
 
 theorem tellInputHead_single_eligible (st : Stepping) (input source verdict head id : String)
     (hw : tasksWaitingOn st.s.tasks input = [id])
@@ -1043,19 +1062,23 @@ theorem tellInputHead_single_eligible (st : Stepping) (input source verdict head
       (if (taskOf st.s.tasks id).1.state == TaskPassed ||
           (taskOf st.s.tasks id).1.wait == WaitAttestation then
         lastImplementation (taskOf st.s.tasks id).1 else (taskOf st.s.tasks id).1.«at»)).2 = true)
-    (fresh : st.s.told.contains { kind := ToldInputHead,
+    (fresh : st.s.told.contains {
+      kind := ToldInputHead
       key := s!"{st.s.issue}:{st.s.generation}:{id}:{input}:{source}:{verdict}:{head}" } = false) :
     let t := (taskOf st.s.tasks id).1
     let place := if t.state == TaskPassed || t.wait == WaitAttestation then lastImplementation t else t.«at»
     let recipient := (inputHeadRecipient st.s.runs t place).1
-    let told : Told := { kind := ToldInputHead,
+    let told : Told := {
+      kind := ToldInputHead
       key := s!"{st.s.issue}:{st.s.generation}:{id}:{input}:{source}:{verdict}:{head}" }
     tellInputHead st input source verdict head =
       (emit { st with s.told := putTold st.s.told told }
-        { (default : Effect) with kind := EffectTell,
+        { (default : Effect) with
+          kind := EffectTell
           tell := { claim := recipient.claim, role := recipient.role, task := id,
-            why := inputHeadWords input st.s.issue verdict head source id } }).2 := by
-  simp [tellInputHead, hw, valid, hrun, fresh]
+                    why := inputHeadWords input st.s.issue verdict head source id } }).2 := by
+  simp only [tellInputHead, hw, List.forIn_cons, List.forIn_nil, Id.run_bind, Id.run_pure,
+    valid, hrun, fresh, Bool.false_eq_true, ↓reduceIte]
 
 /-! ## Coverage: the hypotheses hold together, and the return moves an input -/
 
@@ -1099,9 +1122,11 @@ theorem returnAttested_coverage :
 
 def tellSegmentsExample : Stepping :=
   { s := { (default : State) with
-      tasks := [{ (default : Task) with id := "dependent", «at» := 1, state := TaskRunning, needs := ["a"],
+      tasks := [{ (default : Task) with
+        id := "dependent", «at» := 1, state := TaskRunning, needs := ["a"]
         line := [{ (default : LineStep) with role := Implementer, implements := true }] }],
-      runs := [{ (default : Run) with task := "dependent", place := 1, role := Implementer,
+      runs := [{ (default : Run) with
+        task := "dependent", place := 1, role := Implementer
         claim := "worker", entry := 1, given := true }] },
     effects := [], «at» := 0 }
 

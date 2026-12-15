@@ -439,7 +439,7 @@ func (g *wfGen) unsent() daemon.TableEvent {
 			Owner: wfOwners[0], WorkLimit: core.DeliverBound})
 	case 1:
 		return daemon.CloseEvent(g.at, core.Close{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode,
-			Outcome: workflow.OutcomeDelivered})
+			Outcome: core.Delivered})
 	case 2:
 		return daemon.MootEvent(g.at, core.Moot{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode,
 			By: core.Backlog})
@@ -575,7 +575,7 @@ func wfReached(seen map[string]bool) func(daemon.WorkflowState, daemon.WorkflowE
 					}
 					continue
 				case workflow.EffectClose:
-					id, name = daemon.ID{Kind: f.Close.Kind, Subject: f.Close.Subject, Episode: f.Close.Episode}, "close "+f.Close.Outcome
+					id, name = daemon.ID{Kind: f.Close.Kind, Subject: f.Close.Subject, Episode: f.Close.Episode}, "close "+string(f.Close.Outcome)
 				case workflow.EffectMoot:
 					id, name = daemon.ID{Kind: f.Moot.Kind, Subject: f.Moot.Subject, Episode: f.Moot.Episode}, "moot "+string(f.Moot.By)
 				default:
@@ -602,7 +602,11 @@ func wfReached(seen map[string]bool) func(daemon.WorkflowState, daemon.WorkflowE
 				if !held || e.Table.Point != daemon.PointWork || entry.WorkDue || e.Table.At < entry.WorkPoint {
 					return
 				}
-				switch issue, _, _ := strings.Cut(e.Table.Ref.Subject, "/"); {
+				subject := e.Table.Ref.Subject
+				if e.Table.Ref.Kind == workflow.ObligationNotice {
+					subject = strings.TrimPrefix(subject, "workflow:")
+				}
+				switch issue, _, _ := strings.Cut(subject, "/"); {
 				case e.Table.Ref.Kind != workflow.ObligationStep && e.Table.Ref.Kind != workflow.ObligationNotice:
 					seen["work point of another core's obligation"] = true
 				case !slices.ContainsFunc(before.Issues, func(s workflow.State) bool { return s.Issue == issue }):

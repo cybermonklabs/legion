@@ -155,9 +155,76 @@
       "name": "Daemon.workflow_notice_carried",
       "module": "Cores.Daemon.WorkflowProofs",
       "test": "TestLean_workflow_notice_carried"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.stop_publish_wrong_attempt_and_matching_carry",
+      "module": "Cores.Daemon.WorkflowDeliveryProofs",
+      "test": "TestLean_stop_publish_wrong_attempt_and_matching_carry"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.another_notice_carry_keeps_stop",
+      "module": "Cores.Daemon.WorkflowDeliveryProofs",
+      "test": "TestLean_another_notice_carry_keeps_stop"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryNotice.raw_table_carry_witness",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "test": "TestLean_raw_table_carry_witness"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryNotice.raw_table_carry_refutes_contract",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "test": "TestLean_raw_table_carry_refutes_contract"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryNotice.publish_fault_distinguished",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "test": "TestLean_publish_fault_distinguished"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryNotice.wrong_attempt_fault_distinguished",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "test": "TestLean_wrong_attempt_fault_distinguished"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryNotice.other_notice_fault_distinguished",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "test": "TestLean_other_notice_fault_distinguished"
     }
   ],
   "faults": [
+    {
+      "id": "workflow-delivery-publish",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "refutes": "Daemon.WorkflowDeliveryWitness.NoticeCarryRequired",
+      "witness": "Daemon.Faults.WorkflowDeliveryNotice.publish_fault_distinguished",
+      "test": "TestLean_publish_fault_distinguished"
+    },
+    {
+      "id": "workflow-delivery-wrong-attempt",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "refutes": "Daemon.WorkflowDeliveryWitness.NoticeCarryRequired",
+      "witness": "Daemon.Faults.WorkflowDeliveryNotice.wrong_attempt_fault_distinguished",
+      "test": "TestLean_wrong_attempt_fault_distinguished"
+    },
+    {
+      "id": "workflow-delivery-other-notice",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "refutes": "Daemon.WorkflowDeliveryWitness.NoticeCarryRequired",
+      "witness": "Daemon.Faults.WorkflowDeliveryNotice.other_notice_fault_distinguished",
+      "test": "TestLean_other_notice_fault_distinguished"
+    },
+    {
+      "id": "workflow-delivery-raw-table-carry",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "refutes": "Daemon.WorkflowDeliveryWitness.NoticeCarryRequired",
+      "witness": "Daemon.Faults.WorkflowDeliveryNotice.raw_table_carry_refutes_contract",
+      "test": "TestLean_raw_table_carry_refutes_contract"
+    },
     {
       "id": "close-discharges-notice",
       "kind": "lean",

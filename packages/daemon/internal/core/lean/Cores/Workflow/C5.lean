@@ -10,7 +10,7 @@ and every event:
   `owe_entry` effect is followed at once by one `Open` of kind `step` whose subject is the owed run's
   `<issue>/<task>/<place>/<role>/<entry>`, episode the owe effect's id, owner `s.owner` (the issue's
   architect), work limit `DeliverBound`, until 0. The `stop` of a task stops (a failed step with no
-  step to return to) is followed at once by one `Open` of kind `notice`, subject `<issue>/<task>`,
+  step to return to) is followed at once by one `Open` of kind `notice`, subject `workflow:<issue>/<task>`,
   episode the stop's id, owner `s.owner`, work limit `NoticeBound`, until 0. No other `Open` is
   emitted: each `Open` follows its trigger at once. A resent owe does not open another obligation.
   An applied retry emits nothing, and a report the step takes is an applied retry after it.
@@ -52,7 +52,7 @@ def expects (s : State) (f : Effect) : Option Core.Open :=
     some { kind := ObligationStep, subject := subjectOf s.issue f.owe.task f.owe.place f.owe.role f.owe.entry,
            episode := f.id, owner := s.owner, workLimit := Core.DeliverBound, «until» := 0 }
   else if f.kind = EffectStop ∧ f.notice.kind = NoticeTaskStopped then
-    some { kind := ObligationNotice, subject := s.issue ++ "/" ++ f.notice.task, episode := f.id,
+    some { kind := ObligationNotice, subject := Core.workflowNoticeSubject s.issue f.notice.task, episode := f.id,
            owner := s.owner, workLimit := Core.NoticeBound, «until» := 0 }
   else none
 
@@ -263,7 +263,7 @@ theorem ok_resend {s : State} {e : Event} {A : List Applied} {st : Stepping} {o 
     (h : Ok s e A st) (hr : o.resent = true) :
     Ok s e A (emit st { (default : Effect) with kind := EffectOweEntry, owe := o }).2 := by
   refine ⟨h.issue, h.owner, h.applied, ?_, ?_⟩
-  · refine good_append h.good (paired_cons_plain (by decide) (by simp [expects, hr]) trivial) ?_ ?_
+  · refine good_append h.good (paired_cons_plain (by change EffectOweEntry ≠ EffectOpen; decide) (by simp [expects, hr, EffectOweEntry, EffectStop]) trivial) ?_ ?_
     · intro f hf hk
       simp only [List.mem_singleton] at hf
       subst f
@@ -327,10 +327,11 @@ theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tre
     {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {planRoles : List String} {outOfWorkflow : Bool}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {roundCap : Int64}
-    {linked : List PullRequest} {at' : Core.Time} (h : Ok s e A x) :
+    {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {at' : Core.Time}
+    (h : Ok s e A x) :
     Ok s e A ⟨⟨x.s.issue, tree, generation, x.s.owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, x.s.applied, x.s.owed, lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, roundCap, linked⟩, x.effects, at'⟩ :=
+      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, roundCap, linked, closeHeld, entries⟩, x.effects, at'⟩ :=
   ⟨h.issue, h.owner, h.applied, h.good, h.owed⟩
 
 theorem ok_bind {s : State} {e : Event} {A : List Applied} {m : Id Stepping} {k : Stepping → Id Stepping}
@@ -770,7 +771,7 @@ theorem ok_stop_open {st : Stepping} {m : Owed → Bool} {stopE openE : Effect} 
     (hm : ∀ o, m o = true → o.task = stopE.notice.task)
     (ho : openE.kind = EffectOpen ∧
       openE.open = { kind := ObligationNotice,
-                     subject := (emit (mootOwed st m Core.TaskStopped) stopE).2.s.issue ++ "/" ++ stopE.notice.task,
+                     subject := Core.workflowNoticeSubject (emit (mootOwed st m Core.TaskStopped) stopE).2.s.issue stopE.notice.task,
                      episode := (emit (mootOwed st m Core.TaskStopped) stopE).1,
                      owner := (emit (mootOwed st m Core.TaskStopped) stopE).2.s.owner,
                      workLimit := Core.NoticeBound, «until» := 0 }) :
@@ -787,7 +788,7 @@ theorem ok_stop_open {st : Stepping} {m : Owed → Bool} {stopE openE : Effect} 
     simp only [emit_eq, mootOwed_eq, List.mem_filter] at hoo
     exact Or.inl hoo.1
   · refine paired_pair (by rw [hs.1]; decide) (o := ?_) ?_ ho.1 ?_ trivial
-    · exact { kind := ObligationNotice, subject := s.issue ++ "/" ++ stopE.notice.task,
+    · exact { kind := ObligationNotice, subject := Core.workflowNoticeSubject s.issue stopE.notice.task,
               episode := (mootOwed st m Core.TaskStopped).s.lastEffect + 1, owner := s.owner,
               workLimit := Core.NoticeBound, «until» := 0 }
     · simp only [expects, hs.1, hs.2, show ¬ (EffectStop = EffectOweTask ∨ EffectStop = EffectOweEntry) by decide,
@@ -1360,7 +1361,9 @@ theorem open_once : OpenOnce step := by
     exact ⟨hT.1.1.1.1.1.1, by rw [ha, hap], by rw [ha, hap]⟩
 
 theorem resend_opens_nothing : ResendOpensNothing step := by
-  intro s e i hi hk hr hnext
+  intro s e
+  dsimp only
+  intro i hi hk hr hnext
   apply paired_none_next (step_good s e).1 i hi ?_ hnext
   have hs : (step s e).2[i].kind ≠ EffectStop := by
     rcases hk with hk | hk <;> rw [hk] <;> decide
@@ -1421,7 +1424,7 @@ theorem noOpen_refuse_resend {s : State} {t : Core.Time} {o : Owe} {status : Int
       { (default : Effect) with kind := EffectOweEntry, owe := o }).2 status code w).2, f.kind ≠ EffectOpen := by
   intro f hf
   simp only [refuse, emit, List.nil_append, List.mem_append, List.mem_singleton] at hf
-  rcases hf with rfl | rfl <;> decide
+  rcases hf with rfl | rfl <;> simp [EffectOweEntry, EffectRefuse, EffectOpen]
 theorem noOpen_refuseSpent {st : Stepping} {r : Report} {code w : String} (h : ∀ f ∈ st.effects, f.kind ≠ EffectOpen) :
     ∀ f ∈ (refuseSpent st r code w).2, f.kind ≠ EffectOpen := by
   intro f hf
@@ -1615,7 +1618,8 @@ def kinds (effs : List Effect) : List EffectKind := effs.map (·.kind)
 
 def mergedWithOwed : State :=
   { at_ 1 with
-    tasks := [{ (default : Task) with id := "a", «at» := 1, state := TaskRunning,
+    tasks := [{ (default : Task) with
+      id := "a", «at» := 1, state := TaskRunning
       line := [{ (default : LineStep) with phase := Planning, role := Planner, claim := "p" },
                { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }] }]
     pullRequest := { (default : PullRequest) with state := PullRequestMerged }

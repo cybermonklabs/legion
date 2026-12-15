@@ -94,7 +94,7 @@ def stopLost (st : Stepping) (ti : Nat) (lost : Int64) (worked : StepRecord) : S
   st := st'
   st := (emit st { (default : Effect) with
     kind := EffectOpen
-    «open» := { kind := ObligationNotice, subject := st.s.issue ++ "/" ++ t.id, episode := stop,
+    «open» := { kind := ObligationNotice, subject := Core.workflowNoticeSubject st.s.issue t.id, episode := stop,
                 owner := st.s.owner, workLimit := Core.NoticeBound, «until» := 0 } }).2
   return (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
 
@@ -198,7 +198,7 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
     st := st'
     st := (emit st { (default : Effect) with
       kind := EffectOpen
-      «open» := { kind := ObligationNotice, subject := st.s.issue ++ "/" ++ t.id, episode := stop,
+      «open» := { kind := ObligationNotice, subject := Core.workflowNoticeSubject st.s.issue t.id, episode := stop,
                   owner := st.s.owner, workLimit := Core.NoticeBound, «until» := 0 } }).2
     st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
     return st

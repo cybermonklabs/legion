@@ -237,7 +237,8 @@ def enterMovedBack (st : Stepping) (t : Task) (movedBack : Bool) (carried : Hand
     report := carried, reason }
   st := tellEnded st ended
   if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && !st.s.pullRequest.mergedIntoIssueBase then
-    st := (emit st { (default : Effect) with kind := EffectTellCloseHolds,
+    st := (emit st { (default : Effect) with
+      kind := EffectTellCloseHolds
       merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }).2
   return st
 
@@ -330,7 +331,7 @@ def returnWorkMovedBack (st : Stepping) (ti : Nat) (returnTo : Int64) (carried :
     st := st'
     st := (emit st { (default : Effect) with
       kind := EffectOpen
-      «open» := { kind := ObligationNotice, subject := st.s.issue ++ "/" ++ t.id, episode := stop,
+      «open» := { kind := ObligationNotice, subject := Core.workflowNoticeSubject st.s.issue t.id, episode := stop,
                   owner := st.s.owner, workLimit := Core.NoticeBound, «until» := 0 } }).2
     st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
     return st

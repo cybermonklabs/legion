@@ -6,6 +6,7 @@ import Cores.Workflow.Link
 import Cores.Workflow.ProofsBase
 import Cores.Workflow.Proofs
 import Cores.Workflow.C5
+import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Faults.L15
 import Cores.Workflow.Faults.RefusalReceipt
 import Cores.Workflow.Faults.AttestingPass
