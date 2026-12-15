@@ -644,7 +644,7 @@ func (r *doneByChecksRig) awaitProcessed(source, event string) time.Time {
 	t := r.t
 	t.Helper()
 	var processedAt time.Time
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
 		err := r.st.Pool().QueryRow(context.Background(),
 			"select processed_at from processed_events where source = $1 and event_id = $2", source, event).Scan(&processedAt)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -1066,7 +1066,7 @@ func (r *doneByChecksRig) awaitCloseRead(issue, what string, after time.Time, ho
 	t.Helper()
 	var read doneByChecksRead
 	var why error
-	if !testwait.Holds(doneByChecksReadWait, 200*time.Millisecond, func() bool {
+	if !testwait.Holds(doneByChecksReadWait, 20*time.Millisecond, func() bool {
 		var answer []byte
 		var generation int64
 		got := doneByChecksRead{issue: issue}
