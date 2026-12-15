@@ -104,6 +104,34 @@ test:ci --test_env=GOPROXY
 # a job whose tests type-check sources exports GOROOT=$(go env GOROOT).
 test:ci --test_env=GOROOT
 
+# BuildBuddy's remote execution: `--config=rbe-x86_64` or `--config=rbe-aarch64`, the runner's own
+# CPU (`uname -m`), runs each action that may run remotely on BuildBuddy's executors of that CPU,
+# in the image bazel/rbe/BUILD.bazel's platforms pin, and reads and writes BuildBuddy's cache in
+# place of any other. An action stays on the machine Bazel runs on where Bazel's own rule keeps it
+# there: a target tagged local, no-remote-exec, no-remote or exclusive. The test macros tag every
+# external test no-remote-exec (bazel/sh/defs.bzl#test_tags), since it reads what only the job's
+# runner holds: the job's servers, the network or the checkout. No option holds the key: a job's
+# setup-bazel names a credential helper for remote.buildbuddy.io in ~/.bazelrc, with `remote` first
+# in its spawn strategies, which a ~/.bazelrc line otherwise names without it.
+build:rbe --remote_executor=grpcs://remote.buildbuddy.io
+build:rbe --remote_cache=grpcs://remote.buildbuddy.io
+# An action whose remote run fails on BuildBuddy's side (an unreachable service, a lost executor),
+# not on its own exit status, runs again on this machine.
+build:rbe --remote_local_fallback
+build:rbe --remote_timeout=10m
+# The executors run up to the plan's 80 cores at once; the rest of the 200 actions in flight are
+# cache lookups and uploads.
+build:rbe --jobs=200
+# A test downloads only its testlogs, which CI's steps read, and the inputs of the actions that run
+# on this machine, not its test binary. A build, a run and a cquery keep Bazel's default
+# (toplevel): their steps run what they built.
+test:rbe --remote_download_minimal
+build:rbe --remote_download_regex=.*/testlogs/.*
+build:rbe-x86_64 --config=rbe
+build:rbe-x86_64 --extra_execution_platforms=//bazel/rbe:linux_x86_64
+build:rbe-aarch64 --config=rbe
+build:rbe-aarch64 --extra_execution_platforms=//bazel/rbe:linux_aarch64
+
 # The race detector: the go_test targets of the -race jobs.
 build:race --@rules_go//go/config:race
 

@@ -1,0 +1,41 @@
+# The execution platforms of BuildBuddy's remote execution, one per CPU of CI's runners. .bazelrc's
+# `rbe-x86_64` and `rbe-aarch64` configs each name the one of the runner's own CPU, so an action
+# runs on an executor of the machine Bazel runs on, with the C and Go toolchains Bazel resolved for
+# that machine. Every action runs in .github/rbe-executor's image, which .github/ci-images.yaml's
+# rbe-executor row pins: one multi-platform index, from which each executor pulls its own CPU's
+# image.
+#
+# BuildBuddy runs an action as the image's user, `runner` (uid 1001); nonroot-workspace makes the
+# action's working directory that user's. Each action gets no network but its own loopback
+# (`network` is off by default): a test that reads the network is external, and external tests run
+# where Bazel runs (bazel/sh/defs.bzl#test_tags).
+
+_IMAGE = "docker://ghcr.io/cybermonklabs/legion/ci@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+platform(
+    name = "linux_x86_64",
+    constraint_values = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    exec_properties = {
+        "Arch": "amd64",
+        "OSFamily": "Linux",
+        "container-image": _IMAGE,
+        "nonroot-workspace": "true",
+    },
+)
+
+platform(
+    name = "linux_aarch64",
+    constraint_values = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:linux",
+    ],
+    exec_properties = {
+        "Arch": "arm64",
+        "OSFamily": "Linux",
+        "container-image": _IMAGE,
+        "nonroot-workspace": "true",
+    },
+)
