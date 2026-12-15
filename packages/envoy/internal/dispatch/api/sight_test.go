@@ -681,6 +681,33 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 			t.Errorf("the Legion state of %s holds the waiting line %+v, want place %d of %d", held.what, state.WaitingLine, held.place, held.length)
 		}
 	}
+	// The wait: an ask of HIDDEN's issue is a wait only for a viewer that sees HIDDEN, and an ask
+	// id no ask holds is a wait for none of them, since a daemon names an ask Dispatch may have
+	// dropped and a reader is told no more than it may read.
+	hiddenAsk := f.lookup(`select id::text from asks where issue_key = $1 order by created_at limit 1`, f.hidden.issue)
+	if hiddenAsk == "x" {
+		t.Fatal("HIDDEN's issue holds no ask, so the wait below would be judged against nothing")
+	}
+	for _, wait := range []struct {
+		what   string
+		ask    string
+		viewer *model.Viewer
+		kept   bool
+	}{
+		{"HIDDEN's ask for a viewer that sees every row", hiddenAsk, &model.Viewer{Open: true}, true},
+		{"HIDDEN's ask for a viewer that sees HIDDEN", hiddenAsk, &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen, sightHidden}}, true},
+		{"HIDDEN's ask for a viewer that sees SEEN alone", hiddenAsk, &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen}}, false},
+		{"an ask id no ask holds, for a viewer that sees SEEN alone", uuid.NewString(), &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen}}, false},
+	} {
+		state := &legionIssueState{WaitingOn: &legionIssueWaitingOn{Ask: wait.ask}}
+		ctx := context.WithValue(context.Background(), viewerKey{}, *wait.viewer)
+		if err := holdLegionIssueToSight(ctx, f.rig.database.Pool, f.seen.issue, nil, state); err != nil {
+			t.Fatalf("hold the Legion state for %s: %v", wait.what, err)
+		}
+		if (state.WaitingOn != nil) != wait.kept {
+			t.Errorf("the Legion state of %s holds a wait %t, want %t", wait.what, state.WaitingOn != nil, wait.kept)
+		}
+	}
 }
 
 // TestTheIssueWalkStopsBelowAHiddenIssue holds seenDescendants, the walk the coverage read and the
