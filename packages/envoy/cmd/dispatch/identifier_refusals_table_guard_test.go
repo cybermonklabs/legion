@@ -187,6 +187,11 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 		snap.Counts[tbl] = count
 		snap.Rows[tbl] = identifierSnapshotTable{PrimaryKey: pkCols, Rows: rowMap}
 	}
+	if _, read := snap.Rows["search_text_versions_spec"]; read {
+		if snap.FillToken, err = identifierReadFillToken(ctx, pool); err != nil {
+			return identifierEffectSnapshot{}, err
+		}
+	}
 	unlisted, err := readUnlistedTableFingerprints(ctx, pool, tableSet)
 	if err != nil {
 		return identifierEffectSnapshot{}, err
@@ -206,6 +211,20 @@ func identifierReadXact(ctx context.Context, pool *pgxpool.Pool) (string, error)
 		return "", fmt.Errorf("read the transaction snapshot: %w", err)
 	}
 	return snap, nil
+}
+
+// identifierReadFillToken reads the token of the keyword fill's cursor row (search_text_versions_fill
+// id 1), which every search_text_versions_spec row that cursor's passes wrote carries, "" where the
+// fill has no cursor row.
+func identifierReadFillToken(ctx context.Context, pool *pgxpool.Pool) (string, error) {
+	var token *string
+	if err := pool.QueryRow(ctx, `SELECT (SELECT token::text FROM search_text_versions_fill WHERE id = 1)`).Scan(&token); err != nil {
+		return "", fmt.Errorf("read the keyword fill's cursor token: %w", err)
+	}
+	if token == nil {
+		return "", nil
+	}
+	return *token, nil
 }
 
 // readUnlistedTableFingerprints fingerprints every table of schema public that compared does not
