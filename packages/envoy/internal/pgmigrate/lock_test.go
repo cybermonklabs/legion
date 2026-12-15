@@ -2821,13 +2821,49 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		directHost, directPort, directTLS, directFallbacks := config.Host, config.Port, config.TLSConfig, config.Fallbacks
-		preDStalled := make(chan struct{}, 1)
-		postDDone := make(chan struct{}, 1)
+		// preD carries nil once the pre-D reading's query has started and stalled, postD once the
+		// post-D reading's query has ended (a failed one then fails the watchErr check below). Each
+		// carries instead the error of a dial that keeps its reading from sending a query: the
+		// watch's next reading is due on the fake clock, which only this test moves, so without the
+		// error the wait would last until testwait gives up.
+		preD := make(chan error, 1)
+		postD := make(chan error, 1)
+		report := func(ch chan<- error, err error) {
+			select {
+			case ch <- err:
+			default:
+			}
+		}
+		// The cutting reading's dial and query share one bound on the wall clock
+		// (deadlineCancelTimeout). A connect that took that bound up would leave the watch with an
+		// error and no query. So the direct connection is opened here, before the watch starts, and
+		// the bound covers only the query.
+		directConfig := config.Copy()
+		directConfig.Tracer = &watchQueryTracer{
+			onEnd: func(sql string) {
+				if strings.Contains(sql, "pg_cancel_backend") {
+					report(postD, nil)
+				}
+			},
+		}
+		directConn, err := pgx.ConnectConfig(ctx, directConfig)
+		if err != nil {
+			t.Fatalf("open the direct connection for the post-D reading: %v", err)
+		}
+		direct := make(chan *pgx.Conn, 1)
+		direct <- directConn
+		// The watch closes the connection it was handed; close it here if it never was.
+		defer func() {
+			select {
+			case conn := <-direct:
+				_ = conn.Close(context.Background())
+			default:
+			}
+		}()
 		var dials atomic.Int32
 		dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
-			cfg := config.Copy()
 			if dials.Add(1) == 1 {
+				cfg := config.Copy()
 				cfg.Host, cfg.Port = forwarder.addr.IP.String(), uint16(forwarder.addr.Port)
 				cfg.TLSConfig, cfg.Fallbacks = nil, nil
 				cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
@@ -2835,29 +2871,36 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 					onStart: func(sql string) {
 						if !strings.Contains(sql, "pg_cancel_backend") {
 							forwarder.stallResponses()
-							select {
-							case preDStalled <- struct{}{}:
-							default:
-							}
+							report(preD, nil)
 						}
 					},
 				}
 				conn, err := pgx.ConnectConfig(ctx, cfg)
+				if err != nil {
+					report(preD, fmt.Errorf("the pre-D reading's dial through the forwarder: %w", err))
+				}
 				return conn, nil, err
 			}
-			cfg.Host, cfg.Port, cfg.TLSConfig, cfg.Fallbacks = directHost, directPort, directTLS, directFallbacks
-			cfg.Tracer = &watchQueryTracer{
-				onEnd: func(sql string) {
-					if strings.Contains(sql, "pg_cancel_backend") {
-						select {
-						case postDDone <- struct{}{}:
-						default:
-						}
-					}
-				},
+			if err := ctx.Err(); err != nil {
+				// A pre-D tick taken after the move to D dials under the cut, which the fake has
+				// passed: it fails at once, as a connect would, and leaves the connection for the
+				// cutting reading. Were it handed over, that reading's failed query would close it
+				// (lock.go's read), and the cutting reading would find none. Such a context reports
+				// its parent's deadline, still ahead. A cutting reading's dial whose own bound on
+				// the wall clock has passed is reported: the watch sends no query after it.
+				if bound, ok := ctx.Deadline(); ok && !time.Now().Before(bound) {
+					report(postD, fmt.Errorf("the cutting reading dialed after its bound had passed: %w", err))
+				}
+				return nil, nil, err
 			}
-			conn, err := pgx.ConnectConfig(ctx, cfg)
-			return conn, nil, err
+			select {
+			case conn := <-direct:
+				return conn, nil, nil
+			default:
+				err := errors.New("the watch dialed for a second direct connection; the test opened only one")
+				report(postD, err)
+				return nil, nil, err
+			}
 		}
 		start := time.Unix(0, 0).UTC()
 		fake := clocktest.New(start)
@@ -2874,12 +2917,16 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 		// for the cut at D before the first move.
 		fake.AwaitArmedAt(t, "the attempt's cut", deadline)
 		fake.Advance(interval)
-		testwait.Receive(t, "the pre-D reading to stall", preDStalled)
+		if err := testwait.Receive(t, "the pre-D reading to stall", preD); err != nil {
+			t.Fatal(err)
+		}
 		fake.AwaitArmedCountAt(t, "the watch's deadline timer and the pre-D reading's deadline", deadline, 2)
 		// Advance to D: the stalled pre-D query is cut by D's context, then the post-D reading
-		// succeeds with no rows on a fresh connection.
+		// succeeds with no rows on the direct connection opened above.
 		fake.Advance(budget - interval)
-		testwait.Receive(t, "the post-D reading to finish", postDDone)
+		if err := testwait.Receive(t, "the post-D reading to finish", postD); err != nil {
+			t.Fatal(err)
+		}
 		wait, _, watchErr := w.stop()
 		if wait != nil {
 			t.Fatalf("wait = %+v, want nil (pid 1 is not waiting)", wait)
