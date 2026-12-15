@@ -925,13 +925,16 @@ func (value *evidenceValue) defersRead(starts bool) bool {
 
 // settleDeferredRead sets the read value owes after a source change of its head (writeHead):
 // prefixed with statusesAlone where alone, a change that keeps its read deferred (defersRead), and
-// unprefixed otherwise.
-func (value *evidenceValue) settleDeferredRead(alone bool) {
+// unprefixed otherwise. It answers whether it dropped the prefix, which is a change of the series
+// in itself: only a committed change leaves the series owing the read, and so renewAsk asking it.
+func (value *evidenceValue) settleDeferredRead(alone bool) bool {
+	deferred := strings.HasPrefix(value.AskReason, statusesAlone)
 	reason := strings.TrimPrefix(value.AskReason, statusesAlone)
 	if alone && reason != "" {
 		reason = statusesAlone + reason
 	}
 	value.AskReason = reason
+	return deferred && !alone
 }
 
 // sourceTransition is one source change of snap's head (D3): the change's next sequence, a new

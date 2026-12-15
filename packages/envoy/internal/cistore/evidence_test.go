@@ -937,6 +937,43 @@ func TestAWorkflowEventAloneStartsNoSeries(t *testing.T) {
 	})
 }
 
+// The first write that names a pull request of a head whose read a `status` webhook deferred
+// (statusesAlone) asks that read, also where it changes nothing of the head's evidence record:
+// Dispatch's read for the pull request finds the status the webhook gave, by the same creator, and
+// no check run. The series then owes the read with no prefix, the read request is written, and the
+// pull request's record is made holding the status.
+func TestAPullRequestsFirstWriteAsksTheDeferredReadThoughItChangesNothing(t *testing.T) {
+	s, w, _ := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	webhook := contracts.StatusObservation{
+		Owner: o.Owner, Repo: o.Repo, SHA: o.SHA, ID: "4021", Context: "ci/preview", State: "success", CreatedAt: "2026-12-01T09:58:00Z",
+		URL: "https://ci.example.com/preview/4021", Description: "The preview build passed", CreatorLogin: "preview-bot[bot]", CreatorID: "41",
+		Webhook: true,
+	}
+	if changed, err := recordStatus(t, s, webhook); err != nil || !changed {
+		t.Fatalf("the webhook's status: changed %t, %v; want a change", changed, err)
+	}
+	deferred := evidenceOf(t, s, o)
+	if !strings.HasPrefix(deferred.AskReason, statusesAlone) {
+		t.Fatalf("the webhook's status left the series owing %q, want a read deferred by %q", deferred.AskReason, statusesAlone)
+	}
+	assertEvidenceAsk(t, s, o, false)
+
+	read := webhook
+	read.Number, read.Webhook = o.Number, false
+	if _, err := w.RecordStatus(t.Context(), read); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.TrimPrefix(deferred.AskReason, statusesAlone)
+	if owed := evidenceOf(t, s, o).AskReason; owed != want {
+		t.Fatalf("Dispatch's read for pull request %s left the series owing %q, want %q", o.Number, owed, want)
+	}
+	assertEvidenceAsk(t, s, o, true)
+	if got := getState(t, s, o.Owner, o.Repo, o.Number, o.SHA).Statuses[webhook.Context]; got.State != webhook.State || got.CreatedAt != webhook.CreatedAt {
+		t.Fatalf("pull request %s's record holds %+v, want the webhook's success", o.Number, got)
+	}
+}
+
 // A head whose series expires between a workflow event's first look and its fenced write, while a
 // record the build before wrote stands, still gets no new series from the event: each fenced
 // decision judges the head afresh, so the retry after the expiry bridges nothing.

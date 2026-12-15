@@ -117,8 +117,8 @@ func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *liste
 			bridged := value.bridge(records, seq)
 			folded := take != nil && take(value, seq)
 			carried := value.takeCarriedFrom(records, seq)
-			value.settleDeferredRead(deferring)
-			return bridged || folded || carried
+			released := value.settleDeferredRead(deferring)
+			return bridged || folded || carried || released
 		})
 		if err != nil {
 			return evidenceValue{}, changed, err
