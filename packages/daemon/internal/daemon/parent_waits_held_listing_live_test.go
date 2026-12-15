@@ -44,6 +44,10 @@ func TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive(t *testi
 		return child != nil && child.LastDispatchSeq == r.seq
 	})
 	r.parentKeeps(before, mark, "the done echo after the held boot listing interrupted the parent")
+	// parentKeeps reads the parent's phase, which an admission pass never moves for a running
+	// parent; its worker's completion is what reads the child. With the child closed, the next
+	// start must run, so a listing that left the child falsely open would hold it instead.
+	r.nextStartRuns("the parent's next start, implementing, running after the held boot listing and its done echo")
 }
 
 func TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive(t *testing.T) {
@@ -66,6 +70,9 @@ func TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive(t *testing.
 		return child != nil && child.LastDispatchSeq == r.seq
 	})
 	r.parentKeeps(before, mark, "the done echo after the held retry listing interrupted the parent")
+	// With the child closed, the parent's next start must run (see the boot-listing test): a retry
+	// listing that left the child falsely open would hold it in awaiting_children instead.
+	r.nextStartRuns("the parent's next start, implementing, running after the held retry listing and its done echo")
 }
 
 func TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive(t *testing.T) {
@@ -101,6 +108,9 @@ func TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutL
 		t.Errorf("the retry after the checks close did not keep the close over the daemon's testing the boot left out: child %+v, mirror %+v", child, mirror)
 	}
 	r.parentKeeps(before, mark, "the retry after the checks close interrupted the parent's confirmed work")
+	// The child's record is done (its DispatchStatus testing is the daemon's own echo), so the
+	// parent's next start must run: a retry that read the daemon's echo as a reopen would hold it.
+	r.nextStartRuns("the parent's next start, implementing, running after the retry kept the close over the daemon's echo")
 }
 
 // closeWithVerifyingListingHeld shares only the ordering setup. The close is real, and the

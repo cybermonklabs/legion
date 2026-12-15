@@ -367,6 +367,14 @@ func (r *parentWaitsCloseLive) closeKeepsTheParent() {
 	r.undisturbed(before, mark, "done", r.seq)
 	r.quoted("after the close echo, with the same parent task")
 	r.note("preserved throughout the close and echo: %+v; no parent phase/slot/wait transition, replacement start or awaiting-children effect was queued", before)
+	// The keep checks above read the parent's phase alone, which an admission pass never moves for
+	// a running parent; only the parent's worker's completion reads the child. So the tester
+	// completes its round here, and the next start must run now that the child is closed: a child a
+	// mutation left falsely open would hold it in awaiting_children instead. The implementer then
+	// takes the implementing start, so step 6 finds the parent working its slot.
+	r.nextStartRuns("the parent's next start, implementing, running after the close echo")
+	r.worker.endTurn()
+	r.workNextTask()
 }
 
 func (r *parentWaitsCloseLive) undisturbed(before parentWaitsWork, mark int64, status string, seq int64) {
@@ -539,7 +547,7 @@ func (r *parentWaitsCloseLive) workNextTask() (parentWaitsWork, int64) {
 
 // mirroredReopenHolds puts a person's reopen of the closed child in the mirror, through a real
 // controller observation, before its issue event reaches the child's record. Admission passes
-// leave the parent's tester at work, and its completion then has the reopen hold the parent's next
+// leave the parent's worker at work, and its completion then has the reopen hold the parent's next
 // start before the event; once the event applies, further passes keep the parent waiting.
 func (r *parentWaitsCloseLive) mirroredReopenHolds() {
 	before, mark := r.parentWork(), r.outboxMark()
@@ -552,7 +560,7 @@ func (r *parentWaitsCloseLive) mirroredReopenHolds() {
 		r.t.Fatalf("the mirror-before-record control did not establish its ordering: child %+v, mirror %+v", child, mirror)
 	}
 	r.note("newer reopen in mirror before record: %s todo at %d, record still done at %d", r.child, mirror.Seq, child.LastDispatchSeq)
-	r.parentKeeps(before, mark, "the newer mirrored reopen stopped the parent's tester in the middle of its phase")
+	r.parentKeeps(before, mark, "the newer mirrored reopen stopped the parent's worker in the middle of its phase")
 	r.nextStartHeld(r.child, "the newer mirrored reopen holds the parent before its issue event")
 	if work := r.parentWork(); work.phase != phase.AwaitingChildren || work.slot != -1 {
 		r.t.Fatalf("the newer mirrored reopen did not hold the parent's persisted work before its issue event: %+v", work)
