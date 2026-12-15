@@ -269,7 +269,7 @@ func (c *Counter) noteSecondary(request *http.Request, response *http.Response) 
 }
 
 // peekBody uses the answer already buffered by a transport when available. Otherwise it
-// reads the first limitPeek bytes and puts them back for the caller.
+// reads the first limitPeek bytes and puts them and any read error back for the caller.
 func peekBody(response *http.Response) []byte {
 	if body, ok := response.Body.(interface{ Bytes() []byte }); ok {
 		return body.Bytes()
@@ -278,15 +278,25 @@ func peekBody(response *http.Response) []byte {
 		return nil
 	}
 	head, err := io.ReadAll(io.LimitReader(response.Body, limitPeek))
+	var rest io.Reader = response.Body
+	if err != nil {
+		// Reading the prefix must not consume a transfer failure: GraphQL keeps the bytes it
+		// received and their price beside that same error.
+		rest = peekReadError{err}
+	}
 	response.Body = struct {
 		io.Reader
 		io.Closer
-	}{io.MultiReader(bytes.NewReader(head), response.Body), response.Body}
+	}{io.MultiReader(bytes.NewReader(head), rest), response.Body}
 	if err != nil {
 		return nil
 	}
 	return head
 }
+
+type peekReadError struct{ err error }
+
+func (r peekReadError) Read([]byte) (int, error) { return 0, r.err }
 
 // SecondaryUntil is the end of the latest secondary limit GitHub answered one of installation's
 // registered tokens with, and the zero time when none was. A time already past is a limit that
