@@ -51,6 +51,10 @@ const tables = [
   // foreign key reaches: a row a scenario left would have the next scenario's reconcile read a pull
   // request or a run of the same number again.
   "delivery_reads_owed",
+  // The merged pull requests a read of the delivery timeline is reading (migration
+  // 20261215182001), which no foreign key reaches: a row a read left when its process stopped would
+  // outlive the scenario.
+  "delivery_merge_reads",
   // pull_request_heads and check_results are reached by the cascade below (both carry a
   // foreign key into issues); branch_commits carries none, so it is named here.
   "branch_commits",

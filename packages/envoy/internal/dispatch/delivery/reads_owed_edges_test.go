@@ -10,12 +10,14 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // edgeRun is what edgeRunGitHub's GitHub answers of deploy run 78 of acme/widgets when asked: a 500
@@ -301,6 +303,255 @@ func TestALateRepairAnswerOfAnEarlierAttemptLeavesTheLaterAttemptStored(t *testi
 			t.Fatal(err)
 		}
 		t.Errorf("run 78 holds attempt %d once the repair's late answer for attempt 1 landed, want the attempt 2 a newer read stored: the late answer to the older read moved the run back an attempt", stored)
+	}
+}
+
+// TestALateAnswerOfAMergeLeavesTheNewerReadsRowStored: a `closed` delivery of merged pull request
+// #42 is owed after GitHub fails its read. Two reads of #42 then overlap. The first, held, takes
+// GitHub's answer while #42 is labelled `task`, outside the population; #42 is relabelled
+// `non-task`, and the second reads it, stores its complete row and ends the owe. The held answer
+// then lands, and its read writes nothing, since a read that began after it took over the pull
+// request's write (takeMergeRead): #42 keeps the newer read's row, nothing stays owed, and no read
+// of #42 is left running. The late read is the reconcile's repair, with the `labeled` delivery's
+// read the newer one, and the other way round.
+// Negative control: a read that writes whichever read began later deletes the row the newer read
+// stored.
+func TestALateAnswerOfAMergeLeavesTheNewerReadsRowStored(t *testing.T) {
+	t.Parallel()
+	for _, late := range []string{"repair", "intake"} {
+		t.Run("the "+late+"'s answer late", func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedDeliverySettings(t, ctx, pool)
+			var mu sync.Mutex
+			failing, label, holdNext := true, "task", false
+			held, release := make(chan struct{}), make(chan struct{})
+			var answered atomic.Bool
+			fake := newFakeGitHub(t)
+			// Registered after the fake's own close, so it runs first: a held read never keeps the close waiting.
+			releaseHeld := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(releaseHeld)
+			fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				fail, labelled, hold := failing, label, holdNext
+				holdNext = false
+				mu.Unlock()
+				if hold {
+					// GitHub's answer as the read was made; it reaches the reader once the newer read has stored #42.
+					close(held)
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				if fail {
+					w.WriteHeader(http.StatusInternalServerError)
+					fmt.Fprint(w, `{"message":"Server Error"}`)
+					return
+				}
+				mustEncode(t, w, map[string]any{
+					"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
+					"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": labelled}},
+					"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
+					"merge_commit_sha": fmt.Sprintf("%040x", 4242), "additions": 10, "deletions": 2, "body": "",
+					"head": map[string]any{"ref": "topic/widget"},
+				})
+				if hold {
+					answered.Store(true)
+				}
+			})
+			fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("page") == "2" {
+					mustEncode(t, w, []any{})
+					return
+				}
+				mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
+			})
+			answerGitHub(t, fake, nil)
+			client, broker, attributor := fake.newTestClient(), events.NewBroker(), NewAttributor()
+			natsClient := intakeTestClient(t)
+			startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), client, broker, loadedSettingsCache(t, ctx, pool), attributor))
+			awaitBoundDurable(t, natsClient)
+			pass, _ := leasedReconciles(t, ctx, pool, NewReconcile(pool, client, broker, attributor))
+			topic := contracts.GithubResourceSubject("acme", "widgets", "pr", "42")
+			envelope := func(action, updated string) map[string]string {
+				return map[string]string{
+					"kind": "pr", "action": action, "merged": "true", "state": "closed", "repo": "acme/widgets", "number": "42",
+					"title": "feat: a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
+					"head_repo": "acme/widgets", "head_ref": "topic/widget", "base_ref": "main",
+					"head_sha": fmt.Sprintf("%040x", 4241), "merge_commit_sha": fmt.Sprintf("%040x", 4242),
+					"updated_at": updated, "merged_at": "2024-01-01T02:00:00Z",
+				}
+			}
+			const (
+				owedMerge = `select count(*) from delivery_reads_owed where repo = 'acme/widgets' and subject = 'merge' and number = 42`
+				pullRows  = `select count(*) from delivery_pull_requests where repo = 'acme/widgets' and number = 42 and not partial`
+			)
+
+			publishDelivery(t, natsClient, topic, "delivery-merge", envelope("closed", "2024-01-01T02:00:00Z"))
+			awaitAcknowledged(t, natsClient)
+			if got := count(t, ctx, pool, owedMerge); got != 1 {
+				t.Fatalf("control: the merge's failed read left %d owed reads of #42, want 1", got)
+			}
+
+			mu.Lock()
+			failing, holdNext = false, true
+			mu.Unlock()
+			relabel := func() {
+				mu.Lock()
+				label = "non-task"
+				mu.Unlock()
+			}
+			var lateEnded func()
+			if late == "repair" {
+				passed := make(chan struct{})
+				go func() {
+					defer close(passed)
+					pass()
+				}()
+				select {
+				case <-held:
+				case <-passed:
+					t.Fatal("control: the repair's pass ended without reading #42")
+				}
+				relabel()
+				publishDelivery(t, natsClient, topic, "delivery-label", envelope("labeled", "2024-01-01T02:05:00Z"))
+				awaitAcknowledged(t, natsClient)
+				lateEnded = func() { <-passed }
+			} else {
+				publishDelivery(t, natsClient, topic, "delivery-label", envelope("labeled", "2024-01-01T02:05:00Z"))
+				testwait.Receive(t, "the label's read of #42", held)
+				relabel()
+				pass()
+				lateEnded = func() { awaitAcknowledged(t, natsClient) }
+			}
+			if rows, owed := count(t, ctx, pool, pullRows), count(t, ctx, pool, owedMerge); rows != 1 || owed != 0 {
+				releaseHeld()
+				lateEnded()
+				t.Fatalf("control: the newer read, made while GitHub reported #42 non-task, left %d complete rows and %d owed reads of it, want 1 and 0", rows, owed)
+			}
+			releaseHeld()
+			lateEnded()
+			if !answered.Load() {
+				t.Fatalf("control: GitHub never sent the %s's held answer", late)
+			}
+			if got := count(t, ctx, pool, pullRows); got != 1 {
+				t.Errorf("#42 has %d complete rows once the %s's late answer, #42 labelled task, landed, want the newer read's 1: the late answer deleted it", got, late)
+			}
+			if got := count(t, ctx, pool, owedMerge); got != 0 {
+				t.Errorf("#42's read is owed %d times once the %s's late answer landed, want none: the newer read finished it", got, late)
+			}
+		})
+	}
+}
+
+// TestALatePartialCompletionLeavesTheNewerReadsRowStored: merged pull request #42 has a partial
+// row, as the merged-PR search writes one, and the reconcile's completion of it reads #42 while
+// GitHub names it "feat: a widget". That answer reaches the completion only after #42 was renamed
+// "feat: a renamed widget" and a `closed` delivery's read stored its complete row under that title.
+// The completion's late answer then writes nothing, since the intake's read began after it took its
+// generation (takeMergeRead): #42 keeps the newer read's title, and no read of #42 is left running.
+// Negative control: a completion that writes whichever read began later stores the old title over
+// the newer read's row, which a complete row's upsert allows.
+func TestALatePartialCompletionLeavesTheNewerReadsRowStored(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	var mu sync.Mutex
+	title, holdNext := "feat: a widget", false
+	held, release := make(chan struct{}), make(chan struct{})
+	var answered atomic.Bool
+	fake := newFakeGitHub(t)
+	// Registered after the fake's own close, so it runs first: a held read never keeps the close waiting.
+	releaseHeld := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseHeld)
+	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		named, hold := title, holdNext
+		holdNext = false
+		mu.Unlock()
+		if hold {
+			// GitHub's answer as the completion read it; it reaches the completion once the intake's
+			// read has stored #42.
+			close(held)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		mustEncode(t, w, map[string]any{
+			"number": 42, "title": named, "html_url": "https://github.com/acme/widgets/pull/42",
+			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
+			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
+			"merge_commit_sha": fmt.Sprintf("%040x", 4242), "additions": 10, "deletions": 2, "body": "",
+			"head": map[string]any{"ref": "topic/widget"},
+		})
+		if hold {
+			answered.Store(true)
+		}
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			mustEncode(t, w, []any{})
+			return
+		}
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
+	})
+	answerGitHub(t, fake, nil)
+	client, broker, attributor := fake.newTestClient(), events.NewBroker(), NewAttributor()
+	natsClient := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), client, broker, loadedSettingsCache(t, ctx, pool), attributor))
+	awaitBoundDurable(t, natsClient)
+	pass, _ := leasedReconciles(t, ctx, pool, NewReconcile(pool, client, broker, attributor))
+	merged := time.Date(2024, 1, 1, 2, 0, 0, 0, time.UTC)
+	created := merged.Add(-2 * time.Hour)
+	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+		Repo: "acme/widgets", Number: 42, Title: "feat: a widget", URL: "https://github.com/acme/widgets/pull/42",
+		Author: "octocat", CreatedAt: &created, MergedAt: &merged, Partial: true,
+	}); err != nil {
+		t.Fatalf("seed #42's partial row: %v", err)
+	}
+	const titled = `select count(*) from delivery_pull_requests where repo = 'acme/widgets' and number = 42 and not partial and title = $1`
+
+	mu.Lock()
+	holdNext = true
+	mu.Unlock()
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		pass()
+	}()
+	select {
+	case <-held:
+	case <-passed:
+		t.Fatal("control: the pass ended without its completion reading #42")
+	}
+	mu.Lock()
+	title = "feat: a renamed widget"
+	mu.Unlock()
+	publishDelivery(t, natsClient, contracts.GithubResourceSubject("acme", "widgets", "pr", "42"), "delivery-merge", map[string]string{
+		"kind": "pr", "action": "closed", "merged": "true", "state": "closed", "repo": "acme/widgets", "number": "42",
+		"title": "feat: a renamed widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
+		"head_repo": "acme/widgets", "head_ref": "topic/widget", "base_ref": "main",
+		"head_sha": fmt.Sprintf("%040x", 4241), "merge_commit_sha": fmt.Sprintf("%040x", 4242),
+		"updated_at": "2024-01-01T02:05:00Z", "merged_at": "2024-01-01T02:00:00Z",
+	})
+	awaitAcknowledged(t, natsClient)
+	if got := count(t, ctx, pool, titled, "feat: a renamed widget"); got != 1 {
+		releaseHeld()
+		<-passed
+		t.Fatalf("control: the closed delivery's read left %d complete rows of #42 under its new title, want 1", got)
+	}
+	releaseHeld()
+	<-passed
+
+	if !answered.Load() {
+		t.Fatal("control: GitHub never sent the completion's held answer")
+	}
+	if got := count(t, ctx, pool, titled, "feat: a renamed widget"); got != 1 {
+		t.Errorf("#42 has %d complete rows under the newer read's title once the completion's late answer landed, want 1: the late answer wrote its old title over it", got)
 	}
 }
 

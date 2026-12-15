@@ -492,6 +492,12 @@ func (r *Reconcile) reconcileMergedPullRequests(ctx context.Context, settings De
 	var mu sync.Mutex
 	var failures []error
 	blocked := map[int64]bool{}
+	// One ticket for the whole search, taken before its first request: every answer it hands back is
+	// older than a direct read that began after it (reconcilePullRequest's delete).
+	ticket, err := mergeReadTicket(ctx, r.pool)
+	if err != nil {
+		return fmt.Errorf("take a ticket for the merged pull requests' search: %w", err)
+	}
 
 	since := func(installationID int64) (time.Time, error) {
 		from, err := r.stepSince(ctx, mergedPullRequestsStep(installationID), scope, until)
@@ -539,7 +545,7 @@ func (r *Reconcile) reconcileMergedPullRequests(ctx context.Context, settings De
 			if repoFull == "" {
 				continue
 			}
-			if err := r.reconcilePullRequest(ctx, settings, repoFull, pr, until, window, i); err != nil {
+			if err := r.reconcilePullRequest(ctx, settings, repoFull, pr, until, window, i, ticket); err != nil {
 				slog.Warn("dispatch delivery: reconcile pull request", "repo", repoFull, "number", pr.Number, "error", err)
 				windowFailures = append(windowFailures, fmt.Errorf("%s#%d: %w", repoFull, pr.Number, err))
 			}
@@ -595,15 +601,23 @@ func (r *Reconcile) searchResultRepo(pr FetchedPullRequest) (string, error) {
 // since the search itself filtered on it)/repository/task-label, then the row. A deploy-repo PR
 // the label rule cannot classify yet (IsTaskPR's "neither label" error) is logged and left for a
 // later pass. now is the pass's moment (runOnce, on r.clock): the window the classification reads
-// ends an hour past it. The comparison uses the window's snapshot before any row is stored.
-func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliverySettings, repoFull string, pr FetchedPullRequest, now time.Time, window scanWindow, index int) error {
+// ends an hour past it. The comparison uses the window's snapshot before any row is stored. ticket
+// is the search's (reconcileMergedPullRequests), which the delete of a pull request outside the
+// population holds to; the partial row needs none, since it never replaces a complete one.
+func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliverySettings, repoFull string, pr FetchedPullRequest, now time.Time, window scanWindow, index int, ticket int64) error {
 	raw := RawPullRequest{Repo: repoFull, Number: pr.Number, Title: pr.Title, Author: pr.Author, Labels: pr.Labels, MergedAt: *pr.MergedAt}
 	isPopulation, err := IsPopulationPR(raw, settings, TimeWindow{Start: time.Unix(0, 0), End: now.Add(time.Hour)})
 	if err != nil {
 		return fmt.Errorf("classify: %w", err)
 	}
 	if !isPopulation {
-		return DeletePullRequest(ctx, r.pool, repoFull, pr.Number)
+		// The search's answer is older than any direct read that began after the search did, so
+		// its delete holds to the ticket the pass took before it searched (mergeRead.claim).
+		err := deletePullRequestAsRead(ctx, r.pool, mergeRead{repo: repoFull, number: pr.Number, ticket: ticket})
+		if errors.Is(err, errMergeReadOvertaken) {
+			return nil
+		}
+		return err
 	}
 	window.note(index, *pr.MergedAt, "repo", repoFull, "number", pr.Number)
 	return UpsertPullRequest(ctx, r.pool, DeliveryPullRequest{
@@ -872,11 +886,19 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 // A permanent 404/410 (ErrPullRequestNotFound) or a 404 resolving which installation covers the
 // repository (githubapp.ErrNoInstallation -- the repository itself was deleted or renamed, which
 // its own doc comment already names as exactly this case) both mark the row unfetchable instead
-// of logging a transient-looking warning every pass forever.
+// of logging a transient-looking warning every pass forever. It reads the pull request as a
+// merge's read does, under a ticket (takeMergeRead), so where a read of it that began later has
+// written the row the completion writes nothing.
 func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryPullRequest) error {
 	owner, repo, err := refs.SplitGitHubRepo(pr.Repo)
 	if err != nil {
 		slog.Warn("dispatch delivery: partial pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
+		return nil
+	}
+	read, err := takeMergeRead(ctx, r.pool, pr.Repo, pr.Number)
+	if err != nil {
+		slog.Warn("dispatch delivery: complete partial pull request; it stays partial for the next pass", "repo", pr.Repo, "number", pr.Number, "error", err)
+		githubreads.NoteFailuref(ctx, "take a read of partial pull request %s #%d: %w", pr.Repo, pr.Number, err)
 		return nil
 	}
 	fetched, err := FetchPullRequest(ctx, r.clock, r.github, owner, repo, pr.Number)
@@ -901,10 +923,13 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 	if fetched.MergedAt == nil {
 		return nil
 	}
-	if err := r.attributor.completePullRequest(ctx, r.clock, r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil); err != nil {
+	if err := r.attributor.completePullRequest(ctx, r.clock, r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil, read); err != nil {
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			slog.Warn("dispatch delivery: stopped completing partial pull requests: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
 			return limited
+		}
+		if errors.Is(err, errMergeReadOvertaken) {
+			return nil
 		}
 		slog.Warn("dispatch delivery: complete partial pull request; it stays partial for the next pass", "repo", pr.Repo, "number", pr.Number, "error", err)
 		githubreads.NoteFailuref(ctx, "complete partial pull request %s #%d: %w", pr.Repo, pr.Number, err)

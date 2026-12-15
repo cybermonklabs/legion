@@ -151,3 +151,58 @@ func TestListRunsNarrowsContainmentToOneBranch(t *testing.T) {
 		}
 	}
 }
+
+// TestARunWriteNeverMovesTheStoredRunBack: each case writes one run as a first read of GitHub
+// answered it and then as a second read answered it, and reads the row back. A second answer that
+// names an earlier attempt than the row's, or the row's attempt still running once the row holds it
+// completed, was read before the answer the row holds, though it landed after it, and leaves the
+// row as it was; so does one naming no attempt over a row that names one, which it cannot be
+// ordered against. A later attempt, and the row's attempt queued, running or completed, replace the
+// row, and so does any answer over a row that names no attempt.
+// Negative control: an upsert that writes every answer over the row stores the second answers of
+// the first two cases and of the answer naming no attempt.
+func TestARunWriteNeverMovesTheStoredRunBack(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
+	type answer struct {
+		attempt   *int
+		completed bool
+		sha       string
+	}
+	for i, c := range []struct {
+		name          string
+		first, second answer
+		want          string
+	}{
+		{"an earlier attempt after a later one", answer{new(2), false, "attempt-2"}, answer{new(1), true, "attempt-1"}, "attempt-2"},
+		{"the row's attempt running after it completed", answer{new(1), true, "completed"}, answer{new(1), false, "running"}, "completed"},
+		{"the row's attempt completed after it ran", answer{new(1), false, "running"}, answer{new(1), true, "completed"}, "completed"},
+		{"the row's attempt running after it was queued", answer{new(1), false, "queued"}, answer{new(1), false, "in-progress"}, "in-progress"},
+		{"a later attempt after an earlier one completed", answer{new(1), true, "attempt-1"}, answer{new(2), false, "attempt-2"}, "attempt-2"},
+		{"an answer naming no attempt", answer{new(2), true, "attempt-2"}, answer{nil, false, "none"}, "attempt-2"},
+		{"a row naming no attempt", answer{nil, true, "none"}, answer{new(1), false, "attempt-1"}, "attempt-1"},
+	} {
+		runID := int64(980 + i)
+		for _, a := range []answer{c.first, c.second} {
+			run := DeliveryRun{
+				Repo: "acme/widgets", RunID: runID, Kind: DeliveryRunKindDeploy, HeadSHA: a.sha, HeadCommitAt: started,
+				StartedAt: started, URL: "https://github.com/acme/widgets/actions/runs/980", RunAttempt: a.attempt,
+			}
+			if a.completed {
+				run.CompletedAt, run.Conclusion = new(started.Add(10*time.Minute)), new(DeliveryRunConclusionSuccess)
+			}
+			if err := UpsertRun(ctx, pool, run); err != nil {
+				t.Fatalf("%s: write run %d as %s: %v", c.name, runID, a.sha, err)
+			}
+		}
+		stored, err := ScanRun(pool.QueryRow(ctx, `select `+RunColumns+` from delivery_runs where repo = 'acme/widgets' and run_id = $1`, runID))
+		if err != nil {
+			t.Fatalf("%s: read run %d back: %v", c.name, runID, err)
+		}
+		if stored.HeadSHA != c.want {
+			t.Errorf("%s: run %d holds the answer %s (attempt %s, completed %t), want %s",
+				c.name, runID, stored.HeadSHA, attemptText(stored.RunAttempt), stored.CompletedAt != nil, c.want)
+		}
+	}
+}

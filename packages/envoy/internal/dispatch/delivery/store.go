@@ -302,6 +302,23 @@ func scanPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {
 // clears unfetchable_at/unfetchable_reason to null: a successful write is itself the "it is
 // fetchable after all" signal, whichever path (a webhook retry, a later reconcile pass) made it.
 func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest) error {
+	return appliedOnce(ctx, pool, effectPullRequest, func(q dbWriter) error { return writePullRequest(ctx, q, pr) })
+}
+
+// upsertPullRequestAsRead is UpsertPullRequest made by read: it writes pr only where no read of the
+// pull request that began after read has written it (mergeRead.claim), and answers
+// errMergeReadOvertaken where one has, recording no effect for the delivery.
+func upsertPullRequestAsRead(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest, read mergeRead) error {
+	return appliedInTx(ctx, pool, effectPullRequest, func(q dbWriter) error {
+		if err := read.claim(ctx, q); err != nil {
+			return err
+		}
+		return writePullRequest(ctx, q, pr)
+	})
+}
+
+// writePullRequest is UpsertPullRequest's statement, run on q.
+func writePullRequest(ctx context.Context, q dbWriter, pr DeliveryPullRequest) error {
 	sessions := pr.Sessions
 	if sessions == nil {
 		// pgx sends a nil slice as SQL NULL, not the column default: an explicit insert value
@@ -319,8 +336,7 @@ func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullReq
 		inputs = [6][]string{nonNil(a.TitleKeys), nonNil(a.CitedIssues), nonNil(a.BranchKeys), nonNil(a.CommitKeys),
 			nonNil(a.BodyTrailerKeys), nonNil(a.CommitTrailerKeys)}
 	}
-	return appliedOnce(ctx, pool, effectPullRequest, func(q dbWriter) error {
-		_, err := q.Exec(ctx, `
+	_, err := q.Exec(ctx, `
 		insert into delivery_pull_requests (
 			repo, number, title, url, author, created_at, merged_at, first_commit_at,
 			merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial,
@@ -353,12 +369,11 @@ func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullReq
 			updated_at = now()
 		where delivery_pull_requests.partial or not excluded.partial
 	`,
-			pr.Repo, pr.Number, pr.Title, pr.URL, pr.Author, pr.CreatedAt, pr.MergedAt, pr.FirstCommitAt,
-			pr.MergeCommitSHA, pr.Additions, pr.Deletions, pr.Rework, pr.IssueKey, sessions, pr.Partial,
-			inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5],
-		)
-		return err
-	})
+		pr.Repo, pr.Number, pr.Title, pr.URL, pr.Author, pr.CreatedAt, pr.MergedAt, pr.FirstCommitAt,
+		pr.MergeCommitSHA, pr.Additions, pr.Deletions, pr.Rework, pr.IssueKey, sessions, pr.Partial,
+		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5],
+	)
+	return err
 }
 
 func nonNil(list []string) []string {
@@ -626,11 +641,15 @@ func scanRun(row pgx.Row, extra ...any) (DeliveryRun, error) {
 	return run, nil
 }
 
-// UpsertRun writes run, keyed on (repo, run_id). Like UpsertPullRequest, intake and reconcile
-// share this one upsert: a run intake saw only in progress (nil CompletedAt/Conclusion) and a
-// reconcile pass that reads it already concluded both write through here, and the later,
-// more-complete write simply wins — there is no ordering to get wrong because every write states
-// the run's whole current fields, not a delta.
+// UpsertRun writes run, keyed on (repo, run_id): the intake's read, the repair of an owed read, the
+// reconcile's listing and its backfills all write GitHub's whole answer through it. An answer read
+// before another can land after it, so the row, not the order of the writes, decides: an answer
+// naming an earlier attempt than the row's changes nothing, since the row holds a run's latest
+// attempt alone, and neither does one naming the row's attempt still running once the row holds it
+// completed, since a re-run is a new attempt and a completed attempt never runs again. Every other
+// answer replaces the row: a later attempt, or the row's attempt as it moves from queued to running
+// to completed. An answer naming no attempt cannot be ordered against a row that names one, so it
+// changes nothing there, and a row naming none takes any answer.
 func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 	var conclusion *string
 	if run.Conclusion != nil {
@@ -654,6 +673,10 @@ func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 			head_branch = excluded.head_branch,
 			event = excluded.event,
 			run_attempt = excluded.run_attempt
+		where delivery_runs.run_attempt is null
+			or excluded.run_attempt > delivery_runs.run_attempt
+			or (excluded.run_attempt = delivery_runs.run_attempt
+				and (excluded.completed_at is not null or delivery_runs.completed_at is null))
 	`, run.Repo, run.RunID, string(run.Kind), run.PRNumber, run.HeadSHA, run.HeadCommitAt, run.StartedAt, run.CreatedAt, run.CompletedAt, conclusion, run.URL, run.HeadBranch, run.Event, run.RunAttempt)
 		return err
 	})

@@ -923,13 +923,15 @@ const owedReadWriteTimeout = 5 * time.Second
 // one after a `completed` one or an earlier attempt's, finishes only where GitHub meets the row's
 // obligation too. Where onlyOwed is set and no read is owed, it reads nothing. A read that finishes
 // deletes the row, only while the row still holds that state, so an owe a concurrent read or repair
-// made since stands (settleOwedRead). A read that does not finish owes the read, with the reason
-// read gave, the delivery and the obligation read was given (writeOwedRead), on a context that
-// ctx's end does not end, since a read that ran out of the message's time is the one most in need of
-// its owe. Where that write fails it answers the read's error joined with errDeliveryReadNotOwed,
-// or with errOwedReadRefused where Postgres refused the row itself, which deliver hands back. It
-// answers whether read stored the fact, and read's error, which deliver logs at WARN (`process
-// event`) once the read is owed.
+// made since stands (settleOwedRead). A read of a merge that a read of the pull request that began
+// later has written finishes too (readMerge), since the row holds that later answer. A read that
+// does not finish owes the read, with the reason read gave, the
+// delivery and the obligation read was given (writeOwedRead), on a context that ctx's end does not
+// end, since a read that ran out of the message's time is the one most in need of its owe. Where
+// that write fails it answers the read's error joined with errDeliveryReadNotOwed, or with
+// errOwedReadRefused where Postgres refused the row itself, which deliver hands back. It answers
+// whether read stored the fact, and read's error, which deliver logs at WARN (`process event`) once
+// the read is owed.
 //
 // A failed read of the owed row's state is logged and the read goes on, for owe's obligation
 // alone: a read that finishes then deletes no row, which the repair reads again for the row's own,
@@ -990,8 +992,10 @@ func (in *Intake) readOwing(ctx context.Context, owe owedRead, onlyOwed bool, re
 // read is the pull request's commit messages when the caller has already paged them — intake's
 // head write does where no source above commit trailers names an issue — and nil when it has
 // not. A non-nil read spares this the same paginated call a second time. Its commit pages wait
-// between their tries on waits, the caller's clock (readGitHubPage).
-func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string) error {
+// between their tries on waits, the caller's clock (readGitHubPage). merge is the read of the pull
+// request the answer came from (takeMergeRead), whose generation the write holds to
+// (upsertPullRequestAsRead).
+func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string, merge mergeRead) error {
 	messages := read
 	if messages == nil {
 		paged, err := fetchCommitMessages(ctx, waits, github, owner, repo, number)
@@ -1011,13 +1015,13 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 	if err != nil {
 		return err
 	}
-	return UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+	return upsertPullRequestAsRead(ctx, pool, DeliveryPullRequest{
 		Repo: repoFull, Number: number, Title: fetched.Title, URL: fetched.URL, Author: fetched.Author,
 		CreatedAt: &fetched.CreatedAt, MergedAt: fetched.MergedAt, FirstCommitAt: fetched.FirstCommitAt,
 		MergeCommitSHA: fetched.MergeCommitSHA, Additions: fetched.Additions, Deletions: fetched.Deletions,
 		Rework: IsRework(fetched.Title), IssueKey: issueKey, Sessions: sessionTrailers(messages),
 		Attribution: &inputs, Partial: false,
-	})
+	}, merge)
 }
 
 // liveIntakeWindow is the window IsPopulationPR is checked against for a live merge event. The
