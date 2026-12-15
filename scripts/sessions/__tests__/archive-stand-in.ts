@@ -136,8 +136,9 @@ export class StandInArchive {
 /** The bucket a run names for the archive itself, and the token its metadata server mints. */
 export const BUCKET = "example-session-archive";
 const BUCKET_TOKEN = "example-access-token";
-/** The same objects, each manifest read held open a while, so the reads a run makes at once
- *  pile up and the most of them at once can be counted (`peak`). */
+/** The same objects, the first SLOW_AT_ONCE manifest reads after `resetPeak` held open until that
+ *  many are open at once, so the reads a run makes at once pile up however slowly it sends them,
+ *  and the most of them at once can be counted (`peak`). */
 export const SLOW_BUCKET = "example-slow-archive";
 /** Buckets whose listing is malformed: `items` that is no list, and a next page token that is no
  *  string. */
@@ -146,8 +147,15 @@ export const BAD_TOKEN_BUCKET = "example-bad-token-archive";
 /** A bucket that holds no object: its listing is `{}`, a page with no `items`. */
 export const EMPTY_BUCKET = "example-empty-archive";
 const TOKEN_PATH = "/computeMetadata/v1/instance/service-accounts/default/token";
-/** How long the slow bucket holds a manifest read open. */
-const SLOW_MS = 30;
+/** How many manifest reads the slow bucket holds open before it serves them: the script's bound,
+ *  archive.ts's ARCHIVE_READERS. A run whose bound is lower never opens that many, so its reads
+ *  wait until its own kill, which fails its test. */
+const SLOW_AT_ONCE = 16;
+/** How long the slow bucket keeps its full hold before it serves it: the window a read past the
+ *  bound has to arrive in and be counted (`peak`). A run within the bound sends no such read
+ *  however long it is given, so this can only miss a run past the bound, never fail one within it;
+ *  no event marks a read that never comes. */
+const SLOW_WINDOW_MS = 30;
 
 /** One request the stand-in took: the bucket it named ("" for the token), the object it read
  *  ("" for the token and for a listing), and its query. */
@@ -163,6 +171,7 @@ export interface BucketStandIn {
   readonly requests: readonly Requested[];
   /** The most manifest reads the slow bucket held open at once since `resetPeak`. */
   peak(): number;
+  /** Zero the count, and hold the next SLOW_AT_ONCE manifest reads of the slow bucket. */
   resetPeak(): void;
   stop(): Promise<void>;
 }
@@ -180,6 +189,9 @@ export function serveBucket(archive: StandInArchive): BucketStandIn {
   const requests: Requested[] = [];
   let open = 0;
   let most = 0;
+  /** The releases of the slow bucket's held manifest reads, from `resetPeak` until SLOW_AT_ONCE of
+   *  them are held; null while it holds none. */
+  let gathering: (() => void)[] | null = null;
   const server: Server<undefined> = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -222,9 +234,20 @@ export function serveBucket(archive: StandInArchive): BucketStandIn {
       if (bucket === SLOW_BUCKET && manifest) {
         open += 1;
         most = Math.max(most, open);
-        // A real hold: the reads are another process's, which no fake clock reaches, and only a
-        // read held open lets the next ones arrive while it is.
-        await Bun.sleep(SLOW_MS);
+        if (gathering !== null) {
+          // Held until the run has SLOW_AT_ONCE reads open: the reads are another process's, and
+          // only a read held open lets the next ones arrive while it is.
+          const held = gathering;
+          const { promise: released, resolve: release } = Promise.withResolvers<void>();
+          held.push(release);
+          if (held.length === SLOW_AT_ONCE) {
+            gathering = null;
+            // A real wait, the one span the hold keeps: see SLOW_WINDOW_MS.
+            await Bun.sleep(SLOW_WINDOW_MS);
+            for (const each of held) each();
+          }
+          await released;
+        }
         open -= 1;
       }
       return new Response(new Blob([body.slice()]));
@@ -236,6 +259,7 @@ export function serveBucket(archive: StandInArchive): BucketStandIn {
     peak: () => most,
     resetPeak: () => {
       most = 0;
+      gathering = [];
     },
     stop: async () => {
       await server.stop(true);
