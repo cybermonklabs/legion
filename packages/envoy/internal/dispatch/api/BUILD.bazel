@@ -1865,6 +1865,7 @@ go_test(
         "sight_marks_test.go",
         "sight_named_rows_test.go",
         "sight_seeds_test.go",
+        "sight_security_test.go",
         "sight_test.go",
         "sight_walk_test.go",
         "socket_admission_test.go",
