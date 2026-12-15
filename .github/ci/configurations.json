@@ -1074,7 +1074,7 @@
         "workflow": ".github/workflows/ci-job-envoy-go.yaml",
         "job": "envoy-go-eventstore",
         "matrix": [{}],
-        "deadline_minutes": 15,
+        "deadline_minutes": 30,
         "runner": "ubuntu-24.04-arm"
       },
       "pattern_sets": [

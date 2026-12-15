@@ -774,9 +774,13 @@ jobs:
     name: envoy-go (replicated event store)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['eventstore'] != null
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    # The acceptance's go test -timeout (run-live.sh, 20) must fire before the runner cancels the
+    # job, so a hung case prints the dump that names it: about 1 minute of setup, the writer's Bazel
+    # step (2 at the last run; the acceptance runs only after it passes), compose's pull and start
+    # and the build (about 2), then those 20.
+    timeout-minutes: 30
     env:
-      JOB_TIMEOUT_MINUTES: 15
+      JOB_TIMEOUT_MINUTES: 30
       CONFIGURED_GROUP: envoy-go/eventstore
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
