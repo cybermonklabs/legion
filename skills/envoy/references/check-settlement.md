@@ -27,6 +27,7 @@ The Legion daemon's implementation is the reference: `CompareAttemptSets`, `Clas
 - `concluded_runs`, left out where there is none: for each check whose `check_runs` run GitHub concluded `skipped`, the newest older run of that name that concluded otherwise, as `{name, id, conclusion, group}`.
   `group` is the group that run would be in (`passed`, `failed`, `cancelled`, or `skipped` for a `neutral` run).
   A listener of an earlier release sends none.
+  Where the listener may not know every older run of such a check's name, after the head's record expired or while an older run of it is unresolved, the head does not settle until a read of the head by Dispatch returns those runs, so such a head can wait longer for its settlement.
 
 - A head publishes only when at least one check has a positive run id.
   A legacy check without one is in the status groups and `failing_checks`, never in `check_runs`.
