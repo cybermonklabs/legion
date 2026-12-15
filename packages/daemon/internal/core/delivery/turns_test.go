@@ -45,11 +45,14 @@ func turns() []sequence {
 		s.Sessions[0].Told = Work{Quiet: true}
 		s.Tasks = nil
 	})
+	// At the result bound the task is owed again (R7: the worker's own turn ended with it still
+	// owed), so a new deliver episode opens (effect 10) before it is sent again.
 	resentAtResultBound := with(turnEnded, func(s *State) {
-		s.Now, s.LastEffect, s.Alarm = 75_000, 11, 0
+		s.Now, s.LastEffect, s.Alarm, s.LastEpisode = 75_000, 12, 0, 2
 		u := &s.Tasks[0]
-		u.Phase, u.Sends, u.Effect, u.Inv.LastSend = TaskPrompting, 2, 10, 2
-		s.Pending = []Pending{{ID: 10, Kind: EffectPrompt}}
+		u.Phase, u.Sends, u.Effect, u.Inv.LastSend = TaskPrompting, 2, 11, 2
+		s.Owed = []Owed{owedDeliver(taskA, 2, taskA)}
+		s.Pending = []Pending{{ID: 11, Kind: EffectPrompt}}
 	})
 
 	// sawStart is promptingA once a turn started at 2250 before send 1 was answered.
@@ -76,10 +79,11 @@ func turns() []sequence {
 		s.Tasks[0].Deadline = 13_000
 	})
 	resentAfterTurn := with(endedAfterAnswer, func(s *State) {
-		s.Now, s.LastEffect, s.Alarm = 13_000, 13, 0
+		s.Now, s.LastEffect, s.Alarm, s.LastEpisode = 13_000, 14, 0, 2
 		u := &s.Tasks[0]
-		u.Phase, u.Sends, u.Effect, u.Inv.LastSend = TaskPrompting, 2, 12, 2
-		s.Pending = []Pending{{ID: 12, Kind: EffectPrompt}}
+		u.Phase, u.Sends, u.Effect, u.Inv.LastSend = TaskPrompting, 2, 13, 2
+		s.Owed = []Owed{owedDeliver(taskA, 2, taskA)}
+		s.Pending = []Pending{{ID: 13, Kind: EffectPrompt}}
 	})
 
 	// The early-end case: the prompt's turn starts and ends before its accepted answer.
@@ -107,10 +111,11 @@ func turns() []sequence {
 		s.Owed, s.Pending = nil, nil
 	})
 	resentAfterEnd := with(answeredAfterEnd, func(s *State) {
-		s.Now, s.LastEffect, s.Alarm = 7300, 12, 0
+		s.Now, s.LastEffect, s.Alarm, s.LastEpisode = 7300, 13, 0, 2
 		u := &s.Tasks[0]
-		u.Phase, u.Sends, u.Effect, u.Inv.LastSend = TaskPrompting, 2, 11, 2
-		s.Pending = []Pending{{ID: 11, Kind: EffectPrompt}}
+		u.Phase, u.Sends, u.Effect, u.Inv.LastSend = TaskPrompting, 2, 12, 2
+		s.Owed = []Owed{owedDeliver(taskA, 2, taskA)}
+		s.Pending = []Pending{{ID: 12, Kind: EffectPrompt}}
 	})
 
 	// The stream-order case: agentA alone, frame 4 of connection 1 the newest seen.
@@ -214,7 +219,8 @@ func turns() []sequence {
 				{NewTurnStarted(3000, turnOf(obs(1, 6))), runningA, []Effect{closeDeliver(6, taskA, 1), started(7, agentA, taskA, 1)}},
 				{NewStepSeen(60_000, turnOf(obs(1, 7))), stepped, nil},
 				{NewTurnEnded(70_000, turnOf(obs(1, 8))), turnEnded, []Effect{progress(8, agentA), alarm(9, 75_000)}},
-				{NewTick(75_000), resentAtResultBound, []Effect{promptA(10, 1, 1, 2, "d1"), alarm(11, 0)}},
+				{NewTick(75_000), resentAtResultBound, []Effect{openDeliver(10, taskA, 2, core.DeliverBound),
+					promptA(11, 1, 1, 2, "d1"), alarm(12, 0)}},
 			},
 		},
 		{
@@ -239,7 +245,8 @@ func turns() []sequence {
 				{NewTurnEnded(2260, turnOf(obs(1, 2))), endedBeforeAnswer, []Effect{progress(6, agentA), alarm(7, 0)}},
 				{NewPromptAnswer(2300, PromptAnswer{Effect: 4, Obs: obs(1, 3), Outcome: AnswerAccepted}), answeredAfterEnd,
 					[]Effect{closeDeliver(8, taskA, 1), started(9, agentA, taskA, 1), alarm(10, 7300)}},
-				{NewTick(7300), resentAfterEnd, []Effect{promptA(11, 1, 1, 2, "d1"), alarm(12, 0)}},
+				{NewTick(7300), resentAfterEnd, []Effect{openDeliver(11, taskA, 2, core.DeliverBound),
+					promptA(12, 1, 1, 2, "d1"), alarm(13, 0)}},
 			},
 		},
 		{
@@ -250,7 +257,8 @@ func turns() []sequence {
 			steps: []step{
 				{NewTick(7300), waitedInTurn, []Effect{alarm(9, 2250+hour)}},
 				{NewTurnEnded(8000, turnOf(obs(1, 6))), endedAfterAnswer, []Effect{progress(10, agentA), alarm(11, 13_000)}},
-				{NewTick(13_000), resentAfterTurn, []Effect{promptA(12, 1, 1, 2, "d1"), alarm(13, 0)}},
+				{NewTick(13_000), resentAfterTurn, []Effect{openDeliver(12, taskA, 2, core.DeliverBound),
+					promptA(13, 1, 1, 2, "d1"), alarm(14, 0)}},
 			},
 		},
 		{

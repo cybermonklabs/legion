@@ -213,10 +213,12 @@ def St.launchOf (st : St) (agent : String) : Int64 :=
   | some f => f.launch
   | none => 0
 
-/-- `reachable`: a publish to the agent reaches a session that takes notices now. -/
+/-- `reachable`: a publish to the agent reaches a session that takes notices now: one the core saw
+come up, on the launch its facts name, ready, and not blocked. -/
 def St.reachable (st : St) (agent : String) : Bool :=
   match st.session agent with
-  | some x => x.known && x.up && x.launch == x.facts.launch && x.facts.ready && x.facts.recipient
+  | some x => x.known && x.up && x.launch == x.facts.launch && x.facts.ready && x.facts.recipient &&
+      x.facts.blocked == ""
   | none => false
 
 def St.needs (st : St) (agent id : String) : Bool := (st.sess agent).needs.contains id
@@ -231,9 +233,13 @@ def St.unneed (st : St) (n : Notice) : St :=
 what no agent owns. A notice routed there is never published or needed. -/
 def operator : String := "operator"
 
-/-- `controllerKey`: the project's controller, `operator` where no known session says Controller. -/
+/-- `controllerKey`: the project's controller; `operator` where no known session says Controller, or
+where the controller itself is blocked: a blocked controller takes no notice, so a notice routed to
+it would be published and cancelled again in every dispatch round. -/
 def St.controllerKey (st : St) : String :=
-  ((st.s.sessions.find? fun x => x.known && x.facts.controller).map (·.agent)).getD operator
+  match st.s.sessions.find? fun x => x.known && x.facts.controller with
+  | some x => if x.facts.blocked != "" then operator else x.agent
+  | none => operator
 
 /-- `route`: where a notice to `to` goes: operator for a notice to operator; the controller where
 `to` is blocked or unknown; else the first of `to` and its owners that takes notices, else the
@@ -723,6 +729,21 @@ def St.turnStarted (st : St) (ev : Turn) : St :=
         st.confirm u.seq
       else st.onTask u.seq fun v => { v with inv := { v.inv with sawStart := true } }
 
+/-- `carryShown`: carries, in `seq` order, each notice whose attempt a turn of `agent`'s launch
+showed; the `turn_ended` of that launch ends its obligation. A carried notice whose publish is still
+in flight leaves the publish's result to find no notice, so that result only leaves Pending. -/
+def St.carryShown (st : St) (agent : String) (launch : Int64) : St :=
+  (st.s.notices.filter fun n =>
+    n.attempt.shown && n.attempt.recipient == agent && n.attempt.launch == launch).foldl
+    (fun st n =>
+      let st := st.unneed n
+      let (st, subject, episode) :=
+        match st.owedOf KindNotice (Core.deliveryNoticeSubject n.to n.id) with
+        | none => (st, "", 0)
+        | some o => (st.setOwed (removeFirst (noticeWait n) st.s.owed), o.subject, o.episode)
+      let st := st.emit (noticeCarriedEffect ⟨n.id, agent, launch, subject, episode⟩)
+      st.removeNotice n.id) st
+
 def St.turnEnded (st : St) (ev : Turn) : St :=
   match st.session ev.agent with
   | none => st
@@ -739,7 +760,8 @@ def St.turnEnded (st : St) (ev : Turn) : St :=
         else st
       | none => st
     let st := st.onSession ev.agent fun y => { y with turnBy := "" }
-    st.emit (progressEffect ev.agent)
+    let st := st.emit (progressEffect ev.agent)
+    st.carryShown ev.agent ev.launch
 
 def St.stepSeen (st : St) (ev : Turn) : St :=
   match st.session ev.agent with
@@ -834,21 +856,16 @@ def St.published (st : St) (ev : Published) : St :=
       st.onNotice n.id fun m => { m with
         phase := NoticeWaiting, attempt := default, retryAt := now + st.l.publishRetry }
 
-/-- `noticeShown`: the recipient's report that a turn of its launch showed the attempt; only that
-report carries the notice. -/
+/-- `noticeShown`: the recipient's report that a turn of its launch showed the attempt: it records
+the show, and only the `turn_ended` of that launch carries the notice (`carryShown`). It may come
+before the publish's result. -/
 def St.noticeShown (st : St) (ev : NoticeShown) : St :=
   match st.noticeOf ev.notice with
   | none => st
   | some n =>
     if n.phase == NoticeWaiting || n.attempt.n != ev.attempt || n.attempt.recipient != ev.agent ||
         n.attempt.launch != ev.launch then st else
-    let st := st.unneed n
-    let (st, subject, episode) :=
-      match st.owedOf KindNotice (Core.deliveryNoticeSubject n.to n.id) with
-      | none => (st, "", 0)
-      | some o => (st.setOwed (removeFirst (noticeWait n) st.s.owed), o.subject, o.episode)
-    let st := st.emit (noticeCarriedEffect ⟨n.id, ev.agent, ev.launch, subject, episode⟩)
-    st.removeNotice n.id
+    st.onNotice n.id fun m => { m with attempt := { m.attempt with shown := true } }
 
 /-- `workPoint`: a deliver obligation's carrier that was accepted and never started is sent again
 in the same invocation, and a notice waiting out a failed publish goes at once. It ends no
@@ -981,11 +998,13 @@ def St.expireOne (st : St) (d : Due) : St :=
         let (st, dropped) := st.dropWithdrawn u.seq
         if dropped then st else st.chargePrompt u.agent
       else if d.order == expireNoResult then
+        -- The worker's turn ended with the task still owed: it is owed again (R7), so the deliver
+        -- obligation opens, as a session's down opens it (`requeued`).
         let st := st.onTask u.seq fun v => { v with phase := TaskQueued }
-        (st.dropWithdrawn u.seq).1
+        st.requeueOrDrop u.seq
       else
         let st := st.onTask u.seq fun v => { v with doubt := false, phase := TaskQueued }
-        (st.dropWithdrawn u.seq).1
+        st.requeueOrDrop u.seq
 
 /-- `expire`: each deadline that has come, in ascending (time, order, key), each handler reading
 its row again. -/
@@ -1108,7 +1127,7 @@ def St.noticeSend (st : St) (i : Nat) : St × Bool :=
       let (st, eff) := st.emitAwaited (publishEffect ⟨n.id, attempts, n.route, launch, n.telling, n.cause⟩)
       let set := fun (m : Notice) => { m with
         attempts := attempts, phase := NoticePublishing,
-        attempt := ⟨attempts, n.route, launch, eff, 0⟩ }
+        attempt := ⟨attempts, n.route, launch, eff, 0, false⟩ }
       (st.onNoticeIdx i set, true)
     else if st.recipientAgent n.route && !st.needs n.route n.id then
       let st := st.onSession n.route fun x => { x with needs := insertStr n.id x.needs }

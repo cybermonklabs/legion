@@ -401,6 +401,26 @@
       "test": "TestLean_settle_moves_rule_coverage"
     },
     {
+      "name": "Workflow.SettleAttest.settle_chain",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_SettleAttest_settle_chain"
+    },
+    {
+      "name": "Workflow.SettleAttest.chain_left",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_SettleAttest_chain_left"
+    },
+    {
+      "name": "Workflow.SettleAttest.gateOpensAt_iff",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_SettleAttest_gateOpensAt_iff"
+    },
+    {
+      "name": "Workflow.SettleAttest.moveOn_other",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_SettleAttest_moveOn_other"
+    },
+    {
       "name": "Workflow.SettlePasses.identity_does_not_settle",
       "module": "Cores.Workflow.SettlePasses",
       "test": "TestLean_SettlePasses_identity_does_not_settle"
@@ -549,6 +569,61 @@
       "name": "Workflow.Faults.OpenOnResend.refutes_resend",
       "module": "Cores.Workflow.Faults.OpenOnResend",
       "test": "TestLean_Faults_OpenOnResend_refutes_resend"
+    },
+    {
+      "name": "Workflow.await_agent_holds_start",
+      "module": "Cores.Workflow.C5Answers",
+      "test": "TestLean_await_agent_holds_start"
+    },
+    {
+      "name": "Workflow.delivered_closes",
+      "module": "Cores.Workflow.C5Answers",
+      "test": "TestLean_delivered_closes"
+    },
+    {
+      "name": "Workflow.await_agent_holds_coverage",
+      "module": "Cores.Workflow.C5Answers",
+      "test": "TestLean_await_agent_holds_coverage"
+    },
+    {
+      "name": "Workflow.delivered_closes_coverage",
+      "module": "Cores.Workflow.C5Answers",
+      "test": "TestLean_delivered_closes_coverage"
+    },
+    {
+      "name": "Workflow.Faults.SilentAnswers.refutes_await",
+      "module": "Cores.Workflow.Faults.SilentAnswers",
+      "test": "TestLean_Faults_SilentAnswers_refutes_await"
+    },
+    {
+      "name": "Workflow.Faults.SilentAnswers.refutes_delivered",
+      "module": "Cores.Workflow.Faults.SilentAnswers",
+      "test": "TestLean_Faults_SilentAnswers_refutes_delivered"
+    },
+    {
+      "name": "Workflow.Faults.SilentAnswers.unchanged",
+      "module": "Cores.Workflow.Faults.SilentAnswers",
+      "test": "TestLean_Faults_SilentAnswers_unchanged"
+    },
+    {
+      "name": "Workflow.Faults.L15.refutes",
+      "module": "Cores.Workflow.Faults.L15",
+      "test": "TestLean_Faults_L15_refutes"
+    },
+    {
+      "name": "Workflow.Faults.L15.refuses_without_owe",
+      "module": "Cores.Workflow.Faults.L15",
+      "test": "TestLean_Faults_L15_refuses_without_owe"
+    },
+    {
+      "name": "Workflow.Faults.L15.other_events_kept",
+      "module": "Cores.Workflow.Faults.L15",
+      "test": "TestLean_Faults_L15_other_events_kept"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkStandsGap.old_guard_settles_uncompleted",
+      "module": "Cores.Workflow.Witnesses.WorkStandsGap",
+      "test": "TestLean_Witnesses_WorkStandsGap_old_guard_settles_uncompleted"
     },
     {
       "name": "Workflow.Faults.OpenOnResend.refutes",
@@ -1134,7 +1209,8 @@
       "kind": "lean",
       "module": "Cores.Workflow.Faults.L15",
       "refutes": "Workflow.valid_report_advances",
-      "witness": "Workflow.Faults.L15.refutes"
+      "witness": "Workflow.Faults.L15.refutes",
+      "test": "TestLean_Faults_L15_refutes"
     },
     {
       "id": "b1-attesting-pass-dropped",
@@ -1142,6 +1218,26 @@
       "module": "Cores.Workflow.Faults.AttestingPass",
       "refutes": "Workflow.valid_report_advances",
       "witness": "Workflow.Faults.AttestingPass.refutes"
+    },
+    {
+      "id": "c5-silent-await-agent",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SilentAnswers",
+      "refutes": "Workflow.await_agent_holds_start",
+      "witness": "Workflow.Faults.SilentAnswers.refutes_await",
+      "test": "TestLean_Faults_SilentAnswers_refutes_await",
+      "valid": "Workflow.Faults.SilentAnswers.unchanged",
+      "valid_test": "TestLean_Faults_SilentAnswers_unchanged"
+    },
+    {
+      "id": "c5-silent-delivered",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SilentAnswers",
+      "refutes": "Workflow.delivered_closes",
+      "witness": "Workflow.Faults.SilentAnswers.refutes_delivered",
+      "test": "TestLean_Faults_SilentAnswers_refutes_delivered",
+      "valid": "Workflow.Faults.SilentAnswers.unchanged",
+      "valid_test": "TestLean_Faults_SilentAnswers_unchanged"
     },
     {
       "id": "b3-refusal-writes-receipt",

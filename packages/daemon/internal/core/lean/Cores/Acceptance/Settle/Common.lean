@@ -29,8 +29,9 @@ def MovesBody (st out : Stepping) : Prop :=
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                       (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
-      (st.s.attests = true → st.s.lingers = false → ∀ j, j < st.s.tasks.length →
-        AttestRule st.s (st.s.tasks.getD j default) (out.s.tasks.getD j default) m)
+      (st.s.attests = true → st.s.lingers = false →
+        (∀ j, j < st.s.tasks.length → AttestRule st j (out.s.tasks.getD j default) m) ∧
+        SettleChain st out)
 
 /-- `Workflow.settle_moves`' statement for a settle of the attestations `p`. -/
 def SettleMovesFor (p : Stepping → Stepping) : Prop :=
@@ -121,12 +122,10 @@ instance (s : State) (T : Task) (m : List Effect) : Decidable (EndsStep s T m) :
   unfold EndsStep
   infer_instance
 
-instance (s : State) (T o : Task) (m : List Effect) : Decidable (AttestRule s T o m) := by
-  unfold AttestRule
-  infer_instance
+instance (s : State) (t : Task) : Decidable (WorkRejected s t) := by unfold WorkRejected; infer_instance
 
-/-- `AttestationsSettled st A` on an attesting plan whose tree does not linger, from its parts, the frame and the
-rule checked for each task of `st`. -/
+/-- `AttestationsSettled st A` on an attesting plan whose tree does not linger, from its parts, the frame, the rule
+checked for each task of `st`, and the chain of its steps. -/
 theorem settled_of (st A : Stepping) (m : List Effect) (hK : SettleKeeps.Kept st A) (ha : st.s.attests = true)
     (hl : st.s.lingers = false) (happ : A.s.applied = st.s.applied) (hmv : A.s.movedAt = st.s.movedAt)
     (hid : A.s.tasks.map (·.id) = st.s.tasks.map (·.id)) (he : A.effects = st.effects ++ m)
@@ -138,11 +137,12 @@ theorem settled_of (st A : Stepping) (m : List Effect) (hK : SettleKeeps.Kept st
          ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                   (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))))
     (hR : ∀ j, j < st.s.tasks.length →
-      AttestRule st.s (st.s.tasks.getD j default) (A.s.tasks.getD j default) m) :
+      AttestRule st j (A.s.tasks.getD j default) m)
+    (hC : SettleChain st A) :
     AttestationsSettled st A := by
   have hlen : A.s.tasks.length = st.s.tasks.length := by
     simpa using congrArg List.length hid
-  refine ⟨hK, fun h => ?_, happ, hmv, hid, m, he, fun j => ?_, fun _ _ => hR⟩
+  refine ⟨hK, fun h => ?_, happ, hmv, hid, m, he, fun j => ?_, fun _ _ => ⟨hR, hC⟩⟩
   · rcases h with h | h
     · rw [ha] at h; exact absurd h (by decide)
     · rw [hl] at h; exact absurd h (by decide)

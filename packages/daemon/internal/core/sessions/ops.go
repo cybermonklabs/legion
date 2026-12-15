@@ -32,7 +32,15 @@ func (st *stepping) issueFacts(ev IssueFacts) {
 		case op.Kind == OpNone && st.parkable(*is):
 			is.Op = Op{Kind: OpPark, Phase: PhaseDraining, Epoch: is.Epoch, Admission: is.Admission, DrainBy: st.s.Now + st.l.DrainBound}
 		case op.Phase == PhaseRestoring || op.Phase == PhaseDropping:
-			op.Then, op.Admission = OpPark, is.Admission
+			if op.Then == OpPark && op.Admission != 0 {
+				// The park to come keeps the allocation it holds, counted until its work is safe; the
+				// allocation of a run admitted since is given back.
+				if is.Admission != 0 && is.Admission != op.Admission {
+					st.emit(Effect{Kind: EffectReturnSlot, ReturnSlot: Admitted{Issue: is.Key, Admission: is.Admission}})
+				}
+			} else {
+				op.Then, op.Admission = OpPark, is.Admission
+			}
 		case op.Kind == OpReplace:
 			op.Kind, op.Admission = OpPark, is.Admission
 		case op.Back:
@@ -255,12 +263,6 @@ func (st *stepping) opStep(i int) {
 		}
 		if !st.agentsOf(is.Key, func(a Agent) bool { return live(a.Proc) || stopping(a) }) {
 			st.s.Issues[i].Op.Phase = PhaseReleasing
-			st.emitPhase(i)
-		}
-	case PhaseReleased:
-		// A closed issue gets no admission, so a wanted agent of it ends the park through a restore.
-		if is.Status == Closed && st.agentsOf(is.Key, st.wanted) {
-			st.s.Issues[i].Op.Phase = PhaseRestoring
 			st.emitPhase(i)
 		}
 	}

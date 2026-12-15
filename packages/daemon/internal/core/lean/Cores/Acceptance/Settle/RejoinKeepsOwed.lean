@@ -1,15 +1,17 @@
 import Cores.Acceptance.Settle.Common
 
 /-!
-# A rejoin that keeps the task's owed tasks meets `settle_moves` and `settle_passes`
+# A rejoin that keeps the task's owed tasks is no settle
 
 doc.go:654-656: a task that implements nothing "goes back to its first attesting place, running, its Pass and
-JoinAttempt raised, its owed tasks mooted as entry superseded, and its join asked (join)". `AttestRule`'s rejoin
-clause (SettleAttest.lean:1094-1095) asks `outT = Rejoined T` and the join (`AsksJoin`); nothing in `settle_moves`
-or `AttestationsSettled` reads `Owed` or asks the moot.
+JoinAttempt raised, its owed tasks mooted as entry superseded, and its join asked (join)". At `e6eeae09` nothing in
+`settle_moves` or `AttestationsSettled` read `Owed`, so `keepOut` met both. They now carry the chain of the pass's steps
+(`SettleAttest.SettleStep`), whose rejoin is `rejoinedFrom`: the owed tasks of the rejoined task are mooted and leave
+`Owed`.
 
 `rejoinOwedCase` is `rejoinCase` with one task owed for `a`. The copy moots it (one `moot` effect, `Owed` empty) and
-asks the join. `keepOut` rejoins `a` and asks the join but keeps `Owed` and emits no moot.
+asks the join (`rejoin_facts`, `keepOut_settle_differs`, the controls). `keepOut` rejoins `a` and asks the join but keeps
+`Owed` and emits no moot; `keepOut_is_not_a_settle` states that the chain refuses it.
 -/
 
 namespace Workflow.Acceptance.Settle.RejoinKeepsOwed
@@ -34,15 +36,6 @@ theorem rejoin_facts :
     keepOut.s.owed.length = 1 ∧ keepOut.effects.map (·.kind) = [EffectJoin] := by
   decide +kernel
 
-theorem keepOut_settled : AttestationsSettled rejoinOwedCase keepOut :=
-  settled_of rejoinOwedCase keepOut keepOut.effects (SettleKeeps.Kept.refl _) rfl rfl rfl rfl (by decide +kernel) rfl
-    (by decide +kernel) (by decide +kernel)
-
-theorem keepOut_moves : SettleMovesFor (patched rejoinOwedCase keepOut) := patched_moves keepOut_settled
-
-theorem keepOut_passes : SettlePassesFor (settleWith (patched rejoinOwedCase keepOut)) :=
-  patched_passes keepOut_settled
-
 /-- The planted `settle` ends with the task still owed for `a`; the copy's with none. -/
 theorem keepOut_settle_differs :
     (settleWith (patched rejoinOwedCase keepOut) rejoinOwedCase.s rejoinOwedCase.«at»).1.owed.length = 1 ∧
@@ -50,10 +43,43 @@ theorem keepOut_settle_differs :
   rw [settleWith_patched_at _ _ rfl]
   decide +kernel
 
-#print axioms rejoin_facts
-#print axioms keepOut_settled
-#print axioms keepOut_moves
-#print axioms keepOut_passes
-#print axioms keepOut_settle_differs
+/-- Along any chain of the pass's steps from `rejoinOwedCase`, `i` is left and `a` rejoins, so the pass ends with no
+task owed. -/
+theorem chain_moots (A : Stepping) (h : SettleChain rejoinOwedCase A) : A.s.owed = [] := by
+  obtain ⟨X, hK, -, ht, hend, hs⟩ := h
+  have hlen : (finishedTasks rejoinOwedCase.s).length = 2 := by decide +kernel
+  rw [hlen] at hend hs
+  have h0 := hs 0 (by decide)
+  have h1 := hs 1 (by decide)
+  unfold SettleStep at h0 h1
+  dsimp only at h0 h1
+  have hX1 : X 1 = X 0 := h0.2.2 (by decide +kernel) (by decide +kernel)
+  have hX2 : X 2 = rejoinedFrom (X 1) 1 := (h1.1 (Or.inl (by decide +kernel))).1 (by decide +kernel)
+  have hown : (X 0).s.owed = rejoinOwedCase.s.owed := by unfold Keeps3 at hK; rw [hK]
+  have hid : ((X 0).s.tasks.getD 1 default).id = "a" := by rw [ht]; decide +kernel
+  rw [← hend, hX2, hX1]
+  unfold rejoinedFrom
+  dsimp only
+  rw [hown, hid]
+  decide
+
+/-- `keepOut` fails the chain, so the first pass of a `Settle` and `settle_moves`' statement with it. -/
+theorem keepOut_is_not_a_settle :
+    ¬ AttestationsSettled rejoinOwedCase keepOut ∧ ¬ SettleMovesFor (patched rejoinOwedCase keepOut) := by
+  have hk : keepOut.s.owed ≠ [] := by decide
+  refine ⟨?_, fun h => ?_⟩
+  · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
+    exact hk (chain_moots keepOut (hr rfl rfl).2)
+  · have hb := h rejoinOwedCase (by decide)
+    rw [patched_bad] at hb
+    obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
+    exact hk (chain_moots keepOut (hr rfl rfl).2)
+
+/--
+info: 'Workflow.Acceptance.Settle.RejoinKeepsOwed.keepOut_is_not_a_settle' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms keepOut_is_not_a_settle
 
 end Workflow.Acceptance.Settle.RejoinKeepsOwed

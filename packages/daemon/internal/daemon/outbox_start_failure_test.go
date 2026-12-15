@@ -21,6 +21,7 @@ import (
 )
 
 func TestOwedStartFailureIsVisibleDuringItsRealRetry(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	st, err := store.Open(ctx, testpg.Clone(t, "legion_start_failure"))
@@ -128,6 +129,7 @@ func TestOwedStartFailureIsVisibleDuringItsRealRetry(t *testing.T) {
 }
 
 func TestOwedStartRetryDoesNotAttributeWaitOrLaterFailure(t *testing.T) {
+	t.Parallel()
 	for name, cause := range map[string]error{"wait": wait.New("waiting"), "later catch-up failure": errors.New("catch-up failed after delivery")} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()

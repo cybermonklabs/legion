@@ -56,11 +56,14 @@ func TestGeneratorReachesEveryInput(t *testing.T) {
 	events, effects, procs, phases := map[sessions.EventKind]int{}, map[sessions.EffectKind]int{}, map[sessions.Proc]int{},
 		map[sessions.OpPhase]int{}
 	kept, keptReleased := 0, 0
+	// The rules the fixes of 382ca925, 26e7db7b and e701c51c turn on.
+	stoppedWanted, closedRetro, parkKeepsSlot := 0, 0, 0
 	for seed := range uint64(compareSeeds) {
 		l := leancopy.SomeLimits(seed)
 		s := sessions.State{}
 		for _, e := range leancopy.Run(leancopy.NewGen(seed), sessions.Step, l, s, compareEvents) {
 			events[e.Kind]++
+			before := s
 			var fx []sessions.Effect
 			s, fx = sessions.Step(l, s, e)
 			for _, f := range fx {
@@ -78,6 +81,34 @@ func TestGeneratorReachesEveryInput(t *testing.T) {
 				if i.Op.Kind != sessions.OpNone && i.PodUID == "" && i.Volume != "" && slices.Contains([]sessions.OpPhase{
 					sessions.PhaseDraining, sessions.PhaseFreezing, sessions.PhaseSaving, sessions.PhaseThawing}, i.Op.Phase) {
 					kept++
+				}
+			}
+			for _, a := range s.Agents {
+				j := slices.IndexFunc(s.Issues, func(x sessions.Issue) bool { return x.Key == a.Issue })
+				if j < 0 {
+					continue
+				}
+				i := s.Issues[j]
+				if a.TaskStopped && slices.ContainsFunc(a.Wants, func(w sessions.Want) bool {
+					return w.Reason == sessions.ReasonStep || w.Reason == sessions.ReasonMerger ||
+						w.Reason == sessions.ReasonRetro || w.Reason == sessions.ReasonCheck
+				}) && i.Status == sessions.Workflow {
+					stoppedWanted++
+				}
+				if i.Status != sessions.Workflow && i.Status != sessions.Backlog &&
+					slices.ContainsFunc(a.Wants, func(w sessions.Want) bool {
+						return w.Reason == sessions.ReasonRetro || w.Reason == sessions.ReasonCheck
+					}) {
+					closedRetro++
+				}
+			}
+			if e.Kind == sessions.EventIssueFacts && e.IssueFacts.Status == sessions.Backlog {
+				for _, i := range before.Issues {
+					if i.Key == e.IssueFacts.Issue && i.Op.Then == sessions.OpPark && i.Op.Admission != 0 &&
+						i.Admission != 0 && i.Admission != i.Op.Admission &&
+						(i.Op.Phase == sessions.PhaseRestoring || i.Op.Phase == sessions.PhaseDropping) {
+						parkKeepsSlot++
+					}
 				}
 			}
 		}
@@ -122,5 +153,14 @@ func TestGeneratorReachesEveryInput(t *testing.T) {
 	}
 	if keptReleased == 0 {
 		t.Error("no release_kept releases a kept volume")
+	}
+	if stoppedWanted == 0 {
+		t.Error("no sequence reaches a stopped task's agent wanted for its step, merger, retro or check")
+	}
+	if closedRetro == 0 {
+		t.Error("no sequence reaches a retro or check want of an issue out of the workflow and out of the backlog")
+	}
+	if parkKeepsSlot == 0 {
+		t.Error("no sequence reaches a second move to backlog while a park with an allocation is in flight")
 	}
 }

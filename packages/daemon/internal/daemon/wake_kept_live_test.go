@@ -239,8 +239,17 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	for len(r.waitingKeys()) > 0 {
 		r.turnOut()
 	}
+	// Each queue lets its places out in the rank admission reads of their issues — here the band of
+	// the priority each resolves to, every root standing at one board rank — and in the order of
+	// their joins only among the places of one rank, a returned kept place at its original join's
+	// (wakepace.Pacer). So a restored place goes before every later wake of its rank or a lower one,
+	// and after every later wake of a higher rank that waited in its queue with it: older First
+	// launch 101, the one P2 place among them, lets the later P0 First wakes out first.
+	firstLater := []*pacingWake{target, charged, h1, h2, h3, markedRefresh, marked, laterFirst}
 	for _, w := range older {
-		r.before(w, target, charged, h1, h2, h3, markedRefresh, marked, laterFirst)
+		higher, behind := byRank(w, firstLater)
+		r.ahead(w, higher...)
+		r.before(w, behind...)
 		for _, other := range older {
 			if bootEstimates[other.key].After(bootEstimates[w.key]) {
 				r.before(w, other)
@@ -248,9 +257,14 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 		}
 	}
 	r.before(charged, h2, h3, markedRefresh, marked, laterFirst)
-	r.before(stopped, afterStopped...)
-	r.before(operatorStopped, afterOperator...)
-	r.before(freshRestart, afterFresh...)
+	for _, restored := range []struct {
+		w     *pacingWake
+		later []*pacingWake
+	}{{stopped, afterStopped}, {operatorStopped, afterOperator}, {freshRestart, afterFresh}} {
+		higher, behind := byRank(restored.w, restored.later)
+		r.ahead(restored.w, higher...)
+		r.before(restored.w, behind...)
+	}
 	for i, later := range [][]*pacingWake{afterStopped, afterFresh, afterOperator} {
 		for _, kind := range []supervise.WakeKind{supervise.WakePluginRefresh, supervise.WakeCatchUp} {
 			if !slices.ContainsFunc(later, func(w *pacingWake) bool { return w.key.kind == kind && w.out != nil }) {

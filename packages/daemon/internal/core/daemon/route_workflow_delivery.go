@@ -107,13 +107,20 @@ type workflowDeliveryRouting struct {
 }
 
 // allowsDelivery admits lifecycle and retry facts, and results or receipts only for this route's
-// own notices and publishes. Task and general delivery inputs belong to the agents wiring.
+// own notices and publishes: a turn_ended only of the launch whose turn showed one of its notices,
+// since that turn's end carries the notice. Task and general delivery inputs belong to the agents
+// wiring.
 func (r *workflowDeliveryRouting) allowsDelivery(e delivery.Event) bool {
 	switch e.Kind {
 	case delivery.EventFacts, delivery.EventUp, delivery.EventDown, delivery.EventTick, delivery.EventRestart:
 		return true
 	case delivery.EventNoticeShown:
 		return slices.ContainsFunc(r.state.Notices, func(n WorkflowDeliveryNotice) bool { return n.Notice == e.NoticeShown.Notice })
+	case delivery.EventTurnEnded:
+		return slices.ContainsFunc(r.state.Delivery.Notices, func(n delivery.Notice) bool {
+			return n.Attempt.Shown && n.Attempt.Recipient == e.Turn.Agent && n.Attempt.Launch == e.Turn.Launch &&
+				slices.ContainsFunc(r.state.Notices, func(b WorkflowDeliveryNotice) bool { return b.Notice == n.ID })
+		})
 	case delivery.EventBegin:
 		return slices.ContainsFunc(r.state.Publishes, func(p WorkflowDeliveryPublish) bool { return p.Effect == e.Effect })
 	case delivery.EventPublished:

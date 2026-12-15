@@ -52,7 +52,7 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 			parent := grandchild.parent
 			if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{
 				Key: grandchild.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: grandchild.key, Parent: &parent,
-				Status: grandchild.status, DispatchStatus: grandchild.status,
+				Generation: 1, Status: grandchild.status, DispatchStatus: grandchild.status,
 			}, grandchild.at); err != nil {
 				return err
 			}

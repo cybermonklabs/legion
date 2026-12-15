@@ -326,7 +326,16 @@ open AwaitAgentRepeat
 id contract on the input: LastEffect is at or above 0 and the ids this step gives (at most one per owed task, one per
 held start, and the `await_agent`'s own) do not wrap past the largest Int64. Under it the first `AwaitAgent` that
 takes its start gives its `await_agent`, the wait's Episode, an id above 0, so the wait is core-owned (doc.go
-lines 301-303) and still valid when the second comes. -/
+lines 301-303) and still valid when the second comes.
+
+Where the contract comes from, outside this core: a subject's minted id starts at 0 and is only ever written back
+from the state the step leaves (`packages/daemon/internal/corerun/apply.go:242-248,299,335-336`), and
+`mintedInOrder` (`apply.go:358-375`) refuses a step whose effect ids do not rise above the id the subject minted
+before it, or whose next state's last id falls below one it emitted, because a reused id would name two effects.
+`TestAReloadsMintedIsNeverBelowTheHighestCommittedId`
+(`packages/daemon/internal/corerun/workflowcore/minted_test.go:15`) is its test: it plants a reload whose minted id
+is below an open obligation's and fails. So LastEffect at or above 0, and rising, is the runner's rule, not an
+assumption of this proof; the Int64 bound is this step's own arithmetic. -/
 def AwaitAgentAgainChangesNothing (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventAwaitAgent →
     0 ≤ s.lastEffect.toInt ∧ s.lastEffect.toInt + s.owed.length + s.agentWaiters.length < 2 ^ 63 - 1 →

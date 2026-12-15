@@ -112,11 +112,15 @@ func workflowDeliverySequence(t testing.TB, seed uint64) (daemon.WorkflowDeliver
 	}
 	add(daemon.WorkflowDeliveryDeliveryEvent(delivery.NewPublished(5003, publishID, delivery.PublishAccepted)))
 	add(daemon.WorkflowDeliveryDeliveryEvent(delivery.NewNoticeShown(5004, delivery.NoticeShown{Notice: "unrelated", Agent: published.Recipient, Launch: published.Launch, Attempt: published.Attempt})))
-	carried := add(daemon.WorkflowDeliveryDeliveryEvent(delivery.NewNoticeShown(5005, delivery.NoticeShown{Notice: published.Notice, Agent: published.Recipient, Launch: published.Launch, Attempt: published.Attempt})))
+	add(daemon.WorkflowDeliveryDeliveryEvent(delivery.NewNoticeShown(5005, delivery.NoticeShown{Notice: published.Notice, Agent: published.Recipient, Launch: published.Launch, Attempt: published.Attempt})))
+	// The turn end of the launch that showed the notice carries it, and the route takes that event
+	// only for a launch whose turn showed one of its own notices (route_workflow_delivery.go:110-123).
+	carried := add(daemon.WorkflowDeliveryDeliveryEvent(delivery.NewTurnEnded(5006,
+		delivery.Turn{Agent: published.Recipient, Launch: published.Launch, Obs: delivery.Obs{Conn: 1, Frame: 1}})))
 	if !slices.ContainsFunc(carried, func(f daemon.WorkflowDeliveryEffect) bool {
 		return f.Part == daemon.PartDelivery && f.Delivery.Kind == delivery.EffectNoticeCarried && f.Delivery.NoticeCarried.Notice == published.Notice
 	}) {
-		t.Fatalf("matching notice was not carried: %+v", carried)
+		t.Fatalf("matching notice was not carried at the turn end: %+v", carried)
 	}
 	if _, found := wfFind(s.Workflow.Table, ref); found {
 		t.Fatalf("matching carry left obligation %+v open", ref)
