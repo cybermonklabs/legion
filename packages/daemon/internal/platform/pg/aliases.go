@@ -65,8 +65,5 @@ func CopyFromRows(rows [][]any) CopyFromSource { return pgx.CopyFromRows(rows) }
 // StructArgs is pgx.StructArgs.
 func StructArgs(sa any) QueryRewriter { return pgx.StructArgs(sa) }
 
-// SafeToRetry is pgconn.SafeToRetry: err came before anything was sent to the server.
-func SafeToRetry(err error) bool { return pgconn.SafeToRetry(err) }
-
 // Timeout is pgconn.Timeout: err is a context's end or a network timeout.
 func Timeout(err error) bool { return pgconn.Timeout(err) }
