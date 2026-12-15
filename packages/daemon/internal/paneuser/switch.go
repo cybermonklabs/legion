@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -384,7 +386,7 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 		replies.bind(input)
 		defer replies.unbind()
 	}
-	read := bufio.NewReaderSize(answers, lineRead)
+	read := bufio.NewReaderSize(outputOf(answers), lineRead)
 	for answerErr == nil {
 		if gone.Load() && ctx.Err() == nil {
 			// The helper itself has gone, and something it started holds its output open: what
@@ -711,6 +713,63 @@ func readLine(read *bufio.Reader) ([]byte, error) {
 			return bytes.TrimRight(line, "\r\n"), err
 		}
 	}
+}
+
+// outputOf is the helper's output pipe as Host reads it. A read deadline is how Host stops waiting
+// on that pipe, and Go's poller answers a deadline that has passed without reading the pipe, also
+// where the pipe already holds bytes: a daemon stalled as a whole for the deadline's delay, right
+// after the helper wrote its last line and exited, would lose that line. So once a deadline cuts a
+// read short, what the pipe holds then is read without waiting, and then every read answers the
+// deadline: what is written after it could be written for ever.
+func outputOf(pipe *os.File) io.Reader { return &heldOutput{pipe: pipe} }
+
+type heldOutput struct {
+	pipe *os.File
+	cut  bool   // a deadline has cut a read short
+	held []byte // what the pipe held then, not yet read
+}
+
+func (o *heldOutput) Read(b []byte) (int, error) {
+	if !o.cut {
+		n, err := o.pipe.Read(b)
+		if n > 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+			return n, err
+		}
+		o.cut = true
+		o.held = heldIn(o.pipe)
+	}
+	if len(o.held) == 0 {
+		return 0, os.ErrDeadlineExceeded
+	}
+	n := copy(b, o.held)
+	o.held = o.held[n:]
+	return n, nil
+}
+
+// heldIn reads what the pipe holds, each read taken without waiting, until the pipe answers that
+// it holds nothing or has ended, or until LineBound bytes are read: more is no line Host reads, so
+// a writer that does not stop cannot hold the call. It clears the read deadline first, since a
+// passed deadline refuses even a read that would not wait.
+func heldIn(pipe *os.File) []byte {
+	_ = pipe.SetReadDeadline(time.Time{})
+	raw, err := pipe.SyscallConn()
+	if err != nil {
+		return nil
+	}
+	var held []byte
+	chunk := make([]byte, lineRead)
+	for len(held) <= LineBound {
+		n := 0
+		var readErr error
+		if err := raw.Read(func(fd uintptr) bool {
+			n, readErr = unix.Read(int(fd), chunk)
+			return true
+		}); err != nil || readErr != nil || n <= 0 {
+			break
+		}
+		held = append(held, chunk[:n]...)
+	}
+	return held
 }
 
 // stderrKept is how much of a helper's standard error a failed run quotes from: sudo's refusal is

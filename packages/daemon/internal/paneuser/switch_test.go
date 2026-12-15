@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -36,6 +37,26 @@ func hosted(t *testing.T, ctx context.Context, host paneuser.Switch, answer func
 	return testwait.Receive(t, "the self-test op's answer", done)
 }
 
+// runsOn is a helper that runs past any context's end, until the test that started it ends: it
+// reads life (lifeOf) until end-of-file.
+func runsOn(life string) string { return "read -r _ <" + shellprefix.Literal(life) + "\n" }
+
+// holdsItsOutput is a helper that reads its request, as the real one always does first, answers
+// and exits at once, and leaves a process of the pane user's holding its output, whose pid it
+// writes to holderFile, until the test that started it ends.
+func holdsItsOutput(life, holderFile string) string {
+	return "read -r _\necho '{\"kind\":\"done\"}'\nread -r _ <" + shellprefix.Literal(life) + " &\necho $! >" + shellprefix.Literal(holderFile) + "\n"
+}
+
+// pidIn reads the pid a helper wrote to path.
+func pidIn(path string) (int, error) {
+	written, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(string(written)))
+}
+
 // Host stops at its context and bounds what it reads: the helper runs as the pane user, so how
 // long it takes, how long anything it started holds its output open, and how long a line of that
 // output is are all the pane user's to choose, and none of them may hold the daemon or grow its
@@ -53,7 +74,7 @@ func TestHostStopsAtItsContext(t *testing.T) {
 	t.Run("a helper that runs on past the context's end", func(t *testing.T) {
 		t.Parallel()
 		callerEnded := errors.New("the caller's context ended")
-		host := switchTo(t, "exec sleep 86400\n")
+		host := switchTo(t, runsOn(lifeOf(t)))
 		ctx, stop := context.WithTimeoutCause(context.Background(), 200*time.Millisecond, callerEnded)
 		defer stop()
 		if err := hosted(t, ctx, host, func([]byte) error { return nil }); !errors.Is(err, callerEnded) {
@@ -63,30 +84,22 @@ func TestHostStopsAtItsContext(t *testing.T) {
 
 	t.Run("a helper whose output something it started holds open", func(t *testing.T) {
 		t.Parallel()
-		// The helper reads its request, as the real one always does first, answers and exits at
-		// once, and leaves a process of the pane user's holding its output: the daemon may signal
-		// none of them. A helper that exited before it read its request would fail the daemon's
-		// write of it, which is no case this row reads.
+		// The helper answers and exits, and the process it left holds its output: the daemon may
+		// signal none of them. A helper that exited before it read its request would fail the
+		// daemon's write of it, which is no case this row reads.
 		holderFile := filepath.Join(t.TempDir(), "holder")
-		holder := func() (int, error) {
-			written, err := os.ReadFile(holderFile)
-			if err != nil {
-				return 0, err
-			}
-			return strconv.Atoi(strings.TrimSpace(string(written)))
-		}
 		t.Cleanup(func() {
-			if pid, err := holder(); err == nil {
+			if pid, err := pidIn(holderFile); err == nil {
 				_ = syscall.Kill(pid, syscall.SIGKILL)
 			}
 		})
-		host := switchTo(t, "read -r _\necho '{\"kind\":\"done\"}'\nsleep 86400 &\necho $! >"+shellprefix.Literal(holderFile)+"\n")
+		host := switchTo(t, holdsItsOutput(lifeOf(t), holderFile))
 		var lines []string
 		err := hosted(t, context.Background(), host, func(line []byte) error {
 			lines = append(lines, string(line))
 			return nil
 		})
-		pid, pidErr := holder()
+		pid, pidErr := pidIn(holderFile)
 		if pidErr != nil {
 			t.Fatalf("the holder's pid: %v; the op answered %v", pidErr, err)
 		}
@@ -198,5 +211,83 @@ func TestHostOneHeldRunsHeldWhileTheHelperRunsAndReleasesItWithOneReply(t *testi
 	}
 	if string(replies) != "{}\n" {
 		t.Errorf("the helper was written %q after its request, want one reply line, {}", replies)
+	}
+}
+
+// lifeOf is a FIFO this test binary holds open for writing until t ends or the binary does, by
+// its cleanup or by the kernel's close of a dead process's files: a helper that reads it gets
+// end-of-file then, so a helper that runs on past an op's context still ends with its test.
+func lifeOf(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "life")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Read and write, so the open waits for no reader. Go opens it close-on-exec, so no helper
+	// holds it too.
+	life, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = life.Close() })
+	return path
+}
+
+// helperChildEnv names, for TestAHelperChild, the directory its helpers write their pids to.
+const helperChildEnv = "PANEUSER_HELPER_CHILD_DIR"
+
+// TestAHelperChild starts the two helpers of TestHostStopsAtItsContext that run on past an op,
+// and waits for TestAKilledTestBinaryLeavesNoHelper, which runs it in a binary of its own, to kill
+// that binary.
+func TestAHelperChild(t *testing.T) {
+	dir := os.Getenv(helperChildEnv)
+	if dir == "" {
+		t.Skip(helperChildEnv + " is not set: this test is the child of TestAKilledTestBinaryLeavesNoHelper")
+	}
+	life := lifeOf(t)
+	runner := switchTo(t, "echo $$ >"+shellprefix.Literal(filepath.Join(dir, "runner"))+"\n"+runsOn(life))
+	go func() {
+		_ = runner.Host(context.Background(), paneuser.OpSelfTest, nil, func([]byte) error { return nil })
+	}()
+	holder := switchTo(t, holdsItsOutput(life, filepath.Join(dir, "holder")))
+	_ = holder.Host(context.Background(), paneuser.OpSelfTest, nil, func([]byte) error { return nil })
+	time.Sleep(time.Hour)
+}
+
+// A test binary that dies without running its cleanups, as Go's timeout panic and Bazel's kill at
+// its test timeout end one, leaves none of its helpers running.
+func TestAKilledTestBinaryLeavesNoHelper(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	child := exec.Command(os.Args[0], "-test.run=^TestAHelperChild$", "-test.count=1", "-test.timeout=5m")
+	child.Env = append(os.Environ(), helperChildEnv+"="+dir)
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pids := map[string]int{}
+	t.Cleanup(func() {
+		_ = child.Process.Kill()
+		for _, pid := range pids {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	for _, name := range []string{"runner", "holder"} {
+		testwait.Eventually(t, "the child's "+name+" to write its pid", func() bool {
+			pid, err := pidIn(filepath.Join(dir, name))
+			if err == nil {
+				pids[name] = pid
+			}
+			return err == nil
+		})
+	}
+	if err := child.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = child.Wait()
+	for name, pid := range pids {
+		testwait.Eventually(t, "the child's "+name+" to end with the child", func() bool {
+			_, running := paneusertest.Running(pid)
+			return !running
+		})
 	}
 }
