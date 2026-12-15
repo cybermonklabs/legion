@@ -202,7 +202,8 @@ type Options struct {
 	// controller's gh bundle holds a directory for each owner a configured rename moved a served
 	// repository away from (appauth.ControllerCredential). Nil serves no repository, which leaves
 	// every configured rename unresolved.
-	Served func(ghrepo.Repository) bool
+	Served               func(ghrepo.Repository) bool
+	RepositoryVisibility RepositoryVisibilityReader
 	// RepositoryRenames is the deployment's repository equivalence
 	// (config.Config.RepositoryRenames): the controller's gh bundle holds one entry for a
 	// configured rename's two owners (appauth.ControllerCredential). The zero value configures none.
@@ -461,11 +462,12 @@ type server struct {
 	// serving is Options.Serving, the daemon's one rule for the repository GitHub holds a
 	// recorded one under now, never nil here: NewServer serves a recorded repository under its
 	// own name where the caller hands none.
-	serving   func(recorded ghrepo.Repository) ghrepo.Repository
-	githubAPI string
-	grants    *credential.Grants
-	releaser  store.TreeReleaser
-	trees     TreeLifecycles
+	serving                  func(recorded ghrepo.Repository) ghrepo.Repository
+	repositoryVisibilityRead RepositoryVisibilityReader
+	githubAPI                string
+	grants                   *credential.Grants
+	releaser                 store.TreeReleaser
+	trees                    TreeLifecycles
 	// experiments, source and now are Options.Experiments, Options.ExperimentSource and
 	// Options.Now: what the spawn's own draw for a tree it opens for the first time reads
 	// (drawExperiments).
@@ -551,68 +553,69 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		served = func(ghrepo.Repository) bool { return false }
 	}
 	s := &server{
-		state:                opts.State,
-		stateTransactions:    opts.StateTransactions,
-		stateBound:           opts.StateReadBound,
-		consumerLag:          opts.ConsumerLag,
-		giveUps:              opts.Intake,
-		callerPod:            opts.CallerPod,
-		supervisor:           opts.Supervisor,
-		awaitStream:          opts.AwaitStream,
-		podUpdateRounds:      opts.PodUpdateRounds,
-		requestPodUpdate:     opts.RequestPodUpdate,
-		bootTokens:           opts.BootTokens,
-		project:              opts.Project,
-		dispatchProject:      opts.DispatchProject,
-		controller:           opts.Controller,
-		steps:                opts.Steps,
-		deployment:           opts.Deployment,
-		controllerRepository: opts.ControllerRepository,
-		controllerSkills:     opts.ControllerSkills,
-		controllerLaunched:   opts.ControllerLaunched,
-		pluginRelaunchable:   opts.PluginRelaunchable,
-		noPluginInstall:      opts.NoPluginInstall,
-		backend:              opts.Backend,
-		tokens:               opts.Tokens,
-		served:               served,
-		renames:              opts.RepositoryRenames,
-		serving:              serving,
-		githubAPI:            opts.GitHubAPI,
-		releaser:             opts.Releaser,
-		trees:                opts.Trees,
-		experiments:          opts.Experiments,
-		source:               opts.ExperimentSource,
-		now:                  opts.Now,
-		grants:               opts.Grants,
-		pool:                 opts.Pool,
-		handlers:             opts.Handlers,
-		prepare:              opts.PrepareRepository,
-		unread:               opts.RepositoryUnread,
-		await:                opts.AwaitRecovery,
-		records:              opts.Record,
-		dispatch:             opts.Dispatch,
-		claimReady:           opts.ClaimReady,
-		handoffCompleted:     opts.HandoffCompleted,
-		promptAgents:         opts.PromptAgents,
-		capabilityReported:   opts.CapabilityReported,
-		roleHoldersChanged:   opts.RoleHoldersChanged,
-		releaseRecordStore:   opts.ReleaseRecords,
-		claimActivity:        opts.ClaimActivity,
-		gateRead:             opts.GateRegistrationRead,
-		signOffWritten:       opts.AfterSignOffStatusWrite,
-		statusWriteRead:      opts.StatusWriteRead,
-		acceptanceRetryWait:  cmp.Or(opts.AcceptanceRetryWait, time.Second),
-		acceptance:           opts.Acceptance,
-		issueLocks:           cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
-		pause:                opts.Pause,
-		p0BoundConfigured:    opts.P0BoundConfigured,
-		podReleases:          opts.PodReleases,
-		issuePods:            opts.IssuePods,
-		readiness:            opts.Ready,
-		log:                  opts.Log,
-		stopping:             opts.Stopping,
-		drained:              opts.Drained,
-		decisions:            opts.Decisions,
+		state:                    opts.State,
+		stateTransactions:        opts.StateTransactions,
+		stateBound:               opts.StateReadBound,
+		consumerLag:              opts.ConsumerLag,
+		giveUps:                  opts.Intake,
+		callerPod:                opts.CallerPod,
+		supervisor:               opts.Supervisor,
+		awaitStream:              opts.AwaitStream,
+		podUpdateRounds:          opts.PodUpdateRounds,
+		requestPodUpdate:         opts.RequestPodUpdate,
+		bootTokens:               opts.BootTokens,
+		project:                  opts.Project,
+		dispatchProject:          opts.DispatchProject,
+		controller:               opts.Controller,
+		steps:                    opts.Steps,
+		deployment:               opts.Deployment,
+		controllerRepository:     opts.ControllerRepository,
+		controllerSkills:         opts.ControllerSkills,
+		controllerLaunched:       opts.ControllerLaunched,
+		pluginRelaunchable:       opts.PluginRelaunchable,
+		noPluginInstall:          opts.NoPluginInstall,
+		backend:                  opts.Backend,
+		tokens:                   opts.Tokens,
+		served:                   served,
+		renames:                  opts.RepositoryRenames,
+		serving:                  serving,
+		repositoryVisibilityRead: opts.RepositoryVisibility,
+		githubAPI:                opts.GitHubAPI,
+		releaser:                 opts.Releaser,
+		trees:                    opts.Trees,
+		experiments:              opts.Experiments,
+		source:                   opts.ExperimentSource,
+		now:                      opts.Now,
+		grants:                   opts.Grants,
+		pool:                     opts.Pool,
+		handlers:                 opts.Handlers,
+		prepare:                  opts.PrepareRepository,
+		unread:                   opts.RepositoryUnread,
+		await:                    opts.AwaitRecovery,
+		records:                  opts.Record,
+		dispatch:                 opts.Dispatch,
+		claimReady:               opts.ClaimReady,
+		handoffCompleted:         opts.HandoffCompleted,
+		promptAgents:             opts.PromptAgents,
+		capabilityReported:       opts.CapabilityReported,
+		roleHoldersChanged:       opts.RoleHoldersChanged,
+		releaseRecordStore:       opts.ReleaseRecords,
+		claimActivity:            opts.ClaimActivity,
+		gateRead:                 opts.GateRegistrationRead,
+		signOffWritten:           opts.AfterSignOffStatusWrite,
+		statusWriteRead:          opts.StatusWriteRead,
+		acceptanceRetryWait:      cmp.Or(opts.AcceptanceRetryWait, time.Second),
+		acceptance:               opts.Acceptance,
+		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
+		pause:                    opts.Pause,
+		p0BoundConfigured:        opts.P0BoundConfigured,
+		podReleases:              opts.PodReleases,
+		issuePods:                opts.IssuePods,
+		readiness:                opts.Ready,
+		log:                      opts.Log,
+		stopping:                 opts.Stopping,
+		drained:                  opts.Drained,
+		decisions:                opts.Decisions,
 	}
 	if opts.OperatorToken != "" {
 		s.operatorSet, s.operatorHash = true, sha256.Sum256([]byte(opts.OperatorToken))
@@ -702,6 +705,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/activity", s.activity},
 		{"POST /legion/v1/claims/owed", s.claimOwed},
 		{"POST /legion/v1/claims/release-records", s.releaseRecords},
+		{"POST /legion/v1/repositories/visibility", s.repositoryVisibility},
 		{"POST /legion/v1/grants", s.grant},
 		{"POST /legion/v1/controller/secret", s.controllerSecret},
 		{"POST /legion/v1/controller/github-credential", s.controllerGitHubCredential},

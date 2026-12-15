@@ -176,7 +176,7 @@ type Options struct {
 	// scratch repository it could not remove (Guard.parentLine). Nil means os.Stderr.
 	Stderr io.Writer
 	// RoleState is the role's own state volume base directory where private and internal
-	// repository visibility answers are kept for privateVisibilityBound. Empty takes
+	// repository visibility answers are kept for PrivateVisibilityBound. Empty takes
 	// roleStateBase (RoleStateBase in the binary, and a temporary directory in this package's
 	// tests).
 	RoleState string

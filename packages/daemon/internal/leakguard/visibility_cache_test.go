@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1151,4 +1154,182 @@ func TestTheVisibilityCacheFallsBackToHomeLocalState(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestVisibilityUsesProjectDaemonAndFallsBack(t *testing.T) {
+	tokenPath := filepath.Join(t.TempDir(), "boot-token")
+	if err := os.WriteFile(tokenPath, []byte("test-boot-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("two pods use the daemon answer", func(t *testing.T) {
+		var requests, restReads atomic.Int32
+		now := time.Now().UTC()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			var request struct {
+				BootToken  string `json:"bootToken"`
+				Generation uint64 `json:"generation"`
+				Repository string `json:"repository"`
+			}
+			if r.Method != http.MethodPost || r.URL.Path != "/legion/v1/repositories/visibility" || json.NewDecoder(r.Body).Decode(&request) != nil || request.BootToken != "test-boot-token" || request.Generation != 1 || request.Repository != theRepo {
+				t.Errorf("unexpected daemon visibility request: %s %s %+v", r.Method, r.URL.Path, request)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"visibility": "private",
+				"readAt":     now.Format(time.RFC3339Nano),
+			})
+		}))
+		defer server.Close()
+		for range 2 {
+			guard := New(Options{
+				RoleState: t.TempDir(),
+				Env: append(fixtureenv.Isolated(t.TempDir()),
+					"LEGION_DAEMON_URL="+server.URL,
+					"LEGION_BOOT_TOKEN_FILE="+tokenPath,
+					"LEGION_GENERATION=1",
+					"XDG_STATE_HOME="+t.TempDir()),
+				Visibility: func(context.Context, string) (Visibility, error) {
+					restReads.Add(1)
+					return Public, nil
+				},
+			})
+			got, err := guard.Visibility(bound(t), theRepo)
+			if err != nil || got != Private {
+				t.Errorf("Visibility = %q, %v; want daemon's private answer", got, err)
+			}
+		}
+		if got := requests.Load(); got != 2 {
+			t.Errorf("daemon requests = %d, want 2", got)
+		}
+		if got := restReads.Load(); got != 0 {
+			t.Errorf("pod REST reads = %d, want 0", got)
+		}
+	})
+
+	t.Run("stopped daemon falls back", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		address := server.URL
+		server.Close()
+		var restReads int
+		guard := New(Options{
+			RoleState: t.TempDir(),
+			Env: append(fixtureenv.Isolated(t.TempDir()),
+				"LEGION_DAEMON_URL="+address,
+				"LEGION_BOOT_TOKEN_FILE="+tokenPath,
+				"LEGION_GENERATION=1",
+				"XDG_STATE_HOME="+t.TempDir()),
+			Visibility: func(context.Context, string) (Visibility, error) {
+				restReads++
+				return Private, nil
+			},
+		})
+		got, err := guard.Visibility(bound(t), theRepo)
+		if err != nil || got != Private || restReads != 1 {
+			t.Fatalf("Visibility = %q, %v, REST reads %d; want private and one REST read", got, err, restReads)
+		}
+	})
+
+	t.Run("fresh read bypasses daemon", func(t *testing.T) {
+		var requests atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]string{"visibility": "private", "readAt": time.Now().UTC().Format(time.RFC3339Nano)})
+		}))
+		defer server.Close()
+		var restReads int
+		guard := New(Options{
+			RoleState: t.TempDir(),
+			Env: append(fixtureenv.Isolated(t.TempDir()),
+				"LEGION_DAEMON_URL="+server.URL,
+				"LEGION_BOOT_TOKEN_FILE="+tokenPath,
+				"LEGION_GENERATION=1",
+				"XDG_STATE_HOME="+t.TempDir()),
+			Visibility: func(context.Context, string) (Visibility, error) {
+				restReads++
+				return Public, nil
+			},
+		})
+		if got, err := guard.Visibility(bound(t), theRepo); err != nil || got != Private {
+			t.Fatalf("Visibility = %q, %v; want daemon's private answer", got, err)
+		}
+		got, err := guard.FreshVisibility(bound(t), theRepo)
+		if err != nil || got != Public || restReads != 1 || requests.Load() != 1 {
+			t.Fatalf("FreshVisibility = %q, %v, REST reads %d, daemon requests %d; want fresh public", got, err, restReads, requests.Load())
+		}
+	})
+
+	t.Run("expired private daemon answer is not renewed locally", func(t *testing.T) {
+		now := time.Now().UTC()
+		var requests atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"visibility": "private",
+				"readAt":     now.Add(-2 * time.Minute).Format(time.RFC3339Nano),
+			})
+		}))
+		defer server.Close()
+		guard := New(Options{
+			Clock:     &visibilityTestClock{now: now},
+			RoleState: t.TempDir(),
+			Env: append(fixtureenv.Isolated(t.TempDir()),
+				"LEGION_DAEMON_URL="+server.URL,
+				"LEGION_BOOT_TOKEN_FILE="+tokenPath,
+				"LEGION_GENERATION=1",
+				"XDG_STATE_HOME="+t.TempDir()),
+			Visibility: func(context.Context, string) (Visibility, error) { return Public, nil },
+		})
+		got, err := guard.Visibility(bound(t), theRepo)
+		if err != nil || got != Public || requests.Load() != 1 {
+			t.Fatalf("Visibility = %q, %v, daemon requests %d; want fresh public", got, err, requests.Load())
+		}
+	})
+
+	t.Run("daemon redirect cannot receive the boot token", func(t *testing.T) {
+		var redirected atomic.Int32
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			redirected.Add(1)
+		}))
+		defer target.Close()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+		}))
+		defer server.Close()
+		guard := New(Options{
+			RoleState: t.TempDir(),
+			Env: append(fixtureenv.Isolated(t.TempDir()),
+				"LEGION_DAEMON_URL="+server.URL,
+				"LEGION_BOOT_TOKEN_FILE="+tokenPath,
+				"LEGION_GENERATION=1",
+				"XDG_STATE_HOME="+t.TempDir()),
+			Visibility: func(context.Context, string) (Visibility, error) { return Private, nil },
+		})
+		got, err := guard.Visibility(bound(t), theRepo)
+		if err != nil || got != Private || redirected.Load() != 0 {
+			t.Fatalf("Visibility = %q, %v, redirected requests %d", got, err, redirected.Load())
+		}
+	})
+
+	t.Run("malformed daemon answer cannot clear a failed read", func(t *testing.T) {
+		var requests atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			_, _ = w.Write([]byte(`{"visibility":"unknown"}`))
+		}))
+		defer server.Close()
+		guard := New(Options{
+			RoleState: t.TempDir(),
+			Env: append(fixtureenv.Isolated(t.TempDir()),
+				"LEGION_DAEMON_URL="+server.URL,
+				"LEGION_BOOT_TOKEN_FILE="+tokenPath,
+				"LEGION_GENERATION=1",
+				"XDG_STATE_HOME="+t.TempDir()),
+			Visibility: func(context.Context, string) (Visibility, error) {
+				return "", errors.New("GitHub read failed")
+			},
+		})
+		if got, err := guard.Visibility(bound(t), theRepo); err == nil || requests.Load() != 1 {
+			t.Fatalf("Visibility = %q, %v, daemon requests %d; want a daemon request and failure", got, err, requests.Load())
+		}
+	})
 }

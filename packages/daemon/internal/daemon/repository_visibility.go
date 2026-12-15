@@ -1,0 +1,97 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
+)
+
+type projectVisibility struct {
+	tokens    appauth.Tokens
+	githubAPI string
+	now       func() time.Time
+	mu        sync.Mutex
+	kept      map[string]visibilityRead
+	pending   map[string]chan struct{}
+}
+
+type visibilityRead struct {
+	visibility string
+	readAt     time.Time
+}
+
+func newProjectVisibility(tokens appauth.Tokens, githubAPI string, now func() time.Time) *projectVisibility {
+	return &projectVisibility{tokens: tokens, githubAPI: githubAPI, now: now, kept: make(map[string]visibilityRead), pending: make(map[string]chan struct{})}
+}
+
+func (v *projectVisibility) read(ctx context.Context, repo ghrepo.Repository) (string, time.Time, error) {
+	key := strings.ToLower(repo.String())
+	for {
+		v.mu.Lock()
+		if entry, ok := v.kept[key]; ok {
+			age := v.now().Sub(entry.readAt)
+			ttl := time.Hour
+			if entry.visibility != "public" {
+				ttl = leakguard.PrivateVisibilityBound
+			}
+			if age >= 0 && age < ttl {
+				v.mu.Unlock()
+				return entry.visibility, entry.readAt, nil
+			}
+			delete(v.kept, key)
+		}
+		if pending := v.pending[key]; pending != nil {
+			v.mu.Unlock()
+			select {
+			case <-pending:
+				continue
+			case <-ctx.Done():
+				return "", time.Time{}, ctx.Err()
+			}
+		}
+		pending := make(chan struct{})
+		v.pending[key] = pending
+		v.mu.Unlock()
+
+		at := v.now()
+		visibility, err := v.fetch(ctx, repo)
+		v.mu.Lock()
+		if err == nil {
+			v.kept[key] = visibilityRead{visibility: visibility, readAt: at}
+		}
+		delete(v.pending, key)
+		close(pending)
+		v.mu.Unlock()
+		return visibility, at, err
+	}
+}
+
+func (v *projectVisibility) fetch(ctx context.Context, repo ghrepo.Repository) (string, error) {
+	if v.tokens == nil {
+		return "", fmt.Errorf("GitHub credentials are unavailable")
+	}
+	lease, err := v.tokens.Token(ctx, appauth.Implement, repo.Owner())
+	if err != nil {
+		return "", err
+	}
+	var answer struct {
+		Visibility string `json:"visibility"`
+	}
+	client := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(v.githubAPI, repo)}
+	if err := client.Get(ctx, "", &answer); err != nil {
+		return "", err
+	}
+	switch answer.Visibility {
+	case "public", "private", "internal":
+		return answer.Visibility, nil
+	default:
+		return "", fmt.Errorf("GitHub returned an invalid repository visibility")
+	}
+}

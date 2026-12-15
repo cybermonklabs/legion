@@ -31,13 +31,8 @@ import (
 
 const rateLimitWaitBound = 2 * time.Minute
 
-// privateVisibilityBound is how long a private or internal visibility answer stays valid in the
-// role's own state volume (keepVisibility). Measured over 2,694 sessions, a 2-minute keep answers
-// 29.1% of the guarded calls naming a private organization's repository with no read (30 s 18.2%,
-// 1 min 23.9%, 3 min 31.9%, 5 min 35.8%), 81% of what 5 minutes answers with 40% of the exposure;
-// it also covers the capability report's second and third attempts, which start about 30 s and
-// 60 s after the first. It is the guard's whole exposure if a repository turns public in that time.
-const privateVisibilityBound = 2 * time.Minute
+// PrivateVisibilityBound limits how long a private or internal answer can be reused.
+const PrivateVisibilityBound = 2 * time.Minute
 
 // roleStateBase is the role state volume's base directory when Options.RoleState is empty:
 // RoleStateBase in the binary, and a temporary directory in this package's tests (main_test.go).
@@ -84,13 +79,11 @@ const (
 	VisibilityFromCurl     VisibilitySource = "rest-curl"
 )
 
-// Visibility is what GitHub reports the repository slug ("owner/name") as. Public answers stay
-// for the role's pod life under its state home (xdgstate.StateHome). Private and internal
-// answers stay for privateVisibilityBound in the role's own state volume (RoleStateBase), where
-// only that role can write, and are read again once the bound passes; outside a pod with no
-// writable role volume they are not kept. A failed read is never kept.
+// Visibility asks the daemon for its project-wide answer first, then falls back to the role's
+// local keeps and GitHub reads. A shared answer is never copied into a local keep, because doing
+// so would extend its age beyond the daemon's bound.
 //
-// The REST read comes first (readVisibility). A read GitHub refuses for a rate limit, read with
+// On fallback the REST read comes first (readVisibility). A read GitHub refuses for a rate limit, read with
 // internal/githubrest's model (rateLimitFrom), is read once more after the wait GitHub asks for,
 // where waitFits allows that wait. A limit still spent after it, and one not waited for, is read
 // another way (readWithoutREST). A gh read that failed on its connection to GitHub, with no answer
@@ -134,6 +127,10 @@ func (g *Guard) FreshVisibility(ctx context.Context, slug string) (Visibility, e
 // visibility is Visibility, trusting and keeping answers where kept says so.
 func (g *Guard) visibility(ctx context.Context, slug string, kept bool) (Visibility, error) {
 	if kept {
+		if visibility, ok := g.daemonVisibility(ctx, slug); ok {
+			g.reportVisibility(VisibilityFromCache)
+			return visibility, nil
+		}
 		if visibility, ok := g.keptVisibility(slug); ok {
 			g.reportVisibility(VisibilityFromCache)
 			return visibility, nil
@@ -313,7 +310,7 @@ func (g *Guard) keptVisibility(slug string) (Visibility, bool) {
 		return "", false
 	}
 	age := g.clock().Now().Sub(readAt)
-	if age < 0 || age >= privateVisibilityBound {
+	if age < 0 || age >= PrivateVisibilityBound {
 		return "", false
 	}
 	return entry.Visibility, true

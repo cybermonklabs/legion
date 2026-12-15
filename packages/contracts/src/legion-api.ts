@@ -48,6 +48,17 @@ const nonEmptyString = z.string().min(1);
 const issueKey = z.string().regex(DISPATCH_KEY_PATTERN);
 /** Go emits RFC 3339 through `time.Time`; a daemon on a non-UTC clock emits an offset. */
 const timestamp = z.iso.datetime({ offset: true });
+
+export const LegionRepositoryVisibilityRequest = z.strictObject({
+  bootToken: nonEmptyString,
+  generation: z.number().int().positive(),
+  repository: nonEmptyString,
+});
+
+export const LegionRepositoryVisibilityResponse = z.object({
+  visibility: z.string(),
+  readAt: timestamp,
+});
 /** A Dispatch priority as the daemon serves it: 0 for P0 to 3 for P3, or null for none (contract
  * 250), absent where the daemon serves the caller no such key. */
 const dispatchPriority = z.number().int().min(0).max(3).nullable().optional();
