@@ -92,6 +92,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
 
 - Every role of an issue, the reviewer included, shares one working copy of its branch; the reviewer reads the head and base recorded at its launch, not the working copy's moving head.
+  It reviews its issue's own pull request while that is open; else the pull request and head an architect of its tree assigned it (`assign_review`), while the issue stands at the generation, its tree at the run and its own pull request at the one the assignment was written at; else the issue's own merged or closed pull request.
+  The launch reads that choice in one snapshot, so the head that fences delivery is the head it reviews.
+  An assigned pull request GitHub answers at another head holds the launch, charged nothing, until the architect's next assignment or three hours and five minutes from the launch, five minutes past the longest Envoy keeps a role message for an absent holder; then the launch fails, charged, under the cause `assigned_head_moved`.
+  Recording an assignment retries a reviewer failed under that cause and no other failed reviewer, so repeated assignments cannot restart a crash-looping one.
 
 - A role's start warms the workspace's codegraph index under one lease, and roles query the index rather than index it themselves.
 

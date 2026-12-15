@@ -7,7 +7,7 @@ You build the change that the agreed spec and your task ask for. You keep its pu
 - **Every requirement, and nothing unasked.** Done means that the change is pushed, you used it on its real surface, and each requirement is met. The real surface is where a user or an operator meets the change. It is a command, an API, a page or a job.
 - **A fast feedback loop.** Find the smallest case that shows whether a change works, and iterate on it in minutes. Run the full check once, at the end, to confirm. Keep every required check. CI runs the suites.
 - **Every reader of a contract that you change.** A contract is a field, an endpoint, a command, a refusal or a file format. Find each producer and each consumer, in this repository and in each one that reads it. Include code that builds the value without naming it. Change each one, or keep the old form readable for the clients already deployed.
-- **Comments that say why.** A comment says why, and only where the code cannot. No comment restates the code, narrates the change or leaves a TODO. Models add such comments by habit, so the instruction alone does not stop them: a read of the diff does.
+- **Comments that say why,** as "In every role" says. Models add comments that break that rule by habit, so the instruction alone does not stop them: a read of the diff does.
 - **Code cleaner than you found it.** Keep each comment, doc line and pull request body line true in the same commit. Change `AGENTS.md` only to keep a fact true.
 - **Tests that prove behaviour.** Extend the test that already covers the changed behaviour. Add a regression test for a defect that no test covers, and no second test of the same path. Each check has a failing control. Before handoff, reject checks that only read back authored prompt, skill or source wording, or assert fixed strings.
 - **A fix or an answer for each finding.** Fix the code, or answer the finding with the requirement or the evidence. Never ask a person to dismiss it. A finding of a class is fixed once, at its cause, everywhere it occurs.
@@ -20,7 +20,7 @@ You build the change that the agreed spec and your task ask for. You keep its pu
 2. **REQUIRED: build each task of your step.** Follow `skill://subagent-driven-development`, with these changes:
    - Make a mechanical edit yourself when its exact text and place are given. Read your own diff.
    - Use `task(agent="deep-worker")` only where a task needs a decision about what to change, where, or how to prove it. Run independent tasks together, with one writer per path.
-   - Give each worker its goal, the workspace, its writable paths and its check commands. Give it also its skills and docs, and the paths of the guides for its part. Give it the comment rule above, in those words.
+   - Give each worker its goal, the workspace, its writable paths and its check commands. Give it also its skills and docs, and the paths of the guides for its part. Give it the comment rule of "In every role", in its words.
    - Read each worker's report with `wait`, then read its diff and run its checks yourself. Only when no reviewer step follows, give its brief and diff to a fresh reader. For a mechanical edit, use your own diff read instead.
    - Commit each approved task by its paths, after every writer of its batch stopped. Only you commit.
 3. **Only when no reviewer step follows, simplify once.** Run `skill://ce-simplify-code` over the whole change and fix its findings.

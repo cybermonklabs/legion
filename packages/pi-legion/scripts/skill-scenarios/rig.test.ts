@@ -587,7 +587,175 @@ describe.skipIf(withoutPython)("nats_endpoint", () => {
   });
 });
 
+function checkRigPrograms() {
+  const dir = freshDir("rig-program");
+  const current = path.join(dir, "current");
+  const old = path.join(dir, "old");
+  const tools = path.join(dir, "tools");
+  mkdirSync(path.join(current, "packages/envoy"), { recursive: true });
+  mkdirSync(path.join(old, "packages/envoy"), { recursive: true });
+  mkdirSync(tools);
+  const entry = path.join(current, "packages/pi-legion/scripts/skill-scenarios");
+  mkdirSync(entry, { recursive: true });
+  writeFileSync(path.join(entry, "label-texts.sh"), "#!/bin/sh\necho tree-one\n");
+  const supplied = path.join(dir, "supplied");
+  writeFileSync(supplied, "#!/bin/sh\necho prebuilt\n", { mode: 0o755 });
+  writeFileSync(
+    path.join(tools, "go"),
+    '#!/bin/sh\nprintf \'#!/bin/sh\\necho historical\\n\' >"$3"\nchmod +x "$3"\n',
+    { mode: 0o755 }
+  );
+  const result = bash(
+    `set -euo pipefail\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
+      `current=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/current-bin" ./cmd/listener)\n` +
+      `old=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$2" "$3/old-bin" ./cmd/listener)\n` +
+      `SKILL_SCENARIOS_PREBUILT_KEY=tree-two SKILL_SCENARIOS_REQUIRE_PREBUILT=0\n` +
+      `changed=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/changed-bin" ./cmd/listener)\n` +
+      `"$current"; "$old"; "$changed"`,
+    [current, old, dir],
+    {
+      PATH: `${tools}:${callerPath}`,
+      SKILL_SCENARIOS_PREBUILT_LISTENER: supplied,
+      SKILL_SCENARIOS_PREBUILT_KEY: "tree-one",
+      SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+    }
+  );
+  expect(result).toEqual({ code: 0, stdout: "prebuilt\nhistorical\nhistorical\n", stderr: "" });
+  const refused = bash(
+    `set -euo pipefail\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
+      `rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
+    [current, path.join(dir, "unexpected-bin")],
+    {
+      PATH: `${tools}:${callerPath}`,
+      SKILL_SCENARIOS_PREBUILT_KEY: "tree-one",
+      SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+    }
+  );
+  expect(refused.code).not.toBe(0);
+  expect(refused.stderr).toContain("SKILL_SCENARIOS_PREBUILT_LISTENER");
+  expect(existsSync(path.join(dir, "unexpected-bin"))).toBe(false);
+  const mismatched = bash(
+    `set -euo pipefail\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
+      `rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
+    [current, path.join(dir, "mismatched-bin")],
+    {
+      PATH: `${tools}:${callerPath}`,
+      SKILL_SCENARIOS_PREBUILT_LISTENER: supplied,
+      SKILL_SCENARIOS_PREBUILT_KEY: "tree-two",
+      SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+    }
+  );
+  expect(mismatched.code).not.toBe(0);
+  expect(mismatched.stderr).toContain("current tree");
+  expect(existsSync(path.join(dir, "mismatched-bin"))).toBe(false);
+}
+function checkPrebuiltConnections() {
+  const dir = freshDir("rig-connections");
+  const binary = path.join(dir, "connections");
+  writeFileSync(binary, '#!/bin/sh\n[ "$1" = -process ] || exit 1\necho 17\n', {
+    mode: 0o755,
+  });
+  const result = bash(
+    `set -euo pipefail\n${fn("fail")}\n${fn("connections_needed")}\n` +
+      `current_prebuilt() { return 0; }\nroot=$1\nparallel=3\nconnections_needed\nprintf '%s %s\\n' "$per_run" "$needs"`,
+    [dir],
+    { SKILL_SCENARIOS_PREBUILT_CONNECTIONS: binary }
+  );
+  expect(result).toEqual({ code: 0, stdout: "17 71\n", stderr: "" });
+  const refused = bash(
+    `set -euo pipefail\n${fn("fail")}\n${fn("connections_needed")}\n` +
+      `current_prebuilt() { return 0; }\nroot=$1\nparallel=3\nconnections_needed`,
+    [dir],
+    { SKILL_SCENARIOS_PREBUILT_CONNECTIONS: "", SKILL_SCENARIOS_REQUIRE_PREBUILT: "1" }
+  );
+  expect(refused.code).not.toBe(0);
+  expect(refused.stderr).toContain("SKILL_SCENARIOS_PREBUILT_CONNECTIONS");
+}
+
+function checkPrebuiltLoopback() {
+  const dir = freshDir("prebuilt-nats-host");
+  const checkout = path.join(dir, "checkout");
+  const scripts = path.join(checkout, "packages/pi-legion/scripts/skill-scenarios");
+  const binary = path.join(dir, "loopbackhost");
+  const calls = path.join(dir, "calls");
+  mkdirSync(scripts, { recursive: true });
+  writeFileSync(path.join(scripts, "label-texts.sh"), "#!/bin/sh\necho tree-one\n");
+  writeFileSync(
+    binary,
+    `#!/bin/sh\nprintf '%s\\n' "$*" >>${JSON.stringify(calls)}\n` +
+      `if [ "$#" = 2 ]; then echo 127.66.10.11; fi\n`,
+    { mode: 0o755 }
+  );
+  const result = bash(
+    `set -euo pipefail\n. "$1"\n${fn("current_prebuilt")}\n${fn("claim_rig_nats_host")}\n` +
+      `claim_nats_host() { echo fallback; }\nroot=$2\n` +
+      `claim_rig_nats_host "$3"\nprintf 'claimed %s\\n' "$nats_host"\n` +
+      `release_nats_host\nSKILL_SCENARIOS_PREBUILT_KEY=tree-two\nclaim_rig_nats_host "$3"`,
+    [path.join(root, "packages/envoy/scripts/lib/nats-host.sh"), checkout, dir],
+    { SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST: binary, SKILL_SCENARIOS_PREBUILT_KEY: "tree-one" }
+  );
+  expect(result).toEqual({ code: 0, stdout: "claimed 127.66.10.11\nfallback\n", stderr: "" });
+  const [claim, release] = readFileSync(calls, "utf8").trim().split("\n");
+  expect(claim).toMatch(/^-owner [0-9]+$/);
+  expect(release).toBe(`${claim} -release 127.66.10.11`);
+  const refused = bash(
+    `set -euo pipefail\n${fn("claim_rig_nats_host")}\n` +
+      `current_prebuilt() { return 0; }\nclaim_nats_host() { echo unexpected-fallback; }\n` +
+      `root=$1\nclaim_rig_nats_host "$1"`,
+    [checkout],
+    { SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST: "", SKILL_SCENARIOS_REQUIRE_PREBUILT: "1" }
+  );
+  expect(refused.code).not.toBe(0);
+  expect(refused.stderr).toContain("SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST");
+  expect(refused.stdout).not.toContain("unexpected-fallback");
+}
+
+function checkRunfileOnlyCopy() {
+  const dir = freshDir("runfile-copy");
+  const source = path.join(dir, "runfiles", "_main");
+  const temp = path.join(dir, "temp");
+  mkdirSync(source, { recursive: true });
+  mkdirSync(temp);
+  symlinkSync(path.join(root, ".bazelversion"), path.join(source, ".bazelversion"));
+  writeFileSync(path.join(source, "declared-source"), "source");
+  writeFileSync(path.join(source, "generated-binary"), "binary");
+  const treeArtifact = path.join(dir, "tree-artifact");
+  mkdirSync(treeArtifact);
+  writeFileSync(path.join(treeArtifact, "parser"), "parser");
+  writeFileSync(path.join(treeArtifact, "source.sha256"), "digest");
+  symlinkSync(treeArtifact, path.join(source, "generated-tree"));
+  const env = {
+    TEST_SRCDIR: path.join(dir, "runfiles"),
+    TEST_TMPDIR: temp,
+    BUN_RUNNER_RUNFILE_ONLY_FIXTURE: "_main/generated-binary",
+    BUN_RUNNER_RUNFILE_ONLY_TREE: "_main/generated-tree",
+  };
+  const argv = [
+    "bash",
+    path.join(root, "bazel/bun/runner.sh"),
+    "_main/unused-bun",
+    "-",
+    ".",
+    "--",
+    "bash",
+    "-c",
+    'test "$(cat declared-source)" = source && test ! -e generated-binary && test ! -e generated-tree && test "$(cat "$TEST_SRCDIR/_main/generated-binary")" = binary && test "$(cat "$TEST_SRCDIR/_main/generated-tree/parser")" = parser && test "$(cat "$TEST_SRCDIR/_main/generated-tree/source.sha256")" = digest && test ! -e undeclared-source',
+  ];
+  const copied = childSpawn(RIG_STEP, argv, env);
+  expect(copied.exitCode).toBe(0);
+  const collision = childSpawn(RIG_STEP, argv, {
+    ...env,
+    BUN_RUNNER_RUNFILE_ONLY_FIXTURE: "_main/.bazelversion",
+  });
+  expect(collision.exitCode).not.toBe(0);
+  expect(collision.stderr.toString()).toContain("collides with checkout path");
+}
+
 test("services_down frees the NATS address lease after services_up returns", () => {
+  checkRigPrograms();
+  checkPrebuiltConnections();
+  checkPrebuiltLoopback();
+  checkRunfileOnlyCopy();
   const dir = freshDir("services-address-lease");
   const bin = path.join(dir, "bin");
   const services = path.join(dir, "services");
@@ -635,7 +803,7 @@ test("services_down frees the NATS address lease after services_up returns", () 
   const result = bash(
     `set -euo pipefail\n. "$1"\n` +
       `${fn("fail")}\n${fn("given_services")}\n${fn("owner_only")}\n` +
-      `${fn("services_up")}\n${fn("services_down")}\n` +
+      `${fn("claim_rig_nats_host")}\n${fn("services_up")}\n${fn("services_down")}\n` +
       `connections_needed() { per_run=1; needs=32; }\n` +
       `until_true() { shift 2; "$@"; }\n` +
       `listener_up() { envoy_port=$$; }\n` +
@@ -866,7 +1034,7 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     const result = bash(
       `set -euo pipefail\n. "$1"\n. "$2"\n${fn("fail")}\n${fn("given_services")}\n` +
         `${fn("safe_url")}\n${fn("pg_sql")}\n${fn("nats_endpoint")}\n${fn("connections_needed")}\n` +
-        `${fn("owner_only")}\n${fn("note")}\n${fn("listener_up")}\n${fn("services_up")}\n` +
+        `${fn("owner_only")}\n${fn("note")}\n${fn("rig_program")}\n${fn("listener_up")}\n${fn("services_up")}\n` +
         `until_true() { echo "waiting for $2" >&2; shift 2; "$@" >/dev/null; }\n` +
         `nats_ready() { printf '%s\\n' "$*" >>${JSON.stringify(ready)}; }\n` +
         `start_listener() { echo "the listener started" >&2; envoy_port=1; }\n` +
