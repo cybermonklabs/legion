@@ -141,6 +141,8 @@ On a pull request it is the event's `base.sha`.
 On a merge group it is main's commit under the group, which the step before the checkout finds
 with .github/scripts/edited-migrations-base.sh, and not the event's `base_sha`, the head of the
 group ahead: every step that checks a merge group's change against a base reads that one commit.
+On a staging dispatch it is the changes job's resolved `migration-base`; the job refuses an empty base before checkout.
+An ordinary dispatch continues to use the head.
 
 ## Why the package's blob is read for every mirrored row
 
@@ -285,9 +287,8 @@ change lands on main: the base would then be this tree, each primary would meet 
 fault, each second source would reach the real ghcr — whose blobs redirect to
 pkg-containers.githubusercontent.com, which this fault leaves alone on purpose — or the
 real npm, PyPI or get.pulumi.com, every one of them would succeed, and this step would
-fail every pull request and merge group that selects this job. On a workflow_dispatch
-the `ref:` of the `Check out the merge base the negative control installs from` step falls through to github.sha, the head itself, so that control is wrong
-already.
+fail every pull request and merge group that selects this job. On an ordinary workflow dispatch
+the checkout falls through to github.sha, the head itself, so that control is wrong already.
 A dead port rather than a manifest with its `second_source` rows deleted: a row with no
 second source makes ci_tools__second_source refuse the empty field, so the install would
 fail for the wrong reason — it would prove the helper rejects an empty field, not that

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -81,7 +82,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		needs = append(needs, need)
 	}
 	branch := task.BranchOf(issue.Key)
-	conflicts, err := r.joinBranch(ctx, issue, branch, needs)
+	conflicts, err := r.joinBranch(ctx, row, payload.Heads, issue, branch, needs)
 	if err != nil {
 		return fmt.Errorf("make the branch %s of task %s of %s: %w", branch, task.Task, issue.Key, err)
 	}
@@ -152,12 +153,19 @@ func sameJoin(now, joined record.PlanTask) bool {
 }
 
 // joinBranch joins needs onto branch, or onto a join branch (<branch><JoinBranchSuffix>) when two
-// or more needs are joined, and incorporates that join branch into branch. A need's merge conflict
-// is returned by task ID.
-func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch string, needs []record.PlanTask) ([]string, error) {
+// or more needs are joined, and incorporates that join branch into branch. The branch it joins
+// onto is made at the default branch where there is no need, else at the first need's head, and
+// each need is merged at its head, the heads as the row first read them (needHeads), so a run of
+// the row again makes and merges what its first run did. A need's merge conflict is returned by
+// task ID.
+func (r *outbox) joinBranch(ctx context.Context, row record.OutboxRow, kept map[string]string, issue record.Issue, branch string, needs []record.PlanTask) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
 	github, repo, err := r.branchClient(ctx, issue)
+	if err != nil {
+		return nil, err
+	}
+	heads, err := r.needHeads(ctx, github, repo, row, kept, needs)
 	if err != nil {
 		return nil, err
 	}
@@ -165,19 +173,21 @@ func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch stri
 	if len(needs) > 1 {
 		onto += claim.JoinBranchSuffix
 	}
-	base := issue.DefaultBranch
-	if len(needs) > 0 {
-		base = needs[0].BranchOf(issue.Key)
+	if len(needs) == 0 {
+		err = ghbranch.Create(ctx, github, repo, onto, issue.DefaultBranch, r.privateNameRules)
+	} else {
+		err = ghbranch.CreateAt(ctx, github, repo, onto, heads[needs[0].BranchOf(issue.Key)], r.privateNameRules)
 	}
-	if err := ghbranch.Create(ctx, github, repo, onto, base, r.privateNameRules); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	var conflicts []string
 	for _, need := range needs {
 		message := fmt.Sprintf("%s: join the work of task %s", issue.Key, need.Task)
-		joined, err := ghbranch.Merge(ctx, github, repo, onto, need.BranchOf(issue.Key), message, r.privateNameRules)
+		needBranch := need.BranchOf(issue.Key)
+		joined, err := ghbranch.Merge(ctx, github, repo, onto, heads[needBranch], message, r.privateNameRules)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("join task %s's branch %s: %w", need.Task, needBranch, err)
 		}
 		if joined == ghbranch.MergeConflict {
 			conflicts = append(conflicts, need.Task)
@@ -196,4 +206,58 @@ func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch stri
 		}
 	}
 	return conflicts, nil
+}
+
+// needHeads is the commit each need's branch is merged at, by branch: the one the row kept
+// (record.TaskBranch.Heads), else the one GitHub answers for the branch now. GitHub's merge API
+// takes no idempotency key, so the commits read here are kept on the row, under its lease, before
+// any write is sent (store.CheckpointTaskBranch): a run of the row after an answer that was lost
+// then merges the commit its first run merged, never one pushed to the need since. A newer row of
+// the task takes the heads off the older rows when it is queued (record's
+// supersedeTaskBranchHeads), and an older row keeps none while the newer one is queued, so an
+// older row joins the needs as they stand when it runs and never writes a join of heads read
+// before the newer row's over the newer row's. The join branch's own merge into the task's branch
+// keeps no head: every row of the task moves the join branch, but the lifecycle lane runs one row
+// of an issue at a time, so the join branch's head after this run's merges of the needs is the
+// work to merge.
+func (r *outbox) needHeads(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, row record.OutboxRow, kept map[string]string, needs []record.PlanTask) (map[string]string, error) {
+	heads := maps.Clone(kept)
+	if heads == nil {
+		heads = map[string]string{}
+	}
+	read := false
+	for _, need := range needs {
+		branch := need.BranchOf(row.Issue)
+		if heads[branch] != "" {
+			continue
+		}
+		head, err := ghbranch.Head(ctx, github, repo, branch)
+		if err != nil {
+			return nil, fmt.Errorf("read the head of task %s's branch: %w", need.Task, err)
+		}
+		// The outbox decodes a kept head strictly, so a row that kept one the decoder refuses
+		// would fail every later run, and no run could clear it.
+		if !record.IsCommitID(head) {
+			return nil, fmt.Errorf("read the head of task %s's branch %s: GitHub answered %q, which is no full commit id", need.Task, branch, head)
+		}
+		heads[branch], read = head, true
+	}
+	if !read {
+		return heads, nil
+	}
+	var held, saved bool
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		held, saved, err = store.CheckpointTaskBranch(ctx, tx, row.ID, row.LeaseToken, heads)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if !held {
+		return nil, fmt.Errorf("keep the needs' heads on task branch row %d of %s: %w", row.ID, row.Issue, record.ErrOutboxLeaseLost)
+	}
+	if !saved {
+		r.log.Info("outbox task branch row has a newer row of its task; joins the needs as they stand, keeping no head", "row", row.ID, "issue", row.Issue)
+	}
+	return heads, nil
 }

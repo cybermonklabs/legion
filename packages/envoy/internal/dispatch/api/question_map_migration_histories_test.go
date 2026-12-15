@@ -69,6 +69,22 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 			qmRequireMigrationIdentities(t, database, history.firstText)
 			qmRequireOtherRevisionTriggers(t, database)
 			triggersAfter, bodyAfter := qmMessagesSchema(t, database)
+			for name, event := range map[string]string{
+				"meaning_vectors_message_changed": "AFTER UPDATE OF issue_key, deleted_at ON public.messages",
+				"meaning_vectors_message_insert":  "AFTER INSERT ON public.messages",
+				"meaning_vectors_message_deleted": "AFTER DELETE ON public.messages",
+			} {
+				definition, exists := triggersAfter[name]
+				if !exists || !strings.Contains(definition, event) ||
+					!strings.Contains(definition, "EXECUTE FUNCTION meaning_vectors_owner_changed()") ||
+					name == "meaning_vectors_message_changed" && !strings.Contains(definition, "WHEN (") {
+					t.Errorf("boot installed unexpected meaning-vector trigger %s: %q", name, definition)
+				}
+				if _, existed := triggersBefore[name]; !existed {
+					// These newer triggers are pending in the first-text history.
+					triggersBefore[name] = definition
+				}
+			}
 			if !maps.Equal(triggersAfter, triggersBefore) {
 				t.Errorf("boot changed enabled messages triggers: got %v, want %v", triggersAfter, triggersBefore)
 			}
