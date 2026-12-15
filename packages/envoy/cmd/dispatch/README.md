@@ -344,6 +344,24 @@ The call leaves out each issue of a private project that the credential does not
 The parent status rule still judges an issue of such a project, and the `issues` of a `409 PARENT_STATUS_CONFLICT` leave it out.
 An acceptance write of `PATCH /api/v1/issues/{key}` (`refuse_open_foreign_children`) is still refused while such an issue is an open child of the issue, and the `issues` and `error` of its `409 FOREIGN_CHILD_OPEN` leave that child out.
 
+The sight gate holds every route, read or write, to what its caller sees (`internal/dispatch/api/sight.go`).
+Every route states a sight class, and the server refuses to start with a route that states none.
+It resolves the caller's viewer once a request (`access.Resolve`) and carries it to the prefix layer, the gate and the handler.
+A deployment that holds no private project and no restricted member answers every request as before: an open viewer sees every row while no project is private, and the gate reads no row for it.
+
+- `sightPath`: the path names one row, an issue, a project, a document, an ask, a comment, a message or a check result.
+  A row the caller does not see answers as a row nobody holds: the route's own 404, with the code it answers for a missing row of that kind, or, on a write by a credential that names one project, the project check's `403 PROJECT_SCOPE`.
+  A check result is also held to the project of the issue its check belongs to.
+- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer.
+- `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
+  It answers an open viewer while no project is private and `403 RESTRICTED_MEMBER` to every other caller, as `GET /ws/live` and `GET /ws/doc/{room}` do.
+- `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
+  The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.
+- `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
+
+An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.
+A kept comment list or event feed is keyed by the projects its caller sees.
+
 The session check holds the rows classed *the calling session's* whose path names a session
 — the `agents/{session_id}` writes and `PUT /api/v1/me/agents/{session_id}/state` — to the session the caller's credential proved:
 addressing another session's conversation is `403 SESSION_SCOPE`, naming the route and the session addressed and pointing at `GET /api/v1/whoami` for the session the credential acts for.
