@@ -16,10 +16,7 @@ go_test(
     srcs = ["registry_test.go"],
     deadline = 900,  # keep
     embed = [":registry"],
-    env_inherit = [
-        "LEGION_E2E_PG_DSN",
-        "LEGION_RUN_FUZZ_ITERS",
-    ],  # keep
+    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testwait"],
 )

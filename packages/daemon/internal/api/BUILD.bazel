@@ -387,10 +387,7 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":api"],
-    env_inherit = [
-        "LEGION_E2E_PG_DSN",
-        "LEGION_RUN_FUZZ_ITERS",
-    ],  # keep
+    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
     # the test's action holds that server's state, so no pass of it is reused.
     tags = [
@@ -467,9 +464,8 @@ go_test_part(
         ]),
     ],
     deadline = 60,
-    # Its two tests read neither variable api_test inherits: no Go file of the repository reads
-    # LEGION_E2E_PG_DSN, and only classify's fuzz tests read LEGION_RUN_FUZZ_ITERS. So its cache
-    # key does not change when either variable does from one event to the next.
+    # Its two tests do not read LEGION_E2E_PG_DSN, the variable api_test inherits (no Go file of the
+    # repository reads it), so its cache key does not change when that variable does.
     env_inherit = [],
     # Its two tests read the contract entries and fixture files and open no database, so it takes
     # no external tag, and a pass of it may be reused.
@@ -489,9 +485,8 @@ go_test_part(
     ],
     data = ["//:tree"],
     deadline = 900,
-    # Its test reads neither variable api_test inherits: no Go file of the repository reads
-    # LEGION_E2E_PG_DSN, and only classify's fuzz tests read LEGION_RUN_FUZZ_ITERS. So its cache
-    # key does not change when either variable does from one event to the next.
+    # Its test does not read LEGION_E2E_PG_DSN, the variable api_test inherits (no Go file of the
+    # repository reads it), so its cache key does not change when that variable does.
     env_inherit = [],
     # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
