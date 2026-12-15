@@ -49,12 +49,6 @@ const issueKey = z.string().regex(DISPATCH_KEY_PATTERN);
 /** Go emits RFC 3339 through `time.Time`; a daemon on a non-UTC clock emits an offset. */
 const timestamp = z.iso.datetime({ offset: true });
 
-export const LegionRepositoryVisibilityRequest = z.strictObject({
-  bootToken: nonEmptyString,
-  generation: z.number().int().positive(),
-  repository: nonEmptyString,
-});
-
 export const LegionRepositoryVisibilityResponse = z.object({
   visibility: z.string(),
   readAt: timestamp,
