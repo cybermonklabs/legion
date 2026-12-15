@@ -4,6 +4,7 @@
 --
 -- Way back, with every daemon sharing this database stopped, first export
 -- any pending effects that the previous release cannot consume:
+--
 -- begin;
 -- drop table if exists core_delivery_alarms;
 -- drop table if exists core_delivery_pending;
