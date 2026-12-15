@@ -116,6 +116,10 @@ type StreamAnswered struct {
 // runtime.OutcomeAgentBusy where the result's code said the agent is in a turn of its own, else
 // runtime.OutcomeNoTurnRun. A result whose prompt ran a turn carries none: whether that turn ended
 // in the provider's error is read from AgentInvoked and Error (providerErrored).
+//
+// TurnSequence is the sequence of the turn report that names the prompt's turn, 0 where none does
+// (stream.PromptResult): the order of that turn's evidence against the claim's other reports
+// (promptResulted, providerErrored).
 type StreamPromptResult struct {
 	Claim        claim.Token
 	DeliveryID   string
@@ -128,6 +132,7 @@ type StreamPromptResult struct {
 	Model        string
 	Code         string
 	Outcome      runtime.Outcome
+	TurnSequence uint64
 }
 
 // StreamClosed is the claim's connection closing. It says nothing about the process by itself.
@@ -2291,6 +2296,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		// (Delivery.Carried, takeBackConfirmation).
 		cleared, handshakeMoved = m.takeBackConfirmation(p)
 		untold = m.moveTelling(p.ID, "")
+		m.disownTurn()
 	}
 	// The split: the outcome the send's error carries, as the one rule of the refusal paths reads
 	// it, and the line that names it.
@@ -2385,7 +2391,9 @@ func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal) (boo
 		m.log.Warn("supervise: a replayed refusal names the prompt a foreign turn confirmed; the task goes back unread",
 			"delivery", r.DeliveryID, "outcome", string(r.Outcome), "error", r.Error)
 		m.answered(r.DeliveryID)
-		return true, m.takeBackPending(ctx, taskUnread)
+		err := m.takeBackPending(ctx, taskUnread)
+		m.disownTurn()
+		return true, err
 	case r.DeliveryID != p.ID && m.outstandingPrompt(r.DeliveryID):
 		return true, m.waitedOutAnswer(ctx, r.DeliveryID, taskUnread, m.agentRefusalOutcome(ctx, r.Outcome), "refused: "+r.Error)
 	case r.Replayed || r.DeliveryID != p.ID:
@@ -3108,7 +3116,10 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 // A turn that ended in a provider error does not retire its task (providerErrored): the work is
 // still owed, and the daemon owes the worker another prompt of it rather than an idle claim
 // (dispatch://INFRA-956 R2). A turn that ended with no error is the one that clears the claim's
-// run of provider-error turns.
+// run of provider-error turns, unless the newest report the claim's window holds is a refused
+// report of a turn numbered after this one (refusedTurnAfter): the provider failed that turn after
+// this one ended, so the run it is part of goes on. Only the Claude Code bridge numbers its result
+// (StreamPromptResult.TurnSequence); a result that names no report clears the run.
 //
 // A turn already ended is over for its delivery here, so this is where what was held for that
 // turn runs when the end found the result still outstanding (afterTurn): settle first, so the
@@ -3206,8 +3217,12 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	if again {
 		m.claim.EndedWork.SentAgain = ""
 	}
-	if m.providerErrorRunOver("supervise: a turn of this task ended with no provider error; the run of provider errors is over",
-		"delivery", r.DeliveryID) || again {
+	ended := false
+	if !m.refusedTurnAfter(r.TurnSequence) {
+		ended = m.providerErrorRunOver("supervise: a turn of this task ended with no provider error; the run of provider errors is over",
+			"delivery", r.DeliveryID)
+	}
+	if ended || again {
 		if err := m.persist(ctx); err != nil {
 			return err
 		}
@@ -3295,7 +3310,9 @@ func (m *Machine) waitedOutAnswer(ctx context.Context, id string, read bool, o r
 	case !p.ConfirmedAt.IsZero() && !m.sendUnanswered():
 		m.log.Warn("supervise: a prompt whose wait for its turn ran out was answered with no turn, so the turn taken for it was another's; the task goes back to waiting",
 			"delivery", id, "pending", p.ID, "outcome", string(o), "why", why)
-		if err := m.takeBackPending(ctx, read); err != nil {
+		err := m.takeBackPending(ctx, read)
+		m.disownTurn()
+		if err != nil {
 			return err
 		}
 		if m.claim.State == StateIdle {

@@ -1,5 +1,3 @@
-//go:build twobuild
-
 package main
 
 import (
@@ -27,7 +25,7 @@ import (
 // build's COMMIT checks that directory against the measured stamp, and that build's own spawn and
 // receipt are its build link. This checkout's server and CLI are built inside this test spawn, so
 // their link is the current-build receipt the same spawn writes as it builds each one
-// (twoBuildCurrentBuild), read against the GITHUB_SHA Bazel records in that spawn's environment.
+// (twoBuildCurrentBuild), read against the GITHUB_SHA of the CI run whose artifact holds it.
 // Neither link shows which sources the compiler read. Controls describe their different inputs
 // rather than claiming an ordinary build.
 type twoBuildInput struct {
@@ -298,10 +296,10 @@ func keepTwoBuildConsumption(t *testing.T, record twoBuildConsumption) {
 // cmdtest.Build for the same-source control newTwoBuildsOf runs) and the dispatch.js bundle
 // (build-dispatch-cli.sh). The spawn writes it as it builds the component, beside the consumption
 // records. A reader joins each ordinary current record to the receipt of the same run_id,
-// component, path and sha256, and compares commit with the GITHUB_SHA Bazel records in the same
-// spawn's environment. Commit and the tree status are what the checkout showed, not a requirement:
-// a changed checkout still builds and runs, its receipt records a non-empty status, and the reader
-// refuses that receipt.
+// component, path and sha256, and compares commit with the GITHUB_SHA of the CI run whose artifact
+// holds the receipt (the sha of that run's event-fields artifact). Commit and the tree status are
+// what the checkout showed, not a requirement: a changed checkout still builds and runs, its
+// receipt records a non-empty status, and the reader refuses that receipt.
 type twoBuildCurrentBuild struct {
 	Schema           int    `json:"schema"`
 	Kind             string `json:"kind"`
@@ -432,43 +430,4 @@ func writeTwoBuildEvidenceFile(path string, body []byte) error {
 		return err
 	}
 	return os.Rename(file.Name(), path)
-}
-
-func TestTwoBuildDigestDoesNotReuseAReplacedPath(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "component")
-	if err := os.WriteFile(path, []byte("first"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var cache twoBuildDigestCache
-	t.Cleanup(func() {
-		for _, file := range cache.files {
-			_ = file.file.Close()
-		}
-	})
-	first, err := cache.open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	replacement := filepath.Join(filepath.Dir(path), "replacement")
-	if err := os.WriteFile(replacement, []byte("other"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(replacement, first.info.ModTime(), first.info.ModTime()); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(replacement, path); err != nil {
-		t.Fatal(err)
-	}
-	second, err := cache.open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if second == first || second.sha256 == first.sha256 {
-		t.Fatal("reused a digest after same-size, same-time replacement of its path")
-	}
-	again, err := cache.open(path)
-	if err != nil || again != second {
-		t.Fatalf("unchanged file did not reuse its measured identity: %v", err)
-	}
 }

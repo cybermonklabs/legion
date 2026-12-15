@@ -200,6 +200,10 @@ type Credential struct {
 	// run's commit, repository and check run, and its stored columns come from this one reading.
 	// Nil for every other credential.
 	CI *oauthwire.Run
+	// ServiceAccount is a Kubernetes projected service-account token verified by
+	// serviceTokenActor (internal/dispatch/api). True for such a token alone; false for every
+	// other credential, the deployment's shared agent token included.
+	ServiceAccount bool
 }
 
 // Holds reports whether the credential holds one scope. A nil Credential holds none, so a
@@ -549,8 +553,18 @@ type Project struct {
 	// resolved priority, then its board rank. board_rank_alone uses only its board rank.
 	// A project with no stored value reads priority_first. A reader treats an absent
 	// rank_order from an older release as priority_first.
-	RankOrder string    `json:"rank_order,omitempty" enum:"priority_first,board_rank_alone"`
-	CreatedAt time.Time `json:"created_at"`
+	RankOrder string `json:"rank_order,omitempty" enum:"priority_first,board_rank_alone"`
+	// RankRevision is the project's delivery-rank revision, which a change of its rank setting or
+	// its visibility advances; a project whose setting and visibility never changed is at 0. The
+	// project reads answer it, and project.created and project.updated carry it as their row.
+	RankRevision *int64    `json:"rank_revision,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// WithRankRevision records the project's delivery-rank revision at event insertion.
+func (p Project) WithRankRevision(revision *int64) any {
+	p.RankRevision = revision
+	return p
 }
 
 // The two visibilities a project has (projects.visibility). Every full member sees a public
@@ -672,18 +686,27 @@ const (
 )
 
 // ProjectAccessEventPayload is `project.access_changed`: one write of a project's owner,
-// visibility, access list or Slack channels committed. It names the project and which change it
-// was, and nothing else: every reader of the project's events reads it - the event log, the live
-// socket's events view and the bus, credentials without the person scope included - so it carries
-// no email, group name or channel id. Who the change named, and the project's owner and visibility
-// as it left them, are the server's own record of the event (project_access_changes), which a
-// later slice's live resume is to read to tell whether the change moved what its caller sees. A
-// reader that needs the list reads it under the read rule of the route a later slice adds, and
-// every reader that resolved a viewer resolves again. It is owned by the project and never
-// notifies.
+// visibility, access list or Slack channels committed. It names the project, which change it was
+// and the project's delivery-rank revision, and nothing else: every reader of the project's events
+// reads it - the event log, the live socket's events view and the bus, credentials without the
+// person scope included - so it carries no email, group name or channel id. Who the change named,
+// and the project's owner and visibility as it left them, are the server's own record of the event
+// (project_access_changes), which a later slice's live resume is to read to tell whether the
+// change moved what its caller sees. A reader that needs the list reads it under the read rule of
+// the route a later slice adds, and every reader that resolved a viewer resolves again. It is
+// owned by the project and never notifies.
 type ProjectAccessEventPayload struct {
 	Project string `json:"project"`
 	Change  string `json:"change"`
+	// RankRevision is the project's delivery-rank revision after the change, which a change of
+	// its visibility advances.
+	RankRevision *int64 `json:"rank_revision,omitempty"`
+}
+
+// WithRankRevision records the project's delivery-rank revision at event insertion.
+func (p ProjectAccessEventPayload) WithRankRevision(revision *int64) any {
+	p.RankRevision = revision
+	return p
 }
 
 // The Change of a ProjectAccessEventPayload.
@@ -985,6 +1008,9 @@ type Issue struct {
 	// kept for one release: compat-objects
 	DecisionsArtifactID string `json:"decisions_artifact_id"`
 	LastSeq             int    `json:"last_seq"`
+	// RankRevision advances only when a delivery-rank input of this issue changes. A read that
+	// does not load it leaves it out, so a reader compares sequences instead.
+	RankRevision *int64 `json:"rank_revision,omitempty"`
 }
 
 // Route statuses: whether an issue's route reaches a running session right now.
@@ -1091,6 +1117,7 @@ type IssueSummary struct {
 	UpdatedAt         time.Time     `json:"updated_at"`
 	ClosedAt          *time.Time    `json:"closed_at"`
 	LastSeq           int           `json:"last_seq"`
+	RankRevision      *int64        `json:"rank_revision,omitempty"`
 	PrimaryArtifactID string        `json:"primary_artifact_id"`
 	OpenAsks          int           `json:"open_asks"`
 	Progress          IssueProgress `json:"progress"`
@@ -1813,6 +1840,10 @@ const (
 	ReasonRepositoryUnreadable  = "repository_unreadable"
 	ReasonReadFailed            = "read_failed"
 	ReasonNotMerged             = "not_merged"
+	// ReasonNoPullRequestOnBranches means no open or merged pull request matches the check's branches.
+	ReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
+	// ReasonNotYetDue means a whole-issue check is waiting for an open part to merge.
+	ReasonNotYetDue = "not_yet_due"
 )
 
 // CommitAtBasis, CommitOtherCommit and CommitUnknown are where one result's commit stands: at
@@ -1932,6 +1963,7 @@ const (
 // resolve to, which decided the answer, so a reader names that repository and not the issue's
 // own. It is empty for every answer about the issue's own repository, and for at_basis, whose
 // basis names a linked repository itself (CheckBasis.Repo).
+// It is also empty for a linked result left unknown by another repository's failed discovery.
 type ResultCommitStands struct {
 	Answer string      `json:"answer" enum:"at_basis,other_commit,unknown"`
 	Basis  *CheckBasis `json:"basis,omitempty"`
@@ -2078,6 +2110,27 @@ type CheckResultRetraction struct {
 	EventSeq  *int64    `json:"event_seq,omitempty"`
 }
 
+// CheckBranch names an exact head ref, in any repository or in one lowercased owner/name.
+type CheckBranch struct {
+	Repo string
+	Ref  string
+}
+
+// CheckBranchSet is the parsed branch entries a results comparison matches heads against.
+type CheckBranchSet map[CheckBranch]struct{}
+
+// Matches reports whether a branch-only or repository-qualified entry matches the head.
+func (branches CheckBranchSet) Matches(repo, ref string) bool {
+	if len(branches) == 0 {
+		return false
+	}
+	if _, ok := branches[CheckBranch{Ref: ref}]; ok {
+		return true
+	}
+	_, ok := branches[CheckBranch{Repo: strings.ToLower(repo), Ref: ref}]
+	return ok
+}
+
 // CIStatePass, CIStateFail, CIStateNoResult and CIStateUnread are what the read of a check CI
 // proves answered (CheckCI.State): the named run passed, it failed, nothing the read found proves
 // the check either way, or a read that decides it did not answer: GitHub's, or Dispatch's own read
@@ -2094,14 +2147,17 @@ const (
 // the check's issue, in the repository of that head's pull request: the run's name, the state of
 // the check, the case that decided it (a conclusion GitHub wrote, or one of the cases of no
 // conclusion), one sentence naming that case, and the line the pull-request body carries for the
-// check. Dispatch reads it at the head of each open pull request of the issue, or, where none is
-// open, at the final head of the newest merged one, and in a read at a commit (?at=) at that
-// commit too, in each repository where it heads an open or a merged pull request of the issue;
-// for a check that carries `ci_repo`, at those heads of the issue's pull requests in that
-// repository alone. A check's own `ci` is the read of the open pull request of the highest number
-// among them, or in a read at a commit the read at the first head that commit is, and the check's
-// pass_stands, not its `ci`, is the verdict there; each subject of the check carries the read at
-// its head.
+// check. With no named commit, Dispatch reads it at each subject, and each subject carries its
+// own read. The check's own `ci` comes from the highest-numbered open pull request in scope or
+// the sole merged subject. A check that is not yet due has no `ci` or pull-request line. A check
+// that carries `ci_repo` is read at the heads of the issue's pull requests in that repository
+// alone.
+//
+// With `?at=`, Dispatch reads the issue-wide heads: every open head, or if none is open, the
+// final head of the latest merge, of the check's `ci_repo` alone where it carries one. It also
+// reads the named commit in each repository among those where it heads an open or merged pull
+// request of the issue. The first matching head supplies `ci`. The check's pass_stands, not its
+// `ci`, is the verdict for that commit.
 //
 // Commit and Repo name the head the read is of: its commit, and the repository of the pull
 // request whose head it is, where the check runs were read. Two repositories may hold one commit,
@@ -2452,7 +2508,7 @@ type Ask struct {
 	ReferencedByCount *int `json:"referenced_by_count,omitempty"`
 	// Revision is the current revision of the ask's parts, the number a reference to one of them
 	// pins (`dispatch://<key>/ask/<id>#b-<part>@v<N>`). Batched with the part ids of the options
-	// and the answer (api.attachAskPartIDs), so it is absent from /api/v1's ask write answers,
+	// and the answer (api.applyAskPartIDs), so it is absent from /api/v1's ask write answers,
 	// present in /api/v2's (api.writtenAskV2's readBack), and zero while the ask's parts are not
 	// indexed yet, where no revision can be pinned.
 	Revision int     `json:"revision,omitempty"`
@@ -2788,6 +2844,13 @@ func (p IssueEventPayload) WithOwnerLastSeq(seq int) any {
 	return p
 }
 
+// WithRankRevision records the rank revision from the issue row at event insertion, as the
+// issue's own rank_revision (Issue.RankRevision): the payload names it once.
+func (p IssueEventPayload) WithRankRevision(revision *int64) any {
+	p.Issue.RankRevision = revision
+	return p
+}
+
 // WithOwnerClosedAt is the payload carrying closedAt as the issue's closed_at. A close stamps the
 // row's closed_at again after it read the row back (api/issue_patch.go), so the append of its
 // issue.closed takes closed_at from the row, as it takes last_seq (events.Broker.QueueAppend), and
@@ -2935,7 +2998,7 @@ type BlockInvalidEventPayload struct {
 
 // AskOption is an answer choice. ID is the id of the block this option is stored as - the part
 // `dispatch://<key>/ask/<ask id>#b-<id>` names (refs.PlanAskParts) - which every read that shows
-// an ask's options carries (api.attachAskPartIDs) and no write accepts: a caller that sends an
+// an ask's options carries (api.applyAskPartIDs) and no write accepts: a caller that sends an
 // option back as it read it has its id emptied (api.validateAskOptions). Absent on a write's own
 // response and while the ask's parts are not indexed yet.
 type AskOption struct {

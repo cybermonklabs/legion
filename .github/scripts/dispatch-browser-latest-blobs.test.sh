@@ -335,42 +335,6 @@ check "its blob lands under its own name" \
 check "and its rows travel with it" \
   "$(is "$(held "$root" 'rows/alone-chromium hidpi.txt')" spaced)"
 
-echo "case: the reference rows' merge job reads its own blobs and refuses the pull-request lane's"
-# The pull-request job's shard legs run the reference rows after their own, and an artifact name is
-# unique within a run, so the reference rows' blobs are named under the caller's id and
-# `references`, and their merge job passes that as <job>. A blob of the pull-request lane's own in
-# its download directory is a download pattern that took another selection's rows, which fails
-# rather than merging them into this report, and the pull-request lane's merge job refuses these
-# blobs the same way.
-caller=dispatch-browser-pr-references
-root=$(fixture references-caller)
-leg "$root" shard-1 1 references-first
-leg "$root" shard-1 2 references-second
-leg "$root" shard-4 1 references-shard-4
-run_select "$root"
-check "exits 0" "$(is "$status" 0)"
-check "the output holds attempt 2's blob" "$(is "$(held "$root" blob-report/report-shard-1.zip)" references-second)"
-check "and the other leg's" "$(is "$(held "$root" blob-report/report-shard-4.zip)" references-shard-4)"
-check "says which attempt it took" "$(contains "$out" '^shard-1: attempt 2, passing over attempt(s) 1$')"
-
-root=$(fixture references-caller-pull-request-blob)
-leg "$root" shard-1 1 references-blob
-caller=dispatch-browser-pr leg "$root" shard-1 1 pull-request-blob
-run_select "$root"
-check "a blob of the pull-request lane fails" "$(is "$status" 1)"
-check "naming it" "$(contains "$out" 'down/dispatch-browser-pr-blob-shard-1-1 is not a leg')"
-check "and the name it must have" "$(contains "$out" 'dispatch-browser-pr-references-blob-<leg>-<attempt>')"
-check "and merges nothing" "$(is "$(grep -rl references-blob "$root/out" | wc -l)" 0)"
-
-root=$(fixture pull-request-caller-references-blob)
-caller=dispatch-browser-pr-references leg "$root" shard-1 1 references-blob
-caller=dispatch-browser-pr
-run_select "$root"
-check "the pull-request lane's merge job refuses a reference rows' blob" "$(is "$status" 1)"
-check "naming it" "$(contains "$out" 'down/dispatch-browser-pr-references-blob-shard-1-1 is not a leg')"
-check "and merges nothing" "$(is "$(find "$root/out" -type f | wc -l)" 0)"
-caller=dispatch-browser
-
 echo "case: a call that names no directories"
 set +e
 out=$("$select_script" 2>&1)

@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// CheckRun is one check run as GitHub names it: its id, posting App, name and commit.
+// CheckRun is one check run as GitHub names it: its id, name, commit and creating App's id.
 // GitHub names the check run of a job after the job's name, the check run of each leg of a matrix
 // job after the job's name with the leg's matrix values in parentheses, and the check run of a
 // job of a called (reusable) workflow after the calling job's name, " / " and the name the called
@@ -46,7 +46,7 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 		ID      int64  `json:"id"`
 		Name    string `json:"name"`
 		HeadSHA string `json:"head_sha"`
-		App     struct {
+		App     *struct {
 			ID int64 `json:"id"`
 		} `json:"app"`
 	}
@@ -57,7 +57,11 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 		return CheckRun{}, fmt.Errorf("check run %d of %s: GitHub answered the run %d named %q at %q, not the run asked for with a name and a whole commit",
 			id, repoFull, answer.ID, answer.Name, answer.HeadSHA)
 	}
-	return CheckRun{ID: answer.ID, AppID: answer.App.ID, Name: answer.Name, HeadSHA: answer.HeadSHA}, nil
+	var appID int64
+	if answer.App != nil {
+		appID = answer.App.ID
+	}
+	return CheckRun{ID: answer.ID, Name: answer.Name, HeadSHA: answer.HeadSHA, AppID: appID}, nil
 }
 
 // CheckRunAnnotationMessages reads every annotation page for a job's check run.

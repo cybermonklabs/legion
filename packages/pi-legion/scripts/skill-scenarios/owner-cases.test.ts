@@ -96,9 +96,9 @@ describe("the cases", () => {
         ?.message
     ).toContain("a case of twelve names no links");
     expect(OwnerCase.safeParse({ ...split, served: undefined }).success).toBe(true);
-    expect(OwnerCase.safeParse({ ...twelve, served: undefined }).error?.message).toContain(
-      "a case of twelve names the commit production Dispatch served at the turn's start"
-    );
+    const missing = OwnerCase.safeParse({ ...twelve, served: undefined });
+    expect(missing.success).toBe(false);
+    expect(missing.error?.issues.map(({ path }) => path)).toEqual([["served"]]);
   });
 
   // Catches: an entry fact silently trimmed or accepted on a set whose fact is absent or comes

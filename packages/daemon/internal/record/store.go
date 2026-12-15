@@ -3615,6 +3615,9 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssue
 	if err := clearNeverMergedConfirmations(ctx, tx, where, key, describe); err != nil {
 		return nil, err
 	}
+	if err := clearReviewAssignments(ctx, tx, where, key, describe); err != nil {
+		return nil, err
+	}
 	if err := s.clearSlotBindings(ctx, tx, by, key); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -3660,6 +3663,9 @@ func (s *Postgres) ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue s
 		return err
 	}
 	if err := clearNeverMergedConfirmations(ctx, tx, where, issue, describe); err != nil {
+		return err
+	}
+	if err := clearReviewAssignments(ctx, tx, where, issue, describe); err != nil {
 		return err
 	}
 	phases := where + " and not (role = '" + string(claim.RoleArchitect) +
@@ -3766,6 +3772,21 @@ func clearNeverMergedConfirmations(ctx context.Context, tx pgx.Tx, where, key, d
 		and key in (select issue from (select key as issue from issues) covered where `+where+`)`, key)
 	if err != nil {
 		return fmt.Errorf("%s: reset the never-merged confirmation: %w", describe, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// clearReviewAssignments deletes the review assignments of the issues where selects, with key as
+// $1: an architect's assignment of a pull request to an issue's reviewer is of the run it was
+// written in (ReviewAssignment), so it goes with the run, and the next run's reviewer reviews its
+// own pull request or what its architect assigns it again. It is a statement of its own, not one
+// of runStatements, so the texts each clear's loop sends stay within what the claims-read
+// inventory walks (textcheck/claimwalk's maxCombinations).
+func clearReviewAssignments(ctx context.Context, tx pgx.Tx, where, key, describe string) error {
+	tag, err := tx.Exec(ctx, "delete from review_assignments where "+where, key)
+	if err != nil {
+		return fmt.Errorf("%s: delete the review assignments: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
 	return nil
@@ -6182,9 +6203,8 @@ var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` a
 var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
 // lifecycleIndexKinds is the lifecycle lane's kinds, the list outbox_project_kind_due's predicate
-// names (20261211232919). It is laneKinds[LaneLifecycle] written out again because the claims
-// matcher (textcheck/claimwalk) reads no slice a map holds, and lifecycleKindInList is built from
-// it; TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds the two lists equal.
+// names (20261211232919). TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds it equal to
+// laneKinds[LaneLifecycle].
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
 	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
 	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound}
@@ -6192,8 +6212,7 @@ var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspe
 // lifecycleKindInList is the lifecycle lane's kinds as an SQL IN-list of literals, identical to the
 // partial index predicate of outbox_project_kind_due, so the generic plan can prove the predicate
 // and use that index. HeldRows embeds it in place of `kind = any($5::text[])`, prefixed with the
-// table alias. It is a builtSQL, a defined string type, set once at package initialization: the
-// claims matcher reads a package-level variable only of such a type.
+// table alias.
 var lifecycleKindInList = builtSQL(func() string {
 	names := make([]string, len(lifecycleIndexKinds))
 	for i, kind := range lifecycleIndexKinds {

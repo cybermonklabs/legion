@@ -28,6 +28,7 @@ import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { useThreadOrder } from "../threads/thread-order";
@@ -463,6 +464,7 @@ function ApprovalBody({
         data-testid="pane-approval-question"
       >
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={ask.question}
           source={textSourceOf("ask", ask.id, ask.issue_key)}
           surface="approval-ask-question"

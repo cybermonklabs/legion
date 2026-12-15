@@ -736,17 +736,17 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 }
 
 // TestAProcessCreatesAStagedElementOnlyWhenTold checks that Dispatch refuses a plan that puts
-// plan_role and a document that puts a check block carrying ci_repo, each of which its manifest
-// stages for the next version, into a document that holds none, unless
-// DISPATCH_TEST_CREATE_STAGED=1: without it, each is refused as an element the build reads but
-// cannot write yet. It is the half of TestEverySettingReachesItsReader's case for that setting that
-// starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
+// plan_role, a document that puts a check block carrying ci_repo and a check block that names
+// branches, each of which its manifest stages for the next version, into a document that holds
+// none, unless DISPATCH_TEST_CREATE_STAGED=1: without it, each is refused. It is the half of
+// TestEverySettingReachesItsReader's case for that setting that starts Dispatch processes, apart
+// so that it runs beside the other tests: it reads no process
 // environment and no log.
 //
-// A subprocess runs the shipped manifest alone, so this test writes the elements the shipped
-// manifest stages now that stand in a document by themselves: plan_role and check's ci_repo, the
-// two elements it stages. The check keeps the rules of a check CI proves (ci_check set, no run, no
-// when but the default before_merge, and a negative control), so the setting alone decides the
+// A subprocess runs the shipped manifest alone, so this test writes three elements the shipped
+// manifest stages that stand in a document by themselves: plan_role, check's ci_repo and a check's
+// branches. The check carrying ci_repo keeps the rules of a check CI proves (ci_check set, no run,
+// no when but the default before_merge, and a negative control), so the setting alone decides the
 // answer. It moves to the next staged element at the version that makes them creatable. The hook
 // on a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest
 // creates the decision block and plan_task's merges, so each process, with the setting or without
@@ -762,6 +762,13 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	created := []struct{ element, name, content string }{
 		{"a decision block", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
 		{"merges", "merges.md", ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n"},
+	}
+	verification, err := json.Marshal(map[string]string{
+		"name":    "verification.md",
+		"content": ":::check{#part branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n",
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, run := range []struct {
 		env     map[string]string
@@ -793,6 +800,7 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 				t.Errorf("%v: the post of a document holding %s answered %s, want %d %q", run.env, document.element, answer, run.status, refusal)
 			}
 		}
+		process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(verification), run.status)
 		for _, document := range created {
 			body, err := json.Marshal(map[string]string{"name": document.name, "content": document.content})
 			if err != nil {
@@ -842,24 +850,27 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 		t.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK=operator@example.com: STRAY's owner after the boot = %q, %v; want the operator", owner, err)
 	}
 	// The grant is recorded as an operator's grant is: one project.access_changed of
-	// change owner on STRAY, by the fallback's system actor, and the server's record of
-	// it, naming no previous owner and the operator as the owner it left.
+	// change owner on STRAY, by the fallback's system actor, carrying the delivery-rank revision
+	// STRAY holds, and the server's record of it, naming no previous owner and the operator as the
+	// owner it left.
 	var appended, records int
+	var revision int64
 	var actor, payload, recordOwner string
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*), coalesce(max(e.actor->>'kind') || ':' || max(e.actor->>'id'), '<none>'),
 			coalesce(max(e.payload::text), '<none>'), count(c.event_id),
-			coalesce(max(c.principal), '<none>') || '|' || coalesce(max(c.owner), '<none>')
+			coalesce(max(c.principal), '<none>') || '|' || coalesce(max(c.owner), '<none>'),
+			`+store.ProjectRankRevisionOf("'STRAY'")+`
 		from events e left join project_access_changes c on c.event_id = e.id
 		where e.project_key = 'STRAY' and e.type = 'project.access_changed'
-	`).Scan(&appended, &actor, &payload, &records, &recordOwner); err != nil {
+	`).Scan(&appended, &actor, &payload, &records, &recordOwner, &revision); err != nil {
 		t.Fatalf("read STRAY's access events: %v", err)
 	}
-	if appended != 1 || records != 1 || actor != "system:DISPATCH_PROJECT_OWNER_FALLBACK" ||
-		payload != `{"change": "owner", "project": "STRAY"}` || recordOwner != "|operator@example.com" {
+	if want := fmt.Sprintf(`{"change": "owner", "project": "STRAY", "rank_revision": %d}`, revision); appended != 1 || records != 1 ||
+		actor != "system:DISPATCH_PROJECT_OWNER_FALLBACK" || payload != want || recordOwner != "|operator@example.com" {
 		t.Errorf("STRAY's grant: %d event(s) by %s carrying %s, %d record(s) %s; want one event of change owner by "+
-			"system:DISPATCH_PROJECT_OWNER_FALLBACK and one record naming no previous owner and the operator",
-			appended, actor, payload, records, recordOwner)
+			"system:DISPATCH_PROJECT_OWNER_FALLBACK carrying %s and one record naming no previous owner and the operator",
+			appended, actor, payload, records, recordOwner, want)
 	}
 }
 
@@ -894,18 +905,19 @@ func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 }
 
 // Every setting the document service takes from boot reaches the service main builds
-// (newDocumentService, through documentDeps): boot's seven values, each one distinct, are each
-// found on the dependencies the service is built from.
+// (newDocumentService, through documentDeps): boot's nine values, each duration and count of
+// them distinct and each flag set, are each found on the dependencies the service is built from.
 func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 	t.Parallel()
 	boot := bootConfig{
-		SettleDelay:       11 * time.Second,
-		MarkWait:          12 * time.Second,
-		UnrecordedMarkTTL: 13 * time.Second,
-		EditNoticeQuiet:   14 * time.Second,
-		MaxLiveRooms:      15,
-		MaxDocConnections: 16,
-		TestHooksEnabled:  true,
+		SettleDelay:             11 * time.Second,
+		MarkWait:                12 * time.Second,
+		UnrecordedMarkTTL:       13 * time.Second,
+		EditNoticeQuiet:         14 * time.Second,
+		MaxLiveRooms:            15,
+		MaxDocConnections:       16,
+		TestHooksEnabled:        true,
+		TaskProgressMaintenance: 17 * time.Second,
 	}
 	got := documentDeps(boot, "", docs.Deps{})
 	for _, field := range []struct {
@@ -919,6 +931,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		{"MaxLiveRooms", got.MaxLiveRooms, boot.MaxLiveRooms},
 		{"MaxDocConnections", got.MaxDocConnections, boot.MaxDocConnections},
 		{"TestHooks", got.TestHooks, boot.TestHooksEnabled},
+		{"TaskProgressMaintenance", got.TaskProgressMaintenance, boot.TaskProgressMaintenance},
 	} {
 		if field.got != field.want {
 			t.Errorf("docs.Deps.%s = %v, want boot's %v: documentDeps drops the setting", field.name, field.got, field.want)

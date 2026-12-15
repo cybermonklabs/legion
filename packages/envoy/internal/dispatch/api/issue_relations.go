@@ -145,14 +145,26 @@ func dependencyFaultFirst(value any, body []byte, decodeErr error) error {
 	return nil
 }
 
-// resolveIssueWaits bounds and normalizes the decoded dependency list before the write.
+// resolveIssueWaits bounds and normalizes the decoded dependency list before the write
+// (boundedIssueKeys).
 func resolveIssueWaits(input issueWaitsInput) (issueWaitsInput, error) {
-	if len(input.targets) > contracts.MaxIssueBlockers {
-		return input, countExceededError(input.code(), input.field, len(input.targets), contracts.MaxIssueBlockers)
+	targets, err := boundedIssueKeys(input.code(), input.field, input.targets)
+	if err != nil {
+		return input, err
 	}
-	slices.Sort(input.targets)
-	input.targets = slices.Compact(input.targets)
+	input.targets = targets
 	return input, nil
+}
+
+// boundedIssueKeys holds keys, the issue keys of the body member field, to
+// contracts.MaxIssueBlockers, counted before repeats are removed, and refuses more with code. It
+// answers them sorted without repeats, in keys' own array.
+func boundedIssueKeys(code apicode.Code, field string, keys []string) ([]string, error) {
+	if len(keys) > contracts.MaxIssueBlockers {
+		return nil, countExceededError(code, field, len(keys), contracts.MaxIssueBlockers)
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys), nil
 }
 
 func (input issueWaitsInput) code() apicode.Code {

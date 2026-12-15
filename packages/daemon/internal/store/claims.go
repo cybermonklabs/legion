@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -1126,10 +1126,8 @@ func ClaimTx(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim
 	return claims[0], nil
 }
 
-// readClaims reads the claims filter selects — a where clause over claims c that names what it
-// reads, binding args — with their pending deliveries, in token order. Every filter names a key
-// an index of claims holds (TestEveryStatementThatReadsClaimsIsInTheInventory): no read of claims
-// reads every row of the table.
+// readClaims reads the claims filter selects, with their pending deliveries, in
+// token order. The store's plan tests exercise its indexed filters.
 func readClaims(ctx context.Context, tx pgx.Tx, filter string, args ...any) ([]supervise.Claim, error) {
 	return queryClaims(ctx, tx, claimSelect+filter+" order by c.token", args...)
 }
@@ -1342,8 +1340,7 @@ func (s *Store) HasLegacySandboxClaims(ctx context.Context, project string) (boo
 		)`, project).Scan(&legacy)
 	})
 	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
+		if fault.Postgres(fault.SchemaProbe, err).Class == fault.Gone {
 			// A brand-new database has no claims table until the first migration, and therefore
 			// cannot contain a legacy locator. This preserves the no-schema-write-before-census
 			// ordering for existing databases.

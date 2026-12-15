@@ -551,7 +551,10 @@ func corpusFiles(t *testing.T, dir string) []string {
 // block_refs (requireEachTriggerOwesTheDocument), a row that stops and restarts both processes and
 // so runs last.
 func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	// Finish the shared lane template before taking the two slots the running pair needs.
+	dispatchSlots.reserve(t, 2)
 	env := referenceEnv()
 	builds.startPrevious(t, env)
 	builds.startCurrent(t, env)
@@ -584,7 +587,10 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 // under the root, and moves the keeper to a level inside the root. This build's list keeps the
 // definition approved under the root, and its read of the moved issue names that definition.
 func TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	// The lane template is resolved; reserve the two slots the running pair needs.
+	dispatchSlots.reserve(t, 2)
 	project := uniqueProjectKey(t, "XST")
 	root := project + "-1"
 	builds.startPrevious(t, nil)
@@ -640,11 +646,13 @@ func TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms(t *testing.T
 // markdown for the parsers' fixtures, which a server does not have to be able to store.
 var corpusSkipped = map[string]string{
 	"requirements-tasks-and-checks.md":               "its plan tasks and checks point at blocks of a document no project this row creates holds, and a stored block pointer is held to a block the database has (CheckBlockPointers)",
+	"task-form-typed-check.md":                       "its check points at a block of a document no project this row creates holds, and a stored block pointer is held to a block the database has (CheckBlockPointers)",
+	"task-form-typed-plan_task.md":                   "its plan task points at a block of a document no project this row creates holds, and a stored block pointer is held to a block the database has (CheckBlockPointers)",
 	"ask-opening-with-a-list.md":                     "its ask writes its options and no question, which a whole write refuses, whichever build takes it (pmdoc.AskWrittenContentError)",
 	"footnote-definition-ask-opening-with-a-list.md": "its ask writes its options and no question, which a whole write refuses, whichever build takes it (pmdoc.AskWrittenContentError)",
 }
 
-// corpusSkips reports whether this row leaves a corpus document out: by name, for the three
+// corpusSkips reports whether this row leaves a corpus document out: by name, for the five
 // above, or by what the document HOLDS, for the one class a name cannot be trusted for. A
 // document carrying U+0000 is refused by either build at the create (NUL_CHARACTER, decodeJSON),
 // and the corpus gains such documents as the parsers gain fixtures, so this reads the markdown
@@ -986,7 +994,10 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 // requireApprovalCarriedAcrossBuilds drives it. Where the previous build is this tree's own
 // (dispatch-two-builds-same), its insert names the version itself, and the read is the same.
 func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	// The lane template is resolved; reserve the two slots the running pair needs.
+	dispatchSlots.reserve(t, 2)
 	env := referenceEnv()
 	builds.startPrevious(t, env)
 	builds.startCurrent(t, env)
@@ -1758,7 +1769,10 @@ func refRowsText(rows []string) string {
 // upload and edit 410 ARTIFACT_DELETED, and the restore brings the document back as it stood at
 // the delete.
 func TestTwoBuildsKeepTheEarlierBuildsWritesToADeletedDocument(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	// The lane template is resolved; reserve the two slots the running pair needs.
+	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
 	previous, current := builds.previous(), builds.current()
@@ -1835,7 +1849,10 @@ func TestTwoBuildsKeepTheEarlierBuildsWritesToADeletedDocument(t *testing.T) {
 // this tree built as the previous build, leaves the ask closed too, since its reopen opens no ask
 // of a deleted document.
 func TestTwoBuildsLeaveTheAsksOfADeletedDocumentClosed(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	// The lane template is resolved; reserve the two slots the running pair needs.
+	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
 	previous, current := builds.previous(), builds.current()

@@ -368,7 +368,8 @@ type IssueSummary struct {
 	// LastSeq is how far Dispatch's own event log for the issue has run. A record whose applied
 	// sequence is behind it has events still to come on the stream, which carry the actor this
 	// snapshot does not.
-	LastSeq int64
+	LastSeq      int64
+	RankRevision *int64
 	// ResolvedRepo is the repository (owner/name) Dispatch resolves the issue to: its own, else its
 	// nearest ancestor's, else its project's default; empty when it resolves to none.
 	ResolvedRepo string
@@ -388,7 +389,7 @@ func (s IssueSummary) Issue() Issue {
 		claim = &Claim{Kind: kind, ID: id}
 	}
 	return Issue{Key: s.Key, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
-		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
+		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
 }
 
 // Issue is the workflow data from Dispatch's issue-detail route. HandedOver is resolved here, at
@@ -408,6 +409,7 @@ type Issue struct {
 	// ArtifactRoleVerification), empty when the issue holds none.
 	VerificationArtifactID string
 	LastSeq                int64
+	RankRevision           *int64
 	// Priority is IssueSummary.Priority.
 	Priority *int
 	Resolved *ResolvedPriority
@@ -484,16 +486,20 @@ type IssueResults struct {
 
 // CheckBlock is one check of the Verification document as the results read answers it: its block
 // id, the document it is in, when it is proved (CheckBeforeMerge, CheckAfterMerge,
-// CheckDefaultBranch), the CI check that proves it where one does, what it reads and the deployed
-// program it reads, every commit and branch its results are compared with, why there are none
-// where none is, and whether a pass of it stands there. Subject is "" where the block names none,
-// which reads as CheckSubjectCode, and Program is "" where it names none. Its results are read by
-// the ids that decide its answer (PassStands.Results), so the list of every result is not kept.
+// CheckDefaultBranch), the branches it names, the CI check that proves it where one does, what it
+// reads and the deployed program it reads, every commit and branch its results are compared with,
+// why there are none where none is, and whether a pass of it stands there. Branches is each branch
+// name and `<owner>/<repo>:<branch>` entry of the block's `branches`, as the block writes it, and
+// nil where it names none: Dispatch compares a before_merge check that names branches only with
+// the heads of pull requests on them. Subject is "" where the block names none, which reads as
+// CheckSubjectCode, and Program is "" where it names none. Its results are read by the ids that
+// decide its answer (PassStands.Results), so the list of every result is not kept.
 // CIRepo is repository applicability for ordinary and CI-derived checks, as Dispatch wrote it.
 type CheckBlock struct {
 	BlockID         string       `json:"block_id"`
 	ArtifactID      string       `json:"artifact_id"`
 	When            string       `json:"when"`
+	Branches        []string     `json:"branches,omitempty"`
 	CICheck         string       `json:"ci_check,omitempty"`
 	CIRepo          string       `json:"ci_repo,omitempty"`
 	Subject         string       `json:"subject,omitempty"`
@@ -527,8 +533,10 @@ type CheckBasis struct {
 // values). Results is the ids of the results that decide the answer, where the rule that answers
 // names them, the pass before the fail for PassStandsReasonPassAndFail, and Commit is their
 // commit, "" where Results is empty. A before_merge check carries a subject for each head a pass
-// must stand at: each open pull request's head, or, where none is open, the newest merged one's
-// final head. Deploy is the current deploy of the program a live check reads (subject
+// must stand at, within its scope (its ci_repo repository and its branches, where it names
+// them): each open pull request's head there, or, where none is open there, the final head of the
+// one that merged last. A check that is not yet due, or whose branches match no pull request,
+// carries none. Deploy is the current deploy of the program a live check reads (subject
 // production or graph), nil for a check of code and for a live check whose program Dispatch holds
 // no deploy of.
 type PassStands struct {
@@ -572,16 +580,20 @@ const (
 // one Dispatch could not place; and a read Dispatch makes did not answer. A live check has four
 // more: it names no program; Dispatch holds no deploy of its program; the current deploy does not
 // hold the merge; and no result counts at the current deploy.
+// not_yet_due means a before_merge check without branches is waiting for an open part to merge.
+// no_pull_request_on_branches means no open or merged pull request matches the check's branches.
 const (
-	PassStandsReasonFail               = "fail"
-	PassStandsReasonNoResult           = "no_result"
-	PassStandsReasonPassAndFail        = "pass_and_fail"
-	PassStandsReasonNotPlaced          = "not_placed"
-	PassStandsReasonReadFailed         = "read_failed"
-	PassStandsReasonProgramNotNamed    = "program_not_named"
-	PassStandsReasonNoDeploy           = "no_deploy"
-	PassStandsReasonDeployNotMerged    = "deploy_not_merged"
-	PassStandsReasonNoResultFromDeploy = "no_result_from_deploy"
+	PassStandsReasonFail                    = "fail"
+	PassStandsReasonNoResult                = "no_result"
+	PassStandsReasonPassAndFail             = "pass_and_fail"
+	PassStandsReasonNotPlaced               = "not_placed"
+	PassStandsReasonReadFailed              = "read_failed"
+	PassStandsReasonProgramNotNamed         = "program_not_named"
+	PassStandsReasonNoDeploy                = "no_deploy"
+	PassStandsReasonDeployNotMerged         = "deploy_not_merged"
+	PassStandsReasonNoResultFromDeploy      = "no_result_from_deploy"
+	PassStandsReasonNotYetDue               = "not_yet_due"
+	PassStandsReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
 )
 
 // The kinds of CheckBasis, as Dispatch names and spells them (its model.CheckBasisNamed,
@@ -1036,6 +1048,7 @@ type RankDecision struct {
 	First        string       `json:"first"`
 	Holders      []RankHolder `json:"holders"`
 	ReadSet      RankReadSet  `json:"read_set"`
+	Revisions    *RankReadSet `json:"rank_revisions,omitempty"`
 	HiddenInputs bool         `json:"hidden_inputs"`
 	ReadAt       time.Time    `json:"read_at"`
 }
@@ -1053,7 +1066,7 @@ type RankHolder struct {
 	BelowFirst bool   `json:"below_first"`
 }
 
-// RankReadSet carries the sequences Dispatch read for visible inputs.
+// RankReadSet carries a value keyed by each visible issue and project.
 type RankReadSet struct {
 	Issues   map[string]int64 `json:"issues"`
 	Projects map[string]int64 `json:"projects"`

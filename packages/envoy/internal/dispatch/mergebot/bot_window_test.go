@@ -50,7 +50,7 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 	h.Reconcile()
 	// This fixture has no Legion daemon to publish design gates; staging_gate_test.go reads them.
 	w.bot = &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mode}, GroupSizes: mergebot.GroupSizes{mergewindowtest.Repo: 4}, GateAbsentAllow: true, Store: w.store, GitHub: w.gh, Now: h.Clock.Now,
-		Results: func(_ context.Context, issue, head, _, _ string) (mergebot.IssueResults, error) {
+		Results: func(_ context.Context, issue, head, _, _ string, _ int) (mergebot.IssueResults, error) {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			w.asked++
@@ -112,6 +112,24 @@ func TestMergeBotRecordsOneGroupForAPassThatJudges(t *testing.T) {
 		g.BaseSHA != w.h.Origin.SHA("main") || g.Size != 4 || len(g.LeftOut) != 0 {
 		t.Fatalf("the group recorded is %+v; want #1 at %s alone, print mode, on main's head %s, size %d, nothing left out",
 			g, w.head, w.h.Origin.SHA("main"), 4)
+	}
+}
+
+func TestMergeBotReadsResultsForTheAdmittedPullRequest(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	w := newBotWindow(t, mergebot.ModePrint)
+	w.bot.Results = func(_ context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+		if issue != "ACME-1" || head != w.head || repo != mergewindowtest.Repo || base != w.h.Origin.SHA("main") || number != 1 {
+			return mergebot.IssueResults{Read: true, Failing: []string{"wrong-pull-request"}}, nil
+		}
+		return mergebot.IssueResults{Read: true}, nil
+	}
+	w.h.Pass()
+	w.bot.Step(t.Context())
+	groups := w.groups(t)
+	if len(groups) != 1 || !slices.Equal(botMembers(groups[0]), []int{1}) {
+		t.Fatalf("results read for the admitted pull request recorded %+v; want #1 admitted", groups)
 	}
 }
 
