@@ -38,9 +38,15 @@ func (kv *lateAnswerKV) hold() {
 
 // lateAnswer is how long the server's answer to a write or a watch create is held once the server
 // has stored the write or made the consumer: past the five seconds nats.go gives a request whose
-// context names no deadline, measured from a moment after the request went out, and well inside
-// knownBucketServeWait.
+// context names no deadline, measured from a moment after the request went out, and far inside
+// lateAnswerServeWait.
 const lateAnswer = 6 * time.Second
+
+// lateAnswerServeWait is the serve wait the rows open their store with (WithKnownSessionServeWait):
+// far past lateAnswer, so a stall of the machine between the request and the row's release of its
+// answer cannot end the wait first. Production's own, knownBucketServeWait, is read apart, with no
+// clock (TestAKnownSessionStoreOpenedWithNoServeWaitGivesItsHandleKnownBucketServeWait).
+const lateAnswerServeWait = 2 * time.Minute
 
 // writeAnsweredLate records record through known with no deadline while the server's answer to it
 // is held lateAnswer past the server's store of it, and answers what the write answered. The span
@@ -67,20 +73,42 @@ func writeAnsweredLate(t *testing.T, srv *testnats.Server, conn *natsgo.Conn, kn
 // openForLateAnswer is a known-session store on a server of its own that admits a client with no
 // credential, as StoredOn and ConsumersOn read it, opened on a bus client's connection
 // (bustest.Client), as the listener's is: on the wall clock, with no request wait, as no deployed
-// client has one. It refuses a lateAnswer that does not fall past nats.go's five seconds and well
-// inside the serve wait.
+// client has one, and with lateAnswerServeWait as its serve wait. It refuses a lateAnswer that does
+// not fall past nats.go's five seconds.
 func openForLateAnswer(t *testing.T) (*testnats.Server, *natsgo.Conn, *KnownSessions) {
 	t.Helper()
-	if lateAnswer <= 5*time.Second || lateAnswer+3*time.Second > knownBucketServeWait {
-		t.Fatalf("the late answer, %s, must fall past nats.go's 5s and well inside the serve wait, %s", lateAnswer, knownBucketServeWait)
+	if lateAnswer <= 5*time.Second {
+		t.Fatalf("the late answer, %s, must fall past nats.go's 5s", lateAnswer)
 	}
 	srv, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
 	conn := bustest.Fixture(bustest.Client(t, uri).Connection())
-	return srv, conn, openKnownOn(t, conn, time.Now)
+	return srv, conn, openKnownOn(t, conn, time.Now, WithKnownSessionServeWait(lateAnswerServeWait))
 }
 
-// A write whose caller's context names no deadline, as the store's own touch sweep's does, waits
-// knownBucketServeWait for each bucket call's answer, as the store's handle promises
+// A store opened with no serve wait of its own, as every deployment's is, gives its handle
+// knownBucketServeWait (bus.KeyValue.DefaultWait), and its watcher's move keeps it: the wait the
+// rows below hold their answers inside, read with no clock.
+func TestAKnownSessionStoreOpenedWithNoServeWaitGivesItsHandleKnownBucketServeWait(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
+	conn := bustest.Fixture(bustest.Client(t, uri).Connection())
+	known := openKnownOn(t, conn, time.Now)
+	if got := known.watch().KV().DefaultWait(); got != knownBucketServeWait {
+		t.Fatalf("the store's handle waits %s, want knownBucketServeWait, %s", got, knownBucketServeWait)
+	}
+	if err := known.watch().Rewatch(testwait.Context(t), conn); err != nil {
+		t.Fatalf("move the store's watcher: %v", err)
+	}
+	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("the moved watcher's first read: %v", err)
+	}
+	if got := known.watch().KV().DefaultWait(); got != knownBucketServeWait {
+		t.Fatalf("after the watcher's move the store's handle waits %s, want knownBucketServeWait, %s", got, knownBucketServeWait)
+	}
+}
+
+// A write whose caller's context names no deadline, as the store's own sweep's do, waits the
+// store's serve wait for each bucket call's answer, as the store's handle promises
 // (openKnownBucket), and not nats.go's own five seconds: the server stores the write and its
 // answer reaches the store lateAnswer later.
 func TestAKnownSessionWriteWhoseCallerNamesNoDeadlineWaitsTheServeWaitForItsAnswer(t *testing.T) {
@@ -88,7 +116,7 @@ func TestAKnownSessionWriteWhoseCallerNamesNoDeadlineWaitsTheServeWaitForItsAnsw
 	srv, conn, known := openForLateAnswer(t)
 	record := KnownSession{SessionID: "ses_known_late_answer", Topics: []string{"notifications.team.late_answer"}}
 	if err := writeAnsweredLate(t, srv, conn, known, record); err != nil {
-		t.Fatalf("a write with no deadline whose answer came %s after the server stored it, inside the %s serve wait: %v", lateAnswer, knownBucketServeWait, err)
+		t.Fatalf("a write with no deadline whose answer came %s after the server stored it, inside the %s serve wait: %v", lateAnswer, lateAnswerServeWait, err)
 	}
 	requireKnownTopics(t, "the store after the late answer", known, record.SessionID, record.Topics)
 }
@@ -118,7 +146,7 @@ type watchAnswer struct {
 }
 
 // A watch the store's handle creates with no deadline of its own, as its cache watcher's is, waits
-// knownBucketServeWait for the server's answer to its consumer create, as the store's handle
+// the store's serve wait for the server's answer to its consumer create, as the store's handle
 // promises (knownBucketServeWait's documentation), and not nats.go's own five seconds: the server
 // makes the consumer and its answer reaches the store lateAnswer later. The span starts once the
 // server has made the consumer (ConsumersOn, read beside the frozen relay), so the hold is measured
@@ -146,7 +174,7 @@ func TestAKnownSessionWatchCreatedWithNoDeadlineWaitsTheServeWaitForItsAnswer(t 
 	release()
 	answer := testwait.Receive(t, "the watch's own answer", created)
 	if answer.err != nil {
-		t.Fatalf("a watch created with no deadline, whose answer came %s after the server made its consumer, inside the %s serve wait: %v", lateAnswer, knownBucketServeWait, answer.err)
+		t.Fatalf("a watch created with no deadline, whose answer came %s after the server made its consumer, inside the %s serve wait: %v", lateAnswer, lateAnswerServeWait, answer.err)
 	}
 	t.Cleanup(func() { _ = answer.watcher.Stop() })
 }
