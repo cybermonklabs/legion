@@ -11,7 +11,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -180,6 +182,9 @@ func runActorReplyBranch(
 		// stored under its key, they must fail.
 		for fi, form := range []string{"leading", "interior", "trailing"} {
 			t.Run(stack.Role+"/lone-cr-"+form, func(t *testing.T) {
+				ph := newIdentifierPhases()
+				defer func() { t.Logf("reply-probe-phases: role=%s case=%s %s", stack.Role, t.Name(), ph) }()
+				at := time.Now()
 				// A project of its own, so the issue its seed may create meets no near copy.
 				probeCase := *c
 				probeCase.t = t
@@ -188,14 +193,17 @@ func runActorReplyBranch(
 				if branch == "kept" {
 					actorReplyAssertAttemptState(t, stack, rt.comment, probe.itemID, isW, false, probe.replier)
 				}
+				at = ph.since("seed", at)
 				val, tokens := actorReplyFormValue(probe.replier, form)
 				key := fmt.Sprintf("ar1-rp-%s-%s-%d-%d", rt.name, branch, baseSeq, fi+1)
 				req := actorReplyBuildReq(t, &probeCase, baseSeq+int64(fi+1), rt, probe.itemID, val, key, tokens, sources, extraTables)
 				req.UserAgent = h.nextUserAgent(strings.ToLower(stack.Role) + "-" + rt.name + "-" + branch + "-" + form)
 
 				stack.quiesce(t, stack.Role+" before "+rt.name+"/"+branch+"/"+form)
+				at = ph.since("quiesce-before", at)
 				before := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, extraTables)
 				eventsBefore := actorReplyEventCount(t, stack)
+				at = ph.since("snapshot-before", at)
 				if branch == "definition" {
 					// Only its writer can write the ask a definition's writer is read from, so the
 					// ask's access line names the probe's replier as its caller; the stop scan sets
@@ -205,9 +213,12 @@ func runActorReplyBranch(
 					h.Rig.setAsideSeedLine(seed)
 				}
 				ans, _, logLines := stack.sendBuilt(t, req)
+				at = ph.since("send", at)
 				stack.quiesce(t, stack.Role+" after "+rt.name+"/"+branch+"/"+form)
+				at = ph.since("quiesce-after", at)
 				after := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, extraTables)
 				eventsAfter := actorReplyEventCount(t, stack)
+				ph.since("snapshot-after", at)
 
 				actorReplyAssertPreexistingKeysUnchanged(t, stack, preKeys)
 				violations := actorReplyCheckFreshHRefusal(rt.name+"/"+branch+"/"+form, req, ans, logLines, before, after, eventsBefore, eventsAfter)
@@ -242,12 +253,16 @@ func runActorReplyBranch(
 			})
 		}
 
+		// A role's holder may answer for its role only while it reads live, which the probes before
+		// these replies can outlast, so each ordinary reply meets its replier freshly registered, on
+		// every build.
 		for li, form := range []string{"lf", "crlf"} {
 			stepSeq := baseSeq + 10 + int64(li)
 			val, _ := actorReplyFormValue(seeded.replier, form)
 			key := fmt.Sprintf("ar1-rp-%s-%s-%d-%s", rt.name, branch, baseSeq, form)
 			req := actorReplyBuildReq(t, c, stepSeq, rt, seeded.itemID, val, key, nil, sources, extraTables)
 			req.UserAgent = h.nextUserAgent(strings.ToLower(stack.Role) + "-" + rt.name + "-" + branch + "-" + form)
+			req.Renew = func(t *testing.T) { c.renewListenerSession(t, seeded.replier) }
 			ans, win, logLines := stack.sendBuilt(t, req)
 			logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
 			if err != nil {
@@ -295,6 +310,7 @@ func runActorReplyBranch(
 		for _, st := range steps {
 			req := actorReplyBuildReq(t, c, st.seq, rt, answered.itemID, answered.replier, st.key, nil, sources, extraTables)
 			req.UserAgent = h.nextUserAgent(strings.ToLower(stack.Role) + "-" + rt.name + "-" + branch + "-" + st.name)
+			req.Renew = func(t *testing.T) { c.renewListenerSession(t, answered.replier) }
 			if branch == "definition" && st.name == "first" {
 				actorReplyAssertSideQuestionOpen(t, stack, answered.itemID)
 			}
@@ -361,6 +377,28 @@ func runActorReplyBranch(
 // the ordinary replies' own seed too; probe n is the seed of the n-th lone-CR probe alone.
 func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, branch string, probe int) actorReplySeed {
 	c.t.Helper()
+	ph := newIdentifierPhases()
+	defer func() {
+		c.t.Logf("reply-seed-phases: role=%s case=%s branch=%s probe=%d %s", c.stack.Role, c.t.Name(), branch, probe, ph)
+	}()
+	register := func(session string) {
+		c.t.Helper()
+		at := time.Now()
+		c.registerListenerSession(session, []string{"notifications.team.ar1rp"})
+		ph.since("register", at)
+	}
+	awaitSettled := func(itemID string) {
+		c.t.Helper()
+		at := time.Now()
+		actorReplyAwaitAttemptSettled(c.t, c.stack, rt.comment, itemID)
+		ph.since("await-attempt", at)
+	}
+	setRole := func(session, role, previous string) {
+		c.t.Helper()
+		at := time.Now()
+		actorReplySetRole(c.t, c.stack, session, role, previous)
+		ph.since("set-role", at)
+	}
 	sid := func(who string) string {
 		return fmt.Sprintf("ar1-rp%d-%s-%s", routeIdx, branch, who)
 	}
@@ -407,7 +445,7 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 	switch branch {
 	case "owner":
 		owner := sid("owner")
-		c.registerListenerSession(owner, []string{"notifications.team.ar1rp"})
+		register(owner)
 		// A direct message's path names its session, which every build logs, so a probe's owner
 		// is sent its message on an issue, where only the body names it.
 		if rt.comment || probe > 0 {
@@ -419,20 +457,20 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 	case "role":
 		oldHolder, newHolder := sid("old"), sid("new")
 		role := fmt.Sprintf("ar1rprole-%d", roleN)
-		c.registerListenerSession(oldHolder, []string{"notifications.team.ar1rp"})
-		c.registerListenerSession(newHolder, []string{"notifications.team.ar1rp"})
-		actorReplySetRole(c.t, c.stack, oldHolder, role, "")
+		register(oldHolder)
+		register(newHolder)
+		setRole(oldHolder, role, "")
 		issue := c.seedIssue()
 		itemID := sendIssueTarget(issue.Key, "role:"+role)
-		actorReplyAwaitAttemptSettled(c.t, c.stack, rt.comment, itemID)
-		actorReplySetRole(c.t, c.stack, newHolder, role, "")
+		awaitSettled(itemID)
+		setRole(newHolder, role, "")
 		return actorReplySeed{itemID: itemID, replier: newHolder}
 
 	case "successor":
 		oldSess, newSess := sid("old"), sid("new")
 		role := fmt.Sprintf("ar1rpsucc-%d", roleN)
-		c.registerListenerSession(oldSess, []string{"notifications.team.ar1rp"})
-		c.registerListenerSession(newSess, []string{"notifications.team.ar1rp"})
+		register(oldSess)
+		register(newSess)
 		var itemID string
 		if rt.comment {
 			issue := c.seedIssue()
@@ -440,26 +478,26 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 		} else {
 			itemID = sendDirect(oldSess)
 		}
-		actorReplyAwaitAttemptSettled(c.t, c.stack, rt.comment, itemID)
-		actorReplySetRole(c.t, c.stack, newSess, role, oldSess)
+		awaitSettled(itemID)
+		setRole(newSess, role, oldSess)
 		return actorReplySeed{itemID: itemID, replier: newSess}
 
 	case "kept":
 		newHolder := sid("new")
 		role := fmt.Sprintf("%s%d-planner", actorReplyKeptRoleBase, roleN)
-		c.registerListenerSession(newHolder, []string{"notifications.team.ar1rp"})
+		register(newHolder)
 		actorReplySetLegionProjectAnswering(c.t, c.stack, actorReplyLegionProject)
 		issue := c.seedIssue()
 		itemID := sendIssueTarget(issue.Key, "role:"+role)
 		// Wait until the unheld mention or message attempt has settled (failed on W, queued on
 		// B/H) before the holder claims the role, or the claim takes the send as a live holder.
-		actorReplyAwaitAttemptSettled(c.t, c.stack, rt.comment, itemID)
-		actorReplySetRole(c.t, c.stack, newHolder, role, "")
+		awaitSettled(itemID)
+		setRole(newHolder, role, "")
 		return actorReplySeed{itemID: itemID, replier: newHolder}
 
 	case "definition":
 		writer := sid("writer")
-		c.registerListenerSession(writer, []string{"notifications.team.ar1rp"})
+		register(writer)
 		issue := c.seedIssue()
 		path := "/api/v1/issues/" + issue.Key + "/asks"
 		userAgent := fmt.Sprintf("ar1-seed-%d", actorRowSeedSeq.Add(1))
@@ -784,5 +822,102 @@ func actorReplySetLegionProjectAnswering(t *testing.T, stack *identifierRoleStac
 	ans := doHTTPRequest(t, stack.DirectHTTP, http.MethodPut, stack.Listener.url("/v1/legion/projects/"+project), "", h, body)
 	if ans.status != http.StatusOK && ans.status != http.StatusNoContent {
 		t.Fatalf("%s PUT /v1/legion/projects/%s: status=%d body=%s", stack.Role, project, ans.status, string(ans.body))
+	}
+}
+
+// TestActorReplyRenewalRepostsOnlyTheRegisteredReplier holds the renewal a reply case makes of its
+// replier before each ordinary reply (actorRowRenew) to the registration its seed stored: it posts
+// again exactly the body the named session was registered with, on the stack it was registered on,
+// and no other session's; a session the case never registered there, though another stack holds
+// it, is posted nothing. Each control renewal breaks one of those and must fail the same check.
+func TestActorReplyRenewalRepostsOnlyTheRegisteredReplier(t *testing.T) {
+	t.Parallel()
+	type posted struct{ session, body string }
+	type renewal func(registered *sync.Map, stack *identifierRoleStack, sessionID string, post func(sessionID, body string)) bool
+	w, b := &identifierRoleStack{Role: actorReplyRoleW}, &identifierRoleStack{Role: actorReplyRoleB}
+	const replier, oldHolder, unregistered = "ar1-rp1-role-new", "ar1-rp1-role-old", "ar1-rp1-role-none"
+	topics := []string{"notifications.team.ar1rp"}
+	bodies := map[string]string{}
+	for _, session := range []string{replier, oldHolder, unregistered} {
+		bodies[session] = actorRowListenerBody(t, session, topics)
+	}
+	afresh := actorRowListenerBody(t, replier, nil)
+	check := func(renew renewal) []string {
+		var registered sync.Map
+		registered.Store(actorRowListenerKey{stack: w, session: replier}, bodies[replier])
+		registered.Store(actorRowListenerKey{stack: w, session: oldHolder}, bodies[oldHolder])
+		var problems []string
+		for _, c := range []struct {
+			name    string
+			stack   *identifierRoleStack
+			session string
+			want    []posted
+		}{
+			{"the replier on the stack that registered it", w, replier, []posted{{replier, bodies[replier]}}},
+			{"a session never registered", w, unregistered, nil},
+			{"the replier on a stack that never registered it", b, replier, nil},
+		} {
+			var got []posted
+			renewed := renew(&registered, c.stack, c.session, func(session, body string) { got = append(got, posted{session, body}) })
+			if !slices.Equal(got, c.want) {
+				problems = append(problems, fmt.Sprintf("%s: posted %q, want %q", c.name, got, c.want))
+			}
+			if renewed != (c.want != nil) {
+				problems = append(problems, fmt.Sprintf("%s: answered renewed=%t", c.name, renewed))
+			}
+		}
+		return problems
+	}
+	if problems := check(actorRowRenew); len(problems) != 0 {
+		t.Fatalf("the renewal: %s", strings.Join(problems, "; "))
+	}
+	for _, c := range []struct {
+		name  string
+		renew renewal
+	}{
+		{"a-body-made-afresh", func(registered *sync.Map, stack *identifierRoleStack, sessionID string, post func(string, string)) bool {
+			_, ok := registered.Load(actorRowListenerKey{stack: stack, session: sessionID})
+			if ok {
+				post(sessionID, afresh)
+			}
+			return ok
+		}},
+		{"every-session-the-stack-registered", func(registered *sync.Map, stack *identifierRoleStack, sessionID string, post func(string, string)) bool {
+			_, ok := registered.Load(actorRowListenerKey{stack: stack, session: sessionID})
+			if ok {
+				registered.Range(func(k, v any) bool {
+					if key := k.(actorRowListenerKey); key.stack == stack {
+						post(key.session, v.(string))
+					}
+					return true
+				})
+			}
+			return ok
+		}},
+		{"a-session-never-registered-registered", func(registered *sync.Map, stack *identifierRoleStack, sessionID string, post func(string, string)) bool {
+			body, ok := registered.Load(actorRowListenerKey{stack: stack, session: sessionID})
+			if !ok {
+				body = bodies[sessionID]
+			}
+			post(sessionID, body.(string))
+			return true
+		}},
+		{"another-stack's-registration", func(registered *sync.Map, _ *identifierRoleStack, sessionID string, post func(string, string)) bool {
+			renewed := false
+			registered.Range(func(k, v any) bool {
+				if k.(actorRowListenerKey).session == sessionID {
+					post(sessionID, v.(string))
+					renewed = true
+				}
+				return !renewed
+			})
+			return renewed
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if problems := check(c.renew); len(problems) == 0 {
+				t.Fatal("the control renewal passed the check")
+			}
+		})
 	}
 }
