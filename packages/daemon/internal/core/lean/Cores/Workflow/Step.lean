@@ -484,7 +484,8 @@ def endFailedRun (st : Stepping) (run : Option StepRecord) (returnedTo : Int64) 
 task `hf.task`. It changes nothing where that task is none of the state's, the tree lingers, the head
 is not the task's own pull request's head (stale), or the task does not run or wait for attestation
 at a step of its line. A task that implements goes back as a failed step that names no step does
-(`returnPlace`, its first implementation step), counted, its passed head cleared. A task that
+(`returnPlace`, its first implementation step), counted, its passed head cleared; where that is its own
+place, the step runs again, which counts toward `rerunFreshAfter` (design row 4; LEGION, 21:28Z). A task that
 implements nothing, where every task it reads is on main, records a defect and is cancelled with the
 defect as the reason (R16's disposition, which the runner carries out): not merged and with no pass.
 Otherwise it waits, passed, with its join cleared, so the settle joins it again once its inputs passed
@@ -502,13 +503,20 @@ def headFailed (s : State) («at» : Core.Time) (hf : HeadFailed) : State × Lis
   st := forgetRunningAgent st t.id
   if implements t then
     let (target, _) := returnPlace t 0
+    let again := target == t.«at»
     let (counted, tells) := countRound st.s
       { t with «at» := target, state := TaskRunning, wait := "", pass := t.pass + 1, passedHead := "",
-               reruns := if target == t.«at» then t.reruns else 0 } (ownPull t)
+               reruns := if again then t.reruns + 1 else 0 } (ownPull t)
       t.«at»
     st := { st with s.tasks := putTask st.s.tasks ti counted }
+    let owed := st.effects.length
     st := enter st counted true default why default
-    for e in tells do
+    let (fresh, rerunTold) := rerunTells st.s counted again
+    if fresh then
+      let (effects, waited) := oweFreshFrom st.effects owed t.id
+      st := { st with effects }
+      if let some episode := waited then st := setAgentWaitFresh st episode
+    for e in tells ++ rerunTold do
       st := (emit st e).2
     st := endFailedRun st ran target
     return (st.s, st.effects)
