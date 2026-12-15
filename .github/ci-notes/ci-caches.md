@@ -547,8 +547,8 @@ export data of a package that internal/dispatch/api imports (identity/boot under
 cipher_no_google and cipher_no_kubernetes, mergebot under merge_bot_runtime_fast), so each
 compiled dispatch/api and vetted it again, its compile alone 42 to 70 s each time on the devbox: a
 change below dispatch/api compiled and vetted it five times, where the two sets do it twice. The
-files the sets compile are the same 8,106 for darwin/arm64 and 8,201 for linux/amd64, and the
-race vets compile the same packages, read with both versions of the script at main 7a5969af.
+files the sets compile are the same 8,106 for darwin/arm64 and 8,201 for linux/amd64, read with
+both versions of the script at main 7a5969af.
 
 The first set also leaves out each tag the module names only as `!tag`, the seven `cipher_no_*`,
 where go list shows that leaving them out loses no file; the read is one more go list. A first

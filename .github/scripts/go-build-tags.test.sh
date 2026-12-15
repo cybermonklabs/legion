@@ -170,7 +170,7 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from go_build_tags import _cover, _module_files, tags_flag
 module = Path(sys.argv[2])
-sets, covered, _, _ = _cover(module, "darwin", "arm64", _module_files(module))
+sets, covered = _cover(module, "darwin", "arm64", _module_files(module))
 print("\n".join(tags_flag(tags) for tags in sets))
 print(" ".join(sorted(Path(path).name for path in covered)))
 PY
@@ -218,23 +218,6 @@ PY
 )
 check "folding test tag sets retains zz.go, and a later scan sees a new test file" \
   "$(is "$covered" $'a_test.go b_test.go c_test.go mod.go zz.go\na_test.go b_test.go c_test.go late_test.go mod.go zz.go')"
-
-echo "case: race vets retain folded sets and append distinct race-only choices"
-root=$(fixture race-fold)
-mkdir -p "$root/.github/scripts" "$root/mod/other"
-cp "$script_dir/go_build_tags.py" "$root/.github/scripts/"
-printf 'module example.com/racefold\n\ngo 1.21\n' > "$root/mod/go.mod"
-printf 'package mod\n' > "$root/mod/mod.go"
-printf '//go:build !a\n\npackage mod\n' > "$root/mod/a.go"
-printf '//go:build !b\n\npackage mod\n' > "$root/mod/b.go"
-printf '//go:build race && a && b\n\npackage mod\n' > "$root/mod/r0.go"
-printf '//go:build race && !a && b\n\npackage mod\n' > "$root/mod/r1.go"
-printf '//go:build race && a && !b\n\npackage mod\n' > "$root/mod/r2.go"
-printf '//go:build race && !a && !b\n\npackage mod\n' > "$root/mod/r3.go"
-printf '//go:build race && !a && b\n\npackage other\n' > "$root/mod/other/r4.go"
-races=$(cd "$root" && GOPROXY=off python3 .github/scripts/go_build_tags.py --race mod linux amd64)
-check "race-only files use each folded or appended choice once, with sorted package paths" \
-  "$(is "$races" $'-tags=a,b .\n-tags= .\n-tags=b . ./other\n-tags=a .')"
 
 echo "case: incompatible tag sets do not repeat Go listings while trying later choices"
 root=$(fixture listing-cost)
