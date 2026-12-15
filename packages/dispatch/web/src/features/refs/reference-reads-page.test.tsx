@@ -1515,8 +1515,11 @@ test("a gathered read's retry after its read of several fails goes through the p
   try {
     await waitFor(() => expect(client.getQueryState(key)?.fetchFailureCount).toBe(1));
     // The card started the fetch; the Conversation's reference, drawn after it, wrote the
-    // query's options last, which TanStack reads again for the retry.
-    expect(client.getQueryCache().find({ queryKey: key })?.options.staleTime).toBeUndefined();
+    // query's options last, which TanStack reads again for the retry. The card's options carry a
+    // `staleTime`, the Conversation's none.
+    const written = client.getQueryCache().find({ queryKey: key })?.options;
+    expect(written).toBeDefined();
+    expect(Reflect.get(written ?? {}, "staleTime")).toBeUndefined();
     await waitFor(() => expect(view.getByLabelText("card").textContent).toBe(Q2_ASK.question));
     expect(reads.mock.calls).toEqual([[[Q2_ASK_READ]], [[Q2_ASK_READ]]]);
     expect(getAsk).not.toHaveBeenCalled();
@@ -1702,7 +1705,7 @@ test("the Conversation's fetch through the page's reads lands what its single re
       status: (refused as ApiError).status,
     });
     await act(() => client.refetchQueries({ queryKey: key }));
-    expect(client.getQueryData(key)).toEqual(await api.getAsk(Q2_ASK.id));
+    expect(client.getQueryData<AskRead>(key)).toEqual(await api.getAsk(Q2_ASK.id));
     expect(reads).toHaveBeenCalledTimes(3);
     expect(answers).toEqual([]);
   } finally {
