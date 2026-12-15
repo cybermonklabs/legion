@@ -7,7 +7,7 @@ import {
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
-import { createLegionDaemonClient, LegionDaemonApiError, type OwedInput } from "./daemon-client";
+import { createLegionDaemonClient, type OwedInput } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
 import {
   createPhaseReminder,
