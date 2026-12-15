@@ -95,7 +95,10 @@ alias(
 sh_binary(
     name = "pg_server",
     srcs = ["pg_server.sh"],
-    data = [":locale", ":postgres"],
+    data = [
+        ":locale",
+        ":postgres",
+    ],
 )
 
 sh_binary(
