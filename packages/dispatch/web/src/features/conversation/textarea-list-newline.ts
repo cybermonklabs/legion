@@ -460,12 +460,10 @@ function removedFenceClosure(text: string, start: number, found: Located): strin
   return `${lead.slice(0, lead.length - indent)}${fence}`;
 }
 
-/** The plain form of the newline key on an empty item whose marker line starts at `start` and
- *  whose marker `head` reads, nothing after the marker but maybe an empty task's box, `[ ]` or
- *  `[x]`, as the Proof editor's Enter there: on an empty item that holds nothing beyond that line,
- *  or on the last empty item of a sublist that a line of markers alone right under an item's words
- *  supplies and that holds a sublist (`newlinePlan`). The last item of a sublist moves out one
- *  level, with what it holds, as Shift+Tab moves it (`itemLiftPlan`), and the caret ends at the
+/** The plain form of the newline key on an empty item that holds nothing beyond its marker line,
+ *  which starts at `start` and whose marker `head` reads, nothing after the marker but maybe an
+ *  empty task's box, `[ ]` or `[x]`, as the Proof editor's Enter there. The last item of a
+ *  sublist moves out one level, as Shift+Tab moves it (`itemLiftPlan`), and the caret ends at the
  *  end of its marker line; where Shift+Tab changes nothing, as where it would move the item by no
  *  column, the key changes nothing too, and where no lift can be planned, its marker goes as
  *  below. A bare marker gets the space after it that typing into the item needs. An empty task
@@ -503,14 +501,12 @@ function emptyItemPlan(
     if (lift !== undefined) {
       const { edits, moved } = lift;
       const words = head.at + head.token.length + head.padding.length;
-      // A logical empty holder can share its line with child markers; they are not a task box
-      // or the caret's own paragraph.
-      const rest = head.empty ? text.slice(words, head.end) : "";
+      const rest = text.slice(words, head.end);
       const unchecked = rest === "" ? "" : `[ ]${rest.slice(3) || " "}`;
       if (rest !== unchecked) edits.push({ end: head.end, start: words, text: unchecked });
       edits.sort((a, b) => a.start - b.start);
       const intent: NewlineIntent = { item: head.at, kind: "lift", moved };
-      return { caret: placeAfter(edits)(head.empty ? head.end : words), edits, intent };
+      return { caret: placeAfter(edits)(head.end), edits, intent };
     }
   }
   const intent: NewlineIntent = { item: head.at, kind: "remove" };
@@ -813,18 +809,46 @@ function codePlace(text: string, span: CodeSpan, at: number) {
   return { at: Math.max(0, (lines[line] ?? "").length - (lineEnd - at)), line, lines, pad };
 }
 
+/** The edit that writes the code of the code span `span` from `from` on, the span's start or a
+ *  place in its code, as GFM reads it (`codePlace`), on the line where that place stands, with the
+ *  closing delimiter, the span's own fence: each line ending in it becomes the one space GFM reads
+ *  it as, and each column of a later line past its containers' stays, so GFM reads the same code,
+ *  which is the editor's, whatever content column the line's item then takes. A space goes at each
+ *  end of the code where CommonMark strips one from each end of the span's own. */
+function codeOnOneLine(text: string, span: CodeSpan, from: number): SourceEdit {
+  const { end, run, start } = span;
+  const fence = text.slice(start, start + run);
+  const { at, line, lines, pad } = codePlace(text, span, from);
+  const code = [(lines[line] ?? "").slice(at), ...lines.slice(line + 1)].join(" ");
+  const lead = from === start ? pad : "";
+  return { end, start: Math.max(from, start + run), text: `${lead}${code}${pad}${fence}` };
+}
+
+/** The code spans among the words `nodes`, or inside their marks, that open at or after `from` in
+ *  `text` and go on past the line they open on. */
+function codeSpansPastLine(text: string, nodes: readonly Inline[], from: number): CodeSpan[] {
+  const spans: CodeSpan[] = [];
+  for (const node of nodes) {
+    const at = node.position?.start.offset;
+    if (node.type === "inlineCode") {
+      const span = at === undefined || at < from ? undefined : codeSpanAt(text, [node], at);
+      if (span !== undefined && text.slice(span.start, span.end).includes("\n")) spans.push(span);
+    } else if ("children" in node) {
+      spans.push(...codeSpansPastLine(text, node.children, from));
+    }
+  }
+  return spans;
+}
+
 /** How the newline key writes the code span `span`, whose fence of three or more backticks would
  *  open fenced code at the start of the new item's words, as where the span closes on a later
  *  line, from `from` on: the span's start, where it opens those words, or a place in its code, on
  *  any of its lines, where the key splits it and it opens again there with `fence`. Where a
  *  shorter fence fits (`shortCodeFence`), both delimiters take it, the opening one in the source
  *  only where the span starts at `from`. Where none does, the span keeps its fence, and its code
- *  from `from` on, as GFM reads it (`codePlace`), goes on the new item's first line with the
- *  closing delimiter: each line ending in it becomes the one space GFM reads it as, and each
- *  column of a later line past its containers' stays, so GFM reads the same code, which is the
- *  editor's; that line holds the closing fence, and a fence whose line holds another backtick
- *  opens no fenced code. A space goes at each end of the code where CommonMark strips one from
- *  each end of the span's own. `edits` are the edits of the source from `from` on, in order. */
+ *  from `from` on goes on the new item's first line with the closing delimiter
+ *  (`codeOnOneLine`): that line holds the closing fence, and a fence whose line holds another
+ *  backtick opens no fenced code. `edits` are the edits of the source from `from` on, in order. */
 function newItemCodeSpan(
   text: string,
   span: CodeSpan,
@@ -832,18 +856,13 @@ function newItemCodeSpan(
 ): { readonly fence: string; readonly edits: readonly SourceEdit[] } {
   const { end, run, start } = span;
   const closer = end - run;
-  const codeStart = Math.max(from, start + run);
-  const short = shortCodeFence(text.slice(codeStart, closer));
+  const short = shortCodeFence(text.slice(Math.max(from, start + run), closer));
   if (short !== undefined) {
     const closing = { end, start: closer, text: short };
     const edits = from === start ? [{ end: start + run, start, text: short }, closing] : [closing];
     return { edits, fence: short };
   }
-  const fence = text.slice(start, start + run);
-  const { at, line, lines, pad } = codePlace(text, span, from);
-  const code = [(lines[line] ?? "").slice(at), ...lines.slice(line + 1)].join(" ");
-  const lead = from === start ? pad : "";
-  return { edits: [{ end, start: codeStart, text: `${lead}${code}${pad}${fence}` }], fence };
+  return { edits: [codeOnOneLine(text, span, from)], fence: text.slice(start, start + run) };
 }
 
 /** The edits that keep the words opening at `at` from reading as block syntax, where
@@ -1233,16 +1252,20 @@ function wordsRunEnd(item: Item, paragraph: Block | undefined, end: number): num
  *  backticks instead, one that no run of backticks in its code matches, or, where its code holds
  *  runs of both, the span keeps its fence and its code goes on the new item's first line as GFM
  *  reads it, each line ending in it written as one space and each column of a later line past
- *  its containers' kept, so GFM reads the editor's code span there (`newItemCodeSpan`).
+ *  its containers' kept, so GFM reads the editor's code span there (`newItemCodeSpan`). Where
+ *  the new marker keeps the blanks after the caret as its padding, words typed at the caret take
+ *  their width off the new item's content column, so each code span of the new item's words that
+ *  goes on past its line goes on that line, its fence kept, written so too (`codeOnOneLine`), and
+ *  GFM reads the editor's code there before and after words are typed.
  *  At the start of a later paragraph that the item holds right among its own blocks
  *  (`laterParagraph`), the new item takes that paragraph and every block after it: its marker
  *  goes in place of the quotes and indent before the paragraph's first line, and the item keeps
  *  everything before the caret, its earlier paragraphs included. An empty item, one that holds
- *  nothing beyond its marker line, is `emptyItemPlan`'s, and so is the last item of a sublist that
- *  a line of markers alone right under an item's words supplies (difference (2) of R7) and whose
- *  first block is a sublist. That sublist's markers may share the line without giving the holder
- *  words of its own. Any other empty item that holds blocks splits, with a new empty item before
- *  it, also where it is not the last of its sublist. The plan names its intent
+ *  nothing beyond its marker line, is `emptyItemPlan`'s. Any other empty item that holds blocks
+ *  splits, with a new empty item before it, as the editor's Enter splits it: also where it is the
+ *  last of its sublist, and where a line of markers alone right under an item's words supplies it
+ *  (difference (2) of R7), since the editor holds such an item where its own Tab wrote that line,
+ *  and the text cannot show which line Tab wrote. The plan names its intent
  *  (`NewlineIntent`), and the one contract judges it and its other forms (`checkedNewline`). A
  *  list item line is a line of the item's own paragraph only: undefined on a line of a heading, a
  *  quote, a table or code inside the item, its marker line included where that block starts
@@ -1263,15 +1286,7 @@ function newlinePlan(
   const { found, head, lead, nodes, offset, paragraph, start, tree } = located;
   const end = blockEnd(text, found.item);
   if (end === undefined) return undefined;
-  if (
-    (head.empty && end <= head.end) ||
-    (paragraph?.type === "list" &&
-      found.parent !== undefined &&
-      found.list.children.at(-1) === found.item &&
-      isEmptyItemChain(text, start))
-  ) {
-    return emptyItemPlan(text, start, found, head);
-  }
+  if (head.empty && end <= head.end) return emptyItemPlan(text, start, found, head);
   const words = head.at + head.token.length + head.padding.length;
   // A task's box, `[ ]` or `[x]`, with words right after it, as in `[x]Zed`, as plain text: the
   // paragraph opens with a text node that starts with it, while a box that opens a link, as in
@@ -1856,6 +1871,12 @@ function newlinePlan(
       const inside = openers.slice(linkOpeners.length);
       if (inside !== "") reopens = [{ end: reopen, start: reopen, text: inside }];
     }
+    // Words typed at the caret take the blanks kept as the new marker's padding off the new item's
+    // content column, and each column of a later line of a code span past that column is code:
+    // a code span of the new item's words that goes on past its line goes on that line instead,
+    // as GFM reads its code, so GFM reads the editor's code before and after words are typed.
+    const oneLine = keepsBlanks && !reopenLater ? codeSpansPastLine(text, nodes, resume) : [];
+    for (const span of oneLine) escapes.push(codeOnOneLine(text, span, span.start));
     // A code span split here opens again first in the new item's words where no mark opens
     // around it; where its fence of three or more backticks would open fenced code there, as
     // where the span closes on a later line, it opens again with a shorter fence or goes on its
@@ -1892,9 +1913,15 @@ function newlinePlan(
     // at the start of the new item's content: the blanks before them, which outside marks hold
     // only spaces and tabs, widen the new marker's padding or go (`blockSyntaxEscape`). A code
     // span they open with whose fence would open fenced code is written so it does not, in place
-    // of the backslash (`newItemCodeSpan`). The escaped rest of a literal run they open with
+    // of the backslash (`newItemCodeSpan`), unless it goes on that line already (`oneLine`), whose
+    // closing fence then opens none. The escaped rest of a literal run they open with
     // (`escapedRun`) already reads as words.
-    if (inner === undefined && box === undefined && !escapedRun) {
+    if (
+      inner === undefined &&
+      box === undefined &&
+      !escapedRun &&
+      !oneLine.some((span) => span.start === resume)
+    ) {
       const at = blockSyntaxEscape(text.slice(resume, lineEnd), `${token}${padding}${kept}`);
       if (at !== undefined) {
         escapes.push(...openingSyntaxEdits(text, nodes, resume, at));

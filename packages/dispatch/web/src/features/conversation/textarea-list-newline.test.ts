@@ -1037,7 +1037,14 @@ function itemBlocks(markdown: string): readonly (readonly string[])[] {
 // words after it, in a quote and after a hard break the key takes out. A line after
 // the marker line that opens with such a span and closes it there goes on with the paragraph and
 // opens no fence, and one that opens with three backticks and nothing after them on that line is
-// fenced code already, which the new item takes as it is. The line the key leaves before the caret
+// fenced code already, which the new item takes as it is. Where the caret stands before blanks that
+// the new item keeps as its marker's padding, words typed there take that padding's width off its
+// content column, which a later line of a code span of its words would then keep as code: such a
+// span goes on the new item's line as GFM reads its code, its fence kept, each line ending in it
+// written as one space and each column of a later line past its containers' kept, so GFM reads the
+// editor's code after the key and after the words typed, in a bullet, a numbered item and a quote,
+// for a span that opens the words or comes later on the line, and with code columns on a later
+// line. The line the key leaves before the caret
 // stays words too: where what is left of it would read as block syntax, judged with the lines
 // before it, as `-` or `==` under a paragraph's line, which underlines a heading, `#` there, an
 // empty heading, `***`, a thematic break, or `#`, `-` or `---` right after the marker, a backslash
@@ -1482,6 +1489,132 @@ for (const [before, after, runs, typed] of [
     [
       [null, [["a", ""]]],
       [null, [["Zed", ""]]],
+    ],
+  ],
+  [
+    "- Alpha| ```js\n  Bravo```\n- Charlie",
+    "- Alpha\n- | ```js Bravo```\n- Charlie",
+    [
+      [null, [["Alpha", ""]]],
+      [null, [["js Bravo", "inlineCode"]]],
+      [null, [["Charlie", ""]]],
+    ],
+    [
+      [null, [["Alpha", ""]]],
+      [
+        null,
+        [
+          ["Zed ", ""],
+          ["js Bravo", "inlineCode"],
+        ],
+      ],
+      [null, [["Charlie", ""]]],
+    ],
+  ],
+  [
+    "1. Alpha| ```js\n   Bravo```\n2. Charlie",
+    "1. Alpha\n2. | ```js Bravo```\n2. Charlie",
+    [
+      [null, [["Alpha", ""]]],
+      [null, [["js Bravo", "inlineCode"]]],
+      [null, [["Charlie", ""]]],
+    ],
+    [
+      [null, [["Alpha", ""]]],
+      [
+        null,
+        [
+          ["Zed ", ""],
+          ["js Bravo", "inlineCode"],
+        ],
+      ],
+      [null, [["Charlie", ""]]],
+    ],
+  ],
+  [
+    "> - Alpha| ```js\n>   Bravo```\n> - Charlie",
+    "> - Alpha\n> - | ```js Bravo```\n> - Charlie",
+    [
+      [null, [["Alpha", ""]]],
+      [null, [["js Bravo", "inlineCode"]]],
+      [null, [["Charlie", ""]]],
+    ],
+    [
+      [null, [["Alpha", ""]]],
+      [
+        null,
+        [
+          ["Zed ", ""],
+          ["js Bravo", "inlineCode"],
+        ],
+      ],
+      [null, [["Charlie", ""]]],
+    ],
+  ],
+  [
+    "- Alpha| `js\n  Bravo`\n- Charlie",
+    "- Alpha\n- | `js Bravo`\n- Charlie",
+    [
+      [null, [["Alpha", ""]]],
+      [null, [["js Bravo", "inlineCode"]]],
+      [null, [["Charlie", ""]]],
+    ],
+    [
+      [null, [["Alpha", ""]]],
+      [
+        null,
+        [
+          ["Zed ", ""],
+          ["js Bravo", "inlineCode"],
+        ],
+      ],
+      [null, [["Charlie", ""]]],
+    ],
+  ],
+  [
+    "- Alpha| x `js\n  Bravo`\n- Charlie",
+    "- Alpha\n- | x `js Bravo`\n- Charlie",
+    [
+      [null, [["Alpha", ""]]],
+      [
+        null,
+        [
+          ["x ", ""],
+          ["js Bravo", "inlineCode"],
+        ],
+      ],
+      [null, [["Charlie", ""]]],
+    ],
+    [
+      [null, [["Alpha", ""]]],
+      [
+        null,
+        [
+          ["Zed x ", ""],
+          ["js Bravo", "inlineCode"],
+        ],
+      ],
+      [null, [["Charlie", ""]]],
+    ],
+  ],
+  [
+    "- Alpha| `js\n     Bravo`\n- Charlie",
+    "- Alpha\n- | `js    Bravo`\n- Charlie",
+    [
+      [null, [["Alpha", ""]]],
+      [null, [["js    Bravo", "inlineCode"]]],
+      [null, [["Charlie", ""]]],
+    ],
+    [
+      [null, [["Alpha", ""]]],
+      [
+        null,
+        [
+          ["Zed ", ""],
+          ["js    Bravo", "inlineCode"],
+        ],
+      ],
+      [null, [["Charlie", ""]]],
     ],
   ],
   [
@@ -2133,6 +2266,22 @@ for (const marked of [
   "> - ```|\n>   code\n>   ```",
 ]) {
   test(`the newline key in a heading, a quote or code inside an item is the browser's: ${JSON.stringify(marked)}`, () => {
+    expect(listNewlineEdit(marked.replace("|", ""), marked.indexOf("|"))).toBeUndefined();
+  });
+}
+
+// A reference definition that opens an item on its marker line is no paragraph of the item, so its
+// line is no list item line for the newline key, which is the browser's own there, at the first
+// level and in a sublist, though Tab and Shift+Tab move that item. `|` marks the caret.
+for (const marked of [
+  "|- [r]: /u\n  - b",
+  "- |[r]: /u\n  - b",
+  "- [r]|: /u\n  - b",
+  "- [r]: /u|\n  - b",
+  "- [r]: /u|\n\n  - b",
+  "- a\n  - [r]: /u|\n    - b",
+]) {
+  test(`the newline key on a reference definition that opens an item is the browser's: ${JSON.stringify(marked)}`, () => {
     expect(listNewlineEdit(marked.replace("|", ""), marked.indexOf("|"))).toBeUndefined();
   });
 }

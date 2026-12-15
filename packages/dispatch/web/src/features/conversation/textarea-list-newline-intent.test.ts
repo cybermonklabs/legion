@@ -26,9 +26,10 @@ function marked(text: string) {
 // right before one, also across ordinary empty items between them, Dispatch's readers read that
 // line as words or as a heading's underline. The key then writes the form with a blank line before
 // that line, where both readings read every item the key names under the same holder, and no
-// earlier paragraph becomes a heading. An ordinary empty item that holds a sublist splits with the
-// plain form, as the editor's Enter does, and indented code in the chain item that holds the split
-// item stays that item's code while the new item reads as an item.
+// earlier paragraph becomes a heading. An empty item that holds a sublist splits, as the editor's
+// Enter does: with the plain form where no such line stands there, and also where such a line
+// supplies it, on its one marker or on the inner one of two. Indented code in the chain item that
+// holds the split item stays that item's code while the new item reads as an item.
 for (const [row, before, after] of [
   [
     "a split item with a child, in a star chain item",
@@ -107,6 +108,26 @@ for (const [row, before, after] of [
     "- Alpha\n- Zed\n  - ‸2. Kid\n- Charlie",
     "- Alpha\n- Zed\n\n  - \n  - ‸2\\. Kid\n- Charlie",
   ],
+  [
+    "the inner empty item of two dash markers, over a sublist",
+    "- Alpha\n  - - ‸\n      - Bravo",
+    "- Alpha\n\n  - - \n    - ‸\n      - Bravo",
+  ],
+  [
+    "the inner empty item of two star markers, over a sublist",
+    "* Alpha\n  * * ‸\n      * Bravo",
+    "* Alpha\n\n  * * \n    * ‸\n      * Bravo",
+  ],
+  [
+    "the inner empty item of two numbered markers, over a sublist",
+    "1. Alpha\n   1. 1. ‸\n         1. Bravo",
+    "1. Alpha\n\n   1. 1. \n      2. ‸\n         1. Bravo",
+  ],
+  [
+    "a supplied empty item over a sublist, in a holder that another chain holds",
+    "- Z\n  - \n    1. A\n       1. ‸\n          1. C",
+    "- Z\n  - \n    1. A\n\n       1. \n       2. ‸\n          1. C",
+  ],
 ] as const) {
   test(`the newline key splits at the start of the words with the form both readings read: ${row}`, () => {
     const from = marked(before);
@@ -114,28 +135,14 @@ for (const [row, before, after] of [
   });
 }
 
-// The last empty item of a sublist moves out one level. Where the line it leaves, or the line
-// right before it in its new holder, is a line of markers alone that Dispatch's readers read as
-// words or a heading's underline, the blank line goes before that line: a blank line before the
-// lifted item's own line would leave the item before it unread and the words above a heading. So
-// it does before a line of list markers alone that the lift leaves directly under words, also
-// where no run stood there before the key, as where the lifted task's box stood on that line.
+// The last empty item of a sublist, one that holds nothing, moves out one level. Where the line it
+// leaves, or the line right before it in its new holder, is a line of markers alone that
+// Dispatch's readers read as words or a heading's underline, the blank line goes before that line:
+// a blank line before the lifted item's own line would leave the item before it unread and the
+// words above a heading. So it does before a line of list markers alone that the lift leaves
+// directly under words, also where no run stood there before the key, as where the lifted task's
+// box stood on that line.
 for (const [row, before, after] of [
-  [
-    "two dash markers on one line",
-    "- Alpha\n  - - ‸\n      - Bravo",
-    "- Alpha\n\n  -\n  - ‸\n    - Bravo",
-  ],
-  [
-    "two star markers on one line",
-    "* Alpha\n  * * ‸\n      * Bravo",
-    "* Alpha\n\n  *\n  * ‸\n    * Bravo",
-  ],
-  [
-    "two numbered markers on one line",
-    "1. Alpha\n   1. 1. ‸\n         1. Bravo",
-    "1. Alpha\n\n   1.\n   1. ‸\n      1. Bravo",
-  ],
   ["a numbered chain line in a quote", "> - b\n>   1. -‸", "> - b\n>\n>   1.\n>   - ‸"],
   ["a numbered chain line after a tab", "- A\n\t1. -‸", "- A\n\n\t1.\n    - ‸"],
   ["a numbered item under a star chain item", "1. A\n   * \n      2. ‸", "1. A\n\n   * \n   2. ‸"],
@@ -148,11 +155,6 @@ for (const [row, before, after] of [
     "the ordinary empty sibling after a supplied item inside a quote",
     "> * Alpha\n>   * \n>   * ‸",
     "> * Alpha\n>\n>   * \n> * ‸",
-  ],
-  [
-    "the destination's supplied holder above a holder with words",
-    "- Z\n  - \n    1. A\n       1. ‸\n          1. C",
-    "- Z\n\n  - \n    1. A\n    1. ‸\n       1. C",
   ],
   [
     "a task's markers left under words",
@@ -244,32 +246,43 @@ test("the newline key removes a marker after a supplied predecessor with the run
   expect(blockWords(firstItem(gfmTree(typed)))).toEqual(["A", "list", "Zed", "list"]);
 });
 
-test("the newline key holds a logically empty outer chain whose parent has later blocks", () => {
+test("the newline key splits a logically empty outer chain whose parent has later blocks", () => {
   const before = "- a\n  - - \n  b\n  - - \n  b";
-  for (const caret of [4, 5, 6, 7, 8, 15, 16, 17, 18, 19]) {
-    expect(pressedNewline(before, caret)).toEqual({ caret, text: before });
+  for (const caret of [4, 5, 6, 7, 8]) {
+    expect(pressedNewline(before, caret)).toEqual({
+      caret: 14,
+      text: "- a\n\n  - \n  - - \n  b\n\n  - - \n  b",
+    });
+  }
+  for (const caret of [15, 16, 17, 18, 19]) {
+    expect(pressedNewline(before, caret)).toEqual({
+      caret: 26,
+      text: "- a\n\n  - - \n  b\n\n  - \n  - - \n  b",
+    });
   }
 });
 
-test("the newline key lifts a logically empty outer chain and keeps its child marker", () => {
+test("the newline key splits a logically empty last outer chain and keeps its child marker", () => {
   const before = "- A\n  - - ";
   for (const caret of [4, 5, 6, 7, 8]) {
     const result = pressedNewline(before, caret);
-    expect(result).toEqual({ caret: 6, text: "- A\n- - " });
+    expect(result).toEqual({ caret: 14, text: "- A\n\n  - \n  - - " });
     expect(gfmItems(result.text)).toEqual([
       ["A", null, 1, null],
-      ["", null, 1, null],
-      ["", "", 2, null],
+      ["", "A", 2, null],
+      ["", "A", 2, null],
+      ["", "", 3, null],
     ]);
     expect(gfmItems(typeMore(result.text, result.caret))).toEqual([
       ["A", null, 1, null],
-      ["More", null, 1, null],
-      ["", "More", 2, null],
+      ["", "A", 2, null],
+      ["More", "A", 2, null],
+      ["", "More", 3, null],
     ]);
   }
 });
 
-test("the newline key still splits a nonlast logically empty outer chain", () => {
+test("the newline key splits a nonlast logically empty outer chain", () => {
   const result = pressedNewline("- A\n  - - \n  - Tail", 4);
   expect(gfmItems(result.text)).toEqual([
     ["A", null, 1, null],
@@ -553,7 +566,7 @@ test("the newline contract keeps a moved line in the new item's words only untou
   });
 });
 
-// A difference-(2) empty item that holds a sublist but is not the last item of its list splits,
+// A difference-(2) empty item that holds a sublist splits, also before another item of its list,
 // as the editor's Enter does: the line keeps a new empty item and the item below it keeps the
 // sublist. Dispatch's readers read the first line of markers as Alpha's underline, so the blank
 // line goes before it, and `Zed` typed at the caret holds Bravo under it.

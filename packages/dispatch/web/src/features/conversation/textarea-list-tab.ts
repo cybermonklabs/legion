@@ -69,10 +69,12 @@ import {
  *  table or code inside an item, also where that block starts on the item's marker line, as
  *  `- # Title` or `- > a b`, the key is the browser's own, as outside a list (`blockLines`), as the
  *  editor's list Tab moves only the items whose own paragraphs its caret touches, and its Tab in a
- *  table moves between cells. The key plans in the whole text as the box reads it (`boxBlocks`),
- *  tables included, the reading its read-back reads (`readsBack`), so each item stands in the item
- *  the box puts it in and ends where the box ends it; `tree` is that reading, where the caller has
- *  made it. */
+ *  table moves between cells. A reference definition that opens the item on its marker line is
+ *  none of those: that line stays the item's, the key moves the item with the definition, and a
+ *  caret before the definition ends at its start. The key plans in the whole text as the box reads
+ *  it (`boxBlocks`), tables included, the reading its read-back reads (`readsBack`), so each item
+ *  stands in the item the box puts it in and ends where the box ends it; `tree` is that reading,
+ *  where the caller has made it. */
 export function listTabEdit(
   text: string,
   caret: number,
@@ -82,7 +84,7 @@ export function listTabEdit(
   const start = lineStart(text, caret);
   const candidate = markerLine(text, start);
   const blocks = tree ?? boxBlocks(text);
-  if (blockLines(text, blocks).has(start)) return undefined;
+  if (blockLines(text, blocks, true).has(start)) return undefined;
   const continued = continuedLine(text, start, blocks, true);
   if (continued !== undefined) {
     const own = ownLineItem(text, continued.item, blocks);
@@ -169,7 +171,9 @@ function toItemWords(
  *  the item there, the editor holds an empty first paragraph before that block: a selection
  *  touches the item's one place only where it reaches it from an earlier line, as the editor's
  *  crosses that paragraph, and one that starts on that line, at the block's start or inside it,
- *  does not. */
+ *  does not. A reference definition that opens the item on its marker line, a list item line
+ *  there (`blockLines`), stands where the item's words would: a selection that holds part of it
+ *  touches the item, as a caret on that line stands in it. */
 function touchesItem(
   text: string,
   item: Item,
@@ -180,10 +184,11 @@ function touchesItem(
 ): boolean {
   if (head === undefined) return false;
   const first = item.children[0];
-  const firstStart = first?.type === "paragraph" ? first.position?.start.offset : undefined;
+  const opening = first?.type === "paragraph" || first?.type === "definition" ? first : undefined;
+  const firstStart = opening?.position?.start.offset;
   const firstEnd =
     firstStart !== undefined && !lines.has(lineStart(text, firstStart))
-      ? first?.position?.end.offset
+      ? opening?.position?.end.offset
       : undefined;
   // An empty task's box alone, `[ ]` or `[x]` (`empty`), is no words; `[X]` alone is the item's.
   const opensWithWords = firstEnd !== undefined && !(head.empty && firstEnd <= head.end);
@@ -195,7 +200,9 @@ function touchesItem(
     if (reached && end <= to) return true;
   }
   return item.children.some((child, index) => {
-    if (child.type !== "paragraph" || (index === 0 && !opensWithWords)) return false;
+    if ((child.type !== "paragraph" && child !== opening) || (index === 0 && !opensWithWords)) {
+      return false;
+    }
     const childStart = child.position?.start.offset;
     const childEnd = child.position?.end.offset;
     if (childStart === undefined || childEnd === undefined || from >= childEnd) return false;
@@ -368,7 +375,7 @@ function selectionTabEdit(
   // Each block the moves put in another place, with where it then stands (`readsBack`).
   const moved: MovedBlock[] = [];
   let touched = false;
-  const lines = blockLines(text, tree);
+  const lines = blockLines(text, tree, true);
   /** Visits only unmoved original branches so their source spans remain disjoint. */
   const visit = (
     nodes: readonly Block[],

@@ -3224,6 +3224,85 @@ for (const [key, text, fromMark, toMark, after] of [
   });
 }
 
+/** `marked` without its `|` marks, and the selection they put: the caret at the one, or the text
+ *  between the two. */
+function selectionMarks(marked: string) {
+  const from = marked.indexOf("|");
+  const second = marked.indexOf("|", from + 1);
+  return { from, text: marked.replaceAll("|", ""), to: second === -1 ? from : second - 1 };
+}
+
+/** How many list items GFM reads around the item that opens with the reference definition in
+ *  `markdown`, itself counted; 0 where no item opens with one. */
+function definitionItemDepth(markdown: string): number {
+  const depth = (node: MarkdownNode, items: number): number => {
+    const inner = node.type === "listItem" ? items + 1 : items;
+    if (node.type === "listItem" && node.children?.[0]?.type === "definition") return inner;
+    for (const child of node.children ?? []) {
+      const found = depth(child, inner);
+      if (found > 0) return found;
+    }
+    return 0;
+  };
+  return depth(gfmTree(markdown), 0);
+}
+
+// A link reference definition that opens an item on its marker line is none of the blocks whose
+// lines are no list item line: the line is the item's, as the item is a list item, so Tab and
+// Shift+Tab move the item with the definition and the blocks after it, from a caret anywhere on
+// that line and from a selection that starts on it, as they move an item with its blocks. A caret
+// before the definition, or an end of the selection before an item's words, ends at the start of
+// the definition or of those words. On the first item of a list Tab, and at the first level
+// Shift+Tab, change nothing and are taken. GFM reads the definition as the first block of the
+// moved item, one level deeper or less. `|` marks the caret, or the two ends of the selection,
+// before the key and after it.
+for (const [key, before, after] of [
+  ["Tab", "|- [r]: /u\n  - b", "|- [r]: /u\n  - b"],
+  ["Tab", "-| [r]: /u\n  - b", "-| [r]: /u\n  - b"],
+  ["Tab", "- |[r]: /u\n  - b", "- |[r]: /u\n  - b"],
+  ["Tab", "- [r]|: /u\n  - b", "- [r]|: /u\n  - b"],
+  ["Tab", "- [r]: /u|\n  - b", "- [r]: /u|\n  - b"],
+  ["Tab", "|- [r]: /u\n|  - b", "|- [r]: /u\n|  - b"],
+  ["Tab", "|- [r]: /u\n  -| b", "|- [r]: /u\n  -| b"],
+  ["Tab", "-| [r]: /u\n  - |b", "-| [r]: /u\n  - |b"],
+  ["Tab", "- |[r]: /u\n  - |b", "- |[r]: /u\n  - |b"],
+  ["Tab", "|- [r]: /u\n\n  - b", "|- [r]: /u\n\n  - b"],
+  ["Tab", "|- [r]: /u\n\n|  - b", "|- [r]: /u\n\n|  - b"],
+  ["Tab", "- a\n  |- [r]: /u\n    - b", "- a\n  |- [r]: /u\n    - b"],
+  ["Shift+Tab", "|- [r]: /u\n  - b", "|- [r]: /u\n  - b"],
+  ["Shift+Tab", "- [r]|: /u\n  - b", "- [r]|: /u\n  - b"],
+  ["Shift+Tab", "|- [r]: /u\n|  - b", "|- [r]: /u\n|  - b"],
+  ["Shift+Tab", "- |[r]: /u\n  - |b", "- |[r]: /u\n  - |b"],
+  ["Shift+Tab", "|- [r]: /u\n\n  - b", "|- [r]: /u\n\n  - b"],
+  ["Shift+Tab", "-| [r]: /u\n\n  -| b", "-| [r]: /u\n\n  -| b"],
+  ["Tab", "- a\n|- [r]: /u\n  - b", "- a\n  - |[r]: /u\n    - b"],
+  ["Tab", "- a\n- [r]|: /u\n  - b", "- a\n  - [r]|: /u\n    - b"],
+  ["Tab", "- a\n- [r]: /u|\n  - b", "- a\n  - [r]: /u|\n    - b"],
+  ["Tab", "- a\n|- [r]: /u\n  - |b", "- a\n  - |[r]: /u\n    - |b"],
+  ["Tab", "- a\n- [r|]: /u\n  - |b", "- a\n  - [r|]: /u\n    - |b"],
+  ["Tab", "- a\n- [|r]|: /u\n  - b", "- a\n  - [|r]|: /u\n    - b"],
+  ["Tab", "- a\n- |[r]: /u\n\n  - b", "- a\n  - |[r]: /u\n\n    - b"],
+  ["Tab", "1. a\n|2. [r]: /u\n   - b", "1. a\n   1. |[r]: /u\n      - b"],
+  ["Tab", "> - a\n> |- [r]: /u\n>   - b", "> - a\n>   - |[r]: /u\n>     - b"],
+  ["Shift+Tab", "- a\n  |- [r]: /u\n    - b", "- a\n- |[r]: /u\n  - b"],
+  ["Shift+Tab", "- a\n  - [r]|: /u\n    - b", "- a\n- [r]|: /u\n  - b"],
+  ["Shift+Tab", "- a\n  |- [r]: /u\n    - |b", "- a\n- |[r]: /u\n  - |b"],
+  ["Shift+Tab", "- a\n  - |[r]: /u\n\n    - b", "- a\n- |[r]: /u\n\n  - b"],
+  ["Shift+Tab", "> - a\n>   |- [r]: /u\n>     - b", "> - a\n> - |[r]: /u\n>   - b"],
+] as const) {
+  test(`${key} on the marker line of an item that opens with a reference definition acts on the item: ${JSON.stringify(before)}`, () => {
+    const { from, text, to } = selectionMarks(before);
+    const edit = listSelectionTabEdit(text, from, to, key === "Shift+Tab");
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = selectionMarks(after);
+    expect(applyEdit(text, edit)).toBe(moved.text);
+    expect([edit.map(from), edit.map(to)]).toEqual([moved.from, moved.to]);
+    const by = moved.text === text ? 0 : key === "Tab" ? 1 : -1;
+    expect(definitionItemDepth(text)).toBeGreaterThan(0);
+    expect(definitionItemDepth(moved.text)).toBe(definitionItemDepth(text) + by);
+  });
+}
+
 // A list in a quote that opens an item on its marker line, as in `- a` / `- > - q`, holds the
 // line's list item, `q`'s: the outer item has none there, as the editor holds an empty first
 // paragraph before the quote. Tab and Shift+Tab act on `q`'s item, the first of its list at the

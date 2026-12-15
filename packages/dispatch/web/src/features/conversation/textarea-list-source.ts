@@ -79,33 +79,54 @@ function itemWords(text: string, node: Block): boolean {
 
 /** Where each line of `text` that is no list item line starts: a list item line is a line of one
  *  of the item's own paragraphs (`itemWords`). Each line that GFM reads as part of another block
- *  inside an item is none: a heading, a quote, a table, code, indented or fenced, an HTML block or
- *  a thematic break, also where the block starts on the item's marker line, as in `- # Title`,
- *  `- > a b`, `- ```js` or `- | a | b |`. A quote's lines before its first block are its own too,
- *  as the marker line of `- >` over `  > b`. A list inside such a quote holds items whose own
- *  paragraphs are list item lines, and a quote that holds a list keeps its items' paragraphs list
- *  item lines. Each block outside every item is no list item line either. On such a line the list
- *  keys do what they do outside a list, as the Proof editor's list Tab moves only the items whose
- *  own paragraphs a caret or a selection touches (`touchesParagraph` in
- *  `packages/proof-editor/src/list-tab.ts`), and its Tab in a table moves between cells. An empty
- *  item's marker line holds no block and is a list item line. `blocks` are `text`'s own, as the box
- *  reads it (`boxBlocks`). */
-export function blockLines(text: string, blocks: readonly Block[]): ReadonlySet<number> {
+ *  inside an item is none: a heading, a quote, a table, code, indented or fenced, an HTML block, a
+ *  thematic break or a link reference definition, also where the block starts on the item's
+ *  marker line, as in `- # Title`, `- > a b`, `- ```js` or `- | a | b |`. A quote's lines before
+ *  its first block are its own too, as the marker line of `- >` over `  > b`. A list inside such a
+ *  quote holds items whose own paragraphs are list item lines, and a quote that holds a list keeps
+ *  its items' paragraphs list item lines. Each block outside every item is no list item line
+ *  either. On such a line the list keys do what they do outside a list, as the Proof editor's list
+ *  Tab moves only the items whose own paragraphs a caret or a selection touches (`touchesParagraph`
+ *  in `packages/proof-editor/src/list-tab.ts`), and its Tab in a table moves between cells. An
+ *  empty item's marker line holds no block and is a list item line. Where `definitions`, as Tab
+ *  and Shift+Tab read the lines, the marker line of an item whose first block is a reference
+ *  definition that starts there is a list item line too: R2 moves a list item with its blocks
+ *  wherever the caret stands in it, and names no definition among the blocks whose lines are
+ *  none, while the newline key's list item line is a line of the item's own paragraph (R7).
+ *  `blocks` are `text`'s own, as the box reads it (`boxBlocks`). */
+export function blockLines(
+  text: string,
+  blocks: readonly Block[],
+  definitions = false
+): ReadonlySet<number> {
   const lines = new Set<number>();
-  const visit = (nodes: readonly Block[], inItem: boolean) => {
+  const visit = (nodes: readonly Block[], item: Item | undefined) => {
     for (const node of nodes) {
-      if (node.type === "listItem") visit(node.children, true);
-      else if (node.type === "list") visit(node.children, false);
+      if (node.type === "listItem") visit(node.children, node);
+      else if (node.type === "list") visit(node.children, undefined);
       else if (node.type === "blockquote") {
         const first = node.children[0]?.position?.start.offset;
         const from = node.position?.start.offset;
         const to = first === undefined ? blockEnd(text, node) : lineStart(text, first) - 1;
         if (from !== undefined && to !== undefined) addLines(from, to);
-        visit(node.children, false);
-      } else if (!(inItem && itemWords(text, node))) {
+        visit(node.children, undefined);
+      } else if (item === undefined || !itemWords(text, node)) {
         const from = node.position?.start.offset;
         const to = blockEnd(text, node);
-        if (from !== undefined && to !== undefined) addLines(from, to);
+        if (from === undefined || to === undefined) continue;
+        const ownLine =
+          definitions &&
+          item !== undefined &&
+          node.type === "definition" &&
+          node === item.children[0] &&
+          node.position?.start.line === item.position?.start.line;
+        if (!ownLine) {
+          addLines(from, to);
+          continue;
+        }
+        // A definition that goes on past the marker line keeps its later lines none.
+        const next = text.indexOf("\n", from) + 1;
+        if (next > 0 && next <= to) addLines(next, to);
       }
     }
   };
@@ -117,7 +138,7 @@ export function blockLines(text: string, blocks: readonly Block[]): ReadonlySet<
       at = newline + 1;
     }
   };
-  visit(blocks, false);
+  visit(blocks, undefined);
   return lines;
 }
 
