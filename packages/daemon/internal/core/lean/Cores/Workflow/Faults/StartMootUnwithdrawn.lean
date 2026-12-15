@@ -70,8 +70,7 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
     · rw [(waiting_starts w hw).1] at hgen
       exact absurd hgen (by decide)
     · exact absurd hk (by decide)
-    · rcases hc with ⟨-, g, hg, hk, -⟩ | ⟨-, ⟨g, hg, hk, -⟩ | ⟨g, hg, hk, -⟩ | ⟨hst, -⟩⟩
-      · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectStop) g hg hk
+    · rcases hc with ⟨-, ⟨g, hg, hk, -⟩ | ⟨g, hg, hk, -⟩ | ⟨hst, -⟩⟩
       · rcases hk with hk | hk
         · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectOweTask) g hg hk
         · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectAwaitAgent) g hg hk

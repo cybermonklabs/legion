@@ -1526,16 +1526,14 @@ theorem tellInputHead_no_waiters (st : Stepping) (input source verdict head : St
 theorem tellInputHead_single_ineligible (st : Stepping) (input source verdict head id : String)
     (hw : tasksWaitingOn st.s.tasks input = [id])
     (bad : (!implements (taskOf st.s.tasks id).1 || (taskOf st.s.tasks id).1.«at» == 0 ||
-      !((taskOf st.s.tasks id).1.state == TaskRunning || (taskOf st.s.tasks id).1.state == TaskStopped ||
-        (taskOf st.s.tasks id).1.state == TaskPassed)) = true) :
+      !((taskOf st.s.tasks id).1.state == TaskRunning || (taskOf st.s.tasks id).1.state == TaskPassed)) = true) :
     tellInputHead st input source verdict head = st := by
   simp only [tellInputHead, hw, List.forIn_cons, List.forIn_nil, Id.run_bind, Id.run_pure, bad, ↓reduceIte]
 
 theorem tellInputHead_single_no_run (st : Stepping) (input source verdict head id : String)
     (hw : tasksWaitingOn st.s.tasks input = [id])
     (valid : (!implements (taskOf st.s.tasks id).1 || (taskOf st.s.tasks id).1.«at» == 0 ||
-      !((taskOf st.s.tasks id).1.state == TaskRunning || (taskOf st.s.tasks id).1.state == TaskStopped ||
-        (taskOf st.s.tasks id).1.state == TaskPassed)) = false)
+      !((taskOf st.s.tasks id).1.state == TaskRunning || (taskOf st.s.tasks id).1.state == TaskPassed)) = false)
     (hrun : (inputHeadRecipient st.s.runs (taskOf st.s.tasks id).1
       (if (taskOf st.s.tasks id).1.state == TaskPassed ||
           (taskOf st.s.tasks id).1.wait == WaitAttestation then
@@ -1553,8 +1551,7 @@ theorem tellInputHead_single_no_run (st : Stepping) (input source verdict head i
 theorem tellInputHead_single_already_told (st : Stepping) (input source verdict head id : String)
     (hw : tasksWaitingOn st.s.tasks input = [id])
     (valid : (!implements (taskOf st.s.tasks id).1 || (taskOf st.s.tasks id).1.«at» == 0 ||
-      !((taskOf st.s.tasks id).1.state == TaskRunning || (taskOf st.s.tasks id).1.state == TaskStopped ||
-        (taskOf st.s.tasks id).1.state == TaskPassed)) = false)
+      !((taskOf st.s.tasks id).1.state == TaskRunning || (taskOf st.s.tasks id).1.state == TaskPassed)) = false)
     (hrun : (inputHeadRecipient st.s.runs (taskOf st.s.tasks id).1
       (if (taskOf st.s.tasks id).1.state == TaskPassed ||
           (taskOf st.s.tasks id).1.wait == WaitAttestation then
@@ -1575,8 +1572,7 @@ theorem tellInputHead_single_already_told (st : Stepping) (input source verdict 
 theorem tellInputHead_single_eligible (st : Stepping) (input source verdict head id : String)
     (hw : tasksWaitingOn st.s.tasks input = [id])
     (valid : (!implements (taskOf st.s.tasks id).1 || (taskOf st.s.tasks id).1.«at» == 0 ||
-      !((taskOf st.s.tasks id).1.state == TaskRunning || (taskOf st.s.tasks id).1.state == TaskStopped ||
-        (taskOf st.s.tasks id).1.state == TaskPassed)) = false)
+      !((taskOf st.s.tasks id).1.state == TaskRunning || (taskOf st.s.tasks id).1.state == TaskPassed)) = false)
     (hrun : (inputHeadRecipient st.s.runs (taskOf st.s.tasks id).1
       (if (taskOf st.s.tasks id).1.state == TaskPassed ||
           (taskOf st.s.tasks id).1.wait == WaitAttestation then

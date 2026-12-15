@@ -118,10 +118,12 @@ def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64)
 /-! ## The places an event enters a task at (`doc.go`, Rules of Step) -/
 
 /-- A taken report moves its own task on (rule 17), returns it to the report's `returnTo` or, where
-that is 0 or a review round is rejected, to its return target. -/
+that is 0 or a review round is rejected, to its return target, or, where that is 0 too, to the place it stands at
+again (`returnPlace`, `Step.lean`). -/
 def ReportEntry (s : State) (r : Report) (task : String) (place : Int64) : Prop :=
   let source := Case.task s r
-  task = source.id ∧ (place = source.«at» + 1 ∨ place = r.returnTo ∨ place = returnTarget source)
+  task = source.id ∧
+    (place = source.«at» + 1 ∨ place = r.returnTo ∨ place = returnTarget source ∨ place = source.«at»)
 
 /-- A failed attestation returns an input to its last implementation. -/
 def InputReturnEntry (s : State) (task : String) (place : Int64) : Prop :=
