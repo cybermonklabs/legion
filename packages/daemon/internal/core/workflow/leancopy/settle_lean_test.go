@@ -1,0 +1,123 @@
+//go:build leancopy && cgo
+
+package leancopy
+
+import (
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
+)
+
+var c5Settle = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5",
+	"Workflow.endOverRuns_pass", "Workflow.settle_start_only_ends", "Workflow.settle_start_leaves_nothing_owed",
+	"Workflow.await_agent_opens_one_start", "Workflow.await_agent_held_changes_nothing", "Workflow.good_awaitAgent",
+	"Workflow.good_settle", "Workflow.good_settleStart", "Workflow.Ok.endOverRuns", "Workflow.Ok.releaseHeldRetro",
+	"Workflow.Ok.joinCarried", "Workflow.await_agent_coverage", "Workflow.await_agent_again_coverage",
+	"Workflow.run_end_coverage")
+
+func TestLean_endOverRuns_pass(t *testing.T) { c5Settle.Check(t, "Workflow.endOverRuns_pass") }
+func TestLean_settle_start_only_ends(t *testing.T) {
+	c5Settle.Check(t, "Workflow.settle_start_only_ends")
+}
+func TestLean_settle_start_leaves_nothing_owed(t *testing.T) {
+	c5Settle.Check(t, "Workflow.settle_start_leaves_nothing_owed")
+}
+func TestLean_await_agent_opens_one_start(t *testing.T) {
+	c5Settle.Check(t, "Workflow.await_agent_opens_one_start")
+}
+func TestLean_await_agent_held_changes_nothing(t *testing.T) {
+	c5Settle.Check(t, "Workflow.await_agent_held_changes_nothing")
+}
+func TestLean_good_awaitAgent(t *testing.T)      { c5Settle.Check(t, "Workflow.good_awaitAgent") }
+func TestLean_good_settle(t *testing.T)          { c5Settle.Check(t, "Workflow.good_settle") }
+func TestLean_good_settleStart(t *testing.T)     { c5Settle.Check(t, "Workflow.good_settleStart") }
+func TestLean_Ok_endOverRuns(t *testing.T)       { c5Settle.Check(t, "Workflow.Ok.endOverRuns") }
+func TestLean_Ok_releaseHeldRetro(t *testing.T)  { c5Settle.Check(t, "Workflow.Ok.releaseHeldRetro") }
+func TestLean_Ok_joinCarried(t *testing.T)       { c5Settle.Check(t, "Workflow.Ok.joinCarried") }
+func TestLean_await_agent_coverage(t *testing.T) { c5Settle.Check(t, "Workflow.await_agent_coverage") }
+func TestLean_await_agent_again_coverage(t *testing.T) {
+	c5Settle.Check(t, "Workflow.await_agent_again_coverage")
+}
+func TestLean_run_end_coverage(t *testing.T) { c5Settle.Check(t, "Workflow.run_end_coverage") }
+
+var settleRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleRules",
+	"Workflow.settle_start_runs_end", "Workflow.settle_start_no_other_pass", "Workflow.settle_start_coverage",
+	"Workflow.settle_start_gen0_coverage", "Workflow.SettleRules.runsEnded_endOverRuns", "Workflow.SettleRules.runOver_iff")
+
+func TestLean_settle_start_runs_end(t *testing.T) {
+	settleRules.Check(t, "Workflow.settle_start_runs_end")
+}
+func TestLean_settle_start_no_other_pass(t *testing.T) {
+	settleRules.Check(t, "Workflow.settle_start_no_other_pass")
+}
+func TestLean_settle_start_coverage(t *testing.T) {
+	settleRules.Check(t, "Workflow.settle_start_coverage")
+}
+func TestLean_settle_start_gen0_coverage(t *testing.T) {
+	settleRules.Check(t, "Workflow.settle_start_gen0_coverage")
+}
+func TestLean_SettleRules_runsEnded_endOverRuns(t *testing.T) {
+	settleRules.Check(t, "Workflow.SettleRules.runsEnded_endOverRuns")
+}
+func TestLean_SettleRules_runOver_iff(t *testing.T) {
+	settleRules.Check(t, "Workflow.SettleRules.runOver_iff")
+}
+
+var settlePasses = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettlePasses",
+	"Workflow.settle_passes", "Workflow.settle_passes_coverage")
+
+func TestLean_settle_passes(t *testing.T) { settlePasses.Check(t, "Workflow.settle_passes") }
+func TestLean_settle_passes_coverage(t *testing.T) {
+	settlePasses.Check(t, "Workflow.settle_passes_coverage")
+}
+
+var settleStartOpens = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SettleStartOpens",
+	"Workflow.Faults.SettleStartOpens.refutes", "Workflow.Faults.SettleStartOpens.unchanged")
+
+func TestLean_Faults_SettleStartOpens_refutes(t *testing.T) {
+	settleStartOpens.Check(t, "Workflow.Faults.SettleStartOpens.refutes")
+}
+func TestLean_Faults_SettleStartOpens_unchanged(t *testing.T) {
+	settleStartOpens.Check(t, "Workflow.Faults.SettleStartOpens.unchanged")
+}
+
+var runEndLeavesOwed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RunEndLeavesOwed",
+	"Workflow.Faults.RunEndLeavesOwed.refutes", "Workflow.Faults.RunEndLeavesOwed.unchanged")
+
+func TestLean_Faults_RunEndLeavesOwed_refutes(t *testing.T) {
+	runEndLeavesOwed.Check(t, "Workflow.Faults.RunEndLeavesOwed.refutes")
+}
+func TestLean_Faults_RunEndLeavesOwed_unchanged(t *testing.T) {
+	runEndLeavesOwed.Check(t, "Workflow.Faults.RunEndLeavesOwed.unchanged")
+}
+
+var awaitAgentAgain = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AwaitAgentAgain",
+	"Workflow.Faults.AwaitAgentAgain.refutes", "Workflow.Faults.AwaitAgentAgain.unchanged")
+
+func TestLean_Faults_AwaitAgentAgain_refutes(t *testing.T) {
+	awaitAgentAgain.Check(t, "Workflow.Faults.AwaitAgentAgain.refutes")
+}
+func TestLean_Faults_AwaitAgentAgain_unchanged(t *testing.T) {
+	awaitAgentAgain.Check(t, "Workflow.Faults.AwaitAgentAgain.unchanged")
+}
+
+var settleStartRetro = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SettleStartRetro",
+	"Workflow.Faults.SettleStartRetro.refutes")
+
+func TestLean_Faults_SettleStartRetro_refutes(t *testing.T) {
+	settleStartRetro.Check(t, "Workflow.Faults.SettleStartRetro.refutes")
+}
+
+var runEndOwnEnds = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RunEndOwnEnds",
+	"Workflow.Faults.RunEndOwnEnds.refutes")
+
+func TestLean_Faults_RunEndOwnEnds_refutes(t *testing.T) {
+	runEndOwnEnds.Check(t, "Workflow.Faults.RunEndOwnEnds.refutes")
+}
+
+var settleReleaseFirst = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SettleReleaseFirst",
+	"Workflow.Faults.SettleReleaseFirst.refutes")
+
+func TestLean_Faults_SettleReleaseFirst_refutes(t *testing.T) {
+	settleReleaseFirst.Check(t, "Workflow.Faults.SettleReleaseFirst.refutes")
+}
