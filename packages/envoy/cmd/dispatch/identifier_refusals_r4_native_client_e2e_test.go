@@ -1046,7 +1046,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		// The reconcile runs every second, so this window holds as many passes as ran until the
 		// warning was logged.
 		prcloseWindow := beginR4Window(t, prCloseEph.Stack.Pool, role+" prclose passes")
-		prcloseStart := time.Now().UTC().Add(-100 * time.Millisecond)
+		prcloseStart := time.Now().UTC().Add(-identifierWindowMargin)
 		if _, err := prCloseEph.Stack.Pool.Exec(context.Background(), `
 			INSERT INTO pull_request_heads (repo, number, head_sha, state, issue_key, url, event_at)
 			VALUES ('acme/d27-prclose', 42, '0123456789abcdef0123456789abcdef01234567', 'open', $1, 'https://github.com/acme/d27-prclose/pull/42', now() - interval '10 days')
@@ -1064,7 +1064,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			}
 			return false
 		})
-		out.prcloseWindow = identifierTimeWindow{Start: prcloseStart, End: time.Now().UTC().Add(100 * time.Millisecond)}
+		out.prcloseWindow = identifierTimeWindow{Start: prcloseStart, End: time.Now().UTC().Add(identifierWindowMargin)}
 		prCloseEph.ListenerProxy.SetIntercept(nil)
 		r4ObserveWindow(&out.windows, "prclose", prcloseWindow.end(t))
 

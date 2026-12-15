@@ -3030,15 +3030,18 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		h.Set("Idempotency-Key", req.IdempotencyKey)
 	}
 	s.logFixtureSessions(t, req)
-	s.readAroundExchange(t, req, identifierBeforeExchange)
-	beforeLogLen := len(s.Process.Output.String())
-	winStart := time.Now().UTC().Add(-100 * time.Millisecond)
-	if windowOpen.IsZero() {
-		windowOpen = winStart
-	}
 	s.listenerSessionsMu.Lock()
 	renewedAt := s.fixtureRenewedAt
 	s.listenerSessionsMu.Unlock()
+	if windowOpen.IsZero() {
+		time.Sleep(identifierFixtureRenewalClearance(renewedAt, time.Now()))
+	}
+	s.readAroundExchange(t, req, identifierBeforeExchange)
+	beforeLogLen := len(s.Process.Output.String())
+	winStart := time.Now().UTC().Add(-identifierWindowMargin)
+	if windowOpen.IsZero() {
+		windowOpen = winStart
+	}
 	if err := identifierFixtureRenewalPrecedes(renewedAt, windowOpen); err != nil {
 		t.Errorf("%s %s: %v", s.Role, req.Method, err)
 	}
@@ -3046,7 +3049,7 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	ans, te := doHTTPRequestWithTE(t, s.DirectHTTP, req.Method, s.Process.url(req.Path), idRefCanonicalHost, h, req.Body)
 	bracket.exchanged(h, te)
 	clocks := bracket.end(t)
-	winEnd := time.Now().UTC().Add(100 * time.Millisecond)
+	winEnd := time.Now().UTC().Add(identifierWindowMargin)
 	s.listenerSessionsMu.Lock()
 	s.lastSentAt = time.Now()
 	s.listenerSessionsMu.Unlock()

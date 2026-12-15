@@ -1289,6 +1289,20 @@ func identifierFixtureRenewalPrecedes(renewedAt, windowOpen time.Time) error {
 	return fmt.Errorf("the fixture sessions' renewal finished at %s, not before the window opened at %s", renewedAt.UTC().Format(time.RFC3339Nano), windowOpen.UTC().Format(time.RFC3339Nano))
 }
 
+// identifierWindowMargin is how far a request's clock window reaches on either side of the
+// exchange the harness timed.
+const identifierWindowMargin = 100 * time.Millisecond
+
+// identifierFixtureRenewalClearance is how long a send at now waits, where its window opens at the
+// send and reaches back identifierWindowMargin, so that the fixture sessions' renewal, finished at
+// renewedAt (zero for none), lies before the window opens.
+func identifierFixtureRenewalClearance(renewedAt, now time.Time) time.Duration {
+	if renewedAt.IsZero() {
+		return 0
+	}
+	return max(0, renewedAt.Add(identifierWindowMargin+time.Millisecond).Sub(now))
+}
+
 // identifierRegistrationAgeBucket is the coarse age of a fixture session's last registration that
 // the fixture-sessions log line shows, against the listener's session windows: live within
 // contracts.SessionLiveWindow (5 minutes) and reaped past session.GoneHorizon (1 hour).
@@ -2216,8 +2230,10 @@ func TestIdentifierSuggestionPassSettleWaitsOutADuePass(t *testing.T) {
 }
 
 // TestIdentifierFixtureRenewalPrecedesTheWindow holds the send's renewal: it is due only where no
-// renewal finished since the stack's last request (identifierFixtureRenewalDue), and a renewal
-// that finished at or after the window opened fails the case (identifierFixtureRenewalPrecedes).
+// renewal finished since the stack's last request (identifierFixtureRenewalDue), a send whose window
+// opens at the send waits until a renewal just done lies before that window's reach
+// (identifierFixtureRenewalClearance), and a renewal that finished at or after the window opened
+// fails the case (identifierFixtureRenewalPrecedes).
 func TestIdentifierFixtureRenewalPrecedesTheWindow(t *testing.T) {
 	t.Parallel()
 	sent := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
@@ -2239,6 +2255,27 @@ func TestIdentifierFixtureRenewalPrecedesTheWindow(t *testing.T) {
 	}
 	if err := identifierFixtureRenewalPrecedes(open, open); err == nil {
 		t.Error("a renewal finished as the window opened passed")
+	}
+	now := open.Add(time.Hour)
+	for _, c := range []struct {
+		name      string
+		renewedAt time.Time
+	}{
+		{"a renewal just done", now.Add(-30 * time.Millisecond)},
+		{"a renewal as the send starts", now},
+		{"a renewal long done", now.Add(-time.Minute)},
+		{"no renewal", time.Time{}},
+	} {
+		wait := identifierFixtureRenewalClearance(c.renewedAt, now)
+		if wait < 0 || wait > identifierWindowMargin+time.Millisecond {
+			t.Errorf("%s: wait %s outside 0 to the window's margin", c.name, wait)
+		}
+		if err := identifierFixtureRenewalPrecedes(c.renewedAt, now.Add(wait).Add(-identifierWindowMargin)); err != nil {
+			t.Errorf("%s: after the wait of %s the window still opened before the renewal: %v", c.name, wait, err)
+		}
+	}
+	if identifierFixtureRenewalClearance(now.Add(-time.Minute), now) != 0 {
+		t.Error("a send waited for a renewal its window cannot reach")
 	}
 }
 

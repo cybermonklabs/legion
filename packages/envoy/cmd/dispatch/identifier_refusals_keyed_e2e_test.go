@@ -213,9 +213,9 @@ func famKeyedSendObserved(t *testing.T, stack *identifierRoleStack, method, path
 		h.Set("User-Agent", userAgent)
 	}
 	beforeLogLen := len(stack.Process.Output.String())
-	winStart := time.Now().UTC().Add(-100 * time.Millisecond)
+	winStart := time.Now().UTC().Add(-identifierWindowMargin)
 	ans, te := doHTTPRequestWithTE(t, stack.DirectHTTP, method, stack.Process.url(path), idRefCanonicalHost, h, body)
-	winEnd := time.Now().UTC().Add(100 * time.Millisecond)
+	winEnd := time.Now().UTC().Add(identifierWindowMargin)
 	if userAgent != "" {
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
