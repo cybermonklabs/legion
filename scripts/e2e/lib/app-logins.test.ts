@@ -20,7 +20,7 @@ function shellQuote(value: string): string {
 // installation token of one of its Apps, and the two App-JWT routes a key-configured App is
 // proved through to a request signed with that App's own key; it refuses every other request,
 // GET /app among them.
-const { url: standIn, seen, verified, dir } = standInGitHub("app-logins-test");
+const { url: standIn, seen, verified, mintBodies, dir } = standInGitHub("app-logins-test");
 const script = join(import.meta.dir, "app-logins.ts");
 // The home every child of this file runs under, so none of them reads the caller's.
 const home = join(dir, "home");
@@ -273,6 +273,7 @@ describe("app-logins.ts", () => {
   // exactly what the token path proves.
   test("an App proved from its key prints its bot login, its two JWT routes asked before the viewer", async () => {
     seen.length = 0;
+    mintBodies.length = 0;
     const { code, stdout, stderr } = await run(config(app("101"), keyApp("202")));
     expect(stderr).toBe("");
     expect(code).toBe(0);
@@ -291,6 +292,7 @@ describe("app-logins.ts", () => {
       "POST /graphql",
       "GET /apps/example-review",
     ]);
+    expect(mintBodies).toEqual([{ permissions: { metadata: "read" } }]);
     holdsNoToken(stdout);
     holdsNoKey(stdout, keyIDs);
   });

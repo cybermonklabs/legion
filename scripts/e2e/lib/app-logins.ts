@@ -480,7 +480,8 @@ function appJwt(key: string, appId: string, now: Date, app: string, field: strin
 /** The installation token the key-configured App `source` mints for itself, as the daemon does
  * from the key its private_key_command prints: the command's trimmed stdout signs an App JWT,
  * `GET <api>/app/installations` under that JWT names an installation of the App, and
- * `POST <api>/app/installations/<id>/access_tokens` under it mints that installation's token.
+ * `POST <api>/app/installations/<id>/access_tokens` mints a metadata-only token: both identity
+ * observations need no broader grant.
  * GitHub answers the mint `{"token":…,"expires_at":…}`, which is GitHub's own body and no broker
  * release, so nothing here reads it as one. Minting a token at all, rather than reading the
  * App's slug from `GET <api>/app` under the JWT, is deliberate: the token is what carries the
@@ -525,7 +526,7 @@ async function mintedInstallationToken(
     mint,
     `${base}/app/installations/${encodeURIComponent(String(installation))}/access_tokens`,
     jwt,
-    { method: "POST" },
+    { method: "POST", body: JSON.stringify({ permissions: { metadata: "read" } }) },
     "Bearer"
   );
   const token = member(minted.answer, "token");

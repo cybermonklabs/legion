@@ -196,6 +196,8 @@ export interface StandInGitHub {
   /** Each request the stand-in answered, as `<method> <path>`, in the order it took them. A row
    * that reads this empties it first, since the rows before it have written to it. */
   seen: string[];
+  /** Bodies sent to the installation-token endpoint. */
+  mintBodies: unknown[];
   /** The claims of each App JWT this server verified, in the order it took them: the payload it
    * accepted, so the one row about a JWT's lifetime reads the `exp` the server was handed rather
    * than deriving it again. The server itself reads no clock, here or anywhere. A row that reads
@@ -221,6 +223,7 @@ export function standInGitHub(prefix: string): StandInGitHub {
   const dir = temporaryDirectory(prefix);
   const seen: string[] = [];
   const verified: Record<string, unknown>[] = [];
+  const mintBodies: unknown[] = [];
   const github = Bun.serve({
     port: 0,
     async fetch(request) {
@@ -245,6 +248,12 @@ export function standInGitHub(prefix: string): StandInGitHub {
         verified.push(signer.claims);
         if (Number(minting[1]) !== installationOf(signer.app.id)) {
           return Response.json({ message: "Not Found" }, { status: 404 });
+        }
+        const text = await request.text();
+        try {
+          mintBodies.push(JSON.parse(text));
+        } catch {
+          mintBodies.push(null);
         }
         // The App's own installation token, the one `tokens` keys it by, answered with GitHub's
         // 201: every later request of the proof is then authorized exactly as the token path's
@@ -279,5 +288,5 @@ export function standInGitHub(prefix: string): StandInGitHub {
   afterAll(() => {
     github.stop(true);
   });
-  return { url: `http://127.0.0.1:${github.port}/`, seen, verified, dir };
+  return { url: `http://127.0.0.1:${github.port}/`, seen, verified, mintBodies, dir };
 }
