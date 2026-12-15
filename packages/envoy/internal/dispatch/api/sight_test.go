@@ -189,12 +189,21 @@ func (f *sightFixture) path(route apiRoute, of projectFixture, short bool) strin
 	for _, name := range patternWildcards(route.Pattern) {
 		value := f.value(route, name, of)
 		if short && name == "id" {
-			value = value[:8]
+			value = sightPrefix(value)
 		}
 		path = strings.ReplaceAll(path, "{"+name+"}", value)
 		path = strings.ReplaceAll(path, "{"+name+"...}", value)
 	}
 	return path
+}
+
+// sightPrefix is id's first eight characters, the shortest id the prefix layer resolves, and id
+// itself where it is shorter: a value no row holds (x).
+func sightPrefix(id string) string {
+	if len(id) < 8 {
+		return id
+	}
+	return id[:8]
 }
 
 // request is route's probe at path as login at a browser, with its probe body and a key of its own.
@@ -286,8 +295,11 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 								name, path, login, runs, response.Code, response.Body.String())
 						}
 					case refused && route.Sight == sightPath:
-						if runs != 1 || handed == hiddenValue || handed == "" || response.Code != http.StatusNoContent {
-							t.Errorf("%s at %s as %s: ran %d times handed %q, answered %d %s; want one run handed a value no row holds",
+						// The handler is handed a value no row holds in HIDDEN's place, unless a
+						// layer inside the gate refuses that value first, as it refuses a missing row.
+						if runs > 1 || runs == 1 && (handed == hiddenValue || handed == "" || response.Code != http.StatusNoContent) ||
+							runs == 0 && response.Code < http.StatusBadRequest {
+							t.Errorf("%s at %s as %s: ran %d times handed %q, answered %d %s; want a value no row holds handed, or a refusal",
 								name, path, login, runs, handed, response.Code, response.Body.String())
 						}
 					case refused:

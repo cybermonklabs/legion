@@ -87,7 +87,7 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 	calls := []sightCall{{target: path, sent: sent(path)}}
 	if row, held := sightStatements[route.ProjectOf]; held && row.kind != "" && route.IDs != nil && route.IDs.Kind == row.kind {
 		short := f.path(route, of, true)
-		calls = append(calls, sightCall{target: short, sent: append(sent(short), f.value(route, "id", of)[:8]), short: true})
+		calls = append(calls, sightCall{target: short, sent: append(sent(short), sightPrefix(f.value(route, "id", of))), short: true})
 	}
 	keys := sightV1QueryKeys
 	if route.columns {
