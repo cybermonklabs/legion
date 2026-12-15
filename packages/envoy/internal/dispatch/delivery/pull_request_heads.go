@@ -720,9 +720,11 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 // two times Dispatch may have learned that head by. Repo is the row's own, as NewestHead.Repo is:
 // the repository to read the head's check runs from, which for a pull request an issue links may
 // be another than the issue's. CheckedAt is when Dispatch last read the pull request from GitHub
-// and EventAt is the pull request's own update time as its newest webhook event carried it; each
-// is nil where no writer has carried it. The reader shows the later of the two and names which it
-// is (model.BasisLearnedReadAt, model.BasisLearnedUpdatedAt). LinkedRepo is the repository of a
+// and EventAt is the pull request's own update time, GitHub's updated_at as the last read or
+// webhook event carried it; each is nil where no writer has carried it. The list is ordered by
+// EventAt, and by CheckedAt only for a row holding no EventAt, and the reader shows that time and
+// names which it is (model.BasisLearnedUpdatedAt, model.BasisLearnedReadAt). LinkedRepo is the
+// repository of a
 // pull request the issue links in a repository it does not resolve to (linkedPullRequestTerms),
 // as those terms read it, and "" for a pull request attributed to it: the
 // reader names that repository beside the number, which alone would read as a pull request of
@@ -807,7 +809,7 @@ var headsAttributedQuery = `
 		) arms
 		order by repo, number, head_sha, checked_at, event_at, linked_repo desc
 	) heads
-	order by greatest(checked_at, event_at) desc nulls last, number desc, repo`
+	order by coalesce(event_at, checked_at) desc nulls last, number desc, repo`
 
 // headsAttributedRead is headsAttributedQuery whole, its linked pull requests read by
 // linkedPullRequestTerms. NewAttributor builds it once.
@@ -817,13 +819,16 @@ func headsAttributedRead() string {
 
 // HeadsAttributedTo is every open or merged pull request that is issueKey's — attributed to it,
 // or linked from it in a repository it does not resolve to (linkedPullRequestTerms) — newest
-// learned first: the whole list HeadAttributedTo answers one commit of, which the results read
+// first: the whole list HeadAttributedTo answers one commit of, which the results read
 // names as what a `before_merge` check's results are compared with (R3). The two reads keep one
 // rule, so a commit HeadAttributedTo answers yes for is a commit this list holds.
 //
-// The order is by the later of the two times either way, with a row carrying neither last; ties
-// use the pull request's number, then its repository. A reader taking the first head takes the
-// one Dispatch learned last.
+// The order is by the time GitHub last updated the pull request (event_at, its updated_at, which
+// a read and a webhook alike write), and only for a row holding none by when Dispatch read it,
+// with a row carrying neither last; ties use the pull request's number, then its repository. A
+// read stamps its time on every row it writes, so an order by read time would follow the order
+// in which one server happened to read the rows; GitHub's times are the same on every replica and
+// every run. A reader taking the first head takes the one GitHub updated last.
 //
 // The attributed rows are read through pull_request_heads_issue_head's leading column, as
 // MergeOfIssue's are: the rows one issue's key holds are the handful of pull requests

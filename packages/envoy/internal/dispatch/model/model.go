@@ -1818,11 +1818,11 @@ const (
 )
 
 // BasisLearnedReadAt and BasisLearnedUpdatedAt say which time a basis learned from a pull
-// request carries: BasisLearnedReadAt is pull_request_heads.checked_at, when Dispatch last read
-// the pull request from GitHub, and BasisLearnedUpdatedAt is event_at, the pull request's own
-// update time as its newest webhook event carried it. The later of the two is the one shown, so
-// a head a webhook moved after the last complete read prints GitHub's own time and never an
-// older read time.
+// request carries: BasisLearnedUpdatedAt is event_at, GitHub's own update time of the pull request
+// as the last read or webhook event carried it, and BasisLearnedReadAt is
+// pull_request_heads.checked_at, when Dispatch last read the pull request from GitHub. GitHub's
+// time is the one shown wherever the row holds it, and the read time only where it does not: the
+// time the bases are ordered by (delivery.HeadsAttributedTo).
 const (
 	BasisLearnedReadAt    = "read_at"
 	BasisLearnedUpdatedAt = "updated_at"

@@ -29,7 +29,7 @@ var _ = declareRoute(routeDecl{
 		"Each check carries compared_with, the commits and branches it compares with, in the order Dispatch asks about them. " +
 		"For before_merge, the available bases are stored open and merged pull request heads attributed to the issue or named in its external links (https://github.com/<owner>/<repo>/pull/<n>). " +
 		"Each basis carries {kind: pull_request, commit, pull_request, merged, learned_at: {at, kind}}. " +
-		"A merged basis contains the final head. learned_at uses the later of checked_at (read_at) and the update time from the latest pull request webhook (updated_at). " +
+		"A merged basis contains the final head. Pull request bases come newest first by GitHub's update time of the pull request (learned_at kind updated_at, which a read and a webhook both carry), and a row holding none by when Dispatch last read it (kind read_at); learned_at is that time. " +
 		"A pull request linked in another repository also names that repository as repo (owner/name), to distinguish pull requests with the same number. " +
 		"Without ?at=, a before_merge check with branches compares only with matching heads. A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. Branch names match exactly. " +
 		"If branch filtering leaves no heads, compared_nothing and pass_stands.reason are no_pull_request_on_branches. Repository scope is applied first: an empty ci_repo scope keeps no_pull_request_or_branch, repository_unreadable or read_failed instead. " +

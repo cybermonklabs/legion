@@ -244,10 +244,10 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 
 // headBasis is one stored pull request head as the surface names it: the commit, the pull
 // request's number, whether it merged (its row is not open, so the commit is its final head),
-// and when Dispatch last learned that head with the kind of time it is. The later of the two
-// times wins, so a head a webhook moved after the last complete read prints GitHub's own update
-// time, named model.BasisLearnedUpdatedAt, and never an older read time. A row carrying neither
-// time names none.
+// and the time the list of heads is ordered by with the kind of time it is
+// (delivery.HeadsAttributedTo): GitHub's own update time, named model.BasisLearnedUpdatedAt,
+// wherever the row holds one, and else when Dispatch last read it, named
+// model.BasisLearnedReadAt. A row carrying neither time names none.
 //
 // issueRepo is the repository the check's issue resolves to (repositoryOf). A head of a pull
 // request in another repository, which an issue's link makes its own (R19), names its repository
@@ -267,7 +267,7 @@ func headBasis(head delivery.AttributedHead, issueRepo *string) model.CheckBasis
 		basis.Repo = head.Repo
 	}
 	switch {
-	case head.EventAt != nil && (head.CheckedAt == nil || head.EventAt.After(*head.CheckedAt)):
+	case head.EventAt != nil:
 		basis.LearnedAt = &model.BasisLearnedAt{At: *head.EventAt, Kind: model.BasisLearnedUpdatedAt}
 	case head.CheckedAt != nil:
 		basis.LearnedAt = &model.BasisLearnedAt{At: *head.CheckedAt, Kind: model.BasisLearnedReadAt}

@@ -397,14 +397,15 @@ func TestOneMissOwedByManyReadsIsReadFromGitHubOnce(t *testing.T) {
 }
 
 // TestAFillOfAnUnchangedHeadLeavesItsReadTime: pull request 51 is stored merged at owedMergedHead,
-// read at T0, and open pull request 52 of the same issue was read at T1, after T0, so the issue's
-// heads list 52 before 51 (headsAttributedQuery). A pass reads 51 to fill what its row lacks:
-// either the owed read of a merged pull request whose merge time and commit are missing
-// (readOwedMergedPullRequest), or the head refresh of a row a rule older than this build's judged
-// (ListStalePullRequestHeads), with its merge stored. Either way it stamps this build's rule, and
-// where GitHub names the head and state the row holds that is no newer reading of the head, so 51
-// keeps T0 and the heads still list 52 first. The controls are GitHub naming another head of 51:
-// the read teaches a head, stamps 51 read now, and lists it first.
+// read at T0, and open pull request 52 of the same issue, which holds no GitHub update time, was
+// read at T1, after T0. A pass reads 51 to fill what its row lacks: either the owed read of a
+// merged pull request whose merge time and commit are missing (readOwedMergedPullRequest), or the
+// head refresh of a row a rule older than this build's judged (ListStalePullRequestHeads), with
+// its merge stored. Either way it stamps this build's rule, and where GitHub names the head and
+// state the row holds that is no newer reading of the head, so 51 keeps T0. The controls are
+// GitHub naming another head of 51: the read teaches a head and stamps 51 read now. In every row
+// the heads list 52 first: 51 orders by GitHub's update time, which no read moves, and 52 by its
+// read at T1 (headsAttributedQuery).
 func TestAFillOfAnUnchangedHeadLeavesItsReadTime(t *testing.T) {
 	t.Parallel()
 	const movedHead = "7575757575757575757575757575757575757575"
@@ -488,9 +489,6 @@ func TestAFillOfAnUnchangedHeadLeavesItsReadTime(t *testing.T) {
 				order = append(order, head.Number)
 			}
 			want := []int{52, 51}
-			if row.restamped {
-				want = []int{51, 52}
-			}
 			if !slices.Equal(order, want) {
 				t.Errorf("the heads of %s list %v after the read, want %v", issue, order, want)
 			}

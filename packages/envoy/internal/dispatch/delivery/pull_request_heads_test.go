@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -717,6 +718,56 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 		}
 		previous = head.Repo
 	}
+}
+
+// TestAnIssuesHeadsOrderByGitHubsUpdateTimesHoweverDispatchReadThem stores three open pull requests
+// of one issue: #31 that GitHub last updated at T1, #32 updated at T3, and #33 that holds no update
+// time and was read at T4. The heads list #33, #32, #31: newest GitHub update first, and a row with
+// none by when Dispatch read it. Dispatch then reads #31 and #32 again in the other order, which
+// moves their read times and nothing GitHub said, and the list does not move.
+func TestAnIssuesHeadsOrderByGitHubsUpdateTimesHoweverDispatchReadThem(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 31)
+	at := func(hour int) *time.Time {
+		stamp := time.Date(2026, time.March, 1, hour, 0, 0, 0, time.UTC)
+		return &stamp
+	}
+	for _, head := range []struct {
+		number            int
+		updated, readTime *time.Time
+	}{{31, at(1), at(5)}, {32, at(3), at(2)}, {33, nil, at(4)}} {
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+			Repo: "acme/widgets", Number: head.number, HeadSHA: fmt.Sprintf("%040d", head.number), HeadRef: "topic",
+			BaseRef: "main", State: "open", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+			URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", head.number), EventAt: head.updated,
+			CheckedAt: head.readTime,
+		}); err != nil {
+			t.Fatalf("store #%d: %v", head.number, err)
+		}
+	}
+	order := func(when string) {
+		t.Helper()
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue)
+		if err != nil {
+			t.Fatalf("read the heads of %s %s: %v", issue, when, err)
+		}
+		var numbers []int
+		for _, head := range heads {
+			numbers = append(numbers, head.Number)
+		}
+		if !slices.Equal(numbers, []int{33, 32, 31}) {
+			t.Errorf("the heads of %s %s list %v, want [33 32 31]: newest GitHub update first, a row with none by its read", issue, when, numbers)
+		}
+	}
+	order("as stored")
+	for number, readTime := range map[int]*time.Time{31: at(2), 32: at(6)} {
+		if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = $2 where repo = 'acme/widgets' and number = $1`,
+			number, readTime); err != nil {
+			t.Fatalf("read #%d again: %v", number, err)
+		}
+	}
+	order("once #31 and #32 are read again in the other order")
 }
 
 // NewestPullRequestHead answers the head of an issue's open pull request of the highest number,
