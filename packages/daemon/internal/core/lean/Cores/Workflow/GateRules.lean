@@ -103,12 +103,12 @@ def Keeps4 (a b : State) : Prop :=
   b = { a with tasks := b.tasks, told := b.told, lastEffect := b.lastEffect, runningAgents := b.runningAgents }
 
 /-- doc.go:47, 300-303 and 573-574: what the rounds that make done the tasks whose attestation is complete, and the
-ancestry reads they ask, write from `X` to `Y`: nothing but the tasks, the told messages, the last effect id and the
-running agents' cache; every told message kept; and effects numbered one after another from `X`'s last, each the read
-of a task's ancestry, or the head at which an input of a task's work passed its attestation, told to that task's worker
-once (a told message of an input's head that `Y` holds and `X` did not). `RoundsWriteWhole` states which ones (not yet
-wired into `SettleChain`, INFRA-6532). -/
-def RoundsWrite (X Y : Stepping) : Prop :=
+ancestry reads they ask, may write from `X` to `Y`: nothing but the tasks, the told messages, the last effect id and
+the running agents' cache; every told message kept; and effects numbered one after another from `X`'s last, each the
+read of a task's ancestry, or the head at which an input of a task's work passed its attestation, told to that task's
+worker once (a told message of an input's head that `Y` holds and `X` did not). A frame: `RoundsWrite` states which
+ones, whole, and meets it (`SettleAttest.roundsFrame_of_write`). -/
+def RoundsFrame (X Y : Stepping) : Prop :=
   Keeps4 X.s Y.s ∧ Y.«at» = X.«at» ∧ (∀ T ∈ X.s.told, T ∈ Y.s.told) ∧
   ∃ l, Y.effects = X.effects ++ l ∧ Y.s.lastEffect = X.s.lastEffect + Int64.ofNat l.length ∧
     ∀ f ∈ l, f.kind = EffectReadInputs ∨
@@ -149,8 +149,9 @@ def roundsWritten : Nat → Stepping → Stepping
 
 /-- doc.go:47, 300-303, 573-574 and 662-663: what the rounds that make done the tasks whose attestation is complete
 write from `X` to `Y`, whole: `Y` is `X` after the rounds (`roundsWritten`), one more than `X` has tasks, each with
-its tells and reads numbered one after another from `X`'s last effect id; nothing else. -/
-def RoundsWriteWhole (X Y : Stepping) : Prop := Y = roundsWritten (X.s.tasks.length + 1) X
+its tells and reads numbered one after another from `X`'s last effect id; nothing else. The copy's finish is these
+rounds (`SettleAttest.finishAttested_eq`). -/
+def RoundsWrite (X Y : Stepping) : Prop := Y = roundsWritten (X.s.tasks.length + 1) X
 
 /-- doc.go:569-574, the merge's gate read on `X` for the task at index `k`: the rounds make done each task whose
 attestation is complete, then the ancestry read `k`'s attestation waits for is asked, once in a step. The copy asks
@@ -161,16 +162,11 @@ def gateRead (X : Stepping) (k : Nat) : Stepping :=
   let t := R.s.tasks.getD k default
   if ∀ u ∈ R.s.tasks, u.id ≠ t.id → isDone u = true then queueAttestationRead R R.s t else R
 
-/-- doc.go:553 and 562-574, the move of a task at index `k` that the merge's gate holds, from `X` to `Y`: the rounds
-make done each task whose attestation is complete and ask the ancestry reads (`RoundsWrite`), the task waits for
-attestation, and nothing else moves and nothing else is told. -/
-def HeldMove (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
-  RoundsWrite X Y ∧
-    Y.s.tasks = (finishedTasks X.s).set k { (finishedTasks X.s).getD k default with wait := WaitAttestation }
-
 /-- doc.go:553 and 562-574, the move of a task at index `k` that the merge's gate holds, from `X` to `Y`, whole: the
-gate read on `X` (`gateRead`), then the task waits for attestation (`waitAttestation`); nothing else. -/
-def HeldMoveWhole (X : Stepping) (k : Nat) (Y : Stepping) : Prop := Y = waitAttestation (gateRead X k) k
+gate read on `X` (`gateRead`: the rounds make done each task whose attestation is complete and ask the ancestry reads),
+then the task waits for attestation (`waitAttestation`, which leaves its running agent); nothing else moves and
+nothing else is told. -/
+def HeldMove (X : Stepping) (k : Nat) (Y : Stepping) : Prop := Y = waitAttestation (gateRead X k) k
 
 /-- doc.go:557-568, the pass recorded of the task at index `k` of `X` that waits for attestation and moves on: where
 the merge's gate is read, the gate read on `X` (`gateRead`); then the task leaves its step's Wait behind. -/

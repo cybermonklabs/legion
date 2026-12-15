@@ -9,7 +9,8 @@ place, which is entered (owe_task and its open, doc.go:613-614); either way noti
 `e6eeae09` `AttestRule`'s move clause asked only `EndsStep`, and the frame let a task that waited for attestation be
 anything once such an effect named it, so each planted output below met `settle_moves` and `settle_passes`. The pass is
 now the chain of its tasks' steps (`SettleAttest.SettleChain`): a task that moves on leaves its place as `MovesFrom`
-says, and a pass where nothing moves emits only the rounds' tells and reads.
+says, and a pass where nothing moves emits only the rounds' tells and reads. Each step of the chain is whole, so the
+chain is the copy's settle (`SettleAttest.chain_is_the_copy`).
 
 In `enterCase` task `x` waits for attestation at its implementing place, its row there completed, before a testing
 place; the copy moves it to place 2 and emits owe_task, open, the phase-finished notice and end_step. `stayOut` leaves
@@ -58,23 +59,10 @@ def stopOut : Stepping :=
     s.tasks := [{ enterCase.s.tasks.getD 0 default with state := TaskHeld, «at» := 9, wait := "" }],
     effects := copyEnd }
 
-/-- Along any chain from `enterCase`, `x` moves on to place 2. -/
+/-- Along any chain from `enterCase`, `x` moves on to place 2: the chain is the copy's settle. -/
 theorem chain_enters (A : Stepping) (h : SettleChain enterCase A) : (A.s.tasks.getD 0 default).«at» = 2 := by
-  obtain ⟨X, -, hAF, ht, hend, hs, -⟩ := h
-  have hlen : (finishedTasks enterCase.s).length = 1 := by decide +kernel
-  rw [hlen] at hend hs
-  have h0 := hs 0 (by decide)
-  unfold SettleStep at h0
-  dsimp only at h0
-  have hm := h0.2.1 enter_facts.1
-  unfold MovedStep at hm
-  dsimp only at hm
-  obtain ⟨B, hBF, hB, hMF⟩ := hm.1 (Or.inl enter_facts.2.1)
-  have hk : 0 < B.s.tasks.length := by
-    rw [length_of_frame hBF, length_of_frame hAF]; decide
-  have := (movesFrom_task hMF hB hk).2 (by decide +kernel)
-  rw [← hend, this]
-  decide
+  rw [chain_is_the_copy (by decide) rfl rfl h]
+  exact enter_facts.2.2.1
 
 theorem not_entered (A : Stepping) (hA : (A.s.tasks.getD 0 default).«at» ≠ 2) :
     ¬ AttestationsSettled enterCase A ∧ ¬ SettleMovesFor (patched enterCase A) := by
@@ -118,36 +106,11 @@ theorem firstOnly_facts :
     (firstOnlyOut.effects.getD 0 default).notice.task = "x" := by
   decide +kernel
 
-/-- Along any chain from `twoCase`, `y` moves past its last place and waits for nothing. -/
+/-- Along any chain from `twoCase`, `y` moves past its last place and waits for nothing: the chain is the copy's
+settle. -/
 theorem chain_moves_second (A : Stepping) (h : SettleChain twoCase A) : (A.s.tasks.getD 1 default).wait = "" := by
-  obtain ⟨X, -, -, ht, hend, hs, -⟩ := h
-  have hlen : (finishedTasks twoCase.s).length = 2 := by decide +kernel
-  rw [hlen] at hend hs
-  have h1 := hs 1 (by decide)
-  unfold SettleStep at h1
-  dsimp only at h1
-  have hm := h1.2.1 firstOnly_facts.1
-  unfold MovedStep at hm
-  dsimp only at hm
-  obtain ⟨B, hBF, hB, hMF⟩ := hm.1 (Or.inl firstOnly_facts.2.1)
-  have hX1 : (X 1).s.tasks.length = 2 := by
-    have h0 := hs 0 (by decide)
-    unfold SettleStep at h0
-    dsimp only at h0
-    have hm0 := h0.2.1 (by decide +kernel)
-    unfold MovedStep at hm0
-    dsimp only at hm0
-    obtain ⟨B0, hB0F, hB0, hMF0⟩ := hm0.1 (Or.inl (by decide +kernel))
-    have hk0 : 0 < B0.s.tasks.length := by
-      rw [length_of_frame hB0F, ht]; decide +kernel
-    unfold MovesFrom at hMF0
-    dsimp only at hMF0
-    rw [hB0] at hMF0
-    rw [(hMF0.1 (by decide +kernel)).1, List.length_set, length_of_frame hB0F, ht]
-    decide +kernel
-  have hk : 1 < B.s.tasks.length := by rw [length_of_frame hBF, hX1]; decide
-  rw [← hend]
-  exact (movesFrom_task hMF hB hk).1 (by decide +kernel)
+  rw [chain_is_the_copy (by decide) rfl rfl h]
+  decide +kernel
 
 /-- `firstOnlyOut`, which leaves `y` waiting, is no settle. -/
 theorem firstOnlyOut_is_not_a_settle :

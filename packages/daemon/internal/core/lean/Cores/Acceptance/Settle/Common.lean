@@ -3,8 +3,10 @@ import Cores.Workflow.SettlePasses
 /-!
 # Acceptance of e6eeae09: the registered settle statements as predicates of a planted pass
 
-`SettleMovesFor p` is the statement of `Workflow.settle_moves` (SettleAttest.lean:1189-1201) with the copy's
-`settleAttestations` replaced by a pass `p`; `SettlePassesFor f` is the statement of `Workflow.settle_passes`
+`SettleMovesFor p` is the statement of `Workflow.settle_moves` (SettleAttest.lean) with the copy's
+`settleAttestations` replaced by a pass `p`, through `MovesBody` (defined beside `settle_moves`, with
+`moves_of_settled` and `copy_settled` in SettlePasses.lean, so that `Workflow.SettleDetermined` reads them without
+importing an acceptance module); `SettlePassesFor f` is the statement of `Workflow.settle_passes`
 (SettlePasses.lean:369-372) with the copy's `settle` replaced by `f`. The controls `settleMovesFor_copy` and
 `settlePassesFor_copy` are the registered theorems' own proof terms: they type-check only because the predicates are
 the registered statements word for word.
@@ -17,21 +19,6 @@ statement for every input, and `settle` with that first pass satisfies `settle_p
 namespace Workflow.Acceptance.Settle
 
 open Workflow SettleFrame SettleAttest SettleRules SettleKeeps SettlePasses
-
-/-- The body of `Workflow.settle_moves` for the input `st` and the output `out`. -/
-def MovesBody (st out : Stepping) : Prop :=
-    ((st.s.attests = false ∨ st.s.lingers = true) → out = st) ∧
-    out.s.applied = st.s.applied ∧ out.s.movedAt = st.s.movedAt ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
-    ∃ m, out.effects = st.effects ++ m ∧
-      (∀ j, out.s.tasks.getD j default = st.s.tasks.getD j default ∨
-           out.s.tasks.getD j default = { st.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
-           (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
-            ((out.s.tasks.getD j default).wait = WaitAttestation ∨
-             ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
-      (st.s.attests = true → st.s.lingers = false →
-        (∀ j, j < st.s.tasks.length → AttestRule st j (out.s.tasks.getD j default) m) ∧
-        SettleChain st out)
 
 /-- `Workflow.settle_moves`' statement for a settle of the attestations `p`. -/
 def SettleMovesFor (p : Stepping → Stepping) : Prop :=
@@ -57,12 +44,6 @@ def settleWith (p : Stepping → Stepping) (s : State) (at_ : Core.Time) : State
 
 /-- Control: with the copy's first pass, `settleWith` is the copy's `settle`. -/
 theorem settleWith_copy : settleWith settleAttestations = settle := rfl
-
-theorem moves_of_settled {st A : Stepping} (h : AttestationsSettled st A) : MovesBody st A := h.2
-
-theorem copy_settled (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    AttestationsSettled st (settleAttestations st) :=
-  ⟨SettleKeeps.Kept.settleAttestations (SettleKeeps.Kept.refl st), settle_moves st hN⟩
 
 /-- A first pass that meets `AttestationsSettled` for every input makes `settleWith` meet `settle_passes`. -/
 theorem settleWith_passes (p : Stepping → Stepping)

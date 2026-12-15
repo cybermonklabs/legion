@@ -490,4 +490,27 @@ info: 'Workflow.SettlePasses.heldReleased_releaseHeldRetro' depends on axioms: [
 /-- info: 'Workflow.settle_passes_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_passes_step
 
+namespace Acceptance.Settle
+
+open SettlePasses
+
+/-- `AttestationsSettled` holds `settle_moves`' relation. -/
+theorem moves_of_settled {st A : Stepping} (h : AttestationsSettled st A) : MovesBody st A := h.2
+
+/-- The copy's settle of the attestations meets `AttestationsSettled`. -/
+theorem copy_settled (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    AttestationsSettled st (settleAttestations st) :=
+  ⟨SettleKeeps.Kept.settleAttestations (SettleKeeps.Kept.refl st), settle_moves st hN⟩
+
+/--
+info: 'Workflow.Acceptance.Settle.moves_of_settled' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms moves_of_settled
+/--
+info: 'Workflow.Acceptance.Settle.copy_settled' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms copy_settled
+
+end Acceptance.Settle
+
 end Workflow
