@@ -143,6 +143,18 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 			if _, kept := b.refused[r.ID]; !kept {
 				b.refusedLine(delivery{id: r.ID, uuid: r.UUID, message: r.Message}, false)
 			}
+		case JournalReleased:
+			// A stop that did not take gave the line back (giveBack): its withdrawal and its
+			// intent no longer stand.
+			if r.Message != "" {
+				delete(b.withdrawnSends, r.Message)
+				if f, kept := b.refused[r.ID]; kept && f.message == r.Message && !f.unrecorded {
+					delete(b.refused, r.ID)
+				}
+			}
+			if s := b.attempts[JournalAttempt{ID: r.ID, UUID: r.UUID}]; s != nil {
+				s.withdrawn, s.stopTarget = false, nil
+			}
 		}
 	}
 }
@@ -426,14 +438,24 @@ func (b *bridge) rereadOwed() {
 // after it, since no wait on evidence alone is unbounded. It answers those frames, which the
 // restart holds awaiting their take (HeldAwaitingTake), out of the session's count, since each
 // waits behind no input this Claude Code leaves undecided, until its take is durable (hold); a
-// marked one keeps its mark, so that take sends its settled line.
+// marked one keeps its mark, so that take sends its settled line. A marked one a stop withdrew
+// with no refusal recorded, as a crash leaves it where the stop waited for its result
+// (withdrawalRecords), gets the refusal that withdrawal makes, so its client hears of it.
 func (b *bridge) restoreHeld() []delivery {
 	var saved []*JournalRecord
 	for _, s := range b.attempts {
-		if h := s.held; h != nil && s.handover == nil {
-			if _, withdrawn := b.withdrawnSends[h.Message]; !withdrawn {
-				saved = append(saved, h)
-			}
+		h := s.held
+		if h == nil || s.handover != nil {
+			continue
+		}
+		reason, withdrawn := b.withdrawnSends[h.Message]
+		switch {
+		case !withdrawn:
+			saved = append(saved, h)
+		case h.ReceiptRequired && s.refused == 0:
+			s.refused = 1
+			b.record(&journalOp{records: []JournalRecord{{Kind: JournalRefused, ID: h.ID, UUID: h.UUID, Count: 1, Reason: reason}},
+				durable: func() {}, unwritable: keepTrying})
 		}
 	}
 	if len(saved) == 0 {
@@ -1225,14 +1247,16 @@ type replyEnd struct {
 // hear of the withdrawal where it has not (HeldReporter.WithdrawalReply). A bridge that died once
 // the withdrawal was durable, before the stop's answer or claude-envoy 7.3.0's reply reached
 // Dispatch, left the Send there accepted with no word, though no line or card of it is handed over
-// again (answeredWithdrawn). A read or post that fails is made again on the clock (readBackoff);
-// nothing waits for it.
+// again (answeredWithdrawn). A Send whose withdrawal a later released record gave back
+// (withdrawnSends) is withdrawn no more, and gets none. A read or post that fails is made again
+// on the clock (readBackoff); nothing waits for it.
 func (b *bridge) replyWithdrawals(records []JournalRecord) {
 	if b.cfg.Held == nil {
 		return
 	}
 	for _, r := range records {
-		if _, replying := b.replies[r.Message]; r.Kind != JournalWithdrawn || replying {
+		_, replying := b.replies[r.Message]
+		if _, withdrawn := b.withdrawnSends[r.Message]; r.Kind != JournalWithdrawn || replying || !withdrawn {
 			continue
 		}
 		if b.replies == nil {

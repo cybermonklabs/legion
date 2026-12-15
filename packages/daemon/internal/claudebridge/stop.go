@@ -69,9 +69,12 @@ type turnStop struct {
 	readFrom         uint64
 	withdrawn        []string
 	targetRecords    int
-	// unnamed is the withdrawal of each claude-envoy 7.3.0 line made before p answered, which a
-	// not_taken answer leaves Dispatch to hear of through the bridge's reply (expireStop).
-	unnamed []JournalRecord
+	// intents is p's record of each Send it targets (holdIntents), which a not_taken answer drops
+	// (releaseStop). resulted is whether p's result, or what stands for one, has come
+	// (stopResulted), and released whether its bound passed with none, so that it gave back what
+	// it took out (releaseStop).
+	intents            []JournalRecord
+	resulted, released bool
 
 	held    bool
 	answer  *InboxAnswer
@@ -168,6 +171,7 @@ func (b *bridge) sendFirstInterrupt() {
 	}
 	p.deferred = false
 	records, cancels := b.turnRecords(p)
+	p.intents = records
 	b.holdIntents(records)
 	b.recordAndPress(p, records, cancels, b.withdrawQueuedFirst(p))
 }
@@ -576,8 +580,10 @@ func (b *bridge) cancelAnswered(id, subtype string, body json.RawMessage) {
 // of a person's Send is withdrawn, and p names it, only once its withdrawal is durable
 // (recordsFirst); any other delivery is answered not taken. A withdrawal p's answer cannot name
 // reaches Dispatch as one made after a stop's bound does: through the line's own answer, or for a
-// claude-envoy 7.3.0 Send through the bridge's reply (withdrawRecorded). Where the frame was the
-// last of p's step and no turn of Claude Code's ran on that step, p ends it (endUnrunStep).
+// claude-envoy 7.3.0 Send through the bridge's reply (withdrawRecorded). Where p's bound passed
+// with no result (released), p did not take, so each such line goes back to the queue instead, to
+// be handed over again in its order (giveBack). Where the frame was the last of p's step and no
+// turn of Claude Code's ran on that step, p ends it (endUnrunStep).
 func (b *bridge) withdrawCancelled(p *turnStop, uuid string) {
 	if b.handed[uuid] == nil {
 		return
@@ -593,7 +599,11 @@ func (b *bridge) withdrawCancelled(p *turnStop, uuid string) {
 			b.unstopped(d)
 		}
 	}
-	if len(pending.lines) > 0 {
+	switch {
+	case len(pending.lines) == 0:
+	case p.released:
+		b.giveBack(p, pending.lines, nil, func() {})
+	default:
 		b.recordFirst(pending)
 	}
 	b.endUnrunStep(p)
@@ -679,11 +689,10 @@ func (b *bridge) expireStopIfReady() {
 // the stop's cancel, settles as at that turn's result (stoppedAnotherTurn), answered at once
 // (settleAtBound). Otherwise it is answered not_taken, naming nothing: only the result that ends
 // its turn interrupted shows the stop stopped it, not Claude Code's acknowledgement of the
-// interrupt. A withdrawal of it already made reaches Dispatch late through the withdrawal reply,
-// the bridge's for a claude-envoy 7.3.0 line (unnamed) and its own client's for any other, and one
-// still waiting for its record is made once that record is durable, unnamed (expireRecords). A
-// stop deferred behind output the shim has not read, which never sent its interrupt, first
-// records what its press would have recorded (recordUnpressed).
+// interrupt. Such a stop did not take, so it leaves the queue and every Send it targeted as they
+// were: it gives back every line it took out and drops every intent it recorded (releaseStop), and
+// withdraws nothing late. A stop deferred behind output the shim has not read, which never sent
+// its interrupt, records and takes out nothing.
 func (b *bridge) expireStop() {
 	p := b.pendingStop
 	if b.stoppedAnotherTurn(p) {
@@ -696,21 +705,18 @@ func (b *bridge) expireStop() {
 	}
 	if p != nil && p.deferred && !p.held && !b.claudeExited {
 		b.log.Printf("stop %s sent no interrupt within its bound, Claude Code's output unread: the turn may still run", p.requests[0].id)
-		b.recordUnpressed(p)
 	}
 	if p == nil || p.held || !p.pressed || p.interruptFrom == 0 || p.interruptAnswered || b.claudeExited {
-		var unnamed []JournalRecord
-		if p != nil && !p.held {
-			b.expireRecords(p)
-			unnamed = p.unnamed
+		if p != nil && !p.held && !b.claudeExited {
+			b.releaseStop(p)
 		}
 		b.dropStop("not_taken", nil)
-		b.replyWithdrawals(unnamed)
 		return
 	}
 	b.pendingStop = nil
 	p.unanswered = true
 	b.log.Printf("stop %s had no answer to its interrupt within its bound: the turn may still run", p.requests[0].id)
+	b.stopResulted(p)
 	b.withdrawForStop(p, true)
 	if b.awaitsWithdrawal(p) {
 		p.outcome = "stopped"
@@ -797,15 +803,12 @@ func (b *bridge) stopRecording(p *turnStop) {
 // recordUnpressed records, for p, a stop that settles without sending its interrupt (it came while
 // its step's frame was being recorded, or the turn's own result came before its deferred
 // interrupt), what its press would have recorded of Sends no step of it holds: its intent for each
-// Send a restart left owed, held from now (holdIntents), and the withdrawal of each claude-envoy
+// Send a restart left owed, held from now (recordIntents), and the withdrawal of each claude-envoy
 // 7.3.0 card of a Send the bridge holds no attempt of that came before it (withdrawCards), made
 // once its record is durable. Without them a read that decides an owed Send hands it over again
 // after the stop, and a card runs after it.
 func (b *bridge) recordUnpressed(p *turnStop) {
-	if intents := append(b.owedRecords(p), b.cardIntents(p)...); len(intents) > 0 {
-		b.holdIntents(intents)
-		b.record(&journalOp{records: intents, durable: func() {}, unwritable: keepTrying})
-	}
+	b.recordIntents(append(b.owedRecords(p), b.cardIntents(p)...))
 	w := &pendingWithdrawal{p: p, reason: stopReason(p)}
 	b.withdrawCards(w)
 	if len(w.lines) > 0 {
@@ -813,10 +816,92 @@ func (b *bridge) recordUnpressed(p *turnStop) {
 	}
 }
 
+// recordIntents records intents, a stop's records of the Sends it targets, and holds them from now
+// (holdIntents).
+func (b *bridge) recordIntents(intents []JournalRecord) {
+	if len(intents) > 0 {
+		b.holdIntents(intents)
+		b.record(&journalOp{records: intents, durable: func() {}, unwritable: keepTrying})
+	}
+}
+
+// stopResulted marks that p's result, or what stands for one, has come, and makes each withdrawal
+// of p that waited for it with its record durable (withdrawRecorded): until then p may yet pass its
+// bound with no result and give those lines back (releaseStop).
+func (b *bridge) stopResulted(p *turnStop) {
+	if p.resulted {
+		return
+	}
+	p.resulted = true
+	for _, w := range slices.Clone(b.withdrawing) {
+		if w.p == p && w.recorded {
+			b.withdrawRecorded(w)
+		}
+	}
+}
+
+// releaseStop gives back what p, a stop whose bound passed with no result, took out of the queue
+// or targeted: p did not take, and the bridge leaves its queue and the Sends p targeted as they
+// were. Each line of a withdrawal of p, its record durable or not, goes back to the queue in its
+// order, and no intent of p's decides any Send from now (giveBack): a card it meant to withdraw at
+// the transcript's first good read, and a Send a restart left owed, are decided by the next good
+// read as if no stop had come, and a frame Claude Code still holds by its own evidence. Nothing of
+// p is withdrawn late.
+func (b *bridge) releaseStop(p *turnStop) {
+	p.released = true
+	var lines []withheldLine
+	for _, w := range b.withdrawing {
+		if w.p == p {
+			lines = append(lines, w.lines...)
+		}
+	}
+	if len(lines) == 0 && len(p.intents) == 0 {
+		return
+	}
+	b.log.Printf("stop %s did not take: it gives back the %d lines it took out of the queue and drops its %d intents once the journal holds that durable", p.requests[0].id, len(lines), len(p.intents))
+	b.giveBack(p, lines, p.intents, func() {
+		b.withdrawing = slices.DeleteFunc(b.withdrawing, func(w *pendingWithdrawal) bool { return w.p == p })
+	})
+}
+
+// giveBack ends p's withdrawal of lines and its intents for the attempts targets name, from now in
+// what the bridge holds and, once a released record of each is durable after the records it
+// undoes, in the journal, so that no restart withdraws them (indexJournal); then, after done, it
+// puts the lines back into the queue in their order, each before any delivery that came after it.
+// A crash before that record is durable leaves the withdrawal standing, so a restart withdraws
+// those lines late, with the withdrawal reply, and none runs twice.
+func (b *bridge) giveBack(p *turnStop, lines []withheldLine, targets []JournalRecord, done func()) {
+	var records []JournalRecord
+	release := func(a JournalAttempt, message string) {
+		records = append(records, JournalRecord{Kind: JournalReleased, ID: a.ID, UUID: a.UUID, Message: message, Reason: stopReason(p)})
+		if s := b.attempts[a]; s != nil && s.stopTarget != nil && s.stopTarget.Reason == stopReason(p) {
+			s.stopTarget = nil
+		}
+	}
+	for _, l := range lines {
+		release(JournalAttempt{ID: l.send.id, UUID: l.send.uuid}, l.send.message)
+	}
+	for _, t := range targets {
+		release(JournalAttempt{ID: t.ID, UUID: t.UUID}, "")
+	}
+	b.record(&journalOp{records: records, unwritable: keepTrying, durable: func() {
+		done()
+		for _, l := range lines {
+			at := slices.IndexFunc(b.queue, func(q delivery) bool { return q.seq > l.d.seq })
+			if at < 0 {
+				at = len(b.queue)
+			}
+			b.queue = slices.Insert(b.queue, at, l.d)
+		}
+		b.startQueued()
+	}})
+}
+
 // settleOrWait settles p now, or, where what it withdraws waits for the native transcript's read
 // (awaitsTranscript), once that read ends (reconciled), and where it waits on a frame it targeted
 // (awaitsTarget), once that wait ends (resumeStop): each within p's bound (expireSettling).
 func (b *bridge) settleOrWait(p *turnStop) {
+	b.stopResulted(p)
 	switch {
 	case b.awaitsTranscript(p):
 		b.log.Printf("stop %s waits for the native transcript to settle what it withdraws", p.requests[0].id)
@@ -843,6 +928,7 @@ func (b *bridge) settleOrWait(p *turnStop) {
 // (pendingWithdrawal), p answers once that record is durable, or at its bound without it
 // (recordBound; settleAtBound where the bound has passed already).
 func (b *bridge) settleStop(p *turnStop) {
+	b.stopResulted(p)
 	outcome := "nothing"
 	if b.stopsTurn(p) {
 		outcome = "stopped"
@@ -1187,13 +1273,16 @@ func (b *bridge) filedSend(id string) bool {
 // a delivery of. Until then the lines are in no queue or list, owned, and no later delivery is
 // handed over (sendable); the journal tries op again until it is durable. expired marks one whose
 // stop's bound passed first: the stop was answered without its lines, which are withdrawn once op
-// is durable, unnamed.
+// is durable, unnamed. recorded marks one whose records are durable while its stop waits for its
+// result, which makes it (stopResulted), or its bound, which gives its lines back (releaseStop);
+// refusals one whose refused records wait for it to be made (withdrawalRecords).
 type pendingWithdrawal struct {
-	p       *turnStop
-	op      *journalOp
-	reason  string
-	lines   []withheldLine
-	expired bool
+	p                  *turnStop
+	op                 *journalOp
+	reason             string
+	lines              []withheldLine
+	expired            bool
+	recorded, refusals bool
 }
 
 type withheldLine struct {
@@ -1216,17 +1305,31 @@ func (b *bridge) recordFirst(w *pendingWithdrawal) {
 }
 
 // withdrawalRecords is the withdrawn record of each of w's lines, and a refused record of each
-// marked line the bridge owns, as recordWithdrawal makes.
+// marked line the bridge owns, as recordWithdrawal makes. A refused record, once durable, sends its
+// line's client a refused receipts line, so while w's stop waits for its result, which may give the
+// line back, those records wait for w to be made (refusalRecords).
 func (b *bridge) withdrawalRecords(w *pendingWithdrawal) []JournalRecord {
 	records := make([]JournalRecord, 0, len(w.lines))
 	for _, l := range w.lines {
 		records = append(records, JournalRecord{Kind: JournalWithdrawn, ID: l.send.id, UUID: l.send.uuid, Message: l.send.message, Reason: w.reason})
+		b.log.Printf("stop %s withdraws Envoy delivery %s once the journal holds that withdrawal durable", w.p.requests[0].id, l.d.wireID())
+	}
+	if !w.p.resulted && !w.expired {
+		w.refusals = true
+		return records
+	}
+	return append(records, b.refusalRecords(w)...)
+}
+
+// refusalRecords is a refused record of each marked line of w the bridge owns.
+func (b *bridge) refusalRecords(w *pendingWithdrawal) []JournalRecord {
+	var records []JournalRecord
+	for _, l := range w.lines {
 		if l.send.receipts && l.send.owned {
 			s := b.attemptOf(l.send)
 			s.refused++
 			records = append(records, JournalRecord{Kind: JournalRefused, ID: l.send.id, UUID: l.send.uuid, Count: s.refused, Reason: w.reason})
 		}
-		b.log.Printf("stop %s withdraws Envoy delivery %s once the journal holds that withdrawal durable", w.p.requests[0].id, l.d.wireID())
 	}
 	return records
 }
@@ -1237,9 +1340,23 @@ func (b *bridge) withdrawalRecords(w *pendingWithdrawal) []JournalRecord {
 // (expired) is in no stop's answer, so Dispatch hears of it as of one an open finds in the journal
 // (replyWithdrawals), whatever the line's client posts: the reply route takes an error on an
 // attempt already failed or withdrawn as the attempt's answer and writes nothing
-// (packages/envoy/internal/dispatch/api, route_api_v1_messages_{id}_reply+post.go).
+// (packages/envoy/internal/dispatch/api, route_api_v1_messages_{id}_reply+post.go). One whose stop
+// has no result yet waits for it (recorded), and one whose stop gave its lines back is made never:
+// the released record that follows its records hands them back (giveBack).
 func (b *bridge) withdrawRecorded(w *pendingWithdrawal) {
+	switch {
+	case w.p.released:
+		return
+	case !w.p.resulted && !w.expired:
+		w.recorded = true
+		return
+	}
 	b.dropPending(w)
+	if w.refusals {
+		if refusals := b.refusalRecords(w); len(refusals) > 0 {
+			b.record(&journalOp{records: refusals, durable: func() {}, unwritable: keepTrying})
+		}
+	}
 	if b.withdrawnSends == nil {
 		b.withdrawnSends = make(map[string]string)
 	}
@@ -1250,18 +1367,15 @@ func (b *bridge) withdrawRecorded(w *pendingWithdrawal) {
 	if p := w.p; p.outcome != "" && p.answer == nil && !b.awaitsWithdrawal(p) {
 		b.answerStop(p, p.outcome, p.withdrawn, nil)
 	}
-	// The client of a marked line posts its withdrawal itself; claude-envoy 7.3.0 keeps none.
-	var unmarked []JournalRecord
-	for _, l := range w.lines {
-		if !l.d.receipts {
-			unmarked = append(unmarked, JournalRecord{Kind: JournalWithdrawn, Message: l.send.message})
+	if w.expired {
+		// The client of a marked line posts its withdrawal itself; claude-envoy 7.3.0 keeps none.
+		var unmarked []JournalRecord
+		for _, l := range w.lines {
+			if !l.d.receipts {
+				unmarked = append(unmarked, JournalRecord{Kind: JournalWithdrawn, Message: l.send.message})
+			}
 		}
-	}
-	switch p := w.p; {
-	case w.expired:
 		b.replyWithdrawals(unmarked)
-	case p.answer == nil:
-		p.unnamed = append(p.unnamed, unmarked...)
 	}
 	b.startQueued()
 }

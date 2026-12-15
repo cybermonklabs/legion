@@ -142,6 +142,12 @@ const (
 	// Reason, the words of the stop's refusal. Every later line or card of that message is refused
 	// with them and never handed over. No record settles it, so every rewrite keeps it.
 	JournalWithdrawn JournalKind = "withdrawn"
+	// JournalReleased undoes, for the attempt ID and UUID, what a stop that did not take recorded
+	// before it: with Message, the withdrawal of that Send, whose line goes back to the queue, and
+	// in every case the stop's intent for the attempt (JournalStopTarget). Reason is the stop's
+	// words. A bridge that knows no such record keeps the withdrawal and the intent, as after a
+	// crash before the record is durable. No record settles it, so every rewrite keeps it.
+	JournalReleased JournalKind = "released"
 	// JournalStopTarget is a frame a stop targeted: one the bridge had handed over that Claude Code
 	// held no final state of at the stop's interrupt, started or not. ID, UUID, Message (empty for
 	// an agent's message) and Reason, the stop's words. The interrupt may abort the frame's turn
@@ -251,6 +257,11 @@ func checkJournalRecord(r JournalRecord) error {
 	case JournalWithdrawn:
 		if r.ID == "" || r.Message == "" {
 			return errors.New("a withdrawn record needs its delivery id and Dispatch message")
+		}
+		return nil
+	case JournalReleased:
+		if r.ID == "" {
+			return errors.New("a released record needs its delivery id")
 		}
 		return nil
 	case JournalHandover, JournalHeld, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck, JournalStopTarget:
@@ -590,11 +601,11 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // keptJournal is entries less every record of a delivery settled for good and every response
 // record recovery does not read, or all of them where holds fails. A delivery is settled for good
 // where a read of the transcript found its row, a decided record says taken or not_taken, or a
-// withdrawn record names its message, and no receipt answer it owes waits (receiptsOwed); the
-// withdrawn record itself stays. Of the response records, each unsettled handover keeps the first
-// one of the capture it names after it, which is all that recovery reads of them
-// (ResponseSince); the start of each capture an unsettled handover names, and the newest start,
-// stay.
+// withdrawn record names its message that no later released record gives back, and no receipt
+// answer it owes waits (receiptsOwed); the withdrawn and released records themselves stay. Of the
+// response records, each unsettled handover keeps the first one of the capture it names after it,
+// which is all that recovery reads of them (ResponseSince); the start of each capture an unsettled
+// handover names, and the newest start, stay.
 func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, error) {
 	if holds == nil {
 		return entries, nil
@@ -624,6 +635,10 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			}
 		case JournalWithdrawn:
 			withdrawn[r.Message] = true
+		case JournalReleased:
+			if r.Message != "" {
+				delete(withdrawn, r.Message)
+			}
 		}
 	}
 	settled := make(map[JournalAttempt]bool, len(order))
@@ -666,7 +681,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			if !withdrawn[r.Message] && !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}] {
 				kept = append(kept, entry)
 			}
-		case JournalWithdrawn:
+		case JournalWithdrawn, JournalReleased:
 			kept = append(kept, entry)
 		default:
 			if slices.ContainsFunc(r.attempts(), func(a JournalAttempt) bool { return !settled[a] }) {
