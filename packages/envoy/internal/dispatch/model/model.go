@@ -2211,6 +2211,65 @@ type CheckResultRetractedEventPayload struct {
 	Reason       string `json:"reason"`
 }
 
+// CheckStateChangedEventType is the event Dispatch appends on a check's issue each time the state
+// of one of its `before_merge` checks at an open head, or at a head an open pull request has left,
+// changes.
+const CheckStateChangedEventType = "check.state_changed"
+
+// CheckStatesActor writes every check.state_changed: a system actor, since the state is what
+// Dispatch computed from the results, not something a person or a session wrote. Broker.Notify is
+// false for a system actor, so the event reaches no inbox; the outbox still publishes it.
+var CheckStatesActor = Actor{Kind: "system", ID: "dispatch-check-states"}
+
+// CheckStateChangedEventPayload is the payload of check.state_changed, appended on the check's
+// issue: the state of one before_merge check at one head, as passStandsOf computed it. The head is
+// open, or one an open pull request has left (a former head): PullRequests names the open pull
+// requests at the head, or that were at it.
+// Check, CheckVersion and State are nil in the set form: the event that tells a head's set of
+// checks when no check's own event tells it (a head with no check, a check removed).
+// CheckArtifactID is nil where the issue has no Verification document.
+type CheckStateChangedEventPayload struct {
+	Issue           string   `json:"issue"`
+	CheckArtifactID *string  `json:"check_artifact_id"`
+	Repo            string   `json:"repo"`
+	Head            string   `json:"head"`
+	PullRequests    []int    `json:"pull_requests"`
+	Checks          []string `json:"checks"`
+	Check           *string  `json:"check"`
+	CheckVersion    *int     `json:"check_version"`
+	State           *string  `json:"state" enum:"yes,no,unknown"`
+	Reason          string   `json:"reason" enum:",fail,no_result,pass_and_fail,read_failed"`
+	Roles           []string `json:"roles"`
+	Results         []string `json:"results"`
+	// CICase is the `ci.case` of a check CI proves at this head ("not_completed" while its run
+	// goes on), "" for every other check: a case where the job ended
+	// (contracts.CheckCICaseJobRecorded, or a conclusion cievidence.Conclusion.Ended takes) or one
+	// of contracts.CheckCICasesNotEnded, the list @legion/contracts' schema closes `ci_case` to. A
+	// struct tag cannot name a constant, so the tag spells the list out, and
+	// TestTheCICaseTagIsContractsList holds it to CHECK_CI_CASES_ENDED of packages/contracts and
+	// contracts.CheckCICasesNotEnded, in their order.
+	CICase string `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started"`
+	// Serial counts the issue's check.state_changed events: 1, 2, 3 and on, one counter for the
+	// issue across all its heads.
+	Serial int64 `json:"serial"`
+}
+
+// MarshalJSON writes each list a writer left nil as [], never null: every reader of the event
+// reads its lists as arrays, and @legion/contracts' schema refuses null for any of them.
+func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
+	type encoded CheckStateChangedEventPayload
+	shape := encoded(payload)
+	if shape.PullRequests == nil {
+		shape.PullRequests = []int{}
+	}
+	for _, list := range []*[]string{&shape.Checks, &shape.Roles, &shape.Results} {
+		if *list == nil {
+			*list = []string{}
+		}
+	}
+	return json.Marshal(shape)
+}
+
 // RoleUndeliveredEventType is the event Dispatch's outbox appends on an event's own owner when its
 // copy for a role reached no session: every copy the outbox kept for the role on the role's kept
 // lane ended its hour with no session holding the role (RoleUndeliveredExpired), or Envoy no longer
@@ -2322,12 +2381,80 @@ type TextAsk struct {
 // under, the value the block holds, as its opening line writes it with no escape and no quotes
 // (pmdoc.TypedBlockAttributes), and the kind the block schema declares that attribute
 // (pmdoc.BlockAttributeSchema.Kind). A reader follows a block[] attribute's value as the block
-// references it holds and reads every other kind as text, rather than taking a value for a
+// references it holds, reads a minutes attribute's value as the whole number of minutes its JSON
+// number holds (MarshalJSON), and reads every other kind as text, rather than taking a value for a
 // pointer because it reads like one: a check's run may quote a dispatch:// URL.
 type BlockAttributeValue struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
 	Kind  string `json:"kind"`
+	// Minutes is a minutes attribute's whole number of minutes as plain base-10 digits, the count
+	// pmdoc read from the value (pmdoc.TypedBlockAttributes, pmdoc.VersionSource), which MarshalJSON
+	// writes as the JSON number in Value's place. It is "" for every other kind, and for a value
+	// UnmarshalJSON read, which holds the number as Value's text.
+	Minutes string `json:"-"`
+}
+
+// blockAttributeWire is the JSON of a BlockAttributeValue, its value held raw: a JSON number for a
+// minutes attribute and a JSON string for every other kind.
+type blockAttributeWire struct {
+	Name  string          `json:"name"`
+	Value json.RawMessage `json:"value"`
+	Kind  string          `json:"kind"`
+}
+
+// MarshalJSON writes the count a minutes attribute's producer read (Minutes) as the JSON number of
+// its value, so each route that lists a block's attributes gives the estimate as a number, and
+// every other value as the JSON string Value holds, as the fields say.
+func (v BlockAttributeValue) MarshalJSON() ([]byte, error) {
+	if v.Minutes == "" {
+		type fields BlockAttributeValue
+		return json.Marshal(fields(v))
+	}
+	return json.Marshal(blockAttributeWire{Name: v.Name, Value: json.RawMessage(v.Minutes), Kind: v.Kind})
+}
+
+// UnmarshalJSON reads what MarshalJSON writes: a value that is a JSON number is held as the text
+// of that number, so a Go reader of a route that lists a block's attributes holds a minutes value
+// as the decimal text of the number the route served. An absent value or a null is held as "".
+func (v *BlockAttributeValue) UnmarshalJSON(data []byte) error {
+	var wire blockAttributeWire
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	var text string
+	if len(wire.Value) > 0 {
+		if err := json.Unmarshal(wire.Value, &text); err != nil {
+			var number json.Number
+			if json.Unmarshal(wire.Value, &number) != nil {
+				return fmt.Errorf("attribute %q holds %s, which is neither a JSON string nor a JSON number", wire.Name, wire.Value)
+			}
+			text = number.String()
+		}
+	}
+	*v = BlockAttributeValue{Name: wire.Name, Value: text, Kind: wire.Kind}
+	return nil
+}
+
+// JSONSchemaBytes is the schema the OpenAPI emitter writes for this type, which jsonschema-go asks
+// a type that describes itself for (its RawExposer): MarshalJSON, not the fields, decides the JSON
+// type of the value. The bytes are built per call, since the emitter writes on the schema it takes.
+func (BlockAttributeValue) JSONSchemaBytes() ([]byte, error) {
+	return json.Marshal(map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"name": map[string]any{"type": "string"},
+			"value": map[string]any{
+				"type": []any{"string", "integer"},
+				"description": "the value as the block's opening line writes it, unescaped and unquoted, " +
+					"as a JSON string; a minutes attribute's value is the whole number of minutes it holds, " +
+					"as a JSON number",
+			},
+			"kind": map[string]any{"type": "string"},
+		},
+		"required":             []any{"name", "value", "kind"},
+		"additionalProperties": false,
+	})
 }
 
 // BlockTable is a table block's rows in child order, the header row first, as GET
@@ -4339,14 +4466,18 @@ type MessageWithdrawnEventPayload struct {
 // /api/v2/issues/{key}/handoffs lists it as each row's handoff (api.handoffV2), and POST
 // /api/v2/issues/{key}/handoffs answers it. Phase is a lowercase slug (Legion writes plan,
 // implement, test and review), Version counts from 1 within the issue and phase, and Author is the
-// session that wrote it.
+// session that wrote it. CheckStatesSerial is the serial of the issue's newest
+// check.state_changed event (CheckStateChangedEventPayload.Serial) before a test handoff's
+// handoff.recorded, which the handoff's write stores (api.recordHandoff, handoffs.check_states_serial);
+// every other phase, and a handoff written before the column, holds none and omits it.
 type HandoffSummary struct {
-	ID        string    `json:"id"`
-	IssueKey  string    `json:"issue_key"`
-	Phase     string    `json:"phase"`
-	Version   int       `json:"version"`
-	Author    Actor     `json:"author"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                string    `json:"id"`
+	IssueKey          string    `json:"issue_key"`
+	Phase             string    `json:"phase"`
+	Version           int       `json:"version"`
+	Author            Actor     `json:"author"`
+	CreatedAt         time.Time `json:"created_at"`
+	CheckStatesSerial *int64    `json:"check_states_serial,omitempty"`
 }
 
 // Handoff is one phase handoff with its body: Body is the exact text the session sent, one JSON
@@ -4446,7 +4577,8 @@ type StepTask struct {
 }
 
 // PlannedStep is one step a plan gives a task, as the steps read answers it: its place in the task,
-// from 1, the plan's word for it (a role or `role:key`), and where it stands in the run of the
+// from 1, the plan's word for it (a role or `role:key`, each step of a word that joins steps with
+// `+` at a place of its own with its own word), and where it stands in the run of the
 // issue the plan is of, read from that run's records alone: `not started` where none of them is a
 // run of the step, `running` while the newest such run has no end, and that run's result
 // (`passed`, `failed` or `stopped`) once it has one. The enum tag is contracts'
@@ -4472,7 +4604,8 @@ type IssueSteps struct {
 
 // PlanTask is one task of a plan: its id, a slug unique in the plan (`default` for the one task of
 // an issue whose owner gave no plan, or whose experiment's group takes none from its owner), its
-// steps in order, each a role or `role:key`, and the tasks of the plan it needs, each by its id, []
+// steps in order, each a role or `role:key` or such steps joined by `+`, which run together
+// (`tester+reviewer`), and the tasks of the plan it needs, each by its id, []
 // for a task that needs none and null where the write that recorded the plan carried no needs. It
 // has the fields of workflowstore.PlanTask, which the route converts it from.
 type PlanTask struct {

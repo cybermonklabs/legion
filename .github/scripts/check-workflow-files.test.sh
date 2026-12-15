@@ -79,6 +79,49 @@ check "names GitHub's cap and what it does to the run" \
   "$(contains "$out" 'is 500,001 bytes, above GitHub.s own cap of 500,000 bytes (500 KB): GitHub starts no run at all')"
 check "reports it once, not twice" "$(is "$(errors "$out")" 1)"
 
+echo "case: the size limit's boundary: a file of exactly 64,000 bytes passes, one of 64,001 is refused"
+root=$(fixture size-at-limit)
+workflow "$root/.github/workflows/ci.yaml"
+pad_to "$root/.github/workflows/ci.yaml" 64000
+run_check "$root"
+check "the file is 64,000 bytes" "$(is "$(wc -c < "$root/.github/workflows/ci.yaml")" 64000)"
+check "64,000 bytes: exits 0" "$(is "$status" 0)"
+root=$(fixture size-over-limit)
+workflow "$root/.github/workflows/ci.yaml"
+pad_to "$root/.github/workflows/ci.yaml" 64001
+run_check "$root"
+check "64,001 bytes: exits 1" "$(is "$status" 1)"
+check "names the limit and GitHub's cap" \
+  "$(contains "$out" 'is 64,001 bytes, above this check.s limit of 64,000 bytes. GitHub starts no run at all for a workflow file above its own cap of 500,000 bytes')"
+check "reports it once" "$(is "$(errors "$out")" 1)"
+
+# calls_fixture <name> <count>: a workflow, calls.yaml, with one job for each of <count> reusable
+# workflows of this repository, r1.yaml to r<count>.yaml, which it calls. Echoes the fixture root.
+calls_fixture() {
+  local root n
+  root=$(fixture "$1")
+  {
+    printf 'name: Calls\non: push\njobs:\n'
+    for n in $(seq 1 "$2"); do
+      reusable "$root/.github/workflows/r$n.yaml"
+      printf '  call-%s:\n    uses: ./.github/workflows/r%s.yaml\n' "$n" "$n"
+    done
+  } > "$root/.github/workflows/calls.yaml"
+  echo "$root"
+}
+
+echo "case: the call limit's boundary: 45 unique reusable workflows pass, 46 are refused"
+root=$(calls_fixture calls-at-limit 45)
+run_check "$root"
+check "45 calls: exits 0" "$(is "$status" 0)"
+check "and says the limit it held" "$(contains "$out" 'call at most 45 unique reusable workflows')"
+root=$(calls_fixture calls-over-limit 46)
+run_check "$root"
+check "46 calls: exits 1" "$(is "$status" 1)"
+check "names the count, the limit and GitHub's cap" \
+  "$(contains "$out" 'calls.yaml calls 46 unique reusable workflows, above this check.s limit of 45: .*GitHub allows 50 from a single workflow file')"
+check "reports it once" "$(is "$(errors "$out")" 1)"
+
 echo "case: a workflow file holding one key twice"
 root=$(fixture repeated-key)
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
@@ -477,7 +520,7 @@ jobs:
     steps:
       - run: echo changes
   private-names:
-    name: \${{ $2 && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || ${4:-}'private-names (not run)' }}
+    name: \${{ $2 && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
     if: $3
     runs-on: ubuntu-latest
     steps:
@@ -521,16 +564,56 @@ for drift in widened merge-group-only; do
   check "refuses that one and nothing else" "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 done
 
-echo "case: staging has a separate name without exposing a skipped required check"
-root=$(fixture merge-group-check-staging)
-staging_if="github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true'"
-merge_group_file "$root" "$merge_group_if" "$merge_group_job_if || ($staging_if)" "$staging_if && 'private-names (dispatch)' || "
+echo "case: a required check's name of four arms, beside the if: of its three conditions"
+# ci.yaml's private-names job runs on a merge group's first attempt, on the scheduled run and on
+# the merge bot's dispatch, named for each: rule 9 reads any number of conditioned arms, and the
+# three-arm form above still passes.
+dispatch_if="(github.event_name == 'workflow_dispatch' && github.run_attempt == '1')"
+four_arm_if="($merge_group_if) || github.event_name == 'schedule' || $dispatch_if"
+four_arm_file() {
+  cat > "$1/.github/workflows/ci.yaml" <<YAML
+name: CI
+on: [pull_request, merge_group, workflow_dispatch]
+jobs:
+  lint:
+    if: \${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo changes
+  private-names:
+    name: \${{ $merge_group_if && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || $2 && 'private-names (dispatch)' || 'private-names (not run)' }}
+    if: $3
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo names
+YAML
+}
+root=$(fixture merge-group-check-four-arms)
+four_arm_file "$root" "$dispatch_if" "$four_arm_if"
 run_check "$root"
-check "the staging arm passes" "$(is "$status" 0)"
-root=$(fixture merge-group-check-staging-skipped)
-merge_group_file "$root" "$merge_group_if" "$merge_group_job_if" "$staging_if && 'private-names (dispatch)' || "
+check "four arms beside the if: of their three conditions: exits 0" "$(is "$status" 0)"
+for drift in three-arm-if other-order; do
+  case $drift in
+    three-arm-if) drift_if=$merge_group_job_if label="an if: without the fourth arm's condition" ;;
+    other-order) drift_if="($merge_group_if) || $dispatch_if || github.event_name == 'schedule'" label="an if: of the conditions in another order" ;;
+  esac
+  root=$(fixture "merge-group-check-four-arms-$drift")
+  four_arm_file "$root" "$dispatch_if" "$drift_if"
+  run_check "$root"
+  check "$label: exits 1" "$(is "$status" 1)"
+  check "$label: names every arm, the if: and the one it must be" \
+    "$(has_text "$out" ".github/workflows/ci.yaml: job 'private-names' is named private-names, a check main's ruleset requires, where \`$merge_group_if\` holds, and private-names (schedule) where \`github.event_name == 'schedule'\` holds, and private-names (dispatch) where \`$dispatch_if\` holds, and runs where \`$drift_if\` holds. GitHub evaluates the name only where the job runs, so its \`if:\` must be \`$four_arm_if\`")"
+  check "$label: refuses that one and nothing else" "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows$')"
+done
+# A required check's name in an arm between the first and the last is still a form the rule
+# cannot read.
+root=$(fixture merge-group-check-middle-arm)
+four_arm_file "$root" "$dispatch_if" "$four_arm_if"
+replace_text() { local file=$1 text; text=$(<"$file"); printf '%s\n' "${text/"$2"/"$3"}" > "$file"; }
+replace_text "$root/.github/workflows/ci.yaml" "'private-names (dispatch)'" "'private-names'"
 run_check "$root"
-check "a skipped staging arm is refused" "$(is "$status" 1)"
+check "the check's name in a middle arm: exits 1" "$(is "$status" 1)"
+check "names the form it cannot read" "$(contains "$out" "in a form this rule does not read")"
 
 echo "case: a job of another workflow that can carry the private-names name"
 posting_file() {
@@ -662,20 +745,19 @@ check "names the file and says it is not valid YAML" \
 check "and that rule 11 could not read it" "$(has_text "$out" "rule 11 cannot read its text for an expression")"
 
 # The shared loader refuses what the runner's own action reader refuses (a repeated key, a merge
-# key written as an alias). The router rules read an action only where ci.yaml holds the router
-# job, so the fixture's workflow does, and fails on its own.
+# key written as an alias). The fixture holds a ci.yaml and a ci-caches.yaml, as the repository
+# does, so the rules over ci.yaml run too; its ci.yaml fails on its own (a push condition).
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: CI
 on: pull_request
 jobs:
-  changes:
+  build:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
-      - run: echo changes
+      - run: echo build
 YAML
 printf 'name: Caches\non: push\njobs: {}\n' > "$root/.github/workflows/ci-caches.yaml"
-ln -s "$script_dir/ci-ok-classes.jq" "$root/.github/scripts/ci-ok-classes.jq"
 
 echo "case: an action that repeats a key, or writes a merge key as an alias, is refused as that action"
 for fault in repeated-key aliased-merge-key; do

@@ -478,6 +478,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			l.kept = &kept
 		}
 	}
+	// A review role the deployment or the issue's plan defines starts only in a kept pod whose
+	// role-init prepares the recorded review commits for it (reviewRoleAwaitsCommits). Such a
+	// launch is refused, before anything of the pod is touched, until the pod's update round
+	// replaces it.
+	if !replace {
+		if err := r.reviewRoleAwaitsCommits(l, s, pod); err != nil {
+			return runtime.Locator{}, err
+		}
+	}
 	if !replace && covered {
 		if _, moved := r.movedSessionStore(pod); moved {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
@@ -1051,6 +1060,29 @@ func (r *Runtime) dispatchAwaitsPodRound(trades bool) bool {
 // (Options.ListenerBroker), and the pod carries no identity the exchange trades.
 func (r *Runtime) listenerAwaitsPodRound(trades bool) bool {
 	return r.listenerBroker && !trades
+}
+
+// reviewRoleAwaitsCommits refuses l, the launch of a review role the deployment or the issue's plan
+// defines that keeps pod, the live pod of s, where s's template records a maker below the
+// ReviewRoles capability (Contracts.ReviewRolesGap): that pod's role-init prepares the recorded
+// review commits, and tells LEGION_REVIEW_GIT, only for the built-in reviewer, so the role would
+// start without them. The refusal is runtime.AwaitingPodRound naming the pod by the locator this
+// launch's process in it would have had (locatorFor), with the rule's one reason: the supervisor
+// waits for the pod's update round, charging nothing, and the round, which the daemon's sweep opens
+// for the claim's role (internal/daemon's groupDrift), replaces the pod. The built-in reviewer and
+// every role that is no review role are never refused here, nor is a pod at or above the capability.
+func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod) error {
+	if !l.reviewRole() {
+		return nil
+	}
+	reason, below := r.contracts.ReviewRolesGap(templateContract(s.Spec.PodTemplate.Metadata.Annotations), l.spec.Role)
+	if !below {
+		return nil
+	}
+	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
+		Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
+		Reason: fmt.Sprintf("%s. Pod %s lacks this capability. Its update round replaces the pod", reason.Text, l.name),
+	})
 }
 
 // resumeDirectoryUnknown refuses an Oh My Pi resume, by file or by id, into the live pod s holds,
@@ -2062,9 +2094,10 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 }
 
 // builtSlotBundle reads each slot's App on the issue, including a plan role's type-selected App.
-// A plan agent with no running holder uses its first step. An undefined holder falls back to that
-// first step, then the slot's own role, except that the launching claim's own slot must refuse
-// its undefined role. Other plan reads and mint errors refuse the build without a fallback.
+// Without a running holder, a plan slot uses its own role from Store.PlanAgents: its stored
+// claim's role, or before that claim exists its first current step's role. An undefined holder
+// falls back to that own role, then the slot's name, except that the launching claim's own slot
+// must refuse its undefined role. Other plan-read and mint errors refuse the build.
 func (r *Runtime) builtSlotBundle(ctx context.Context, memo *appauth.Bundles, l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) (ghconfig.Bundle, error) {
 	slot := slotOf(role)
 	first, planned := l.agentRoles[slot]
