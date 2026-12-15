@@ -237,9 +237,10 @@ def enterMovedBack (st : Stepping) (t : Task) (movedBack : Bool) (carried : Hand
     report := carried, reason }
   st := tellEnded st ended
   if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && !st.s.pullRequest.mergedIntoIssueBase then
-    st := (emit st { (default : Effect) with
+    let effect : Effect := { (default : Effect) with
       kind := EffectTellCloseHolds
-      merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }).2
+      merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }
+    st := (emit st effect).2
   return st
 
 def moveOnMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) :
