@@ -64,10 +64,11 @@ jobs:
       matrix:
         leg: [1, 2, 3, 4, 5]
     # The unit step's -timeout must fire before the runner cancels the job, so a hung test prints
-    # the dump that names it: about 2 minutes of setup, then the unit step's own timeout-minutes of
-    # 30 (its comment below says why 30), then the connections report's own 1, and the CPU
-    # record's 3 (its start's 1 and its report's 2), then the round-trip probe's 7 (5+2), within 45.
-    timeout-minutes: 45
+    # the dump that names it: about 2 minutes of setup, then leg 3's Bun install's own 5 and its
+    # bun install's own 2, then the unit step's own timeout-minutes of 30 (its comment below says
+    # why 30), then the connections report's own 1, and the CPU record's 3 (its start's 1 and its
+    # report's 2), then the round-trip probe's 7 (5+2), within 52.
+    timeout-minutes: 52
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -86,7 +87,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 52 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -148,6 +149,15 @@ jobs:
         uses: ./.github/actions/install-model-tools
         with:
           java: 'false'
+      # cmd/dispatch remains in native leg 3, and its merge bot runtime proof runs the real
+      # dispatch command (packages/envoy-client/bin/dispatch.ts) under the pinned Bun.
+      # why: .github/ci-notes/ci-job-envoy-go.md#why-leg-3-installs-bun-and-the-workspace
+      - if: matrix.leg == 3
+        timeout-minutes: 5
+        uses: ./.github/actions/setup-bun
+      - if: matrix.leg == 3
+        timeout-minutes: 2
+        run: bun install --frozen-lockfile --ignore-scripts
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
