@@ -24,6 +24,7 @@ go_test(
         "activity_test.go",
         "blocked_controller_test.go",
         "episodes_test.go",
+        "notice_turn_close_test.go",
         "notices_test.go",
         "obligations_test.go",
         "relaunch_id_test.go",
