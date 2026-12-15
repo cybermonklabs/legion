@@ -47,7 +47,27 @@ function recordedHeaders(headers: Headers): Record<string, string> {
 const now = () => performance.timeOrigin + performance.now();
 let seq = 0;
 
-const server = Bun.serve({
+/** Serves `options`, waiting for the port while the cell before this one still holds it: its
+ *  proxy has exited by the time this one starts, but the kernel can hold its listening socket a
+ *  moment longer, and every cell of a run uses the one port. */
+function serveWhenTheCellBeforeLetsGo(options: Bun.ServeOptions): Bun.Server {
+  const until = Date.now() + 30_000;
+  for (;;) {
+    try {
+      return Bun.serve(options);
+    } catch (error) {
+      const held =
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "EADDRINUSE";
+      if (!held || Date.now() >= until) throw error;
+      Bun.sleepSync(200);
+    }
+  }
+}
+
+const server = serveWhenTheCellBeforeLetsGo({
   hostname: "127.0.0.1",
   idleTimeout: 0,
   port,
