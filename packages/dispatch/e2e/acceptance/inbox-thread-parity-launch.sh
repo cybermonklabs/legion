@@ -10,9 +10,10 @@
 #     [--deadline <seconds>]
 #   packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --gather <dir>
 #
-# Each of the first two forms refuses to run unless the fixed input file as --ref holds it has
-# the sha256 --expect-sha256 names, so a launch runs the file that was posted before it, and
-# unless this checkout's judge and seeded-delay rule are --ref's.
+# Every form refuses to run unless this checkout's sources that decide the verdict (the judge,
+# the comparator and what it imports, the seeded-delay rule and the fixed input file) are the
+# launch's ref's. The first two also refuse unless the fixed input file as --ref holds it has the
+# sha256 --expect-sha256 names, so a launch runs the file that was posted before it.
 # The first form writes, and prints, the positive control's seed and the indices of the pairs it
 # chooses to delay, of the fixed input file's positive-control pair count.
 # The second writes <dir>/launch.json, with the fixed input file, and <dir>/chosen.json, then
@@ -42,9 +43,25 @@ usage() {
   exit 64
 }
 
+verdict_sources=(
+  "packages/dispatch/$judge"
+  packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
+  packages/dispatch/e2e/acceptance/inbox-thread-parity-stages.ts
+  packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.json
+  packages/dispatch/e2e/inbox-thread-pair-observations.ts
+  packages/dispatch/web/src/lib/seeded-delay.ts
+)
+same_sources() {
+  git -C "$dispatch/../.." diff --quiet "$1" -- "${verdict_sources[@]}" || {
+    echo "inbox-thread-parity-launch: this checkout's verdict sources are not $1's: ${verdict_sources[*]}" >&2
+    exit 64
+  }
+}
+
 gather() {
   local dir=$1 id
   id=$(jq -er .id "$dir/launch.json") || exit 2
+  same_sources "$(jq -er .ref "$dir/launch.json")"
   mkdir -p "$dir/blocks"
   gcloud storage cp -r "gs://theorem-build-io/out/legion/scored/$id/*" "$dir/blocks/" || exit 2
   (cd "$dispatch" && bun "$judge" "$dir")
@@ -94,11 +111,7 @@ sha=$(sha256sum "$fixed" | cut -d' ' -f1)
   echo "inbox-thread-parity-launch: $ref's fixed input file has sha256 $sha, not the expected $expect" >&2
   exit 64
 }
-git -C "$dispatch" diff --quiet "$ref" -- "packages/dispatch/$judge" \
-  packages/dispatch/web/src/lib/seeded-delay.ts || {
-  echo "inbox-thread-parity-launch: this checkout's judge or seeded-delay rule is not $ref's" >&2
-  exit 64
-}
+same_sources "$ref"
 
 if $chosen_only; then
   (cd "$dispatch" && bun "$judge" --chosen --config "$fixed") >"$out" || exit 2

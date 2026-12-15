@@ -1267,7 +1267,6 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
             tab.evaluate(() => Number(Reflect.get(window, "__dispatchE2EDelays") ?? 0))
           )
         )) as [number, number];
-        updates.push(update);
         if (kind === "refresh")
           await paint.stages.run("retention/trace-stop", () => paint.stopTrace(), 45_000, true);
         const after = await recordConversationStage(
@@ -1286,21 +1285,20 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         stages.push(after.stage);
         // What the selected page drew after the update, where it is not the frozen oracle's, is
         // the pair's content result: the row records it and goes on, so the judge reads it apart
-        // from a crash or a missing paint (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
+        // from a crash (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6). The
+        // pair enters the record only once its stage was read: a crash before then, or an
+        // oracle read with nothing to compare, leaves it out, so it counts as no usable answer.
         if (!after.agreed) {
           const drawn = stageContentDifferences(
             after.stage,
             "alice",
             seed.aliases[view.thread.id] ?? view.thread.id
           );
-          // A disagreement with no drawn difference is the oracle's own read failing, so the pair
-          // has no usable answer and leaves the record.
-          if (drawn.length === 0) {
-            updates.pop();
+          if (drawn.length === 0)
             throw new Error(`${after.stage.key}: the frozen oracle's read failed`);
-          }
           update.mismatch = drawn;
         }
+        updates.push(update);
         windows.push(await frozenConversationWindow(context, seed.aliases));
       }
       expect(await conversationInteraction(page)).toEqual(before);

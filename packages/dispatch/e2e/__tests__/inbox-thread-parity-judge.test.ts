@@ -23,6 +23,7 @@ import {
   PAIRING_KEYS,
   type Pairing,
   type PairingKey,
+  type PairSummary,
   type ParityLaunchConfig,
   pairingKey,
   planJob,
@@ -527,14 +528,14 @@ describe("the two-build judge", () => {
   test("counts each unavailable candidate/base pair as later and keeps it in the report", () => {
     const { launch, blocks } = launchOf(healthy);
     markUnavailable(blocks, "candidate", "ab", ["issue-comment/add"], 13);
-    markUnavailable(blocks, "candidate", "aa", [REFRESH], 20);
+    markUnavailable(blocks, "candidate", "aa", [REFRESH], 13);
     const report = judgeLaunch(launch, blocks, BUILDS);
     const entry = judged(report, "candidate", "issue-comment/add");
     expect(entry.pairings.ab).toMatchObject({ later: 4, unavailable: 13 });
     // 4 + 13 of 270 later against 4: a candidate that never paints cannot drop out.
     expect(entry.p).toBeCloseTo(0.003080252119910532, 12);
-    expect(judged(report, "candidate", REFRESH).pairings.aa?.unavailable).toBe(20);
-    expect(report.unavailable).toHaveLength(33);
+    expect(judged(report, "candidate", REFRESH).pairings.aa?.unavailable).toBe(13);
+    expect(report.unavailable).toHaveLength(26);
     expect(report.unavailable[0].reasons).toEqual(["the run recorded no pair"]);
     expect(report.verdict).toBe("pass");
   });
@@ -605,6 +606,40 @@ describe("the two-build judge", () => {
     expect(report.reasons[0]).toBe(
       "base/base issue-comment/edit: 1 of its pairs drew different content, a fault of the harness"
     );
+    expect(report.noPassCauses).toEqual([report.reasons[0]]);
+    expect(report.failCauses).toEqual([
+      "issue-comment/edit: the candidate drew content unlike its partner's in 1 candidate/base and 0 candidate/candidate pairs",
+      expect.stringContaining(
+        "issue-comment/add: the candidate paints later than the base beyond chance"
+      ),
+    ]);
+  });
+
+  test("names a candidate's content failure in the report when a missing build record makes the run no pass", () => {
+    const { launch, blocks } = launchOf(healthy);
+    markMismatched(blocks, "candidate", "ab", "issue-comment/edit", 1);
+    const report = judgeLaunch(launch, blocks, []);
+    const content =
+      "issue-comment/edit: the candidate drew content unlike its partner's in 1 candidate/base and 0 candidate/candidate pairs";
+    expect(report.verdict).toBe("no pass");
+    expect(report.noPassCauses).toEqual(["Job 1 recorded no builds"]);
+    expect(report.failCauses).toEqual([content]);
+    expect(judgeMarkdown(report)).toContain(`Fail causes found:\n- ${content}\n`);
+  });
+
+  test("names a control's no-pass cause in the report when a candidate's content failure decides the verdict", () => {
+    const { launch, blocks } = launchOf((arm, pairing, kind, first) =>
+      arm === "delay-control" && kind === WITHDRAWAL ? {} : healthy(arm, pairing, kind, first)
+    );
+    markMismatched(blocks, "candidate", "ab", "issue-comment/edit", 1);
+    const report = judgeLaunch(launch, blocks, BUILDS);
+    const control = `the full-frame delay control did not fail ${WITHDRAWAL}`;
+    expect(report.verdict).toBe("fail");
+    expect(report.noPassCauses).toEqual([control]);
+    expect(report.failCauses).toEqual([
+      "issue-comment/edit: the candidate drew content unlike its partner's in 1 candidate/base and 0 candidate/candidate pairs",
+    ]);
+    expect(judgeMarkdown(report)).toContain(`No-pass causes found:\n- ${control}\n`);
   });
 
   for (const kind of ["issue-comment/edit", REFRESH])
@@ -671,10 +706,24 @@ describe("the two-build judge", () => {
     ]);
   });
 
-  test("caps no candidate/candidate pairs, which decide nothing", () => {
-    const { launch, blocks } = launchOf(healthy);
-    markUnavailable(blocks, "candidate", "aa", config.kinds, 30);
-    expect(judgeLaunch(launch, blocks, BUILDS).verdict).toBe("pass");
+  test("caps candidate/candidate pairs as every pairing's, though they decide nothing", () => {
+    const within = launchOf(healthy);
+    markUnavailable(within.blocks, "candidate", "aa", ["agent/add"], 13);
+    expect(judgeLaunch(within.launch, within.blocks, BUILDS).verdict).toBe("pass");
+    const over = launchOf(healthy);
+    markUnavailable(over.blocks, "candidate", "aa", ["agent/add"], 14);
+    const kind = judgeLaunch(over.launch, over.blocks, BUILDS);
+    expect(kind.verdict).toBe("no pass");
+    expect(kind.reasons).toEqual([
+      "candidate/candidate agent/add: 14 of 270 pairs unavailable, more than 5%",
+    ]);
+    const run = launchOf(healthy);
+    markUnavailable(run.blocks, "candidate", "aa", config.kinds, 6);
+    const pairing = judgeLaunch(run.launch, run.blocks, BUILDS);
+    expect(pairing.verdict).toBe("no pass");
+    expect(pairing.reasons).toEqual([
+      `candidate/candidate: ${6 * config.kinds.length} of ${270 * config.kinds.length} pairs unavailable, more than 2%`,
+    ]);
   });
 
   test("counts a missing block's runs as unavailable", () => {
@@ -763,7 +812,7 @@ describe("the two-build judge", () => {
 
   /** The seeded launch with the first `other` chosen pairs painting in the base's frame and the
    *  next `far` two frames later; every other chosen pair paints exactly one frame later. */
-  const offLag = (other: number, far: number) => {
+  const offLagLaunch = (other: number, far: number) => {
     const launched = seededLaunch(isChosen);
     const off = new Map(
       chosen.slice(0, other + far).map((index, at) => [index, at < other ? 2 : 4])
@@ -773,6 +822,10 @@ describe("the two-build judge", () => {
         for (const pair of pairs)
           if (pair.kind === REFRESH && pair.frames !== null && off.has(pair.index ?? -1))
             pair.frames.selected = off.get(pair.index ?? -1) ?? pair.frames.selected;
+    return launched;
+  };
+  const offLag = (other: number, far: number) => {
+    const launched = offLagLaunch(other, far);
     return judgeLaunch(launched.launch, launched.blocks, BUILDS);
   };
 
@@ -788,6 +841,32 @@ describe("the two-build judge", () => {
     expect(under.reasons).toEqual([
       "the positive control's hook did not produce the claimed lag: 33 of 45 chosen pairs (0.733) painted exactly one frame later than the base, fewer than 0.75",
     ]);
+  });
+
+  test("counts toward the exact-lag share only chosen pairs with a usable answer and no content difference", () => {
+    for (const spoil of [
+      (pair: PairSummary) => {
+        pair.unavailable = [`${REFRESH}: the paint schedule check failed`];
+      },
+      (pair: PairSummary) => {
+        pair.mismatch = [`${REFRESH}: other turns`];
+      },
+    ]) {
+      const launched = offLagLaunch(6, 5);
+      const spoiled = launched.blocks
+        .filter(({ block }) => block.arm === "positive-control")
+        .flatMap(({ pairs }) => pairs)
+        .find((pair) => pair.kind === REFRESH && pair.index === chosen[11]);
+      if (spoiled === undefined) throw new Error("missing chosen pair");
+      expect(spoiled.frames).toEqual({ selected: 3, control: 2 });
+      spoil(spoiled);
+      const report = judgeLaunch(launched.launch, launched.blocks, BUILDS);
+      expect(report.seeded.exactLag).toBe(33);
+      expect(report.verdict).toBe("no pass");
+      expect(report.reasons).toEqual([
+        "the positive control's hook did not produce the claimed lag: 33 of 45 chosen pairs (0.733) painted exactly one frame later than the base, fewer than 0.75",
+      ]);
+    }
   });
 
   test("records the chosen pairs that painted two or more frames later as their own count, which decides nothing", () => {

@@ -264,20 +264,20 @@ A one-sided Fisher exact test compares the candidate/base count with the base/ba
 Holm's correction runs across the fixed list of update kinds at a family level of 0.05.
 The candidate fails a kind whose test Holm's correction rejects: its page paints that update later than an identical build does by chance.
 Candidate/candidate frames are counted and decide nothing.
-A pair with no usable answer (a crash, no paint, no record, or a failed delivery or paint check) is unavailable, and the report keeps it with its reason.
+A pair with no usable answer (a crash before its drawn state was read, no record, an oracle read with nothing to compare, a page that never painted though both drew the same content, or a failed delivery or paint check) is unavailable, and the report keeps it with its reason.
 In candidate/base an unavailable pair counts as later, so a candidate that never paints cannot drop out.
 In base/base it leaves the count, so it cannot raise the bar the candidate is tested against.
 In both controls it also leaves the count, so a control fails only on frames it drew later; a chosen pair of the positive control with no record still makes the run no pass.
-More than 2% unavailable pairs in a deciding pairing over the run, or more than 5% in one kind of it, makes the run no pass.
-A pair whose pages both painted but drew different content is judged on its content, not its frames.
+More than 2% unavailable pairs in any pairing over the run, or more than 5% in one kind of it, makes the run no pass, candidate/candidate included.
+A pair whose pages drew different content is judged on its content, not its frames, whether or not each page painted the change.
 Its content result is recorded with the pair: the thread before and after the change, a retired document against its oracle, and the name drawn for a renamed session.
 For refresh, withdrawal and rename, the retention proof's stage after each update writes where the selected page's drawn conversation differs from the frozen oracle into that pair's record as `mismatch` (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
-The row then goes on, and writes its record even when a later step fails, so the content result is never lost as a crash.
-A stage that disagrees only because the oracle's own read failed gives its pair no usable answer instead.
+A pair enters the record only once that stage was read, and the row writes its record even when a later step fails, so the content result is never lost as a crash.
+An oracle read that was refused, not admitted or failed holds nothing to compare the page with, so it gives its pair no usable answer instead.
+A renamed session's name is compared only where both pages' names were read.
 In base/base a pair whose content differs is a fault of the harness, and the run is no pass, before any other verdict.
 In candidate/base or candidate/candidate it fails the candidate for that kind, since matching the base's content is required, and content that varies between two copies of the candidate depends on timing.
 In a control it leaves the count, as an unavailable pair does, and it counts toward that control's caps.
-The deciding pairings are candidate/base, base/base and the two controls' pairings.
 The kind list, each pairing's pair count, the family level, both caps and the positive control's rate, seed and exact-lag share are fixed before the launch in `e2e/acceptance/inbox-thread-parity-launch.json`.
 The file holds 450 candidate/base, base/base and positive-control pairs, and 90 full-frame delay control and candidate/candidate pairs.
 A kind added after the counts are seen does not enter the correction.
@@ -291,9 +291,9 @@ The positive control is built to draw the refresh update one frame late in one p
 The launcher writes and prints the seed and the chosen pair indices before the Jobs start, so they can be posted.
 The hook counts each draw it holds in the page's `__dispatchE2EDelays`, and the harness records that count for every update.
 If the hook's own count shows a chosen pair it did not delay, a chosen pair with no record, or an unchosen pair it delayed, the run is no pass.
-If fewer than three quarters of the chosen pairs (the fixed `exactLagShare`, 0.75) paint exactly one frame later than their partner, the hook did not produce the claimed lag, and the run is no pass.
+If fewer than three quarters of all the chosen pairs (the fixed `exactLagShare`, 0.75) paint exactly one frame later than their partner with a usable answer and the same content, the hook did not produce the claimed lag, and the run is no pass.
 The report lists each chosen pair with the hook's count and its frame difference from the base, and the share of chosen pairs that painted exactly one frame later.
-It also counts the chosen pairs that painted two or more frames later; that count decides nothing (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461).
+It also counts the chosen pairs with a usable answer that painted two or more frames later; that count decides nothing (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461).
 If either control does not fail its kind, the run is no pass, and the pair count is not raised to get one.
 Each Job records each bundle's digest, the frozen base server's sha256, each hook's commit, sources and build settings, and which of the hook's marker strings each bundle holds.
 A candidate bundle holding a marker, a control bundle lacking its own, or Jobs that built different bundles make the run no pass.
@@ -534,7 +534,8 @@ LEGION_REMOTE_TEST=<legion-remote-test.sh> \
     --expect-sha256 <the fixed file's sha256> --jobs <n> --rounds <r> --out <new dir>
 ```
 
-Both refuse a fixed file at `<commit>` whose sha256 is not the expected one, and a checkout whose judge or seeded-delay rule is not `<commit>`'s.
+Both refuse a fixed file at `<commit>` whose sha256 is not the expected one.
+Every form, `--gather` included, refuses a checkout whose judge, comparator, seeded-delay rule or fixed file is not the launch's commit's, since each decides the verdict.
 The launch also writes the chosen pairs to `<dir>/chosen.json` and prints them before the Jobs start.
 Each pairing's pair count is the fixed file's, and half of each count must split into the Jobs times the rounds.
 The fixed plan runs as `--jobs 45 --rounds 1` where the class places 45 anti-affine pods without long waits, and as `--jobs 15 --rounds 3` otherwise.
@@ -548,7 +549,7 @@ The judge alone is:
 bun e2e/acceptance/inbox-thread-parity-judge.ts <launch-dir> [--out <dir>]
 ```
 
-It writes `judge.json` and `judge.md`: the verdict and its reasons, the fixed inputs and their sha256, per kind every pairing's counts, p, the Holm threshold and the verdict, each chosen pair of the positive control and their exact-lag share, and each Job's builds.
+It writes `judge.json` and `judge.md`: the verdict and its reasons, every no-pass and fail cause it found whichever decided the verdict, the fixed inputs and their sha256, per kind every pairing's counts, p, the Holm threshold and the verdict, each chosen pair of the positive control and their exact-lag share, and each Job's builds.
 It exits 0 on pass, 1 when the candidate paints a kind later beyond chance or draws content unlike its partner's, 3 on no pass and 2 on missing or malformed input.
 No pass is a run that does not count: content that differs in base/base, another pair count than the fixed one, a control that does not fail its kind, a positive-control hook that did not delay exactly its chosen pairs or did not produce the claimed lag, a build record that is missing or shows a hook in the candidate, an unavailable-pair cap exceeded, or a pairing not balanced by seat with base/base's position effect beyond chance.
 `bun test e2e/__tests__/inbox-thread-parity-judge.test.ts` holds the judge's arithmetic and rules.

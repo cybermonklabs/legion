@@ -666,13 +666,14 @@ export function conversationStageDifferences(
 /** The differences of `stage` in what the page drew of the conversation, not in the oracle's
  *  own read or in whom the page and the read were for: the content result a retention update
  *  records for its pair (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6). An
- *  empty list where the stage disagrees means the oracle's read failed, which is no answer, not
- *  content. */
+ *  oracle read that was refused, not admitted or failed holds nothing to compare the page with,
+ *  so it gives no content result: its pair has no usable answer. */
 export function stageContentDifferences(
   stage: ConversationStage,
   reader: string,
   root: string
 ): string[] {
+  if (!stage.authoritative.admitted || stage.authoritative.status !== 200) return [];
   const drawn = `selected-agent-current:${stage.key}.drawn`;
   return conversationStageDifferences(stage, reader, root).filter(
     (failure) =>
@@ -1318,14 +1319,15 @@ export function relativeUpdateDifferences(
 
 /** Where a selected-conversation update's pages drew different content: what the selected page
  *  drew after the update against the frozen oracle, as the retention proof's stage recorded it
- *  (`mismatch`), and the name each page drew for the renamed session. This is the pair's content
- *  result, which no frame count judges (`inbox-thread-parity-judge.ts`). */
+ *  (`mismatch`), and the name each page drew for the renamed session, where both pages' names
+ *  were read. This is the pair's content result, which no frame count judges
+ *  (`inbox-thread-parity-judge.ts`). */
 export function relativeUpdateContentDifferences(
   update: RelativeConversationUpdate,
   at: string
 ): string[] {
   const out = [...(update.mismatch ?? [])];
-  if (update.titles !== undefined)
+  if (update.titles !== undefined && update.titles.selected !== "" && update.titles.control !== "")
     differences(update.titles.control, update.titles.selected, `${at}.title`, out);
   return out;
 }
