@@ -68,6 +68,35 @@ theorem BindInv.bound_any {s : WorkflowDeliveryState} (h : BindInv s)
   obtain ⟨b, hb, hbind⟩ := h.2.2.1 n hn
   exact List.any_eq_true.2 ⟨b, hb, by simp [hbind.1]⟩
 
+def noticeKey (n : Delivery.Notice) : String × String × Bool :=
+  (n.id, n.issue, n.telling)
+
+theorem bindInv_of_notice_frame (s t : WorkflowDeliveryState) (hinv : BindInv s)
+    (hn : t.delivery.notices.map noticeKey = s.delivery.notices.map noticeKey)
+    (hb : t.notices = s.notices) (ht : t.workflow.table.entries = s.workflow.table.entries) :
+    BindInv t := by
+  have hid : t.delivery.notices.map (·.id) = s.delivery.notices.map (·.id) := by
+    have h := congrArg (List.map Prod.fst) hn
+    simpa [noticeKey, List.map_map, Function.comp_def] using h
+  refine ⟨hid ▸ hinv.1, ?_, ?_, ?_, ?_⟩
+  · rw [hb]; exact hinv.2.1
+  · intro n hmem
+    have hkey : noticeKey n ∈ s.delivery.notices.map noticeKey := by
+      rw [← hn]
+      exact List.mem_map_of_mem hmem
+    obtain ⟨m, hm, heq⟩ := List.mem_map.1 hkey
+    have heq' : m.id = n.id ∧ m.issue = n.issue ∧ m.telling = n.telling := by
+      simpa [noticeKey] using heq
+    obtain ⟨b, hbm, hbind⟩ := hinv.2.2.1 m hm
+    refine ⟨b, ?_, ?_⟩
+    · rw [hb]; exact hbm
+    · simpa [StopBinding, ← heq'.1, ← heq'.2.1, ← heq'.2.2] using hbind
+  · rw [show BindingsShaped t = BindingsShaped s by simp [BindingsShaped, hb]]
+    exact hinv.2.2.2.1
+  · rw [show BindingTableCorresponds t = BindingTableCorresponds s by
+      simp [BindingTableCorresponds, hb, ht]]
+    exact hinv.2.2.2.2
+
 theorem external_notice_ready_refused (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
     (e : Delivery.Event) (hk : e.kind = Delivery.EventNoticeReady) :
     (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 = s ∧
@@ -90,6 +119,8 @@ theorem external_notice_ready_preserves (l : Limits) (dl : Delivery.Limits) (s :
 #guard_msgs in #print axioms bindingOrigins_init
 /-- info: 'Daemon.BindInv.bound_any' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms BindInv.bound_any
+/-- info: 'Daemon.bindInv_of_notice_frame' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms bindInv_of_notice_frame
 /-- info: 'Daemon.external_notice_ready_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms external_notice_ready_refused
 /-- info: 'Daemon.external_notice_ready_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
