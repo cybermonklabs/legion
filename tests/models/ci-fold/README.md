@@ -521,6 +521,14 @@ It also omits guard telemetry and the distinction between `AskReason` and the re
 There is at most one read in flight.
 The legacy settlement hash is abstracted by its generation mark.
 
+Go records each equal completed read answer of a run (`EqualReads`), counts it as proof at a boundary at or above the constraint's version, and compares later input against it.
+The model keeps a read time and boundary only where a read resolves a run or confirms a held one.
+By the following source reasoning, not a run, no equal read changes a guard or an order in the model's domain:
+
+1. The second trigger's constraint version is the bridging version, above the boundary of every read answered before it, so neither an equal read nor a resolving read proves a late record.
+2. A marker or a first-commit Option X record constrains at S1, and the series' first commit bridges before it takes any read answer. A marker that first appears later comes from a record this build wrote in the series, whose run is then already guarded, unresolved or resolved by a read the model records.
+3. One read is in flight at a time, and the record held the completion when the equal read was answered, so the next read's boundary covers that completion's version: `settledByRead` and Go's later-read-wins rule both give newer.
+
 ## Commands
 
 From the repository root:
