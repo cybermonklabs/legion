@@ -131,7 +131,8 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndOneDurable(t *testing.T) {
 		{"ENVOY_CI_EVENTS age", ciEvents.MaxAge, 72 * time.Hour},
 		{"ENVOY_CI_EVENTS duplicate window", ciEvents.Duplicates, 2 * time.Minute},
 		{"ENVOY_CI_EVENTS byte limit", ciEvents.MaxBytes, int64(ciEventsMaxBytes)},
-		{"ENVOY_CI_EVENTS metadata", ciEvents.Metadata, map[string]string{consumernames.StreamIdentityMetadataKey: "envoy-ci-events-1"}},
+		{"ENVOY_CI_EVENTS metadata", ciEvents.Metadata, map[string]string(nil)},
+		{"ENVOY_CI_EVENTS identity key", stores[4].Identity, consumernames.StreamIdentityMetadataKey},
 	} {
 		if !reflect.DeepEqual(row.got, row.want) {
 			t.Errorf("%s = %v, want %v", row.field, row.got, row.want)

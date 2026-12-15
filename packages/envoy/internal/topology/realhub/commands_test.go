@@ -181,7 +181,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, 72*time.Hour, got.MaxAge, "age limit")
 			require.Equal(t, 2*time.Minute, got.Duplicates, "duplicate window")
 			require.Equal(t, int64(79_171_682_304), got.MaxBytes, "byte limit")
-			require.Equal(t, "envoy-ci-events-1", got.Metadata["envoy_stream_id"], "metadata envoy_stream_id")
+			require.Regexp(t, `^[0-9a-f]{32}$`, got.Metadata["envoy_stream_id"], "metadata envoy_stream_id, minted at the create")
 		}},
 	}
 	var names []string

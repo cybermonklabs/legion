@@ -4,7 +4,8 @@ body: |-
   repository, with its whole signed body, on `notifications.ci.<owner>.<repo>.workflow_job` in a
   stream of its own, `ENVOY_CI_EVENTS`, which `envoy-infra topology apply` and the envoy image's
   `envoy-topology apply` make (`topology.Declared()`: limits retention, 72-hour age, 2-minute
-  duplicate window, discard new, three file copies, identity `envoy_stream_id: envoy-ci-events-1`,
+  duplicate window, discard new, three file copies, an `envoy_stream_id` minted at each create and
+  kept at each update,
   and a 75,504 MiB byte limit that the combined load proof replaces before the stream is
   provisioned). No session's consumer reads it, and a full CI stream refuses CI events alone. The
   route answers a `workflow_job` 200 only once the stream holds it at a sequence; it answers a full

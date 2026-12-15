@@ -522,6 +522,14 @@ func TestEveryConfigKeyHasARule(t *testing.T) {
 	h.applied(t, topology.Declared())
 	for _, store := range topology.Declared() {
 		declared := streamAsCreated(store.Config())
+		if store.Identity != "" {
+			// The identity is the one Apply minted, which the row cannot know.
+			declared.Metadata = maps.Clone(declared.Metadata)
+			if declared.Metadata == nil {
+				declared.Metadata = map[string]string{}
+			}
+			declared.Metadata[store.Identity] = h.stream(t, store.Name()).Metadata[store.Identity]
+		}
 		held := h.rawConfig(t, "$JS.API.STREAM.INFO."+store.Name())
 		requireRules[nats.StreamConfig](t, describe(store.Name(), ""), held, streamRules, declared, declared.Metadata)
 		for _, consumer := range store.Consumers {

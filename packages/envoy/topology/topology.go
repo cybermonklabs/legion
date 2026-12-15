@@ -99,16 +99,13 @@ const ciEventsMaxAge = 72 * time.Hour
 // of heap, so a 72-hour window at ten times would hold 75 million of them.
 const ciEventsDuplicates = 2 * time.Minute
 
-// ciEventsStreamID is CIEventsStream's identity (consumernames.StreamIdentityMetadataKey), which
-// the event store keys its coverage and gap rows by, as <stream>@<identity>. The table declares
-// it, since Apply removes each metadata key a row does not declare. A stream made again after its
-// store was lost takes a new identity only by a change of this value, in the change that makes it
-// again, so the store counts no sequence of the lost stream on the new one.
-const ciEventsStreamID = "envoy-ci-events-1"
-
-// ciEventsStreamIDMetadataKey is consumernames.StreamIdentityMetadataKey, spelled here because the
-// package imports nothing of the Envoy module beyond what its doc names.
-const ciEventsStreamIDMetadataKey = "envoy_stream_id"
+// ciEventsIdentity is the metadata key under which CIEventsStream carries its identity
+// (consumernames.StreamIdentityMetadataKey, spelled here because the package imports nothing of
+// the Envoy module beyond what its doc names), which the event store keys its coverage and gap
+// rows by, as <stream>@<identity>. Apply mints it when it makes the stream and keeps it at each
+// update (Store.Identity), so a stream made again after a delete has a new identity and the store
+// counts no sequence of the lost stream on the new one.
+const ciEventsIdentity = "envoy_stream_id"
 
 // ciEventsMaxBytes is CIEventsStream's byte limit as it stands until the combined load proof
 // (dispatch://INFRA-3663/artifact/plan-md, "GitHub events and recovery", items 4 and 7, with the
@@ -143,6 +140,11 @@ type Store struct {
 	// Limit is how the stream's byte limit is sized, for a row whose limit comes from measured
 	// readings, and nil for every other row.
 	Limit *ByteLimit
+	// Identity is the stream metadata key that holds the stream's identity, or "" for none. Apply
+	// writes a new identity under it when it makes the stream, and never changes the one a held
+	// stream carries; Check reports a held stream that carries none. So the identity stays across
+	// updates and changes with each delete and create.
+	Identity string
 }
 
 // Consumer is one declared consumer of a store, with its owner and the source of its settings.
@@ -291,10 +293,10 @@ func Declared() []Store {
 				MaxAge:     ciEventsMaxAge,
 				Duplicates: ciEventsDuplicates,
 				MaxBytes:   ciEventsMaxBytes,
-				Metadata:   map[string]string{ciEventsStreamIDMetadataKey: ciEventsStreamID},
 			},
-			Owner:  "dispatch://LINUX-2194",
-			Source: `dispatch://INFRA-3663/artifact/plan-md, "GitHub events and recovery", on dispatch://LINUX-2194/spec, Design, "The event store, and one record of each event (R23)", and dispatch://INFRA-7052/spec#b-storage-ci-stream: notifications.ci.> alone, limits retention, discard new, three file copies, a 72-hour age, a 2-minute duplicate window, and the identity the event store keys its rows by; the byte limit is ` + ciEventsLimitSource,
+			Identity: ciEventsIdentity,
+			Owner:    "dispatch://LINUX-2194",
+			Source:   `dispatch://INFRA-3663/artifact/plan-md, "GitHub events and recovery", on dispatch://LINUX-2194/spec, Design, "The event store, and one record of each event (R23)", and dispatch://INFRA-7052/spec#b-storage-ci-stream: notifications.ci.> alone, limits retention, discard new, three file copies, a 72-hour age, a 2-minute duplicate window, and an identity minted at each create and kept at each update; the byte limit is ` + ciEventsLimitSource,
 		},
 	}
 }

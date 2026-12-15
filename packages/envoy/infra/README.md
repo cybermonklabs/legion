@@ -5056,8 +5056,11 @@ Its age is 72 hours, so a restore of the event store from its nightly backup, a 
 included, replays from it, and its duplicate window is 2 minutes. Its byte limit, 75,504 MiB, is
 a stand-in: the combined load proof (INFRA-3663's plan, "GitHub events and recovery", items 4 and
 7) sets it at ten times the measured stored bytes per replica with 30% free, and the stream is
-not provisioned before that proof (`topology` package, `ciEventsMaxBytes`). It declares its
-identity, `envoy_stream_id: envoy-ci-events-1`, which the event store keys its rows by.
+not provisioned before that proof (`topology` package, `ciEventsMaxBytes`). Its row names an
+identity key, `envoy_stream_id`, which the event store keys its rows by: `topology apply` writes a
+new identity under it when it makes the stream, keeps it at every update, and gives a held stream
+that carries none a new one, which `topology check` reports first. So only a delete and a create
+change it, and the store never counts a lost stream's sequences on its replacement.
 It must exist before the webhook listener takes `workflow_job`: the route answers a delivery 2xx
 only once this stream holds it at a sequence. Until the stream exists, and while it is full, the
 route answers each delivery 503, counts it, and logs its delivery id. GitHub does not send a

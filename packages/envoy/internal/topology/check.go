@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -174,18 +175,39 @@ func (c comparison[C]) differences(stream, consumer string) []Difference {
 }
 
 // compareStream compares held, the raw configuration of store's stream on the hub, with store's
-// row.
+// row, the row's identity key (Store.Identity) at the value held carries (identified).
 func compareStream(store topology.Store, held rawConfig) (comparison[nats.StreamConfig], error) {
-	declared := store.Config()
 	deployed, err := legacyConfig[nats.StreamConfig](held)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
+	declared := identified(store, deployed.Metadata[store.Identity])
 	keys, err := keyDifferences(streamRules, held, declared.Metadata)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
 	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: streamFields(declared, deployed), keys: keys}, nil
+}
+
+// identified is store's declared stream configuration with its identity key (Store.Identity), for
+// a row that has one, at identity, the value the hub holds, so a held stream's identity is never a
+// difference and no update changes it. Where identity is "" (a stream Apply is about to make, or a
+// held one that carries none), the key holds a new identity (id.New): Apply writes it, and Check
+// reports the held stream's missing identity as a difference of that key.
+func identified(store topology.Store, identity string) nats.StreamConfig {
+	declared := store.Config()
+	if store.Identity == "" {
+		return declared
+	}
+	if identity == "" {
+		identity = id.New()
+	}
+	declared.Metadata = maps.Clone(declared.Metadata)
+	if declared.Metadata == nil {
+		declared.Metadata = map[string]string{}
+	}
+	declared.Metadata[store.Identity] = identity
+	return declared
 }
 
 // compareConsumer compares held, the raw configuration of consumer on the hub, with its row, on a

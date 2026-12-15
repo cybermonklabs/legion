@@ -11,6 +11,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/id",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -20,6 +21,7 @@ go_test(
     name = "topology_test",
     srcs = [
         "export_test.go",
+        "identity_test.go",
         "isolation_test.go",
         "remake_delete_forced_order_test.go",
         "remake_forced_order_test.go",
