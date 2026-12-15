@@ -111,7 +111,7 @@ func TestDispatchsCIWriterTakesTheEvidenceBucketOnceItIsMade(t *testing.T) {
 	if err != nil || seq == 0 {
 		t.Fatalf("the writer's answer of the read request committed %d, %v, want the head's evidence record", seq, err)
 	}
-	if err := writer.DoneAsking(ctx, head, listed[0].Revision); err != nil {
+	if err := writer.DoneAsking(ctx, listed[0], boundary); err != nil {
 		t.Fatal(err)
 	}
 	if listed := asks(writer); len(listed) != 0 {

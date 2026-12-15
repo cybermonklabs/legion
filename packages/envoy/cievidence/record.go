@@ -293,11 +293,16 @@ func (a ReadAnswer) Runs() []CheckRun {
 }
 
 // ReadRequest asks for a whole read of a head from GitHub, at the key AskKey of BucketName: why it
-// is asked and when.
+// is asked and when, and, for a request the listener's fold writes, the sequence of the head's
+// record it stands at (Seq). A reader's request carries none.
 type ReadRequest struct {
 	Head    Head      `json:"head"`
 	Reason  string    `json:"reason"`
 	AskedAt time.Time `json:"asked_at"`
+	// Seq is the sequence of the head's record whose cause the request asks a read for. A read
+	// answer whose boundary, the head's sequence read before the read of GitHub began, is at or
+	// above Seq covers that cause, so the answer's reader deletes the request.
+	Seq uint64 `json:"seq,omitempty"`
 }
 
 // EncodeReadRequest is request's value at its key, or why it is no read request: a head GitHub

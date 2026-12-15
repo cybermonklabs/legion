@@ -557,11 +557,11 @@ func boundaryOf(t *testing.T, w *Writer, head cievidence.Head) uint64 {
 }
 
 // doneAsking is Dispatch's delete of head's read request at the revision it listed (DoneAsking),
-// failing t where the delete fails; a delete the bucket refuses because a newer request stands is
-// no failure.
+// as a reader's request with no seq is deleted, failing t where the delete fails; a delete the
+// bucket refuses because a newer request stands is no failure.
 func doneAsking(t *testing.T, w *Writer, head cievidence.Head, revision uint64) {
 	t.Helper()
-	if err := w.DoneAsking(t.Context(), head, revision); err != nil {
+	if err := w.DoneAsking(t.Context(), AskedRead{ReadRequest: cievidence.ReadRequest{Head: head}, Revision: revision}, 0); err != nil {
 		t.Fatalf("delete the read request of %s at %d: %v", head, revision, err)
 	}
 }
@@ -1049,12 +1049,15 @@ func TestAReadRequestRenewalLandsPastADeleteStillBeingReplicated(t *testing.T) {
 	// marker. A wrong-revision probe cannot commit and proves when the delete is in process.
 	plain := ask.leader.Legacy()
 	observed := wrapAsks(t, s, head, nil)
-	reason := evidenceOf(t, s, o).AskReason
+	stood := evidenceOf(t, s, o)
+	reason := stood.AskReason
 	cluster.AwaitReplicated(t, "KV_"+bus.CIStateBucket)
 	thaw := cluster.FreezeRoutes(t)
 	defer thaw()
 	deletion := make(chan error, 1)
-	go func() { deletion <- w.DoneAsking(testwait.Context(t), head, renewed) }()
+	go func() {
+		deletion <- w.DoneAsking(testwait.Context(t), AskedRead{ReadRequest: cievidence.ReadRequest{Head: head}, Revision: renewed}, 0)
+	}()
 	testwait.Until(t, "DoneAsking's delete to be proposed before quorum", func() (error, bool) {
 		_, err := plain.Update(cievidence.AskKey(head), nil, renewed+1000)
 		var api *natsgo.APIError
@@ -1063,7 +1066,7 @@ func TestAReadRequestRenewalLandsPastADeleteStillBeingReplicated(t *testing.T) {
 	renewal := make(chan error, 1)
 	// Exercise the renewal itself: writeHead's preceding headRecords scan needs a new watch,
 	// whose consumer creation needs the routes this schedule deliberately freezes.
-	go func() { renewal <- s.renewAsk(testwait.Context(t), head, reason) }()
+	go func() { renewal <- s.renewAsk(testwait.Context(t), head, reason, stood.Seq, false) }()
 	var conflict error
 	select {
 	case conflict = <-observed.conflicts:

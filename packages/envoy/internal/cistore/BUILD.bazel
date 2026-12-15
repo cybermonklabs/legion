@@ -52,6 +52,7 @@ go_library(
 go_test(
     name = "cistore_test",
     srcs = [
+        "ask_seq_test.go",
         "burst_test.go",
         "callers_loss_recovery_test.go",
         "cistore_test.go",

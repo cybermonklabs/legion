@@ -1404,9 +1404,11 @@ func TestAHoldTheAnswersOwnWriteBridgesRenewsTheRequestOrFailsTheAnswer(t *testi
 	}
 }
 
-// A source redelivery or claim that renews a covered-but-held head's request while its answer is
-// in flight needs a follow-up whole read. Count both reads and their GitHub requests.
-func TestRenewingACoveredButHeldHeadsRequestCostsAFollowUpWholeRead(t *testing.T) {
+// A source redelivery or claim that renews a covered-but-held head's request while its answer is in
+// flight renews it at the sequence the answer passes, for the cause the answer covers: the answer's
+// delete discharges it, and no follow-up whole read is sent. Count the reads and their GitHub
+// requests.
+func TestRenewingACoveredButHeldHeadsRequestCostsNoFollowUpWholeRead(t *testing.T) {
 	t.Parallel()
 	for _, claim := range []bool{false, true} {
 		t.Run(map[bool]string{false: "unchanged source redelivery", true: "accounted claim path"}[claim], func(t *testing.T) {
@@ -1420,7 +1422,10 @@ func TestRenewingACoveredButHeldHeadsRequestCostsAFollowUpWholeRead(t *testing.T
 			head := cievidence.Head{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA}
 			h.post("check_run", webhookBody("check_run", run), "first")
 			firstSeq := h.mustEvidenceOf(head).Seq
+			listed := h.askRevision(head)
+			var renewed uint64
 			h.afterBoundary(func() {
+				defer func() { renewed = h.askRevision(head) }()
 				if !claim {
 					h.post("check_run", webhookBody("check_run", run), "redelivery")
 					return
@@ -1436,26 +1441,22 @@ func TestRenewingACoveredButHeldHeadsRequestCostsAFollowUpWholeRead(t *testing.T
 			})
 			advance := h.clockAt(harnessStart)
 			h.verifyPass()
-			if !h.asked(head) {
-				t.Fatal("the in-flight renewal was lost")
+			if renewed <= listed {
+				t.Fatalf("the in-flight renewal left the request at %d, want it past the listed %d", renewed, listed)
+			}
+			if h.asked(head) {
+				t.Fatal("the in-flight renewal outlived the answer that covers its cause")
 			}
 			if source := h.mustEvidenceOf(head); source.Complete || len(source.Record.CheckRuns) != 1 || !source.Record.CheckRuns[0].Held ||
 				source.Seq != firstSeq+1 {
 				t.Fatalf("the covered-but-held answer left %+v, want only the answer's source change and a held run", source)
 			}
-			advance(ReadRequestInterval)
-			h.verifyPass()
 			lines := h.answeredLines(head)
-			if len(lines) != 2 || h.asked(head) {
-				t.Fatalf("the follow-up left %d answered reads, request present %t; want two reads and quiescence", len(lines), h.asked(head))
-			}
-			requests := number(t, lines[0], "requests") + number(t, lines[1], "requests")
-			t.Logf("covered-but-held renewal: %d whole reads, %d GitHub requests (%d follow-up requests)",
-				len(lines), requests, number(t, lines[1], "requests"))
+			t.Logf("covered-but-held renewal: %d whole read, %d GitHub requests", len(lines), number(t, lines[0], "requests"))
 			advance(ReadRequestInterval)
 			h.verifyPass()
-			if len(h.answeredLines(head)) != 2 {
-				t.Fatal("a covered-but-held answer did not quiesce")
+			if len(h.answeredLines(head)) != 1 {
+				t.Fatalf("the in-flight renewal cost %d follow-up whole reads, want none", len(h.answeredLines(head))-1)
 			}
 		})
 	}

@@ -460,7 +460,7 @@ func (s *Store) renewAfterAnswer(ctx context.Context, head cievidence.Head, valu
 	}
 	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	if err := s.renewAsk(ctx, head, value.AskReason); err != nil {
+	if err := s.renewAsk(ctx, head, value.AskReason, value.Seq, true); err != nil {
 		return fmt.Errorf("cistore: the answer of %s committed %d with a cause newer than its boundary, and its read request was not renewed: %w", head, value.Seq, err)
 	}
 	return nil

@@ -45,6 +45,7 @@ go_test(
         "harness_test.go",
         "listener_rollback_test.go",
         "main_test.go",
+        "no_second_read_test.go",
         "older_listener_test.go",
         "pass_test.go",
         "passes_test.go",

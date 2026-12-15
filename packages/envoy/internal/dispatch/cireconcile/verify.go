@@ -918,12 +918,14 @@ func (a *readAnswered) stated(state string, err error) {
 // request's line has them. The state is the line's alone, read once the answer is written
 // (headState, rowState): a read of it that fails leaves the answer as written, and the line names
 // the state unknown and the failure as state_error.
-// The request is then deleted where the key still holds it at the revision listed
-// (cistore.Writer.DoneAsking): an answer whose change holds a cause newer than its boundary that
-// leaves the head owing a read renews the request, and the head's own changes since the listing
-// renew it too, so the delete leaves it for the next pass. Any other failure, the failure of such a
-// renewal among them, leaves the request for a later pass after a wait that doubles from
-// verifyRetry to verifyRetryMax (askFailed), named at WARN.
+// The request is then deleted where the answer's boundary covers it (cistore.Writer.DoneAsking):
+// at the revision listed, and where a redelivery put it again during the read for no new change,
+// at a seq the boundary is at or above. A change committed during the read puts it again at a seq
+// past the boundary, and an answer whose change holds a cause newer than its boundary that leaves
+// the head owing a read renews it at the answer's own sequence: either stays for the next pass, as
+// does a reader's request put again since the listing, which holds no seq. Any other failure, the
+// failure of such a renewal among them, leaves the request for a later pass after a wait that
+// doubles from verifyRetry to verifyRetryMax (askFailed), named at WARN.
 //
 // Its calls to GitHub count under the verify loop's caller kind (verifyCaller), which answer tags,
 // as a read request's do.
@@ -963,7 +965,7 @@ func (r *Reconciler) ask(ctx context.Context, writer Writer, asked askedRead) bo
 		line = append(line, "cause", answer.cause)
 	}
 	r.Logger.Info("ci read answered", append(line, "requests", c.restRequests)...)
-	r.doneAsking(ctx, writer, asked)
+	r.doneAsking(ctx, writer, asked, boundary)
 	return true
 }
 
@@ -1066,9 +1068,10 @@ func (r *Reconciler) rowState(ctx context.Context, owner, repo, sha string) (str
 	return state, err
 }
 
-// doneAsking deletes asked where the key still holds it at its revision.
-func (r *Reconciler) doneAsking(ctx context.Context, writer Writer, asked askedRead) {
-	if err := writer.DoneAsking(ctx, asked.Head, asked.Revision); err != nil {
+// doneAsking deletes the requests of asked's head that an answer at boundary covers
+// (cistore.Writer.DoneAsking).
+func (r *Reconciler) doneAsking(ctx context.Context, writer Writer, asked askedRead, boundary uint64) {
+	if err := writer.DoneAsking(ctx, asked, boundary); err != nil {
 		r.Logger.Warn("ci verify did not delete a read request of the contract",
 			"repo", asked.Head.Owner+"/"+asked.Head.Repo, "sha", asked.Head.SHA, "request", asked.Revision, "error", err)
 	}

@@ -55,6 +55,9 @@ func TestAskPutsOneRequestWhereNoneWaits(t *testing.T) {
 	if got != first {
 		t.Fatalf("the request stored is %+v, want %+v", got, first)
 	}
+	if got.Seq != 0 {
+		t.Fatalf("a reader's request holds seq %d, want none: Dispatch deletes it only at the revision it listed", got.Seq)
+	}
 
 	second := first
 	second.Reason, second.AskedAt = "a held run", asked.Add(time.Minute)

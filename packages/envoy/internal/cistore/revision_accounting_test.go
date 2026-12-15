@@ -1316,7 +1316,7 @@ func TestTheAccountingStateTable(t *testing.T) {
 			if _, err := r.writer.RecordUnreadable(t.Context(), head, boundary, "GitHub answered 404 Not Found"); err != nil {
 				t.Fatal(err)
 			}
-			if err := r.writer.DoneAsking(t.Context(), head, asks[0].Revision); err != nil {
+			if err := r.writer.DoneAsking(t.Context(), asks[0], boundary); err != nil {
 				t.Fatal(err)
 			}
 			snap := r.snapshot(t, head)
@@ -1342,7 +1342,7 @@ func TestTheAccountingStateTable(t *testing.T) {
 			if err != nil || len(asks) != 1 || asks[0].Head != head {
 				t.Fatalf("the head's first observation left the read requests %+v (%v), want its one", asks, err)
 			}
-			if err := r.writer.DoneAsking(t.Context(), head, asks[0].Revision); err != nil {
+			if err := r.writer.DoneAsking(t.Context(), asks[0], asks[0].Seq); err != nil {
 				t.Fatal(err)
 			}
 			old := r.awaitPast(t, r.store, head)

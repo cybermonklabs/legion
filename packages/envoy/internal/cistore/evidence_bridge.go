@@ -275,7 +275,7 @@ func (s *Store) bridgeRead(ctx context.Context, st State) (bool, error) {
 	}
 	if value.accountsFor(st) && !value.gatesPublish(st) && !s.restores(value, st) {
 		if value.AskReason != "" {
-			return false, s.renewAsk(ctx, head, value.AskReason)
+			return false, s.renewAsk(ctx, head, value.AskReason, value.Seq, false)
 		}
 		return false, nil
 	}

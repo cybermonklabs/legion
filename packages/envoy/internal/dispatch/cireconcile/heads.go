@@ -55,7 +55,7 @@ type Writer interface {
 	RecordAnswer(context.Context, cievidence.ReadAnswer) (uint64, bool, error)
 	RecordPartialAnswer(context.Context, cievidence.ReadAnswer, string) (uint64, error)
 	RecordUnreadable(context.Context, cievidence.Head, uint64, string) (uint64, error)
-	DoneAsking(context.Context, cievidence.Head, uint64) error
+	DoneAsking(ctx context.Context, listed askedRead, boundary uint64) error
 }
 
 // headRecord, bucketMarks and headCarriage are what the Writer's ReadHead, ReadMarks and
