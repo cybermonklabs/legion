@@ -156,7 +156,7 @@ theorem step_after_row (l : Limits) (s : State) (e : Event) :
       ((St.expire ⟨l, { s with now := max s.now e.at }, []⟩).apply e).effects ++ new ∧
       ∀ x ∈ new, x.kind = EffectOpen → x.«open».kind ≠ KindNotice := by
   obtain ⟨st', hst, hx⟩ : ∃ st' : St, step l s e = (st'.s, st'.effects) ∧
-      Ext (Allowed [] (default : Event)) ((St.expire ⟨l, { s with now := max s.now e.at }, []⟩).apply e) st' :=
+      Ext (Allowed (default : State) (default : Event)) ((St.expire ⟨l, { s with now := max s.now e.at }, []⟩).apply e) st' :=
     ⟨_, rfl, (St.dispatch_ext _).trans ((St.tellWork_ext _).trans (St.updateAlarm_ext _))⟩
   obtain ⟨new, he, hall, -⟩ := hx
   refine ⟨new, by rw [hst]; exact he, fun x hx hk hn => ?_⟩
@@ -298,7 +298,7 @@ theorem apply_noticeShown (st : St) (e : Event) (hk : e.kind = EventNoticeShown)
 
 /-- An extension whose allowed event is the default event cannot append a carried notice. -/
 theorem Ext.carried_was_present {a b : St}
-    (h : Ext (Allowed [] (default : Event)) a b) (x : Effect)
+    (h : Ext (Allowed (default : State) (default : Event)) a b) (x : Effect)
     (hx : x ∈ b.effects) (hk : x.kind = EffectNoticeCarried) : x ∈ a.effects := by
   obtain ⟨new, he, hall, -⟩ := h
   rw [he] at hx
@@ -337,7 +337,8 @@ theorem noticeShown_new_source (st : St) (ev : NoticeShown) (x : Effect)
       rw [heq] at hx
       exact (hnew hx).elim
 
-/-- Every public-step carriage comes from a notice held at the start and the exact shown attempt. -/
+/-- Every public-step carriage comes from a notice held at the start and the exact shown attempt, and
+names that notice's obligation. -/
 theorem delivery_carried_matches_attempt : CarriedMatchesAttempt step := by
   intro l s e x hx hk
   have hc := ((step_new l s e).1 x hx).2.2.2.1 hk
@@ -345,7 +346,7 @@ theorem delivery_carried_matches_attempt : CarriedMatchesAttempt step := by
   have hkeep := TrigKeeps.expire initial
   generalize hi : initial.expire = st1 at hkeep
   obtain ⟨st', hst, hpost⟩ : ∃ st' : St, step l s e = (st'.s, st'.effects) ∧
-      Ext (Allowed [] (default : Event)) (initial.expire.apply e) st' :=
+      Ext (Allowed (default : State) (default : Event)) (initial.expire.apply e) st' :=
     ⟨_, rfl, (St.dispatch_ext _).trans ((St.tellWork_ext _).trans (St.updateAlarm_ext _))⟩
   rw [hi] at hpost
   have hxrow : x ∈ (st1.apply e).effects := by
@@ -354,15 +355,19 @@ theorem delivery_carried_matches_attempt : CarriedMatchesAttempt step := by
     exact hx
   have hprior : x ∉ st1.effects := by
     intro hx1
-    have hexp : Ext (Allowed [] (default : Event)) initial st1 := by
+    have hexp : Ext (Allowed (default : State) (default : Event)) initial st1 := by
       rw [← hi]
       exact St.expire_ext _
     have := hexp.carried_was_present x hx1 hk
     simp [initial] at this
   rw [apply_noticeShown _ _ hc.1] at hxrow
   obtain ⟨n, hn, hp, ha, hr, hl⟩ := noticeShown_new_source st1 e.noticeShown x hxrow hprior
-  refine ⟨hc.1, ⟨n, ?_, hp, ha, hr, hl⟩, hc.2⟩
-  simpa [St.noticeOf, hkeep.1, initial] using hn
+  obtain ⟨hk1, hn1, ha1, hl1, n0, hn0, hcn⟩ := hc
+  refine ⟨hk1, ⟨n, ?_, hp, ha, hr, hl⟩, hn1, ha1, hl1, fun n' hn' => ?_⟩
+  · simpa [St.noticeOf, hkeep.1, initial] using hn
+  · rw [hn0] at hn'
+    cases hn'
+    exact hcn
 
 /-! ## The theorems -/
 
@@ -425,9 +430,13 @@ theorem delivery_show_carries : ShowCarries step := by
   have hnote : st1.noticeOf e.noticeShown.notice = some n := by
     unfold St.noticeOf; rw [hkeep.1]; exact hfind
   obtain ⟨x, hx, hxk, hxc⟩ := noticeShown_carries st1 _ n hnote hp ha hr hl
-  refine ⟨x, ?_, hxk, hxc⟩
-  rw [hstep, apply_noticeShown _ _ hk]
-  exact List.mem_append_left _ hx
+  have hxs : x ∈ (step l s e).2 := by
+    rw [hstep, apply_noticeShown _ _ hk]
+    exact List.mem_append_left _ hx
+  obtain ⟨-, -, -, -, n0, hn0, hcn⟩ := ((step_new l s e).1 x hxs).2.2.2.1 hxk
+  rw [hfind] at hn0
+  cases hn0
+  exact ⟨x, hxs, hxk, hxc.1, hxc.2.1, hxc.2.2, hcn⟩
 
 /-- info: 'Delivery.delivery_opens_at_trigger' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms delivery_opens_at_trigger
