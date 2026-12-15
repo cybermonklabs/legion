@@ -426,7 +426,7 @@ theorem enter_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
   have hidx := EnterShape.index h
   obtain ⟨b, st'⟩ := r
   cases b <;> dsimp only at h hidx ⊢
-  all_goals simp only [Bool.false_eq_true, ↓reduceIte, if_true]
+  all_goals simp only [Bool.false_eq_true, ↓reduceIte, ite_true]
   all_goals try exact WriteShape.rememberHeldRetroAgent _ h
   by_cases haccept : ((stepAt t t.«at»).1.phase == Accepting) = true
   · rw [ite_eq_left haccept]
@@ -442,7 +442,7 @@ theorem enter_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
         write_shape h
     · rw [ite_eq_right hbusy]
       unfold enterReady
-      simp only [Bool.not_false, ↓reduceIte, if_true]
+      simp only [Bool.not_false, ↓reduceIte, ite_true]
       dsimp only [Id.run, pure, bind]
       repeat' split
       all_goals try simp only [Id.run_pure]
@@ -532,7 +532,7 @@ theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reas
     repeat' split
     all_goals simp only [Id.run, pure, bind, emit_attests, tellEnded_attests, takeMerge_attests, owe_attests,
       mootOwed_attests, waitAgent_attests, enterReady_attests]
-  · simp only [↓reduceIte, if_true]
+  · simp only [↓reduceIte, ite_true]
     rw [rememberHeldRetroAgent_attests]
     exact h
 
