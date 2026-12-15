@@ -840,7 +840,8 @@ func (s *server) priorityMembersOrderFilled(ctx context.Context) bool {
 // always to the projects the viewer ctx carries sees (priorityProjectsSeen); and how many live
 // priorities there are, which a summary's empty list does not say and GET /api/v2/priorities
 // answers as its total. A priority belongs to no project, so every live one is listed to every
-// caller; only the issues under it, counted and listed, are held to the caller's sight.
+// caller; only the issues under it, counted and listed, are held to the caller's sight, and its
+// made_by where a session the caller does not see made it (actorsSeenBy).
 //
 // It is two round trips: prioritystore.List, then the one statement of the form asked for, which
 // takes the live priority ids and reads their member issues itself: from priority_members and the
@@ -908,6 +909,15 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 			Priority: priorityFrom(node),
 			Work:     model.PriorityWork{ByStatus: zeroPriorityStatusCounts()},
 		})
+	}
+	if viewer, held := viewerFrom(ctx); held {
+		makers := make([]*model.Actor, len(body.Priorities))
+		for index := range body.Priorities {
+			makers[index] = &body.Priorities[index].Priority.MadeBy
+		}
+		if err := actorsSeenBy(ctx, s.deps.Store.Pool, viewer, makers); err != nil {
+			return displaymodel.Priorities{}, 0, err
+		}
 	}
 	if !counts {
 		return body, len(nodes), nil

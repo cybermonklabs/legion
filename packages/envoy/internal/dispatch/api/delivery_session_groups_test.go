@@ -225,7 +225,7 @@ func TestGroupNamesAreUniqueIgnoringCase(t *testing.T) {
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/delivery/session-groups", map[string]any{
 		"name": "alpha", "sessions": []string{"s2"},
 	}, "alice")
-	expectRefusal(t, "a second Alpha", response, http.StatusConflict, "SESSION_GROUP_NAME_TAKEN", "Alpha")
+	expectRefusal(t, "a second Alpha", response, http.StatusConflict, "SESSION_GROUP_NAME_TAKEN", "alpha")
 }
 
 // TestAGroupMayTakeATitleItHoldsWhole: a group may carry a session title as its name when it holds
@@ -264,7 +264,7 @@ func TestAGroupNameRefusesATitleOutsideIt(t *testing.T) {
 	taken := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/delivery/session-groups/"+other.ID, map[string]any{
 		"name": "PLANNER",
 	}, "alice")
-	expectRefusal(t, "renaming to another group's name", taken, http.StatusConflict, "SESSION_GROUP_NAME_TAKEN", "Planner")
+	expectRefusal(t, "renaming to another group's name", taken, http.StatusConflict, "SESSION_GROUP_NAME_TAKEN", "PLANNER")
 
 	titled := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/delivery/session-groups/"+other.ID, map[string]any{
 		"name": "REVIEWER",

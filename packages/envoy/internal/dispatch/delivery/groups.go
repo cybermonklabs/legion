@@ -200,19 +200,20 @@ func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, session
 	return &held
 }
 
+// refuseTakenName refuses name where another group than groupID holds it in any case, the unique
+// index delivery_session_groups_name (migration 0093) being on lower(name). The refusal names the
+// name the writer sent, not the spelling the other group stores: that group may be one the writer
+// does not see, whose name is still taken, since names are unique across the deployment.
 func refuseTakenName(ctx context.Context, tx pgx.Tx, groupID *string, name string) error {
-	var taken string
+	var taken bool
 	err := tx.QueryRow(ctx, `
-		select name from delivery_session_groups
-		where lower(name) = lower($1) and id is distinct from $2::uuid
+		select exists (select 1 from delivery_session_groups
+			where lower(name) = lower($1) and id is distinct from $2::uuid)
 	`, name, groupID).Scan(&taken)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+	if err != nil || !taken {
 		return err
 	}
-	return &SessionGroupNameTakenError{Name: taken}
+	return &SessionGroupNameTakenError{Name: name}
 }
 
 func sessionsTitled(ctx context.Context, tx pgx.Tx, name string, members []string) ([]string, error) {

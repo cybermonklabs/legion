@@ -940,6 +940,61 @@ func TestASessionGroupWriteChangesNoMembershipOfASessionTheCallerDoesNotSee(t *t
 	}
 }
 
+// TestAWriterThatIsASessionTheCallerDoesNotSeeAnswersBlank: where HIDDEN's session made the idle
+// priority, wrote each of its acts, and created and last edited a group holding a session of
+// HIDDEN's and one of SEEN's, sightOutsider reads the priority, its acts and the group, each with
+// that writer blank (model.Actor{}), and sightControl reads HIDDEN's session as the writer of each.
+//
+// Control: in actorsSeenBy, return nil first: the test fails at "the idle priority's made_by
+// answers the outsider session-...".
+func TestAWriterThatIsASessionTheCallerDoesNotSeeAnswersBlank(t *testing.T) {
+	t.Parallel()
+	f := newOrgSightFixture(t)
+	orgPlaceGroupSessions(t, f)
+	mixed := orgGroupWrite(t, f, http.MethodPost, orgGroups, map[string]any{"name": "Mixed crew", "sessions": []string{orgHiddenOtherSession, orgSeenSecondSession}}, sightControl)
+	if mixed.status != http.StatusCreated {
+		t.Fatalf("the control's create of a mixed group answered %d %s", mixed.status, mixed.body)
+	}
+	writer := `{"kind":"session","id":"` + f.hiddenSession + `"}`
+	seedExec(t, f.rig.database, "make the idle priority HIDDEN's session's", `update priority_nodes set made_by = $1::jsonb where id = $2`, writer, orgIdlePriority)
+	seedExec(t, f.rig.database, "write the idle priority's acts as HIDDEN's session", `update priority_tuples set who = $1::jsonb where from_id = $2 or to_id = $2`,
+		writer, orgIdlePriority)
+	seedExec(t, f.rig.database, "write the mixed group as HIDDEN's session", `update delivery_session_groups set created_by = $1::jsonb, updated_by = $1::jsonb where id = $2::uuid`,
+		writer, mixed.group.ID)
+
+	for _, login := range []string{sightControl, sightOutsider} {
+		want := model.Actor{}
+		if login == sightControl {
+			want = model.Actor{Kind: "session", ID: f.hiddenSession}
+		}
+		writtenBy := func(actor model.Actor) bool { return actor.Kind == want.Kind && actor.ID == want.ID }
+		if made := priorityRow(t, orgPriorities(t, f, "", login), orgIdlePriority).MadeBy; !writtenBy(made) {
+			t.Errorf("the idle priority's made_by answers the %s %s %s, want %q", login, made.Kind, made.ID, want.ID)
+		}
+		response := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v1/priorities/"+orgIdlePriority+"/history", nil, login)
+		acts := decodeBody[[]model.PriorityAct](t, response)
+		if len(acts) == 0 {
+			t.Fatalf("the idle priority's history answers the %s no act: %s", login, response.Body.String())
+		}
+		for _, act := range acts {
+			if !writtenBy(act.Actor) {
+				t.Errorf("the idle priority's %s act answers the %s the writer %s %s, want %q", act.Field, login, act.Actor.Kind, act.Actor.ID, want.ID)
+			}
+		}
+		timeline := orgTimeline(t, f, "/api/v1/delivery/timeline", login)
+		index := slices.IndexFunc(timeline.SessionGroups, func(group delivery.SessionGroup) bool { return group.ID == mixed.group.ID })
+		if index < 0 {
+			t.Fatalf("the timeline lists the %s no mixed group", login)
+		}
+		edited := orgGroupWrite(t, f, http.MethodPatch, orgGroups+"/"+mixed.group.ID, map[string]any{}, login)
+		for what, group := range map[string]delivery.SessionGroup{"the timeline's": timeline.SessionGroups[index], "an edit's answer's": edited.group} {
+			if !writtenBy(group.CreatedBy) || !writtenBy(group.UpdatedBy) {
+				t.Errorf("%s mixed group answers the %s the writers %+v and %+v, want %q", what, login, group.CreatedBy, group.UpdatedBy, want.ID)
+			}
+		}
+	}
+}
+
 // deliveryGroupAnswer is one group write's answer: its status and body, the group a success
 // answers, and a refusal's code and text.
 type deliveryGroupAnswer struct {

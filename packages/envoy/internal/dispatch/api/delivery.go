@@ -523,7 +523,8 @@ func deliveryIssueProjects(issues map[string]deliveryIssue) []string {
 // (access.SessionClause) is left out of each pull request's sessions, as a session that wrote
 // nothing in it, so its Parent agent is the first session the caller sees; out of each session
 // group, and a group none of whose sessions the caller sees is left out whole, as a group nobody
-// holds; and its title goes. An issue whose resolved priority comes from an issue above it that
+// holds; its title goes; and a group's writer that is such a session answers blank
+// (actorsSeenBy). An issue whose resolved priority comes from an issue above it that
 // the caller does not see (priority_from) keeps no priority, as the issue read answers it, so the
 // open P0 issues with no owner keep only those the caller sees that are P0 by their own priority
 // or by one the caller sees. A component needs no such rule: an issue takes its components from
@@ -627,6 +628,13 @@ func (s *server) deliveryPopulationSeen(r *http.Request, pop deliveryPopulation)
 		if group.Sessions = seenSessions(group.Sessions); len(group.Sessions) > 0 {
 			seen.groups = append(seen.groups, group)
 		}
+	}
+	writers := make([]*model.Actor, 0, 2*len(seen.groups))
+	for index := range seen.groups {
+		writers = append(writers, &seen.groups[index].CreatedBy, &seen.groups[index].UpdatedBy)
+	}
+	if err := actorsSeenBy(ctx, s.deps.Store.Pool, viewer, writers); err != nil {
+		return deliveryPopulation{}, err
 	}
 	if pop.unownedP0 != nil {
 		seen.unownedP0 = make([]delivery.UnownedIssue, 0, len(pop.unownedP0))

@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -692,10 +693,11 @@ func (s *server) priorityHistory(w http.ResponseWriter, r *http.Request) {
 // as both versions' history of one priority answers it, to the caller whose viewer ctx carries
 // (viewerFrom, which the sight gate carried): an act that names an issue of a project that viewer
 // does not see is left out, writer, moment and all, as the act of an issue that does not exist
-// would be, so the history names no such issue and counts none of its acts. A viewer that sees
-// every row, and a context that carries no viewer, which is the server's own read and no route's,
-// read every act.
-func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]model.PriorityAct, error) {
+// would be, so the history names no such issue and counts none of its acts; and an act a session
+// that viewer does not see wrote keeps its moment with its writer blank (actorsSeenBy). A viewer
+// that sees every row, and a context that carries no viewer, which is the server's own read and
+// no route's, read every act whole.
+func priorityActsOf(ctx context.Context, q queryer, id string) ([]model.PriorityAct, error) {
 	tuples, err := prioritystore.Timeline(ctx, q, id)
 	if err != nil {
 		return nil, err
@@ -724,7 +726,60 @@ func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]model.Pr
 			kept = append(kept, act)
 		}
 	}
+	writers := make([]*model.Actor, len(kept))
+	for index := range kept {
+		writers[index] = &kept[index].Actor
+	}
+	if err := actorsSeenBy(ctx, q, viewer, writers); err != nil {
+		return nil, err
+	}
 	return kept, nil
+}
+
+// actorsSeenBy blanks each of actors that names a session viewer does not see
+// (access.SessionClause, sessionsSeenBy), in one read for all of them: a session's own act becomes
+// model.Actor{}, the field's empty form, and a person's act that a session made for them loses
+// the act's agent (Act); the row that carries the actor stays. A viewer that sees every row, and
+// actors that name no session, read nothing.
+func actorsSeenBy(ctx context.Context, q queryer, viewer model.Viewer, actors []*model.Actor) error {
+	if viewerSeesEveryRow(viewer) {
+		return nil
+	}
+	sessionOf := func(actor *model.Actor) (own, agent string) {
+		if actor.Kind == "session" {
+			own = actor.ID
+		}
+		if actor.Act != nil {
+			agent = actor.Act.Session
+		}
+		return own, agent
+	}
+	named := map[string]bool{}
+	for _, actor := range actors {
+		own, agent := sessionOf(actor)
+		for _, session := range []string{own, agent} {
+			if session != "" {
+				named[session] = true
+			}
+		}
+	}
+	if len(named) == 0 {
+		return nil
+	}
+	seen, err := sessionsSeenBy(ctx, q, viewer, slices.Collect(maps.Keys(named)))
+	if err != nil {
+		return err
+	}
+	for _, actor := range actors {
+		own, agent := sessionOf(actor)
+		switch {
+		case own != "" && !seen[own]:
+			*actor = model.Actor{}
+		case agent != "" && !seen[agent]:
+			actor.Act = nil
+		}
+	}
+	return nil
 }
 
 // issueKeysSeenBy is which of keys name an issue of a project viewer sees, by the access
