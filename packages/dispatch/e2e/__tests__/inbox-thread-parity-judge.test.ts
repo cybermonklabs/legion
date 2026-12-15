@@ -1468,7 +1468,7 @@ describe("the two-build judge", () => {
     expect(judgeLaunch(launch, blocks, BUILDS, started).verdict).toBe("pass");
     const [lost, ...stored] = blocks;
     const finding = {
-      step: "instrument",
+      step: "instrument" as const,
       reason:
         "Job 1's candidate ab selected-first round 1 block started but stored no pairs.json, so its pairs were run but not scored",
     };
