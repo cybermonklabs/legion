@@ -44,6 +44,13 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	}
 	createReferenceAPIComment(t, tour.handler, issue.Key,
 		"dispatch://"+sightHidden+"/artifact/"+f.lookup(`select slug from artifacts where id::text = $1`, f.hidden.document))
+	// Mentions from HIDDEN into SEEN, which a references read of SEEN's issue and of SEEN's
+	// document follows back: a HIDDEN comment citing SEEN's issue and one citing SEEN's document.
+	// (A mention from SEEN into HIDDEN is SEEN's own text, which names HIDDEN itself;
+	// TestAReferencesReadOfASeenRowNamesNoHiddenRow holds those reads.)
+	seenDocument := "dispatch://" + sightSeen + "/artifact/" + f.lookup(`select slug from artifacts where id::text = $1`, f.seen.document)
+	createReferenceAPIComment(t, tour.handler, issue.Key, "dispatch://"+f.seen.issue)
+	createReferenceAPIComment(t, tour.handler, issue.Key, seenDocument)
 	if reviewed := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPost, Pattern: "/artifacts/{id}/reviews"}), tourRequest{
 		Path: map[string]string{"id": issue.Document}, Body: map[string]any{"state": "approved"}, As: tourPerson("alice"),
 	}, ""); reviewed.Code != http.StatusCreated {

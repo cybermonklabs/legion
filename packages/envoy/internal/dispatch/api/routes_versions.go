@@ -346,6 +346,10 @@ const (
 	projectPathComment
 	projectPathMessage
 	projectPathResult
+	// projectPathSession is the session whose conversation a path names ({session_id}), which
+	// no project holds: the sight gate holds it to access.SessionClause (sightStatements), and no
+	// project check reads it.
+	projectPathSession
 )
 
 // documentOwnerKind is whose documents a route's path looks a document up among by its slug or

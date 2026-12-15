@@ -19,7 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // The fixture's projects and people. SEEN is public and its list names sightRestricted, a
@@ -383,6 +385,27 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	if taken := dispatchRequest(t, handler, http.MethodPost, writes[0].hidden, body, sightControl); taken.Code != http.StatusCreated {
 		t.Fatalf("%s by %s, who sees HIDDEN: %d %s, want 201", writes[0].hidden, sightControl, taken.Code, taken.Body.String())
 	}
+	// A file sent into the conversation of HIDDEN's session answers sightOutsider as one sent into
+	// a session nobody has used, and writes nothing; sightControl, who sees the session, writes it.
+	files := func() string {
+		return fixture.lookup(`select count(*)::text from artifacts where session_id = $1`, sightHiddenSession)
+	}
+	before := files()
+	upload := func(session, login string) *httptest.ResponseRecorder {
+		return multipartRequest(t, handler, "/api/v1/agents/"+session+"/artifacts", map[string]string{"name": "shot.png"},
+			"shot.png", "image/png", pngBytes("a shot"), login)
+	}
+	hidden, missing := upload(sightHiddenSession, sightOutsider), upload("session-nobody-has-used-0001", sightOutsider)
+	if hidden.Code != http.StatusNotFound || hidden.Body.String() != missing.Body.String() {
+		t.Errorf("an upload into HIDDEN's session's conversation by %s: %d %s, and into a session nobody has used %d %s; want one 404",
+			sightOutsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+	}
+	if after := files(); after != before {
+		t.Errorf("%s's refused upload wrote into HIDDEN's session's conversation: %s files, %s before", sightOutsider, after, before)
+	}
+	if taken := upload(sightHiddenSession, sightControl); taken.Code != http.StatusCreated {
+		t.Errorf("an upload into HIDDEN's session's conversation by %s, who sees HIDDEN: %d %s, want 201", sightControl, taken.Code, taken.Body.String())
+	}
 }
 
 // keyedWrite is method at path as login at a browser, with body sent as it stands and key as its
@@ -474,6 +497,75 @@ func TestTheConversationFileIsReadByWhoSeesItsSession(t *testing.T) {
 	}
 }
 
+// TestAHiddenCheckAWriteNamesAnswersAsAMissingOne: the check k1 of HIDDEN's verification document,
+// named as a risk's or a pointer's far end on SEEN's issue (pointerEnd, which both routes read
+// their check through), answers a viewer that sees SEEN alone with the 404 of an address nobody
+// holds, before the store's rule of projects could name it; a viewer that sees HIDDEN, and a
+// request that carries no viewer, read the check.
+func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	verification := f.lookup(`select ref_key from artifacts where issue_key = $1 and name = 'verification.md'`, f.hidden.issue)
+	hiddenCheck, missingCheck := refs.BlockRef(verification, "k1"), refs.BlockRef(verification+"-nobody", "k1")
+	who := model.Actor{Kind: "user", ID: sightOutsider}
+	resolve := func(viewer *model.Viewer, address string) error {
+		ctx := context.Background()
+		if viewer != nil {
+			ctx = context.WithValue(ctx, viewerKey{}, *viewer)
+		}
+		_, _, err := pointerEnd(ctx, f.rig.database.Pool, who, f.seen.issue, graphstore.TuplePreventedBy, address)
+		return err
+	}
+	outsider := &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen}}
+	hidden, missing := resolve(outsider, hiddenCheck), resolve(outsider, missingCheck)
+	if hidden == nil || missing == nil || hidden.Error() != nodeNotFound(f.seen.issue, hiddenCheck).Error() ||
+		missing.Error() != nodeNotFound(f.seen.issue, missingCheck).Error() {
+		t.Fatalf("HIDDEN's check as a far end for a viewer that sees SEEN alone: %v; an address nobody holds: %v; want each the 404 of an address nobody holds", hidden, missing)
+	}
+	insider := &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen, sightHidden}}
+	if err := resolve(insider, hiddenCheck); err != nil {
+		t.Fatalf("HIDDEN's check as a far end for a viewer that sees HIDDEN: %v, want the check", err)
+	}
+	if err := resolve(nil, hiddenCheck); err != nil {
+		t.Fatalf("HIDDEN's check as a far end for a request that carries no viewer: %v, want the check", err)
+	}
+}
+
+// TestAReferencesReadOfASeenRowNamesNoHiddenRow: SEEN's issue holds comments citing HIDDEN's issue
+// and HIDDEN's document, and SEEN's document a version citing HIDDEN's document; the references
+// reads of SEEN's issue and of SEEN's document, both versions, answer sightOutsider and
+// sightRestricted nothing of HIDDEN's issue or document but the citing text itself, while
+// sightControl, who sees HIDDEN, is answered them.
+func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	handler := f.rig.handler
+	hiddenDocument := "dispatch://" + sightHidden + "/artifact/" + f.lookup(`select slug from artifacts where id::text = $1`, f.hidden.document)
+	createReferenceAPIComment(t, handler, f.seen.issue, "dispatch://"+f.hidden.issue)
+	createReferenceAPIComment(t, handler, f.seen.issue, hiddenDocument)
+	createProjectDocument(t, handler, sightSeen, "notes.md", "# Notes\n\nSEEN's notes cite "+hiddenDocument+".\n")
+	title := f.lookup(`select title from issues where key = $1`, f.hidden.issue)
+	reads := []string{
+		"/api/v1/issues/" + f.seen.issue + "/references", "/api/v2/issues/" + f.seen.issue + "/references",
+		"/api/v1/artifacts/" + f.seen.document + "/references", "/api/v2/artifacts/" + f.seen.document + "/references?direction=out",
+	}
+	seenByControl := false
+	for _, path := range reads {
+		for _, login := range []string{sightOutsider, sightRestricted} {
+			read := dispatchRequest(t, handler, http.MethodGet, path, nil, login)
+			if read.Code != http.StatusOK || strings.Contains(read.Body.String(), f.hidden.document) || strings.Contains(read.Body.String(), title) {
+				t.Errorf("GET %s as %s: %d %.800s; want the references without HIDDEN's document %s or its issue %q", path, login,
+					read.Code, read.Body.String(), f.hidden.document, title)
+			}
+		}
+		control := dispatchRequest(t, handler, http.MethodGet, path, nil, sightControl)
+		seenByControl = seenByControl || strings.Contains(control.Body.String(), f.hidden.document) || strings.Contains(control.Body.String(), title)
+	}
+	if !seenByControl {
+		t.Fatal("no references read named HIDDEN's document or issue to a member who sees HIDDEN, so the reads above could not have shown a leak")
+	}
+}
+
 // TestAPrefixOfAHiddenRowMatchesNothing: eight characters of HIDDEN's comment's id answer
 // sightOutsider exactly as eight characters no comment's id starts with, and sightControl reads the
 // comment through them.
@@ -534,6 +626,8 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			row(http.MethodPost, "/issues/{key}/widgets", authAny, scopeProject, sightPath), "a project's write"},
 		{"an own row reads no project's row", row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightOwn),
 			row(http.MethodGet, "/me/widgets", authAny, "", sightOwn), "its path names a project's row"},
+		{"an open-only row names no row", row(http.MethodPost, "/agents/{session_id}/artifacts", authAny, scopeSession, sightOpenOnly),
+			row(http.MethodPost, "/agents/{session_id}/artifacts", authAny, scopeSession, sightPath), "which sightOpenOnly serves"},
 	} {
 		if refused := sightClassRefusals([]apiRoute{rule.breaks}); len(refused) != 1 || !strings.Contains(refused[0], rule.says) {
 			t.Errorf("%s: the row that breaks it was refused %q, want one refusal saying %q", rule.name, refused, rule.says)
