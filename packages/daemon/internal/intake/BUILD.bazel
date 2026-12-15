@@ -145,13 +145,20 @@ go_test(
         "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",  # keep
         "//scripts:e2e/consumer-lag-judge.sh",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":intake"],
+    # testnats's private containers, not the job's NATS: that is core-only nats 2.15.1, shared by
+    # every test process of the leg, and testnats needs JetStream on 2.15.3 for one binary at a time.
+    # The test binaries its tests start come from Bazel, named here.
     env = {
         "LEGION_TEST_BUILD_BAZEL": "1",
         "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
         "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
         "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
+        "LEGION_TEST_NATS_MONITOR_URL": "",
+        "LEGION_TEST_NATS_URL": "",
     },  # keep
+    race = "on",  # keep
     # Tests reach the runner's Docker daemon and Postgres; sandbox compatibility is not established.
     tags = [
         "no-sandbox",

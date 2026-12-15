@@ -1003,7 +1003,6 @@ GROUPS = [
         "TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNotMissed",
         "TestIdleOfAClaimThatOwesNothingArmsNoBackstopForItsRole",
         "TestIdleOfAClaimThatOwesNothingGetsNoBackstopForATaskOfAnotherRunOrPhase",
-        "TestKeptDecisionsReachTheCurrentArchitectOnce",
         "TestMemoryGuardAKernelKillReachesIntakeWithItsCauseUnderTheSameEventID",
         "TestMemoryGuardEachPodKindsSettingsReachTheSandboxRuntime",
         "TestNoBootWarningNamesTheTrailerSettingOrARename",
@@ -2017,12 +2016,19 @@ GROUPS = [
     ],
 ]
 
-# The plugin-pack job's three tests (daemon_plugin_pack_test), which no group holds and the race
+# The three plugin-pack tests (daemon_plugin_pack_test), which no group holds and the race
 # legs skip (daemon_test's -test.skip).
 PLUGIN_PACK = [
     "TestTheAgentModelCheckOnTheRealOhMyPi",
     "TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName",
     "TestTheRealPluginsOnTheRealOhMyPi",
+]
+
+# The kept-decision property test (daemon_kept_property_test), which no group holds and the race
+# legs skip (daemon_test's -test.skip): it alone reads LEGION_KEPT_PROPERTY_RUNS, which a
+# pull-request leg sets and a merge group leaves empty, so only its target keys on that variable.
+KEPT_PROPERTY = [
+    "TestKeptDecisionsReachTheCurrentArchitectOnce",
 ]
 
 # The step-models chain, the late-completion proof and the stand-ins' unit tests, all in

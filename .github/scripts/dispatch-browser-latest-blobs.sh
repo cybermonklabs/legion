@@ -14,10 +14,9 @@
 #
 # So the merge job downloads without `merge-multiple`, which leaves each artifact in a directory
 # named for it whenever more than one matches, and this script picks the directories to merge.
-# The semantics are the ones .github/scripts/ci-ok-report.sh already gives the same problem for
-# the jobs' ci-ok reports (`group_by(.job) | map(max_by(.attempt | tonumber))`): the highest
-# attempt of a leg wins, and a leg the re-run did not run keeps the artifact of the attempt that
-# ran it, since a failed-only re-run uploads nothing for the legs that were green.
+# The highest attempt of a leg wins (`group_by(.job) | map(max_by(.attempt | tonumber))`), and a
+# leg the re-run did not run keeps the artifact of the attempt that ran it, since a failed-only
+# re-run uploads nothing for the legs that were green.
 #
 # It takes the directory `actions/download-artifact` filled, the directory to write, and the id
 # of the job that calls the workflow, the merge job's `${{ inputs.job }}`:

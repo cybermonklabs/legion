@@ -498,13 +498,16 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
+    deadline = 3600,  # keep
     embed = [":docs"],
     # Go's cleanup detector, for the one package that registers a cleanup, in every run of it.
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
-    # Its tests run the host Go in the checkout, with the runner's module cache.
+    # Its tests run the host Go in the checkout, with the runner's module cache. slow: it measures
+    # above 600 s uncached in .github/ci/test-times.json, so pull requests leave it out.
     tags = [
         "no-sandbox",
         "requires-network",
+        "slow",
     ],  # keep
     deps = [
         "//packages/envoy/internal/clock",
@@ -582,6 +585,13 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
+    # Its own tags, with native-envoy-go, which docs_test lacks: the native race legs run every test
+    # of this group, and docs_test also runs tests they skip.
+    tags = [
+        "native-envoy-go",
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # keep
@@ -591,6 +601,13 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[1]),
+    ],
+    # Its own tags, with native-envoy-go, which docs_test lacks: the native race legs run every test
+    # of this group, and docs_test also runs tests they skip.
+    tags = [
+        "native-envoy-go",
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
@@ -605,6 +622,7 @@ go_test_part(
         "^TestXidWindow",
         "-test.v",
     ],
+    deadline = 600,
     env = {
         "DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1",
         "GODEBUG": "checkfinalizers=1",
@@ -642,11 +660,16 @@ go_test_part(
         ]),
         "-test.v",
     ],
+    deadline = 480,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",

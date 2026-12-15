@@ -2641,8 +2641,7 @@ echo
 echo "Case: go-release-notices.sh reads its legion targets through legion-targets"
 # The script, and release-push.sh and release-build-legion.sh beside it, symlinked into a tree
 # whose legion list is empty: it stops with legion-targets' refusal before it writes a notice. (The
-# notices themselves need Go and the modules; lint's notices step writes them in each merge group
-# the filter selects.)
+# notices themselves need Go and the modules; //.github/scripts:go_release_notices writes them.)
 nf="$work/notices-empty"
 mkdir -p "$nf/.github/scripts"
 ln -s "$script_dir/go-release-notices.sh" "$nf/.github/scripts/go-release-notices.sh"
@@ -2657,19 +2656,25 @@ check "an empty legion list: exits 1 with legion-targets' message, writing no no
   "$(is "$rc|$(contains "$out" "^$empty_list\$")|$(find "$nf/notices" -type f 2>/dev/null | wc -l)" '1|true|0')"
 
 echo "Case: go-release-notices.sh refuses each failed target list read"
-# The go on PATH is a stub: a real go would stop on the fixture's packages/daemon, which holds no
-# go.mod, or be missing where CI's test job runs this harness, before its setup-go.
-mkdir -p "$nf/packages/daemon" "$nf/scripts" "$nf/bin"
+# The go on PATH is a stub, which logs each call and lists the two envoy-infra commands: a real go
+# would stop on the fixture's packages/daemon, which holds no go.mod, or be missing where a CI test
+# leg runs this harness, before its setup-go. The notices stub logs each call and fails for the
+# target FAIL_NOTICES names.
+mkdir -p "$nf/packages/daemon" "$nf/packages/envoy/infra" "$nf/scripts" "$nf/bin"
 cat > "$nf/scripts/go-third-party-notices.sh" <<'NOTICES'
 #!/usr/bin/env bash
 printf 'notices %s %s %s %s\n' "$CGO_ENABLED" "$GOOS" "$GOARCH" "$1" >> "$CALLS"
+if [ "$GOOS/$GOARCH" = "${FAIL_NOTICES:-}" ]; then exit 1; fi
 printf 'notice\n' > "$1"
 NOTICES
 chmod +x "$nf/scripts/go-third-party-notices.sh"
 cat > "$nf/bin/go" <<'GO'
 #!/usr/bin/env bash
-printf 'go %s %s %s %s\n' "$CGO_ENABLED" "$GOOS" "$GOARCH" "$*" >> "$CALLS"
-if [ "$GOOS/$GOARCH" = "$FAIL_BUILD" ]; then exit 1; fi
+printf 'go %s\n' "$*" >> "$CALLS"
+if [ "$*" = '-C packages/envoy/infra list ./cmd/...' ]; then
+  printf '%s\n' github.com/sjawhar/envoy/infra/cmd/envoy-infra \
+    github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra
+fi
 GO
 chmod +x "$nf/bin/go"
 printf '{"legion":["linux/amd64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
@@ -2694,37 +2699,94 @@ for target_list in go-release-targets agent-secrets-client-targets envoy-infra-t
   check "names the unread file" "$(contains "$(<"$nf/err")" "could not read targets from .github/$target_list.json")"
 done
 
-echo "Case: go-release-notices.sh builds and links legion for each target before its notices"
-# Each run's environment holds CGO_ENABLED=1 and plan9/386, which no target names, so a logged 0
-# and target are set inside: the go line's by release-build-legion.sh's for_target, the notices
-# line's by the loop's export.
-printf '{"legion":["linux/amd64","darwin/arm64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
-notices_build_run() {
-  local name=$1
+# notices_run <name> [<variable>=<value>...]: the script over the records in $nf/built named by
+# the array records, writing into $nf/<name>, with the stubs' calls in $calls, its standard output
+# in $out, its standard error in $err and its status in $rc. Each run's environment holds
+# CGO_ENABLED=1 and plan9/386, which no target names, so a logged 0 and target are set inside, by
+# the loop's export. LEGION_RELEASE_LDFLAGS is the -X list the release links, as the target sets
+# it, unless the run gives its own.
+release_ldflags='-X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1:'
+digest=$(printf '%064d' 7)
+mkdir -p "$nf/built"
+for name in legion_linux_amd64 legion_darwin_arm64 cipher_darwin_arm64 envoy-infra_linux_amd64 \
+  pulumi-resource-envoy-infra_linux_amd64; do
+  printf '%s\n' "$digest" > "$nf/built/$name"
+done
+notices_run() {
+  local name=$1 paths=() record
   shift
+  for record in "${records[@]}"; do paths+=("$nf/built/$record"); done
+  rm -rf "$nf/$name"
   mkdir -p "$nf/$name"
   nd=$(cd "$nf/$name" && pwd)
   : > "$nf/$name.calls"
   set +e
   out=$(env REAL_JQ="$(command -v jq)" CALLS="$nf/$name.calls" CGO_ENABLED=1 GOOS=plan9 GOARCH=386 \
-    PATH="$nf/bin:$PATH" "$@" "$nf/.github/scripts/go-release-notices.sh" "$nf/$name")
+    LEGION_RELEASE_LDFLAGS="$release_ldflags" PATH="$nf/bin:$PATH" "$@" \
+    "$nf/.github/scripts/go-release-notices.sh" "$nf/$name" "${paths[@]}" 2>"$nf/$name.err")
   rc=$?
   set -e
   calls=$(<"$nf/$name.calls")
+  err=$(<"$nf/$name.err")
 }
-legion_build='-C packages/daemon build -buildvcs=false -ldflags -X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1: -o /dev/null ./cmd/legion'
-notices_build_run notices-build
-check "two legion targets: exits 0 (got $rc)" "$(is "$rc" 0)"
-check "each target's go build of ./cmd/legion, with the release's -X list, its GOOS, GOARCH and CGO_ENABLED 0, then its notices with the same three (calls: ${calls//$'\n'/; })" \
-  "$(is "$calls" "$(printf 'go 0 linux amd64 %s\nnotices 0 linux amd64 %s\ngo 0 darwin arm64 %s\nnotices 0 darwin arm64 %s' \
-    "$legion_build" "$nd/legion-linux-amd64" "$legion_build" "$nd/legion-darwin-arm64")")"
+written() { find "$nd" -type f | wc -l | tr -d ' '; }
 
-echo "Case: a failed legion build stops the script"
-notices_build_run notices-fail-build FAIL_BUILD=darwin/arm64
-check "a failed darwin/arm64 build: exits non-zero printing nothing (got $rc|$out)" \
+echo "Case: go-release-notices.sh holds release-build-legion.sh's link command to the built legion's, then writes each target's notices"
+# Bazel built the binaries before the test, so the script runs no go build: it runs link mode with
+# a recording go of its own, which the logging go on PATH never sees.
+printf '{"legion":["linux/amd64","darwin/arm64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
+records=(legion_linux_amd64 legion_darwin_arm64)
+notices_run notices-legion
+check "two legion targets with a record each: exits 0 (got $rc: $err)" "$(is "$rc" 0)"
+check "each target's notices, with CGO_ENABLED 0 and its GOOS and GOARCH, and no go command (calls: ${calls//$'\n'/; })" \
+  "$(is "$calls" "$(printf 'notices 0 linux amd64 %s\nnotices 0 darwin arm64 %s' "$nd/legion-linux-amd64" "$nd/legion-darwin-arm64")")"
+check "names each record it read, with its SHA-256" \
+  "$(is "$(grep -c "^legion_\(linux_amd64\|darwin_arm64\) sha256:$digest\$" <<<"$out")" 2)"
+
+echo "Case: a link command the built legion does not match stops the script before any notice"
+notices_run notices-ldflags LEGION_RELEASE_LDFLAGS="${release_ldflags% -X *}"
+check "an -X list without the contract order: exits 1 (got $rc)" "$(is "$rc" 1)"
+check "names the link mode and the target" "$(contains "$err" '^::error::go-release-notices\.sh: release-build-legion\.sh link linux/amd64 runs')"
+check "shows the release's -X it lacks" "$(contains "$err" 'api\.contractOrder=v1:')"
+check "writes no notice and runs no notices script (calls: ${calls//$'\n'/; })" "$(is "$(written)|$calls" '0|')"
+notices_run notices-no-ldflags LEGION_RELEASE_LDFLAGS=
+check "an empty LEGION_RELEASE_LDFLAGS: exits 1, naming it (got $rc)" \
+  "$(is "$rc|$(contains "$err" 'LEGION_RELEASE_LDFLAGS')|$(written)" '1|true|0')"
+
+echo "Case: a target list and the built binaries that differ stop the script before any notice"
+records=(legion_linux_amd64)
+notices_run notices-missing
+check "a legion target with no record: exits 1 (got $rc)" "$(is "$rc" 1)"
+check "names the missing binary" "$(contains "$err" '^  legion_darwin_arm64$')"
+check "writes no notice (calls: ${calls//$'\n'/; })" "$(is "$(written)|$calls" '0|')"
+records=(legion_linux_amd64 legion_darwin_arm64 cipher_darwin_arm64)
+notices_run notices-unlisted
+check "a record no target list names: exits 1 (got $rc)" "$(is "$rc" 1)"
+check "names the unlisted binary" "$(contains "$err" '^  cipher_darwin_arm64$')"
+check "writes no notice" "$(is "$(written)" 0)"
+
+echo "Case: each command of packages/envoy/infra/cmd needs its binary for each envoy-infra target"
+printf '{"envoy-infra":["linux/amd64"]}\n' > "$nf/.github/envoy-infra-targets.json"
+records=(legion_linux_amd64 legion_darwin_arm64 envoy-infra_linux_amd64 pulumi-resource-envoy-infra_linux_amd64)
+notices_run notices-infra
+check "both listed commands built: exits 0 (got $rc: $err)" "$(is "$rc" 0)"
+check "lists the commands, then writes each command's notices with CGO_ENABLED 0 (calls: ${calls//$'\n'/; })" \
+  "$(is "$(grep -v '^notices 0 \(linux amd64\|darwin arm64\) .*/legion-' <<<"$calls")" \
+    "$(printf 'go -C packages/envoy/infra list ./cmd/...\nnotices 0 linux amd64 %s\nnotices 0 linux amd64 %s' \
+      "$nd/pulumi-resource-envoy-infra-linux-amd64" "$nd/envoy-infra-linux-amd64")")"
+records=(legion_linux_amd64 legion_darwin_arm64 envoy-infra_linux_amd64)
+notices_run notices-infra-missing
+check "a listed command with no binary: exits 1, naming it, writing no notice (got $rc)" \
+  "$(is "$rc|$(contains "$err" '^  pulumi-resource-envoy-infra_linux_amd64$')|$(written)" '1|true|0')"
+printf '{"envoy-infra":[]}\n' > "$nf/.github/envoy-infra-targets.json"
+
+echo "Case: a failed notices write stops the script"
+records=(legion_linux_amd64 legion_darwin_arm64)
+notices_run notices-fail FAIL_NOTICES=darwin/arm64
+check "a failed darwin/arm64 notices write: exits non-zero printing nothing (got $rc|$out)" \
   "$(is "$([ "$rc" -ne 0 ] && echo failed)|$out" 'failed|')"
-check "its last call is the failed build (calls: ${calls//$'\n'/; })" \
-  "$(is "${calls##*$'\n'}" "go 0 darwin arm64 $legion_build")"
+check "its last call is the failed write (calls: ${calls//$'\n'/; })" \
+  "$(is "${calls##*$'\n'}" "notices 0 darwin arm64 $nd/legion-darwin-arm64")"
 check "linux/amd64's notices are written, darwin/arm64's are not" \
   "$(is "$([ -f "$nd/legion-linux-amd64" ] && echo written)|$([ -e "$nd/legion-darwin-arm64" ] && echo written)" 'written|')"
 
@@ -3377,8 +3439,8 @@ fi
 
 echo
 echo "Case: fold-orphans refuses a fragment of a package it was not given"
-# ci.yaml's lint-fast job runs it over .github/changelog-packages on every pull request, inside a
-# required check, so a fragment no release renders is caught before it reaches main.
+# The graph-selected fold-orphans check runs over .github/changelog-packages, so a fragment no
+# release renders is caught before it reaches main.
 # packages/envoy is released under envoy-v; packages/daemon, which has no .changie.yaml, is not.
 ot="$work/fold-orphan"
 git init -q -b main "$ot"
@@ -3476,4 +3538,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, and the image read of release-envoy-listener.yaml's Determine latest step"

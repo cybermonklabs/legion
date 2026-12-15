@@ -1908,12 +1908,14 @@ go_test(
         "xid_window_test.go",
     ],
     # The race legs' third group, and every test no group names (test_groups.bzl) but the
-    # repository walks and module-wide source guards (both run by text-checks) and the tests that
-    # need no database (api_no_database_test).
+    # repository walks, module-wide source guards and tests that need no database, each a part
+    # of its own below.
     args = [
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE),
     ],  # keep
+    # After its tests pass, envoy-go-race-api's database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//:bun_install_inputs",  # keep
@@ -1962,6 +1964,7 @@ go_test(
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
         "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
     ],
+    deadline = 4200,  # keep
     embed = [":api"],
     embedsrcs = [
         "testdata/listing-main-8d354c25-paged.sql",
@@ -1971,15 +1974,20 @@ go_test(
         "testdata/priorities-read-corpus.sql",
         "testdata/expert_press_baseline.json",
     ],
-    # The two service keys reach the tests through .bazelrc's test:ci forwarding, or from the
-    # runtime.bazelrc that `runtime-inputs services --bazelrc` writes, never through env_inherit:
-    # Bazel takes an env_inherit variable from the client environment over that file's value, and
-    # setup-bazel writes the identities of no services into the client environment.
+    # Service identities come from runtime.bazelrc, never env_inherit: an inherited client value
+    # would override that file's value. Only the runner identity is inherited.
     env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
+    race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # daily-compare: the scheduled run on main compares cached and fresh results. Its race
+    # binary's resident memory reached 7.1 GB in a test-arm64 leg, so Bazel reserves that much
+    # of the runner's memory while it runs.
     tags = [
+        "daily-compare",
         "no-sandbox",
         "requires-network",
+        "resources:memory:7500",
+        "slow",
     ],  # keep
     tools = [
         "bun",
@@ -2148,7 +2156,18 @@ go_test(
     ],
 )
 
+# api_test's tags without slow, for its parts at or under 600 s uncached in
+# .github/ci/test-times.json: slow is only for a test above 600 s. A part gives these in place of
+# the tags it would inherit; daily-compare is each target's own, so no part inherits it.
+_API_PART_TAGS = [
+    "no-sandbox",
+    "requires-network",
+    "resources:memory:7500",
+]
+
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
+# Each takes the database-skip count over its own run (check). Pairing and tools belong to each
+# target, so the two paired parts give daily-compare explicitly.
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -2156,6 +2175,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[0]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 4200,
+    race = "on",
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
+        "resources:memory:7500",
+        "slow",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
+        "go",
     ],
 )
 
@@ -2167,15 +2201,27 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[1]),
     ],
-    tools = ["postgresql"],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 4200,
+    race = "on",
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
+        "resources:memory:7500",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
+        "go",
+        "postgresql",
+    ],
 )
 
 # The tests that open no database, run no command and read no checkout (NO_DATABASE,
 # test_groups.bzl, whose header names the one that reads /proc/net/tcp), sandboxed with no service:
 # their result is cached until an input changes. Both database variables name a port nothing
-# listens on, which keeps the job's Postgres out of the tests' reach and the action's key: a test
-# that comes to need a database fails here on the refused connection, where with no variable set it
-# would skip and pass.
+# listens on, so a test that comes to need a database fails instead of skipping.
 # keep
 go_test_part(
     name = "api_no_database_test",
@@ -2184,16 +2230,19 @@ go_test_part(
         "-test.run",
         anchored(NO_DATABASE),
     ],
+    check = "//packages/envoy/scripts:api_no_database_skips_check",
     env = {
         "BROKER_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
         "DISPATCH_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "GO_TEST_WRAP_TESTV": "1",
     },
+    race = "on",
     tags = [],
 )
 
-# The repository walks (REPOSITORY_WALKS), with the whole tree in their data; text-checks' unit,
-# which starts no database, runs them on every change, keeping unrelated changes out of
-# envoy-go-race-api.
+# The repository walks (REPOSITORY_WALKS), with the whole tree in their data: every change selects
+# them, and they start no database, so keeping them in a part of their own keeps unrelated changes
+# off the api_test parts that do.
 # keep
 go_test_part(
     name = "api_repository_walk_test",
@@ -2203,6 +2252,8 @@ go_test_part(
         anchored(REPOSITORY_WALKS),
     ],
     data = ["//:tree"],
+    deadline = 900,
+    tags = _API_PART_TAGS,
 )
 
 # The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
@@ -2215,6 +2266,7 @@ go_test_part(
         "-test.run",
         "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestXidWindow.*)$$",
     ],
+    deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     tags = [
         "exclusive",
@@ -2225,10 +2277,10 @@ go_test_part(
 
 # The priorities read's bounds, on the second Postgres that preloads pg_stat_statements. The
 # target's env names DISPATCH_PG_STAT_DATABASE_URL as its server's variable (storetest's
-# DatabaseURLFromEnv), which envoy-go's race-impossible step passes beside the service's
-# DISPATCH_TEST_DATABASE_URL to the unit's one bazel test; where it is unset, as in a run of this
-# target that names only DISPATCH_TEST_DATABASE_URL, that one is the server. A target's env wins
-# over --test_env, so the target names the variable, never the URL.
+# DatabaseURLFromEnv), which it inherits from the run beside the service's
+# DISPATCH_TEST_DATABASE_URL: the URL is the run's, since the run starts that server. Where it is
+# unset, as in a run of this target that names only DISPATCH_TEST_DATABASE_URL, that one is the
+# server. A target's env wins over --test_env, so the target names the variable, never the URL.
 # keep
 go_test_part(
     name = "api_pg_stat_test",
@@ -2242,7 +2294,10 @@ go_test_part(
             "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus",
         ]),
     ],
+    deadline = 480,
     env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
+    env_inherit = ["DISPATCH_PG_STAT_DATABASE_URL"],
+    tags = _API_PART_TAGS,
 )
 
 # The six tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
@@ -2269,6 +2324,8 @@ go_test_part(
             "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
         ]),
     ],
+    deadline = 480,
+    tags = _API_PART_TAGS,
 )
 
 # The mention sender's claim model and its SQL rules (envoy-go-claim-model), in //go:build !race
@@ -2285,6 +2342,7 @@ go_test_part(
         ]),
         "-test.v",
     ],
+    deadline = 2400,
     tags = [
         "exclusive",
         "no-sandbox",
@@ -2293,10 +2351,9 @@ go_test_part(
     ],
 )
 
-# The source guards text-checks runs (ci-job-text-checks.yaml): the //go:build !race guards and
-# the untagged module-wide source scans (MODULE_SOURCE_GUARDS). Carrying //packages/envoy:tree
-# here alone keeps unrelated edits under packages/envoy/ off envoy-go-race-api and the other
-# api_test parts.
+# The source guards: the //go:build !race guards and the untagged module-wide source scans
+# (MODULE_SOURCE_GUARDS). Carrying //packages/envoy:tree here alone keeps unrelated edits under
+# packages/envoy/ off the other api_test parts.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -2337,6 +2394,8 @@ go_test_part(
         "//packages/contracts:testdata/approval-readers.json",
         "//packages/envoy:tree",
     ],
+    deadline = 900,
+    tags = _API_PART_TAGS,
 )
 
 # The file gen-go.ts --check compares with its render (the test copy of HISTORICAL_TREE_SHAPES, the
@@ -2402,8 +2461,8 @@ go_srcs(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",
