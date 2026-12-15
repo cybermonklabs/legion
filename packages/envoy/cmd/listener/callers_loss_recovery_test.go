@@ -110,7 +110,7 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		t.Parallel()
 		const consumer = "listener-loss-await-bound"
 		client, hold := heldListenerClient(t)
-		if _, err := startListenerSubscription(client, consumer, noop); err != nil {
+		if _, err := startListenerSubscription(t.Context(), client, consumer, noop); err != nil {
 			t.Fatalf("bind the durable before the hold: %v", err)
 		}
 		held := hold.Hold("$JS.API.CONSUMER.INFO." + bus.Stream + "." + consumer)
@@ -139,7 +139,7 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		t.Parallel()
 		const consumer = "listener-loss-durable-probe"
 		client, hold := heldListenerClient(t)
-		if _, err := startListenerSubscription(client, consumer, noop); err != nil {
+		if _, err := startListenerSubscription(t.Context(), client, consumer, noop); err != nil {
 			t.Fatalf("bind the durable before the hold: %v", err)
 		}
 		if err := listenerLossAnswered(t, hold, client, "durableProbe", "$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer, false, func() error {
