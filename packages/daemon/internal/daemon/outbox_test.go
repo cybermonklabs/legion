@@ -2509,6 +2509,67 @@ func TestOutboxRoleMessageToAWokenRoleWaitsUntilItsSessionHoldsItsTopic(t *testi
 	}
 }
 
+// Role messages reach one role in the order they were made: a role message waits while an older
+// role message to the same role is still in the outbox. Two CI messages owed to a role a wake
+// brought back wait on their own backoffs while its session claims its topic, and the newer one,
+// with fewer attempts, comes due first once the topic is held; it waits, the older one is
+// delivered, and the newer one arrives last. A role message to another role waits for none of
+// them.
+func TestOutboxRoleMessagesToOneRoleArriveOldestFirst(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	publisher := &outboxPublisher{}
+	runner, sup, pool := hookRunner(t, publisher)
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: claim.RoleImplementer, State: supervise.StateWorking}, ""); err != nil {
+		t.Fatalf("create the working implementer: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, first_turn_at)
+		values (0, 'legion', 'LEGION-208', 'implementer', $1, 'checks', now() - interval '5 minutes', now() - interval '4 minutes')`, string(token)); err != nil {
+		t.Fatalf("record the implementer's resume and its first turn: %v", err)
+	}
+	queue := func(role claim.Token, body string) record.OutboxRow {
+		t.Helper()
+		row := mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(role), Body: body}, time.Now().Add(-time.Minute))
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			row.ID, err = runner.records.EnqueueID(ctx, tx, row)
+			return err
+		}); err != nil {
+			t.Fatalf("queue the role message %q: %v", body, err)
+		}
+		return row
+	}
+	older := queue(token, "CI settled at head: the older list")
+	tester := queue(mustClaimToken(t, "LEGION-208", claim.RoleTester), "CI settled at head: the tester's list")
+	newer := queue(token, "CI settled at head: the newer list")
+
+	// The topic is held, and the newer row comes due first.
+	if err := runner.execute(ctx, newer); !routineWait(err) {
+		t.Fatalf("the newer row's run while the older row is queued = %v, want a routine wait", err)
+	}
+	if err := runner.execute(ctx, tester); err != nil {
+		t.Fatalf("the tester's row's run = %v, want it delivered: no older row of its role is queued", err)
+	}
+	if err := runner.execute(ctx, older); err != nil {
+		t.Fatalf("the older row's run = %v, want it delivered", err)
+	}
+	if _, err := pool.Exec(ctx, `delete from outbox where id = $1`, older.ID); err != nil {
+		t.Fatalf("finish the older row: %v", err)
+	}
+	if err := runner.execute(ctx, newer); err != nil {
+		t.Fatalf("the newer row's run once the older row finished = %v, want it delivered", err)
+	}
+	var bodies []string
+	for _, published := range publisher.publishes() {
+		bodies = append(bodies, published.message)
+	}
+	if want := []string{"CI settled at head: the tester's list", "CI settled at head: the older list", "CI settled at head: the newer list"}; !slices.Equal(bodies, want) {
+		t.Fatalf("published %q, want %q: the implementer's newest list last", bodies, want)
+	}
+}
+
 // A released role's debt is read from its resume first: a claim with no open resume ends the row
 // undelivered on that one read, and the reads of whether its issue can be woken, which can fail on
 // their own, are not made. The claim here is of an issue the daemon keeps no record of, so a read

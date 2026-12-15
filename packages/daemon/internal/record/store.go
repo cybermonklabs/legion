@@ -6498,6 +6498,23 @@ func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, ki
 	return queued, nil
 }
 
+// OlderRoleMessageQueued says whether the outbox still holds a role_message row of issue for role,
+// other than a conflict notice, older than row id, due, running or backing off. Role messages reach
+// a role in the order they were made (internal/daemon's roleMessage): each retries on its own
+// backoff, so a newer one can come due first. A conflict notice keeps its own lane of rules
+// (internal/daemon's conflictRoleMessage) and is not ordered with them. An issue's rows all have
+// its project, and outbox_issue serves the read.
+func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, id int64) (bool, error) {
+	var queued bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
+		where issue = $1 and id < $3 and kind = `+sqlText(string(OutboxKindRoleMessage))+`
+			and payload->>'role' = $2 and payload->'conflict' is null)`,
+		issue, role, id).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read whether an older role message of %s for %s is still queued: %w", issue, role, err)
+	}
+	return queued, nil
+}
+
 // OutboxWaiting is the row of kind for issue that no live lease holds, and whether it found one:
 // one due or backing off, which reads the record when it runs. A live lease is the one the store
 // reads everywhere (RoleRuns' QueuedSupervise.Running): a token that is set and a lease_until
@@ -6571,8 +6588,10 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 // it then waits on no running row, as it did before the lanes. A start fenced behind an
 // issue_release row of its issue — an older one, or the teardown of a committed release whatever
 // the start's age (outboxInOrder) — is held and listed the same way: on the release's teardown
-// while it runs, and by nothing while the teardown waits for its retry. Board rows are never held: their lane
-// runs them as they come due. A row the lane rule holds fails the claim, so the claim's negation
+// while it runs, and by nothing while the teardown waits for its retry. Board rows are never held by
+// the lane rule: their lane runs them as they come due. A role message that an older role message to
+// the same role precedes is not held here either: it runs, and its executor answers it with a wait
+// (OlderRoleMessageQueued, internal/daemon's roleMessage). A row the lane rule holds fails the claim, so the claim's negation
 // adds no row to the lane rule's; it is written out because Postgres types a parameter by its uses
 // and refuses a statement with one it never uses, and the ordering rules' kinds are among the
 // parameters every fragment shares.

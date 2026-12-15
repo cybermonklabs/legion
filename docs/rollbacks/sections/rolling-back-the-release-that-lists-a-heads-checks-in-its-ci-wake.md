@@ -10,4 +10,5 @@ The index this release adds, `pod_resumes_woken_claim` (migration `2026121516003
 Nothing else of this release needs a rollback step.
 The listener's settlement carries `app_id` on each run, and the daemon keeps it on its record of each run as `appId`: an earlier daemon ignores both and drops `appId` at its next write of the row.
 A role message that this release holds for a role a wake is bringing back, or brought back, is ended undelivered by the earlier release, as it ended every such message.
+A role message this release holds behind an older one to the same role is published by the earlier release at its next attempt, whatever the order.
 This change writes no column, so no dump and no `alter table` belong here.

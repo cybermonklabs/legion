@@ -413,11 +413,12 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 // one no claim holds (review rounds 13 to 16 of #4220). Such a publish is not made and answers
 // notify.ErrNoHolder, which every executor already answers its own way: a notice is held for its
 // architect; a merge-queue removal, a merge forward's message, a controller notice, a kept role
-// message inside its hour (publishKeptToRole) and a role message a project's pause still owes its
-// role (heldMessageOwed) wait; and any other role message and an update ask finish undelivered.
-// So an operator's settle of the name lets a waiting row's next attempt through, while a row that
-// finished undelivered is not sent again (review round 13 of #4220, note 36). A store that does
-// not answer publishes nothing and fails the attempt, which the row's backoff retries.
+// message inside its hour (publishKeptToRole), a role message a project's pause still owes its
+// role (heldMessageOwed) and a role message to a role a wake brought back (wokenMessageOwed)
+// wait; and any other role message and an update ask finish undelivered. So an operator's settle
+// of the name lets a waiting row's next attempt through, while a row that finished undelivered is
+// not sent again (review round 13 of #4220, note 36). A store that does not answer publishes
+// nothing and fails the attempt, which the row's backoff retries.
 //
 // HoldsItsSession takes no machine lock, so no publish waits out a decision in flight, a launch or
 // relaunch in the runtime included (LEGION-650). The gate is here rather than in the publisher
@@ -2993,8 +2994,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // brings; once the claim is launched, a publish the listener answers with no holder waits for the
 // session to hold its topic, as the paused row's does.
 //
+// A row waits while an older role message of its issue to the same role is in the outbox, so a
+// role reads its messages in the order they were made, the owed rows above included.
+//
 // A conflict notice instead waits for the assigned owner's session and can wake its released
-// claim while the conflict still applies (conflictRoleMessage and deliverHeld).
+// claim while the conflict still applies (conflictRoleMessage and deliverHeld), and is not ordered
+// with the other role messages.
 func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
 	if r.notices == nil {
 		return errors.New("role message executor has no Envoy publisher")
@@ -3007,6 +3012,24 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	var stopped int64
 	var woken bool
 	if r.supervisor != nil {
+		// Role messages reach their role in the order they were made: each retries on its own
+		// backoff, so a newer one, with fewer attempts, can come due before an older one still owed
+		// to the role (heldMessageOwed, wokenMessageOwed), and the role would act on the older list
+		// last. A row waits while an older role message of its issue to the same role is in the
+		// outbox. It waits on nothing newer, so no two rows wait on each other. The read sits with
+		// the debts' reads, which only a daemon that supervises its claims makes.
+		var older bool
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			older, err = r.records.OlderRoleMessageQueued(ctx, tx, row.Issue, payload.Role, row.ID)
+			return err
+		}); err != nil {
+			return err
+		}
+		if older {
+			return routineWaiting{err: wait.Errorf("%s's role message for %s waits for an older role message to the role, which is still in the outbox",
+				row.Issue, payload.Role)}
+		}
 		held := r.supervisedClaim(claim.Token(payload.Role))
 		var err error
 		if stopped, err = r.heldMessageOwed(ctx, row, held); err != nil {
