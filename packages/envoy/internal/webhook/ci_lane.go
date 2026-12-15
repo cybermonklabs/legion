@@ -63,13 +63,13 @@ func githubHandlerOptions(opts []GitHubOption) githubOptions {
 	return o
 }
 
-// The results the CI lane's counter counts a workflow_job delivery under: stored by this
-// delivery's publish; a duplicate, which the stream answered by its Nats-Msg-Id dedupe as a copy
-// it holds or one still in process under the same id; refused because the stream holds its byte
-// limit (full); refused for the delivery's own reason, the same on every resend (refused: a body
-// too large to publish whole, a subject NATS does not accept); and any other failure (failed: no
-// stream answered, a timeout, a denied grant, a closed store, an acknowledgement with no
-// sequence).
+// The results a CI-lane publish is counted under, by the job counter (WithCILane) or the copy
+// counter (WithCIRunCopies): stored by this delivery's publish; a duplicate, which the stream
+// answered by its Nats-Msg-Id dedupe as a copy it holds or one still in process under the same id;
+// refused because the stream holds its byte limit (full); refused for the delivery's own reason,
+// the same on every resend (refused: a body too large to publish whole, a subject NATS does not
+// accept); and any other failure (failed: no stream answered, a timeout, a denied grant, a closed
+// store, an acknowledgement with no sequence).
 const (
 	ciLaneStored    = "stored"
 	ciLaneDuplicate = "duplicate"
@@ -78,7 +78,7 @@ const (
 	ciLaneFailed    = "failed"
 )
 
-// CILaneResults are every result the CI lane's counter counts under.
+// CILaneResults are every result the CI lane's two counters count under.
 var CILaneResults = []string{ciLaneStored, ciLaneDuplicate, ciLaneFull, ciLaneRefused, ciLaneFailed}
 
 // errNoSequence is the failure of a publish the stream acknowledged with no stored sequence, which

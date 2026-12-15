@@ -16,7 +16,8 @@ import (
 //     WebhookListenerHost). That listener's webhook route and its CI summary loop publish every
 //     GitHub event. The Legion daemon applies a merge and a deciding review from an event there.
 //   - The CI lane (contracts.CITopicPrefix): the same user. That listener's webhook route publishes
-//     each GitHub workflow_job delivery there, raw, and the event store reads it as GitHub's.
+//     each GitHub workflow_job delivery there, raw, and with CI copies on each workflow_run and
+//     check_run delivery, and the event store reads them as GitHub's.
 //
 // No other program publishes any of the three. A listener without GitHub's webhook publishes
 // neither GitHub's lane nor the CI lane, and Dispatch asks GitHub to send a missed delivery again

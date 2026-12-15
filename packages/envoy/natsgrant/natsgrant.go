@@ -858,8 +858,8 @@ func Daemon() Permissions {
 // it stays until sessions connect through the auth service and take Session instead.
 //
 // The subscribe deny names the CI lane (ciLane). Without it, notifications.> would hand every
-// session on a host each raw workflow_job body, and a session could answer a CI publish that no
-// stream took, as during a leader change of the CI events stream, with an acknowledgement the
+// session on a host each raw body the CI lane holds, and a session could answer a CI publish that
+// no stream took, as during a leader change of the CI events stream, with an acknowledgement the
 // webhook route would read as stored. nats-server admits the subscription to notifications.> and
 // withholds each message under the deny from it.
 func Host(machineID string) Permissions {

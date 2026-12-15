@@ -1621,8 +1621,8 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 // publisherLanes are the three lanes of notifications.> that one publisher alone writes, each with
 // the source that publisher alone writes under and the publisher the route's refusals name. The
 // Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
-// deciding review from an event on GitHub's lane; the event store reads a workflow_job on the CI
-// lane (contracts.CITopicPrefix) as GitHub's; Envoy's clients show an envelope of source dispatch
+// deciding review from an event on GitHub's lane; the event store reads a delivery on the CI lane
+// (contracts.CITopicPrefix) as GitHub's; Envoy's clients show an envelope of source dispatch
 // as Dispatch's delivery and one of source github as GitHub's event (packages/envoy-client's
 // delivery.ts and dispatch-subscribe.ts). The publish deny of every other user's grant refuses a
 // direct publish on each lane (packages/envoy/natsgrant, dispatchLane, githubLane and ciLane), and

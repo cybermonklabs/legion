@@ -37,8 +37,9 @@ const (
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
 	// CIEventsStream is the CI lane's stream: each workflow_job delivery the webhook listener
-	// takes, of every action and every repository, kept raw on CIEventsSubjects for the event
-	// store's writer to read.
+	// takes, of every action and every repository, and with ENVOY_GITHUB_CI_COPIES on each
+	// workflow_run and check_run delivery, kept raw on CIEventsSubjects for the event store's
+	// writer to read.
 	CIEventsStream = "ENVOY_CI_EVENTS"
 	// CIEventsSubjects is CIEventsStream's one subject, the CI lane's family
 	// notifications.ci.<owner>.<repo>.<kind>, which the notification stream does not capture.

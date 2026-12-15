@@ -484,15 +484,17 @@ func TestTheListenersGitHubRouteTakesAWorkflowJobOntoTheCILane(t *testing.T) {
 	}
 }
 
-// A PR-associated workflow is absent from the notification stream. Enabling
-// CI copies must retain the run without sending an extra wake to the PR.
+// A PR-associated workflow is absent from the notification stream. With CI copies on, the run
+// reaches the CI lane alone, so no extra wake goes to the PR; unset or off, it reaches neither.
+// The publisher and the CI lane are separate fakes, so a copy sent through the publisher fails the
+// test.
 func TestPullRequestWorkflowReachesOnlyTheConfiguredCIStream(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	t.Setenv("ENVOY_WEBHOOKS", "github")
 	t.Setenv("ENVOY_GITHUB_WEBHOOK_SECRET", webhookTestSecret)
 	t.Setenv("ENVOY_VERDICT_APP_ID", "1")
 	body := []byte(`{"action":"completed","repository":{"full_name":"acme/widgets","owner":{"login":"acme"},"name":"widgets"},"workflow_run":{"id":9007199254740993,"run_attempt":2,"pull_requests":[{"number":7}],"name":"CI","head_branch":"feature","head_sha":"abc","status":"completed","conclusion":"failure","path":".github/workflows/ci.yml"}}`)
-	for _, setting := range []string{"", "on", "invalid"} {
+	for _, setting := range []string{"", "off", "on", "invalid"} {
 		t.Setenv("ENVOY_GITHUB_CI_COPIES", setting)
 		cfg, err := webhook.LoadWebhookConfig()
 		if setting == "invalid" {
@@ -506,8 +508,8 @@ func TestPullRequestWorkflowReachesOnlyTheConfiguredCIStream(t *testing.T) {
 		}
 		registry := metrics.New()
 		hooks := webhookRoutes(cfg, registry.NewCounter(webhookBodyRefusedMetric, "test"), registry.NewCounter(webhookCILaneMetric, "test"), registry.NewCounter(webhookCICopyMetric, "test"))
-		publisher := &slowBodyPublisher{}
-		handler := hooks[0].handler(publisher, publisher, nil)
+		notifications, lane := &slowBodyPublisher{}, &slowBodyPublisher{}
+		handler := hooks[0].handler(notifications, lane, nil)
 		req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
 		for name, value := range githubHeaders(webhookTestSecret, "d-run", body) {
 			req.Header.Set(name, value)
@@ -518,16 +520,19 @@ func TestPullRequestWorkflowReachesOnlyTheConfiguredCIStream(t *testing.T) {
 		if answer.Code != http.StatusOK {
 			t.Fatalf("setting %q: %d %s", setting, answer.Code, answer.Body.String())
 		}
-		got := publisher.published
-		if setting == "" {
-			if len(got) != 0 {
-				t.Errorf("without CI copies, a PR workflow sent %v", got)
+		if len(notifications.published) != 0 {
+			t.Errorf("setting %q: a PR workflow reached the notification publisher: %v", setting, notifications.published)
+		}
+		copies := lane.published
+		if setting != "on" {
+			if len(copies) != 0 {
+				t.Errorf("setting %q: copies are off, but the CI lane got %v", setting, copies)
 			}
 			continue
 		}
-		if len(got) != 1 || got[0].Topic != "notifications.ci.acme.widgets.workflow_run" ||
-			got[0].DedupeKey != "github.d-run" || got[0].Payload != string(body) {
-			t.Errorf("want the exact failed attempt on the CI stream only, got %v", got)
+		if len(copies) != 1 || copies[0].Topic != "notifications.ci.acme.widgets.workflow_run" ||
+			copies[0].DedupeKey != "github.d-run" || copies[0].Payload != string(body) {
+			t.Errorf("want the exact failed attempt on the CI lane, got %v", copies)
 		}
 	}
 }
