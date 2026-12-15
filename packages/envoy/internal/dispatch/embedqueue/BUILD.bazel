@@ -43,6 +43,7 @@ go_test(
     srcs = [
         "active_test.go",
         "call_bound_test.go",
+        "commit_chunks_test.go",
         "coverage_counts_test.go",
         "coverage_embedder_change_test.go",
         "coverage_foreign_rows_test.go",
