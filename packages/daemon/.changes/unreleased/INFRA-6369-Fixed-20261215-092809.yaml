@@ -3,4 +3,4 @@ body: |-
   The no-pull-request route's refusal and its documentation say that a carried check which the record version removes from the issue's Verification document needs no result: the read that version asks for resolves it. The route's step to run each carried failed check on that record version could not be followed for a check the version removed.
 time: 2026-12-15T09:28:09Z
 custom:
-  Issue: pr6106
+  Issue: INFRA-6369
