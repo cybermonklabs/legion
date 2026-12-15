@@ -308,21 +308,23 @@ type ReplyBlockBounds struct {
 //   - an item with at most Slice named blocks is read in one statement by their node ids, beside
 //     whole other items up to Slice named blocks (blocksByNode);
 //   - an item with more that holds at most ItemBlocks blocks is read alone, in one statement by
-//     its key (itemBlocksByKey);
+//     its key that reads at most ItemBlocks+1 of them (itemBlocksByKey), and in slices as below
+//     where it holds more by then;
 //   - an item that holds more is read in statements of Slice of its named blocks between two
 //     reads of its version (itemBlocksInSlices), and read again while the version moves, Attempts
 //     times in all: consistent unless the item is written during every read, when its replies show
-//     each block as its own statement read it and a warning names the item.
+//     each block as its own statement read it, a warning names the item and stable is false.
 //
 // The blocks of different items may be read as many statements apart as all their reads take,
 // each as its own statement found it; the next read shows each one's current state. A reply's own
 // columns are its own row's, whatever statement reads them.
-func ReplyBlocksWithin(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, replyIDs []string, bounds ReplyBlockBounds) (map[string]*model.ReplyBlock, error) {
+func ReplyBlocksWithin(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, replyIDs []string, bounds ReplyBlockBounds) (_ map[string]*model.ReplyBlock, stable bool, _ error) {
 	if len(replyIDs) <= bounds.Slice {
-		return ReplyBlocks(ctx, q, who, kind, replyIDs)
+		blocks, err := ReplyBlocks(ctx, q, who, kind, replyIDs)
+		return blocks, err == nil, err
 	}
 	if _, err := kind.tables(); err != nil {
-		return nil, fmt.Errorf("read reply blocks of %s: not an item kind", kind)
+		return nil, false, fmt.Errorf("read reply blocks of %s: not an item kind", kind)
 	}
 	repliesKind := repliesFrom(kind)
 	replies, _ := repliesKind.tables()
@@ -344,7 +346,7 @@ func ReplyBlocksWithin(ctx context.Context, q store.Queryer, who model.Actor, ki
 			from `+replies.items+` r
 			where r.id = any($1::uuid[]) and r.replies_to_block is not null`, chunk)
 		if err != nil {
-			return nil, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
+			return nil, false, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
 		}
 		chunkRead, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (replyRead, error) {
 			var reply replyRead
@@ -352,7 +354,7 @@ func ReplyBlocksWithin(ctx context.Context, q store.Queryer, who model.Actor, ki
 			return reply, err
 		})
 		if err != nil {
-			return nil, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
+			return nil, false, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
 		}
 		for _, reply := range chunkRead {
 			if !named[reply.node] {
@@ -370,19 +372,19 @@ func ReplyBlocksWithin(ctx context.Context, q store.Queryer, who model.Actor, ki
 	if len(artifacts) > 0 {
 		rows, err := q.Query(ctx, `select id::text, coalesce(project_key, ''), coalesce(slug, '') from artifacts where id = any($1::uuid[])`, artifacts)
 		if err != nil {
-			return nil, fmt.Errorf("read the documents %s replies are on: %w", kind, err)
+			return nil, false, fmt.Errorf("read the documents %s replies are on: %w", kind, err)
 		}
 		for rows.Next() {
 			var id string
 			var address [2]string
 			if err := rows.Scan(&id, &address[0], &address[1]); err != nil {
 				rows.Close()
-				return nil, fmt.Errorf("read the documents %s replies are on: %w", kind, err)
+				return nil, false, fmt.Errorf("read the documents %s replies are on: %w", kind, err)
 			}
 			addresses[id] = address
 		}
 		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("read the documents %s replies are on: %w", kind, err)
+			return nil, false, fmt.Errorf("read the documents %s replies are on: %w", kind, err)
 		}
 	}
 	found := make(map[string]namedBlockRead, len(nodes))
@@ -396,7 +398,7 @@ func ReplyBlocksWithin(ctx context.Context, q store.Queryer, who model.Actor, ki
 		}
 		if len(statement)+len(group) > bounds.Slice {
 			if err := blocksByNode(ctx, q, who, kind, statement, found); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			statement = statement[:0]
 		}
@@ -404,22 +406,37 @@ func ReplyBlocksWithin(ctx context.Context, q store.Queryer, who model.Actor, ki
 	}
 	if len(statement) > 0 {
 		if err := blocksByNode(ctx, q, who, kind, statement, found); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
+	stable = true
 	if len(large) > 0 {
 		versions, err := itemVersions(ctx, q, kind, large)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for index, item := range large {
-			if versions[item].blocks <= int64(bounds.ItemBlocks) {
-				err = itemBlocksByKey(ctx, q, who, kind, item, largeNodes[index], found)
-			} else {
-				err = itemBlocksInSlices(ctx, q, who, kind, item, largeNodes[index], versions[item], bounds, found)
+			version, byKey := versions[item], false
+			if version.blocks <= int64(bounds.ItemBlocks) {
+				if byKey, err = itemBlocksByKey(ctx, q, who, kind, item, largeNodes[index], bounds.ItemBlocks, found); err != nil {
+					return nil, false, err
+				}
+				if !byKey {
+					// The item outgrew the limit after its version was read: read it in slices from
+					// its version now.
+					now, err := itemVersions(ctx, q, kind, []string{item})
+					if err != nil {
+						return nil, false, err
+					}
+					version = now[item]
+				}
 			}
-			if err != nil {
-				return nil, err
+			if !byKey {
+				settled, err := itemBlocksInSlices(ctx, q, who, kind, item, largeNodes[index], version, bounds, found)
+				if err != nil {
+					return nil, false, err
+				}
+				stable = stable && settled
 			}
 		}
 	}
@@ -440,17 +457,14 @@ func ReplyBlocksWithin(ctx context.Context, q store.Queryer, who model.Actor, ki
 		block.Ref = BlockRef(itemRef(string(kind), reply.issueKey, address[0], address[1], answered.itemID), block.BlockID)
 		blocks[reply.id] = &block
 	}
-	return blocks, nil
+	return blocks, stable, nil
 }
 
-// namedBlockRead is a block a reply names as a read of it found it, and the item it is a block of.
 type namedBlockRead struct {
 	block  model.ReplyBlock
 	itemID string
 }
 
-// blocksByNode reads into found the blocks nodes name, as who may see them, in one statement that
-// finds each block by its node id and tests its item's visibility on each row.
 func blocksByNode(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, nodes []string, found map[string]namedBlockRead) error {
 	tables, _ := kind.tables()
 	rows, err := q.Query(ctx, `
@@ -462,57 +476,68 @@ func blocksByNode(ctx context.Context, q store.Queryer, who model.Actor, kind It
 	if err != nil {
 		return fmt.Errorf("read the blocks %s replies name: %w", kind, err)
 	}
-	return scanNamedBlocks(kind, rows, found, nil)
+	_, err = scanNamedBlocks(kind, rows, found, nil)
+	return err
 }
 
 // itemBlocksByKey reads into found the blocks of item that nodes name, as who may see them, in one
-// statement that finds the item by its key, tests its visibility once and reads every block it
+// statement that finds the item by its key, tests its visibility once and reads the blocks it
 // holds by the item's key, keeping the named ones. Its cost is the blocks the item holds, where
 // blocksByNode's is a probe and a test of visibility for each block named; the answer is the
 // same, since a block's visibility is its item's. The statement names no node: a filter on a long
 // array of them probes the node index once for each, or, in a generic plan, scans the whole array
-// for each block.
-func itemBlocksByKey(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, item string, nodes []string, found map[string]namedBlockRead) error {
+// for each block. The count that chose this read was read in an earlier statement, and the item
+// may have grown since, so the statement reads at most limit+1 blocks itself: where it finds more
+// than limit, read is false and found is left as it was, for the caller to read the item in slices.
+func itemBlocksByKey(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, item string, nodes []string, limit int, found map[string]namedBlockRead) (read bool, err error) {
 	tables, _ := kind.tables()
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.position is null, b.`+tables.item+`::text, `+kind.postMarkColumns("post")+`
 		from `+tables.items+` post
 		join `+tables.blocks+` b on b.`+tables.item+` = post.id
 		where post.id = $2::uuid
-		  and `+VisibleKind(string(kind), "post.id::text", "$1"), VisibilityArg(who), item)
+		  and `+VisibleKind(string(kind), "post.id::text", "$1")+`
+		limit $3`, VisibilityArg(who), item, limit+1)
 	if err != nil {
-		return fmt.Errorf("read the blocks of %s %s replies name: %w", kind, item, err)
+		return false, fmt.Errorf("read the blocks of %s %s replies name: %w", kind, item, err)
 	}
 	named := make(map[string]bool, len(nodes))
 	for _, node := range nodes {
 		named[node] = true
 	}
-	return scanNamedBlocks(kind, rows, found, named)
+	kept := make(map[string]namedBlockRead, len(nodes))
+	held, err := scanNamedBlocks(kind, rows, kept, named)
+	if err != nil || held > limit {
+		return false, err
+	}
+	maps.Copy(found, kept)
+	return true, nil
 }
 
-// scanNamedBlocks reads rows' blocks into found, those named alone where named is not nil.
-func scanNamedBlocks(kind ItemKind, rows pgx.Rows, found map[string]namedBlockRead, named map[string]bool) error {
+func scanNamedBlocks(kind ItemKind, rows pgx.Rows, found map[string]namedBlockRead, named map[string]bool) (int, error) {
 	defer rows.Close()
+	scanned := 0
 	for rows.Next() {
+		scanned++
 		var read namedBlockRead
 		var marks postMarks
 		if err := rows.Scan(append([]any{&read.block.Node, &read.block.BlockID, &read.block.Text, &read.block.Removed, &read.itemID}, marks.targets()...)...); err != nil {
-			return fmt.Errorf("scan the block a %s reply names: %w", kind, err)
+			return scanned, fmt.Errorf("scan the block a %s reply names: %w", kind, err)
 		}
 		if named != nil && !named[read.block.Node] {
 			continue
 		}
 		var err error
 		if read.block.DeletedAt, read.block.DeletedBy, err = marks.deleted(); err != nil {
-			return fmt.Errorf("the %s block %s: %w", kind, read.block.Node, err)
+			return scanned, fmt.Errorf("the %s block %s: %w", kind, read.block.Node, err)
 		}
 		read.block.EditedAt = marks.editedAt
 		found[read.block.Node] = read
 	}
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read the blocks %s replies name: %w", kind, err)
+		return scanned, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
 	}
-	return nil
+	return scanned, nil
 }
 
 // itemVersion is an item's state row as itemVersions reads it: xmin, the row's xmin, which every
@@ -523,7 +548,6 @@ type itemVersion struct {
 	blocks int64
 }
 
-// itemVersions reads the version of each of items in one statement.
 func itemVersions(ctx context.Context, q store.Queryer, kind ItemKind, items []string) (map[string]itemVersion, error) {
 	tables, _ := kind.tables()
 	held := `(select count(*) from ` + tables.blocks + ` b where b.` + tables.item + ` = i.id)`
@@ -557,20 +581,21 @@ func itemVersions(ctx context.Context, q store.Queryer, kind ItemKind, items []s
 // blocks than bounds.ItemBlocks, in statements of bounds.Slice of them (blocksByNode), then the
 // item's version again. Where the version moved since version, read before, a write of the item
 // may have landed between two of those statements, so it reads them all again, bounds.Attempts
-// times in all. found takes the last read; where that one too saw the version move, a warning
-// names the item, the blocks it holds and the attempts.
-func itemBlocksInSlices(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, item string, nodes []string, version itemVersion, bounds ReplyBlockBounds, found map[string]namedBlockRead) error {
+// times in all. found takes the last read; where that one too saw the version move, settled is
+// false and a warning names the item, the blocks it holds and the attempts: its blocks may show
+// parts of different writes, which no stamp of a list covers, so no caller keeps such an answer.
+func itemBlocksInSlices(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, item string, nodes []string, version itemVersion, bounds ReplyBlockBounds, found map[string]namedBlockRead) (settled bool, err error) {
 	read := make(map[string]namedBlockRead, len(nodes))
 	for attempt := 1; ; attempt++ {
 		clear(read)
 		for chunk := range slices.Chunk(nodes, bounds.Slice) {
 			if err := blocksByNode(ctx, q, who, kind, chunk, read); err != nil {
-				return err
+				return false, err
 			}
 		}
 		after, err := itemVersions(ctx, q, kind, []string{item})
 		if err != nil {
-			return err
+			return false, err
 		}
 		moved := after[item].xmin != version.xmin
 		if !moved || attempt >= bounds.Attempts {
@@ -579,7 +604,7 @@ func itemBlocksInSlices(ctx context.Context, q store.Queryer, who model.Actor, k
 					"kind", string(kind), "item", item, "blocks", after[item].blocks, "attempts", attempt)
 			}
 			maps.Copy(found, read)
-			return nil
+			return !moved, nil
 		}
 		version = after[item]
 	}

@@ -252,6 +252,11 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 // that context (store.NewWriteBatch), which carries no run.
 func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) settleOutcome {
 	parent = store.WithRun(parent, "")
+	// Under the test hooks the settlement is one invocation of its writer: every wait of every
+	// attempt, and every attempt's transaction, shows the one name store.TestHookName gives it.
+	if s.hooks != nil {
+		parent = store.WithHoldApplicationName(parent, store.TestHookName(SettlementApplicationName, s.testBoot))
+	}
 	if s.beforeSettleStart != nil {
 		s.beforeSettleStart(room)
 	}
@@ -386,17 +391,11 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 	// held ends with ErrFormGateBusy, and claimRoom waits for it before the next (waitForCarry).
 	ctx := WithCarryTry(withCopyTries(withRoomCursor(store.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)))
 	settle.attempt = ctx
-	// Where the test hooks are on, the hold's waits for the owner, the room and the copy lock carry
-	// the settlement's name too, each for as long as it waits (store.WithHoldApplicationName).
-	holdCtx := ctx
-	if s.hooks != nil {
-		holdCtx = store.WithHoldApplicationName(ctx, SettlementApplicationName)
-	}
 	hold, err := s.settlementHold(ctx, room, settle.copies)
 	if err != nil {
 		return settle.stoppedShort(err)
 	}
-	tx, err := s.store.Pool.BeginHolding(holdCtx, pgx.TxOptions{}, hold...)
+	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, hold...)
 	if err != nil {
 		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
@@ -411,8 +410,8 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 	// ends), so a test reading the database's sessions can tell a settlement from the other
 	// document writes that wait on the same owner lock with the same statement: the block-index
 	// pass, an edit, a rebuild. Production sends no such statement.
-	if s.hooks != nil {
-		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName); err != nil {
+	if name := store.HoldApplicationName(ctx); s.hooks != nil && name != "" {
+		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, name); err != nil {
 			return settle.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
 		}
 	}

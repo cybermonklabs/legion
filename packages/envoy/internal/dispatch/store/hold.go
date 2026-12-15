@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -167,6 +170,47 @@ type holdNameKey struct{}
 // keeps it. The transaction names itself, where its caller wants that, as it does without a hold.
 func WithHoldApplicationName(ctx context.Context, name string) context.Context {
 	return context.WithValue(ctx, holdNameKey{}, name)
+}
+
+// HoldApplicationName is the name ctx gives a hold's waits (WithHoldApplicationName), "" for none,
+// so a writer names its transaction as its waits were named.
+func HoldApplicationName(ctx context.Context) string {
+	name, _ := ctx.Value(holdNameKey{}).(string)
+	return name
+}
+
+// A test-hook writer names each invocation <prefix>:<boot>:<seq> (TestHookName): prefix names the
+// writer, boot the process (DISPATCH_TEST_BOOT_ID, else its pid), and seq the invocation, one value
+// of a counter of the process, taken once and kept across the invocation's waits, retries and
+// transaction. So a reader of pg_stat_activity tells two invocations of one writer on one pooled
+// connection apart, and the boot a backend serves, whatever name it saw before. Postgres keeps 63
+// bytes of an application_name; a boot of at most TestHookBootMax bytes and a seq of at most 20
+// digits leave TestHookPrefixMax for the prefix.
+const (
+	TestHookBootMax   = 12
+	TestHookPrefixMax = 63 - len(":") - TestHookBootMax - len(":") - len("18446744073709551615")
+)
+
+var (
+	testHookSeq         atomic.Uint64
+	testHookBootPattern = regexp.MustCompile(`^[a-z0-9-]{1,12}$`)
+)
+
+// CheckTestHookBoot refuses a boot id that is not 1 to TestHookBootMax of a-z, 0-9 and -.
+func CheckTestHookBoot(boot string) error {
+	if !testHookBootPattern.MatchString(boot) {
+		return fmt.Errorf("a test boot id is 1 to %d of a-z, 0-9 and -, not %q", TestHookBootMax, boot)
+	}
+	return nil
+}
+
+// TestHookName is the name of one invocation of the test-hook writer prefix in a process whose
+// boot id is boot, or its pid where boot is "": each call takes the next seq.
+func TestHookName(prefix, boot string) string {
+	if boot == "" {
+		boot = strconv.Itoa(os.Getpid())
+	}
+	return prefix + ":" + boot + ":" + strconv.FormatUint(testHookSeq.Add(1), 10)
 }
 
 // The owner lock's three spellings for one owner, by its lock key (Owner.LockKey) as owner_lock

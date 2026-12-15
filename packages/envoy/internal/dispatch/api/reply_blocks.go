@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -307,12 +308,12 @@ const replyBlockSlice = 250
 
 // replyBlockItemLimit is the most blocks an item may hold for its named blocks to be read in one
 // statement by its key (refs.ReplyBlockBounds.ItemBlocks); an item that holds more is read in
-// slices between reads of its version. That statement reads every block the item holds. Among
-// 400,000 other comments and blocks, analyzed, with every buffer emptied first, it touched at most
-// 2,364 pages for 768 blocks whose excerpts are each 480 four-byte characters, which TOAST stores
-// apart, 1.6 s at 0.687 ms a page, and 78 for 768 of 480 ASCII ones; 1,024 such blocks touched
-// 3,305, 2.3 s. A slice of 250 such blocks read by node touched at most 2,386, 1.6 s.
-const replyBlockItemLimit = 768
+// slices between reads of its version. That statement reads every block the item holds. It is the
+// largest count measured to read in at most 1.5 s at 0.687 ms a page: among 400,000 other comments
+// and blocks, analyzed, with every buffer emptied first, 640 blocks whose excerpts are each 480
+// four-byte characters, which TOAST stores apart, touched 2,070 pages on a generic plan (1.42 s)
+// and 1,951 on a custom one, and 704 touched 2,274 (1.56 s; Job linux2878-cl7-limit-xrpv2).
+const replyBlockItemLimit = 640
 
 // hydrateCommentReplyBlocks sets each comment's ReplyBlock, the block of its parent it answers
 // (null when it names none, or names one who may not see), in one query per kind of item the
@@ -323,10 +324,13 @@ const replyBlockItemLimit = 768
 // block before its row was written, and its insert may still be queued, where this read would find
 // nothing (namedBlock.replyBlock).
 func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, comments ...*model.Comment) error {
-	return hydrateCommentReplyBlocksWithin(ctx, q, who, replyBlockSlice, comments...)
+	return hydrateCommentReplyBlocksWithin(ctx, q, who, replyBlockSlice, replyBlockItemLimit, comments...)
 }
 
-func hydrateCommentReplyBlocksWithin(ctx context.Context, q queryer, who model.Actor, slice int, comments ...*model.Comment) error {
+// hydrateCommentReplyBlocksWithin is hydrateCommentReplyBlocks in statements of slice and items of
+// itemBlocks at most (refs.ReplyBlockBounds). Where an item moved during every read of it, the
+// answer shows parts of different writes, and it sets ctx's unsettled mark (withUnsettledMark).
+func hydrateCommentReplyBlocksWithin(ctx context.Context, q queryer, who model.Actor, slice, itemBlocks int, comments ...*model.Comment) error {
 	ids := map[refs.ItemKind][]string{}
 	for _, comment := range comments {
 		if comment.RepliesToBlock != nil && comment.ReplyBlock == nil {
@@ -336,10 +340,13 @@ func hydrateCommentReplyBlocksWithin(ctx context.Context, q queryer, who model.A
 	}
 	blocks := make(map[string]*model.ReplyBlock, len(ids))
 	for owner, owned := range ids {
-		found, err := refs.ReplyBlocksWithin(ctx, q, who, owner, owned,
-			refs.ReplyBlockBounds{Slice: slice, ItemBlocks: replyBlockItemLimit, Attempts: commentListUpdateAttempts})
+		found, stable, err := refs.ReplyBlocksWithin(ctx, q, who, owner, owned,
+			refs.ReplyBlockBounds{Slice: slice, ItemBlocks: itemBlocks, Attempts: commentListUpdateAttempts})
 		if err != nil {
 			return err
+		}
+		if mark, marked := ctx.Value(unsettledKey{}).(*atomic.Bool); marked && !stable {
+			mark.Store(true)
 		}
 		maps.Copy(blocks, found)
 	}
@@ -349,6 +356,20 @@ func hydrateCommentReplyBlocksWithin(ctx context.Context, q queryer, who model.A
 		}
 	}
 	return nil
+}
+
+type unsettledKey struct{}
+
+// withUnsettledMark is ctx carrying the mark a read of reply blocks sets where an item moved during
+// every read of it (hydrateCommentReplyBlocksWithin), and the mark: ctx's own where it carries one.
+// Such an answer is no state any stamp of its list names, so a list read under the mark keeps
+// neither the list nor its bytes, and answers under no validator; the next read builds again.
+func withUnsettledMark(ctx context.Context) (context.Context, *atomic.Bool) {
+	if mark, marked := ctx.Value(unsettledKey{}).(*atomic.Bool); marked {
+		return ctx, mark
+	}
+	mark := &atomic.Bool{}
+	return context.WithValue(ctx, unsettledKey{}, mark), mark
 }
 
 // hydrateMessageReplyBlocks sets each message's ReplyBlock, the block of the message it answers

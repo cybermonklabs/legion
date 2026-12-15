@@ -106,6 +106,9 @@ type Deps struct {
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
 	TestHooks bool
+	// TestBootID is the <boot> of the test hooks' application names (store.TestHookName);
+	// cmd/dispatch sets it from DISPATCH_TEST_BOOT_ID, and empty means the process's pid.
+	TestBootID string
 	// EditNoticeQuiet is how long a document stays quiet after a person's last settled version
 	// before its edit notice goes (recordEditNotice, RunEditNotices); zero means 30 s.
 	EditNoticeQuiet time.Duration
@@ -698,6 +701,8 @@ type Service struct {
 	warmingAppends atomic.Bool
 	// hooks is the test hooks' state (testhooks_rooms.go), nil unless Deps.TestHooks is set.
 	hooks *testHooks
+	// testBoot is the <boot> of the settlement's test-hook names (store.TestHookName): Deps.TestBootID.
+	testBoot string
 	// compactions is the queue of the documents this service compacts, whose worker New starts,
 	// Shutdown stops and Quiesce pauses (compactionQueue), and which New shuts at once where
 	// Deps.NoCompactionQueue says so. Every committed append and every load notes its room there;
@@ -1230,6 +1235,7 @@ func New(deps Deps) *Service {
 	}
 	if deps.TestHooks {
 		service.hooks = newTestHooks()
+		service.testBoot = deps.TestBootID
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
 	// A service that must schedule no compaction shuts its queue as Shutdown does: the worker

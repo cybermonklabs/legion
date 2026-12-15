@@ -104,6 +104,8 @@ type readStatements struct {
 type readStatement struct {
 	read  string
 	nodes []string
+	// limit is the most rows a statement by key reads, its third argument.
+	limit int
 }
 
 const (
@@ -119,6 +121,7 @@ func (r *readStatements) Query(ctx context.Context, sql string, args ...any) (pg
 		statement.read = versionRead
 	case strings.Contains(sql, "where post.id = $2::uuid"):
 		statement.read = keyRead
+		statement.limit, _ = args[2].(int)
 	case strings.Contains(sql, "b.node_id = any($1::text[])"):
 		statement.read = nodeRead
 		named, _ := args[0].([]string)
@@ -194,7 +197,7 @@ func TestReplyBlocksWithinReadsTheBlocksOfOneItemInOneStatement(t *testing.T) {
 		replies, items = append(replies, written...), append(items, comment)
 	}
 	recorder := &readStatements{inner: tx}
-	blocks, err := ReplyBlocksWithin(ctx, recorder, privateAuthor, ItemComment, replies, ReplyBlockBounds{Slice: 250, ItemBlocks: 1 << 15, Attempts: 3})
+	blocks, _, err := ReplyBlocksWithin(ctx, recorder, privateAuthor, ItemComment, replies, ReplyBlockBounds{Slice: 250, ItemBlocks: 1 << 15, Attempts: 3})
 	if err != nil {
 		t.Fatalf("read the blocks the replies name: %v", err)
 	}
@@ -322,8 +325,8 @@ func TestAnItemsBlocksReadByItsKeyAreTheBlocksReadByTheirNodeIDs(t *testing.T) {
 			if err := blocksByNode(ctx, tx, read.who, read.kind, named, byNode); err != nil {
 				t.Fatalf("read the blocks by their node ids: %v", err)
 			}
-			if err := itemBlocksByKey(ctx, tx, read.who, read.kind, item, named, byKey); err != nil {
-				t.Fatalf("read the blocks by the item's key: %v", err)
+			if whole, err := itemBlocksByKey(ctx, tx, read.who, read.kind, item, named, 1<<15, byKey); err != nil || !whole {
+				t.Fatalf("read the blocks by the item's key: whole %t, %v", whole, err)
 			}
 			if want := map[bool]int{true: len(named), false: 0}[read.seen]; len(byNode) != want {
 				t.Fatalf("the read by node ids answered %d blocks, want %d: the case does not hold what it names", len(byNode), want)
@@ -414,7 +417,7 @@ func TestAnItemOverTheLimitIsReadInSlices(t *testing.T) {
 	t.Parallel()
 	database, _, replies := seedItemOverTheLimit(t)
 	recorder := &readStatements{inner: database.Pool}
-	blocks, err := ReplyBlocksWithin(context.Background(), recorder, privateAuthor, ItemComment, replies, overTheLimit)
+	blocks, _, err := ReplyBlocksWithin(context.Background(), recorder, privateAuthor, ItemComment, replies, overTheLimit)
 	if err != nil {
 		t.Fatalf("read the blocks: %v", err)
 	}
@@ -435,13 +438,59 @@ func TestAnItemOverTheLimitIsReadInSlices(t *testing.T) {
 	}
 }
 
+// The count that sends an item to the read by its key is read a statement before that read, so the
+// item can outgrow the limit between them; the read by key then reads at most one block past the
+// limit, finds more than the limit and is dropped, and the item is read in slices. Here an item of
+// five blocks, at the limit, grows to seven just before its key read.
+func TestAnItemThatOutgrowsTheLimitBeforeItsKeyReadIsReadInSlices(t *testing.T) {
+	t.Parallel()
+	database, item, replies := seedItemOverTheLimit(t)
+	bounds := ReplyBlockBounds{Slice: 2, ItemBlocks: 5, Attempts: 3}
+	recorder := &readStatements{inner: database.Pool, beforeBlocks: func(sent int) {
+		if sent != 0 {
+			return
+		}
+		if _, err := database.Pool.Exec(context.Background(), `
+			with written as (
+				insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt,
+				                            made_at, changed_revision, changed_at)
+				select $1::uuid, 'b' || n, 'comment/' || $1::text || '#b' || n, n - 1, 'paragraph', 'sha', 'Block ' || n, now(), 2, now()
+				from generate_series(6, 7) n
+			)
+			update comment_block_state set revision = 2, next_block = 8 where comment_id = $1::uuid
+		`, item); err != nil {
+			t.Errorf("grow the item: %v", err)
+		}
+	}}
+	blocks, stable, err := ReplyBlocksWithin(context.Background(), recorder, privateAuthor, ItemComment, replies, bounds)
+	if err != nil {
+		t.Fatalf("read the blocks: %v", err)
+	}
+	if len(blocks) != len(replies) || !stable {
+		t.Fatalf("answered %d blocks (stable %t), want a settled one for each of the %d replies", len(blocks), stable, len(replies))
+	}
+	var keyed, sizes []int
+	for _, statement := range recorder.sent {
+		switch statement.read {
+		case keyRead:
+			keyed = append(keyed, statement.limit)
+		case nodeRead:
+			sizes = append(sizes, len(statement.nodes))
+		}
+	}
+	if !slices.Equal(keyed, []int{bounds.ItemBlocks + 1}) || !slices.Equal(sizes, []int{2, 2, 1}) {
+		t.Fatalf("sent %v: read by key with limits %v and by node in statements of %v, want one read by key of at most %d rows, then [2 2 1]",
+			recorder.reads(), keyed, sizes, bounds.ItemBlocks+1)
+	}
+}
+
 // An item read in slices has its version read before the first of them and again after the last,
 // so a write of the item between two slices is seen.
 func TestAnItemReadInSlicesReadsItsVersionBeforeAndAfter(t *testing.T) {
 	t.Parallel()
 	database, _, replies := seedItemOverTheLimit(t)
 	recorder := &readStatements{inner: database.Pool}
-	if _, err := ReplyBlocksWithin(context.Background(), recorder, privateAuthor, ItemComment, replies, overTheLimit); err != nil {
+	if _, _, err := ReplyBlocksWithin(context.Background(), recorder, privateAuthor, ItemComment, replies, overTheLimit); err != nil {
 		t.Fatalf("read the blocks: %v", err)
 	}
 	reads := recorder.reads()
@@ -468,9 +517,12 @@ func TestAnItemWrittenBetweenItsSlicesIsReadAgain(t *testing.T) {
 			editItemOverTheLimit(t, database, item, 1)
 		}
 	}}
-	blocks, err := ReplyBlocksWithin(context.Background(), recorder, privateAuthor, ItemComment, replies, overTheLimit)
+	blocks, stable, err := ReplyBlocksWithin(context.Background(), recorder, privateAuthor, ItemComment, replies, overTheLimit)
 	if err != nil {
 		t.Fatalf("read the blocks: %v", err)
+	}
+	if !stable {
+		t.Errorf("the read answered unsettled, though its second read of the item saw no write")
 	}
 	texts := textsOf(blocks)
 	if texts["b1"] != "Edit 1 of b1" || texts["b4"] != "Edit 1 of b4" {
@@ -495,10 +547,13 @@ func TestAnItemWrittenDuringEveryReadIsAnsweredAsReadAndWarned(t *testing.T) {
 	}}
 	logged := &logtest.Recorder{}
 	restore := logtest.Swap(t, logged)
-	blocks, err := ReplyBlocksWithin(context.Background(), recorder, privateAuthor, ItemComment, replies, overTheLimit)
+	blocks, stable, err := ReplyBlocksWithin(context.Background(), recorder, privateAuthor, ItemComment, replies, overTheLimit)
 	restore()
 	if err != nil {
 		t.Fatalf("read the blocks: %v", err)
+	}
+	if stable {
+		t.Errorf("the read answered settled, though the item was written during every read of it")
 	}
 	if len(blocks) != len(replies) {
 		t.Fatalf("answered %d blocks, want one for each of the %d replies", len(blocks), len(replies))

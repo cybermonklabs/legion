@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -364,5 +365,64 @@ func TestAKeptCommentListsUpdateWithinItsBoundsReadsInOneSnapshot(t *testing.T) 
 		if statement.replies > 0 || statement.among > 0 || strings.Contains(statement.sql, "comment_watermarks") {
 			t.Fatalf("the update read after its snapshot's commit:\n%s", listStatementLines(after))
 		}
+	}
+}
+
+// A list whose update read an item that moved during every read of it in slices answers what it
+// read, but keeps neither the list nor its bytes and sends no validator: the item's blocks may show
+// parts of different writes, which no stamp of the list names, so no later read may be served from
+// them. Here the update reads the blocks three replies name, of a parent of five blocks, in slices
+// of two with a limit of three blocks for a read by key, while each statement of its slices is
+// followed by a write of the parent's blocks that moves no counter of the list; once the writes
+// stop, the next read with no change of the list's counters reads the parent's blocks again.
+func TestAnUnsettledCommentListIsNeitherKeptNorValidated(t *testing.T) {
+	t.Parallel()
+	statements := &listStatements{}
+	world := newTracedListWorld(t, "UNSETTLED", statements)
+	world.served.commentListBounds = commentListUpdateBounds{replies: 2, items: 3}
+	parent := world.comment(t, map[string]any{"body": "Alpha.\n\nBeta.\n\nGamma.\n\nDelta.\n\nEpsilon."})
+	for _, block := range []string{"b1", "b2", "b3"} {
+		world.comment(t, map[string]any{"body": "On " + block + ".", "reply_to": parent, "reply_to_block": block})
+	}
+	world.settle(t)
+	requireBrowserListBuilt(t, world, "at the first read", false)
+	world.comment(t, map[string]any{"body": "A comment written after the list was kept."})
+	world.settle(t)
+	statements.take()
+
+	var writing atomic.Bool
+	writing.Store(true)
+	statements.afterRead = func(statement listStatement) {
+		if len(statement.nodes) == 0 || !writing.Load() {
+			return
+		}
+		if _, err := world.served.deps.Store.Pool.Exec(context.Background(), `
+			with written as (
+				update comment_blocks set excerpt = excerpt || '.' where comment_id = $1::uuid and block_id = 'b1'
+			)
+			update comment_block_state set revision = revision + 1 where comment_id = $1::uuid
+		`, parent); err != nil {
+			t.Errorf("write the parent's blocks: %v", err)
+		}
+	}
+	target := commentListOf(world.issue)
+	unsettled := listRead(t, world.handler, target, listReadOptions{trees: true, gzip: true, counted: true})
+	commentListBody(t, unsettled, "GET "+target+" while the parent is written")
+	if etag := unsettled.Header().Get("ETag"); etag != "" {
+		t.Fatalf("GET %s answered an unsettled read under the validator %s", target, etag)
+	}
+	writing.Store(false)
+	statements.take()
+	again := listRead(t, world.handler, target, listReadOptions{trees: true, gzip: true, counted: true})
+	commentListBody(t, again, "GET "+target+" once the writes stopped")
+	read := 0
+	for _, statement := range statements.take() {
+		read += len(statement.nodes)
+	}
+	if read == 0 {
+		t.Fatalf("GET %s after an unsettled read read no block: it was served what the unsettled read kept", target)
+	}
+	if again.Header().Get("ETag") == "" {
+		t.Fatalf("GET %s once the writes stopped answered under no validator", target)
 	}
 }

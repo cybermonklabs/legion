@@ -280,9 +280,10 @@ func TestACatchUpCauseCarriesToTheNextCatchUpOfItsRoom(t *testing.T) {
 }
 
 // A settlement's transaction names itself in pg_stat_activity where the test hooks are on, for as
-// long as it runs (SettlementApplicationName); and the hook after it (afterSettleTransaction) runs
-// once the transaction has ended, its row gone to every other reader, while the settlement still
-// counts as under way.
+// long as it runs, with its invocation's name: SettlementApplicationName, the service's boot id
+// and the invocation's seq (store.TestHookName); and the hook after it (afterSettleTransaction)
+// runs once the transaction has ended, its row gone to every other reader, while the settlement
+// still counts as under way.
 func TestASettlementUnderTheHooksNamesItsTransactionAndRunsItsHookOnceItEnds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -290,6 +291,8 @@ func TestASettlementUnderTheHooksNamesItsTransactionAndRunsItsHookOnceItEnds(t *
 	deps := testServiceDeps(database)
 	// An unmoved fake, so no settle timer starts a settlement of its own: the row settles itself.
 	deps.Clock, deps.TestHooks = clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)), true
+	deps.TestBootID = "seam-7"
+	pattern := `^` + SettlementApplicationName + `:seam-7:[1-9][0-9]*$`
 	service := newSeamService(t, deps)
 	service.SetFormGate(formKept)
 	ctx := context.Background()
@@ -313,8 +316,8 @@ func TestASettlementUnderTheHooksNamesItsTransactionAndRunsItsHookOnceItEnds(t *
 		}
 		var named sessionsNamed
 		named.err = database.Pool.QueryRow(ctx,
-			`select count(*) from pg_stat_activity where datname = current_database() and application_name = $1`,
-			SettlementApplicationName).Scan(&named.count)
+			`select count(*) from pg_stat_activity where datname = current_database() and application_name ~ $1`,
+			pattern).Scan(&named.count)
 		queued <- named
 		<-release
 		return nil
@@ -344,7 +347,7 @@ func TestASettlementUnderTheHooksNamesItsTransactionAndRunsItsHookOnceItEnds(t *
 		settleNow(service, artifactID)
 	}()
 	if named := testwait.Receive(t, "the settlement to queue its version", queued); named.err != nil || named.count != 1 {
-		t.Fatalf("while the settlement ran, %d sessions of the test's database were named %q (read: %v), want its transaction's one", named.count, SettlementApplicationName, named.err)
+		t.Fatalf("while the settlement ran, %d sessions of the test's database were named %s (read: %v), want its transaction's one", named.count, pattern, named.err)
 	}
 	letGo()
 	if failure := testwait.Receive(t, "the hook after the settlement's transaction to run", ended); failure != "" {

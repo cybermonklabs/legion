@@ -28,11 +28,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// IssuePatchApplicationName is the application_name each transaction of writeIssue, the PATCH's
-// write core, shows under the test hooks, and each wait of the hold before it (patchHold, through
-// store.WithHoldApplicationName). This includes a PATCH, a status change's step (status_change.go)
-// and the parent status fix's write (parent_status_fix.go). The connection's own name returns when
-// each wait of the hold ends and when the transaction ends.
+// IssuePatchApplicationName is the prefix of the application_name each invocation of writeIssue,
+// the PATCH's write core, shows under the test hooks, as <prefix>:<boot>:<seq>
+// (store.TestHookName): on each wait of the hold before its transaction (patchHold, through
+// store.WithHoldApplicationName) and on the transaction. This includes a PATCH, a status change's
+// step (status_change.go) and the parent status fix's write (parent_status_fix.go). The
+// connection's own name returns when each wait of the hold ends and when the transaction ends.
 const IssuePatchApplicationName = "dispatch-issue-patch"
 
 // issueUpdatedNow is the value every write that stamps an issue's updated_at itself sets it to:
@@ -533,10 +534,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// again, as lockPatchOwnersAndParent reads it again inside a transaction that waited for it, at
 	// most parentLockAttempts times in all; any other read of the hold that moved meanwhile is read
 	// and held again, at most dependencyHoldAttempts times. Under the test hooks the hold's waits
-	// carry the write's name, as its transaction does below.
-	holdCtx := ctx
+	// carry the invocation's name (store.TestHookName), as its transaction does below.
+	holdCtx, name := ctx, ""
 	if s.deps.TestHooksEnabled {
-		holdCtx = store.WithHoldApplicationName(ctx, IssuePatchApplicationName)
+		name = store.TestHookName(IssuePatchApplicationName, s.deps.TestBootID)
+		holdCtx = store.WithHoldApplicationName(ctx, name)
 	}
 	var tx pgx.Tx
 	var hold patchHolding
@@ -564,8 +566,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	defer hold.reserved.Release()
 	defer tx.Rollback(ctx)
-	if s.deps.TestHooksEnabled {
-		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
+	if name != "" {
+		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, name); err != nil {
 			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
 		}
 	}

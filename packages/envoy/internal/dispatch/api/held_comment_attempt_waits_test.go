@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -428,6 +431,10 @@ func TestARefreshThatWaitsForOneAttemptRowHoldsNoOther(t *testing.T) {
 	if early, answeredEarly := storetest.WaitForQueuedBehind(t, holder, pid, answered); answeredEarly {
 		t.Fatalf("the refresh answered %d claims (%v) before it waited for the held row", len(early.claims), early.err)
 	}
+	var holderXID string
+	if err := holder.QueryRow(ctx, `select (txid_current() % 4294967296)::text`).Scan(&holderXID); err != nil {
+		t.Fatalf("read the holder's transaction id: %v", err)
+	}
 	var page, tuple int
 	if err := holder.QueryRow(ctx, `
 		select (ctid::text::point)[0]::int, (ctid::text::point)[1]::int from comment_deliveries
@@ -435,16 +442,27 @@ func TestARefreshThatWaitsForOneAttemptRowHoldsNoOther(t *testing.T) {
 	`, earlier).Scan(&page, &tuple); err != nil {
 		t.Fatalf("find the earlier attempt row: %v", err)
 	}
-	var holds []string
-	if err := holder.QueryRow(ctx, `
-		select coalesce(array_agg(locktype || ' ' || mode || case when granted then ' granted' else ' waiting' end), '{}') from pg_locks
-		where pid = $1 and ((locktype = 'transactionid' and granted)
-			or (locktype = 'tuple' and relation = 'comment_deliveries'::regclass and page = $2 and tuple = $3))
-	`, pid, page, tuple).Scan(&holds); err != nil {
-		t.Fatalf("read the waiting refresh's locks: %v", err)
+	// Both facts come from one read of pg_locks, one view of the lock table: that the backend waits
+	// for the holder's transaction, which holds the later row, and which locks it holds then. A
+	// waiter whose try ends at its bound and begins again is seen only within a try.
+	type locksSeen struct {
+		Waiting bool
+		Holds   []string
 	}
-	if len(holds) > 0 {
-		t.Fatalf("backend %d holds %v while it waits for the later row: it keeps the earlier one", pid, holds)
+	seen := testwait.Until(t, fmt.Sprintf("one read of pg_locks to find backend %d waiting for the held row", pid), func() (locksSeen, bool) {
+		var seen locksSeen
+		if err := rig.database.Pool.QueryRow(ctx, `
+			select coalesce(bool_or(not granted and locktype = 'transactionid' and transactionid::text = $4), false),
+			       coalesce(array_agg(locktype || ' ' || mode) filter (where granted and (locktype = 'transactionid'
+			           or (locktype = 'tuple' and relation = 'comment_deliveries'::regclass and page = $2 and tuple = $3))), '{}')
+			from pg_locks where pid = $1
+		`, pid, page, tuple, holderXID).Scan(&seen.Waiting, &seen.Holds); err != nil {
+			t.Fatalf("read the waiting refresh's locks: %v", err)
+		}
+		return seen, seen.Waiting
+	})
+	if len(seen.Holds) > 0 {
+		t.Fatalf("backend %d holds %v while it waits for the later row: it keeps the earlier one", pid, seen.Holds)
 	}
 	if _, err := holder.Exec(ctx, `select set_config('lock_timeout', '500ms', true)`); err != nil {
 		t.Fatalf("bound the holder's second lock: %v", err)
@@ -461,8 +479,8 @@ func TestARefreshThatWaitsForOneAttemptRowHoldsNoOther(t *testing.T) {
 	}
 }
 
-// commentAttemptWriterNames is the application_name each writer of commentAttemptWriters shows
-// under the test hooks.
+// commentAttemptWriterNames is the prefix of the application_name each writer of
+// commentAttemptWriters shows under the test hooks.
 var commentAttemptWriterNames = map[string]string{
 	"recordCommentDeliveryResolution": CommentResolutionApplicationName,
 	"holdCommentDeliveryClaim":        CommentClaimHoldApplicationName,
@@ -472,14 +490,24 @@ var commentAttemptWriterNames = map[string]string{
 	"refreshMentionClaims":            CommentClaimRefreshApplicationName,
 }
 
-// Under the test hooks each writer of commentAttemptWriters shows its own name in pg_stat_activity
-// on each wait of its hold and on its transaction, so a reader tells its wait from another
-// caller's of the same owner hold on a pooled connection; without the hooks neither shows anything
-// but the connection's own name, which is back once the write ends. Here a transaction with no
-// owner lock holds, in turn, each thing the hold waits for: the list's owner lock (the owner
-// hold), its watermark row (a row wait, commentWatermarkWait) and, where the list has no such row,
-// an uncommitted insert of it (commentWatermarkMade). The writer's backend is read while it queues
-// behind the holder, and again inside its transaction, just before its COMMIT
+// namedBoot is the boot id the naming tests give their servers (Deps.TestBootID).
+const namedBoot = "boot-7a"
+
+// invocationName matches the name one invocation of the writer prefix shows on a server whose boot
+// id is boot: <prefix>:<boot>:<seq>.
+func invocationName(prefix, boot string) *regexp.Regexp {
+	return regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `:` + regexp.QuoteMeta(boot) + `:[1-9][0-9]*$`)
+}
+
+// Under the test hooks each writer of commentAttemptWriters shows its invocation's name in
+// pg_stat_activity on each wait of its hold and on its transaction - the writer's prefix, the
+// server's boot id and the invocation's seq, one full name for both - so a reader tells its wait
+// from another caller's of the same owner hold on a pooled connection; without the hooks neither
+// shows anything but the connection's own name, which is back once the write ends. Here a
+// transaction with no owner lock holds, in turn, each thing the hold waits for: the list's owner
+// lock (the owner hold), its watermark row (a row wait, commentWatermarkWait) and, where the list
+// has no such row, an uncommitted insert of it (commentWatermarkMade). The writer's backend is read
+// while it queues behind the holder, and again inside its transaction, just before its COMMIT
 // (store.WithBeforeCommit).
 func TestCommentAttemptWritersNameTheirWaitsAndTransactionsOnlyUnderTestHooks(t *testing.T) {
 	t.Parallel()
@@ -510,15 +538,15 @@ func TestCommentAttemptWritersNameTheirWaitsAndTransactionsOnlyUnderTestHooks(t 
 						rig.dropWatermark(t)
 					}
 					deps := rig.deps
-					deps.TestHooksEnabled = hooks
+					deps.TestHooksEnabled, deps.TestBootID = hooks, namedBoot
 					call, pid := oneConnectionServer(t, deps)
 					ctx := context.Background()
 					if _, err := call.deps.Store.Pool.Exec(ctx, `select set_config('application_name', $1, false)`, ownName); err != nil {
 						t.Fatalf("set the connection's own application_name: %v", err)
 					}
-					want := ownName
+					named := regexp.MustCompile(`^` + regexp.QuoteMeta(ownName) + `$`)
 					if hooks {
-						want = commentAttemptWriterNames[row.name]
+						named = invocationName(commentAttemptWriterNames[row.name], namedBoot)
 					}
 					nameOf := func() (name string, queued bool) {
 						if err := rig.database.Pool.QueryRow(ctx, `
@@ -557,15 +585,15 @@ func TestCommentAttemptWritersNameTheirWaitsAndTransactionsOnlyUnderTestHooks(t 
 					if !testwait.Receive(t, "the write once the holder ends", answered) {
 						t.Fatal("the writer answered that it wrote nothing once the holder ended")
 					}
-					if waiting != want {
-						t.Errorf("with TestHooksEnabled=%t, backend %d waits for the held %s as %q, want %q", hooks, pid, held.name, waiting, want)
+					if !named.MatchString(waiting) {
+						t.Errorf("with TestHooksEnabled=%t, backend %d waits for the held %s as %q, want %s", hooks, pid, held.name, waiting, named)
 					}
 					if len(committing) == 0 {
 						t.Fatal("the write committed no transaction under its context's commit step")
 					}
 					for _, name := range committing {
-						if name != want {
-							t.Errorf("with TestHooksEnabled=%t, backend %d's transaction commits as %q, want %q", hooks, pid, name, want)
+						if name != waiting {
+							t.Errorf("with TestHooksEnabled=%t, backend %d's transaction commits as %q, want the name it waited as, %q", hooks, pid, name, waiting)
 						}
 					}
 					var afterPID uint32
@@ -578,6 +606,53 @@ func TestCommentAttemptWritersNameTheirWaitsAndTransactionsOnlyUnderTestHooks(t 
 					}
 				})
 			}
+		}
+	}
+}
+
+// Each invocation of a writer takes a seq of its own, so two invocations of one writer on one
+// pooled connection show two names: here two refreshes of one claim run one after the other on a
+// server of one connection, and each one's transaction, read just before its COMMIT, shows the
+// writer's prefix and the server's boot id with a seq the other's does not share.
+func TestTwoInvocationsOfOneWriterOnOneConnectionShowTwoNames(t *testing.T) {
+	t.Parallel()
+	rig := newCommentAttemptRig(t, "TWICE", true)
+	deps := rig.deps
+	deps.TestHooksEnabled, deps.TestBootID = true, namedBoot
+	call, pid := oneConnectionServer(t, deps)
+	ctx := context.Background()
+	var names []string
+	writeCtx := store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error {
+		var name string
+		if err := rig.database.Pool.QueryRow(ctx, `select application_name from pg_stat_activity where pid = $1`, pid).Scan(&name); err != nil {
+			t.Errorf("read backend %d's application_name: %v", pid, err)
+		}
+		names = append(names, name)
+		return nil
+	})
+	for range 2 {
+		if _, err := call.refreshMentionClaims(writeCtx, []mentionClaim{rig.mentionClaim()}); err != nil {
+			t.Fatalf("refresh the claim: %v", err)
+		}
+	}
+	named := invocationName(CommentClaimRefreshApplicationName, namedBoot)
+	if len(names) != 2 || !named.MatchString(names[0]) || !named.MatchString(names[1]) || names[0] == names[1] {
+		t.Fatalf("two refreshes on backend %d committed as %q, want two names matching %s with different seqs", pid, names, named)
+	}
+}
+
+// Every test-hook writer's name, with the longest boot id and the largest seq, keeps within the 63
+// bytes of an application_name Postgres keeps.
+func TestEveryTestHookNameFitsAnApplicationName(t *testing.T) {
+	t.Parallel()
+	prefixes := []string{IssuePatchApplicationName, docs.SettlementApplicationName}
+	for _, prefix := range commentAttemptWriterNames {
+		prefixes = append(prefixes, prefix)
+	}
+	for _, prefix := range prefixes {
+		longest := prefix + ":" + strings.Repeat("b", store.TestHookBootMax) + ":18446744073709551615"
+		if len(prefix) > store.TestHookPrefixMax || len(longest) > 63 {
+			t.Errorf("the writer %s names an invocation in up to %d bytes, want at most 63", prefix, len(longest))
 		}
 	}
 }

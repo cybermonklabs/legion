@@ -906,6 +906,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		MaxLiveRooms:      15,
 		MaxDocConnections: 16,
 		TestHooksEnabled:  true,
+		TestBootID:        "boot-7",
 	}
 	got := documentDeps(boot, "", docs.Deps{})
 	for _, field := range []struct {
@@ -919,6 +920,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		{"MaxLiveRooms", got.MaxLiveRooms, boot.MaxLiveRooms},
 		{"MaxDocConnections", got.MaxDocConnections, boot.MaxDocConnections},
 		{"TestHooks", got.TestHooks, boot.TestHooksEnabled},
+		{"TestBootID", got.TestBootID, boot.TestBootID},
 	} {
 		if field.got != field.want {
 			t.Errorf("docs.Deps.%s = %v, want boot's %v: documentDeps drops the setting", field.name, field.got, field.want)

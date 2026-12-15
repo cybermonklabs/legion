@@ -998,17 +998,19 @@ const (
 		for update nowait`
 )
 
-// The application_name each writer of writeHoldingCommentOwners shows under the test hooks, on
-// every wait of its hold (store.WithHoldApplicationName) and on its transaction, so a reader of
-// pg_stat_activity tells that writer's wait from another caller's wait on the same owner hold on a
-// pooled connection. The connection's own name returns when each wait and the transaction end.
+// The prefix of the application_name each writer of writeHoldingCommentOwners shows under the test
+// hooks, on every wait of its hold (store.WithHoldApplicationName) and on its transaction, so a
+// reader of pg_stat_activity tells that writer's wait from another caller's wait on the same owner
+// hold on a pooled connection. Each invocation shows <prefix>:<boot>:<seq> (store.TestHookName),
+// so the prefixes keep within store.TestHookPrefixMax. The connection's own name returns when each
+// wait and the transaction end.
 const (
-	CommentResolutionApplicationName   = "dispatch-comment-resolution"    // recordCommentDeliveryResolution
-	CommentClaimHoldApplicationName    = "dispatch-comment-claim-hold"    // holdCommentDeliveryClaim
-	CommentRoleWaitApplicationName     = "dispatch-comment-role-wait"     // awaitMentionRoleHolder
-	CommentClaimRefreshApplicationName = "dispatch-comment-claim-refresh" // refreshMentionClaims
-	CommentClaimReleaseApplicationName = "dispatch-comment-claim-release" // releaseMentionClaims
-	CommentClaimQueuedApplicationName  = "dispatch-comment-claim-queued"  // claimQueuedMention
+	CommentResolutionApplicationName   = "dispatch-comment-resolution"   // recordCommentDeliveryResolution
+	CommentClaimHoldApplicationName    = "dispatch-comment-claim-hold"   // holdCommentDeliveryClaim
+	CommentRoleWaitApplicationName     = "dispatch-comment-role-wait"    // awaitMentionRoleHolder
+	CommentClaimRefreshApplicationName = "dispatch-comment-refresh"      // refreshMentionClaims
+	CommentClaimReleaseApplicationName = "dispatch-comment-release"      // releaseMentionClaims
+	CommentClaimQueuedApplicationName  = "dispatch-comment-claim-queued" // claimQueuedMention
 )
 
 // writeHoldingCommentOwners runs write in a transaction of its own over the attempts named, which
@@ -1024,9 +1026,10 @@ const (
 // before owner locks, an owner call that finds an owner's row held rolls the transaction back and
 // answers a busy (store.HoldRowsBusy), and the write waits for that row holding nothing and runs
 // again (store.RetryHeld). ctx bounds every wait, and must be one the pool tracks for the busy to
-// be told from a wait (store.WithTransactionTracking). name is the writer's application_name under
-// the test hooks; production sends no statement for it.
-func writeHoldingCommentOwners[T any](ctx context.Context, s *server, name string, owners []store.Owner, attempts []mentionKey, write func(pgx.Tx) (T, bool, error)) (T, error) {
+// be told from a wait (store.WithTransactionTracking). Under the test hooks the call is one
+// invocation of the writer prefix names: every wait, retry and transaction of it shows the one
+// name store.TestHookName gives it; production sends no statement for it.
+func writeHoldingCommentOwners[T any](ctx context.Context, s *server, prefix string, owners []store.Owner, attempts []mentionKey, write func(pgx.Tx) (T, bool, error)) (T, error) {
 	var zero T
 	pool, err := s.readyPool()
 	if err != nil {
@@ -1054,14 +1057,15 @@ func writeHoldingCommentOwners[T any](ctx context.Context, s *server, name strin
 		AwaitingEachRow(commentAttemptWait, attemptRows, commentAttemptRows, comments, targets, numbers).
 		AwaitingEachRow(commentWatermarkMade, lists, "").
 		AwaitingEachRow(commentWatermarkWait, lists, commentWatermarkRows, issues, artifacts)
-	holdCtx := ctx
+	holdCtx, name := ctx, ""
 	if s.deps.TestHooksEnabled {
+		name = store.TestHookName(prefix, s.deps.TestBootID)
 		holdCtx = store.WithHoldApplicationName(ctx, name)
 	}
 	return store.RetryHeld(holdCtx, pool, func() (T, error) {
 		var answer T
 		err := pool.RunHolding(holdCtx, pgx.TxOptions{}, []store.HoldStep{hold}, func(tx pgx.Tx) error {
-			if s.deps.TestHooksEnabled {
+			if name != "" {
 				if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, name); err != nil {
 					return fmt.Errorf("name the transaction %s: %w", name, err)
 				}

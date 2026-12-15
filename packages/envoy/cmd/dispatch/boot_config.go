@@ -270,6 +270,10 @@ type bootConfig struct {
 	// health-check period, else pgxpool's 30m and 1m; only DISPATCH_TEST_POOL_IDLE, under the test
 	// hooks, sets it.
 	PoolIdle time.Duration
+	// TestBootID is the <boot> of every test-hook application name (store.TestHookName), so a
+	// reader of pg_stat_activity tells which boot a backend serves; only DISPATCH_TEST_BOOT_ID,
+	// under the test hooks, sets it, and empty means the process's pid.
+	TestBootID string
 	// TransactionEvidenceAfter is DISPATCH_TRANSACTION_EVIDENCE_AFTER (transactionEvidenceAfter):
 	// how long Postgres's view must prove a transaction open before the store's transaction watch
 	// logs its evidence record (store.WithTransactionEvidenceAfter), zero for none. It needs no
