@@ -51,6 +51,7 @@ A proof naming an origin that none of these settings names, a former address inc
 That list is the one setting of its own this credential takes.
 A verified caller acts as the session the token names, for the person it names, or, where the broker names none, for the service it names (the fleet of the machine holding it, the service a read entry names, or the identity a job entry lists), and `actor` in the body does not decide that session:
 absent is accepted, one naming the same session is accepted and its `origin` kept, and one naming any other writer is `403 ACTOR_SESSION_MISMATCH`, which names no session and points the caller at `GET /api/v1/whoami` for the one the token carries.
+The one exception is a handoff: the issue's Legion daemon, on its own broker token holding `legion-status`, names in `actor` the session of the step it writes the handoff for, and that session is the record's author, not marked proven.
 A token scoped to one project carries that project on every actor it writes, set from the token and never from the body;
 a token scoped to its person names no single project and carries none.
 A read-only token names no project, unless it narrows a token scoped to one project, and then it names that project as the one it reads as and writes none.
@@ -271,7 +272,7 @@ The Envoy listener and the NATS auth service take both shapes too, through the s
 A Legion daemon's own broker token holds the OAuth scope `legion-status` and no other.
 The broker grants that scope only to the token of an account entry whose fixed session is `legion-daemon:<PROJECT>` of the entry's own project, and Dispatch reads it only on a token scoped to one project.
 No other credential holds it: a personal token cannot (`400 TOKEN_SCOPES_INPUT`), and no credential holds it beside `person`.
-Dispatch reads it as the proof of the daemon's own token: on that token the daemon of an issue's project writes the issue's step records, their ratings and experiments, its plans and its role holders (`isIssueDaemon`, `internal/dispatch/api/issue_role_holders.go`), and a broker token that proves the daemon's session and holds no `legion-status` writes none of them.
+Dispatch reads it as the proof of the daemon's own token: on that token the daemon of an issue's project writes the issue's step records, their ratings and experiments, its plans, its role holders and the handoff of each step under that step's session (`isIssueDaemon`, `internal/dispatch/api/issue_role_holders.go`), and a broker token that proves the daemon's session and holds no `legion-status` writes none of them.
 A Legion issue's status, its `legion` label and its parent are written by every credential that may write the project, as any other issue's are.
 
 A credential that names one project writes every project's objects that a credential naming no project may write.
