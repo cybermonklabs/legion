@@ -61,6 +61,8 @@ import Cores.Workflow.CaseRules
 import Cores.Workflow.PullRequestRules
 import Cores.Workflow.Faults.PullRequestIgnored
 import Cores.Workflow.Faults.LateReviewAnyTask
+import Cores.Workflow.GateRules
+import Cores.Workflow.ReportRuleSettle
 import Cores.Workflow.Rows.FailedFix
 import Cores.Workflow.Faults.FailedFixUncounted
 import Cores.Workflow.Faults.FailedFixCountsAll
