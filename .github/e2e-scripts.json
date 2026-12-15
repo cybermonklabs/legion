@@ -751,6 +751,19 @@
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
+    },
+    {
+      "script": "upgrade-row-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "UPGRADE_ROW_KIND_EVIDENCE_DIR",
+      "timeout_minutes": 150,
+      "why_hosted": "An amd64 Linux runner with docker, go, git, jq, kubectl, curl, zstd, GNU tar, awk, sha256sum, sha512sum and timeout runs a private kind cluster with pinned Agent Sandbox and gVisor, a static driver, this checkout's Dispatch, Envoy listener and NATS, and a private Postgres. No bun, Oh My Pi, jj, apt package or secret is needed on the host; the model is the driver's stand-in. It boots the whole daemon with a Claude Code implementer on the deployed worker image (sha-f050e034025b, by digest), upgrades the daemon to this checkout's head-built image, and has an update round replace the pod at its bound with a turn running while three person's Sends meet the replacement, then reads whether any Send is lost, whether the session resumes as the same session, and whether a Send reaches the model twice or comes back as a card. The driver is bounded at 100 minutes and the whole script at 140.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
     }
   ],
   "elsewhere": [

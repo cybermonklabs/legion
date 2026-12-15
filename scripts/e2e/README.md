@@ -77,6 +77,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [automatic-upgrade-kind.sh](docs/automatic-upgrade-kind.md)
 
+## [upgrade-row-kind.sh](docs/upgrade-row-kind.md)
+
 ## [tar-pin.sh](docs/tar-pin.md)
 
 ## [prepush-strace-experiment.sh](docs/prepush-strace-experiment.md)
