@@ -67,12 +67,14 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 		}
 	}
 	var flat []record.PlanStep
+	given := make([]record.PlanTask, len(tasks))
 	for i := range tasks {
 		task := &tasks[i]
 		task.Issue, task.Generation, task.PlanVersion, task.BlockText = kept.Key, kept.Generation, 1, "Work on "+task.Task
 		if task.State == "" {
 			task.State = record.TaskWaiting
 		}
+		given[i] = asGiven(*task)
 		for _, step := range steps[task.Task] {
 			step.Issue, step.Generation = kept.Key, kept.Generation
 			flat = append(flat, step)
@@ -88,8 +90,13 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 	}
 	version := record.PlanVersion{Issue: kept.Key, Generation: kept.Generation, Version: 1, ArtifactID: "round-plan",
 		Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: stepClock}
-	if err := records.PutPlan(t.Context(), tx, version, tasks, flat); err != nil {
+	if err := records.PutPlan(t.Context(), tx, version, given, flat); err != nil {
 		t.Fatal(err)
+	}
+	for _, task := range tasks {
+		if err := standTask(t.Context(), tx, records, storedTaskID(t, tx, records, kept.Key, kept.Generation, task.Task), task); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, task := range tasks {
 		if task.Branch != "" {

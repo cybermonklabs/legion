@@ -22,10 +22,11 @@ import (
 
 // twoRunningTasks writes key's plan at generation of three tasks, each with the steps `implementer
 // reviewer tester` of agents of its own: a running at the implementer's step 1, b running at the
-// reviewer's step 2, and c stopped at the tester's step 3. The rows are written through the record
-// directly, so each task stands where the case puts it without driving its moves, and then the
-// copy of where they put key (standAsRows). It answers the issue as the store reads it, whose
-// running steps are the implementer's and the reviewer's: a stopped task's step is no running step.
+// reviewer's step 2, and c stopped at the tester's step 3. The version gives each task waiting, and
+// each moves where the case puts it with the store's moves alone, starting no run, and then the
+// copy of where they put key is written (standAsRows). It answers the issue as the store reads it,
+// whose running steps are the implementer's and the reviewer's: a stopped task's step is no running
+// step.
 func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) record.Issue {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -33,9 +34,9 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	roles := plan.BuiltinRoles()
 	var tasks []record.PlanTask
 	var steps []record.PlanStep
-	for i, task := range []string{"a", "b", "c"} {
+	for _, task := range []string{"a", "b", "c"} {
 		tasks = append(tasks, record.PlanTask{Issue: key, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
-			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}})
+			State: record.TaskWaiting})
 		for position, role := range []string{"implementer", "reviewer", "tester"} {
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task, Position: position + 1, Role: role,
 				Type: roles[role].Type, Agent: claim.Agent(role + "-" + task)})
@@ -45,6 +46,12 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 		store := record.NewStore()
 		if err := store.PutPlan(t.Context(), tx, v, tasks, steps); err != nil {
 			return err
+		}
+		for i, task := range []string{"a", "b", "c"} {
+			if err := store.MoveTask(t.Context(), tx, storedTaskID(t, tx, store, key, generation, task),
+				record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}, record.TaskRunning); err != nil {
+				return err
+			}
 		}
 		return store.StopTask(t.Context(), tx, storedTaskID(t, tx, store, key, generation, "c"), "the owner stopped it")
 	})
@@ -145,11 +152,14 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		seedSlot(t, pool, record.Slot{Issue: atStep, Index: 1})
 		v := record.PlanVersion{Issue: atStep, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: claim.Token(treeRoleToken(t, atStep, claim.RoleArchitect)), GivenAt: stepClock}
-		task := record.PlanTask{Issue: atStep, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Check the widget.",
-			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}
+		task := record.PlanTask{Issue: atStep, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Check the widget.", State: record.TaskWaiting}
 		steps := []record.PlanStep{{Issue: atStep, Generation: 1, Task: "a", Position: 1, Role: "checker", Type: "review"}}
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
+			records := record.NewStore()
+			if err := records.PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
+				return err
+			}
+			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, atStep, 1, "a"), stepPlace(1), record.TaskRunning)
 		})
 		standAsRows(t, pool, atStep)
 		seedTreeLifecycle(t, pool, atStep)

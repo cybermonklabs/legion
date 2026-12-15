@@ -21,18 +21,18 @@ import (
 )
 
 // seedStepRun gives key, recorded already, at generation, a plan of one task a whose steps are
-// line, the task running at the step place, and starts the run of that step under token as the
-// daemon's start writes it (startStep: a run inserted at the place's next count, with the claim and
-// the moment), then writes the copy of where those rows put key (standAsRows). The plan names the
-// role of the step at place, so the record names token the claim of the open run that role works
-// (record.Run.Role), a keyed agent's claim on a step of another role among them.
+// line, the task, which the version gives waiting, moved to run at the step place, and starts the
+// run of that step under token as the daemon's start writes it (startStep: a run inserted at the
+// place's next count, with the claim and the moment), then writes the copy of where those rows put
+// key (standAsRows). The plan names the role of the step at place, so the record names token the
+// claim of the open run that role works (record.Run.Role), a keyed agent's claim on a step of
+// another role among them.
 func seedStepRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, line []claim.Role, place int, token claim.Token) {
 	t.Helper()
 	at := stepClock
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: at}
-	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
-		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}}
+	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
 	steps := make([]record.PlanStep, len(line))
 	roles := plan.BuiltinRoles()
 	for i, role := range line {
@@ -44,7 +44,10 @@ func seedStepRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64
 			return err
 		}
 		id := storedTaskID(t, tx, records, key, generation, task.Task)
-		run, err := records.StartRun(t.Context(), tx, id, task.Place, record.RunStart{Claim: token,
+		if err := records.MoveTask(t.Context(), tx, id, stepPlace(place), record.TaskRunning); err != nil {
+			return err
+		}
+		run, err := records.StartRun(t.Context(), tx, id, stepPlace(place), record.RunStart{Claim: token,
 			StartedAt: at, Record: func(ref record.StepRef) record.StepRecord {
 				return record.StepRecord{ID: StepID(key, generation, ref.Place(), ref.Starts()), Task: "a", Step: place, Kind: record.PlaceStep, Agent: string(token), Generation: generation, StartedAt: &at}
 			}})
