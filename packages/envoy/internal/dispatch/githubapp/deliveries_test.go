@@ -81,10 +81,11 @@ func TestDeliveryPageReadsOnePageNewestFirstAndTheLinkOfTheNext(t *testing.T) {
 	}
 }
 
-// A page link is fetched with the App's JWT, and a caller may have kept it since a page named
-// it, so the client follows only a link to the deliveries listing at its own API origin: any other
-// is refused, naming the link, before a request is sent. GitHub's refusal of a link it does read
-// is a *githubapp.StatusError, which a caller tells from a failure of the network by its status.
+// A page link is read with the App's JWT, and a caller may have kept it since a page named it, so
+// the client takes only a link to the deliveries listing at its own API origin that names a
+// cursor: any other is refused, naming the link, before a request is sent. A link with no cursor
+// would read the first page again. GitHub's refusal of a link it does read is a
+// *githubapp.StatusError, which a caller tells from a failure of the network by its status.
 func TestDeliveryPageFollowsOnlyALinkToTheListingAtItsOwnOrigin(t *testing.T) {
 	client, webhook := newDeliveriesClient(t)
 	for _, link := range []string{
@@ -92,6 +93,7 @@ func TestDeliveryPageFollowsOnlyALinkToTheListingAtItsOwnOrigin(t *testing.T) {
 		webhook.URL() + "/repos/acme/web/hooks/7/deliveries?per_page=100&cursor=v1_1",
 		webhook.URL() + "/app/hook/deliveries/5/attempts",
 		"::not a link",
+		webhook.URL() + "/app/hook/deliveries?per_page=100",
 	} {
 		if _, err := client.DeliveryPage(context.Background(), link); !errors.Is(err, githubapp.ErrPageLink) {
 			t.Errorf("delivery page %q: got %v, want ErrPageLink", link, err)
