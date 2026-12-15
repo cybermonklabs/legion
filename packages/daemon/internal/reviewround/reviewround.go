@@ -16,7 +16,8 @@
 // namingTheReviewRound); the claim's send writes none. One reads the reviewer's two or
 // CommitSentence's one back off a task's end, through Split: the daemon's render of a task that
 // carries news of the approved design, which puts that news before them so that they stay the
-// task's last.
+// task's last. The package also holds the clause that ends the failure of a reviewer whose
+// assigned pull request moved (MovedHeadFix).
 package reviewround
 
 import (
@@ -148,3 +149,12 @@ func IsHead(commit string) bool {
 	}
 	return true
 }
+
+// MovedHeadFix is the clause that ends the failure of a reviewer's launch refused, past the bound
+// of its wait, because GitHub answers the pull request its architect assigned at another head than
+// the one assigned (the daemon's readReviewBase): the head GitHub answers is the architect's to
+// assign (assign_review), and the route that records that assignment (api's reviewAssign) retries
+// the failed reviewer. It is text for the architect alone: the route reads which failure that is
+// off the claim's cause (supervise.CauseAssignedHeadMoved), never off this clause, which any
+// launch error can quote.
+const MovedHeadFix = "its architect assigns the head GitHub answers (assign_review), which retries the reviewer's claim"

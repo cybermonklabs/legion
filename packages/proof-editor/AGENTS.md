@@ -1,7 +1,7 @@
 # @legion/proof-editor
 
 Dispatch's document editor.
-`ARCHITECTURE.md` holds its modules, its consumers and the rules that keep the code copied from the fork apart from legion's own.
+`ARCHITECTURE.md` holds its entries and why they are separate, its consumers, and the rules that keep the code copied from the fork apart from legion's own.
 `docs/copied-files.md` says which files are copies and how they may change;
 `docs/upstream.md` says how the fork's modules are pinned and resolved, and names each editor and parser patch with the rows that fail without it.
 

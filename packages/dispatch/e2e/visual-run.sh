@@ -26,7 +26,7 @@
 # other write a row's page tries is stopped and fails that row by name (e2e/visual-guard.ts).
 #
 # WHY THE SEED RUNS ON THE HOST AND THE SHOTS IN THE CONTAINER. `e2e/psql.ts` spawns the `psql`
-# binary, and both `resetDatabase()` (e2e/seed.ts) and the delivery fixtures
+# binary, and both `resetDatabase()` (e2e/reset.ts) and the delivery fixtures
 # (e2e/delivery-seed.ts) reach it; the pinned Playwright image carries no `psql`. The stack this
 # script starts below also binds 127.0.0.1, and a page in a bridge-networked container would
 # reach it over some other address and so be no secure context - a different configuration of

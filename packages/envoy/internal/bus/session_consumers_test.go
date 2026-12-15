@@ -1285,7 +1285,9 @@ func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 // which the server drops once it reads the old connection's close, so a pull that waited for it
 // could hand its caller nothing until twice the idle heartbeat of silence ended it
 // (ErrSessionPullStalled), which is a 30 s stall of the relay of that session's consumer after an
-// outage of 2 s.
+// outage of 2 s. It ends at nats.go's report of the drop, before the reconnect is done, so the
+// caller waits for the connection (Reconnected) before it reads the server's subscriptions or
+// pulls again, as the relay does.
 //
 // The pull's stall runs on a fake clock nothing moves (pullClock), so silence can never end it:
 // only the reconnect (watch.lost) can end Next with ErrSessionPullReconnected, and a pull that
@@ -1313,8 +1315,12 @@ func TestAPullEndsAtOnceWhenItsConnectionReconnects(t *testing.T) {
 	if err := consumers.client.Conn.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect in place: %v", err)
 	}
-	if _, err := pull.Next(testwait.Context(t)); !errors.Is(err, ErrSessionPullReconnected) {
+	_, err := pull.Next(testwait.Context(t))
+	if !errors.Is(err, ErrSessionPullReconnected) {
 		t.Fatalf("Next after a reconnect = %v, want %v", err, ErrSessionPullReconnected)
+	}
+	if !Reconnected(testwait.Context(t), err) {
+		t.Fatalf("the pull's loss %v named no client whose connection came back", err)
 	}
 	pull.Stop()
 	// The old request can still take a message while its inbox has interest (nextWaiting,

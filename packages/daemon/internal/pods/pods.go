@@ -264,12 +264,10 @@ func StartWaitsForPodSQL(row string) string {
 	return `(` + row + `.kind = 'supervise' and ` + row + `.payload->>'op' = 'start' and ` + row + `.awaits_pod_since is not null)`
 }
 
-// legionStepRoles is Legion's own roles of a step, the names plan.BuiltinRolesInOrder gives, as an
-// SQL list of literals built once at init (builtSQL). The names are written out here, since the
-// claims walk (internal/textcheck/claimwalk) reads a package list only where it can prove the
-// list's one initialization, and plan's list is a copy it cannot. Each runs as a phase of its own
-// (plan.RunsAs), and a step of any other role runs as step. Each name matches the role grammar, so
-// none needs an escape.
+// legionStepRoles is Legion's own roles of a step, as an SQL list of literals
+// built once at init (builtSQL). Each runs as a phase of its own (plan.RunsAs),
+// and a step of any other role runs as step. Each name matches the role grammar,
+// so none needs an escape.
 var legionStepRoles = builtSQL("'" + strings.Join([]string{string(claim.RolePlanner), string(claim.RoleImplementer),
 	string(claim.RoleTester), string(claim.RoleReviewer), "acceptance"}, "', '") + "'")
 

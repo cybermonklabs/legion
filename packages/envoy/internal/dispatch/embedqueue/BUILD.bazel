@@ -43,6 +43,7 @@ go_test(
     srcs = [
         "active_test.go",
         "call_bound_test.go",
+        "commit_chunks_test.go",
         "coverage_counts_test.go",
         "coverage_embedder_change_test.go",
         "coverage_foreign_rows_test.go",
@@ -81,7 +82,10 @@ go_test(
     ],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    tags = [
+        "external",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -120,6 +124,7 @@ go_test_part(
     tags = [
         "exclusive",
         "external",
+        "requires-network",
     ],
 )
 

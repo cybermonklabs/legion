@@ -47,13 +47,13 @@ run_record() {
   set -e
 }
 
-# A reset's last line in a stack's Postgres log, as e2e/seed.ts raises it at LOG.
+# A reset's last line in a stack's Postgres log, as e2e/reset.ts raises it at LOG.
 reset_line() {
   echo "2026-11-28 21:34:$1.400 UTC [1529] LOG:  reset: people and sessions 1 ms; the block $2 ms"
 }
 
 # The copy of the reset block the server writes after a LOG line, as its `STATEMENT:`, where the
-# login may not stop it (e2e/seed.ts): every line after the first starts with a tab, and one holds
+# login may not stop it (e2e/reset.ts): every line after the first starts with a tab, and one holds
 # the source of the RAISE whose line `reset_line` writes.
 statement_copy() {
   printf '%s\n' \
@@ -168,7 +168,7 @@ run_outputs() {
   set -e
 }
 
-for lane in full pull-request references; do
+for lane in full pull-request; do
   for shard in 1 2 3 4 5 6; do
     for kind in executed local remote; do
       echo "case: $lane shard-$shard restores the $kind BEP fixture's complete output"
@@ -207,14 +207,14 @@ required_outputs=(
 )
 for file in "${required_outputs[@]}"; do
   echo "case: a cached result missing required $file is refused"
-  dir=$(output_fixture "missing-${file//\//-}" 1 references remote)
+  dir=$(output_fixture "missing-${file//\//-}" 1 pull-request remote)
   jq --arg name "test.outputs/$file" \
     '.testResult.testActionOutput |= map(select(.name != $name))' "$dir/bep.json" > "$dir/missing.json"
   mv "$dir/missing.json" "$dir/bep.json"
-  run_outputs "$dir" 1 references
+  run_outputs "$dir" 1 pull-request
   check "fails" "$(is "$status" 1)"
   check "names the target, leg and missing output" \
-    "$(contains "$out" "//packages/dispatch:e2e_references_shard_1 (shard-1): missing required cached output $file")"
+    "$(contains "$out" "//packages/dispatch:e2e_pull_request_shard_1 (shard-1): missing required cached output $file")"
 done
 
 for file in "${required_outputs[@]}"; do
@@ -238,22 +238,27 @@ check "keeps available diagnostic logs" \
   "$(is "$(cat "$dir/restored/dispatch-e2e-record/weed.log")" "full store log")"
 
 echo "case: a missing BEP cannot reuse a preceding lane's report"
-dir=$(output_fixture missing-bep 1 references remote)
+dir=$(output_fixture missing-bep 1 pull-request remote)
 mkdir -p "$dir/restored/leg-report"
 echo "old lane" > "$dir/restored/leg-report/old"
 rm "$dir/bep.json"
-run_outputs "$dir" 1 references
+run_outputs "$dir" 1 pull-request
 check "fails" "$(is "$status" 1)"
 check "names the target and missing result file" \
-  "$(contains "$out" '//packages/dispatch:e2e_references_shard_1 (shard-1): no Bazel result file')"
+  "$(contains "$out" '//packages/dispatch:e2e_pull_request_shard_1 (shard-1): no Bazel result file')"
 check "removes the old lane's report" "$([ ! -e "$dir/restored/leg-report" ] && echo true || echo false)"
 
 echo "case: another target's BEP result cannot supply this lane"
 dir=$(output_fixture wrong-target 1 full remote)
-run_outputs "$dir" 1 references
+run_outputs "$dir" 1 pull-request
 check "fails" "$(is "$status" 1)"
 check "names the target whose result is absent" \
-  "$(contains "$out" '//packages/dispatch:e2e_references_shard_1')"
+  "$(contains "$out" '//packages/dispatch:e2e_pull_request_shard_1')"
+
+echo "case: the removed lane is refused"
+run_outputs "$dir" 1 references
+check "fails" "$(is "$status" 1)"
+check "names the invalid lane" "$(contains "$out" 'invalid browser lane: references')"
 
 # Bazel places undeclared outputs beneath the test's own test.outputs directory. Only the
 # file URI is escaped; the declared output name and restored destination stay literal.

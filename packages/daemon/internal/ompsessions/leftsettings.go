@@ -4,8 +4,8 @@ package ompsessions
 type Kind string
 
 const (
-	// SetInOpening is an entry the four messages in open.go set, by SET LOCAL or by their last
-	// statement, set_config, which is SET LOCAL's function form.
+	// SetInOpening is an entry the four messages in open.go set, by SET LOCAL or by their set_config
+	// statement, which is SET LOCAL's function form.
 	SetInOpening Kind = "set in the opening message"
 	// SetByBegin is an entry the openings' BEGIN clause sets.
 	SetByBegin Kind = "set by the BEGIN clause"
@@ -22,7 +22,7 @@ type Form string
 const (
 	// SetLocal is a statement SET LOCAL <name> <value> of its own.
 	SetLocal Form = "SET LOCAL"
-	// SetConfig is a name in the IN list of the openings' last statement, SELECT
+	// SetConfig is a name in the IN list of the openings' set_config statement, SELECT
 	// pg_catalog.set_config(s.name, s.reset_val, true) FROM pg_catalog.pg_settings s WHERE s.name
 	// IN (…), which sets each parameter the server has as SET LOCAL … TO DEFAULT does, and sets
 	// nothing for one it lacks.
@@ -181,12 +181,12 @@ func temporary(table string) LeftSetting {
 // Each entry is one of four kinds:
 //
 //   - SetInOpening: the four opening messages set it, by SET LOCAL with its ReadValue or WriteValue,
-//     or, for a parameter some supported server lacks, by their last statement,
+//     or, for a parameter some supported server lacks, by their set_config statement,
 //     set_config(s.name, s.reset_val, true), which sets it as SET LOCAL … TO DEFAULT does where
 //     the server has it and sets nothing where it does not. A SET LOCAL of a parameter the server
-//     lacks would fail the whole opening. The value ends with the transaction, so the next client
-//     of the connection does not get it, and TO DEFAULT keeps a default of the login or the
-//     database.
+//     lacks would fail the whole opening. Each is set before the openings' SAVEPOINT, so an error
+//     in the work does not set it back. The value ends with the transaction, so the next client of
+//     the connection does not get it, and TO DEFAULT keeps a default of the login or the database.
 //   - SetByBegin: the openings' BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY (READ WRITE in a
 //     write) sets it.
 //   - NoLongerADependency: a statement of the client once depended on it, and none does now.

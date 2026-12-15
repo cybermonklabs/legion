@@ -21,7 +21,7 @@ import { asUser } from "./users";
 
 /** Puts plan_role back at the creatable_since the store ships it with, and waits until the server
  *  serves it so. The last two rows have the store create plan_role (makeStagedTypeCreatable), and
- *  the reset keeps the schema's own nodes (e2e/seed.ts), so every row does this before and after:
+ *  the reset keeps the schema's own nodes (e2e/reset.ts), so every row does this before and after:
  *  a row that failed before its end must not leave the next one on another schema. */
 async function shipStagedType(): Promise<void> {
   await restoreStagedType();
