@@ -154,10 +154,19 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
     await holdReadMarks(page);
     await page.goto("/");
     const id = replyRowId(scene.comment);
+    // The pane draws the thread alone at the press and then places it under its block, where it
+    // lays out anew; each order is read once it stands there.
+    const placed = () =>
+      expect(
+        inboxPane(page).locator(
+          `[data-dispatch-thread-anchor] [data-inbox-placed="${scene.comment}"]`
+        )
+      ).toBeVisible();
 
     // Oldest first: the root, the fold over the four read replies, 5, 6, then the reply box.
     await setThreadOrder(page, "oldest");
     let body = await openInPane(page, id);
+    await placed();
     const box = body.getByRole("textbox", { name: "Reply" });
     expect(await verticalOrder(collapsedParts(body, 4, box))).toEqual([
       "root",
@@ -192,6 +201,7 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
     // Newest first: the root, the box, 6, 5, then the fold.
     await setThreadOrder(page, "newest");
     body = await openInPane(page, id);
+    await placed();
     expect(
       await verticalOrder(collapsedParts(body, 4, body.getByRole("textbox", { name: "Reply" })))
     ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
@@ -199,6 +209,7 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
     // The choice is the reader's, kept for their browser across a reload.
     await page.reload();
     body = await openInPane(page, id);
+    await placed();
     expect(
       await verticalOrder(collapsedParts(body, 4, body.getByRole("textbox", { name: "Reply" })))
     ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
@@ -210,6 +221,7 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
     await selectRow(page, id);
     body = inboxPane(page).locator("[data-inbox-thread-body]");
     await expect(page.getByTestId("inbox-reading-view")).toBeVisible();
+    await placed();
     expect(
       await verticalOrder(collapsedParts(body, 4, body.getByRole("textbox", { name: "Reply" })))
     ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
