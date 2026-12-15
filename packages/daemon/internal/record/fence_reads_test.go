@@ -64,7 +64,7 @@ var listedFencedReads = []string{
 	"record Postgres.SlottedIssues", "record Postgres.Slots",
 	"record HeldTodoWake", "record Postgres.OpenPullRequests", "record Postgres.HolderClaims",
 	"record Postgres.AllPhases", "record Postgres.GatedIssues", "record Postgres.UnfinishedLanes",
-	"record Postgres.PendingStatusWrites", "record Postgres.Assignments", "record Postgres.TreeTold",
+	"record Postgres.PendingStatusWrites", "record Postgres.Assignments",
 }
 
 // argumentCalls calls each function that is no exported method, or whose SQL a zero argument does
@@ -77,17 +77,17 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		"record Postgres.BaselineAgentTold": func(ctx context.Context, tx pgx.Tx) error {
 			// A fresh agent's record is written from the record of the issue's own audience, and the
 			// standing credits that count on that record are copied onto it: the read of those
-			// credits is the project's (design_news_standing). Under a tree scope the call refuses
-			// before it reads, and the write fence would refuse the rows, so they are written only
-			// where the read runs.
+			// credits is the project's (design_news_standing). The issue is of tree B, so under
+			// ForTrees(A) the call refuses before it reads (treelock.ProjectReadOfNews), and the write
+			// fence would refuse the rows, so they are written only where the read runs.
 			if treelock.ProjectRead(ctx) == nil {
 				if _, err := tx.Exec(ctx, fenceSeed+`;
 					insert into design_news_told (issue, audience, agent, session, versions, opening_owed, opening_seq, told_at)
-					values ('A-1', 'holder', '', '', '{}'::jsonb, false, 0, now())`); err != nil {
+					values ('B-1', 'holder', '', '', '{}'::jsonb, false, 0, now())`); err != nil {
 					return err
 				}
 			}
-			return records.BaselineAgentTold(ctx, tx, "A-1", ToldAgent{Name: "agent-a", Session: "session-a"}, "A", time.Now())
+			return records.BaselineAgentTold(ctx, tx, "B-1", ToldAgent{Name: "agent-b", Session: "session-b"}, "B", time.Now())
 		},
 		"record Postgres.AncestorsOf": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.AncestorsOf(ctx, tx, "TEST", []string{"TEST-1"})

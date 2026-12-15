@@ -198,6 +198,8 @@ var allowed = map[string]Allowance{
 		Reason: "every writer of these steps holds the ancestors' keys"},
 	"internal/record.(*Postgres).TreeTold": {Guard: "treelock.ProjectReadOfNews",
 		Reason: "the held scope holds every tree whose deliveries carry the tree's news"},
+	"internal/record.(*Postgres).BaselineAgentTold": {Guard: "treelock.ProjectReadOfNews",
+		Reason: "the held scope holds every tree whose deliveries carry the news of the entered issue's tree"},
 	"internal/record.(*Postgres).SessionClaim": {
 		Reason: "one session's claim, by the key (project, kind, name) of claim_sessions, which the classifier does not read as a key"},
 	"internal/store.(*PodRecords).ClaimBySession": {
