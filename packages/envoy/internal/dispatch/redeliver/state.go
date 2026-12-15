@@ -85,6 +85,39 @@ type cursorRecord struct {
 	Indexed bool `json:"indexed"`
 }
 
+// key is the key under which this sweeper keeps the state named base: base itself for the App
+// hook, whose state the bucket's unprefixed keys hold -- whichever App's sweep ran with no hook
+// before, whatever App the client signs as now -- and the hook, a dot and base for any other. So
+// each hook has its own cursor, listing progress, back-fill marker, records and index
+// entries in the one bucket. Records and entries have to be apart, not only told apart: GitHub
+// gives an event one GUID on every webhook it reaches, so two hooks' deliveries of one event would
+// otherwise share one record, and one hook's sweep would decide, claim and close the other's.
+func (s *Sweeper) key(base string) string {
+	if s.Hook == "" {
+		return base
+	}
+	return s.Hook + "." + base
+}
+
+// ValidHook refuses a hook name a sweeper cannot keep its state under (Sweeper.Hook): anything but
+// one to 64 letters, digits, '-' and '_', which keeps every key it adds one token longer and no
+// more, and any first token of the App hook's own keys, whose records a scan of `guid.*` would
+// otherwise meet beside that hook's own state.
+func ValidHook(name string) error {
+	if len(name) == 0 || len(name) > 64 || strings.IndexFunc(name, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_')
+	}) >= 0 {
+		return fmt.Errorf("a webhook redelivery hook is 1 to 64 letters, digits, '-' and '_'; got %q", githubapp.ShownBody(name))
+	}
+	if slices.Contains(appHookTokens, name) {
+		return fmt.Errorf("a webhook redelivery hook cannot be %q, a first token of the App hook's own keys (%s)", name, strings.Join(appHookTokens, ", "))
+	}
+	return nil
+}
+
+// appHookTokens are the first tokens of the App hook's keys, none of which a hook may be named.
+var appHookTokens = []string{strings.TrimSuffix(recordPrefix, "."), strings.TrimSuffix(pendingPrefix, "."), cursorKey, indexKey, progressKey, sinceProgressKey}
+
 type openRecord struct {
 	guid     string
 	record   record
@@ -98,21 +131,21 @@ func sortOpenRecords(open []openRecord) {
 	})
 }
 
-// scanOpenRecords reads every record the bucket holds and returns the deliveries, newest first,
-// whose record is open (neither Delivered nor Expired) and whose failed attempts the listing did
-// not return. A refused request adds no attempt to GitHub's log, and a failed attempt leaves the
-// window long before 72 hours have passed, so once a delivery's failed attempts are older than the
-// window, its record is all that brings it back: to be asked again when it is due, expired, or
-// closed when the listing shows GitHub delivered it. A record in flight is a sweeper's claim, which
-// made no request yet: it comes back too, as ClaimedElsewhere while the claim stands
-// (claimDeadline) and asked for again after it. A record that names no delivery is a claim undone
-// before its request was sent; no request was made, and the listing still brings that delivery
-// back.
+// scanOpenRecords reads every record of this sweeper's hook and returns the deliveries, newest
+// first, whose record is open (neither Delivered nor Expired); the sweep acts on those its listing
+// did not decide (Sweep). A refused request adds no attempt to
+// GitHub's log, and a failed attempt leaves the listing long before 72 hours have passed, so once a
+// delivery's failed attempts are older than the listing, its record is all that brings it back:
+// to be asked again when it is due, expired, or closed when the listing shows GitHub delivered it.
+// A record in flight is a sweeper's claim, which made no request yet: it comes back too, as
+// ClaimedElsewhere while the claim stands (claimDeadline) and asked for again after it. A record
+// that names no delivery is a claim undone before its request was sent; no request was made, and
+// the listing still brings that delivery back.
 //
 // A sweep given a window of its own reads this rather than the index, so `envoy-dispatch
-// redeliver-webhooks`, dry run or not, reports every open delivery, due or not, whatever the index
-// holds, and pays three days of records for it. The index's back-fill reads it too
-// (backfillIndex).
+// redeliver-webhooks`, dry run or not, reports every open delivery of its hook, due or not,
+// whatever the index holds, and pays three days of records for it. The index's back-fill reads it
+// too (backfillIndex).
 //
 // This reads the records through kvwatch.ScanExistingKeys, which is whole only once it has handed
 // over every listed record the bucket still holds, and fails otherwise. A scan its idle timer ended
@@ -123,14 +156,12 @@ func sortOpenRecords(open []openRecord) {
 // watch, has returned (kvwatch.ScanStops): `envoy-dispatch redeliver-webhooks` closes its NATS
 // client as soon as its one sweep has reported, and a delete still in flight would then lose to
 // that close. The scan's context never ends, so nats.go cannot unsubscribe the watch before it.
-func (s *Sweeper) scanOpenRecords(listed map[string][]githubapp.Delivery) ([]openRecord, error) {
+func (s *Sweeper) scanOpenRecords() ([]openRecord, error) {
 	var open []openRecord
 	var stops kvwatch.ScanStops
-	_, err := kvwatch.ScanExistingKeys(stops.Context(context.Background()), s.state, recordPrefix+"*", "webhook redelivery records", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
-		guid := strings.TrimPrefix(entry.Key, recordPrefix)
-		if _, seen := listed[guid]; seen {
-			return nil
-		}
+	prefix := s.key(recordPrefix)
+	_, err := kvwatch.ScanExistingKeys(stops.Context(context.Background()), s.state, prefix+"*", "webhook redelivery records", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
+		guid := strings.TrimPrefix(entry.Key, prefix)
 		var current record
 		if err := json.Unmarshal(entry.Value, &current); err != nil {
 			return fmt.Errorf("decode the redelivery record of %s: %w", githubapp.ShownBody(guid), err)
@@ -202,20 +233,22 @@ func (s *Sweeper) openState(ctx context.Context) error {
 // readCursor reads the cursor whole, since what wrote it matters as much as where it is
 // (cursorRecord). A bucket with no cursor answers the zero value at revision zero.
 func (s *Sweeper) readCursor() (cursorRecord, uint64, error) {
-	return readState[cursorRecord](s.state, cursorKey, "cursor")
+	return readState[cursorRecord](s.state, s.key(cursorKey), "cursor")
 }
 
 // writeCursor records the sweep's start, marked as this build's (cursorRecord). A lost race means
 // another sweeper wrote a cursor at the same moment; either value serves.
 func (s *Sweeper) writeCursor(at time.Time, revision uint64) {
-	if _, err := writeState(s.state, cursorKey, cursorRecord{At: at, Indexed: true}, revision); err != nil && !bus.IsCASConflict(err) {
+	if _, err := writeState(s.state, s.key(cursorKey), cursorRecord{At: at, Indexed: true}, revision); err != nil && !bus.IsCASConflict(err) {
 		s.Logger.Warn("webhook redelivery cursor not written", "error", bucketErr(err))
 	}
 }
 
 func (s *Sweeper) readRecord(guid string) (record, uint64, error) {
-	return readState[record](s.state, recordPrefix+guid, "record of "+githubapp.ShownBody(guid))
+	return readState[record](s.state, s.recordKey(guid), "record of "+githubapp.ShownBody(guid))
 }
+
+func (s *Sweeper) recordKey(guid string) string { return s.key(recordPrefix + guid) }
 
 // putRecord writes next only if the record is still at revision (absent when zero), so two
 // sweepers never both request one attempt, and returns the new revision. It is the record write on
@@ -227,7 +260,7 @@ func (s *Sweeper) readRecord(guid string) (record, uint64, error) {
 // carries nothing on at all: the record still holds what it held, so its caller is what keeps the
 // delivery from being lost (writeRecord, undoClaim).
 func (s *Sweeper) putRecord(guid string, next record, revision uint64) (uint64, bool, error) {
-	written, err := writeState(s.state, recordPrefix+guid, next, revision)
+	written, err := writeState(s.state, s.recordKey(guid), next, revision)
 	switch {
 	case err == nil:
 		return written, true, nil

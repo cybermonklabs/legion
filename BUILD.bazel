@@ -17,7 +17,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
 # --config=<tag> for each tag a unit's bazel test runs under and --config=race for race and !race;
 # .bazelrc names the tags a go vet target or the host go sets instead.
-# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,e2e,farm,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,twobuild
+# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,e2e,farm,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,taskprogressroll,twobuild
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
 # directory in its test's data and makes no package of it.
@@ -35,6 +35,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:exclude packages/pi-legion/scripts/skill-scenarios
 # gazelle:exclude scripts/nats-census
 # gazelle:exclude scripts/red-at-base
+# gazelle:exclude scripts/check-comment-citations.go
 #
 # .github/scripts holds no Go source; its BUILD.bazel is written by hand, and Gazelle would rewrite
 # the order of that file's lists.
@@ -369,6 +370,7 @@ exports_files(
         ".gitattributes",
     ],
     visibility = [
+        "//scripts:__pkg__",
         "//tools/quality/internal/census:__pkg__",
     ],
 )
@@ -415,6 +417,8 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        # TestMergeBotStagingRuntime's GitHub stand-in admits only the dispatch inputs ci.yaml declares.
+        "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )
 
@@ -891,6 +895,7 @@ filegroup(
         "//packages/envoy/cmd/github-native-cost:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/cmd/mcp:all_files",
+        "//packages/envoy/cmd/merge-bot-check:all_files",
         "//packages/envoy/cmd/merge-window:all_files",
         "//packages/envoy/cmd/merge-window-replay:all_files",
         "//packages/envoy/cmd/natsprobe:all_files",
@@ -1173,6 +1178,8 @@ filegroup(
         "//packages/envoy/internal/logging:all_files",
         "//packages/envoy/internal/logtest:all_files",
         "//packages/envoy/internal/mcpbridge:all_files",
+        "//packages/envoy/internal/measurebounds:all_files",
+        "//packages/envoy/internal/measurebounds/census:all_files",
         "//packages/envoy/internal/metrics:all_files",
         "//packages/envoy/internal/nettimeout:all_files",
         "//packages/envoy/internal/oauthrefusal:all_files",
@@ -1334,6 +1341,7 @@ filegroup(
         "//tools/quality/internal/testgit:all_files",
         "//tools/quality/internal/textout:all_files",
         "//tools/quality/internal/tools:all_files",
+        "//tools/testservices/porttaker:all_files",
         "//tools/testservices/sandboxcanary:all_files",
         "//tools/testservices/seaweedready:all_files",
     ],

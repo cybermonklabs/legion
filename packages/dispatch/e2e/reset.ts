@@ -12,13 +12,15 @@ import { controlPort, restoreProcesses } from "./process-control";
 import { harnessApplicationName, sql } from "./psql";
 import { sqlLiteral } from "./seed";
 
-// The reset accounts for every table of the schema in one of four groups: it empties each table
+// The reset accounts for every table of the schema in one of five groups: it empties each table
 // on the list below and each table the closure below reaches from one on it through a foreign
-// key (`truncated`); it deletes the rows a scenario wrote from the store's own two tables
-// (`storeDeletes`); it writes back the rows of `rewrites`; and it leaves each table of `kept`, for
-// the reason written beside the table's name. A table in none of the four is one whose rows a
-// scenario would leave to the next, whether or not it holds any now: e2e/reset.e2e.ts reads the
-// schema the server migrated and fails naming each such table (`tablesTheResetMisses`).
+// key (`truncated`); it empties each partitioned table of `rowLocked` with every partition it
+// holds, under a lock that lets the server's index builds run on; it deletes the rows a scenario
+// wrote from the store's own two tables (`storeDeletes`); it writes back the rows of `rewrites`;
+// and it leaves each table of `kept`, for the reason written beside the table's name. A table in
+// none of the five, a partition of a table the reset empties aside, is one whose rows a scenario
+// would leave to the next, whether or not it holds any now: e2e/reset.e2e.ts reads the schema the
+// server migrated and fails naming each such table (`tablesTheResetMisses`).
 const tables = [
   "agent_tokens",
   // The read-only personal tokens (migration 20261120023712), a table of their own beside
@@ -108,6 +110,16 @@ const tables = [
   // find it: a row a scenario left would refuse the next scenario's create of the same project key
   // with 409 PROJECT_EXISTS.
   "project_rank_orders",
+  // The delivery-rank revisions of each issue and each project (migrations
+  // 20261212070412_delivery_rank_revisions and 20261212070437_delivery_rank_project_revisions),
+  // which triggers write when a rank input changes. No foreign key reaches either, so the closure
+  // below does not find them: a row a scenario left would start the next scenario's issue or
+  // project of the same key at that scenario's revision, and every issue and project read
+  // answers it (rank_revision). The reset's own deletes of issue_links and project_rank_orders
+  // fire their delivery-rank triggers, which write revision rows again after this delete; since
+  // those two tables carry a delete trigger, the loop below runs another pass, which empties them.
+  "delivery_rank_issue_revisions",
+  "delivery_rank_project_revisions",
   "people",
   // The cross-project priority and its tuple log (migration 20261112024320_priority_nodes).
   // No foreign key reaches either table, so the closure below does not find them. A priority a
@@ -154,6 +166,12 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
+  // The meaning-vector owners queued for repair (migration 20261212052520), which carries no
+  // foreign key. The triggers of issues, artifacts, comments, messages and asks queue a row here
+  // on each delete, the reset's own included, and the delete pass that follows empties them: a
+  // row a scenario left would have the next scenario's maintenance pass repair an owner it never
+  // wrote.
+  "meaning_vectors_owner_repairs",
   // What each document's references and blocks are owed, and its excerpts' state.
   "reference_excerpt_backoff",
   "reference_excerpt_freshness",
@@ -234,35 +252,51 @@ const tables = [
 // the harness also runs against a server of the commit before these tables, whose browser runs
 // are the controls of the checks the ask card's specs run (e2e/ask-card-*.e2e.ts). The records
 // job's cursor (word_records_cursor) stays, as `kept` says.
-//
-// The result forms queue (migration 20261211023000) is here too. It carries no foreign key, and
-// the delete of refs_forms_owed relays into it (migration 20261211023100) as it does into the
-// store forms queue. Its migration keeps it for one release, so a schema on either side of that
-// release lacks it: the schema of a server from before the migration, which the harness also runs
-// against, and the schema of the release that drops it. Where the schema holds it, the closure
-// below takes it as it takes a table of `tables`, so the reset locks it, empties it in each delete
-// pass and the schema check counts it; where the schema lacks it, there is no queue to empty.
-//
-// No foreign key reaches the merge-bot's repository-keyed state from the roots above.
-// It is optional here too, since an older server schema has none of these tables.
 const tablesIfPresent = [
   "writing_check_events",
   "word_questions",
   "ask_rewrites",
   "definitions",
+  // The task counts' rule stamps (migration 20261209152803_issue_task_progress_rules), one row per
+  // counted issue keyed by the issue's key, with no foreign key, so the closure below does not find
+  // it: a stamp a scenario left would vouch for the count of the next scenario's issue that takes the
+  // same key at the same version, which the server would then never count again. It is skipped where
+  // the schema lacks it, as the four above are, for a harness run against a server of a commit before
+  // the table.
+  "issue_task_progress_rules",
+  // The result forms queue (migration 20261211023000) carries no foreign key, and the delete of
+  // refs_forms_owed relays into it (migration 20261211023100) as it does into the store forms queue.
+  // Its migration keeps it for one release, so a schema on either side of that release lacks it:
+  // the schema of a server from before the migration, which the harness also runs against, and the
+  // schema of the release that drops it. Where the schema holds it, the closure below takes it as
+  // it takes a table of `tables`, so the reset locks it, empties it in each delete pass and the
+  // schema check counts it; where the schema lacks it, there is no queue to empty.
   // kept for one release: result-forms-ref-repair
   "refs_result_forms_owed",
+  // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
+  // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
   "merge_bot_queue_reads",
   "merge_bot_run_causes",
+  // Staging state is optional for older schemas; list dependent rows before stagings.
+  "merge_bot_staging_prefixes",
+  "merge_bot_staging_pushes",
+  "merge_bot_staging_cancels",
+  "merge_bot_staging_left",
+  "merge_bot_tells",
+  "merge_bot_staging_claims",
+  "merge_bot_tree_claims",
+  "merge_bot_tree_checks",
+  "merge_bot_stagings",
 ];
 
-// `tables` and `kept` also cover older server builds. A version in public.schema_migrations
-// promises its table; a later version alone does not, since migrations can merge out of order.
-// Without a unique creator, a missing table remains mandatory rather than hiding a scan's gap.
+// `tables`, `rowLocked` and `kept` also cover older server builds. A version in
+// public.schema_migrations promises its table; a later version alone does not, since migrations
+// can merge out of order. Without a unique creator, a missing table remains mandatory rather than
+// hiding a scan's gap.
 // test.ts loads this module at discovery; stub rows import it only in record mode. Scan files
 // only when a reset or schema census needs them.
 let migrationCreators: ReadonlyMap<string, bigint> | undefined;
@@ -344,6 +378,22 @@ const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }
 // (`tablesTheResetMisses`).
 const scopedTables = [...storeDeletes, ...rewrites].map((entry) => entry.table);
 
+// The partitioned tables the reset empties under ROW EXCLUSIVE rather than ACCESS EXCLUSIVE, each
+// with every partition it holds: meaning_vectors (migration 20261212052520), whose DELETE empties
+// meaning_vectors_default and each meaning_vectors_p_<project> the server attaches at run time.
+// The server builds each partition's index with CREATE INDEX CONCURRENTLY in the background
+// (internal/dispatch/store/meaning_vectors_indexes.go), which holds SHARE UPDATE EXCLUSIVE on the
+// partition and then waits for every transaction with an older snapshot. ACCESS EXCLUSIVE on the
+// parent locks every partition, and the reset's DO block keeps its snapshot while it waits, so the
+// reset would wait for the build while the build waits for the reset: PostgreSQL ends that cycle
+// with "deadlock detected", failing the reset or the build. ROW EXCLUSIVE does not conflict with
+// the build. It still holds off every writer of a vector: the embeddings triggers, the fill and the
+// owner repair each read embeddings, which the closure holds in ACCESS EXCLUSIVE, and the attach of
+// a new project's partition moves rows out of meaning_vectors_default under ACCESS EXCLUSIVE on it,
+// which conflicts with this lock. e2e/reset.e2e.ts runs a reset beside such a build, and the
+// ACCESS EXCLUSIVE form beside another as its control.
+const rowLocked = ["meaning_vectors"];
+
 // The tables the reset keeps, each with the reason it stays, which is why none of them is on the
 // lists above.
 const keptBuildAssets =
@@ -382,10 +432,13 @@ const kept: Readonly<Record<string, string>> = {
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
   embeddings_project_key_backfill: keptFillRecord,
   search_items_fill: keptFillRecord,
+  search_items_bm25_fill: keptFillRecord,
   priority_members_fill: keptFillRecord,
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,
   issue_resolved_fill: keptFillRecord,
+  meaning_vectors_fill:
+    "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   document_search_backfill:
     "the record of the document search fill, which its migration inserts: without it no process starts (internal/dispatch/store/document_search_fill.go)",
   issue_sessions_fill: keptFillOwed,
@@ -512,6 +565,8 @@ async function resetDatabaseOnce(): Promise<void> {
         held bigint;
         counts text[] := '{}';
         contended regclass;
+        contended_mode text;
+        lock_mode text;
         holders text;
         others int[];
         other int;
@@ -567,7 +622,9 @@ async function resetDatabaseOnce(): Promise<void> {
         -- Every table this block empties, which is the closure plus the store's own two, and every
         -- row it writes back: the locks cover what the scoped deletes and the write-backs below
         -- touch as well, so nothing writes a node or a tuple between the projection's delete and
-        -- theirs, and no pass reads a cursor between the log's delete and its write-back.
+        -- theirs, and no pass reads a cursor between the log's delete and its write-back. The
+        -- tables of rowLocked, which the deletes below empty too, take ROW EXCLUSIVE instead
+        -- (rowLocked, above this function, says why).
         locked := targets || ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[];
         LOOP
           tries := tries + 1;
@@ -576,17 +633,25 @@ async function resetDatabaseOnce(): Promise<void> {
             IF contended IS NOT NULL THEN
               -- PostgreSQL checks a wait for a deadlock after deadlock_timeout (1 s by default);
               -- this wait holds none of the tables' locks, so no cycle can run through it.
-              EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE', contended);
+              EXECUTE format('LOCK TABLE %s IN %s MODE', contended, contended_mode);
             END IF;
+            lock_mode := 'ACCESS EXCLUSIVE';
             FOREACH target IN ARRAY locked LOOP
               EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE NOWAIT', target);
+            END LOOP;
+            lock_mode := 'ROW EXCLUSIVE';
+            FOREACH target IN ARRAY ${recordedTables(rowLocked)} LOOP
+              EXECUTE format('LOCK TABLE %s IN ROW EXCLUSIVE MODE NOWAIT', target);
             END LOOP;
             EXIT;
           EXCEPTION WHEN lock_not_available THEN
             contended := target;
+            contended_mode := lock_mode;
           END;
           -- Every lock mode conflicts with ACCESS EXCLUSIVE, so each granted lock on the table this
-          -- try met is one that blocked it. A relation's oid names it within its database alone.
+          -- try met is one that blocked it; on a table of rowLocked the list can also name a lock
+          -- that ROW EXCLUSIVE does not conflict with. A relation's oid names it within its
+          -- database alone.
           SELECT string_agg(DISTINCT format('%s (%s, %s, pid %s, %s)',
                    left(regexp_replace(a.query, '\\s+', ' ', 'g'), 120), l.mode, a.state, a.pid,
                    coalesce(nullif(a.application_name, ''), 'no application name')), '; ')
@@ -597,6 +662,8 @@ async function resetDatabaseOnce(): Promise<void> {
           RAISE WARNING 'reset: waiting for % to lock it; held by: %', contended,
             coalesce(holders, 'a transaction that ended before this read');
         END LOOP;
+        -- The deletes below empty the tables of rowLocked as they empty the closure's.
+        targets := targets || ${recordedTables(rowLocked)};
         RAISE LOG 'reset: lock % ms, % tries', ${elapsedMs}, tries;
         phase_start := clock_timestamp();
         -- Unlike TRUNCATE, a DELETE fires the row triggers, and some write another table: the
@@ -768,24 +835,31 @@ export async function resetDatabase(): Promise<void> {
 }
 
 /**
- * The tables of the schema the server migrated that are in none of the reset's four groups (the
+ * The tables of the schema the server migrated that are in none of the reset's five groups (the
  * comment above `tables`), sorted by name: each base or partitioned table of `public` that is not
  * in the closure the reset empties (`truncated`, walked from `tables` and the `tablesIfPresent`
- * entries the schema holds, as the reset walks it), not a store table it deletes a scenario's rows
- * from (`storeDeletes`), not written back
- * (`rewrites`) and not kept with its reason (`kept`). Whether a table holds rows now does not
+ * entries the schema holds, as the reset walks it), not a partitioned table it empties under ROW
+ * EXCLUSIVE (`rowLocked`), not a store table it deletes a scenario's rows from (`storeDeletes`),
+ * not written back (`rewrites`), not kept with its reason (`kept`), and not a partition of a table
+ * the reset empties, the closure's or rowLocked's: a DELETE of a partitioned table empties each of
+ * its partitions, which the server attaches under names it makes at run time
+ * (meaning_vectors_p_<project>), so no list can name them. Whether a table holds rows now does not
  * matter: an empty table is one the next scenario can write. Direct store and write-back targets
  * stay mandatory even on an older server, since the reset touches them without a migration guard.
  * e2e/reset.e2e.ts holds the reset to an empty answer.
  */
 export async function tablesTheResetMisses(): Promise<string[]> {
+  const emptiedParents = recordedTables(rowLocked);
   const missed = await sql(
     `${truncated()}
         SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
             AND c.oid NOT IN (SELECT rel::oid FROM truncated)
             AND c.oid <> ALL ((ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[]
-              || ${recordedTables(Object.keys(kept))})::oid[])
+              || ${emptiedParents} || ${recordedTables(Object.keys(kept))})::oid[])
+            AND NOT EXISTS (SELECT 1 FROM pg_partition_ancestors(c.oid::regclass) ancestor
+              WHERE ancestor.relid <> c.oid::regclass
+                AND (ancestor.relid IN (SELECT rel FROM truncated) OR ancestor.relid = ANY (${emptiedParents})))
           ORDER BY c.relname`
   );
   return missed === "" ? [] : missed.split("\n");

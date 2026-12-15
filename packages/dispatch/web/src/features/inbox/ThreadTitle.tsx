@@ -1,5 +1,4 @@
 import type { MouseEvent, ReactNode } from "react";
-
 import type { MyReplyRow } from "../../api/types";
 import { textMutedOnCanvas, unreadDotBg } from "../../theme/classes";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
@@ -10,6 +9,7 @@ import { isPlainClick } from "../refs/picture-lightbox";
 import { PlainText } from "../refs/plain-text";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 
 /**
@@ -32,6 +32,8 @@ export function ThreadLine({
   const deleted = postDeletion(thread);
   return deleted === null ? (
     <PlainText
+      // api/replies.go reads the root's first line (refs.FirstLine), not its whole text.
+      taskComments={EMPTY_CUT}
       markdown={thread.subject}
       source={textSourceOf(textSourceKind(thread.kind), thread.thread_id, thread.issue?.key)}
       surface="inbox-thread-title"
@@ -113,6 +115,7 @@ export function ThreadTitle({
   const line =
     deletedWords === undefined ? (
       <MarkdownPreview
+        taskComments={EMPTY_CUT}
         className="inline min-w-0 truncate"
         fullTitle
         lines={1}

@@ -165,18 +165,16 @@ type Options struct {
 	// it with a stand-in of its own: no shipped binary sets it, and cmd/legion's test binary sets
 	// the value it passes from LEGION_CMD_TEST_CURL (its TestMain).
 	Curl string
-	// BeforeCurl runs at CurlGet's request boundary, after its local checks and before curl
-	// starts. path is the REST path without its leading slash. An error refuses the read
-	// without starting curl or calling finish. Otherwise, a non-nil finish runs once with the
-	// actual output and process error, even after cancellation. A response with Exit -1 means
-	// curl never started; Status 0 means it printed no HTTP answer. A hook can reserve before
-	// the request and finish or refund that reservation afterward. Nil changes nothing.
-	BeforeCurl func(ctx context.Context, path string) (finish func(CurlResponse, error), err error)
+	// OnCurl runs once for each read through curl that passes CurlGet's local checks, when curl
+	// has ended, even after cancellation. path is the REST path without its leading slash, and
+	// response is curl's actual output: Exit -1 means curl never started, and Status 0 means it
+	// printed no HTTP answer. Nil changes nothing.
+	OnCurl func(path string, response CurlResponse)
 	// Stderr receives Guard.Push's diagnostics about a fork parent it could not read or a
 	// scratch repository it could not remove (Guard.parentLine). Nil means os.Stderr.
 	Stderr io.Writer
 	// RoleState is the role's own state volume base directory where private and internal
-	// repository visibility answers are kept for privateVisibilityBound. Empty takes
+	// repository visibility answers are kept for PrivateVisibilityBound. Empty takes
 	// roleStateBase (RoleStateBase in the binary, and a temporary directory in this package's
 	// tests).
 	RoleState string
@@ -190,10 +188,8 @@ type Options struct {
 	PrivateCopyBase string
 }
 
-// Guard runs the two checks. It holds no answer of an earlier call: every call site builds a
-// guard of its own for the one write it is about to make (cmd/legion's gh and leak-check), and
-// each entry point reads a destination's visibility at most once, so there is nothing a shared
-// answer would spare.
+// Guard runs the two checks. Each call site builds a guard for one write; visibility answers can
+// also be reused across guards through the role's local keep and the daemon's project-wide keep.
 type Guard struct {
 	opts Options
 	// noAnswer is the askpass program the children are pointed at, resolved once from the base

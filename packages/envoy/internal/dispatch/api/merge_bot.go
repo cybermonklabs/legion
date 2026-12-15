@@ -26,6 +26,14 @@ type mergeBotDayQuery struct {
 	Day string `query:"day" required:"true"`
 }
 
+// MergeBotRecords combines the read-only dependencies of the four merge-bot reports.
+// Each report helper takes only its own reader.
+type MergeBotRecords interface {
+	mergeBotShadowReads
+	mergeBotStagingReads
+	mergeBotTreeCheckReads
+}
+
 // mergeBotGroupsV2 is GET /api/v2/merge-bot/groups's answer: the groups the bot recorded for the
 // repository on the day, oldest first.
 type mergeBotGroupsV2 struct {
@@ -80,14 +88,13 @@ type mergeBotRankV2 struct {
 	BoardRank        string `json:"board_rank"`
 }
 
-// mergeBotLeftOutV2 is one mergebot.LeftOut: a pull request of the admission list a group does not
-// hold, why as a code (mergebot.LeftOutReason), and the detail of three codes: the check that has
-// not passed for check_not_passed, the lower pull request it waits for for waits_for_layer, and
-// the fact not read for fact_not_read, each empty or zero for every other code. check is empty too
-// for a caller who does not see the pull request's issue.
+// mergeBotLeftOutV2 is one omitted pull request, its judged head, and its reason code. Check is
+// the failed check for check_not_passed, Behind the lower pull request for waits_for_layer, and
+// Fact the unread fact for fact_not_read. Check is empty when the caller cannot see the issue.
 type mergeBotLeftOutV2 struct {
 	Number int    `json:"number"`
-	Reason string `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,issue_results_not_passed,issue_acceptance_not_passed,beyond_size,waits_for_layer,waits_for_cap,not_judged,fact_not_read"`
+	Head   string `json:"head"`
+	Reason string `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,issue_results_not_passed,issue_acceptance_not_passed,beyond_size,waits_for_layer,waits_for_cap,not_judged,fact_not_read,left_staging"`
 	Check  string `json:"check"`
 	Behind int    `json:"behind"`
 	Fact   string `json:"fact"`
@@ -154,26 +161,16 @@ func parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day 
 	return owner + "/" + name, day, true
 }
 
-// mergeBotGroupV2Of is one group as both reads answer it to viewer. A pull request whose issue is
-// in a project viewer does not see (mergeBotSees) is answered with nothing of that issue: a
-// member's rank as known and holding an issue alone, and a left-out pull request with its check
-// empty, its number, code, lower pull request and unread fact kept.
+// mergeBotGroupV2Of answers one group to viewer. An invisible issue retains the pull request's
+// number and judged head but redacts the omitted row's check and the member's rank details.
 func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV2 {
 	members := make([]mergeBotMemberV2, 0, len(group.Members))
 	for _, member := range group.Members {
-		rank := member.Rank
-		answer := mergeBotRankV2{Known: rank.Known, HasIssue: rank.HasIssue}
-		if mergeBotSees(viewer, rank) {
-			answer = mergeBotRankV2{
-				Known: rank.Known, Unread: rank.Unread, HasIssue: rank.HasIssue, IssueKey: rank.IssueKey,
-				Project: rank.Project, ResolvedPriority: rank.Priority, BoardRank: rank.BoardRank,
-			}
-		}
-		members = append(members, mergeBotMemberV2{Number: member.Number, Head: member.Head, Rank: answer})
+		members = append(members, mergeBotMemberV2Of(member, viewer))
 	}
 	leftOut := make([]mergeBotLeftOutV2, 0, len(group.LeftOut))
 	for _, left := range group.LeftOut {
-		answer := mergeBotLeftOutV2{Number: left.Number, Reason: string(left.Reason), Behind: left.Behind, Fact: left.Fact}
+		answer := mergeBotLeftOutV2{Number: left.Number, Head: left.Head, Reason: string(left.Reason), Behind: left.Behind, Fact: left.Fact}
 		if mergeBotSees(viewer, left.Rank) {
 			answer.Check = left.Check
 		}
@@ -183,6 +180,19 @@ func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV
 		ID: group.ID.String(), PassAt: group.PassAt.UTC(), BaseSHA: group.BaseSHA, Members: members, Size: group.Size,
 		LeftOut: leftOut, Mode: group.Mode,
 	}
+}
+
+// mergeBotMemberV2Of preserves the public head and redacts ranks of unseen projects.
+func mergeBotMemberV2Of(member mergebot.Member, viewer model.Viewer) mergeBotMemberV2 {
+	rank := member.Rank
+	answer := mergeBotRankV2{Known: rank.Known, HasIssue: rank.HasIssue}
+	if mergeBotSees(viewer, rank) {
+		answer = mergeBotRankV2{
+			Known: rank.Known, Unread: rank.Unread, HasIssue: rank.HasIssue, IssueKey: rank.IssueKey,
+			Project: rank.Project, ResolvedPriority: rank.Priority, BoardRank: rank.BoardRank,
+		}
+	}
+	return mergeBotMemberV2{Number: member.Number, Head: member.Head, Rank: answer}
 }
 
 // mergeBotSees reports whether viewer may read what rank names of a pull request's issue: a rank
