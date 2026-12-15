@@ -967,6 +967,7 @@ The variants of the structural and ordinary cases run in witness mode on one pro
 | `K-api-move-paragraph` | On `witness-P-paragraphs`, the API moves the top-level paragraph PTARGET after PLAST while the typist types KEPT into it; the server rewrites the paragraphs in place, as `main`'s does, so the row is an ordinary edit (line 6) whose document is `main`'s on every surface: `PFIRST`, `PLASTKEPT`, `PTARGET` |
 | `K-tab-api-word` | On `witness-K-drop`, page B's Tab replaces item 2 while page A types KEPT after KTARGET and the API writes KAPI after KDROP; A carries KEPT into the element holding item 2's block id, and KAPI goes as `main` leaves it (`asAtMain`): lost on every surface, and the write refused with `409 EDIT_LOST_TO_CONCURRENT_CHANGE` in `page-before-api` |
 | `K-api-move-list`, `K-api-move-list-adjacent` | On `witness-K-two-lists` (a paragraph between the lists) and `witness-K-two-lists-adjacent` (none), the API moves the whole list AFIRST, ASECOND, ATHIRD past the shorter list BFIRST, BSECOND while page B types KEPT after AFIRST and checks ASECOND's box (one held step, `keyboard-type-toggle`) and page A types KNEW after ATHIRD; with the paragraph, both servers write the moved list again with its block ids and the carry keeps every edit in its own item, which `main` loses, and a typist page of the previous release carries nothing (D1); with the lists side by side, both servers keep the moved list's element and its first two items and write BFIRST and BSECOND into them, so B's word and box stay there as at `main` (`asAtMain`), and ATHIRD, written again with its block id, carries KNEW, which `main` loses; those kept items need no carry, so the row is the same beside a page of the previous release |
+| `K-api-move-list-delete-second`, `-delete-third`, `-delete-word` | R7 in the same move: on `witness-K-two-lists`, page B deletes the item ASECOND or the item ATHIRD while the API moves list A, and on `witness-K-two-lists-drop` it cuts ADROP from the item ASECOND ADROP; each row records its documents and passes in every run (`recordedOnly` in `witness/cases.ts`), and its placement names R7's document, the deleted item or word gone |
 | `K-list-order` | A programmatic transaction sets the first item's `listType` to ordered and the items' labels; Milkdown's list-order plugin appends the transaction that retypes the list, beside the typist |
 | `T-menu-delete-last-row`, `T-api-delete-last-row`, `K-delete-last-item`, `K-api-delete-last-item` | A deliberate delete of the last body row or last list item, by a page and by the API, beside a page typing elsewhere; the row or item gone, the typing kept |
 
@@ -1090,6 +1091,7 @@ The record's `expectation` and the list reporter's title (`[main: <class>]`) say
   including their variants, which #8471 did not record: `KEPT` absent on every judged surface;
 
 - `recorded only`: every other row, including other unmeasured variants, records its verdict and passes.
+  A case that says why (`recordedOnly` in `witness/cases.ts`) is recorded only in every run, at the head as at the merge base.
   Where main leaves an after step nothing to act on, as in `K-tab-undo` and `K-tab-redo`, whose Undo takes out a carried `KEPT` that main never carried, the record keeps the step with why (`notMade`), and the run is judged without it.
   Where main's server refuses the parked API write with `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, as in `K-api-move-delete-item page-before-api`, whose page deletes the item that main's move rewrites, the order events keep the refusal, and the row records the document as the page left it.
   Any other harness error still fails the row.
@@ -1109,8 +1111,8 @@ DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_PROCESSES=
 
 Set `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` to the build's source and `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the harness commit in every Job.
 `webDistOf("a")` honours `DISPATCH_E2E_SERVER_WEB_DIST`, so records name the dist actually served.
-The preservation witness inventory is 513 rows on one process, 815 on two of one build, and 942 across builds: the latter adds 127 rollback rows.
-Two-process variants add 220 rows to the 595 defaults.
+The preservation witness inventory is 525 rows on one process, 833 on two of one build, and 966 across builds: the latter adds 133 rollback rows.
+Two-process variants add 226 rows to the 607 defaults.
 Observer/store-gate controls are included in those totals and must pass before collection.
 The two-process file also defines ten reporter rows in witness mode, described below.
 They skip with an explicit restriction in cross-build and merge-base collections; they do not change the preservation inventory's orders or topologies.

@@ -343,6 +343,8 @@ export interface WitnessCase {
   readonly whenOld?: Readonly<
     Partial<Record<"A" | "B", Readonly<Partial<Record<OrderId, MeasuredResult>>>>>
   >;
+  /** Where set, why every row of this case records its verdict and passes, in every run. */
+  readonly recordedOnly?: string;
 }
 
 /** What `main` does with the edits `WitnessCase.asAtMain` names. */
@@ -1343,6 +1345,20 @@ const adjacentListsSeed: Seed = {
   name: "witness-K-two-lists-adjacent",
 };
 
+/** `witness-K-two-lists` with a second word in ASECOND's item: ASECOND ADROP. */
+const twoListsDropSeed: Seed = {
+  fixture: {
+    boxes: twoListsSeed.fixture.boxes.map((box) =>
+      box.words[0] === "ASECOND" ? { ...box, words: ["ASECOND", "ADROP"] } : box
+    ),
+    marks: [],
+    words: twoListsSeed.fixture.words.flatMap((word) =>
+      word === "ASECOND" ? [word, "ADROP"] : [word]
+    ),
+  },
+  name: "witness-K-two-lists-drop",
+};
+
 /** The API's move of the whole list AFIRST, ASECOND, ATHIRD past the shorter list after it. */
 const apiMoveLongerList: WitnessStep = {
   adds: [],
@@ -1435,6 +1451,71 @@ const listMoveAlone: WriterPlacements = {
     words: [placed("ATHIRD")],
   },
 };
+
+/** Page B's deliberate delete of the item `text` of list A, as a node selection and Delete. */
+function deleteListAItem(text: string): WitnessStep {
+  return {
+    adds: [],
+    deletes: deleting([text]),
+    does: `selects the item ${text} of list A as a node and presses Delete`,
+    edit: { kind: "item-removed", text },
+    producers: ["item-node-selection-delete"],
+    writer: "B",
+  };
+}
+
+const cutADropWord: WitnessStep = {
+  adds: [],
+  deletes: deleting(["ADROP"]),
+  does: "selects the space and the word ADROP after ASECOND and cuts them",
+  edit: { kind: "text-cut", text: " ADROP" },
+  producers: ["keyboard-cut"],
+  writer: "B",
+};
+
+/** A list A of unchecked items reading `texts`. */
+function uncheckedList(...texts: string[]): ListShape {
+  return { items: texts.map((text) => item(text, false)), type: "bullet_list" };
+}
+
+/** The item of `list` whose text starts with `target`, each word of its text placed. */
+function itemOf(
+  list: ListShape,
+  target: string,
+  document?: readonly DocumentBlock[]
+): ItemPlacement {
+  const text = list.items.find((each) => each.text.startsWith(target))?.text ?? target;
+  return {
+    ...(document === undefined ? {} : { document }),
+    item: target,
+    list,
+    words: text.split(" ").map((word) => placed(word)),
+  };
+}
+
+/** R7 in a whole-list move: page B's deliberate `step` on list A, `moved` before it and `kept`
+ *  as the step leaves it, while the API moves the list; held to R7's document, the item `target`
+ *  of list A after list B, and recorded only. */
+function wholeListDeliberate(spec: {
+  readonly id: string;
+  readonly seed: Seed;
+  readonly step: WitnessStep;
+  readonly moved: readonly string[];
+  readonly kept: readonly string[];
+  readonly target: string;
+}): Scenario {
+  const kept = uncheckedList(...spec.kept);
+  return listScenario({
+    alone: { api: itemOf(uncheckedList(...spec.moved), "ATHIRD"), B: itemOf(kept, spec.target) },
+    id: spec.id,
+    placement: itemOf(kept, spec.target, [...listBAfterMiddle, kept]),
+    recordedOnly:
+      "R7 in a whole-list move: its documents at the head and at the merge base are recorded, " +
+      "not asserted",
+    seed: spec.seed,
+    steps: [apiMoveLongerList, spec.step],
+  });
+}
 
 const typeKeptInsideStrongItem: WitnessStep = {
   adds: [KEPT],
@@ -1639,6 +1720,7 @@ function listScenario(spec: {
   readonly asAtMain?: WitnessCase["asAtMain"];
   readonly atMergeBase?: MeasuredResult;
   readonly whenOld?: Partial<Record<"A" | "B", MeasuredResult>>;
+  readonly recordedOnly?: string;
 }): Scenario {
   const api = spec.steps.some((step) => step.writer === "api");
   const orders = spec.orders ?? (api ? apiOrders : pageOrders);
@@ -1650,6 +1732,7 @@ function listScenario(spec: {
       ...(spec.after === undefined ? {} : { after: spec.after }),
       ...(spec.before === undefined ? {} : { before: spec.before }),
       ...(spec.asAtMain === undefined ? {} : { asAtMain: spec.asAtMain }),
+      ...(spec.recordedOnly === undefined ? {} : { recordedOnly: spec.recordedOnly }),
       ...(atMergeBase === undefined ? {} : { atMergeBase: inEveryOrder(orders, atMergeBase) }),
       ...(whenOld === undefined
         ? {}
@@ -1978,6 +2061,32 @@ const listScenarios: readonly Scenario[] = [
     placement: athird(keptListB, "AFIRST", item("ASECOND", false), true),
     seed: adjacentListsSeed,
     steps: [apiMoveLongerList, typeKeptAndCheckASecond, typeNewAfterAThird],
+  }),
+  // R7 in the same move: page B deletes ASECOND, ATHIRD, or ADROP, a word of ASECOND, while the
+  // API moves list A. Page B's check of ASECOND's box is K-api-move-list's own step.
+  wholeListDeliberate({
+    id: "K-api-move-list-delete-second",
+    kept: ["AFIRST", "ATHIRD"],
+    moved: ["AFIRST", "ASECOND", "ATHIRD"],
+    seed: twoListsSeed,
+    step: deleteListAItem("ASECOND"),
+    target: "ATHIRD",
+  }),
+  wholeListDeliberate({
+    id: "K-api-move-list-delete-third",
+    kept: ["AFIRST", "ASECOND"],
+    moved: ["AFIRST", "ASECOND", "ATHIRD"],
+    seed: twoListsSeed,
+    step: deleteListAItem("ATHIRD"),
+    target: "ASECOND",
+  }),
+  wholeListDeliberate({
+    id: "K-api-move-list-delete-word",
+    kept: ["AFIRST", "ASECOND", "ATHIRD"],
+    moved: ["AFIRST", "ASECOND ADROP", "ATHIRD"],
+    seed: twoListsDropSeed,
+    step: cutADropWord,
+    target: "ASECOND",
   }),
   ...[deleteLastItem, apiDeleteLastItem].map((remove) =>
     listScenario({

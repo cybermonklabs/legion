@@ -337,6 +337,26 @@ test("D1 with two typists: the previous release's page loses its own edits, the 
   }
 });
 
+test("a case that says why it is recorded only records and passes in every run, the merge base and either release included", () => {
+  const ids = ["second", "third", "word"].map((name) => `K-api-move-list-delete-${name}`);
+  for (const id of ids) {
+    for (const order of ["api-while-held", "page-before-api"] as const) {
+      for (const [variant, crossBuild, mergeBase] of [
+        ["default", false, false],
+        ["default", true, false],
+        ["api-b", true, false],
+        ["default", false, true],
+      ] as const) {
+        const wanted = rowExpectation({ ...plan(id, order, variant, crossBuild), mergeBase });
+        expect({ class: wanted.class, placement: wanted.placement }, id).toEqual({
+          class: "recorded only",
+          placement: undefined,
+        });
+      }
+    }
+  }
+});
+
 test("the API's move of a paragraph replaces nothing, so beside an old typist it holds main's document, not D1's loss", () => {
   const seed = JSON.stringify(fixture("witness-P-paragraphs").pm_json);
   const atMain: DocumentJSON = JSON.parse(
@@ -548,10 +568,10 @@ test("the witness inventory runs every structural order in its applicable topolo
     .filter((entry) => entry.placement !== undefined)
     .reduce((sum, entry) => sum + ordersOf(entry, 2).length, 0);
   expect({ controls: witnessControls.length, one, two, variants, rollback }).toEqual({
-    controls: 276,
-    one: 235,
-    two: 317,
-    variants: 220,
-    rollback: 127,
+    controls: 282,
+    one: 241,
+    two: 323,
+    variants: 226,
+    rollback: 133,
   });
 });

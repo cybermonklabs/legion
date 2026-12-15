@@ -615,6 +615,9 @@ const SCENARIOS = [
   "K-tab-api-word",
   "K-api-move-list",
   "K-api-move-list-adjacent",
+  "K-api-move-list-delete-second",
+  "K-api-move-list-delete-third",
+  "K-api-move-list-delete-word",
   "K-delete-last-item",
   "K-api-delete-last-item",
 ];

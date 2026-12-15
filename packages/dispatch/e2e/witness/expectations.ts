@@ -195,7 +195,8 @@ export const doubledHeader: PlacementExpectation = {
  *    main oracle;
  *  - `lost to a limit`: a limit whose result the case names (`WitnessCase.whenOld`): exactly its
  *    losses on every surface, and its placement;
- *  - `recorded only`: its verdict is recorded and the row passes;
+ *  - `recorded only`: its verdict is recorded and the row passes: at the merge base for a case
+ *    `main` has no result of, and in every run for a case that says why (`recordedOnly`);
  *  - `not producible`: the schema result. */
 export type RowClass =
   | "preserved"
@@ -275,6 +276,9 @@ export function rowExpectation(row: RowPlace): RowExpectation {
   const witnessCase = row.case;
   if (witnessCase.expected === "not producible") {
     return { class: "not producible", why: "the live schema cannot produce the step" };
+  }
+  if (witnessCase.recordedOnly !== undefined) {
+    return { class: "recorded only", why: witnessCase.recordedOnly };
   }
   const placement = witnessCase.placement?.[order];
   const main = mainResults.get(`${witnessCase.id} ${order} ${topology.processes}`);

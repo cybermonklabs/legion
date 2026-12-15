@@ -255,7 +255,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"witness-K-strong-run-nested", "witness-K-strong-run",
 		"witness-K-task-checked-nested", "witness-K-task-checked",
 		"witness-K-task-unchecked-nested", "witness-K-task-unchecked",
-		"witness-K-two-lists-adjacent", "witness-K-two-lists",
+		"witness-K-two-lists-adjacent", "witness-K-two-lists-drop", "witness-K-two-lists",
 		"witness-L-checked-bullet-list-only", "witness-L-checked-bullet-list-siblings",
 		"witness-L-checked-callout-only", "witness-L-checked-callout-siblings",
 		"witness-L-checked-code-only", "witness-L-checked-code-siblings",
