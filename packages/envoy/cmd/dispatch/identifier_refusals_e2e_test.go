@@ -3220,36 +3220,85 @@ func (w identifierSettleWaits) String() string {
 	return strings.Join(parts, ",")
 }
 
+// identifierSuggestionPassGap is the least time from one suggestion outcome pass's start to the
+// next one's (suggestionOutcomeSchedule.minGap, a minute at W, B and H, as identifierSuggestionSettle
+// says), and identifierSuggestionPassRun what identifierSuggestionPassGrace leaves past it for a
+// pass itself.
+const (
+	identifierSuggestionPassGap = time.Minute
+	identifierSuggestionPassRun = identifierSuggestionPassGrace - identifierSuggestionPassGap
+)
+
 // identifierSuggestionPassHold is one settle's hold on a suggestion outcome pass it found owed
-// (identifierSuggestionPassOwed): the pass's due time and its cursor as the first read that found
-// it owed saw them, and the deadline that read fixed, the due time and
-// identifierSuggestionPassGrace, which no later read moves, overdue or not. A read that finds the
-// pass no longer owed lets the hold go, so a pass owed after it is held anew.
+// (identifierSuggestionPassOwed), with a deadline for each pass it waits on. The first read that
+// finds the pass owed fixes the first deadline, the pass's due time and
+// identifierSuggestionPassGrace, and caps the moves of the cursor the settle waits through at the
+// events then after the cursor, since a pass that moves the cursor judges at least one of them.
+// While the cursor stands no read moves the deadline, overdue or not.
+//
+// A pass judges events only up to the first one younger than its settle, and the next pass starts
+// no sooner than identifierSuggestionPassGap after it started (api/suggestion_outcomes.go
+// readSuggestionPage, suggestionOutcomePass and RunSuggestionOutcomeSweep), so the pass owed after
+// a move is a later one. A read that finds the cursor moved and the pass still owed fixes that
+// pass's deadline once: the later of its due time and the gap past the read, plus
+// identifierSuggestionPassRun. The read stands in for the moving pass's start, which no line or
+// row records (the loop takes no lease, and duty.RunWoken logs only a leased pass) and which came
+// before it, so that deadline is never earlier than the pass's own. A read that finds the pass no
+// longer owed lets the hold go.
 type identifierSuggestionPassHold struct {
 	held          bool
 	due, deadline time.Time
-	cursor        *int64
+	first, cursor *int64
+	moves, cap    int
 }
 
-// read takes one read of the pass at now, oldest the age of the oldest row it has yet to judge (nil
-// where none is pending) and cursor the event its cursor stands at (nil before its first pass). It
-// answers whether the pass is owed within lead, and an error naming the pass where it is still owed
-// at its deadline.
-func (h *identifierSuggestionPassHold) read(now time.Time, oldest *time.Duration, cursor *int64, lead time.Duration) (bool, error) {
+// read takes one read of the pass at now: oldest is the age of the oldest row it has yet to judge
+// (nil where none is pending), cursor the event its cursor stands at (nil before its first pass)
+// and pending how many events stand after that cursor. It answers whether the pass is owed within
+// lead, and an error naming the pass where it is still owed at its deadline, where its cursor moved
+// back, or where its cursor moved more often than the cap.
+func (h *identifierSuggestionPassHold) read(now time.Time, oldest *time.Duration, cursor *int64, pending int, lead time.Duration) (bool, error) {
 	dueIn, owed := identifierSuggestionPassOwed(oldest, lead)
 	if !owed {
 		*h = identifierSuggestionPassHold{}
 		return false, nil
 	}
+	due := now.Add(dueIn)
 	if !h.held {
-		h.held, h.due, h.cursor = true, now.Add(dueIn), cursor
-		h.deadline = h.due.Add(identifierSuggestionPassGrace)
+		*h = identifierSuggestionPassHold{held: true, due: due, deadline: due.Add(identifierSuggestionPassGrace), first: cursor, cursor: cursor, cap: pending}
+	} else if move := identifierSuggestionCursorMove(cursor, h.cursor); move < 0 {
+		return true, fmt.Errorf("suggestion_pass: the suggestion outcome cursor moved back, %s before and %s now",
+			identifierSuggestionCursorText(h.cursor), identifierSuggestionCursorText(cursor))
+	} else if move > 0 {
+		if h.moves++; h.moves > h.cap {
+			return true, fmt.Errorf("suggestion_pass: the suggestion outcome pass is still owed after its cursor moved %d times, past the cap of %d, the events after it when first found owed; its cursor %s then and %s now",
+				h.moves, h.cap, identifierSuggestionCursorText(h.first), identifierSuggestionCursorText(cursor))
+		}
+		h.due, h.cursor, h.deadline = due, cursor, now.Add(identifierSuggestionPassGap)
+		if due.After(h.deadline) {
+			h.deadline = due
+		}
+		h.deadline = h.deadline.Add(identifierSuggestionPassRun)
 	}
 	if now.Before(h.deadline) {
 		return true, nil
 	}
 	return true, fmt.Errorf("suggestion_pass: the suggestion outcome pass due at %s is still owed at its deadline %s, its cursor %s when first found owed and %s now",
-		h.due.UTC().Format(time.RFC3339Nano), h.deadline.UTC().Format(time.RFC3339Nano), identifierSuggestionCursorText(h.cursor), identifierSuggestionCursorText(cursor))
+		h.due.UTC().Format(time.RFC3339Nano), h.deadline.UTC().Format(time.RFC3339Nano), identifierSuggestionCursorText(h.first), identifierSuggestionCursorText(cursor))
+}
+
+// identifierSuggestionCursorMove is where a suggestion outcome cursor stands now against where it
+// stood: -1 behind it, 0 at it, 1 past it, a set cursor past an unset one.
+func identifierSuggestionCursorMove(now, was *int64) int {
+	switch {
+	case now == nil && was == nil:
+		return 0
+	case was == nil:
+		return 1
+	case now == nil:
+		return -1
+	}
+	return cmp.Compare(*now, *was)
 }
 
 // identifierSuggestionCursorText names the event a suggestion outcome cursor stands at.
@@ -3267,8 +3316,8 @@ func identifierSuggestionCursorText(cursor *int64) string {
 // refresh (identifierTermStatsRefreshBusy) and the display tree store a committed write hands to
 // a goroutine of its own (identifierDisplayTreeStoreBusy). It also waits for a listener_ready
 // report, a document compaction (identifierCompactionOwed), a suggestion outcome pass
-// (identifierSuggestionPassOwed), held to the one deadline its first owed read fixes and failed by
-// name past it (identifierSuggestionPassHold), and the lapse of a hook stack's relay viewer's sign-in
+// (identifierSuggestionPassOwed), held to a deadline for each pass it waits on and failed by name
+// past it (identifierSuggestionPassHold), and the lapse of a hook stack's relay viewer's sign-in
 // confirmation (agentRelayConfirmationOwed) due within readyLead; a readyLead of 0 waits for none
 // of these four. It adds to waits, where waits is not nil, how long it held for each kind of work it
 // found busy (identifierSettleWaits).
@@ -3566,11 +3615,11 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 			if err != nil {
 				return fmt.Errorf("%s quiesce (%s) check the suggestion outcome cursor: %w", s.Role, label, err)
 			}
-			cursor, err := s.suggestionCursor(ctx)
+			cursor, pending, err := s.suggestionCursor(ctx)
 			if err != nil {
 				return fmt.Errorf("%s quiesce (%s) read where the suggestion outcome cursor stands: %w", s.Role, label, err)
 			}
-			owed, err := suggestion.read(time.Now(), age, cursor, readyLead)
+			owed, err := suggestion.read(time.Now(), age, cursor, pending, readyLead)
 			if err != nil {
 				return fmt.Errorf("%s quiesce (%s): %w", s.Role, label, err)
 			}
@@ -3678,54 +3727,91 @@ func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
 	}
 }
 
-// TestIdentifierSuggestionPassHoldKeepsOneDeadline holds a settle's wait for a suggestion outcome
-// pass (identifierSuggestionPassHold) to the deadline its first owed read fixes, its due time and
-// identifierSuggestionPassGrace: reads past the due time keep that one deadline; a pass still owed
-// at it fails, naming suggestion_pass, its due time, its cursor and the deadline; and a pass that
-// moves its cursor before it settles. Each control breaks one of those and must fail the same
-// check: the rule the hold replaced, a deadline restarted from each overdue read, among them.
-func TestIdentifierSuggestionPassHoldKeepsOneDeadline(t *testing.T) {
+// TestIdentifierSuggestionPassHoldArmsADeadlinePerPass holds a settle's wait for a suggestion
+// outcome pass (identifierSuggestionPassHold) to a deadline for each pass: reads past the due time
+// with the cursor standing keep the first deadline, and the pass still owed at it fails, naming
+// suggestion_pass, its due time, the deadline and the cursor; each read that finds the cursor moved
+// and the pass still owed arms the next pass's deadline once, at the later of its due time and
+// identifierSuggestionPassGap past the read, plus identifierSuggestionPassRun, and a pass that
+// settles lets the hold go; a cursor that moves back fails; and moves past the cap, the events after
+// the cursor when the pass was first found owed, fail naming the cap. Each control breaks one of
+// those and must fail the same check: the two rules the hold replaced among them.
+func TestIdentifierSuggestionPassHoldArmsADeadlinePerPass(t *testing.T) {
 	t.Parallel()
 	const lead = identifierCaseReadyLead
-	type reader func(now time.Time, oldest *time.Duration, cursor *int64) (owed bool, deadline time.Time, err error)
-	began := time.Date(2026, 12, 15, 18, 0, 0, 0, time.UTC)
-	oldestAt := func(at time.Time) *time.Duration {
-		age := 50*time.Second + at.Sub(began)
-		return &age
+	type reader func(now time.Time, oldest *time.Duration, cursor *int64, pending int) (owed bool, deadline time.Time, err error)
+	type step struct {
+		after    time.Duration
+		oldest   *time.Duration
+		cursor   *int64
+		owed     bool
+		deadline time.Duration
+		fails    []string
 	}
-	stood, moved := int64(7), int64(9)
-	due := began.Add(10 * time.Second)
-	fixed := due.Add(identifierSuggestionPassGrace)
+	began := time.Date(2026, 12, 15, 18, 0, 0, 0, time.UTC)
+	aged := func(d time.Duration) *time.Duration { return &d }
+	event := func(id int64) *int64 { return &id }
+	stamp := func(after time.Duration) string { return began.Add(after).Format(time.RFC3339Nano) }
+	const first = 75 * time.Second
+	scenarios := []struct {
+		name    string
+		pending int
+		steps   []step
+	}{
+		{"a-standing-cursor-keeps-one-deadline-and-fails-past-it", 3, []step{
+			{after: 0, oldest: aged(50 * time.Second), cursor: event(7), owed: true, deadline: first},
+			{after: 20 * time.Second, oldest: aged(70 * time.Second), cursor: event(7), owed: true, deadline: first},
+			{after: 40 * time.Second, oldest: aged(90 * time.Second), cursor: event(7), owed: true, deadline: first},
+			{after: first - time.Millisecond, oldest: aged(125*time.Second - time.Millisecond), cursor: event(7), owed: true, deadline: first},
+			{after: first, oldest: aged(125 * time.Second), cursor: event(7), fails: []string{"suggestion_pass", stamp(10 * time.Second), stamp(first), "at event 7"}},
+		}},
+		{"a-moved-cursor-arms-one-deadline-per-move", 3, []step{
+			{after: 0, oldest: aged(50 * time.Second), cursor: event(7), owed: true, deadline: first},
+			{after: 80 * time.Second, oldest: aged(45 * time.Second), cursor: event(8), owed: true, deadline: 145 * time.Second},
+			{after: 100 * time.Second, oldest: aged(65 * time.Second), cursor: event(8), owed: true, deadline: 145 * time.Second},
+			{after: 150 * time.Second, oldest: aged(40 * time.Second), cursor: event(9), owed: true, deadline: 215 * time.Second},
+			{after: 220 * time.Second, cursor: event(10)},
+		}},
+		{"a-cursor-moved-back-fails", 3, []step{
+			{after: 0, oldest: aged(50 * time.Second), cursor: event(7), owed: true, deadline: first},
+			{after: 10 * time.Second, oldest: aged(60 * time.Second), cursor: event(5), fails: []string{"suggestion_pass", "moved back", "at event 7", "at event 5"}},
+		}},
+		{"moves-past-the-cap-fail", 2, []step{
+			{after: 0, oldest: aged(50 * time.Second), cursor: event(7), owed: true, deadline: first},
+			{after: 10 * time.Second, oldest: aged(50 * time.Second), cursor: event(8), owed: true, deadline: first},
+			{after: 20 * time.Second, oldest: aged(50 * time.Second), cursor: event(9), owed: true, deadline: 85 * time.Second},
+			{after: 30 * time.Second, oldest: aged(50 * time.Second), cursor: event(10), fails: []string{"suggestion_pass", "cap of 2", "at event 7", "at event 10"}},
+		}},
+	}
 	check := func(newReader func() reader) []string {
 		var problems []string
-		read := newReader()
-		for _, after := range []time.Duration{0, 20 * time.Second, 40 * time.Second, time.Minute, fixed.Sub(began) - time.Millisecond} {
-			at := began.Add(after)
-			if owed, deadline, err := read(at, oldestAt(at), &stood); !owed || err != nil || !deadline.Equal(fixed) {
-				problems = append(problems, fmt.Sprintf("a read %s after the first: owed=%t deadline=%s err=%v, want owed, the deadline %s and no failure",
-					after, owed, deadline.Format(time.RFC3339Nano), err, fixed.Format(time.RFC3339Nano)))
-			}
-		}
-		if _, _, err := read(fixed, oldestAt(fixed), &stood); err == nil {
-			problems = append(problems, "a pass still owed at its deadline did not fail")
-		} else {
-			for _, part := range []string{"suggestion_pass", due.Format(time.RFC3339Nano), fixed.Format(time.RFC3339Nano), "at event 7"} {
-				if !strings.Contains(err.Error(), part) {
-					problems = append(problems, fmt.Sprintf("the failure %q does not name %q", err, part))
+		for _, sc := range scenarios {
+			read := newReader()
+			for _, st := range sc.steps {
+				owed, deadline, err := read(began.Add(st.after), st.oldest, st.cursor, sc.pending)
+				switch {
+				case st.fails != nil && err == nil:
+					problems = append(problems, fmt.Sprintf("%s, %s in: no failure, want one naming %q", sc.name, st.after, st.fails))
+				case st.fails != nil:
+					for _, part := range st.fails {
+						if !strings.Contains(err.Error(), part) {
+							problems = append(problems, fmt.Sprintf("%s, %s in: the failure %q does not name %q", sc.name, st.after, err, part))
+						}
+					}
+				case err != nil:
+					problems = append(problems, fmt.Sprintf("%s, %s in: failed %v, want none", sc.name, st.after, err))
+				case owed != st.owed || st.owed && !deadline.Equal(began.Add(st.deadline)):
+					problems = append(problems, fmt.Sprintf("%s, %s in: owed=%t deadline=%s, want owed=%t deadline=%s",
+						sc.name, st.after, owed, deadline.Format(time.RFC3339Nano), st.owed, stamp(st.deadline)))
 				}
 			}
-		}
-		read = newReader()
-		read(began, oldestAt(began), &stood)
-		if owed, _, err := read(began.Add(30*time.Second), nil, &moved); owed || err != nil {
-			problems = append(problems, fmt.Sprintf("a pass that moved its cursor in time: owed=%t err=%v, want it settled", owed, err))
 		}
 		return problems
 	}
 	held := func() reader {
 		var h identifierSuggestionPassHold
-		return func(now time.Time, oldest *time.Duration, cursor *int64) (bool, time.Time, error) {
-			owed, err := h.read(now, oldest, cursor, lead)
+		return func(now time.Time, oldest *time.Duration, cursor *int64, pending int) (bool, time.Time, error) {
+			owed, err := h.read(now, oldest, cursor, pending, lead)
 			return owed, h.deadline, err
 		}
 	}
@@ -3737,7 +3823,7 @@ func TestIdentifierSuggestionPassHoldKeepsOneDeadline(t *testing.T) {
 		newReader func() reader
 	}{
 		{"a-deadline-restarted-from-each-overdue-read", func() reader {
-			return func(now time.Time, oldest *time.Duration, _ *int64) (bool, time.Time, error) {
+			return func(now time.Time, oldest *time.Duration, _ *int64, _ int) (bool, time.Time, error) {
 				dueIn, owed := identifierSuggestionPassOwed(oldest, lead)
 				if !owed {
 					return false, time.Time{}, nil
@@ -3745,22 +3831,58 @@ func TestIdentifierSuggestionPassHoldKeepsOneDeadline(t *testing.T) {
 				return true, now.Add(max(dueIn, 0) + identifierSuggestionPassGrace), nil
 			}
 		}},
+		{"one-deadline-for-every-pass", func() reader {
+			var holding bool
+			var due, deadline time.Time
+			return func(now time.Time, oldest *time.Duration, _ *int64, _ int) (bool, time.Time, error) {
+				dueIn, owed := identifierSuggestionPassOwed(oldest, lead)
+				if !owed {
+					holding = false
+					return false, time.Time{}, nil
+				}
+				if !holding {
+					holding, due = true, now.Add(dueIn)
+					deadline = due.Add(identifierSuggestionPassGrace)
+				}
+				if now.Before(deadline) {
+					return true, deadline, nil
+				}
+				return true, deadline, fmt.Errorf("suggestion_pass: due at %s, still owed at its deadline %s", due, deadline)
+			}
+		}},
+		{"a-deadline-re-armed-on-each-read-after-a-move", func() reader {
+			var h identifierSuggestionPassHold
+			return func(now time.Time, oldest *time.Duration, cursor *int64, pending int) (bool, time.Time, error) {
+				owed, err := h.read(now, oldest, cursor, pending, lead)
+				if owed && err == nil && identifierSuggestionCursorMove(cursor, h.first) != 0 {
+					h.deadline = now.Add(identifierSuggestionPassGap + identifierSuggestionPassRun)
+				}
+				return owed, h.deadline, err
+			}
+		}},
 		{"a-pass-owed-past-its-deadline-never-failing", func() reader {
 			var h identifierSuggestionPassHold
-			return func(now time.Time, oldest *time.Duration, cursor *int64) (bool, time.Time, error) {
-				owed, _ := h.read(now, oldest, cursor, lead)
+			return func(now time.Time, oldest *time.Duration, cursor *int64, pending int) (bool, time.Time, error) {
+				owed, _ := h.read(now, oldest, cursor, pending, lead)
 				return owed, h.deadline, nil
 			}
 		}},
-		{"a-hold-never-let-go", func() reader {
+		{"a-cursor-moved-back-read-as-standing", func() reader {
 			var h identifierSuggestionPassHold
-			var deadline time.Time
-			return func(now time.Time, oldest *time.Duration, cursor *int64) (bool, time.Time, error) {
-				owed, err := h.read(now, oldest, cursor, lead)
-				if owed {
-					deadline = h.deadline
+			return func(now time.Time, oldest *time.Duration, cursor *int64, pending int) (bool, time.Time, error) {
+				if h.held && identifierSuggestionCursorMove(cursor, h.cursor) < 0 {
+					cursor = h.cursor
 				}
-				return owed || !deadline.IsZero(), deadline, err
+				owed, err := h.read(now, oldest, cursor, pending, lead)
+				return owed, h.deadline, err
+			}
+		}},
+		{"moves-with-no-cap", func() reader {
+			var h identifierSuggestionPassHold
+			return func(now time.Time, oldest *time.Duration, cursor *int64, pending int) (bool, time.Time, error) {
+				owed, err := h.read(now, oldest, cursor, pending, lead)
+				h.cap = 1 << 30
+				return owed, h.deadline, err
 			}
 		}},
 	} {
@@ -3833,13 +3955,15 @@ func (s *identifierRoleStack) suggestionPendingAge(ctx context.Context) (*time.D
 }
 
 // suggestionCursor is the event the suggestion outcome cursor stands at, nil before the pass's first
-// run.
-func (s *identifierRoleStack) suggestionCursor(ctx context.Context) (*int64, error) {
+// run, and how many events stand after it, all of them before that run.
+func (s *identifierRoleStack) suggestionCursor(ctx context.Context) (*int64, int, error) {
 	var cursor *int64
-	if err := s.Pool.QueryRow(ctx, `SELECT (SELECT c.event_id FROM suggestion_outcome_cursor c)`).Scan(&cursor); err != nil {
-		return nil, err
+	var pending int
+	if err := s.Pool.QueryRow(ctx, `SELECT (SELECT c.event_id FROM suggestion_outcome_cursor c),
+		(SELECT count(*) FROM events e WHERE e.id > coalesce((SELECT c.event_id FROM suggestion_outcome_cursor c), 0))`).Scan(&cursor, &pending); err != nil {
+		return nil, 0, err
 	}
-	return cursor, nil
+	return cursor, pending, nil
 }
 
 func (s *identifierRoleStack) credentialHeaders(t *testing.T, kind identifierCredentialKind, method, path string) http.Header {
