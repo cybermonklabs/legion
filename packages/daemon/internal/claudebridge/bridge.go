@@ -1901,6 +1901,10 @@ func (b *bridge) finishStep(res resultLine, reported bool, reads uint64) {
 		if slices.ContainsFunc(settle.taking, func(d delivery) bool { return d.uuid != "" }) {
 			settle.readFrom = b.reads + 1
 		}
+		if settle.deferred {
+			// Its interrupt was never sent, so nothing has recorded what its press records.
+			b.recordUnpressed(settle)
+		}
 	} else {
 		for _, d := range legacy {
 			b.awaitUnechoed(d)
