@@ -206,15 +206,18 @@ func rowOf(route string, r *http.Request) (string, string) {
 }
 
 // TestEveryGitHubRouteOfTheResultsReadHasAKeyRow is the inventory: a writer's full read of the
-// fixture newKeyedFixture builds, which reaches every route of the key table, and in which every
-// request the stand-in served is of a route a row names. The stand-in answers every route a read
-// can ask under a route of its own, and every other request under none, so a route the read calls
-// that no row names fails the test by name. The installation's grant is asked only where the grant
-// cache is cold while the repository's installation is still cached and its token has lapsed:
-// the stand-in mints tokens that lapse at once, and the test lets the grant go cold by a mint
-// GitHub refuses for another repository, which forgets that repository and the grant alone
-// (githubapp.Client.token), before the read. That read asks the grant once, however many tokens
-// it mints.
+// fixture newKeyedFixture builds, and a writer's read of it on a process of its own whose caches
+// are cold, which together reach every route of the key table, and in which every request the
+// stand-in served is of a route a row names. The stand-in answers every route a read can ask under
+// a route of its own, and every other request under none, so a route the read calls that no row
+// names fails the test by name. The installation's grant is asked only where the grant cache is
+// cold while the repository's installation is still cached and its token has lapsed: the stand-in
+// mints tokens that lapse at once, and the test lets the grant go cold by a mint GitHub refuses for
+// another repository, which forgets that repository and the grant alone (githubapp.Client.token),
+// before the full read. That read asks the grant once, however many tokens it mints. The
+// installation lookup is asked only where the repository's installation is not cached: the read
+// takes a check's runs from Dispatch's copy of intake's CI record, so it reads no repository the
+// fixture's build left uncached, and the cold process's read asks it.
 //
 // The control is a row taken out of dependencyKeys: the read's requests of its route then fail the
 // test.
@@ -222,10 +225,11 @@ func TestEveryGitHubRouteOfTheResultsReadHasAKeyRow(t *testing.T) {
 	t.Parallel()
 	fixture := newKeyedFixture(t, true)
 	fixture.coldGrant(t)
-	_, requests := fixture.origin.read(t, fixture, discoveryWriter, "the full read")
+	_, full := fixture.origin.read(t, fixture, discoveryWriter, "the full read")
+	_, cold := fixture.process(t, fixture.origin.rig.database).read(t, fixture, discoveryWriter, "the read on a cold process")
 	unrowed := map[string][]string{}
 	reached := map[string]int{}
-	for _, request := range requests {
+	for _, request := range slices.Concat(full, cold) {
 		if request.row == "" {
 			unrowed[request.route] = append(unrowed[request.route], request.key)
 			continue
@@ -233,14 +237,14 @@ func TestEveryGitHubRouteOfTheResultsReadHasAKeyRow(t *testing.T) {
 		reached[request.row]++
 	}
 	for _, route := range slices.Sorted(maps.Keys(unrowed)) {
-		t.Errorf("the read asked GitHub %s %d times (%v), and no row of the key table names that route", route, len(unrowed[route]), unrowed[route])
+		t.Errorf("the reads asked GitHub %s %d times (%v), and no row of the key table names that route", route, len(unrowed[route]), unrowed[route])
 	}
 	for _, row := range dependencyKeys {
 		if reached[row.name] == 0 {
-			t.Errorf("the read asked GitHub nothing of the row %q (%s), so the fixture does not reach every route of the table", row.name, row.route)
+			t.Errorf("the reads asked GitHub nothing of the row %q (%s), so the fixture does not reach every route of the table", row.name, row.route)
 		}
 	}
-	ledger := ledgerOf(requests)
+	ledger := ledgerOf(full)
 	grant := ledger[keyedKey{row: grantRow, key: grantKey("77")}]
 	tokens := ledger[keyedKey{row: tokenRow, key: tokenKey("77")}]
 	if grant == nil || grant.fetches != 1 || grant.requests != 1 {
@@ -674,7 +678,7 @@ var keyedVerification = siblingChecks + "\n" + ciCheckBlock("c1", ciCheckKept) +
 // answers of keyedUnheaded and keyedBehind; whether main carries keyedOnMain from d1's speculative
 // read and from m1, and whether it holds keyedMerge from d1 and m1; parityRepo's default branch
 // from every place that reads it; the installation of parityRepo from each of its reads; and
-// installation 77's token from parityRepo and parityLinkedRepo. Its grant is in no read's key: the
+// installation 77's token from each read of parityRepo. Its grant is in no read's key: the
 // installation lookup answers it.
 var keyedTwice = map[string][]string{
 	commitPullsRow:   {pullsKey(parityRepo, keyedUnheaded), pullsKey(parityRepo, keyedBehind)},
@@ -683,7 +687,7 @@ var keyedTwice = map[string][]string{
 	onBranchRow:      {onBranchKey(parityRepo, "main", keyedOnMain), onBranchKey(parityRepo, "main", keyedOffMain)},
 	holdsRow:         {holdsKey(parityRepo, keyedOnMain, keyedMerge)},
 	defaultBranchRow: {repositoryKey(parityRepo)},
-	installationRow:  {installationKey(parityRepo), installationKey(parityLinkedRepo)},
+	installationRow:  {installationKey(parityRepo)},
 	tokenRow:         {tokenKey("77")},
 }
 
