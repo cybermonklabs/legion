@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-// ghRelayKeyMarker is the hidden marker a keyed comment's body ends with: a hash, and nothing
-// else.
+// ghRelayKeyMarker is the hidden marker a keyed comment's body ends with: an attempt's random id,
+// and nothing else.
 var ghRelayKeyMarker = regexp.MustCompile(`\n\n<!-- legion-key: [0-9a-f]{16} -->$`)
 
 // ghRelayPosts is the requests of seen that are method's to uri's path, in order.
@@ -250,7 +250,7 @@ func ghRelayAgeJournal(t *testing.T, env map[string]string, age time.Duration) {
 		t.Fatalf("the session's journal %s: %v", data, err)
 	}
 	for key, attempt := range journal.Writes {
-		attempt.Sent = attempt.Sent.Add(-age)
+		attempt.First, attempt.Sent = attempt.First.Add(-age), attempt.Sent.Add(-age)
 		journal.Writes[key] = attempt
 	}
 	if data, err = json.Marshal(journal); err != nil {
@@ -396,10 +396,11 @@ func TestARetriedPostThatFindsNoCommentPostsUnderTheSameAttempt(t *testing.T) {
 	}
 }
 
-// GitHub answers a mutation it refused 200, with errors and no data, so a 200 alone does not say
-// it made the comment. An attempt marked answered by such a 200 would make a run of the write
-// again post a second comment.
-func TestAGraphQLAnswerThatMadeNoCommentLeavesTheAttemptUnanswered(t *testing.T) {
+// An answer that does not say what GitHub did with a mutation leaves the attempt open, so the next
+// run of the write looks for the comment this one may have made. GitHub's own timeout is such an
+// answer: a 200 whose errors carry no `type`. An attempt marked answered by it would make a run of
+// the write again post a second comment.
+func TestAGraphQLAnswerThatSaysNothingLeavesTheAttemptUnanswered(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
 	const mutation = `mutation CommentCreate($input:AddCommentInput!){addComment(input: $input){commentEdge{node{url}}}}`
@@ -409,12 +410,178 @@ func TestAGraphQLAnswerThatMadeNoCommentLeavesTheAttemptUnanswered(t *testing.T)
 	}
 	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: "/graphql", Body: string(request)})
 	proxy.relayReplies("api.github.com", "POST", "/graphql#CommentCreate",
-		ghRelayReply{Body: `{"data":{"addComment":null},"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]}`})
+		ghRelayReply{Body: `{"data":null,"errors":[{"message":"Something went wrong while executing your query. This may be the result of a timeout"}]}`})
 
 	ghRelayRun(t, env, "api", "graphql", "-f", "query="+mutation)
 
 	if attempt := ghRelayJournalAttempt(t, env); attempt.Answered {
-		t.Fatalf("the journal's attempt = %+v, want it unanswered: GitHub's 200 carried errors and no comment", attempt)
+		t.Fatalf("the journal's attempt = %+v, want it unanswered: GitHub's answer says nothing of the comment", attempt)
+	}
+}
+
+// GitHub answers a mutation it refused 200, with `data.addComment` null and an error of a type of
+// its own (FORBIDDEN), and it made no comment. That settles the attempt, so a run of the write
+// again posts at once, under an id of its own, and reads no list: a relay that left the attempt
+// open would hold the agent's gh for minutes, reading a list GitHub cannot fill.
+func TestAGraphQLRefusalIsAnsweredSoTheNextRunPostsAtOnce(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	const mutation = `mutation CommentCreate($input:AddCommentInput!){addComment(input: $input){commentEdge{node{url}}}}`
+	request, err := json.Marshal(map[string]any{"query": mutation, "variables": map[string]any{"input": map[string]any{"body": "Review done.", "subjectId": "PR_kwDOfixture7"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: "/graphql", Body: string(request)})
+	proxy.relayReplies("api.github.com", "POST", "/graphql#CommentCreate",
+		ghRelayReply{Body: `{"data":{"addComment":null},"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]}`},
+		ghRelayReply{Body: `{"data":{"addComment":{"commentEdge":{"node":{"url":"https://github.com/acme/widgets/pull/7#issuecomment-42"}}}}}`})
+	args := []string{"api", "graphql", "-f", "query=" + mutation}
+
+	ghRelayRun(t, env, args...)
+	refused := ghRelayJournalAttempt(t, env)
+	proxy.relayTake()
+
+	run := ghRelayRun(t, env, args...)
+
+	seen := proxy.relayTake()
+	var mutations, lists int
+	for _, posted := range ghRelayPosts(seen, "POST", "/graphql") {
+		if strings.Contains(posted.body, "CommentCreate") {
+			mutations++
+		}
+		if strings.Contains(posted.body, "LegionKeyedComments") {
+			lists++
+		}
+	}
+	if mutations != 1 || lists != 0 {
+		t.Fatalf("the run after the refusal sent %d mutations and %d list reads, want one mutation and no read", mutations, lists)
+	}
+	if !refused.Answered || run.code != 0 || !strings.Contains(run.stdout, "issuecomment-42") {
+		t.Fatalf("the refused attempt = %+v and the run after it = exit %d, stdout %q; want the refusal answered and GitHub's answer to the new post",
+			refused, run.code, run.stdout)
+	}
+	if next := ghRelayJournalAttempt(t, env); next.ID == refused.ID {
+		t.Fatalf("the run after the refusal kept the refused attempt's id %s, want an id of its own", refused.ID)
+	}
+}
+
+// GitHub's REST refusal of a comment (403, which it answers a secondary rate limit and an App that
+// may not write) made no comment either, so the run of the write after it posts at once and lists
+// nothing.
+func TestARefusedPostIsAnsweredSoTheNextRunPostsAtOnce(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	const comments = "/repos/acme/widgets/issues/7/comments"
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: comments, Body: `{"body":"Review done."}`})
+	proxy.relayReplies("api.github.com", "POST", comments,
+		ghRelayReply{Status: 403, Body: `{"message":"Resource not accessible by integration"}`},
+		ghRelayReply{Status: 201, Body: `{"id":42}`})
+	args := []string{"api", "--method", "POST", comments[1:], "-f", "body=Review done."}
+
+	ghRelayRun(t, env, args...)
+	refused := ghRelayJournalAttempt(t, env)
+	proxy.relayTake()
+
+	run := ghRelayRun(t, env, args...)
+
+	seen := proxy.relayTake()
+	if posts, lists := ghRelayPosts(seen, "POST", comments), ghRelayPosts(seen, "GET", comments); len(posts) != 1 || len(lists) != 0 {
+		t.Fatalf("the run after the refusal sent %d posts and %d list reads, want one post and no read", len(posts), len(lists))
+	}
+	if !refused.Answered || run.code != 0 || !strings.Contains(run.stdout, `"id":42`) {
+		t.Fatalf("the refused attempt = %+v and the run after it = exit %d, stdout %q; want the refusal answered and GitHub's answer to the new post",
+			refused, run.code, run.stdout)
+	}
+}
+
+// A comment is keyed only on a repository of an owner this deployment holds a GitHub App bundle
+// for, as the directories of LEGION_GH_OWNERS_DIR name them: the marker shows in a comment's raw
+// markdown, and a comment on any other repository goes out byte for byte as the agent wrote it.
+// `legion gh` refuses a call naming an owner it holds no bundle for ("the role's GitHub App is not
+// installed on"), so no comment of another owner reaches GitHub through the relay at all.
+func TestOnlyTheDeploymentsOwnOwnersAreKeyed(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for _, owner := range []string{"acme", "Cybermonklabs"} {
+		if err := os.MkdirAll(filepath.Join(root, owner), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "hosts.yml"), []byte("acme:\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writes := &ghKeyedWrites{owners: ghDeploymentOwners(map[string]string{"LEGION_GH_OWNERS_DIR": root})}
+	for owner, want := range map[string]bool{"acme": true, "ACME": true, "cybermonklabs": true, "outside": false, "hosts.yml": false, "": false} {
+		if got := writes.ours(owner); got != want {
+			t.Errorf("ours(%q) = %t, want %t: the owners are the bundle's directories", owner, got, want)
+		}
+	}
+	if none := (&ghKeyedWrites{owners: ghDeploymentOwners(map[string]string{})}); none.ours("acme") {
+		t.Error("a call with no bundle directory keys acme's comments, want none keyed")
+	}
+	if match := ghIssueComments.FindStringSubmatch("/repos/outside/widgets/issues/7/comments"); match == nil || match[1] != "outside" {
+		t.Errorf("the comments path names the owner %v, want outside", match)
+	}
+}
+
+// gh can go away while the relay looks for the comment an earlier attempt made: a tool's time
+// limit, a SIGTERM, a pane closing. Nothing is sent then, so the attempt keeps the stamp of the
+// send that was made, and the look of the next run still starts at that first send. A relay that
+// stamped the cut run's moment would hold every later run for the whole bound, and would look
+// past the comment the first send made.
+func TestALookCutShortStampsNoSendAndMovesNoLookBack(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	const comments = "/repos/acme/widgets/issues/7/comments"
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: comments, Body: `{"body":"Review done."}`})
+	proxy.relayReplies("api.github.com", "POST", comments, ghRelayReply{Close: true})
+	args := []string{"api", "--method", "POST", comments[1:], "-f", "body=Review done."}
+
+	if run := ghRelayRun(t, env, args...); run.code == 0 {
+		t.Fatal("the post whose answer was lost exited 0")
+	}
+	sent := ghRelayPosts(proxy.relayTake(), "POST", comments)
+	if len(sent) != 1 {
+		t.Fatalf("the first run posted %d times, want once", len(sent))
+	}
+	var first struct {
+		Body string `json:"body"`
+	}
+	if err := json.Unmarshal([]byte(sent[0].body), &first); err != nil {
+		t.Fatalf("the post's body %q: %v", sent[0].body, err)
+	}
+	ghRelayAgeJournal(t, env, ghKeyedSettle+5*time.Second)
+	opened := ghRelayJournalAttempt(t, env)
+
+	// GitHub answers the look after gh's own wait, so gh goes away while the relay reads.
+	took := fmt.Sprintf(`[{"id":42,"body":%q,"created_at":%q}]`, first.Body, time.Now().UTC().Format(time.RFC3339))
+	proxy.relayReplies("api.github.com", "GET", comments+"?*",
+		ghRelayReply{Status: 200, Body: `[]`, Delay: 25 * time.Second}, ghRelayReply{Status: 200, Body: took})
+	cut := ghRelayRun(t, env, args...)
+
+	if posts := ghRelayPosts(proxy.relayTake(), "POST", comments); len(posts) != 0 || cut.code == 0 {
+		t.Fatalf("the cut run posted %d times and exited %d, want no post and a failure: gh went away before anything was sent", len(posts), cut.code)
+	}
+	if stamped := ghRelayJournalAttempt(t, env); !stamped.Sent.Equal(opened.Sent) || !stamped.First.Equal(opened.First) {
+		t.Fatalf("the journal's attempt = %+v after the cut run, want the stamps of the send that was made, %+v", stamped, opened)
+	}
+
+	rerun := ghRelayRun(t, env, args...)
+
+	seen := proxy.relayTake()
+	if posts := ghRelayPosts(seen, "POST", comments); len(posts) != 0 || rerun.code != 0 || !strings.Contains(rerun.stdout, `"id":42`) {
+		t.Fatalf("the run after the cut one posted %d times and = exit %d, stdout %q; want no post and the comment GitHub took",
+			len(posts), rerun.code, rerun.stdout)
+	}
+	lists := ghRelayPosts(seen, "GET", comments)
+	if len(lists) != 1 {
+		t.Fatalf("the run after the cut one listed %d times, want once", len(lists))
+	}
+	query, err := url.ParseQuery(strings.SplitN(lists[0].uri, "?", 2)[1])
+	since, parseErr := time.Parse(time.RFC3339, query.Get("since"))
+	if err != nil || parseErr != nil || since.After(opened.First.Add(-ghKeyedSkew).Add(2*time.Second)) {
+		t.Fatalf("the run after the cut one listed %s, want the comments since the first send (%s) less the clock margin",
+			lists[0].uri, opened.First)
 	}
 }
 

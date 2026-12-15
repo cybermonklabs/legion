@@ -237,7 +237,7 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		r.failed(upstream, err)
 		panic(http.ErrAbortHandler)
 	}
-	write := r.owner.writes.prepare(upstream, r.owner.stderr)
+	write := r.owner.writes.prepare(r, upstream)
 	if write.recover(r, w, upstream) {
 		return
 	}
