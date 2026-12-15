@@ -1056,7 +1056,7 @@ go_test(
     # The plugin-pack job's tests are daemon_plugin_pack_test's.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + GROUPS[4] + GROUPS[5] + PLUGIN_PACK),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + GROUPS[4] + GROUPS[5] + GROUPS[6] + PLUGIN_PACK),
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
     embed = [":daemon"],
@@ -1397,6 +1397,18 @@ go_test_part(
     ],
 )
 
+# Group 7 holds tests that do not call t.Parallel(), so it runs them one after another and no
+# other part's parallel tests wait behind them.
+# keep
+go_test_part(
+    name = "daemon_group7_test",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(GROUPS[6]),
+    ],
+)
+
 _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
     "//:bun.lock",
     "//:package.json",
@@ -1418,7 +1430,7 @@ _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
 # The plugin-pack job's tests (ci-job-plugin-pack.yaml, plugin-pack): the real Oh My Pi over the
 # packed plugins (`packedRelease` in promptreferences_omp_test.go, shared with the shipped-prompts
 # cases in agentmodels_omp_test.go). Kept off daemon_test so Bun/plugin/skill edits do not start
-# daemon-go's seven 75-minute race legs.
+# daemon-go's nine 75-minute race legs.
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",

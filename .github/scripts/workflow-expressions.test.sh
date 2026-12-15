@@ -734,9 +734,9 @@ class RetainedStepGates(unittest.TestCase):
         rest_steps = [step for step in document["jobs"]["daemon-go-race-rest"]["steps"] if FAIL_OPEN in str(step.get("if", ""))]
         self.assertGreaterEqual(len(rest_steps), 5)
         failed = self.daemon_go(document, "merge_group", changes_input("failure"))
-        self.assertEqual(failed, {"daemon-go-legs": (1, 2, 3), "daemon-go-race-legs": (1, 2, 3, 4, 5, 6, 7, 8),
+        self.assertEqual(failed, {"daemon-go-legs": (1, 2, 3), "daemon-go-race-legs": (1, 2, 3, 4, 5, 6, 7, 8, 9),
                                   "daemon-go-race-rest": (True,) * len(rest_steps),
-                                  "daemon-go-pr-legs": (1, 2, 3, 4, 5, 6, 7, 8), "daemon-go-pr-rest": ()})
+                                  "daemon-go-pr-legs": (1, 2, 3, 4, 5, 6, 7, 8, 9), "daemon-go-pr-rest": ()})
         no_units = self.daemon_go(document, "merge_group", changes_input("success", {}))
         self.assertEqual(no_units, {"daemon-go-legs": None, "daemon-go-race-legs": None, "daemon-go-race-rest": None,
                                     "daemon-go-pr-legs": None, "daemon-go-pr-rest": None})
@@ -757,7 +757,7 @@ class RetainedStepGates(unittest.TestCase):
         # jobs whole; the race jobs skip.
         pr_failed = self.daemon_go(document, "pull_request", changes_input("failure"))
         self.assertEqual(pr_failed, {"daemon-go-legs": (2,), "daemon-go-race-legs": None, "daemon-go-race-rest": None,
-                                     "daemon-go-pr-legs": (1, 2, 3, 4, 5, 6, 7, 8), "daemon-go-pr-rest": ()})
+                                     "daemon-go-pr-legs": (1, 2, 3, 4, 5, 6, 7, 8, 9), "daemon-go-pr-rest": ()})
         # Broken copies: the legs fallback and the job's fail-open term.
         no_legs = broken_workflow("ci-job-daemon-go.yaml",
                                   "|| (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs']) }}",

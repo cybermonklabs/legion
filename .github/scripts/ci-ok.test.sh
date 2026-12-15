@@ -981,7 +981,7 @@ place() { # place <raw bazel_units>: the reader's projected outputs
     PYTHONDONTWRITEBYTECODE=1 python3 "$script_dir/ci_ok_classes.py" --configured-plan \
       --root "$script_dir/../.." --event pull_request --event-path "$work/pull-request-event.json"
 }
-placed=$(place '{"daemon-go":{"race-daemon":[1,2,3,4,5,6,7,8],"race":[1],"pr-daemon":[1,2,3,4,5,6,7,8],"pr-rest":[1]}}')
+placed=$(place '{"daemon-go":{"race-daemon":[1,2,3,4,5,6,7,8,9],"race":[1],"pr-daemon":[1,2,3,4,5,6,7,8,9],"pr-rest":[1]}}')
 check "selects daemon-go" "$(is "$(jq -r .outputs.daemon_go_tests <<<"$placed")" true)"
 check "holds both race jobs whole, and no job of the pull-request units" \
   "$(is "$(jq -c '.outputs.held_back | fromjson | .["daemon-go"]' <<<"$placed")" '{"daemon-go-race-legs":null,"daemon-go-race-rest":null}')"
@@ -1018,10 +1018,10 @@ print(json.dumps(actual, separators=(",", ":")))
 PY
 )
 check "the actual projection admits only the PR test steps with their intended units and legs" \
-  "$(is "$projected_jobs" '[["daemon-go-pr-legs","daemon-go","pr-daemon",1],["daemon-go-pr-legs","daemon-go","pr-daemon",2],["daemon-go-pr-legs","daemon-go","pr-daemon",3],["daemon-go-pr-legs","daemon-go","pr-daemon",4],["daemon-go-pr-legs","daemon-go","pr-daemon",5],["daemon-go-pr-legs","daemon-go","pr-daemon",6],["daemon-go-pr-legs","daemon-go","pr-daemon",7],["daemon-go-pr-legs","daemon-go","pr-daemon",8],["daemon-go-pr-rest","daemon-go","pr-rest","1"]]')"
+  "$(is "$projected_jobs" '[["daemon-go-pr-legs","daemon-go","pr-daemon",1],["daemon-go-pr-legs","daemon-go","pr-daemon",2],["daemon-go-pr-legs","daemon-go","pr-daemon",3],["daemon-go-pr-legs","daemon-go","pr-daemon",4],["daemon-go-pr-legs","daemon-go","pr-daemon",5],["daemon-go-pr-legs","daemon-go","pr-daemon",6],["daemon-go-pr-legs","daemon-go","pr-daemon",7],["daemon-go-pr-legs","daemon-go","pr-daemon",8],["daemon-go-pr-legs","daemon-go","pr-daemon",9],["daemon-go-pr-rest","daemon-go","pr-rest","1"]]')"
 # The control: the same reach without the pull-request units, as the planner gave it before they
 # existed, leaves daemon-go nothing to run on the pull request.
-placed=$(place '{"daemon-go":{"race-daemon":[1,2,3,4,5,6,7,8],"race":[1]}}')
+placed=$(place '{"daemon-go":{"race-daemon":[1,2,3,4,5,6,7,8,9],"race":[1]}}')
 check "control: without them, the race packages' change runs no daemon-go job on the pull request" \
   "$(is "$(jq -r .outputs.daemon_go_tests <<<"$placed")" false)"
 # A change that reaches none of the caller's units does not start the caller.

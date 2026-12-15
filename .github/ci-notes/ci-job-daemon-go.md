@@ -111,8 +111,8 @@ measurements:
   440.4 s and internal/api 244.3 s; with cmd/legion alone beside three packages that need neither
   cores nor Postgres, it took 194.5 s, but the other leg then held every Postgres package, and
   internal/store took 407.4 s there and the leg 611 s of job.
-- **The race step takes nine legs.** internal/daemon takes seven, a group of its tests each
-  ([below](#why-internaldaemons-tests-run-in-seven-legs)), cmd/legion an eighth of the same unit
+- **The race step takes ten legs.** internal/daemon takes eight, a group of its tests each
+  ([below](#why-internaldaemons-tests-run-in-eight-legs)), cmd/legion a ninth of the same unit
   ([below](#why-cmdlegion-and-internalrolefile-run-under-the-race-detector)), and the other race
   packages one, whose time is internal/launcher's: 292 s, where internal/intake took 134 s with
   its tests beside each other.
@@ -154,7 +154,7 @@ What it costs:
 
 Standard runners on this public repository bill no money; the cost is runner concurrency.
 
-## Why internal/daemon's tests run in seven legs
+## Why internal/daemon's tests run in eight legs
 
 One leg of internal/daemon alone was the race job's time: 616 s with the Postgres service's crash
 safety on, where the four other race packages took 290 s together. Measured on GitHub's own
@@ -186,40 +186,26 @@ names rather than a balance. Two legs would leave internal/daemon setting the jo
 balanced, model 278 s each at the crash-safety-on times they were measured with, and took
 293.3, 259.6 and 218.3 s in run 45678673783, where the whole package had taken 641 s in one leg.
 
-The remaining group was later split in two using `test.xml` from pull-request runs
-[49403216533](https://github.com/cybermonklabs/legion/actions/runs/49403216533) and
-[49417230973](https://github.com/cybermonklabs/legion/actions/runs/49417230973). For each
-recorded top-level test, the larger duration was weighted at its full duration if serial and
-one twelfth if parallel. The extracted 32 tests model 336 s and the measured remainder 334 s;
-both original runs timed out, so missing cases and their durations are not in that estimate.
-The extracted group's longest measured parallel test alone took 241 s. These are models,
-not measured job times or a 90th percentile.
+The current deal comes from pull-request run
+[49457807077](https://github.com/cybermonklabs/legion/actions/runs/49457807077), at `f1d891b5`.
+There the test binaries took 258 s (group 2), 334 s (group 3), 171 s (group 4), 216 s (group 5),
+243 s (group 6) and 447 s (the catch-all). Group 1 ran out its 10 minutes inside the shared
+claims source walk that #9543 then removed. Each share's job took 200 to 250 s more than its test
+binary, for setup, build and reports, so a test binary of about 300 s or less keeps a job under
+10 minutes. Two moves follow from it:
 
-The four-share pull-request run
-[49425998363](https://github.com/cybermonklabs/legion/actions/runs/49425998363) took 10m08s,
-8m37s, 11m35s and 14m18s; its last test binary timed out. A fifth group moves 15 measured tests
-from the last two groups, and two long parallel tests move from group 1 to group 2. The same
-serial-plus-parallel/12 model over that run gives 260 s, 251 s, 207 s, 246 s and 281 s before
-setup. The timed-out run may have omitted tests, and observed job time also includes setup,
-build and cleanup.
+- **The tests that do not call `t.Parallel()` have a group of their own, group 7.** A Go test
+  binary runs those one after another before it starts its parallel tests, so in the catch-all
+  they added 220 s to each of its runs. Together in group 7 they sum 219 s.
+- **Two long parallel tests leave group 3:** `TestTheExperimentSetsHowEachIssueIsDone` (174 s)
+  moves to group 4 and `TestLaunchProfileTracksActualRuns` (158 s) to group 6. After their
+  serial tests, groups 4 and 6 had spent about 69 s and 132 s on parallel ones.
 
-In the five-share control run
-[49432068402](https://github.com/cybermonklabs/legion/actions/runs/49432068402), the catch-all
-passed in 14m45s, with 526.382s of test execution. Its 1,507 measured top-level tests split
-into 729 names already in the final group and 778 unlisted names. The same model gives 85s for
-the named group and 284s for the unlisted remainder, before setup. The named group is now its
-own target; the unlisted remainder stays the catch-all. These model values are not job times or
-90th percentiles.
+The serial-plus-parallel/12 model that dealt the earlier groups undercounts: it gives 300 s for
+the catch-all that took 447 s. So a deal is checked against the next run's job times, not the
+model.
 
-In the six-share control run
-[49438285896](https://github.com/cybermonklabs/legion/actions/runs/49438285896), shares 3 and 6
-passed in 11m36s and 11m49s. Twelve tests move from those shares to a seventh group. The
-serial-plus-parallel/12 model of the recorded tests gives 210s, 225s and 203s for the two
-remainders and the new group, before setup. The longest moved parallel test took 134s; the new
-group's serial work plus that test is at least 276s. The seven-share job times and their 90th
-percentile remain to be measured.
-
-The six named groups are in `packages/daemon/internal/daemon/test_groups.bzl`, each with a
+The seven named groups are in `packages/daemon/internal/daemon/test_groups.bzl`, each with a
 `go_test_part` target (`bazel/go/defs.bzl`) and an anchored `-test.run` of its names. The package's
 own `daemon_test` skips those groups and runs every test added later without a hand edit:
 
@@ -264,8 +250,8 @@ launcher_test 572.4 s, where main's daily runs of 2026-12-09 to 12 took 433.4 to
 the job 0.6 of its 45 minutes by the workflow's limit derivation, and a merge group that ran past
 it would hold the queue. So cmd/legion runs instead in a leg of its own of
 `.github/ci/configurations.json#daemon-go/race-daemon`, whose job, `daemon-go-race-legs`, has the
-setup its tests need and a 75-minute limit: its label sorts before internal/daemon's seven, and
-`bazel-shards plan` gives each of the unit's eight labels a leg of its own
+setup its tests need and a 75-minute limit: its label sorts before internal/daemon's eight, and
+`bazel-shards plan` gives each of the unit's nine labels a leg of its own
 (`tools/bazelci/cmd/bazel-shards/plan.go#share`). It costs one more runner a merge group. In the
 run that measured it (dispatched run
 [49056737079](https://github.com/cybermonklabs/legion/actions/runs/49056737079)), that leg's race

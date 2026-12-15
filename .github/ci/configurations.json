@@ -283,7 +283,8 @@
           { "leg": 5 },
           { "leg": 6 },
           { "leg": 7 },
-          { "leg": 8 }
+          { "leg": 8 },
+          { "leg": 9 }
         ],
         "deadline_minutes": 30,
         "runner": "ubuntu-24.04"
@@ -299,6 +300,7 @@
             "//packages/daemon/internal/daemon:daemon_group4_test",
             "//packages/daemon/internal/daemon:daemon_group5_test",
             "//packages/daemon/internal/daemon:daemon_group6_test",
+            "//packages/daemon/internal/daemon:daemon_group7_test",
             "//packages/daemon/internal/daemon:daemon_test"
           ]
         }
@@ -377,7 +379,8 @@
           { "leg": 5 },
           { "leg": 6 },
           { "leg": 7 },
-          { "leg": 8 }
+          { "leg": 8 },
+          { "leg": 9 }
         ],
         "deadline_minutes": 75,
         "runner": "ubuntu-24.04"
@@ -393,6 +396,7 @@
             "//packages/daemon/internal/daemon:daemon_group4_test",
             "//packages/daemon/internal/daemon:daemon_group5_test",
             "//packages/daemon/internal/daemon:daemon_group6_test",
+            "//packages/daemon/internal/daemon:daemon_group7_test",
             "//packages/daemon/internal/daemon:daemon_test"
           ]
         }

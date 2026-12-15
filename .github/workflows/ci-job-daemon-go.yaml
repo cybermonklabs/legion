@@ -33,7 +33,7 @@ name: CI job daemon-go
 #
 # The jobs run at the same time, three of them in legs: daemon-go-legs runs the plain tests, the
 # race-impossible ones, the five session-client container tests, the forced-order tests and
-# Stage 1; daemon-go-race-legs runs internal/daemon's seven race-test groups and cmd/legion's
+# Stage 1; daemon-go-race-legs runs internal/daemon's eight race-test groups and cmd/legion's
 # tests under the detector, a label to a leg; and daemon-go-race-rest runs the race tests of the
 # other four packages, internal/rolefile and the admission operation tests, plus the stamped
 # shape gate. daemon-go-pr-legs and daemon-go-pr-rest run the two race jobs' targets in a plain
@@ -45,7 +45,7 @@ name: CI job daemon-go
 # A new test lands in its package's last group without an edit. Each producer runs its targets on
 # its own runner. The units share one target, internal/rolefile's, run plain in one and under the
 # detector in another, and nothing orders the producers. The daily run admits a race unit and its
-# pull-request unit together. If changes fails, the fail-open conditions start all eight
+# pull-request unit together. If changes fails, the fail-open conditions start all nine
 # pull-request daemon shares and the rest share too; they fail without a plan or run the plan's
 # selected work. ci-ok still fails on the changes failure. ci-ok reads the producers through the
 # caller's combined result, which GitHub makes out of every job of this file: a leg that failed
@@ -390,14 +390,14 @@ jobs:
           result: ${{ needs.daemon-go-legs.result }}
 
   # The race unit's legs, each over its share of the unit's reached targets, beside the plain
-  # legs: eight. Seven each run a group of internal/daemon's tests (its test_groups.bzl, six
-  # go_test_part targets and the open-ended daemon_test), and the eighth runs cmd/legion's tests:
-  # its label sorts before internal/daemon's, and bazel-shards gives each of the unit's eight
+  # legs: nine. Eight each run a group of internal/daemon's tests (its test_groups.bzl, seven
+  # go_test_part targets and the open-ended daemon_test), and leg 1 runs cmd/legion's tests:
+  # its label sorts before internal/daemon's, and bazel-shards gives each of the unit's nine
   # labels a leg of its own. internal/daemon alone took 616 s on this runner where the four other
   # packages, which daemon-go-race-rest runs, took 290 s together, and its tests wait rather than
   # compute (the step's CPU was 60.4% busy of four cores), so its legs are more test slots and
   # not more cores.
-  # why: .github/ci-notes/ci-job-daemon-go.md#why-internaldaemons-tests-run-in-seven-legs
+  # why: .github/ci-notes/ci-job-daemon-go.md#why-internaldaemons-tests-run-in-eight-legs
   # why: .github/ci-notes/ci-job-daemon-go.md#why-cmdlegion-and-internalrolefile-run-under-the-race-detector
   # Its setup is the plain legs', less what only the plain step and Stage 1 read: no uv
   # (internal/runtime/sandbox's), no LEGION_E2E_PG_DSN (Stage 1's) and no LEGION_RUN_FUZZ_ITERS
@@ -409,7 +409,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: ${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3, 4, 5, 6, 7, 8]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] }}
+        leg: ${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3, 4, 5, 6, 7, 8, 9]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] }}
     # A step's worst case is its largest measured green duration plus its own -timeout.
     # Over the 158 green daemon-go jobs that
     # .github/ci-notes/ci-job-daemon-go.md#why-the-race-step-is-a-job-of-its-own counts,
@@ -549,7 +549,7 @@ jobs:
       - *setup_bazel
 
       # Runs this leg's share under --config=race: cmd/legion's tests in leg 1, one of
-      # internal/daemon's seven race-test groups in each of the other legs.
+      # internal/daemon's eight race-test groups in each of the other legs.
       - name: Test internal/daemon and cmd/legion under the race detector
         uses: ./.github/actions/bazel-test
         with:
@@ -788,7 +788,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: ${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3, 4, 5, 6, 7, 8]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['pr-daemon'] }}
+        leg: ${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3, 4, 5, 6, 7, 8, 9]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['pr-daemon'] }}
     # Its limit adds a step's measured duration to its own timeout, as daemon-go-race-legs' does:
     # that job's setup, 1.7 min at most, and its ceiling step's 19 s; the test step's Bazel work
     # besides the test, 224 s in group 82's race share 2 (626 s elapsed, 402 s of it the test);
@@ -816,7 +816,7 @@ jobs:
       - *daemon_go_race_daemon_images
       - *daemon_go_connection_sampler
       - *setup_bazel
-      # Runs this leg's share of internal/daemon's seven test groups and cmd/legion's tests with no detector.
+      # Runs this leg's share of internal/daemon's eight test groups and cmd/legion's tests with no detector.
       - name: Test internal/daemon and cmd/legion without the race detector
         uses: ./.github/actions/bazel-test
         with:

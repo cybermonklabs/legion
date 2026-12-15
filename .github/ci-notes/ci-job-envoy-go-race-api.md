@@ -38,7 +38,7 @@ legs are far from it.
 The groups are `packages/envoy/internal/dispatch/api/test_groups.bzl`, one `go_test_part` target
 per earlier group and the package's own `api_test` skipping them so it runs the last group and any
 test added later, under the rules in
-[ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-seven-legs): each test
+[ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-eight-legs): each test
 in one target, held by `.github/scripts/go_name_lists.py` (rules 1 and 4); an anchored `-test.run`
 on each part; `bazel-shards plan` spreading the sorted targets across the unit's three legs;
 and ci-ok reads the legs through ci.yaml's caller.
