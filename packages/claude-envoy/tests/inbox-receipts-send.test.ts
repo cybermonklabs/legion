@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test"
 import { once } from "node:events"
-import { open, rm, stat, writeFile } from "node:fs/promises"
+import { mkdir, open, rm, stat, writeFile } from "node:fs/promises"
 import { createServer, type Server, type Socket } from "node:net"
-import { basename, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { actOnAttempt, resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
@@ -15,6 +15,7 @@ import {
   type RowSyncFiles,
 } from "../src/claude-transcript"
 import { startChannelSession } from "../src/envoy-channel-server"
+import { inboxUserUUID } from "../src/inbox-uuid"
 import { createInboxNotifier, INBOX_CAPABILITIES, type InboxHold } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
@@ -82,8 +83,14 @@ interface Line {
  *  take, undefined for a refusal that carries no code), once `answered` settles where it is given,
  *  and keeping each receipts connection. `answerWith` changes the answer of the lines after it, and
  *  when they are answered. A stop line is answered stopped, and names the Send only while the
- *  bridge answers its line `withdrawn`. */
-async function bridge(path: string, code: string | undefined, answered?: Promise<void>) {
+ *  bridge answers its line `withdrawn`. A card of an attempt, a line that names its rows and no
+ *  message, is taken, or refused with `cardCode` where that is given. */
+async function bridge(
+  path: string,
+  code: string | undefined,
+  answered?: Promise<void>,
+  cardCode?: string,
+) {
   let answering = code
   let gate = answered
   let takes = 0
@@ -122,13 +129,17 @@ async function bridge(path: string, code: string | undefined, answered?: Promise
           )
         }
         if (line.kind !== undefined) continue
-        const take = line.message === undefined || answering === "ok"
+        const cardRefused =
+          cardCode !== undefined && line.message === undefined && line.legacy_uuid !== undefined
+        const take = !cardRefused && (line.message === undefined || answering === "ok")
         if (take && line.message !== undefined) takes += 1
         const answer = take
           ? { ok: true }
-          : answering === undefined
-            ? { ok: false, error: "Claude Code did not take this delivery" }
-            : { ok: false, code: answering }
+          : cardRefused
+            ? { ok: false, code: cardCode }
+            : answering === undefined
+              ? { ok: false, error: "Claude Code did not take this delivery" }
+              : { ok: false, code: answering }
         const text = `${JSON.stringify({ id: line.id, ...answer })}\n`
         if (line.message === undefined || gate === undefined) socket.write(text)
         else void gate.then(() => socket.write(text))
@@ -156,6 +167,9 @@ async function bridge(path: string, code: string | undefined, answered?: Promise
     sends: () => lines.filter((line) => line.message === MESSAGE),
     /** The lines of the relay's failure notice, which name no Dispatch message. */
     notices: () => lines.filter((line) => line.content?.includes("message not shown")),
+    /** The cards of an attempt the bridge got: lines that name its rows and no message. */
+    cards: () =>
+      lines.filter((line) => line.message === undefined && line.legacy_uuid !== undefined),
     /** How many lines of the Send the bridge answered taken. */
     takes: () => takes,
     answerWith: (next: string | undefined, after?: Promise<void>) => {
@@ -1378,6 +1392,79 @@ test("a person's Send the bridge refuses with no code counts toward the give-up:
     expect(inbox.notices()).toHaveLength(1)
     expect(inbox.notices()[0]?.content).toContain(`evt-${MESSAGE}-1`)
     expect(inbox.takes()).toBe(0)
+  } finally {
+    await session.close()
+  }
+})
+
+// A person's Send that a guarded bridge holds back legacy_unknown comes back unresolved, and the
+// relay gives its frame up at its third delivery. That frame's summary is the Send's own words, so
+// its give-up notice never carries them into the session: where the transcript holds a row of the
+// Send, under its message's tag as an earlier release wrote it, the session has the Send, so no
+// notice is written and the frame is settled as shown; where it holds none, the notice names the
+// Send's message and attempt and not its words, and recovery still posts the cannot-tell reply that
+// Dispatch shows as not yet known. No line but the Send's own carries the frame's words or the body
+// Dispatch stored.
+for (const transcript of ["holds the Send's row", "holds no row of the Send"] as const) {
+  test(`the give-up of a Send the bridge held back legacy_unknown writes none of its words into the session where the transcript ${transcript}`, async () => {
+    const directory = scratch()
+    const inbox = await bridge(join(directory, "inbox.sock"), "legacy_unknown")
+    const held = transcript === "holds the Send's row"
+    const session = await pane(directory, new Set(held ? [inboxUserUUID(MESSAGE)] : []))
+    try {
+      expect(await session.deliver(1)).toBe("nak")
+      expect(await session.deliver(2)).toBe("nak")
+      expect(await session.deliver(3)).toBe("done")
+      expect(inbox.sends()).toHaveLength(1)
+      expect(
+        inbox.lines.filter(
+          (line) => line.message !== MESSAGE && /frame words|stored words/.test(line.content ?? ""),
+        ),
+      ).toEqual([])
+      if (held) {
+        expect(inbox.notices()).toEqual([])
+        expect(await session.deliver(4)).toBe("done")
+        expect(inbox.notices()).toEqual([])
+      } else {
+        expect(inbox.notices()).toHaveLength(1)
+        expect(inbox.notices()[0]?.content).toContain(MESSAGE)
+        await session.router().recover()
+        expect(session.replies).toContainEqual(CANNOT_TELL)
+      }
+    } finally {
+      await session.close()
+    }
+  })
+}
+
+// The same give-up where the Send comes as its card: this session's record holds the attempt
+// handled with no reservation, as a turn file an earlier release wrote does, so the frame is a card
+// of the attempt, which the bridge holds back legacy_unknown, as it does a card whose row no read
+// finds. The card's notice is the Send's frame's, and names the Send without its words.
+test("the give-up of a card of a Send the bridge held back legacy_unknown writes none of the Send's words into the session", async () => {
+  const directory = scratch()
+  const file = userTurnStateFile(directory, SESSION)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    JSON.stringify({ handled: [KEY], receipt_states: [], commands: [], rows: [] }),
+  )
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok", undefined, "legacy_unknown")
+  const session = await pane(directory, new Set<string>())
+  try {
+    expect(await session.deliver(1)).toBe("nak")
+    expect(await session.deliver(2)).toBe("nak")
+    expect(await session.deliver(3)).toBe("done")
+    expect(inbox.cards()).not.toEqual([])
+    expect(inbox.sends()).toEqual([])
+    expect(inbox.notices()).toHaveLength(1)
+    expect(inbox.notices()[0]?.content).toContain(MESSAGE)
+    expect(
+      inbox.lines.filter(
+        (line) =>
+          line.legacy_uuid === undefined && /frame words|stored words/.test(line.content ?? ""),
+      ),
+    ).toEqual([])
   } finally {
     await session.close()
   }
