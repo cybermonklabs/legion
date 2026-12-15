@@ -93,24 +93,49 @@ the 1 MiB limit without opening it.
 
 ## Deleting a document
 
-**Delete** removes a document of an open issue that is still untouched: made by typing a title,
-never written in, and with nothing pointing at it or linking to it. The removal is permanent:
-Dispatch keeps no copy of the document, the issue's history records that it was removed, and its
-name is free for a new document. This Dispatch does not restore documents yet.
+**Delete** is in the header of each document of an issue, and on the document's row in the
+issue's Artifacts tab. The issue's spec, a document that plays a role, such as `plan.md`, and a
+project's document cannot be deleted, so they show no **Delete**. On a closed issue, **Delete**
+says that the issue must be reopened first.
 
-Dispatch refuses the delete of any other document with `409 ARTIFACT_NOT_UNTOUCHED`, and says
-why: the document holds writing or a later version, an edit not yet saved, or a comment, ask,
-review, approval request, check result, read mark or link. The issue's spec, a document that plays
-a role, such as `plan.md`, and a file or an image are refused the same way. A project's document is
-refused `400 ARTIFACT_PROJECT_DOCUMENT`, and a closed issue's document `409 ISSUE_CLOSED`.
+**Delete** asks `Delete <name>?` with the document's name, and says that the removal is permanent:
+Dispatch keeps no copy of the document, and nothing brings it back. **Cancel** keeps the document.
 
-Only a person removes a document. An agent's `dispatch artifact-delete` is refused
-`403 OAUTH_SCOPE_REQUIRED`, and `dispatch artifact-restore` is refused `409 RESTORE_NOT_AVAILABLE`.
+Dispatch removes only a document of an open issue that is still untouched: made by typing a title,
+never written in, and with nothing pointing at it or linking to it. A removed document leaves the
+Artifacts tab and search, the issue's history records that it was removed, and its name is free
+for a new upload. Every other delete is refused with a sentence that says why, shown in the
+dialog: `409 ARTIFACT_NOT_UNTOUCHED` for a document that holds writing or a later version, an edit
+not yet saved, or a comment, ask, review, approval request, check result, read mark or link, and
+for the issue's spec, a document that plays a role and a file or an image; `400
+ARTIFACT_PROJECT_DOCUMENT` for a project's document; `409 ISSUE_CLOSED` for a closed issue's
+document. This Dispatch does not restore documents: a restore is refused with
+`409 RESTORE_NOT_AVAILABLE`.
 
-A database that an earlier build of Dispatch served can hold a document that build marked deleted.
-Dispatch refuses a read or a write of such a document, and an upload under its name, with
-`410 ARTIFACT_DELETED`, which names who deleted it and when. Its comments, asks, reviews, check
-results and references still read.
+A document an earlier Dispatch marked deleted stays deleted. Its page reads **Deleted by** who
+deleted it **at** the time, and says that this Dispatch does not restore documents yet. Dispatch
+refuses a read or a write of such a document, and an upload under its name, with
+`410 ARTIFACT_DELETED`. Its comments, asks, reviews, check results and references still read.
+
+Only a person removes a document: an agent's `dispatch artifact-delete` is refused
+`403 OAUTH_SCOPE_REQUIRED`.
+
+## Edits that could not be sent
+
+Your browser keeps each edit you type in a document until Dispatch has stored it, so a reload or
+a lost connection loses nothing. Some kept edits can no longer be sent: the document was removed
+or deleted, or the edit was typed against a version of the document that was rebuilt since. Your
+browser keeps those too, until you discard them.
+
+While your browser keeps such edits, the Inbox shows **Unsent edits that could not be sent**. It
+lists each document they belong to; a document that was removed reads **A removed document** when
+the edits do not name it. Each entry shows when the edits were saved and their text as
+**Position unknown**, with **Copy text** and **Discard**. **Discard** removes that entry alone,
+and is the only way an entry goes. Signing in or out removes none. A document whose page you have
+open shows the same line beside its connection.
+
+Edits saved while you were signed in show only to you. Edits saved by an older version of
+Dispatch name no person, so they show to whoever signs in on that browser.
 
 ## Comments in the margin
 

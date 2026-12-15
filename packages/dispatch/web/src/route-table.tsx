@@ -33,6 +33,8 @@ type RouteComponent = ComponentType<{ route: RouteEntry }> | FunctionComponent;
  */
 export const ROUTE_LOADERS = {
   answers: () => import("./features/answers/AnswersPage").then((module) => module.AnswersPage),
+  "unsent-edits": () =>
+    import("./features/kept-edits/KeptEditsPage").then((module) => module.KeptEditsPage),
   agents: () => import("./features/agents/AgentsPage").then((module) => module.AgentsPage),
   broadcasts: () =>
     import("./features/agents/BroadcastsPage").then((module) => module.BroadcastsPage),

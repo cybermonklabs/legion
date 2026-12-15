@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  Dispatch's pages delete no edit a browser saved of a document. A page keeps every saved edit
+  whose document is gone (its by-id text read answers `404 ARTIFACT_TEXT_NOT_FOUND`, or
+  `404 ARTIFACT_NOT_FOUND` from a server of an earlier build) or deleted (`410 ARTIFACT_DELETED`),
+  every edit saved before the document's last delete, and every edit that no longer fits the
+  document after a rebuild, and sends none of them. A read-only page drops no saved edit. The Inbox
+  shows **Unsent edits that could not be sent**, which lists each such document by its id and shows
+  each edit's text as **Position unknown**, with **Copy text** and **Discard**; **Discard** is the
+  only way an edit goes, and signing in or out removes none. A document's page shows the same line
+  beside its connection, and where its document is gone it shows the edits in its place.
+  A page saves its edits under a key a page of `legion-envoy-v36.7.0` never reads, in the same
+  browser store, and reads both: such a page's 404 or restore deletes none of them. An edit that no
+  longer fits, saved by such a page, moves to the new key as the page marks it. Each saved edit
+  records the signed-in login and shows only to that login; an edit an earlier build saved names
+  none and shows to whoever signs in.
+  The page offers **Delete** only on an issue's documents, refuses it on a closed issue, says in
+  its dialog that the removal is permanent, and offers no **Restore**: a deleted document's page
+  says that this Dispatch does not restore documents yet.
+time: 2026-12-15T06:48:25.000000000Z
+custom:
+    Issue: INFRA-9171

@@ -17,6 +17,12 @@ The Dispatch server serves the app's build, `web/dist` (`packages/envoy/ARCHITEC
 
 - A document's live edits go through the Dispatch server's collaborative room, over the Hocuspocus provider.
 
+- The edits a browser saved of a document and cannot send are kept until the person discards them: no page deletes such a row.
+  A row is kept when its document is gone (the by-id text read answers `404 ARTIFACT_TEXT_NOT_FOUND`, or `404 ARTIFACT_NOT_FOUND` from a server of a build before that code) or deleted (`410 ARTIFACT_DELETED`), when it was stamped below the document's count of deletes, and when it parks on a writable restore.
+  `features/kept-edits/` shows them, by artifact id, at `/unsent-edits`, which the Inbox's line, a document's connection dot and a document address's not-found branch open.
+  Each row records the signed-in login and shows only to it; a row with no login, as an older build's tab writes, shows to whoever is signed in.
+  The Inbox's line reads the store through `@legion/proof-editor/pending-store`, which loads no Yjs.
+
 ## Modules (paths under `web/src/`)
 
 - Requests go through `api/client.ts`; every content write, through the store in `features/writes/`.

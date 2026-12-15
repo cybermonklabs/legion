@@ -632,12 +632,13 @@ const MOUNTS: readonly Mount[] = [
     name: "ConnectionDot, each state and a pending notice",
     node: () => (
       <>
-        <ConnectionDot connection="connected" pending={undefined} />
-        <ConnectionDot connection="connecting" pending={undefined} />
-        <ConnectionDot connection="failed" pending={undefined} />
+        <ConnectionDot artifactId="artifact-1" connection="connected" pending={undefined} />
+        <ConnectionDot artifactId="artifact-1" connection="connecting" pending={undefined} />
+        <ConnectionDot artifactId="artifact-1" connection="failed" pending={undefined} />
         <ConnectionDot
+          artifactId="artifact-1"
           connection="offline"
-          pending={{ count: 2, readOnly: false, rebuiltAt: undefined, stored: true }}
+          pending={{ count: 2, kept: 0, readOnly: false, stored: true }}
         />
       </>
     ),
