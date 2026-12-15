@@ -51,7 +51,12 @@ import type {
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { useE2EDrawnValue } from "../../lib/e2e-delay";
-import { InboxOpenBylineContext } from "../../lib/inbox-open-paint";
+import {
+  InboxOpenBylineContext,
+  type InboxOpenBylines,
+  useInboxOpenByline,
+} from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import {
   badgePrimary,
   quoteAccentBorder,
@@ -83,6 +88,7 @@ import {
   type AgentRow,
   registeredAgent,
   useAgentStates,
+  useRegistrySettled,
 } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -106,8 +112,8 @@ import {
   inboxAgentQuery,
   inboxCommentQuery,
   inboxMessageQuery,
-  inboxOpenBylines,
   useInboxAskRead,
+  useInboxOpenBylines,
   useInboxOpenRead,
   useInboxOpenResult,
 } from "./inbox-open-timing";
@@ -222,8 +228,8 @@ function ThreadTurns({
   threadOn,
   unread,
 }: {
-  /** The selector of the open's result the turns' bylines take part in (`inboxOpenBylines`). */
-  bylines: string | undefined;
+  /** The open the turns' bylines take part in (`useInboxOpenBylines`). */
+  bylines: InboxOpenBylines | undefined;
   composer: ReactNode;
   /** When the answer the turns come from was read, so a later answer is drawn whole at once
    *  (`useStagedReplies`). */
@@ -448,7 +454,7 @@ function QuotableReplyThread({
   sending,
   thread,
 }: {
-  bylines: string | undefined;
+  bylines: InboxOpenBylines | undefined;
   composer: ReactNode;
   dataAt: number;
   markNewest: DwellRef;
@@ -517,7 +523,7 @@ function CommentThreadBody({
   );
   const issueKey = owner?.kind === "issue" ? owner.issueKey : undefined;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
-  const bylines = inboxOpenBylines(timing.open, thread.thread_id);
+  const bylines = useInboxOpenBylines(timing.open, thread.thread_id);
   useInboxOpenResult(timing.open, comments.data, thread.thread_id);
   // A document owner waits on this thread's content before it builds its document, but for a read
   // still out past the open's target, which has nothing drawn for the build to delay; a read given
@@ -634,7 +640,7 @@ function MessageThreadBody({
   const options = inboxMessageQuery(issueKey, thread.thread_id);
   const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.issueMessage);
   const messages = useQuery(inboxMessageQuery(issueKey, thread.thread_id, timing.read));
-  const bylines = inboxOpenBylines(timing.open, thread.thread_id);
+  const bylines = useInboxOpenBylines(timing.open, thread.thread_id);
   useInboxOpenResult(timing.open, messages.data, thread.thread_id);
   if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (messages.isError) {
@@ -721,6 +727,7 @@ function AskThreadBody({
         : { artifact: artifactId }
   );
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
+  const bylines = useInboxOpenBylines(open, thread.thread_id);
   useInboxOpenResult(
     open,
     read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
@@ -732,7 +739,7 @@ function AskThreadBody({
   }
   return (
     <div className="mt-2" data-inbox-thread={thread.thread_id} ref={markNewest}>
-      <InboxOpenBylineContext value={inboxOpenBylines(open, thread.thread_id)}>
+      <InboxOpenBylineContext value={bylines}>
         {/* Keyed by the ask: the column draws this body for one ask's thread after another, and
             the card holds the writes it made - an upload, an unfollow, an unsubscribe - each with
             its refusal and its Retry, so the next ask is drawn with a card of its own, never under
@@ -796,7 +803,7 @@ const AgentThreadView = memo(function AgentThreadView({
   read: answered,
   thread,
 }: {
-  bylines: string | undefined;
+  bylines: InboxOpenBylines | undefined;
   dataAt: number;
   live: AgentList<AgentRow>;
   markNewest: DwellRef;
@@ -807,6 +814,15 @@ const AgentThreadView = memo(function AgentThreadView({
   const read = useE2EDrawnValue(answered);
   const sessionId = thread.session.id;
   const agent = registeredAgent(live.agents, sessionId);
+  // The composer is drawn only once the registry has answered for the session, so its place
+  // takes part in the open as a byline does: it holds the open while that answer is out and the
+  // place is in view, and the bodies are drawn again with the composer once it is drawn.
+  const { settled } = useRegistrySettled({ sessions: [sessionId] }, bylines?.waits() === true);
+  const composerPlace = useInboxOpenByline<HTMLDivElement>(
+    bylines,
+    agent === undefined ? "" : "composer",
+    settled
+  );
   const sendKey = threadSendKey(thread.thread_id);
   const hold = useSending(sendKey);
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
@@ -843,8 +859,17 @@ const AgentThreadView = memo(function AgentThreadView({
         <ThreadTurns
           bylines={bylines}
           composer={
-            agent === undefined || read === undefined || newest === undefined ? null : (
-              <div data-inbox-agent-composer="">
+            agent === undefined || read === undefined || newest === undefined ? (
+              composerPlace.naming ? (
+                <div
+                  className="my-0! min-h-px"
+                  data-inbox-agent-composer-place=""
+                  ref={composerPlace.ref}
+                  {...{ [INBOX_OPEN_NAMING_ATTRIBUTE]: "" }}
+                />
+              ) : null
+            ) : (
+              <div data-inbox-agent-composer="" ref={composerPlace.ref}>
                 {noDelivery !== undefined ? (
                   <>
                     <p className={`mt-2 text-xs ${textMutedOnCanvas}`}>Takes no messages</p>
@@ -1036,7 +1061,7 @@ function AgentThreadBody({
     byRoot && !answered
       ? last?.read
       : drawn?.find((candidate) => candidate.message.id === thread.thread_id);
-  const bylines = inboxOpenBylines(timing.open, thread.thread_id);
+  const bylines = useInboxOpenBylines(timing.open, thread.thread_id);
   useInboxOpenResult(
     timing.open,
     messages.isSuccess && read !== undefined ? drawn : undefined,

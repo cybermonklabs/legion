@@ -962,8 +962,8 @@ test("an Inbox open whose registry read fails once completes at its bodies' earl
 
 // The registry titles the session as its write did, so the byline's name stays as drawn; only its
 // state mark changes, the dashed "Running state unknown" turning into the filled "Running". That
-// change is why a session the registry answers for repaints a byline in view: compared by its name
-// alone, this byline would not repaint at all.
+// change is why a session the registry answers for repaints a byline in view, even one whose name
+// stays as drawn.
 test("an Inbox open whose registry repeats the title the byline's write carries completes at the paint of its bodies drawn again, for its state mark alone", async () => {
   const { states } = heldStates([session]);
   const opened = openThread(stampedThread, new QueryClient(NO_RETRY));
@@ -996,6 +996,231 @@ test("an Inbox open whose only byline the registry has not settled is out of vie
       "dispatch.inbox.open",
       expect.objectContaining({ duration_ms: 60, render_source: "element" })
     );
+  } finally {
+    opened.restore();
+  }
+});
+
+// Once the open has marked, a byline holds and repaints nothing: one drawn afterwards carries no
+// mark of waiting, and one whose session settles afterwards, even in view, reads no layout to ask
+// whether it is, and renews no body.
+test("a byline whose session settles after the open's mark reads no layout, renews nothing and drops its mark of waiting", async () => {
+  const states = Promise.withResolvers<void>();
+  const read = spyOn(api, "listAgentStates")
+    .mockImplementationOnce(async (sessions, roles) => {
+      await states.promise;
+      return statesOf([session])(sessions, roles);
+    })
+    .mockImplementation(() => new Promise(() => {}));
+  restores.push(spyOn(api, "listAgents").mockResolvedValue([session]), read);
+  const client = new QueryClient(NO_RETRY);
+  const opened = openThread(commentThread, client);
+  try {
+    await onRealTurns(() => opened.targets().length > 0, "the thread's paint targets", {
+      each: opened.advance,
+    });
+    opened.bylinesBelowView();
+    opened.paintTargets(160);
+    expect(opened.paint.mark).toHaveBeenCalledWith(
+      "dispatch.inbox.open",
+      expect.objectContaining({ duration_ms: 60, render_source: "element" })
+    );
+    const earlier = opened.targets();
+    const byline = opened.byline();
+    if (byline === null) throw new Error("the reply drew no byline");
+    const layout = jest.fn(() => new DOMRect(0, 0, 200, 16));
+    byline.getBoundingClientRect = layout;
+    await act(async () => states.resolve());
+    await onRealTurns(
+      () => opened.turn()?.textContent?.includes("Planner") === true,
+      "the byline titled",
+      { each: opened.advance }
+    );
+    await act(async () => {});
+    expect(layout).not.toHaveBeenCalled();
+    expect(opened.naming()).toBeNull();
+    expect(opened.targets().every((target) => earlier.includes(target))).toBe(true);
+    await act(async () => {
+      client.setQueryData<CommentRead>(["comment", "comment-1"], (thread) =>
+        thread === undefined
+          ? thread
+          : {
+              ...thread,
+              replies: [
+                ...(thread.replies ?? []),
+                comment("comment-3", "Reviewed it.", {
+                  author: { id: "reviewer", kind: "session" },
+                  created_at: "2026-10-12T02:00:00Z",
+                  reply_to: "comment-1",
+                }),
+              ],
+            }
+      );
+    });
+    await onRealTurns(
+      () => document.querySelector('[data-inbox-thread-turn="comment-3"]') !== null,
+      "the reply that landed after the mark",
+      { each: opened.advance }
+    );
+    expect(
+      document
+        .querySelector('[data-inbox-thread-turn="comment-3"] [data-agent-name]')
+        ?.getAttribute("data-agent-state")
+    ).toBe("unknown");
+    expect(opened.naming()).toBeNull();
+  } finally {
+    opened.restore();
+  }
+});
+
+// A first failed attempt settles the byline for the open. A reply by another session then lands,
+// which puts a new chunk of names in the page's set: its read starts with no failed attempt, and
+// the byline settled on the old chunk stays settled - the open does not wait for its session again.
+test("an Inbox open whose byline settled on a failed attempt stays settled when its session's chunk is read again", async () => {
+  const read = spyOn(api, "listAgentStates")
+    .mockImplementationOnce(async () => {
+      throw new ApiError(
+        503,
+        { code: "ENVOY_REFILLING", error: "The agent list is refilling" },
+        5_000
+      );
+    })
+    .mockImplementation(() => new Promise(() => {}));
+  restores.push(spyOn(api, "listAgents").mockResolvedValue([session]), read);
+  const client = appQueryClient();
+  const opened = openThread(commentThread, client);
+  const naming = (turn: string) =>
+    document
+      .querySelector(`[data-inbox-thread-turn="${turn}"] [data-agent-name]`)
+      ?.hasAttribute(INBOX_OPEN_NAMING_ATTRIBUTE);
+  try {
+    await onRealTurns(
+      () =>
+        client
+          .getQueryCache()
+          .findAll({ queryKey: ["agent-states"] })
+          .some((query) => query.state.fetchFailureCount > 0),
+      "the registry read's first failed attempt",
+      { each: opened.advance }
+    );
+    await act(async () => {});
+    expect(naming("comment-2")).toBe(false);
+    await act(async () => {
+      client.setQueryData<CommentRead>(["comment", "comment-1"], (thread) =>
+        thread === undefined
+          ? thread
+          : {
+              ...thread,
+              replies: [
+                ...(thread.replies ?? []),
+                comment("comment-3", "Reviewed it.", {
+                  author: { id: "reviewer", kind: "session" },
+                  created_at: "2026-10-12T02:00:00Z",
+                  reply_to: "comment-1",
+                }),
+              ],
+            }
+      );
+    });
+    await onRealTurns(() => read.mock.calls.length === 2, "the new chunk's read", {
+      each: opened.advance,
+    });
+    await act(async () => {});
+    expect(naming("comment-3")).toBe(true);
+    expect(naming("comment-2")).toBe(false);
+  } finally {
+    opened.restore();
+  }
+});
+
+/** A second session: one that wrote a thread's root, or whose reply lands once it has drawn. */
+const reviewer: Agent = { ...session, session_id: "reviewer", title: "Reviewer" };
+
+/** `commentThread` with its root written by `reviewer`, so two sessions' bylines are drawn. */
+const twoSessionThread: ThreadCase = {
+  ...commentThread,
+  seed: (client) =>
+    client.setQueryData(["comment", "comment-1"], {
+      comment: comment("comment-1", "The retry budget is too small.", {
+        author: { id: "reviewer", kind: "session" },
+      }),
+      replies: [
+        comment("comment-2", "Raised it.", {
+          author: REPLYING_SESSION,
+          created_at: "2026-10-12T01:00:00Z",
+          reply_to: "comment-1",
+        }),
+      ],
+    }),
+};
+
+// Two bylines in view that one answer settles change in one commit: the result's bodies are
+// walked and drawn again once for both, not once for each.
+test("an Inbox open whose two bylines in view settle in one answer walks its result's bodies once to draw them again", async () => {
+  const { states } = heldStates([session, reviewer]);
+  const opened = openThread(twoSessionThread, new QueryClient(NO_RETRY));
+  try {
+    await onRealTurns(() => opened.targets().length > 0, "the thread's paint targets", {
+      each: opened.advance,
+    });
+    for (const turn of ["comment-1", "comment-2"]) {
+      const byline = document.querySelector(`[data-inbox-thread-turn="${turn}"] [data-agent-name]`);
+      expect(byline?.hasAttribute(INBOX_OPEN_NAMING_ATTRIBUTE)).toBe(true);
+    }
+    const result = document.querySelector('[data-inbox-thread="comment-1"]');
+    if (result === null) throw new Error("the thread drew no result");
+    const walks = spyOn(result, "querySelectorAll");
+    restores.push(walks);
+    const earlier = await opened.paintThenSettle(() => states.resolve());
+    expect(
+      walks.mock.calls.filter(([selector]) => selector === "[data-inbox-open-body]")
+    ).toHaveLength(1);
+    await opened.completesAtBodiesDrawnAgain(earlier);
+    expect(opened.atMark()?.text).toContain("Planner");
+  } finally {
+    opened.restore();
+  }
+});
+
+const agentThread = sessionThreads[3];
+
+// The Agent thread's composer is drawn only once the registry has answered for the session, so
+// its place holds the open while that answer is out and the place is in view, even where no byline
+// of the session is: here every byline is below the window.
+test("an Inbox open of an Agent thread waits, while its composer's place is in view, for the registry to answer for the session, and completes at the paint of its bodies drawn again with the composer", async () => {
+  const { states } = heldStates([session]);
+  const layout = Element.prototype.getBoundingClientRect;
+  restores.push(
+    spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this.matches("[data-inbox-agent-composer], [data-inbox-agent-composer-place]")
+        ? new DOMRect(0, 300, 200, 1)
+        : layout.call(this);
+    })
+  );
+  const opened = openThread(agentThread, new QueryClient(NO_RETRY));
+  try {
+    await onRealTurns(() => opened.targets().length > 0, "the thread's paint targets", {
+      each: opened.advance,
+    });
+    expect(document.querySelector("[data-inbox-agent-composer]")).toBeNull();
+    expect(
+      document
+        .querySelector("[data-inbox-agent-composer-place]")
+        ?.hasAttribute(INBOX_OPEN_NAMING_ATTRIBUTE)
+    ).toBe(true);
+    const earlier = opened.targets();
+    opened.bylinesBelowView();
+    opened.paintTargets(160);
+    expect(opened.paint.mark).not.toHaveBeenCalled();
+    await act(async () => states.resolve());
+    await onRealTurns(
+      () =>
+        opened.naming() === null && document.querySelector("[data-inbox-agent-composer]") !== null,
+      "the composer drawn",
+      { each: opened.advance }
+    );
+    await act(async () => {});
+    await opened.completesAtBodiesDrawnAgain(earlier);
   } finally {
     opened.restore();
   }
@@ -1054,9 +1279,6 @@ test("an Inbox open whose only session wrote a folded reply waits for none, and 
     opened.restore();
   }
 });
-
-/** A second session, the author of a reply that lands once the thread has drawn. */
-const reviewer: Agent = { ...session, session_id: "reviewer", title: "Reviewer" };
 
 // A reply that lands while the open still waits for its paint, by a session the registry has not
 // answered for, draws a byline of its own, and the open waits for it as for any byline in view.
