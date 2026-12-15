@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "notices-lock_lib",
+    srcs = [
+        "lock.go",
+        "main.go",
+        "pins.go",
+        "resolve.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/notices-lock",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "notices-lock",
+    embed = [":notices-lock_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "notices-lock_test",
+    srcs = [
+        "fixtures_test.go",
+        "lock_test.go",
+        "pins_test.go",
+        "resolve_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":notices-lock_lib"],
+)

@@ -1,0 +1,2 @@
+# command: git ls-remote https://github.com/colbymchenry/codegraph.git refs/tags/v1.6.4 'refs/tags/v1.6.4^{}'
+461a5d87a873a4932997cd9a49042ab30e45a675	refs/tags/v1.6.4

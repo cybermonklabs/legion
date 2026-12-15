@@ -1,0 +1,22 @@
+# command: 'apt-cache' '-o' 'Dir::State::lists=/out/listener-runtime.amd64.capture/work.Aobz2iZ3/lists' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'libgssapi-krb5-2=1.20.1-2+deb12u5'
+Package: libgssapi-krb5-2
+Source: krb5
+Version: 1.20.1-2+deb12u5
+Installed-Size: 425
+Maintainer: Sam Hartman <hartmans@debian.org>
+Architecture: amd64
+Depends: libc6 (>= 2.33), libcom-err2 (>= 1.43.9), libk5crypto3 (>= 1.20), libkrb5-3 (= 1.20.1-2+deb12u5), libkrb5support0 (>= 1.15~beta1)
+Suggests: krb5-doc, krb5-user
+Breaks: moonshot-gss-eap (<= 1.0)
+Description: MIT Kerberos runtime libraries - krb5 GSS-API Mechanism
+Description-md5: 2dd7fe357b29d0ba6727171c01f0301c
+Multi-Arch: same
+Homepage: https://web.mit.edu/kerberos/
+Tag: role::shared-lib
+Section: libs
+Priority: optional
+Filename: pool/main/k/krb5/libgssapi-krb5-2_1.20.1-2+deb12u5_amd64.deb
+Size: 135168
+MD5sum: bb2171923ec47d48177a6d8d088bad0a
+SHA256: d8b87aea91b956b416c01a28c44ff6228315ae3b73de40acddac3dc5043607d2
+

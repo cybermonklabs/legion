@@ -1,0 +1,25 @@
+# command: 'apt-cache' '-o' 'Dir::State::lists=/out/listener-runtime.amd64.capture/work.Aobz2iZ3/lists' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'curl=7.88.1-10+deb12u15'
+Package: curl
+Version: 7.88.1-10+deb12u15
+Installed-Size: 489
+Maintainer: Alessandro Ghedini <ghedo@debian.org>
+Architecture: amd64
+Depends: libc6 (>= 2.34), libcurl4 (= 7.88.1-10+deb12u15), zlib1g (>= 1:1.1.4)
+Description: command line tool for transferring data with URL syntax
+Description-md5: f83293d10df083ae6f7bb7d01642913c
+Multi-Arch: foreign
+Homepage: https://curl.se/
+Tag: implemented-in::c, interface::commandline, network::client,
+ protocol::ftp, protocol::gopher, protocol::http, protocol::imap,
+ protocol::ipv6, protocol::kerberos, protocol::ldap, protocol::pop3,
+ protocol::sftp, protocol::smtp, protocol::ssh, protocol::ssl,
+ protocol::telnet, protocol::tftp, role::program, scope::utility,
+ use::downloading, use::synchronizing, use::transmission,
+ works-with::file, works-with::mail
+Section: web
+Priority: optional
+Filename: pool/main/c/curl/curl_7.88.1-10+deb12u15_amd64.deb
+Size: 315764
+MD5sum: 2e321a27de9d997830dd178de4c2c583
+SHA256: 0dd9b6bf7a0bd11af2d68a52ec44c2a223fa7c11f9104c36ce1047e1137d4a8f
+

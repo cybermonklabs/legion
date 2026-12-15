@@ -25,6 +25,11 @@ image build, the Lean build): its command, from its working directory of the che
 tagged no-sandbox, and its data names every file the command reads, which is what
 the tool hashes.
 
+make_variables: Make variables a BUILD file computes from its own package, such as from a glob of
+its files, for a target of another package that names it (a step_test's toolchains, an
+oci_archive's make_variables), whose command then reads $(NAME): a BUILD file cannot glob another
+package's files.
+
 job_steps_test: //.github/ci/jobs:<job>_steps, the files a job's own steps read: the local
 actions it uses, the scripts its steps run and the files those read in turn, each in data.
 job-steps.sh checks each of them: an action parses and names files that exist, a shell script
@@ -335,3 +340,14 @@ def job_steps_test(name, data, deadline = None, **kwargs):
         tags = tags,
         **kwargs
     )
+
+def _make_variables_impl(ctx):
+    return [platform_common.TemplateVariableInfo(ctx.attr.variables)]
+
+make_variables = rule(
+    implementation = _make_variables_impl,
+    attrs = {
+        "variables": attr.string_dict(mandatory = True, doc = "Each Make variable's name and value."),
+    },
+    doc = "Make variables for the targets that name this one in their toolchains.",
+)

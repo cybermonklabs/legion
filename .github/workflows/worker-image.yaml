@@ -170,6 +170,13 @@ jobs:
           fi
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
 
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-writes-claude-envoys-skill-links
+      - name: List Claude Envoy's skills
+        id: skills
+        run: |
+          names=$(find packages/claude-envoy/skills -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | paste -sd , -)
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # why: .github/ci-notes/ci-job-worker-image.md#why-the-builder-skips-its-teardown
@@ -232,6 +239,7 @@ jobs:
             LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ inputs.pi_legion_version }}
             PI_ENVOY_VERSION=${{ inputs.pi_envoy_version }}
+            CLAUDE_ENVOY_SKILLS=${{ steps.skills.outputs.names }}
 
       - name: Record digest
         id: record

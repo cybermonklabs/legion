@@ -1,0 +1,6 @@
+kind: Changed
+body: >-
+  The listener and merge-window images build the Go notices tool from its own locked module graph, scripts/go-licenses, and their release inputs include both of its module files.
+time: 2026-12-15T23:52:30Z
+custom:
+  Issue: worker-image-locks

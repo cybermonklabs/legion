@@ -1,0 +1,6 @@
+kind: Changed
+body: >-
+  Build the worker image's Go notices tool from its own locked module graph, install the image's Debian packages from committed apt locks, check the notices it reads against a committed lock, start its tar stage from the published tar-build image, and write its Claude Envoy skill links from the skill names rather than read them from the checkout.
+time: 2026-12-15T23:52:30Z
+custom:
+  Issue: worker-image-locks
