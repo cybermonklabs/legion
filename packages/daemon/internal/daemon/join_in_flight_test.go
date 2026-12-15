@@ -20,13 +20,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// joinMigrations ends the name of each migration of the release that runs the tester and the
-// reviewer together: the mark of a step that runs together and what a task keeps of the reports of
-// such steps. They are found by their names rather than their numbers, and they are left out by
-// name, not below a number: each stands below migrations the release before holds
-// (20261204085751_cap_prompt among them), so the store of the release before is every other
-// embedded migration (storeBefore).
-var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql"}
+// joinMigrations ends the name of each migration left out of the store the release before leaves,
+// so seedOldDefaultSteps writes the shape that release wrote and st.Migrate upgrades it: the mark
+// of a step that runs together and what a task keeps of the reports of such steps, and the column
+// a retro's run keeps of whether its task reported its attestations. They are found by their names
+// rather than their numbers, and they are left out by name, not below a number. The release before
+// has no run_retros.task_attestations column (record/run_retro.go MarkRunStarted at 53aa800b writes
+// no such field); 20261206214137_task_attestations adds it, defaulting an existing old run to false,
+// so leaving it out lets st.Migrate add it after the seed as a real upgrade does, rather than the
+// seed landing on a column that defaults a new row to true. No kept migration reads these columns.
+var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql"}
 
 // oldDefaultStepsRig is the walk's rig on the store the release before leaves: the two issues
 // that release left on its default steps (inFlightRig's walks, the first in testing and the second
