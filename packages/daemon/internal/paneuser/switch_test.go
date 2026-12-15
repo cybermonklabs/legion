@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -38,23 +40,20 @@ func hosted(t *testing.T, ctx context.Context, host paneuser.Switch, answer func
 }
 
 // runsOn is a helper that runs past any context's end, until the test that started it ends: it
-// reads life (lifeOf) until end-of-file.
-func runsOn(life string) string { return "read -r _ <" + shellprefix.Literal(life) + "\n" }
-
-// holdsItsOutput is a helper that reads its request, as the real one always does first, answers
-// and exits at once, and leaves a process of the pane user's holding its output, whose pid it
-// writes to holderFile, until the test that started it ends.
-func holdsItsOutput(life, holderFile string) string {
-	return "read -r _\necho '{\"kind\":\"done\"}'\nread -r _ <" + shellprefix.Literal(life) + " &\necho $! >" + shellprefix.Literal(holderFile) + "\n"
+// opens life (lifeOf), runs then, and reads life until end-of-file. A pid a test waits for is
+// written in then, once life is open: an open of a FIFO for reading waits for a writer, and none
+// comes once the test binary has died, so a helper that opened it only after that would wait for
+// ever.
+func runsOn(life, then string) string {
+	return "exec 3<" + shellprefix.Literal(life) + "\n" + then + "read -r _ <&3\n"
 }
 
-// pidIn reads the pid a helper wrote to path.
-func pidIn(path string) (int, error) {
-	written, err := os.ReadFile(path)
-	if err != nil {
-		return 0, err
-	}
-	return strconv.Atoi(strings.TrimSpace(string(written)))
+// holdsItsOutput is a helper that reads its request, as the real one always does first, answers
+// and exits at once, and leaves a process of the pane user's holding its output until the test
+// that started it ends. The helper opens life before it starts that process, which reads it, and
+// writes that process's pid to holderFile after (runsOn).
+func holdsItsOutput(life, holderFile string) string {
+	return "read -r _\necho '{\"kind\":\"done\"}'\nexec 3<" + shellprefix.Literal(life) + "\nread -r _ <&3 &\necho $! >" + shellprefix.Literal(holderFile) + "\n"
 }
 
 // Host stops at its context and bounds what it reads: the helper runs as the pane user, so how
@@ -74,7 +73,7 @@ func TestHostStopsAtItsContext(t *testing.T) {
 	t.Run("a helper that runs on past the context's end", func(t *testing.T) {
 		t.Parallel()
 		callerEnded := errors.New("the caller's context ended")
-		host := switchTo(t, runsOn(lifeOf(t)))
+		host := switchTo(t, runsOn(lifeOf(t), ""))
 		ctx, stop := context.WithTimeoutCause(context.Background(), 200*time.Millisecond, callerEnded)
 		defer stop()
 		if err := hosted(t, ctx, host, func([]byte) error { return nil }); !errors.Is(err, callerEnded) {
@@ -89,7 +88,7 @@ func TestHostStopsAtItsContext(t *testing.T) {
 		// daemon's write of it, which is no case this row reads.
 		holderFile := filepath.Join(t.TempDir(), "holder")
 		t.Cleanup(func() {
-			if pid, err := pidIn(holderFile); err == nil {
+			if pid, ok := paneusertest.PIDIn(holderFile); ok {
 				_ = syscall.Kill(pid, syscall.SIGKILL)
 			}
 		})
@@ -99,9 +98,9 @@ func TestHostStopsAtItsContext(t *testing.T) {
 			lines = append(lines, string(line))
 			return nil
 		})
-		pid, pidErr := pidIn(holderFile)
-		if pidErr != nil {
-			t.Fatalf("the holder's pid: %v; the op answered %v", pidErr, err)
+		pid, ok := paneusertest.PIDIn(holderFile)
+		if !ok {
+			t.Fatalf("the holder wrote no pid; the op answered %v", err)
 		}
 		if err != nil {
 			t.Errorf("the op answered %v, want the helper's own answer and no error", err)
@@ -111,6 +110,49 @@ func TestHostStopsAtItsContext(t *testing.T) {
 		}
 		if state, running := paneusertest.Running(pid); !running {
 			t.Errorf("the process holding the helper's output was gone (state %q) when the op answered: the op waited for it", state)
+		}
+	})
+
+	t.Run("a line the helper wrote as it stopped, read once the stop's span has passed", func(t *testing.T) {
+		t.Parallel()
+		// Host reads nothing while its answer function runs, so an answer function that returns
+		// only once the stop's span has passed stands for a daemon stalled as a whole for that
+		// span: the line the helper wrote as it stopped waits in the pipe, and the read finds its
+		// deadline passed. Host sets that deadline before it closes the helper's input, so it has
+		// passed once the row has seen the helper answer its stop and waited the span. The helper
+		// then waits on life until the row has its line, so no exit of the helper's sets a later
+		// deadline before that read.
+		life := lifeOf(t)
+		stopped := filepath.Join(t.TempDir(), "stopped")
+		host := switchTo(t, runsOn(life, "read -r _\n"+
+			"echo '{\"kind\":\"answer\"}'\n"+
+			"read -r _\n"+
+			"echo '{\"kind\":\"stopped\"}'\n"+
+			": >"+shellprefix.Literal(stopped)+"\n"))
+		span := procgroup.StopGraceNow() + procgroup.WaitDelayNow()
+		giveUp := time.Now().Add(testwait.Remaining(t))
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		var lines []string
+		err := hosted(t, ctx, host, func(line []byte) error {
+			lines = append(lines, string(line))
+			switch len(lines) {
+			case 1:
+				stop()
+				if !testwait.Holds(time.Until(giveUp), testwait.Poll, func() bool {
+					_, err := os.Stat(stopped)
+					return err == nil
+				}) {
+					return errors.New("the helper never answered its stop")
+				}
+				time.Sleep(span)
+			case 2:
+				return release(life)
+			}
+			return nil
+		})
+		if want := []string{`{"kind":"answer"}`, `{"kind":"stopped"}`}; !slices.Equal(lines, want) {
+			t.Errorf("the op read the lines %q and answered %v, want %q: a read past the stop's span takes what the pipe held", lines, err, want)
 		}
 	})
 
@@ -215,8 +257,9 @@ func TestHostOneHeldRunsHeldWhileTheHelperRunsAndReleasesItWithOneReply(t *testi
 }
 
 // lifeOf is a FIFO this test binary holds open for writing until t ends or the binary does, by
-// its cleanup or by the kernel's close of a dead process's files: a helper that reads it gets
-// end-of-file then, so a helper that runs on past an op's context still ends with its test.
+// its cleanup or by the kernel's close of a dead process's files: a helper that has it open gets
+// end-of-file then (runsOn), so a helper that runs on past an op's context still ends with its
+// test.
 func lifeOf(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "life")
@@ -233,6 +276,17 @@ func lifeOf(t *testing.T) string {
 	return path
 }
 
+// release writes a line to life, which a helper that reads it takes, and goes on.
+func release(life string) error {
+	writer, err := os.OpenFile(life, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer writer.Close()
+	_, err = writer.WriteString("\n")
+	return err
+}
+
 // helperChildEnv names, for TestAHelperChild, the directory its helpers write their pids to.
 const helperChildEnv = "PANEUSER_HELPER_CHILD_DIR"
 
@@ -245,7 +299,7 @@ func TestAHelperChild(t *testing.T) {
 		t.Skip(helperChildEnv + " is not set: this test is the child of TestAKilledTestBinaryLeavesNoHelper")
 	}
 	life := lifeOf(t)
-	runner := switchTo(t, "echo $$ >"+shellprefix.Literal(filepath.Join(dir, "runner"))+"\n"+runsOn(life))
+	runner := switchTo(t, runsOn(life, "echo $$ >"+shellprefix.Literal(filepath.Join(dir, "runner"))+"\n"))
 	go func() {
 		_ = runner.Host(context.Background(), paneuser.OpSelfTest, nil, func([]byte) error { return nil })
 	}()
@@ -258,9 +312,18 @@ func TestAHelperChild(t *testing.T) {
 // its test timeout end one, leaves none of its helpers running.
 func TestAKilledTestBinaryLeavesNoHelper(t *testing.T) {
 	t.Parallel()
+	// The child's temporary directory, under both names a test reads one by (t.TempDir reads
+	// GOTMPDIR first), is this test's own: the kill leaves the child no cleanup to remove what it
+	// made there.
 	dir := t.TempDir()
 	child := exec.Command(os.Args[0], "-test.run=^TestAHelperChild$", "-test.count=1", "-test.timeout=5m")
-	child.Env = append(os.Environ(), helperChildEnv+"="+dir)
+	child.Env = append(os.Environ(), helperChildEnv+"="+dir, "TMPDIR="+dir, "GOTMPDIR="+dir)
+	said, err := os.Create(filepath.Join(dir, "said"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer said.Close()
+	child.Stdout, child.Stderr = said, said
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -270,15 +333,19 @@ func TestAKilledTestBinaryLeavesNoHelper(t *testing.T) {
 		for _, pid := range pids {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
+		if t.Failed() {
+			output, _ := os.ReadFile(said.Name())
+			t.Logf("the child said:\n%s", output)
+		}
 	})
 	for _, name := range []string{"runner", "holder"} {
-		testwait.Eventually(t, "the child's "+name+" to write its pid", func() bool {
-			pid, err := pidIn(filepath.Join(dir, name))
-			if err == nil {
-				pids[name] = pid
-			}
-			return err == nil
+		pids[name] = testwait.Until(t, "the child's "+name+" to write its pid", func() (int, bool) {
+			return paneusertest.PIDIn(filepath.Join(dir, name))
 		})
+		// A pid of no process reads as ended after the kill too.
+		if state, running := paneusertest.Running(pids[name]); !running {
+			t.Fatalf("the child's %s, pid %d, did not run before the kill (state %q)", name, pids[name], state)
+		}
 	}
 	if err := child.Process.Kill(); err != nil {
 		t.Fatal(err)
