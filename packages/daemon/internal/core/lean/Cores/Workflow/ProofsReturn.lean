@@ -417,6 +417,7 @@ theorem holdsStart_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) 
     | rfl
     | simp only [Id.run_pure, emit_attests, tellEnded_attests]
 
+set_option backward.split false in
 theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     (enter st t mb c reason n).s.attests = st.s.attests := by
   have h := holdsStart_attests st t mb c n
@@ -424,13 +425,13 @@ theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reas
   simp only [Id.run_bind, Id.run_pure]
   generalize holdsStart st t mb c n = r at h ⊢
   obtain ⟨b, st'⟩ := r
-  dsimp only at h ⊢
-  rw [← h]
-  repeat' split
-  all_goals first
-    | rfl
-    | simp only [Id.run_pure, emit_attests, tellEnded_attests, takeMerge_attests, owe_attests,
-        mootOwed_attests]
+  cases b <;> dsimp only [Id.run, pure, bind] at h ⊢
+  · rw [← h]
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    repeat' split
+    all_goals simp only [Id.run, pure, bind, emit_attests, tellEnded_attests, takeMerge_attests, owe_attests,
+      mootOwed_attests]
+  · exact h
 
 /-! ## One pass of the loop that returns the failed inputs -/
 
@@ -973,8 +974,8 @@ theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff
   refine congrArg Id.run (forIn_congr_body _ _ fun id p => ?_)
   by_cases hc : ((p.s.tasks.getD (taskIndex p.s.tasks id).1 default).state != TaskPassed ||
       lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = true
-  · rw [returnInputStep_skipped p _ _ _ _ id hc, if_pos hc]
-  · rw [if_neg hc, returnInputStep_moved p _ _ _ _ id (Bool.of_not_eq_true hc)]
+  · rw [returnInputStep_skipped p _ _ _ _ id hc, ite_eq_left hc]
+  · rw [ite_eq_right hc, returnInputStep_moved p _ _ _ _ id (Bool.of_not_eq_true hc)]
     cases round <;> rfl
 
 theorem waitAttestation_fields (st : Stepping) (ti : Nat) :
@@ -1311,10 +1312,10 @@ theorem tellInputHead_single_no_run (st : Stepping) (input source verdict head i
     tellInputHead st input source verdict head = st := by
   by_cases hp : ((taskOf st.s.tasks id).1.state == TaskPassed ||
       (taskOf st.s.tasks id).1.wait == WaitAttestation) = true
-  · rw [if_pos hp] at hrun
+  · rw [ite_eq_left hp] at hrun
     simp only [tellInputHead, hw, List.forIn_cons, List.forIn_nil, Id.run_bind, Id.run_pure,
       valid, hp, hrun, Bool.not_false, Bool.false_eq_true, eq_self_iff_true, ↓reduceIte]
-  · rw [if_neg hp] at hrun
+  · rw [ite_eq_right hp] at hrun
     simp only [tellInputHead, hw, List.forIn_cons, List.forIn_nil, Id.run_bind, Id.run_pure,
       valid, hp, hrun, Bool.not_false, Bool.false_eq_true, eq_self_iff_true, ↓reduceIte]
 
@@ -1333,10 +1334,10 @@ theorem tellInputHead_single_already_told (st : Stepping) (input source verdict 
     tellInputHead st input source verdict head = st := by
   by_cases hp : ((taskOf st.s.tasks id).1.state == TaskPassed ||
       (taskOf st.s.tasks id).1.wait == WaitAttestation) = true
-  · rw [if_pos hp] at hrun
+  · rw [ite_eq_left hp] at hrun
     simp only [tellInputHead, hw, List.forIn_cons, List.forIn_nil, Id.run_bind, Id.run_pure,
       valid, hp, hrun, told, Bool.not_true, Bool.false_eq_true, eq_self_iff_true, ↓reduceIte]
-  · rw [if_neg hp] at hrun
+  · rw [ite_eq_right hp] at hrun
     simp only [tellInputHead, hw, List.forIn_cons, List.forIn_nil, Id.run_bind, Id.run_pure,
       valid, hp, hrun, told, Bool.not_true, Bool.false_eq_true, eq_self_iff_true, ↓reduceIte]
 
@@ -1366,10 +1367,10 @@ theorem tellInputHead_single_eligible (st : Stepping) (input source verdict head
                     why := inputHeadWords input st.s.issue verdict head source id } }).2 := by
   by_cases hp : ((taskOf st.s.tasks id).1.state == TaskPassed ||
       (taskOf st.s.tasks id).1.wait == WaitAttestation) = true
-  · rw [if_pos hp] at hrun
+  · rw [ite_eq_left hp] at hrun
     simp only [tellInputHead, hw, List.forIn_cons, List.forIn_nil, Id.run_bind, Id.run_pure,
       valid, hp, hrun, fresh, Bool.not_true, Bool.false_eq_true, eq_self_iff_true, ↓reduceIte]
-  · rw [if_neg hp] at hrun
+  · rw [ite_eq_right hp] at hrun
     simp only [tellInputHead, hw, List.forIn_cons, List.forIn_nil, Id.run_bind, Id.run_pure,
       valid, hp, hrun, fresh, Bool.not_true, Bool.false_eq_true, eq_self_iff_true, ↓reduceIte]
 
@@ -1493,5 +1494,23 @@ theorem returnAttested_duplicate_coverage :
 
 /-- info: 'Workflow.returnInputStep_effects' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnInputStep_effects
+
+/-- info: 'Workflow.enter_attests' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms enter_attests
+
+/-- info: 'Workflow.returnAttested_input_trace' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms returnAttested_input_trace
+
+/-- info: 'Workflow.returnInputTrace_chain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms returnInputTrace_chain
+
+/-- info: 'Workflow.oweFailedFrom_none' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms oweFailedFrom_none
+
+/-- info: 'Workflow.oweFailedFrom_last' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms oweFailedFrom_last
+
+/-- info: 'Workflow.oweFailedFrom_last_returned_owe' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms oweFailedFrom_last_returned_owe
 
 end Workflow
