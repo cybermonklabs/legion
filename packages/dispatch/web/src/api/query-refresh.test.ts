@@ -582,9 +582,9 @@ test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch ans
   const client = newClient();
   const github = (queryKey: QueryKey) => servedQuery(client, queryKey, 10, undefined, GITHUB.meta);
   const queries = [
-    github(["github-link", "https://github.com/acme/widgets/pull/7"]),
+    github(["github", "repos/acme/widgets/pulls/7"]),
     github(["github-link-checks", "https://github.com/acme/widgets/pull/7", "abc123"]),
-    github(["github", "/repos/acme/widgets/issues/7"]),
+    github(["github", "repos/acme/widgets/issues/7"]),
     servedQuery(client, ["issues", "project", "CORE"], 10),
   ];
   try {
@@ -592,7 +592,7 @@ test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch ans
     refreshQueries(client);
     await advance(1_100);
     expect(queries.map((query) => query.starts.length)).toEqual([1, 1, 1, 2]);
-    for (const key of ["github-link", "github-link-checks", "github"]) {
+    for (const key of ["github-link-checks", "github"]) {
       expect(
         client.getQueryCache().find({ exact: false, queryKey: [key] })?.state.isInvalidated
       ).toBe(false);

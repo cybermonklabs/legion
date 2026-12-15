@@ -158,26 +158,29 @@ async function workflowRunsAt(
 }
 
 /** The checks' verdict as GitHub answers it, read whole. */
-async function checksFromGitHub(repositoryPath: string, headSHA: string): Promise<ChecksVerdict> {
-  // Check runs first: a workflow run exists before its check runs, so every suite in the
-  // check-run list is in the workflow-run list read after it.
+async function checksFromGitHub(
+  repositoryPath: string,
+  headSHA: string,
+  knownWorkflows?: ReadonlyMap<number, WorkflowRun>
+): Promise<ChecksVerdict> {
   const checkRuns = await readEveryPage<CheckRun>(
     `${repositoryPath}/commits/${headSHA}/check-runs`,
     "check_runs"
   );
-  return verdictOf(newestCheckRuns(checkRuns, await workflowRunsAt(repositoryPath, headSHA)));
+  // A suite's workflow name and event do not change. Fetch the list after the
+  // checks only if the earlier lookup did not cover all their suites.
+  const workflows =
+    knownWorkflows &&
+    checkRuns.every((run) => !run.check_suite || knownWorkflows.has(run.check_suite.id))
+      ? knownWorkflows
+      : await workflowRunsAt(repositoryPath, headSHA);
+  return verdictOf(newestCheckRuns(checkRuns, workflows));
 }
 
 /**
- * The checks' verdict from Dispatch's copy of the head's CI evidence, or `undefined` where the
- * copy cannot give the verdict GitHub would. It gives one only for a head whose newest revision a
- * whole read of GitHub made (`complete`) and at which every check had finished (`settled`): the
- * copy proves no pass short of both, and while a check runs, the copy can trail GitHub. It gives
- * none either where a check it counts is unresolved, where it counts no check, or where the
- * verdict is still pending. Its runs are keyed as GitHub's are, each suite's workflow run standing
- * as the event the copy holds of it. The copy holds no workflow's name, so where one check name of
- * one evaluated event is in two suites (`workflowNamesSplitNone`), the names come from GitHub's
- * workflow runs at the head, and only those are read of GitHub.
+ * Only a complete, settled revision can decide a verdict. The copy has workflow
+ * events but no workflow names. When names could split a group, look them up
+ * once and keep them for the fallback if a check is unresolved or pending.
  */
 async function checksFromCopy(
   head: CiHeadV2,
@@ -202,17 +205,15 @@ async function checksFromCopy(
       events.set(check.check_suite_id, { event: check.workflow_event });
     }
   }
-  const counted = newestCheckRuns(
-    checkRuns,
-    workflowNamesSplitNone(checkRuns, events)
-      ? events
-      : await workflowRunsAt(repositoryPath, headSHA)
-  );
-  if (counted.length === 0 || counted.some(({ unresolved }) => unresolved === true)) {
-    return undefined;
+  const workflows = workflowNamesSplitNone(checkRuns, events)
+    ? undefined
+    : await workflowRunsAt(repositoryPath, headSHA);
+  const counted = newestCheckRuns(checkRuns, workflows ?? events);
+  if (counted.length > 0 && !counted.some(({ unresolved }) => unresolved === true)) {
+    const verdict = verdictOf(counted);
+    if (verdict !== "pending") return verdict;
   }
-  const verdict = verdictOf(counted);
-  return verdict === "pending" ? undefined : verdict;
+  return checksFromGitHub(repositoryPath, headSHA, workflows);
 }
 
 /** A commit as Dispatch's copy of the CI evidence keys a head: its whole SHA, in lower case. The
