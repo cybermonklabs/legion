@@ -310,11 +310,11 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	proxy := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		record := runtimeHTTP{At: time.Now().UTC(), Method: r.Method, URL: r.URL.RequestURI(), Bearer: r.Header.Get("Authorization"), Body: string(body)}
-		defer func() { h.workerRecorder.add(record) }()
 		request, err := http.NewRequestWithContext(r.Context(), r.Method, "http://"+address+r.URL.RequestURI(), bytes.NewReader(body))
 		if err != nil {
 			t.Error(err)
 			record.Status, record.Answer = 500, err.Error()+"\n"
+			h.workerRecorder.add(record)
 			http.Error(w, err.Error(), 500)
 			return
 		}
@@ -322,12 +322,14 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
 			record.Status, record.Answer = http.StatusBadGateway, err.Error()+"\n"
+			h.workerRecorder.add(record)
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
 		defer func() { _ = response.Body.Close() }()
 		answer, _ := io.ReadAll(response.Body)
 		record.Status, record.Answer = response.StatusCode, string(answer)
+		h.workerRecorder.add(record)
 		for key, values := range response.Header {
 			for _, value := range values {
 				w.Header().Add(key, value)
@@ -1116,21 +1118,24 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 	return 200, b
 }
 
-// overlayFlags builds deliberately broken real processes without editing a shared checkout.
-// Each replacement is unique and must match the current source exactly.
+// overlayFlags adds test-only instrumentation and deliberately broken controls without editing
+// a shared checkout. Each replacement is unique and must match the current source exactly.
 func (h *mergeBotRuntime) overlayFlags(component string) []string {
-	if *mergeBotRuntimeControl == "" {
-		return nil
+	var mutations []runtimeMutation
+	if component == "server" && h.mode == "print" && strings.HasPrefix(h.scenario.Name, "inactive-") {
+		mutations = append(mutations, runtimeMutation{runtimeBot + "bot.go", "b.Step(ctx)", "b.Step(ctx)\n\t\tslog.Info(\"runtime inactive bot step completed\")"})
 	}
-	control, ok := runtimeControls[*mergeBotRuntimeControl]
-	if !ok {
-		h.t.Fatalf("unknown -control %q", *mergeBotRuntimeControl)
-	}
-	if control.Component != component {
-		return nil
+	if *mergeBotRuntimeControl != "" {
+		control, ok := runtimeControls[*mergeBotRuntimeControl]
+		if !ok {
+			h.t.Fatalf("unknown -control %q", *mergeBotRuntimeControl)
+		}
+		if control.Component == component {
+			mutations = append(mutations, control.Mutations...)
+		}
 	}
 	replacements := map[string]string{}
-	for i, m := range control.Mutations {
+	for i, m := range mutations {
 		path := filepath.Join(h.root, m.File)
 		var b []byte
 		var err error

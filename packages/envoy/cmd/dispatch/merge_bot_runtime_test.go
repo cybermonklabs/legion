@@ -69,6 +69,7 @@ var runtimeControls = map[string]runtimeControl{
 	"inactive-check":              runtimeInactiveFault("check", false),
 	"inactive-push":               runtimeInactiveFault("push", false),
 	"inactive-ci":                 runtimeInactiveFault("ci", false),
+	"inactive-held-step":          {"inactive", "", "server", []runtimeMutation{{runtimeBot + "bot.go", "inserted, err := b.Store.RecordGroup(ctx, group)", "inserted, err := b.Store.RecordGroup(ctx, group)\n\tif err == nil && inserted && len(group.Members) == 3 { slog.Info(\"runtime held after group record\"); <-ctx.Done() }"}}},
 	"exact-hides-prefix":          {"tree", "two-candidates", "server", []runtimeMutation{{runtimeBot + "tree_check.go", `if c.Verdict != TreeTestedTree && hasPrefix {`, `if c.Verdict != TreeTestedTree && hasPrefix && !hasExact {`}}},
 	// The workflow at the head stops declaring an input the bot sends: GitHub refuses that
 	// dispatch (review finding N2's class), so the stand-in must too.
@@ -583,14 +584,19 @@ func runtimeInactive(t *testing.T) {
 					group, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), runtimeRepo)
 					return readWith(fmt.Sprintf("%+v %v", group, err), h.process.Output), err == nil && found && len(group.Members) == 3
 				})
-				// The step that recorded the group goes on to its outcome and staging parts, where a
-				// dispatch-mode writer would act. The bot's steps run one at a time, and its ticker
-				// starts another within mergebot.StepInterval, which needs that step finished, so
-				// writes are counted only after the step interval and a margin have passed.
-				recorded := time.Now()
-				testwait.Until(t, "one bot step interval after the group record", func() (time.Duration, bool) {
-					waited := time.Since(recorded)
-					return waited, waited >= mergebot.StepInterval+5*time.Second
+				if *mergeBotRuntimeControl == "inactive-held-step" {
+					testwait.Until(t, "the recorded group to remain in a held step", func() (string, bool) {
+						out := h.process.Output.String()
+						return out, strings.Contains(out, "runtime held after group record")
+					})
+					t.Log("runtime held after group record")
+				}
+				// A later step-completion signal proves the group-recording step has returned,
+				// including its outcome and staging work, before writes are counted.
+				completed := strings.Count(h.process.Output.String(), "runtime inactive bot step completed")
+				testwait.Until(t, "a bot step to complete after the group record", func() (withOutput[int], bool) {
+					n := strings.Count(h.process.Output.String(), "runtime inactive bot step completed")
+					return readWith(n, h.process.Output), n > completed
 				})
 			}
 			if *mergeBotRuntimeControl == "inactive-journalled-enqueue" {
