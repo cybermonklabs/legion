@@ -484,6 +484,25 @@ function titlesShown(
   });
 }
 
+/** What `item`'s reply or preview, `drawn`, reads as, for a poll that compares every row at once.
+ *  A row whose id draws nothing reads as `null` throughout, which no row's expectation equals, so
+ *  a missing reading fails rather than passing as a row with no references. */
+function rowReading(
+  item: Case,
+  drawn: DrawnReferences | undefined,
+  titles: ReadonlyMap<string, string | NamedIssue>
+) {
+  if (drawn === undefined) {
+    return { links: null, row: rowName(item), titles: null, unlinked: null };
+  }
+  return {
+    links: drawn.links,
+    row: rowName(item),
+    titles: titlesShown(drawn.shown, titles),
+    unlinked: drawn.unlinked,
+  };
+}
+
 /** The questions `item`'s links to a question this world made read as, in the row's order. */
 function titlesOf(item: Case, titles: ReadonlyMap<string, string | NamedIssue>): string[] {
   return item.links.flatMap((link) => {
@@ -599,34 +618,30 @@ test("a margin thread's replies link each reference the shared table links and n
     // reader finds exactly the row's references; each whose target this world holds is a link,
     // and each it does not hold is its writer's words (R8), which `reference-naming.e2e.ts` holds
     // on its own rows. It is polled, since a reference is drawn before its target's title
-    // reaches it. Each row is read from the reply of its own id; the count above holds the thread
-    // to those replies alone.
-    const expected = cases.map((item) => ({
-      links: [...item.links],
-      row: rowName(item),
-      titles: titlesOf(item, titles),
-      unlinked: 0,
-    }));
+    // reaches it. Each row is read from the reply of its own id, and the ids drawn must be the
+    // ids written, each once: a reply drawn twice, one of another id or one missing fails.
+    const expected = {
+      ids: cases.map(replyId).sort(),
+      rows: cases.map((item) => ({
+        links: [...item.links],
+        row: rowName(item),
+        titles: titlesOf(item, titles),
+        unlinked: 0,
+      })),
+    };
     await expect
       .poll(
         async () => {
-          const drawn = new Map<string, DrawnReferences>();
-          for (const one of await drawnReferences(replies, {
+          const drawn = await drawnReferences(replies, {
             idAttribute: REPLY_ID,
             references: FOUND_REFERENCE,
             scope: RENDERED_BODY,
-          })) {
-            if (one.id !== null && !drawn.has(one.id)) drawn.set(one.id, one);
-          }
-          return cases.map((item) => {
-            const one = drawn.get(replyId(item));
-            return {
-              links: one?.links ?? [],
-              row: rowName(item),
-              titles: titlesShown(one?.shown ?? [], titles),
-              unlinked: one?.unlinked ?? 0,
-            };
           });
+          const byId = new Map(drawn.map((one) => [one.id, one]));
+          return {
+            ids: drawn.map((one) => one.id).sort(),
+            rows: cases.map((item) => rowReading(item, byId.get(replyId(item)), titles)),
+          };
         },
         {
           message:
@@ -741,36 +756,33 @@ test("the one-line preview shows each reference the shared table links as its ta
     await expect(rows).toHaveCount(asks.size);
     // Every preview read in one pass and compared at once, so a row that differs is named in the
     // comparison beside every row that holds. An ask's preview is the first one in its row, as
-    // `answeredQuestionPreview` reads it, and an ask with no row draws nothing. The Answers row is
-    // a record a reader reads (`DISPATCH_READING_SURFACES`'s `answers-subject`), so each
-    // reference it draws is a link into its target, in the same reading that shows its
-    // references; a preview inside a control draws the same text with no link in it.
-    const expected = [...asks.keys()].map((item) => ({
-      links: [...item.links],
-      row: rowName(item),
-      titles: titlesOf(item, titles),
-      unlinked: 0,
-    }));
+    // `answeredQuestionPreview` reads it, and the asks drawn must be the asks written, each once.
+    // The Answers row is a record a reader reads (`DISPATCH_READING_SURFACES`'s
+    // `answers-subject`), so each reference it draws is a link into its target, in the same
+    // reading that shows its references; a preview inside a control draws the same text with no
+    // link in it.
+    const expected = {
+      ids: [...asks.values()].sort(),
+      rows: [...asks.keys()].map((item) => ({
+        links: [...item.links],
+        row: rowName(item),
+        titles: titlesOf(item, titles),
+        unlinked: 0,
+      })),
+    };
     await expect
       .poll(
         async () => {
-          const previews = new Map<string, DrawnReferences>();
-          for (const preview of await drawnReferences(rows, {
+          const drawn = await drawnReferences(rows, {
             idAttribute: ANSWER_ROW_ATTRIBUTE,
             references: FOUND_REFERENCE,
             scope: ANSWER_PREVIEW,
-          })) {
-            if (preview.id !== null && !previews.has(preview.id)) previews.set(preview.id, preview);
-          }
-          return [...asks].map(([item, ask]) => {
-            const preview = previews.get(ask);
-            return {
-              links: preview?.links ?? [],
-              row: rowName(item),
-              titles: titlesShown(preview?.shown ?? [], titles),
-              unlinked: preview?.unlinked ?? 0,
-            };
           });
+          const byId = new Map(drawn.map((preview) => [preview.id, preview]));
+          return {
+            ids: drawn.map((preview) => preview.id).sort(),
+            rows: [...asks].map(([item, ask]) => rowReading(item, byId.get(ask), titles)),
+          };
         },
         {
           message:
