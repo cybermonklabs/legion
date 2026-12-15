@@ -201,56 +201,71 @@ func TestASocketWhoseRoomTurnsHiddenDuringItsAdmissionIsAnsweredAsMissing(t *tes
 	}
 }
 
-// An access change that takes a room from its person while the admission's last read before ygo -
-// the retirement's, once the socket is held - runs is read again after that read, whatever it
-// answered: the socket is answered 404, as a room nobody holds, and is never handed to ygo. The
-// change is made at the start of that read (storetest.StatementGate), armed in the admission's
-// hook just before the socket is held (afterSocketAdmitted), so the read it stops at is that one.
-func TestASocketWhoseRoomTurnsHiddenAsItsLastRetirementReadRunsIsAnsweredAsMissing(t *testing.T) {
+// An access change that takes a room from its person while one of the admission's reads after the
+// socket is held runs - the retirement's, and the live fleet's, which authorize takes from the
+// admission rather than reading it itself - is read again after the last of them, whatever they
+// answered: the socket is answered 404, as a room nobody holds, and is never handed to ygo, whose
+// answer to a socket context ended before its upgrade would be its own 401. The change is made at
+// the start of the row's read (storetest.StatementGate), armed in the admission's hook just before
+// the socket is held (afterSocketAdmitted), so the read it stops at is that admission's.
+func TestASocketWhoseRoomTurnsHiddenAsItsLastReadsRunIsAnsweredAsMissing(t *testing.T) {
 	t.Parallel()
-	const outsider = "outsider@example.com"
-	database := storetest.Open(t)
-	gate := storetest.NewStatementGate()
-	hidden := createDocuments(t, database, 1)[0]
-	service, server := newTestServiceInstance(t, storetest.TracedStore(t, database, gate))
-	var hid atomic.Bool
-	service.afterSocketAdmitted = func(room string) {
-		if room != hidden {
-			return
-		}
-		gate.Arm(func(data pgx.TraceQueryStartData) bool {
-			return isRetirementReadOf(data, hidden)
-		}, func(context.Context, *pgx.Conn) {
-			hid.Store(true)
-			if _, err := database.Pool.Exec(context.Background(), `update projects set visibility = 'private' where key = 'DOC'`); err != nil {
-				t.Errorf("make the document's project private as the last retirement read runs: %v", err)
-				return
+	for _, row := range []struct {
+		name string
+		read func(data pgx.TraceQueryStartData, room string) bool
+	}{
+		{"the retirement's read", isRetirementReadOf},
+		{"the live fleet's read", func(data pgx.TraceQueryStartData, _ string) bool {
+			return strings.Contains(data.SQL, "schema_version, schema_creatable, embedder_identity")
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const outsider = "outsider@example.com"
+			database := storetest.Open(t)
+			gate := storetest.NewStatementGate()
+			hidden := createDocuments(t, database, 1)[0]
+			service, server := newTestServiceInstance(t, storetest.TracedStore(t, database, gate))
+			var hid atomic.Bool
+			service.afterSocketAdmitted = func(room string) {
+				if room != hidden {
+					return
+				}
+				gate.Arm(func(data pgx.TraceQueryStartData) bool {
+					return row.read(data, hidden)
+				}, func(context.Context, *pgx.Conn) {
+					hid.Store(true)
+					if _, err := database.Pool.Exec(context.Background(), `update projects set visibility = 'private' where key = 'DOC'`); err != nil {
+						t.Errorf("make the document's project private as %s runs: %v", row.name, err)
+						return
+					}
+					service.AccessChanged()
+				})
 			}
-			service.AccessChanged()
-		})
-	}
 
-	hiddenStatus, hiddenBody := refusalAs(t, server.URL, hidden, outsider, "the outsider's socket whose room turned hidden at its last retirement read")
-	if !hid.Load() {
-		t.Fatalf("the admission never ran its last retirement read (refused %d %q before it), so nothing here is tested", hiddenStatus, hiddenBody)
-	}
-	missingStatus, missingBody := refusalAs(t, server.URL, uuid.NewString(), outsider, "the outsider's socket to a room no document holds")
-	if missingStatus != http.StatusNotFound {
-		t.Fatalf("a room no document holds was refused %d %q, want 404", missingStatus, missingBody)
-	}
-	if hiddenStatus != missingStatus || hiddenBody != missingBody {
-		t.Fatalf("the socket whose room turned hidden at its last retirement read was refused %d %q, want %d %q, as a room no document holds is",
-			hiddenStatus, hiddenBody, missingStatus, missingBody)
+			hiddenStatus, hiddenBody := refusalAs(t, server.URL, hidden, outsider, "the outsider's socket whose room turned hidden at "+row.name)
+			if !hid.Load() {
+				t.Fatalf("the admission never ran %s (refused %d %q before it), so nothing here is tested", row.name, hiddenStatus, hiddenBody)
+			}
+			missingStatus, missingBody := refusalAs(t, server.URL, uuid.NewString(), outsider, "the outsider's socket to a room no document holds")
+			if missingStatus != http.StatusNotFound {
+				t.Fatalf("a room no document holds was refused %d %q, want 404", missingStatus, missingBody)
+			}
+			if hiddenStatus != missingStatus || hiddenBody != missingBody {
+				t.Fatalf("the socket whose room turned hidden at %s was refused %d %q, want %d %q, as a room no document holds is",
+					row.name, hiddenStatus, hiddenBody, missingStatus, missingBody)
+			}
+		})
 	}
 }
 
 // An access change heard while the admission reads again what its person sees, once that read's
 // statement has taken its snapshot, is one that read could not see, so the admission reads again
 // until a read spans no change (refuseLost): the socket is answered 404, as a room nobody holds, and
-// never handed to ygo. A change that moves nothing comes at the start of the admission's last read
-// before ygo, the retirement's, so the last read of what the person sees runs after it; the change
-// that hides the room comes at the end of that read's resolve (storetest.CommitBetweenReads), after
-// its snapshot.
+// never handed to ygo. A change that moves nothing comes at the start of the retirement's read,
+// once the socket is held, so the admission's last read of what the person sees runs after it; the
+// change that hides the room comes at the end of that read's resolve (storetest.CommitBetweenReads),
+// after its snapshot.
 func TestAnAccessChangeHeardWhileTheLastSightReadRunsIsAnsweredAsMissing(t *testing.T) {
 	t.Parallel()
 	const outsider = "outsider@example.com"

@@ -226,11 +226,11 @@ func socketRoom(r *http.Request) string {
 // resolve is refused 401, except a person whose lapsed confirmation the sign-in issuer could not
 // renew (identity.ErrSignInUnavailable), who is still signed in and is refused 503
 // SIGNIN_UNAVAILABLE as every other route refuses them (identity.WriteError). A socket's admission
-// resolves the caller and reads the document's issue once each, here, and hands both to ygo's
-// authorization of the same request (authorize) on the connection's state; a warm room's schema
-// verdict is the one its commit note recorded (residentVerdict), so admitting a socket to a
-// warm room walks no rooms and renders nothing, and a cold one renders its document once
-// (admitDocument).
+// resolves the caller and reads the document's issue and the live fleet once each, here, and hands
+// them to ygo's authorization of the same request (authorize) on the connection's state; a warm
+// room's schema verdict is the one its commit note recorded (residentVerdict), so admitting a
+// socket to a warm room walks no rooms and renders nothing, and a cold one renders its document
+// once (admitDocument).
 //
 // A socket is held to the document's count of deletes once the document is found live, before it
 // takes any place (admitDeleteFence): a page that sends a count (the query's delete_count) below
@@ -446,16 +446,28 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.refuseRetired(w, r, actor.ID, room, &sight) {
 		return
 	}
-	// Whatever the retirement read answered, it is the last read before ygo, so what the person
-	// sees is read again after it, here, if an access change was heard meanwhile.
+	// The live fleet is the last read before ygo: authorize decides the socket's writability from
+	// it (schemaAdmission.fleet) and reads nothing, so what the person sees is read after it, here,
+	// if an access change was heard during it or the retirement's read, and no read follows.
+	fleet, fleetErr := readSchemaFleet(r.Context(), s.queryFrom(r.Context()))
 	if s.refuseLost(w, r, actor.ID, room, &sight) {
 		return
 	}
+	if fleetErr != nil {
+		s.log().Warn("dispatch: refuse a document socket: read the live server processes", "room", room, "error", fleetErr)
+		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	connection.admission.fleet = fleet
 	socket.judged(sight.seesEveryRow, sight.open)
+	// A recheck cancels the socket's context only once ygo has upgraded it (upgradeWriter): ygo
+	// reads that context before the upgrade too, where its end would be answered with an HTTP
+	// refusal that tells the room from one nobody holds, rather than the close a recheck sends.
+	upgraded := make(chan struct{})
 	rechecked := make(chan struct{})
 	go func() {
 		defer close(rechecked)
-		s.recheckOnAccessChange(ctx, socket)
+		s.recheckOnAccessChange(ctx, socket, upgraded)
 	}()
 	defer func() {
 		cancel(nil)
@@ -464,8 +476,30 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The awareness clients the socket's peer may announce are bounded before ygo reads its
 	// frames (awareness_limit.go), and the socket's end is kept on the same connection, in both
 	// directions (socket_end.go).
-	s.srv.ServeHTTP(&awarenessLimitWriter{ResponseWriter: w, room: room, logger: s.logger, end: connection.admission.end}, r.WithContext(ctx))
+	s.srv.ServeHTTP(&upgradeWriter{
+		ResponseWriter: &awarenessLimitWriter{ResponseWriter: w, room: room, logger: s.logger, end: connection.admission.end},
+		upgraded:       upgraded,
+	}, r.WithContext(ctx))
 }
+
+// upgradeWriter closes upgraded once the websocket upgrade made through it has taken the
+// connection (Hijack), from which point ygo answers the request with frames and no longer with an
+// HTTP status.
+type upgradeWriter struct {
+	http.ResponseWriter
+	upgraded chan struct{}
+}
+
+func (w *upgradeWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, buffers, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		close(w.upgraded)
+	}
+	return conn, buffers, err
+}
+
+// Unwrap gives http.ResponseController the writer underneath.
+func (w *upgradeWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // refuseUnseen answers a socket whose person does not see room (personSeesDocument) exactly as a
 // room nobody holds, 404, and one whose read fails 503, and answers whether it refused it. It
@@ -694,20 +728,16 @@ func (s *Service) offerPreload(room string, loaded *persistence.LoadResult, rend
 // socket read-only; a request no admission read the issue for is refused, as is a socket to a
 // failed room.
 //
-// It decides the admission ServeHTTP put on the socket's context and records it with the service,
-// so a re-check can close the socket again (schemaAdmissions); the answer to the socket's token
-// is that same admission (authorizeSchemaVersion).
+// It decides the admission ServeHTTP put on the socket's context, against the live fleet ServeHTTP
+// read for it (schemaAdmission.fleet), so it reads nothing, and records it with the service, so a
+// re-check can close the socket again (schemaAdmissions); the answer to the socket's token is that
+// same admission (authorizeSchemaVersion).
 func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) {
 	connection, _ := r.Context().Value(connectionContextKey{}).(*connectionState)
 	if connection == nil {
 		return websocket.ConnectionConfig{}, false
 	}
 	room := socketRoom(r)
-	fleet, err := readSchemaFleet(r.Context(), s.queryFrom(r.Context()))
-	if err != nil {
-		s.log().Warn("dispatch: refuse a document socket: read the live server processes", "room", room, "error", err)
-		return websocket.ConnectionConfig{}, false
-	}
 	state := s.lockState(room)
 	if state.failed != nil {
 		s.unlockState(room, state)
@@ -724,7 +754,7 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	admission := connection.admission
 	admission.key = schemaAdmissionKey{room: room, token: query.Get("schema_version")}
 	admission.page = schemaPageOf(query)
-	admission.writable = open && fleet.admits(admission.page, admission.documentSince)
+	admission.writable = open && admission.fleet.admits(admission.page, admission.documentSince)
 	s.schemaAdmissions.admit(admission)
 	// A reader joining a room already resident here asks the other processes for their readers'
 	// awareness, so their cursors reach it at once; a room this join has yet to load asks once its

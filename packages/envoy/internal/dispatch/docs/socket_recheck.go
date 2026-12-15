@@ -87,12 +87,19 @@ func (s *Service) recheckSocketsHeldToRows() int {
 	return asked
 }
 
-// recheckOnAccessChange reads socket's room again on each ask it is left, until ctx, the socket's
-// own, ends or a recheck closes the socket. It reads on a pool mark of its own, since ygo works on
+// recheckOnAccessChange reads socket's room again on each ask it is left, from the socket's upgrade
+// (upgraded) until ctx, the socket's own, ends or a recheck closes the socket. An ask left before
+// the upgrade waits for it, since ygo answers an end of ctx before the upgrade with an HTTP refusal
+// that tells the room from one nobody holds. It reads on a pool mark of its own, since ygo works on
 // the socket beside it. A socket it closes leaves the registry at once, so no later round asks it
 // while ygo closes it.
-func (s *Service) recheckOnAccessChange(ctx context.Context, socket *documentSocket) {
+func (s *Service) recheckOnAccessChange(ctx context.Context, socket *documentSocket, upgraded <-chan struct{}) {
 	ctx = store.ForConcurrentWorker(ctx)
+	select {
+	case <-ctx.Done():
+		return
+	case <-upgraded:
+	}
 	for {
 		select {
 		case <-ctx.Done():
