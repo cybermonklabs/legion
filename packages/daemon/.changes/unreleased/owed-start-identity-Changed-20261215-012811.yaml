@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    An owed start can carry the original obligation identity through its outbox request, including
+    when the start was resent; a mismatched episode is rejected.
+time: 2026-12-15T01:28:11Z
+custom:
+    Issue: INFRA-3570
