@@ -43,9 +43,8 @@ func plpgsqlQueries(definition string) (queries, writes []string, err error) {
 var assignmentTarget = regexp.MustCompile(`^\s*[A-Za-z_][A-Za-z0-9_$."\[\]]*\s*:?=\s*`)
 
 // PostgreSQL's RawParseMode (src/include/parser/parser.h), which pg_query_go writes as a
-// PLpgSQL_expr's parseMode, 0 where it leaves the field out.
+// PLpgSQL_expr's parseMode, and leaves out for a statement (0).
 const (
-	rawParseDefault       = 0
 	rawParsePlpgsqlExpr   = 2
 	rawParsePlpgsqlAssign = 3 // to 5: RAW_PARSE_PLPGSQL_ASSIGN1 to 3, by the target's number of names
 )

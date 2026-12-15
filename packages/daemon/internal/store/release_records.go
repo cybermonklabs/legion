@@ -212,9 +212,6 @@ func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64,
 		return 0, false, errors.New("a pod release record needs its project and issue")
 	}
 	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelock.ProjectRead(ctx); err != nil {
-			return err
-		}
 		id, wrote = 0, false
 		named, last, recorded, err := lockMarkForRecord(ctx, tx, rel.Project, rel.Issue, rel.Release)
 		if err != nil {
@@ -374,9 +371,6 @@ const wakeTakenUnderMark = `r.project = m.project and r.issue = m.issue
 // and locks nothing more. Otherwise, before the caller writes anything, it locks the project's open
 // pause row `for share` (LockOpenPauseByTokenTx), and recorded is 0, which no record's id is.
 func lockMarkForRecord(ctx context.Context, tx pgx.Tx, project, issue string, release int64) (named, last, recorded int64, err error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return 0, 0, 0, err
-	}
 	var mark int64
 	err = tx.QueryRow(ctx, `select id, last_row from issue_releases where project = $1 and issue = $2 for update`,
 		project, issue).Scan(&mark, &last)

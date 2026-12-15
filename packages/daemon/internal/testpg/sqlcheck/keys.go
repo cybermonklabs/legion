@@ -40,11 +40,7 @@ func (lv *level) boundOutputs(r *relation, quals []qual) []string {
 			continue
 		}
 		for _, conjunct := range conjuncts(q.expr) {
-			expr := asMap(asMap(conjunct)["A_Expr"])
-			if kind, _ := expr["kind"].(string); expr == nil || (kind != "" && kind != "AEXPR_OP") || !slices.Equal(nodeNames(expr["name"]), []string{"="}) {
-				continue
-			}
-			for _, side := range [][2]any{{expr["lexpr"], expr["rexpr"]}, {expr["rexpr"], expr["lexpr"]}} {
+			for _, side := range equality(conjunct, false) {
 				if own, column := lv.column(side[0], []*relation{r}); own == r && lv.boundValue(side[1]) {
 					columns = append(columns, column)
 				}
@@ -115,13 +111,9 @@ func (lv *level) keysIn(node any, targets []*relation) map[*relation]statementKe
 		return keys
 	}
 	keys := map[*relation]statementKeys{}
-	if expr := asMap(typed["A_Expr"]); expr != nil {
-		if kind, _ := expr["kind"].(string); (kind == "" || kind == "AEXPR_OP" || kind == "AEXPR_OP_ANY") && slices.Equal(nodeNames(expr["name"]), []string{"="}) {
-			for _, side := range [][2]any{{expr["lexpr"], expr["rexpr"]}, {expr["rexpr"], expr["lexpr"]}} {
-				if r, column := lv.column(side[0], targets); r != nil && keyOf(column) != (statementKeys{}) && lv.boundValue(side[1]) {
-					keys[r] = keys[r].and(keyOf(column))
-				}
-			}
+	for _, side := range equality(node, true) {
+		if r, column := lv.column(side[0], targets); r != nil && keyOf(column) != (statementKeys{}) && lv.boundValue(side[1]) {
+			keys[r] = keys[r].and(keyOf(column))
 		}
 	}
 	if link := asMap(typed["SubLink"]); link != nil {
@@ -147,9 +139,13 @@ func (lv *level) keysIn(node any, targets []*relation) map[*relation]statementKe
 // relation of this level that the subquery's WHERE, or an inner join of its FROM, compares outside
 // any OR or NOT to a value the subquery binds with its own keys. `exists (select 1 from issues i
 // where i.key = h.issue and i.tree = $2)` keys h by its issue, as `h.issue in (select i.key from
-// issues i where i.tree = $2)` does: the rows of h it answers are those of tree $2's issues.
+// issues i where i.tree = $2)` does: the rows of h it answers are those of tree $2's issues. An
+// EXISTS over an aggregate with no GROUP BY, or with a HAVING, keys nothing: the aggregate answers
+// one row whatever it reads, so `exists (select count(*) from issues i where i.key = h.issue and
+// i.tree = $2)` is true of every row of h.
 func (lv *level) semijoin(query map[string]any, targets []*relation) map[*relation]statementKeys {
-	if query == nil || isSetOperation(query) || query["withClause"] != nil {
+	if query == nil || isSetOperation(query) || query["withClause"] != nil || query["havingClause"] != nil ||
+		(len(asList(query["groupClause"])) == 0 && callsWhere(query["targetList"], lv.aggregate)) {
 		return nil
 	}
 	sub := &level{sc: lv.inner().withParams(levelParameters(query, lv.sc.params, lv.sc.s.functions))}
@@ -162,11 +158,7 @@ func (lv *level) semijoin(query map[string]any, targets []*relation) map[*relati
 			continue
 		}
 		for _, conjunct := range conjuncts(q.expr) {
-			expr := asMap(asMap(conjunct)["A_Expr"])
-			if kind, _ := expr["kind"].(string); expr == nil || (kind != "" && kind != "AEXPR_OP") || !slices.Equal(nodeNames(expr["name"]), []string{"="}) {
-				continue
-			}
-			for _, side := range [][2]any{{expr["lexpr"], expr["rexpr"]}, {expr["rexpr"], expr["lexpr"]}} {
+			for _, side := range equality(conjunct, false) {
 				if own, _ := sub.column(side[0], sub.relations); own != nil {
 					continue
 				}
@@ -177,6 +169,49 @@ func (lv *level) semijoin(query map[string]any, targets []*relation) map[*relati
 		}
 	}
 	return keys
+}
+
+// equality is the two sides of node, a condition, in both orders, where it is an equality: `a = b`,
+// by PostgreSQL's `=` however it is spelled (`OPERATOR(pg_catalog.=)`), and where orAny holds, also
+// `a = any(b)`. Nil for any other node.
+func equality(node any, orAny bool) [][2]any {
+	expr := asMap(asMap(node)["A_Expr"])
+	kind, _ := expr["kind"].(string)
+	if expr == nil || (kind != "" && kind != "AEXPR_OP" && (!orAny || kind != "AEXPR_OP_ANY")) {
+		return nil
+	}
+	if name := nodeNames(expr["name"]); !slices.Equal(name, []string{"="}) && !slices.Equal(name, []string{"pg_catalog", "="}) {
+		return nil
+	}
+	return [][2]any{{expr["lexpr"], expr["rexpr"]}, {expr["rexpr"], expr["lexpr"]}}
+}
+
+// callsWhere is whether node, an expression of one query level, calls a function test answers true
+// of: a subquery inside it is a level of its own, and its calls are not looked at.
+func callsWhere(node any, test func(call map[string]any) bool) bool {
+	switch typed := node.(type) {
+	case []any:
+		return slices.ContainsFunc(typed, func(item any) bool { return callsWhere(item, test) })
+	case map[string]any:
+		if typed["SubLink"] != nil {
+			return false
+		}
+		if call := asMap(typed["FuncCall"]); call != nil && test(call) {
+			return true
+		}
+		for _, value := range typed {
+			if callsWhere(value, test) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// aggregate is whether call is an aggregate's: `count(*)`, or a function the database holds as an
+// aggregate (schema.aggregates), called with no OVER, which would make it a window function.
+func (lv *level) aggregate(call map[string]any) bool {
+	return call["over"] == nil && (call["agg_star"] == true || lv.sc.s.aggregates[lastName(call["funcname"])])
 }
 
 // conjuncts is the arguments of node's AND, and of the ANDs inside them, or node itself.
@@ -366,19 +401,25 @@ func (lv *level) boundValue(node any) bool {
 // pushedValue is the name a pushed-down equality reads its bound value by (pushedDown).
 const pushedValue = "\x00pushed"
 
-// pushedDown is query, a subquery of the FROM whose output names are names, with its WHERE also
-// requiring each of columns, outputs the level outside compares to a bound value, to equal a bound
-// value, as PostgreSQL pushes such an equality down: only an output that is a plain column, of a
-// subquery with no LIMIT, OFFSET, DISTINCT or window, and where it groups, a column it groups by.
-// `(select issue, array_agg(repo) from cleared_pull_requests group by issue) cl on cl.issue =
-// i.key` reads the cleared pull requests of i's issue alone. False where no equality can be
-// pushed.
+// pushedDown is query, a subquery of the FROM whose output names are names (outputColumns), with
+// its WHERE also requiring each of columns, outputs the level outside compares to a bound value, to
+// equal a bound value, as PostgreSQL pushes such an equality down: only an output that is a plain
+// column, of a subquery with no LIMIT, OFFSET, DISTINCT or window function (a WINDOW clause, or an
+// OVER in its targets, which reads across its partition), and where it groups, a column it groups
+// by. `(select issue, array_agg(repo) from cleared_pull_requests group by issue) cl on cl.issue =
+// i.key` reads the cleared pull requests of i's issue alone. False where no equality can be pushed.
 func pushedDown(query map[string]any, names, columns []string) (map[string]any, bool) {
 	if query == nil || isSetOperation(query) || query["limitCount"] != nil || query["limitOffset"] != nil ||
-		query["distinctClause"] != nil || query["windowClause"] != nil {
+		query["distinctClause"] != nil || query["windowClause"] != nil ||
+		callsWhere(query["targetList"], func(call map[string]any) bool { return call["over"] != nil }) {
 		return nil, false
 	}
-	targets := asList(query["targetList"])
+	var targets []any
+	for _, target := range asList(query["targetList"]) {
+		if ref := asMap(asMap(asMap(asMap(target)["ResTarget"])["val"])["ColumnRef"]); ref == nil || !isStar(ref) {
+			targets = append(targets, target)
+		}
+	}
 	var equalities []any
 	for _, column := range columns {
 		i := slices.Index(names, column)
@@ -387,7 +428,7 @@ func pushedDown(query map[string]any, names, columns []string) (map[string]any, 
 		}
 		value := asMap(asMap(asMap(targets[i])["ResTarget"])["val"])
 		ref := asMap(value["ColumnRef"])
-		if ref == nil || isStar(ref) {
+		if ref == nil {
 			continue
 		}
 		if group := asList(query["groupClause"]); len(group) != 0 && !slices.ContainsFunc(group, func(item any) bool {

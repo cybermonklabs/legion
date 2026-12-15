@@ -130,7 +130,7 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := st.HoldSessions(ctx, "TEST", "legion-test-test-1-implementer", []supervise.Hold{{Kind: supervise.HoldSessionID, Name: "session-1"}})
 			return err
 		},
-		// lockMarkForRecord's read, through its caller.
+		// A record with no project or issue refuses before its SQL.
 		"store Store.RecordPodRelease": func(ctx context.Context, tx pgx.Tx) error {
 			_, _, err := st.RecordPodRelease(ctx, store.PodRelease{Project: "TEST", Issue: "TEST-1", Release: 1})
 			return err

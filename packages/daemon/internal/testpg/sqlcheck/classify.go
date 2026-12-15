@@ -11,8 +11,8 @@ import (
 // keyColumns are the columns whose comparison to a bound value keys a relation of tree state to the
 // rows of the key it names (isProjectRead). A relation keyed by another column is read
 // project-wide to the classifier: give its read the guard, or add its column here where the column
-// names one key's rows.
-var keyColumns = []string{"key", "issue", "tree", "token", "claim", "claim_token", "id", "issue_key", "artifact_id"}
+// names one key's rows. issue_release_id names one issue's release, a row keyed by its issue.
+var keyColumns = []string{"key", "issue", "tree", "token", "claim", "claim_token", "id", "issue_key", "artifact_id", "issue_release_id"}
 
 // classedMu guards classed. A parse inside it takes libpgquery.Lock, which no holder of that lock
 // waits on classedMu under.
@@ -47,13 +47,15 @@ type class struct {
 // subquery whose one output is a bound value, or compared inside a positive EXISTS to a value the
 // subquery binds with its own keys (`exists (select 1 from issues i where i.key = h.issue and
 // i.tree = $2)` keys h by its issue), since the rows such a condition lets through are those of the
-// keyed rows alone. A subquery of the FROM that is not keyed on its own is keyed where the level
-// compares one of its plain outputs to a bound value and PostgreSQL would push that equality down
-// into it (pushedDown). A WITH whose top-level command is an INSERT, an UPDATE or a DELETE is a
-// write, which the write fence holds. A statement keyed itself that calls a function whose body is
-// not reads tree state project-wide: the rows the body reads are the project's, whatever the
-// caller does with them. Inside a body an argument the call binds is a parameter, as $n is, and one
-// it does not bind is none (bindArguments). The tree is PostgreSQL's parser's, through pg_query_go.
+// keyed rows alone; an EXISTS over an aggregate with no GROUP BY, or with a HAVING, lets every row
+// through and keys nothing (semijoin). A subquery of the FROM that is not keyed on its own is keyed
+// where the level compares one of its plain outputs to a bound value and PostgreSQL would push
+// that equality down into it, which it does not past a window function (pushedDown). A WITH whose
+// top-level command is an INSERT, an UPDATE or a DELETE is a write, which the write fence holds. A
+// statement keyed itself that calls a function whose body is not reads tree state project-wide:
+// the rows the body reads are the project's, whatever the caller does with them. Inside a body an
+// argument the call binds is a parameter, as $n is, and one it does not bind is none
+// (bindArguments). The tree is PostgreSQL's parser's, through pg_query_go.
 func isProjectRead(text string) (bool, error) {
 	s := loaded.Load()
 	if s == nil {
@@ -114,19 +116,20 @@ func classify(text string, arguments parameters, sqlFunction string, s *schema, 
 	return false, nil
 }
 
-// readsTable is whether node, a parse tree, reads one of tables: names it in a relation, a RangeVar
-// of a FROM, or the table an INSERT, UPDATE or DELETE inside it writes and answers (`with held as
-// (update outbox … returning …) select * from held`).
-func readsTable(node any, tables map[string]bool) bool {
+// namesTable is whether node, a parse tree, names one of tables, or any table where tables is nil:
+// in a relation, a RangeVar of a FROM, or as the table an INSERT, UPDATE or DELETE inside it
+// writes and answers (`with held as (update outbox … returning …) select * from held`), whose
+// parse tree holds its relname without a RangeVar.
+func namesTable(node any, tables map[string]bool) bool {
 	switch typed := node.(type) {
 	case []any:
-		return slices.ContainsFunc(typed, func(item any) bool { return readsTable(item, tables) })
+		return slices.ContainsFunc(typed, func(item any) bool { return namesTable(item, tables) })
 	case map[string]any:
-		if name, ok := typed["relname"].(string); ok && tables[name] {
+		if name, ok := typed["relname"].(string); ok && (tables == nil || tables[name]) {
 			return true
 		}
 		for _, value := range typed {
-			if readsTable(value, tables) {
+			if namesTable(value, tables) {
 				return true
 			}
 		}

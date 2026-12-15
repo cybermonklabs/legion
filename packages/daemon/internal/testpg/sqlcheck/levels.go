@@ -1,7 +1,6 @@
 package sqlcheck
 
 import (
-	"cmp"
 	"maps"
 	"slices"
 	"strconv"
@@ -106,7 +105,7 @@ func withQueries(node map[string]any, sc *scope) (*scope, bool, error) {
 	if with == nil {
 		return sc, false, nil
 	}
-	if with["recursive"] == true && sc.reads && readsTable(node, sc.s.tables) {
+	if with["recursive"] == true && sc.reads && namesTable(node, sc.s.tables) {
 		return sc, true, nil
 	}
 	inner := *sc
@@ -269,20 +268,25 @@ func (lv *level) collect(node any) []qual {
 	return quals
 }
 
+// withQuery is the outputs of the WITH query in scope named name, and whether they are all its
+// columns (fromColumns).
+func (lv *level) withQuery(name string) ([]string, bool, bool) {
+	query, ok := lv.sc.ctes[name]
+	return query.columns, !query.star, ok
+}
+
 // table is the relation of a RangeVar: a WITH query in scope by its name, or a table, of tree
 // state where Load read it as one.
 func (lv *level) table(table map[string]any) *relation {
-	name, _ := table["relname"].(string)
-	alias, renamedColumns := aliasNames(table["alias"])
-	if query, ok := lv.sc.ctes[name]; ok && table["schemaname"] == nil {
-		return queryRelation(cmp.Or(alias, name), query, renamedColumns)
+	relname, _ := table["relname"].(string)
+	name, columns, known := fromColumns(map[string]any{"RangeVar": table}, lv.sc.s, lv.withQuery)
+	if query, ok := lv.sc.ctes[relname]; ok && table["schemaname"] == nil {
+		return queryRelation(name, columns, known, query)
 	}
-	r := &relation{name: cmp.Or(alias, name), columns: map[string]bool{}, tree: lv.sc.s.tables[name]}
-	columns, known := lv.sc.s.relationColumns[name]
+	r := &relation{name: name, columns: map[string]bool{}, known: known, tree: lv.sc.s.tables[relname]}
 	for _, column := range columns {
 		r.columns[column] = true
 	}
-	r.known = known && len(renamedColumns) == 0
 	return r
 }
 
@@ -292,26 +296,21 @@ func (lv *level) table(table map[string]any) *relation {
 // subquery that reads tree state project-wide on its own may still be keyed by the level's
 // equalities on its outputs (pushedDown).
 func (lv *level) subquery(sub map[string]any) *relation {
-	alias, renamedColumns := aliasNames(sub["alias"])
-	judge := func(sc *scope, query map[string]any) (*relation, []string) {
+	name, columns, known := fromColumns(map[string]any{"RangeSubselect": sub}, lv.sc.s, lv.withQuery)
+	judge := func(sc *scope, query map[string]any) *relation {
 		j, err := judgeStatement(query, sc)
-		r := queryRelation(alias, j, renamedColumns)
-		r.read = j.read || err != nil
-		names := renamed(outputNames(query), renamedColumns)
-		if r.read {
+		r := queryRelation(name, columns, known, j)
+		if r.read = j.read || err != nil; r.read {
 			r.known = false
-			for _, name := range names {
-				r.columns[name] = true
-			}
 		}
-		return r, names
+		return r
 	}
 	if sub["lateral"] != true {
-		r, names := judge(lv.sc, asMap(sub["subquery"]))
+		r := judge(lv.sc, asMap(sub["subquery"]))
 		if r.read {
 			query := asMap(asMap(sub["subquery"])["SelectStmt"])
-			r.push = func(columns []string) bool {
-				pushed, ok := pushedDown(query, names, columns)
+			r.push = func(pushedColumns []string) bool {
+				pushed, ok := pushedDown(query, columns, pushedColumns)
 				if !ok {
 					return false
 				}
@@ -320,32 +319,31 @@ func (lv *level) subquery(sub map[string]any) *relation {
 					params = parameters{}
 				}
 				params[pushedValue] = true
-				fresh, _ := judge(lv.sc.withParams(params), map[string]any{"SelectStmt": pushed})
+				fresh := judge(lv.sc.withParams(params), map[string]any{"SelectStmt": pushed})
 				if fresh.read {
 					return false
 				}
-				fresh.name = r.name
 				*r = *fresh
 				return true
 			}
 		}
 		return r
 	}
-	r, _ := judge(lv.inner(), asMap(sub["subquery"]))
+	r := judge(lv.inner(), asMap(sub["subquery"]))
 	r.rows = func() bool {
-		fresh, _ := judge(lv.inner(), asMap(sub["subquery"]))
+		fresh := judge(lv.inner(), asMap(sub["subquery"]))
 		r.columns, r.known, r.boundColumns, r.starBound, r.read = fresh.columns, fresh.known, fresh.boundColumns, fresh.starBound, fresh.read
 		return fresh.keyed
 	}
 	return r
 }
 
-// queryRelation is the relation of a judged query, named name, its outputs renamed by the names
-// given: keyed where the query is bounded and every output is a bound value.
-func queryRelation(name string, j judged, renamedColumns []string) *relation {
-	r := &relation{name: name, columns: map[string]bool{}, known: !j.star, boundColumns: map[string]bool{}, starBound: j.star && j.starBound}
-	keyed := j.bounded && (!j.star || j.starBound) && (len(j.columns) != 0 || j.star)
-	for i, column := range renamed(j.columns, renamedColumns) {
+// queryRelation is the relation of a judged query, named name, with columns (fromColumns), all of
+// its columns where known: keyed where the query is bounded and every output is a bound value.
+func queryRelation(name string, columns []string, known bool, j judged) *relation {
+	r := &relation{name: name, columns: map[string]bool{}, known: known, boundColumns: map[string]bool{}, starBound: j.star && j.starBound}
+	keyed := j.bounded && (!j.star || j.starBound) && (len(columns) != 0 || j.star)
+	for i, column := range columns {
 		r.columns[column] = true
 		if i < len(j.bound) && j.bound[i] {
 			r.boundColumns[column] = true
@@ -360,36 +358,18 @@ func queryRelation(name string, j judged, renamedColumns []string) *relation {
 // functionRows is the relation of the rows of a FROM's functions: keyed where they are values of
 // parameters (rowsOfParameters), or where every argument of every function is a bound value.
 func (lv *level) functionRows(rows map[string]any) *relation {
-	alias, renamedColumns := aliasNames(rows["alias"])
-	r := &relation{columns: map[string]bool{}, known: true}
-	var calls []map[string]any
-	for _, pair := range asList(rows["functions"]) {
-		items := asList(asMap(asMap(pair)["List"])["items"])
-		if len(items) == 0 || asMap(asMap(items[0])["FuncCall"]) == nil {
-			r.known = false
-			continue
-		}
-		call := asMap(asMap(items[0])["FuncCall"])
-		calls = append(calls, call)
-		name := lastName(call["funcname"])
-		r.name = cmp.Or(r.name, name)
-		if output := lv.sc.s.functionColumns[name]; len(output) != 0 && len(renamedColumns) == 0 {
-			for _, column := range output {
-				r.columns[column] = true
-			}
-		}
-	}
-	for _, definition := range asList(rows["coldeflist"]) {
-		if name, ok := asMap(asMap(definition)["ColumnDef"])["colname"].(string); ok {
-			r.columns[name] = true
-		}
-	}
-	r.name = cmp.Or(alias, r.name)
-	for _, column := range renamedColumns {
+	name, columns, known := fromColumns(map[string]any{"RangeFunction": rows}, lv.sc.s, lv.withQuery)
+	r := &relation{name: name, columns: map[string]bool{}, known: known}
+	for _, column := range columns {
 		r.columns[column] = true
 	}
-	if len(r.columns) == 0 {
-		r.columns[r.name] = true
+	var calls []map[string]any
+	for _, pair := range asList(rows["functions"]) {
+		if items := asList(asMap(asMap(pair)["List"])["items"]); len(items) != 0 {
+			if call := asMap(asMap(items[0])["FuncCall"]); call != nil {
+				calls = append(calls, call)
+			}
+		}
 	}
 	r.rows = func() bool {
 		if rowsOfParameters(rows, lv.sc.params, lv.sc.s.functions) != "" {

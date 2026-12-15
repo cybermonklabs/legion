@@ -238,13 +238,17 @@ type querier interface {
 }
 
 // schema is what Load read of the database: the tables of tree state, by name; the database's own
-// functions, by name (loadFunctions); and the column names of its relations and of the rows of its
-// functions, by name, which say what a column of an SQL function's body hides (unhidden).
+// functions, by name (loadFunctions); the column names of its relations and of the rows of its
+// functions, by name, in order, and the functions one of whose overloads answers one result, which
+// say what a column of an SQL function's body hides (unhidden) and what a FROM item's columns are
+// (fromColumns); and the names of its aggregates.
 type schema struct {
 	tables          map[string]bool
 	functions       map[string]function
 	relationColumns map[string][]string
 	functionColumns map[string][]string
+	scalarFunctions map[string]bool
+	aggregates      map[string]bool
 }
 
 // loaded is the schema once Load has read it.
@@ -285,7 +289,7 @@ func Load(ctx context.Context, q querier) error {
 	if read.functions, err = loadFunctions(ctx, q); err != nil {
 		return err
 	}
-	if read.relationColumns, read.functionColumns, err = loadColumns(ctx, q); err != nil {
+	if read.relationColumns, read.functionColumns, read.scalarFunctions, read.aggregates, err = loadColumns(ctx, q); err != nil {
 		return err
 	}
 	loaded.Store(&read)
@@ -294,7 +298,7 @@ func Load(ctx context.Context, q querier) error {
 
 // function is the bodies of the functions of the database's own schema that share one name, or why
 // this package could not read one of them: a read inside a body it cannot read would be seen as
-// none, so a statement that calls such a function is not classed (classifyCalls).
+// none, so a statement that calls such a function is not classed ((*level).call).
 type function struct {
 	bodies []body
 	err    error
@@ -407,7 +411,7 @@ func rowsOfArguments(held function, functions map[string]function) bool {
 				return false
 			}
 			var parsed any
-			if err := json.Unmarshal([]byte(tree), &parsed); err != nil || namesTable(parsed) || callsOutsideWhere(parsed, functions) {
+			if err := json.Unmarshal([]byte(tree), &parsed); err != nil || namesTable(parsed, nil) || callsOutsideWhere(parsed, functions) {
 				return false
 			}
 		}
@@ -415,33 +419,16 @@ func rowsOfArguments(held function, functions map[string]function) bool {
 	return true
 }
 
-// namesTable is whether node, a parse tree, names a table anywhere: a relation it reads, or the
-// table an INSERT, UPDATE or DELETE writes, whose parse tree holds its relname without a RangeVar.
-func namesTable(node any) bool {
-	switch typed := node.(type) {
-	case []any:
-		return slices.ContainsFunc(typed, namesTable)
-	case map[string]any:
-		if _, ok := typed["relname"]; ok {
-			return true
-		}
-		for _, value := range typed {
-			if namesTable(value) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// loadColumns is the column names of each relation of the database's own schema and of pg_catalog
-// (a table's system columns among them), and of the rows of each function there: its output
-// arguments, or the columns of the composite type it returns.
-func loadColumns(ctx context.Context, q querier) (relations, functions map[string][]string, err error) {
-	read := func(sql string) (map[string][]string, error) {
+// loadColumns is the column names of each relation of the database's own schema and of pg_catalog,
+// a table's own in their order and then its system columns, and of the rows of each function
+// there, in order: its output arguments, or the columns of the composite type it returns; the
+// functions one of whose overloads answers one result (unnest(anyarray) beside unnest(tsvector)'s
+// three columns); and the name of each aggregate there.
+func loadColumns(ctx context.Context, q querier) (relations, functions map[string][]string, scalar, aggregates map[string]bool, err error) {
+	read := func(sql string) (map[string][]string, map[string]bool, error) {
 		rows, err := q.Query(ctx, sql)
 		if err != nil {
-			return nil, fmt.Errorf("read the columns of the database's relations and functions: %w", err)
+			return nil, nil, fmt.Errorf("read the columns of the database's relations and functions: %w", err)
 		}
 		type named struct {
 			Name    string
@@ -449,31 +436,50 @@ func loadColumns(ctx context.Context, q querier) (relations, functions map[strin
 		}
 		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[named])
 		if err != nil {
-			return nil, fmt.Errorf("read the columns of the database's relations and functions: %w", err)
+			return nil, nil, fmt.Errorf("read the columns of the database's relations and functions: %w", err)
 		}
-		columns := map[string][]string{}
+		columns, none := map[string][]string{}, map[string]bool{}
 		for _, each := range found {
 			columns[each.Name] = append(columns[each.Name], each.Columns...)
+			if len(each.Columns) == 0 {
+				none[each.Name] = true
+			}
 		}
-		return columns, nil
+		return columns, none, nil
 	}
-	if relations, err = read(`select c.relname::text, array_agg(a.attname::text)
+	if relations, _, err = read(`select c.relname::text, array_agg(a.attname::text order by a.attnum < 0, a.attnum)
 	  from pg_class c join pg_attribute a on a.attrelid = c.oid
 	 where c.relnamespace in (current_schema()::regnamespace, 'pg_catalog'::regnamespace)
 	   and c.relkind in ('r', 'p', 'v', 'm', 'f') and a.attnum <> 0 and not a.attisdropped
-	 group by 1`); err != nil {
-		return nil, nil, err
+	 group by c.oid, c.relname`); err != nil {
+		return nil, nil, nil, nil, err
 	}
-	functions, err = read(`select p.proname::text, coalesce(array_agg(o.name) filter (where o.name is not null), '{}')
+	if functions, scalar, err = read(`select p.proname::text, coalesce(array_agg(o.name order by o.position) filter (where o.name is not null), '{}')
 	  from pg_proc p
 	  left join lateral (
-	    select n.name from unnest(p.proargnames, p.proargmodes::text[]) n(name, mode) where n.mode in ('o', 'b', 't')
+	    select n.name, n.position from unnest(p.proargnames, p.proargmodes::text[]) with ordinality n(name, mode, position)
+	     where n.mode in ('o', 'b', 't')
 	    union all
-	    select a.attname::text from pg_type t join pg_attribute a on a.attrelid = t.typrelid
+	    select a.attname::text, a.attnum from pg_type t join pg_attribute a on a.attrelid = t.typrelid
 	     where t.oid = p.prorettype and t.typrelid <> 0 and a.attnum > 0 and not a.attisdropped) o on true
 	 where p.pronamespace in (current_schema()::regnamespace, 'pg_catalog'::regnamespace)
-	 group by 1`)
-	return relations, functions, err
+	 group by p.oid, p.proname`); err != nil {
+		return nil, nil, nil, nil, err
+	}
+	rows, err := q.Query(ctx, `select distinct p.proname::text from pg_proc p
+	 where p.prokind = 'a' and p.pronamespace in (current_schema()::regnamespace, 'pg_catalog'::regnamespace)`)
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("read the database's aggregates: %w", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("read the database's aggregates: %w", err)
+	}
+	aggregates = map[string]bool{}
+	for _, name := range names {
+		aggregates[name] = true
+	}
+	return relations, functions, scalar, aggregates, nil
 }
 
 // bodyStatements is the statements of one function's body and the variables it writes: an SQL
