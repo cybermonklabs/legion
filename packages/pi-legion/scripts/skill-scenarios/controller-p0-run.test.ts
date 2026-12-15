@@ -516,6 +516,12 @@ test.skipIf(skip)(
 done`,
         "here=$1",
         assignment("root"),
+        // As rig.sh's run and batch commands do, the capture runs as a child subreaper:
+        // scripts/e2e/lib/subreaper.sh runs this script again under subreaper.py, so every process
+        // the capture starts stays below its shell, and its cleanup's walk judges an environment it
+        // cannot read by that line of parents (run_descendant, scripts/e2e/lib/process-tree.sh),
+        // which a process of this user that the capture did not start never reaches.
+        '. "$root/scripts/e2e/lib/subreaper.sh"',
         assignment("work"),
         'work=$(realpath -m -- "$work")',
         'mkdir -p "$work"',
@@ -567,9 +573,15 @@ done`,
           "map_run",
           "stop_batch",
         ].map(fn),
+        // A shell that is no child subreaper (no python3, or a refused mark) would judge a process
+        // of this user that pid 1 adopted during the capture as possibly its own, and its cleanup
+        // would fail on it.
+        '[ "$(printenv LEGION_E2E_SUBREAPER || :)" = "$$ $(proc_start "$$")" ] || fail "the capture shell is no child subreaper (LEGION_E2E_SUBREAPER is $(printenv LEGION_E2E_SUBREAPER || echo unset)), so its cleanup cannot tell its own processes from others by their line of parents"',
       ].join("\n");
-      runShell(work, ["-s", "--", here], {
-        input: `${prelude}\n${captureControl}\n${capture}`,
+      // subreaper.sh runs the script again by its path, so the capture is a file, not stdin.
+      const script = path.join(workRoot, "t37-capture.sh");
+      writeFileSync(script, `${prelude}\n${captureControl}\n${capture}`);
+      runShell(work, [script, here], {
         env: { CONTROLLER_P0_FOREIGN_REQUEST: request, CONTROLLER_P0_FOREIGN_REPORT: report },
       });
       // The capture's cleanup ended neither foreign process: each still runs from its own start.
