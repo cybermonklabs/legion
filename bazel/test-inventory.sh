@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Every test file git tracks runs in a Bazel test target, or EXCLUDED below names it with the
-# reason (.github/workflows/ci.yaml's targets job runs this, in its step "Check every test file is
-# in a Bazel test target"). A test file that no target holds would stop running with no failure,
+# reason. A test file that no target holds would stop running with no failure,
 # so such a file fails this check with its path and the target it joins.
 #
 # A test file is one of:
@@ -39,7 +38,11 @@
 # (--target_pattern_file), which manual does not stop, so an inner tagged manual alone would run
 # apart from its wrapper as well as in it. It fails naming the inner and the tests that hold it.
 # The query also reads service and test links to distinguish those intermediates from manual tests
-# leaked through data, and reads the service's environment for a timed service wrapper.
+# leaked through data, and reads the service's environment for a timed service wrapper. The test a
+# service_test names in `test`, and the service a timed_service_test names in `service`, must be
+# tagged ci-service-inner, as bazel/go/defs.bzl and bazel/sh/defs.bzl tag them: the legs select
+# every test but ci-inner and ci-service-inner ones, so one without it would run alone, without the
+# environment and servers its wrapper gives it. Each such test fails naming it and its wrapper.
 #
 # Then it checks what the graph must hold for bazel-diff, which picks each run's tests, to reach a
 # Bun or Go test when a lock file it reads but names in no rule of its own changes:
@@ -59,7 +62,7 @@
 #   files captures again.
 # The pins, bazel-diff's answer for go.work's go line, REPO.bazel's ignored directories and the
 # tree aggregates are the graph-input audit's (.github/scripts/graph_inputs.py); the one command
-# .github/scripts/graph-checks.sh runs both, this one under its 120 s ceiling.
+# .github/scripts/graph-checks.sh runs both, this one under its 360 s ceiling.
 # The lock checks run in one python3 program that asks Bazel through bazel/bazel_patterns.py:
 # one query for each list of files (rdeps of every file at once, intersected), and one more for
 # each file only where a target misses one, to name it.
@@ -93,13 +96,20 @@ packages/envoy/internal/bus/kv_stored_keys_capture_test.go no job runs it today:
 packages/daemon/docker/omp-plugins/codegraph-text.test.ts the worker image build runs it, in the codegraph-text-check stage of worker.Dockerfile, against the installed @bopstack/pi-codegraph and the CodeGraph CLI of the image, which no Bun target holds: //packages/daemon:worker_image builds that image, and the file is in its data through //packages/daemon:context_tree
 '
 
+# The patterns of EXCLUDED, read once: reading the here-string again for each of the ten thousand
+# test files took 9.6 s on a runner, where the loops below now take 0.7 s.
+excluded_patterns=()
+while read -r pattern _; do
+  [ -n "$pattern" ] || continue
+  excluded_patterns+=("$pattern")
+done <<< "$EXCLUDED"
+
 excluded() {
-  local path=$1 pattern reason
-  while read -r pattern reason; do
-    [ -n "$pattern" ] || continue
+  local pattern
+  for pattern in "${excluded_patterns[@]}"; do
     # shellcheck disable=SC2053 # the right-hand side is a pattern on purpose
-    [[ $path == $pattern ]] && return 0
-  done <<< "$EXCLUDED"
+    [[ $1 == $pattern ]] && return 0
+  done
   return 1
 }
 
@@ -174,25 +184,23 @@ tracked=$(git ls-files)
 go_tests=$(grep -E '(^|/)[^/]*_test\.go$' <<< "$tracked" | grep -Ev '(^|/)(testdata|[._][^/]*)/' || true)
 other_tests=$(grep -E '(\.test\.(ts|tsx|sh)|_test\.py)$|(^|/)test_[^/]*\.py$' <<< "$tracked" || true)
 
-: > "$scratch/go"
-: > "$scratch/other"
 excluded_count=0
 while IFS= read -r path; do
   [ -n "$path" ] || continue
   if excluded "$path"; then
     excluded_count=$((excluded_count + 1))
   else
-    echo "$path" >> "$scratch/go"
+    printf '%s\n' "$path"
   fi
-done <<< "$go_tests"
+done <<< "$go_tests" > "$scratch/go"
 while IFS= read -r path; do
   [ -n "$path" ] || continue
   if excluded "$path"; then
     excluded_count=$((excluded_count + 1))
   else
-    echo "$path" >> "$scratch/other"
+    printf '%s\n' "$path"
   fi
-done <<< "$other_tests"
+done <<< "$other_tests" > "$scratch/other"
 
 query 'labels(srcs, kind("^go_test rule$", //...))' > "$scratch/go-held"
 query 'labels(srcs, tests(//...)) + labels(data, kind("^sh_test rule$", //...))' > "$scratch/other-held"
@@ -228,7 +236,7 @@ WRAPPER_ATTRS=tags,target_compatible_with,env,env_inherit,args,data,size,timeout
 
 # Also read service owners and their manual service/runner tests: service_test names its runner in
 # test, and timed_service_test names its service in service. Those edges are not data edges.
-wrappers_query='let t = tests(//...) in let inners = attr(tags, "\bci-inner\b", $t) + (attr(tags, "\bmanual\b", $t) intersect (labels(data, $t) + labels(test, kind("^service_test rule$", $t)) + labels(service, kind("^timed_service_test rule$", $t)))) in $inners + rdeps($t, $inners, 1)'
+wrappers_query='let t = tests(//...) in let inners = attr(tags, "\bci-inner\b", $t) + (attr(tags, "\bmanual\b", $t) intersect labels(data, $t)) + labels(test, kind("^service_test rule$", $t)) + labels(service, kind("^timed_service_test rule$", $t)) in $inners + rdeps($t, $inners, 1)'
 if ! "$bazel" query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations \
   "--proto:output_rule_attrs=$WRAPPER_ATTRS,test,service" "$wrappers_query" > "$scratch/wrappers.jsonl" 2> "$scratch/query.err"; then
   echo "::error::bazel query '$wrappers_query' failed, so this check cannot say how the wrappers hold their inner tests:" >&2
@@ -261,6 +269,14 @@ def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
                 ((.attrs.service.values // []) | index($held.name) != null)) | not)] as $holders
    | select($holders | length > 0)
    | "\($held.name) is tagged manual but not ci-inner, and \([$holders[].name] | join(", ")) holds it in its data: the legs select every test not tagged ci-inner and run it by its label, which manual does not stop, so it runs apart from that test too; tag it ci-inner as well"),
+  ($rules[] | select(.class == "service_test") | . as $wrapper | (.attrs.test.values // [])[] as $run
+   | [$rules[] | select(.name == $run)][0] as $runner
+   | select($runner != null and ($runner | tagged("ci-service-inner") | not))
+   | "\($run) is the test of the service wrapper \($wrapper.name) but is not tagged ci-service-inner: the legs select every test not tagged ci-inner or ci-service-inner and run it by its label, so it would run without the environment and servers \($wrapper.name) gives it; tag it ci-service-inner and manual"),
+  ($rules[] | select(.class == "timed_service_test") | . as $wrapper | (.attrs.service.values // [])[] as $svc
+   | [$rules[] | select(.name == $svc)][0] as $service
+   | select($service != null and ($service | tagged("ci-service-inner") | not))
+   | "\($svc) is the service of the timed service wrapper \($wrapper.name) but is not tagged ci-service-inner: the legs select every test not tagged ci-inner or ci-service-inner and run it by its label, so it would run outside the deadline \($wrapper.name) gives it; tag it ci-service-inner and manual"),
   ($rules[] | select(tagged("ci-inner")) | . as $inner
   | [$outer[] | select((.attrs.data.values // []) | any(.[]; . == $inner.name))] as $wrappers
   | (if tagged("manual") then empty else
