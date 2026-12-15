@@ -79,6 +79,7 @@ import {
   EDITOR_DEFECT,
   FAILING,
   HELD_NO_OP,
+  htmlReadingOfBox,
   NAMED,
   NO_OP_CHANGED,
   pathsDiffering,
@@ -785,6 +786,60 @@ interface Reading {
   readonly readBlocks: (text: string) => readonly Block[];
 }
 
+/** Plan v248: c-list-continue judges the textarea's text against the editor's own document, not
+ *  against its stored Markdown. A failing comparison is the textarea's (`textarea`) where its text
+ *  reads otherwise than that document, or where both read alike and it still fails (a byte rule, a
+ *  refused move, a key only one box took); and the writer's (`writer`) where the textarea reads as
+ *  the document and only the stored Markdown reads otherwise, or the writer refused it.
+ *  `difference` names what differs, from the textarea's side for `textarea` and the stored
+ *  Markdown's for `writer`, by kind and not by position, so one cause groups its cases
+ *  (`readingDifference`). `document` is the editor's own document as GFM reads it (`asGfm`). */
+interface Split {
+  readonly side: "textarea" | "writer";
+  readonly difference: string;
+  readonly document: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] };
+}
+
+type ItemsAndBlocks = { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] };
+
+function sameReading(left: ItemsAndBlocks, right: ItemsAndBlocks): boolean {
+  return sameItems(left.items, right.items) && sameBlocks(left.blocks, right.blocks);
+}
+
+/** What differs between `left` and the document `right`, by kind: the count of items or blocks
+ *  (with the block kinds only one side holds), and else each item's words, parent, depth or box,
+ *  and each block's kind, words or place (its holder, depth, quotes and items before it). */
+function readingDifference(left: ItemsAndBlocks, right: ItemsAndBlocks): string {
+  const parts = new Set<string>();
+  const signed = (value: number) => (value > 0 ? `+${value}` : `${value}`);
+  if (left.items.length !== right.items.length) parts.add(`items ${signed(left.items.length - right.items.length)}`);
+  else
+    for (const [index, [words, parent, depth, checked]] of left.items.entries()) {
+      const [otherWords, otherParent, otherDepth, otherChecked] = right.items[index];
+      if (!sameItems([[words, null, 1, null]], [[otherWords, null, 1, null]])) parts.add("item words");
+      if (!sameItems([["", parent, 1, null]], [["", otherParent, 1, null]])) parts.add("item parent");
+      if (depth !== otherDepth) parts.add("item depth");
+      if (checked !== otherChecked) parts.add("item box");
+    }
+  if (left.blocks.length !== right.blocks.length) {
+    const kinds = (blocks: readonly Block[]) => blocks.map(([kind]) => kind);
+    const only = (from: readonly Block[], other: readonly Block[]) => {
+      const rest = [...kinds(other)];
+      return kinds(from).filter((kind) => (rest.includes(kind) ? (rest.splice(rest.indexOf(kind), 1), false) : true));
+    };
+    parts.add(`blocks ${signed(left.blocks.length - right.blocks.length)} (${[...only(left.blocks, right.blocks).map((kind) => `+${kind}`), ...only(right.blocks, left.blocks).map((kind) => `-${kind}`)].join(" ")})`);
+  } else
+    for (const [index, block] of left.blocks.entries()) {
+      const other = right.blocks[index];
+      if (block[0] !== other[0]) parts.add(`block ${other[0]} read as ${block[0]}`);
+      else {
+        if (!sameBlocks([block], [[block[0], other[1], block[2], block[3], block[4], block[5]]])) parts.add(`${block[0]} words`);
+        if (!sameBlocks([block], [[block[0], block[1], other[2], other[3], other[4], other[5]]])) parts.add(`${block[0]} place`);
+      }
+    }
+  return [...parts].join(", ") || "none";
+}
+
 /** A comparison's class: `same`, a named difference or a failing class (`CLASSES`, named.ts). */
 type Class = string;
 
@@ -823,6 +878,8 @@ interface Comparison {
   /** Plan item 37, L3: words the textarea holds as an item's own words and the editor's document
    *  only as a later paragraph, or the reverse (`paragraphOwnership`); absent where there are none. */
   readonly ownership?: readonly string[];
+  /** For a failing comparison, whose it is under plan v248 (`Split`). */
+  readonly split?: Split;
 }
 
 /** A case: its comparison right after the key (for Enter, at the key), and for Enter and a caret
@@ -1195,10 +1252,10 @@ async function compare(args: Args) {
       linkSplitTexts.has(record.textId) ? joinLinksSplitAtBreaks(items) : items;
     const textareaItems = readItems(textareaText);
     const textareaBlocks = readOwnBlocks(textareaText);
-    const document = checkedHtmlBlocks(
-      state.docBlocks, textareaBlocks, rendering.error === undefined ? readOwnBlocks(rendering.markdown) : null, rendering.markdown, state.docItems, state.docHtmlFirst,
+    const document = htmlReadingOfBox(textareaText, readers.parse, readOwnBlocks, (gfmBlocks) => checkedHtmlBlocks(
+      state.docBlocks, gfmBlocks, rendering.error === undefined ? readOwnBlocks(rendering.markdown) : null, rendering.markdown, state.docItems, state.docHtmlFirst,
       (source) => ({ items: readItems(source), blocks: readOwnBlocks(source) })
-    );
+    ));
     countHtml(document.reading, record);
     const typedBeforeHtml = wordsBeforeHtml({ blocks: document.blocks, items: document.items ?? state.docItems }, state.docHtmlTails, { blocks: textareaBlocks, items: textareaItems });
     const docItems = normalize(typedBeforeHtml.items);
@@ -1311,6 +1368,20 @@ async function compare(args: Args) {
     if (carriedPaths.includes(WRITER_PATHS.terminalLinkBreak)) terminalLinkBreakTexts.add(record.textId);
     countV129(typedBeforeHtml.read.length > 0, document.reading.leadingBreaks, current, carriedPaths);
     const ownership = paragraphOwnership({ blocks: textareaBlocks, items: textareaItems }, { blocks: docBlocks, items: docItems });
+    let split: Split | undefined;
+    if (FAILING.includes(current)) {
+      const own = wordsBeforeHtml({ blocks: document.asGfm, items: document.items ?? state.docItems }, state.docHtmlTails, { blocks: textareaBlocks, items: textareaItems });
+      const ownDocument = { items: normalize(own.items), blocks: own.blocks };
+      const textarea = { items: normalize(textareaItems), blocks: textareaBlocks };
+      const stored = items === null || blocks === null ? null : { items: normalize(items), blocks };
+      split = !sameReading(textarea, ownDocument)
+        ? { side: "textarea", difference: readingDifference(textarea, ownDocument), document: ownDocument }
+        : stored === null
+          ? { side: "writer", difference: "the writer refused the document", document: ownDocument }
+          : !sameReading(stored, ownDocument)
+            ? { side: "writer", difference: readingDifference(stored, ownDocument), document: ownDocument }
+            : { side: "textarea", difference: `${current} where both read as the document`, document: ownDocument };
+    }
     return {
       class: current,
       classAsParsed,
@@ -1328,6 +1399,7 @@ async function compare(args: Args) {
       ...(ownership.length > 0 ? { ownership } : {}),
       personCaret: stage.personCaret,
       textarea: { text: textareaText, ...(kept ? { blocks: textareaBlocks, items: textareaItems } : {}) },
+      ...(split === undefined ? {} : { split }),
     };
   };
   /** A case's comparisons after typing: each word shape along each path, the textarea's text that
@@ -1561,6 +1633,51 @@ async function compare(args: Args) {
   );
   for (const view of owned.slice(0, 40))
     say(`  ${view.result.textId} ${view.result.key} ${view.result.scope} ${view.result.place}${view.comparison.typing === undefined ? "" : ` typed ${JSON.stringify(view.comparison.typing.words)} ${view.comparison.typing.path}`}: ${JSON.stringify(view.comparison.ownership)} -> ${view.comparison.class}${view.comparison.editor.carrier === undefined ? "" : ` carrier ${view.comparison.editor.carrier}`}`);
+  // Plan v248: every failing comparison by whose it is, and on each side by what differs, the
+  // key and the stage; split.txt gives each group's first comparison with its three readings.
+  const splitGroups = new Map<string, View[]>();
+  for (const view of all) {
+    const split = view.comparison.split;
+    if (split === undefined) continue;
+    const group = `${split.side} | ${view.result.key} ${view.result.scope} ${view.comparison.typing === undefined ? "key" : "typed"} | ${split.difference}`;
+    const views = splitGroups.get(group);
+    if (views === undefined) splitGroups.set(group, [view]);
+    else views.push(view);
+  }
+  const sideOf = (side: Split["side"]) => [...splitGroups].filter(([group]) => group.startsWith(`${side} |`)).flatMap(([, views]) => views);
+  const casesOf = (views: readonly View[]) => new Set(views.map((view) => view.result.id)).size;
+  const textareaSide = sideOf("textarea");
+  const writerSide = sideOf("writer");
+  say(
+    `SPLIT (plan v248): ${textareaSide.length + writerSide.length} failing comparisons; the textarea's text reads otherwise than the editor's own document, or fails where both read alike, in ${textareaSide.length} (${casesOf(textareaSide)} cases); it reads as the document and only the stored Markdown reads otherwise in ${writerSide.length} (${casesOf(writerSide)} cases)`
+  );
+  const ranked = [...splitGroups].sort(([left, a], [right, b]) => b.length - a.length || left.localeCompare(right));
+  for (const [group, views] of ranked)
+    say(`  ${String(views.length).padStart(7)} ${group} (${casesOf(views)} cases, ${new Set(views.map((view) => view.result.textId)).size} texts; e.g. ${views[0].result.textId} ${views[0].result.place})`);
+  const writerOnly = (text: (typeof skipped)[number]) =>
+    text.current.reason === "checked HTML paragraph reading failed" && text.current.html !== undefined &&
+    text.current.html.notHtmlOnly + text.current.html.valueDiffers === 0 && text.current.html.roundTripDiffers > 0;
+  say(
+    `SPLIT BASELINE (plan v248): of ${skipped.length} baseline-differs texts, ${skipped.filter(writerOnly).length} differ only in the stored Markdown (the checked HTML reading's round trip alone) and ${skipped.filter((text) => !writerOnly(text)).length} in the editor's document: ${[...new Set(skipped.filter((text) => !writerOnly(text)).map((text) => text.textId))].sort().join(", ") || "none"}`
+  );
+  writeFileSync(
+    join(dir, "split.txt"),
+    `${ranked
+      .map(([group, views]) => {
+        const { comparison, result } = views[0];
+        return [
+          `${views.length} ${group}`,
+          `  case            ${result.textId} ${result.key} ${result.scope} ${result.place}${comparison.typing === undefined ? "" : ` typed ${JSON.stringify(comparison.typing.words)} ${comparison.typing.path}`}`,
+          `  text            ${JSON.stringify(result.text)}`,
+          `  textarea        ${JSON.stringify(comparison.textarea.text)}`,
+          `  stored          ${JSON.stringify(comparison.editor.markdown)}`,
+          `  textarea items  ${JSON.stringify(comparison.textarea.items)} blocks ${JSON.stringify(comparison.textarea.blocks)}`,
+          `  document items  ${JSON.stringify(comparison.split?.document.items)} blocks ${JSON.stringify(comparison.split?.document.blocks)}`,
+          `  stored items    ${JSON.stringify(comparison.editor.items)} blocks ${JSON.stringify(comparison.editor.blocks)}`,
+        ].join("\n");
+      })
+      .join("\n")}\n`
+  );
   // What reading box-only lines as empty tasks changes: the editor's seed for a text with one,
   // and the reading of both boxes wherever one appears.
   // Only the texts with a box-only line: elsewhere the reading as parsed (plain `gfmItems`) also

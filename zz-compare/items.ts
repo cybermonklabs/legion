@@ -286,8 +286,12 @@ export function sameHtmlValue(left: string, right: string): boolean {
 
 /** The checked HTML reading of an editor document (`checkedHtmlBlocks`): its blocks, the items
  *  whose first paragraph was admitted as GFM's HTML block (`firstHtml`), its items with those
- *  first paragraphs read as GFM reads them, the reading's counts, and the stored blocks. */
+ *  first paragraphs read as GFM reads them, the reading's counts, and the stored blocks.
+ *  `asGfm` is the document's blocks with each HTML-only paragraph whose value is the GFM block's
+ *  it faces read as that block, whatever the stored Markdown wrote: the editor's own document as
+ *  GFM reads it, against which plan v248 tells a textarea's difference from a writer's. */
 export interface CheckedHtml {
+  readonly asGfm: Block[];
   readonly blocks: Block[];
   readonly firstHtml: number[];
   readonly items: GfmItem[] | undefined;
@@ -480,7 +484,11 @@ export function checkedHtmlBlocks(
     return target;
   });
   const firstHtml = [...firstAt].filter(([at]) => blocks[at][0] === "html").map(([, index]) => index);
-  return { blocks, firstHtml, items, reading, stored: storedBlocks };
+  const asGfm = projected.map((block, index): Block => {
+    const [kind, words, ...place] = block;
+    return kind !== HTML_PARAGRAPH ? block : facesHtml(index) ? (faced[index] as Block) : ["paragraph", words, ...place];
+  });
+  return { asGfm, blocks, firstHtml, items, reading, stored: storedBlocks };
 }
 
 /** An editor item whose first paragraph holds words and then HTML nodes to its end

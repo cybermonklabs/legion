@@ -46,6 +46,7 @@ import {
   type Compared,
   FAILING,
   HELD_NO_OP,
+  htmlReadingOfBox,
   markerLinesUnderWords,
   NAMED,
   NO_OP_CHANGED,
@@ -4440,6 +4441,42 @@ want(
   ),
   ["editor-defect", "differs", "differs"]
 );
+// Difference (2) before a later HTML block: the box reads `   1. ` under `Alpha` as an empty item,
+// GFM one item fewer, so the HTML block's place, the items before it, differs by that item. The
+// HTML reading is taken at the box's reading only where the one as GFM reads the text fails and
+// the box's passes; the HTML's own value still decides, and difference (2)'s test the class.
+const boxHtmlText = "1. Alpha\n2. \n3. Bravo\n\n   <pre>\n   literal\n   </pre>";
+const boxHtmlTab = "1. Alpha\n   1. \n3. Bravo\n\n   <pre>\n   literal\n   </pre>";
+const boxHtmlPlan = adHoc(boxHtmlText);
+let boxHtmlDocument: { blocks: Block[]; items: GfmItem[]; htmlFirst: number[]; stored: string } = { blocks: [], items: [], htmlFirst: [], stored: "" };
+await editor.open(boxHtmlText, ({ view, handle }) => {
+  const at = editorPlaceOf(boxHtmlText, boxHtmlPlan.items, editorItems(view.state.doc), { item: 1, name: "line-start" }, "Tab", "caret", true);
+  editor.select(view, at, at);
+  editor.pressKey(view, "Tab");
+  const own = editorItems(view.state.doc);
+  boxHtmlDocument = {
+    blocks: editorBlocks(view.state.doc),
+    items: own.map((each) => each.item),
+    htmlFirst: own.flatMap((each, index) => (each.htmlOnly ? [index] : [])),
+    stored: handle.getMarkdown(),
+  };
+});
+const boxHtmlAgainst = (blocks: readonly Block[], document = boxHtmlDocument.blocks) =>
+  checkedHtmlBlocks(document, blocks, readBlocks(boxHtmlDocument.stored), boxHtmlDocument.stored, boxHtmlDocument.items, boxHtmlDocument.htmlFirst, readStored);
+const boxHtmlClass = (box: string, document = boxHtmlDocument.blocks) => {
+  const reading = htmlReadingOfBox(box, parse, readBlocks, (blocks) => boxHtmlAgainst(blocks, document));
+  return [reading.reading.valueDiffers, classOf({
+    beforeKey: boxHtmlText, box, docItems: boxHtmlDocument.items, docBlocks: document, editor: boxHtmlDocument.stored,
+    editorBlocks: reading.stored ?? undefined, htmlReading: reading.reading, key: "Tab",
+  })];
+};
+want("D2 HTML the place GFM gives the HTML block differs from the box's by the empty item", boxHtmlAgainst(readBlocks(boxHtmlTab)).reading.valueDiffers, 1);
+want("D2 HTML difference (2) before a later HTML block: read at the box's reading, the HTML value still exact", [
+  boxHtmlClass(boxHtmlTab),
+  boxHtmlClass(boxHtmlTab.replace("   literal", "   other")),
+  boxHtmlClass(boxHtmlTab, boxHtmlDocument.blocks.map((block): Block => [block[0], block[1].replace("literal", "other"), block[2], block[3], block[4], block[5]])),
+  boxHtmlClass(boxHtmlTab.replace("   1. \n", "")),
+], [[0, "tab-empty-under-words"], [1, "differs"], [1, "differs"], [1, "differs"]]);
 // Plan item 37: the ejection's evidence, each changed alone while the writer pattern stays in the
 // stored Markdown: its ejected bytes, its box state, and its place (more items before it, or a
 // block between the box and the HTML). None is the carried path.

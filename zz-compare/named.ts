@@ -8,6 +8,7 @@ import {
   addressOf,
   asTasks,
   type Block,
+  type CheckedHtml,
   definitionsOf,
   type HtmlReading,
   type GfmItem,
@@ -1493,6 +1494,31 @@ const LIST_MARKER_END = /(?:[-+*]|\d{1,9}[.)])[ \t]*$/;
  *  before that marker, the marker, and the blanks after it. */
 const MARKER_LINE_END = /^((?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t])))*[ \t]*)((?:[-+*]|\d{1,9}[.)]))([ \t]*)$/;
 
+/** Whether a checked HTML reading (`checkedHtmlBlocks`) failed one of its conditions. */
+function htmlReadingFails(reading: HtmlReading): boolean {
+  return reading.notHtmlOnly + reading.valueDiffers + reading.roundTripDiffers > 0;
+}
+
+/** The checked HTML reading of the editor's document against the textarea's text, `against` its
+ *  blocks. Where a line of list markers alone stands directly under an item's words, the box reads
+ *  empty items there and GFM does not (difference (2)), so a later HTML block stands after another
+ *  count of items in each reading. Where the reading of the text as GFM reads it fails, it is read
+ *  again at the box's reading (`blankBeforeMarkerOnlyLines`), which is taken only where it passes:
+ *  the HTML's value must still match, and difference (2)'s own test still decides the class. */
+export function htmlReadingOfBox(
+  textareaText: string,
+  parse: (text: string) => MdNode,
+  readBlocks: (text: string) => readonly Block[],
+  against: (blocks: readonly Block[]) => CheckedHtml
+): CheckedHtml {
+  const raw = against(readBlocks(textareaText));
+  if (!htmlReadingFails(raw.reading)) return raw;
+  const spaced = blankBeforeMarkerOnlyLines(textareaText, parse);
+  if (spaced === textareaText) return raw;
+  const box = against(readBlocks(spaced));
+  return htmlReadingFails(box.reading) ? raw : box;
+}
+
 /** A comparison's class. Right after a key where R2's or R7's condition for a key that changes
  *  nothing holds (`Compared.noOp`), `held-no-op` where the box took the key and kept its text and
  *  its caret or selection, else `no-op-changed`, the editor's result not compared. Else
@@ -1517,7 +1543,7 @@ export function classify(
   editorTaken: boolean
 ): string {
   const html = compared.htmlReading;
-  if (html !== undefined && html.notHtmlOnly + html.valueDiffers + html.roundTripDiffers > 0) return "differs";
+  if (html !== undefined && htmlReadingFails(html)) return "differs";
   if (compared.noOp !== undefined) return compared.noOp.kept ? HELD_NO_OP : NO_OP_CHANGED;
   if (!compared.afterTyping && compared.refusedMove === true) return "differs";
   if (compared.typing?.pathDiffers === true) return "path-differs";
