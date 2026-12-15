@@ -53,8 +53,8 @@ The statements read the kinds, outcomes and withdrawals of `TableRules.lean`, wr
 
 | Kind | Opened by | R7 row | Work outcomes |
 | --- | --- | --- | --- |
-| `step` | workflow (`doc.go:299-301`), `DeliverBound` | a task is owed to a worker whose session runs | `delivered`, or `advanced`: a report of the owed run itself, which exists only because the task reached its worker |
-| `start` | workflow (`doc.go:301-303`), `StartBound` | none: a busy agent's held start. The task is held, not yet owed, so no R7 row is open; the workflow core keeps this obligation beyond R7's floor, and the `step` row opens when the task is owed | `started` |
+| `step` | workflow (`doc.go:299-301`), `DeliverBound` | a task is owed to a worker whose session runs | `delivered`, or `advanced`: R7's "a report of the owed run counts, since that run exists only by the task reaching its worker" |
+| `start` | workflow (`doc.go:301-303`), `StartBound` | a task comes due while its worker is busy with another task: the held start, with the start limit (dispatch://INFRA-6532/ask/bbf64aa1-900e-47bb-9c09-b7d4782148d2); when the worker is free the task starts at its place, which opens the `step` row | `started` |
 | `notice` | workflow (`doc.go:303-305`), `NoticeBound`; the routed step gives the workflow core's Open of a stop's notice no table in this slice (`workflow.go` `coreEffect`) | a notice is owed | none: only telling closes it, and no event of this slice carries a notice, so only a withdrawal ends it |
 
 No core opens a `wait` or a `deliver` obligation since the sessions and delivery cores were deleted, and `core.ValidOutcome` takes no Close of either since LEGION's 71c705ae; the copy follows, so a Close of either kind is refused like an unknown kind's.
