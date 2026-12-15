@@ -54,8 +54,9 @@ func TestAStaleAddressRelaunchesTheClaimChargingNothing(t *testing.T) {
 }
 
 // Every replacement of a process that still runs and that nothing else asked to stop stops it
-// before its start (stopsFirst): a stale address, a reviewer's moved head, the stall backstop and
-// a controller turn past its bound, beside the stale plugin
+// before its start (stopsFirst): a stale address, here the controller's role profile the
+// controller keeper reports on any runtime, a reviewer's moved head, the stall backstop and a
+// controller turn past its bound, beside the stale plugin
 // (TestAStalePluginRelaunchesTheClaimChargingNothing). The fake refuses a Resume over a process
 // nothing stopped, as the tmux runtime does once its stop grace is spent
 // (fake.Runtime.RefuseRunningPrevious), so the one resume each case asks for comes up only because
@@ -67,9 +68,8 @@ func TestEveryReplacementOfARunningProcessStopsItBeforeItsStartChargingNothing(t
 		up func(*testing.T) (*harness, func())
 	}{
 		{"a stale address", func(t *testing.T) (*harness, func()) {
-			h := newHarness(t)
-			h.reach(StateIdle)
-			return h, func() { h.observe(runtime.StaleAddress) }
+			h := controllerUp(t)
+			return h, func() { h.must(profileStale(h)) }
 		}},
 		{"a reviewer's moved head", func(t *testing.T) (*harness, func()) {
 			h, recorded := newReviewerHarness(t, "head-1")

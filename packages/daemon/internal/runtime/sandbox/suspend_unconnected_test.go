@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -77,18 +78,67 @@ func TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce(t *testing.T) {
 	}
 }
 
+// A pod whose launcher dials a stream this daemon has moved from runs a launcher that never
+// reaches this daemon, so a stop of a role recorded there has no launcher to answer it: Suspend
+// answers nil at once, sends nothing and takes the claim out of the watch, as for a pod still in
+// its init containers, and the relaunch that follows replaces the pod (movedInPod). Waiting for
+// that launcher held the stop the boot timeout and the termination grace and then failed it.
+func TestSuspendOfAPodWhoseLauncherDialsAMovedStreamReturnsAtOnce(t *testing.T) {
+	t.Parallel()
+	labels := claimLabels(claim.RoleTester)
+	name := SandboxName(workerToken)
+	pod := podObject(name, recorded, sandboxUID, labels, corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
+		Name: "roles", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+	}}})
+	pod.Spec.Containers = []corev1.Container{{Name: "roles", Image: testImage, Command: []string{"/opt/legion/bin/legion", "launcher", connectFlag, movedStreamURL}}}
+	// BootTimeout is this row's measured bound, as in the init-container row above.
+	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), pod}, withoutController(),
+		withMeasuredBootTimeout(testwait.Bounded(t, time.Minute, time.Second)))
+	loc := rolesLocator(workerToken, recorded)
+	if err := g.r.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: workerToken, Locator: &loc}}, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := g.r.recorded(workerToken); !ok {
+		t.Fatal("the tester is not in the watch before its Suspend")
+	}
+	began := time.Now()
+	err := g.r.Suspend(g.ctx, loc)
+	took := time.Since(began)
+	if err != nil {
+		t.Fatalf("Suspend of a role whose launcher dials a moved stream = %v after %s, want nil at once", err, took)
+	}
+	if took >= g.opts.BootTimeout {
+		t.Fatalf("Suspend of a role whose launcher dials a moved stream took %s, want an answer before the boot timeout %s", took, g.opts.BootTimeout)
+	}
+	if _, ok := g.r.recorded(workerToken); ok {
+		t.Fatal("Suspend returned with the tester still in the watch")
+	}
+	if frames := g.sent(workerToken); len(frames) != 0 {
+		t.Fatalf("Suspend sent %v, want nothing: no launcher connected", frames)
+	}
+}
+
 // A stop of a role whose launcher connected keeps its wait: Suspend sends the launcher one stop of
 // the recorded generation and returns only once the launcher has answered it, here held until the
-// test lets it go. That holds in a running pod, and in one whose status reads back in
-// workspace-init while its launcher's connection still stands, as the kubelet's restart of the
-// pod's sandbox leaves it until that connection drops: a connected launcher is the answer to wait
-// for, whatever the pod's status says.
+// test lets it go. That holds in a running pod, in one whose status reads back in workspace-init
+// while its launcher's connection still stands, as the kubelet's restart of the pod's sandbox
+// leaves it until that connection drops, and in one whose launcher dials a stream this daemon has
+// since moved from: a connected launcher is the answer to wait for, whatever the pod says.
 func TestSuspendOfAConnectedLauncherStillWaitsForTheStop(t *testing.T) {
 	t.Parallel()
 	for name, edit := range map[string]func(*corev1.Pod){
 		"its pod running": nil,
 		"its pod back in workspace-init": func(p *corev1.Pod) {
 			p.Status = inInit(terminated(initContainer, 1, "Error")).Status
+		},
+		"its pod's stream moved since its launcher connected": func(p *corev1.Pod) {
+			for i := range p.Spec.Containers {
+				c := &p.Spec.Containers[i]
+				if flag := slices.Index(c.Command, connectFlag); flag >= 0 {
+					c.Command = slices.Clone(c.Command)
+					c.Command[flag+1] = movedStreamURL
+				}
+			}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
