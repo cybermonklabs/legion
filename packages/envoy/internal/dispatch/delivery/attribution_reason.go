@@ -44,6 +44,38 @@ func (candidate attributionCandidate) reason(facts attributionFacts, inputs Attr
 	panic(fmt.Sprintf("attribution candidate %s at rank %d has no deciding input", key, candidate.rank))
 }
 
+// storedReason describes the candidate's input as a stored delivery row holds it
+// (AttributePullRequests): url is the pull request's own URL, headRef its head branch as its head
+// row holds it, and cited the GitHub issues its body cites. The row stores the keys its texts name
+// and not the texts, so where reason quotes a trailer line or names the commit it is in, this
+// names the key and the kind of text it came from.
+func (candidate attributionCandidate) storedReason(url, headRef string, cited []string) string {
+	key := candidate.key
+	switch candidate.rank {
+	case rankExternalLink:
+		return "the external link " + url + " on " + key
+	case rankCitedIssue:
+		if candidate.n >= 1 && candidate.n <= len(cited) {
+			return "the body cites " + cited[candidate.n-1] + ", which " + key + " links"
+		}
+		return "the body cites a GitHub issue " + key + " links"
+	case rankBranch:
+		if headRef != "" {
+			return "the head branch " + headRef
+		}
+		return "the head branch names " + key
+	case rankBodyTrailer:
+		return "a Dispatch: trailer of the body names " + key
+	case rankCommitTrailer:
+		return "a Dispatch: trailer of a commit names " + key
+	case rankTitleBodyMention:
+		return key + " mentioned in the title or the body"
+	case rankCommitMention:
+		return key + " mentioned in a commit message"
+	}
+	panic(fmt.Sprintf("attribution candidate %s at rank %d has no deciding input", key, candidate.rank))
+}
+
 func mentionsIssue(text, key string) bool {
 	return slices.Contains(issueKeyCandidate.FindAllString(text, -1), key)
 }

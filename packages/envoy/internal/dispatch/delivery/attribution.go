@@ -70,11 +70,12 @@ import (
 // on its row. Sources 1 and 2 also read Dispatch's external links, which change whenever someone
 // links an issue, every source reads whether the issue it names exists, and the holding reads
 // where that issue sits — a reparent, or a change of its project's default repository, moves it —
-// so a stored row's issue is resolved again from the database alone (AttributePullRequests), a
+// so a stored row's issue is judged again from the database alone (AttributePullRequests), a
 // batch of rows a pass, the rows checked longest ago first: an issue that links a pull request
-// tomorrow credits it within one walk of the table, with no GitHub call. Nothing in the schema
-// says which rows a change could affect (a link carries no time, and adding or removing one
-// leaves its issue's updated_at alone), so the walk visits them all in turn.
+// tomorrow credits it within one walk of the table, with no GitHub call, and the walk moves the
+// pull request's head row with it and appends the move. Nothing in the schema says which rows a
+// change could affect (a link carries no time, and adding or removing one leaves its issue's
+// updated_at alone), so the walk visits them all in turn.
 
 // AttributionRuleVersion names the rule this build judges a pull request by: the first source, of
 // the five above, that names an issue, and of that source's issues the first whose issue resolves
@@ -103,11 +104,12 @@ import (
 // body must not outrank a commit's own statement of its issue.
 //
 // Raising this is how a later change to the attribution, or to what a merged row stores, reaches
-// the rows already stored. Nothing else revisits one — the reconcile reads an open or merged row
-// a read has stamped again only when a write leaves it unread (ListStalePullRequestHeads), and a
-// merged row is written once more at most — so a change made without raising it leaves every
-// pull request judged before it by the rule of its day until its next event, and a merged one for
-// good.
+// the rows already stored. Nothing else revisits every one — the reconcile reads an open or merged
+// row a read has stamped again only when a write leaves it unread (ListStalePullRequestHeads), a
+// merged row is written once more at most, and the walk of the stored rows (AttributePullRequests)
+// judges only the delivery population's merged pull requests, from their stored inputs — so a
+// change made without raising it leaves every other pull request judged before it by the rule of
+// its day until its next event, and a merged one for good.
 const AttributionRuleVersion = 14
 
 // attributionSource names the source a pull request's issue came from.
@@ -142,6 +144,13 @@ const (
 // and of those the keys the body's and the commits' `Dispatch:` trailer lines name
 // (dispatchTrailer). Nil on a DeliveryPullRequest means they have not been read; a row stored
 // before the trailer keys were holds nil trailer keys, which the attribution reads as no trailer.
+//
+// HeadRepo is the repository GitHub named for the head branch at the same read, "" where it named
+// none (a deleted fork), and nil where it was not read: attributionInputsFrom leaves it nil, and
+// the two writers of a delivery row's inputs set it from their read (completePullRequest,
+// readAttributionInputs). The walk of the stored rows holds a pull request whose head is in
+// another repository to nobody by it, as a read of GitHub does (headInOwnRepository,
+// AttributePullRequests).
 type AttributionInputs struct {
 	TitleKeys         []string
 	CitedIssues       []string
@@ -149,6 +158,7 @@ type AttributionInputs struct {
 	CommitKeys        []string
 	BodyTrailerKeys   []string
 	CommitTrailerKeys []string
+	HeadRepo          *string
 }
 
 // dispatchTrailer matches a `Dispatch:` trailer line, whatever its case and its indentation, and
@@ -525,58 +535,77 @@ var attributionRowColumns = attributionColumns{
 // (attributionBatchQuery, resolvedCandidatesQuery): cited_held over the batch's citations
 // (attributionCitedHeld); `candidates`, each batch row's (src) candidates read from its own columns
 // and its row of cited_held (h, attributionRowColumns), with the row's repository and number
-// (pr_repo, pr_number); then attributionSubjects and the repository walk over their keys
-// (refs.IssueRepoTerms). One text, for attributionSubjects' reason: the two statements must
-// resolve the same candidates alike.
+// (pr_repo, pr_number) and each candidate's source, rank and place; then attributionSubjects and
+// the repository walk over their keys (refs.IssueRepoTerms). One text, for attributionSubjects'
+// reason: the two statements must resolve the same candidates alike.
 func attributionRowTerms() string {
 	return attributionCitedHeld(attributionRowColumns) + `, candidates as (
-			select src.repo as pr_repo, src.number as pr_number, f.key, f.n
+			select src.repo as pr_repo, src.number as pr_number, f.key, f.source, f.rank, f.n
 			from batch src
 			left join cited_held h on h.pr_repo = src.repo and h.pr_number = src.number
 			left join lateral (` + attributionCandidates(attributionRowColumns) + `) f on true
 		), ` + attributionSubjects + `, ` + refs.IssueRepoTerms
 }
 
-// attributionBatchQuery is the statement AttributePullRequests resolves a whole batch of stored
+// attributionBatchQuery is the statement AttributePullRequests judges a whole batch of stored
 // rows with: the same five sources, the same first source and the same holding as
 // attributionCandidatesQuery above, read from each row's own columns instead of bound
-// parameters, with the batch's size the one parameter. NewAttributor builds it once, for that
-// statement's reason: the concatenation never differs between passes, and pgx caches a prepared
-// plan per statement text.
+// parameters, with the batch's size the one parameter. It answers one row per stored row, with
+// what the pass decides from: the row's issue, whether its inputs are unread
+// (attributionInputsUnread) and the head repository they were read with, the first held candidate
+// (picked), the first candidate whether held or not (passed, which a move to nobody names), and
+// the head row the row follows (followedHeadJoin). It writes nothing: AttributePullRequests locks
+// what it moves, then writes.
+// NewAttributor builds it once, for that statement's reason: the concatenation never differs
+// between passes, and pgx caches a prepared plan per statement text.
 func attributionBatchQuery() string {
 	return `
 		with recursive batch as (
-			select repo, number, url, issue_key, attribution_title_keys, attribution_cited_issues,
+			select repo, number, url, issue_key, updated_at, attribution_title_keys, attribution_cited_issues,
 				attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
-				attribution_commit_trailer_keys
+				attribution_commit_trailer_keys, attribution_head_repo, ` + attributionInputsUnread + ` as unread
 			from delivery_pull_requests
 			where attribution_title_keys is not null
 			order by attribution_checked_at nulls first, repo, number
 			limit $1
-		), ` + attributionRowTerms() + `, held as (
-			select c.pr_repo, c.pr_number, c.key, c.n
+		), ` + attributionRowTerms() + `, judged as (
+			select c.pr_repo, c.pr_number, c.key, c.source, c.rank, c.n, ` + attributionHeld("c.pr_repo") + ` as held
 			from candidates c
 				left join issues i on i.key = c.key
 				` + refs.IssueRepoJoin + `
-			where ` + attributionHeld("c.pr_repo") + `
+			where c.key is not null
 		), picked as (
-			select distinct on (pr_repo, pr_number) pr_repo, pr_number, key
-			from held order by pr_repo, pr_number, n, key collate "C"
-		), resolved as (
-			select src.repo, src.number, p.key, src.issue_key is distinct from p.key as changed
-			from batch src
-			left join picked p on p.pr_repo = src.repo and p.pr_number = src.number
-		), written as (
-			update delivery_pull_requests pr
-			set issue_key = resolved.key,
-				updated_at = case when resolved.changed then now() else pr.updated_at end,
-				attribution_checked_at = now()
-			from resolved
-			where pr.repo = resolved.repo and pr.number = resolved.number
-			returning resolved.changed
+			select distinct on (pr_repo, pr_number) pr_repo, pr_number, key, source, rank, n
+			from judged where held order by pr_repo, pr_number, n, key collate "C"
+		), passed as (
+			select distinct on (pr_repo, pr_number) pr_repo, pr_number, key, rank, n
+			from judged order by pr_repo, pr_number, n, key collate "C"
 		)
-		select count(*) filter (where changed) from written
+		select src.repo, src.number, src.url, src.issue_key, src.updated_at, src.unread, src.attribution_head_repo, src.attribution_cited_issues,
+			p.key, p.source, p.rank, p.n, f.key, f.rank, f.n,
+			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete
+		from batch src
+			left join picked p on p.pr_repo = src.repo and p.pr_number = src.number
+			left join passed f on f.pr_repo = src.repo and f.pr_number = src.number
+			` + followedHeadJoin("src") + `
+		order by src.repo, src.number
 	`
+}
+
+// followedHeadJoin attaches, as h, the head row the delivery row aliased alias follows: of the
+// head rows of its number whose repository is the row's own compared without case, as
+// LeaveLinkedHeadsUnread compares them, the one under the row's own spelling first, else the
+// first in byte order. Both tables store GitHub's spelling of the repository, which an owner may
+// change between two writes, so one pull request can, rarely, have two head rows; the delivery row
+// follows one of them, the same one at every read (storedPullIssue, attributionBatchQuery,
+// followHeadIssue). It follows that row's issue only where a read of every source decided it
+// (attribution_complete): an incomplete write keeps an issue no full read chose, or none.
+func followedHeadJoin(alias string) string {
+	return `left join lateral (
+				select h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete from pull_request_heads h
+				where lower(h.repo) = lower(` + alias + `.repo) and h.number = ` + alias + `.number
+				order by h.repo = ` + alias + `.repo desc, h.repo collate "C" limit 1
+			) h on true`
 }
 
 // resolvedCandidatesQuery is the statement ResolvedCandidates reads named stored rows' candidates
@@ -739,11 +768,11 @@ func (a *Attributor) resolveStoredIssueKey(ctx context.Context, pool *store.Pool
 //
 // The pick is made in two places, not one: a whole batch of stored rows is picked for in SQL
 // instead, by attributionBatchQuery's `distinct on (pr_repo, pr_number) … order by … n, key`
-// over its `held` term, since resolving a batch row by row would pay for a repository walk per
-// row (AttributePullRequests). The two are one rule because they read one ranked list and one
-// holding: attributionCandidates ranks and keeps the first source that names an issue,
-// attributionHeld holds, attributionSubjects names the keys the walk resolves, and all three are
-// spliced into both statements.
+// over the held candidates of its `judged` term, since resolving a batch row by row would pay for
+// a repository walk per row (AttributePullRequests). The two are one rule because they read one
+// ranked list and one holding: attributionCandidates ranks and keeps the first source that names
+// an issue, attributionHeld holds, attributionSubjects names the keys the walk resolves, and all
+// three are spliced into both statements.
 func firstHeldCandidate(candidates []attributionCandidate) int {
 	return slices.IndexFunc(candidates, func(candidate attributionCandidate) bool { return candidate.held })
 }
@@ -753,27 +782,6 @@ func firstHeldCandidate(candidates []attributionCandidate) int {
 // few milliseconds however large the table grows, and the walk comes round to every row in a
 // handful of passes at today's size.
 const AttributionResolveBatch = 1000
-
-// AttributePullRequests resolves again, from the database alone, the issue of up to limit stored
-// pull requests whose inputs have been read, those checked longest ago first, and writes each
-// one that changed: an issue that links a pull request, or cites one of its GitHub issues,
-// credits it here; one that no longer does, and one that has moved to another repository,
-// uncredits it. Every row it reads is marked checked now, so the next pass takes the rows after
-// it. Answers how many rows it changed.
-//
-// One statement and one set-based update, whatever the batch's size: the candidates of every row
-// are collected first, then one repository walk resolves all of their issues together
-// (refs.IssueRepoTerms over the batch's whole candidate list), then each row takes its own best
-// held candidate. Resolving inside the lateral instead would pay for a recursive walk per row —
-// AttributionResolveBatch of them a pass.
-func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool, limit int) (int64, error) {
-	var changed int64
-	err := pool.QueryRow(ctx, a.batchQuery, limit).Scan(&changed)
-	if err != nil {
-		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
-	}
-	return changed, nil
-}
 
 // PullRequestKey names one stored pull request: its repository and its number.
 type PullRequestKey struct {

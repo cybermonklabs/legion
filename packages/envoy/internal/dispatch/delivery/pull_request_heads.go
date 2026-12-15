@@ -49,9 +49,14 @@ import (
 //
 // A write that moves a row from one issue to another, or gives an unattributed row an issue, or
 // takes one away, appends AttributionEventType on the issue the row left and on the issue it
-// reached, in the transaction that writes the row (upsertHeadRow, UpsertPullRequestHead): what
-// an issue's `before_merge` results are measured against is the heads attributed to it, so no
-// issue's measurement changes without a record of it on its own timeline.
+// reached, in the transaction that writes the row (upsertHeadRow, UpsertPullRequestHead, and the
+// walk of the stored rows, AttributePullRequests): what an issue's `before_merge` results are
+// measured against is the heads attributed to it, so no issue's measurement changes without a
+// record of it on its own timeline. This row's issue is the pull request's issue: the delivery
+// row of a merged pull request (delivery_pull_requests.issue_key) is its copy, which each of
+// those writes writes in the same transaction (followHeadIssue, AttributePullRequests). Until a
+// pull request has a head row its delivery row is its record, whose moves the walk appends, and
+// the first head row's move is from the delivery row's issue (deliveryIssueBefore).
 
 // PullRequestHead is one pull request's current head, as pull_request_heads stores it, and the
 // one shape every writer of that row fills in (UpsertPullRequestHead).
@@ -313,9 +318,11 @@ func markHeadNotStored(err error) error {
 // event-time guard refused changed no row, and a write that stores the issue the row already
 // held moved nothing — none of the three appends anything.
 //
-// An applied upsert batches the event appends with the unpark of the owed link read. An issue
-// PATCH locks its owner before writing that same owed row, so the head write takes any owner
-// locks before sending the batch.
+// An applied upsert batches the event appends with the unpark of the owed link read, and a
+// complete one ends that batch with the write of the head row's issue to the pull request's
+// delivery row (followHeadIssue), the last write of its transaction. An issue PATCH locks its
+// owner before writing that same owed row, and RecordDeployedEvents locks its owner before it
+// writes the delivery row, so the head write takes any owner locks before sending the batch.
 //
 // An event or a results read-through also supplies the attribution inputs it read. After taking
 // the row lock, the write checks those inputs against Dispatch again, with no GitHub call. A
@@ -344,21 +351,32 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, head.Repo, head.Number); err != nil {
 		return markHeadNotStored(err)
 	}
-	var left *string
-	if records || head.attributionCheck != nil {
-		var stored bool
-		if left, stored, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
-			return err
+	// The issue the pull request is credited to before this write, the move's "from": its head
+	// row's, read under the row's lock, or, where it has no head row yet, its delivery row's, which
+	// the walk of the stored rows credits and records the moves of while no head row exists
+	// (AttributePullRequests). The advisory lock above is the one that walk takes for each pull
+	// request it moves, so neither moves the pull request while the other holds it. An incomplete
+	// write that makes the row keeps that issue, as one that lands on a stored row keeps the row's.
+	left, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
+	if err != nil {
+		return err
+	}
+	if !stored {
+		if left, err = deliveryIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
+			return markHeadNotStored(err)
 		}
-		if !stored && head.attributionCheck != nil {
-			// There is no row to lock yet. Insert an unattributed row, or wait for the
-			// concurrent first writer, then take that row's lock before checking the inputs.
+		if !head.AttributionComplete {
+			head.IssueKey = left
+		}
+		if head.attributionCheck != nil {
+			// There is no row to lock yet. Insert a row credited as the pull request is, or wait
+			// for the concurrent first writer, then take that row's lock before checking the inputs.
 			if _, err := tx.Exec(ctx, insertHeadForAttribution,
 				head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
-				head.EventAt, head.CheckedAt, AttributionRuleVersion); err != nil {
+				head.EventAt, head.CheckedAt, AttributionRuleVersion, left); err != nil {
 				return markHeadNotStored(err)
 			}
-			if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
+			if _, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
 				return err
 			}
 		}
@@ -380,6 +398,11 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	if err != nil {
 		return err
 	}
+	if seedsBranch {
+		if err := writeBranchCommit(ctx, tx, head.Repo, head.BaseRef, head.MergeCommitSHA, true, time.Now()); err != nil {
+			return fmt.Errorf("%w: %w", ErrHeadNotStored, err)
+		}
+	}
 	var moved []model.Event
 	if applied {
 		recordMove := records && !sameText(left, head.IssueKey)
@@ -392,6 +415,10 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 			return markHeadNotStored(err)
 		}
 	}
+	// Only an incomplete write reaches the two writes below, and only a complete one writes the
+	// delivery row (writeHeadAttributionAndLinkRead), so the delivery row's write, whose change
+	// trigger takes the change log's lock, is always the last write of the transaction
+	// (lockChangesStatement).
 	if head.windowAttributionPending && applied {
 		if _, err := tx.Exec(ctx, incompleteWindowAttribution, head.Repo, head.Number, windowLinkRetryAfter, mergewindow.MergeWindowChannel); err != nil {
 			return markHeadNotStored(err)
@@ -403,11 +430,6 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 				return markHeadNotStored(unread)
 			}
 			return markHeadNotStored(owed)
-		}
-	}
-	if seedsBranch {
-		if err := writeBranchCommit(ctx, tx, head.Repo, head.BaseRef, head.MergeCommitSHA, true, time.Now()); err != nil {
-			return fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -457,12 +479,17 @@ type IssuePullRequestAttributionEventPayload struct {
 	Reason string  `json:"reason"`
 }
 
-// writeHeadAttributionAndLinkRead batches the move's event appends, if any, before the unpark.
-// It returns the stored events for publication after commit.
+// writeHeadAttributionAndLinkRead batches the move's event appends, if any, before the unpark,
+// and, for a write that read every source (AttributionComplete), the write of the head row's
+// issue to the pull request's delivery row last (followHeadIssue): that write's change trigger
+// takes the change log's lock, which a writer takes only in its last statement
+// (lockChangesStatement), and nothing of UpsertPullRequestHead's after this batch runs for a
+// complete write. It returns the stored events for publication after commit.
 //
 // LockOwners sorts the owner locks in a separate call before the batch so that opposite moves
 // take the locks in the same order. This also matches an issue PATCH's owner-before-owed-row
-// lock order.
+// lock order, and the owner-before-delivery-row order of AttributePullRequests and
+// RecordDeployedEvents.
 //
 // The head row lock blocks a delete of the old issue from nulling the attribution. The upsert's
 // foreign key check rejects an attribution to a missing destination issue.
@@ -496,12 +523,30 @@ func writeHeadAttributionAndLinkRead(
 			}
 		}
 		batch.Queue("unpark the linked read", unparkLinkedRead, head.Repo, head.Number)
+		if head.AttributionComplete {
+			batch.Queue("write the issue of the delivery row", followHeadIssue, head.Repo, head.Number, head.IssueKey)
+		}
 		return nil
 	}); err != nil {
 		return nil, err
 	}
 	return changes, nil
 }
+
+// followHeadIssue writes the issue of head row $1#$2, $3, to the delivery row that follows that
+// head row (followedHeadJoin), where it holds another: a pull request's issue is its head row's,
+// and the delivery row is its copy (AttributePullRequests). It moves updated_at, as every write
+// of a delivery row's issue does (StoreAttributionInputs).
+var followHeadIssue = `
+	update delivery_pull_requests pr set issue_key = $3::text, updated_at = now()
+	from (
+		select stored.repo, stored.number, h.repo as head_repo
+		from delivery_pull_requests stored
+		` + followedHeadJoin("stored") + `
+		where lower(stored.repo) = lower($1) and stored.number = $2
+	) followed
+	where pr.repo = followed.repo and pr.number = followed.number and followed.head_repo = $1
+		and pr.issue_key is distinct from $3::text`
 
 // headIssueBefore is the issue the stored row credits the pull request to, read for no key
 // update so that no other writer moves it between this read and the write that follows: the
@@ -518,6 +563,28 @@ func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int
 		return nil, false, fmt.Errorf("%w: read the issue of %s#%d: %w", ErrHeadNotStored, repoFull, number, err)
 	}
 	return issue, true, nil
+}
+
+// deliveryIssueBefore is the issue the delivery row of pull request repoFull#number credits, for
+// a write that makes the pull request's first head row: the issue the walk of the stored rows
+// credited and recorded the moves of while no head row existed (AttributePullRequests), and nobody
+// where no delivery row is stored. The row is matched as followedHeadJoin matches the two tables,
+// by the number and the repository compared without case, the row under the same spelling first.
+// The caller holds the pull request's advisory lock (lockHeadLinkRead), which that walk takes
+// before it moves a delivery row with no head row, so the issue does not move under this read.
+func deliveryIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (*string, error) {
+	var issue *string
+	err := tx.QueryRow(ctx, `
+		select issue_key from delivery_pull_requests where lower(repo) = lower($1) and number = $2
+		order by repo = $1 desc, repo collate "C" limit 1
+	`, repoFull, number).Scan(&issue)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the delivery row's issue of %s#%d: %w", repoFull, number, err)
+	}
+	return issue, nil
 }
 
 // ownContextRollbackBound bounds a rollback rollbackOnItsOwnContext runs, which runs on a context
@@ -673,8 +740,8 @@ var upsertHeadRules, upsertHeadGuard = headLaidRules("$13::boolean", "excluded.m
 
 const insertHeadForAttribution = `
 	insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
-		event_at, checked_at, attribution_rule)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (repo, number) do nothing`
+		event_at, checked_at, attribution_rule, issue_key)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict (repo, number) do nothing`
 
 // A head in either state lets the window settle an owed read.
 const linkReadHeadState = `h.state in ('open', 'merged')`
@@ -1522,16 +1589,20 @@ const PullRequestHeadBatch = 200
 // larger than that, as the migration that left every open row unread makes, is read over several
 // passes.
 //
-// A merged row is revisited by nothing but this pass: a merged row is written once more at
-// most, by an envelope or a read-through, and a recorded result reads through only for a commit
-// no head Dispatch knows. So a merged row whose last write did not decide its issue stays as that
-// write left it: a merge delivered by a `pull_request` envelope naming no head repository, or
-// carrying a body the listener cut from a pull request whose head is this repository's, is one
-// such row (recordPullRequestHead attributes nothing from either), and so is every pull request
-// merged under an older attribution rule. Such a row credited to nobody leaves every
-// `before_merge` result at its head standing at no basis for ever, and one that kept the issue
-// an earlier read credited keeps it for ever, though the pull request was edited to name another
-// before it merged.
+// A merged row is revisited from GitHub by nothing but this pass: a merged row is written once
+// more at most, by an envelope or a read-through, and a recorded result reads through only for a
+// commit no head Dispatch knows. The walk of the stored rows (AttributePullRequests) judges the
+// issue of a merged pull request of the delivery population again from the inputs its delivery
+// row stores, where those name the head repository, and so moves its head row when a link, a
+// reparent or a project's default repository changes what those inputs name; it reads nothing from
+// GitHub. So a merged row whose last write did not decide its issue, and that no stored inputs
+// judge, stays as that write left it: a merge delivered by a `pull_request` envelope naming no head
+// repository, or carrying a body the listener cut from a pull request whose head is this
+// repository's, is one such row (recordPullRequestHead attributes nothing from either), and so is
+// every pull request merged under an older attribution rule. Such a row credited to nobody leaves
+// every `before_merge` result at its head standing at no basis for ever, and one that kept the
+// issue an earlier read credited keeps it for ever, though the pull request was edited to name
+// another before it merged.
 //
 // The unread term takes a row whatever its issue: an incomplete write may keep the attribution
 // an earlier read chose. Restricting this term to uncredited rows could leave that attribution

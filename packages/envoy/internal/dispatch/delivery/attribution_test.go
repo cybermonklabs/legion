@@ -435,7 +435,7 @@ func TestTwoIssuesLinkingOnePullRequestRankByKeyWhateverOrderTheirLinksWereStore
 			t.Fatalf("seed #%d: %v", pull.Number, err)
 		}
 	}
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
 	}
 	resolved, err := NewAttributor().ResolvedCandidates(ctx, pool, pulls)
@@ -509,7 +509,7 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T01:00:00Z",
 			"merge_commit_sha": "abc", "additions": 1, "deletions": 1, "body": "",
-			"head": map[string]any{"ref": "fix/attr-161-history"},
+			"head": map[string]any{"ref": "fix/attr-161-history", "repo": map[string]any{"full_name": "acme/widgets"}},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/160/commits", func(w http.ResponseWriter, r *http.Request) {
@@ -579,7 +579,7 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 			"user": map[string]any{"login": "octocat"}, "labels": []any{},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T01:00:00Z",
 			"merge_commit_sha": "abc", "additions": 1, "deletions": 1, "body": "",
-			"head": map[string]any{"ref": "feature"},
+			"head": map[string]any{"ref": "feature", "repo": map[string]any{"full_name": "acme/widgets"}},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/180/commits", func(w http.ResponseWriter, r *http.Request) {
@@ -643,13 +643,13 @@ func TestAttributingStoredPullRequestsWalksTheTableInBatches(t *testing.T) {
 		}
 		return n
 	}
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, 2); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 2); err != nil {
 		t.Fatalf("first pass: %v", err)
 	}
 	if n := checked(); n != 2 {
 		t.Fatalf("after one pass of 2: %d rows checked, want 2", n)
 	}
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, 2); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 2); err != nil {
 		t.Fatalf("second pass: %v", err)
 	}
 	if n := checked(); n != 4 {
@@ -660,7 +660,7 @@ func TestAttributingStoredPullRequestsWalksTheTableInBatches(t *testing.T) {
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-191"}, map[string][]string{
 		"ATTR-191": {"https://github.com/acme/widgets/pull/194"},
 	})
-	changed, err := NewAttributor().AttributePullRequests(ctx, pool, 2)
+	changed, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 2)
 	if err != nil {
 		t.Fatalf("third pass: %v", err)
 	}

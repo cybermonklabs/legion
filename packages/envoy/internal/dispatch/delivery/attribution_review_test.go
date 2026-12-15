@@ -75,7 +75,7 @@ func TestAttributingStoredPullRequestsTakesEverySourceInOrder(t *testing.T) {
 		}
 	}
 
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, 100); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100); err != nil {
 		t.Fatalf("attribute: %v", err)
 	}
 	for _, row := range rows {
@@ -111,7 +111,7 @@ func TestAttributingAStoredPullRequestTitledAfterAnotherRepositorysIssueKeepsIts
 		t.Fatalf("seed the stored pull request: %v", err)
 	}
 
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, 100); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100); err != nil {
 		t.Fatalf("attribute: %v", err)
 	}
 	if got := storedIssueKey(t, ctx, pool, "acme/gadgets", 220); got != own {
@@ -148,7 +148,7 @@ func TestAttributingABatchPicksEachRowsOwnRepositorysIssue(t *testing.T) {
 		}
 	}
 
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, 100); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100); err != nil {
 		t.Fatalf("attribute: %v", err)
 	}
 	if got := storedIssueKey(t, ctx, pool, "acme/widgets", 230); got != widgets {
@@ -180,7 +180,7 @@ func TestAStoredPullRequestTitledAfterTwoOfItsOwnIssuesTakesTheFirst(t *testing.
 		t.Fatalf("seed the stored pull request: %v", err)
 	}
 
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, 100); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100); err != nil {
 		t.Fatalf("attribute: %v", err)
 	}
 	if got := storedIssueKey(t, ctx, pool, "acme/widgets", 221); got != "ATTR-221" {

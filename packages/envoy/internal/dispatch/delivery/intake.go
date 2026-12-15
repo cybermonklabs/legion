@@ -847,7 +847,8 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 }
 
 // completePullRequest finishes writing one merged pull request's complete row -- session
-// trailers, attribution inputs, issue resolution, and the upsert -- once its GitHub facts
+// trailers, attribution inputs with the head repository, its issue (storedPullIssue: the head
+// row's where a complete one is stored), and the upsert -- once its GitHub facts
 // (FetchPullRequest's answer) are in hand. The shared tail both intake's live
 // handlePullRequestEnvelope and reconcile's completePartialPullRequest call, so "a live webhook
 // completes a PR" and "reconcile completes a partial row" write through the exact same last
@@ -878,7 +879,8 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 		Repo: repoFull, URL: fetched.URL, Title: fetched.Title, Body: fetched.Body,
 		HeadRef: fetched.HeadRef, CommitMessages: messages,
 	})
-	issueKey, _, err := a.resolveStoredIssueKey(ctx, pool, repoFull, fetched.URL, inputs)
+	inputs.HeadRepo = &fetched.HeadRepo
+	issueKey, err := a.storedPullIssue(ctx, pool, repoFull, number, fetched.URL, inputs)
 	if err != nil {
 		return err
 	}

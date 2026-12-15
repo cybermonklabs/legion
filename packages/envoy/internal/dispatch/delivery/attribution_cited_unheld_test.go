@@ -82,7 +82,7 @@ func TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk(t *testing.T) 
 			t.Fatalf("%s: store #%d: %v", tc.name, tc.number, err)
 		}
 	}
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
 	}
 	pulls := []PullRequestKey{}

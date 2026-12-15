@@ -1,0 +1,24 @@
+-- 20261215043907_delivery_pull_requests_head_repo.up.sql
+--
+-- The repository a merged pull request's head branch lives in, stored beside its attribution
+-- inputs (delivery/attribution.go, AttributionInputs):
+--
+--   attribution_head_repo  the repository GitHub names for the head branch at the read the
+--                          inputs came from, '' where it names none (a deleted fork), and null
+--                          where no read of this build stored it: every row stored before this
+--                          migration, and every row the release before stores while both builds
+--                          run, or after an image rollback, since its writes name no such column.
+--
+-- A read of GitHub credits nobody for a pull request whose head is not in the pull request's own
+-- repository (headInOwnRepository), and the walk of the stored rows (AttributePullRequests) judges
+-- the same pull request again from its stored inputs. With the head repository stored, the walk
+-- judges a fork's head as the read does, so the two never move one pull request back and forth.
+-- The walk moves no head row of a row that holds null here, and that row keeps its head row's
+-- judgement.
+--
+-- One nullable column with no default is a change to the catalog alone and rewrites no row; the
+-- statement holds delivery_pull_requests' ACCESS EXCLUSIVE lock for milliseconds. The release
+-- before this one neither reads nor writes the column, and its writes name their columns, so it
+-- serves beside this one unchanged. Rolling back past this migration is an image rollback alone,
+-- with no down step (cmd/dispatch/README.md, "Database migrations").
+alter table delivery_pull_requests add column attribution_head_repo text;

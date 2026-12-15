@@ -1691,7 +1691,7 @@ func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store %s#525: %v", gadgetsRepo, err)
 	}
-	if _, err := attributor.AttributePullRequests(ctx, pool, 100); err != nil {
+	if _, err := attributor.AttributePullRequests(ctx, pool, nil, 100); err != nil {
 		t.Fatalf("attribute the stored pull requests: %v", err)
 	}
 	if got := storedIssueKey(t, ctx, pool, gadgetsRepo, 525); got != issue {
