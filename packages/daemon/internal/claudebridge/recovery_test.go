@@ -2564,6 +2564,66 @@ func TestAStopWhileAHandoverIsRecordedWithdrawsAHeldCard(t *testing.T) {
 	}
 }
 
+// A claude-envoy 7.3.0 card that Dispatch's record shows not withdrawn waits in the bridge's queue
+// behind F's step, naming its Send only in its envelope. A stop of the turn running withdraws it
+// all the same, as a saved line: once the card's withdrawn record is durable the card is answered
+// withdrawn and the stop's answer names its Send. The Send never
+// reaches Claude Code: not after the stop, not the card the relay offers twice more in that
+// process, not the relay's notice once it gives the card up, and not the card offered after a
+// restart, which answers it withdrawn from the journal. A head whose stop matches queued lines by
+// Dispatch message alone leaves the card queued, and it runs after the stop.
+func TestAStopWithdrawsACardQueuedAfterDispatchShowedItNotWithdrawn(t *testing.T) {
+	held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}
+	files := &journalFiles{}
+	r := cancelRig(t, &stopClock{}, func(cfg *Config) { cfg.Held, cfg.journalFile = held, files.open })
+	w := r.idleWatch()
+	fc := r.dialInbox()
+	fc.writeLine(marked("f", cancelF, "cancelscript queued,started,init,line:F-started,waitinterrupt,echo,aborted:self"))
+	turn := w.turnState("watch", true)
+	r.expect("agent_start", nil)
+	r.logged(notJSONLogged("F-started"))
+	card := releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say must not run"))
+	cards := r.dialInbox()
+	cards.writeLine(card)
+	r.logged("Envoy delivery " + releasedCardEvent + " is a card of Dispatch message " + releasedCardMessage + ", which Dispatch records no stop withdrew")
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	var got stopWireAnswer
+	stop.readLine(&got)
+	if testwait.Holds(500*time.Millisecond, 5*time.Millisecond, func() bool { return strings.Contains(claudeRead(r.recorded()), "must not run") }) {
+		t.Fatalf("Claude Code read the queued card's Send after the stop, answered %+v:\n%s", got, claudeRead(r.recorded()))
+	}
+	if got.ID != "stop" || !got.OK || got.Outcome != "stopped" || !slices.Equal(got.Withdrawn, []string{releasedCardMessage}) {
+		t.Fatalf("the stop was answered %+v, want stopped naming the card's Send %s", got, releasedCardMessage)
+	}
+	if !slices.ContainsFunc(r.journal(), func(record JournalRecord) bool {
+		return record.Kind == JournalWithdrawn && record.Message == releasedCardMessage
+	}) {
+		t.Fatal("the stop named the card's Send with no withdrawn record of it in the journal")
+	}
+	cards.withdrawnAnswer(releasedCardEvent)
+	if got := fc.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
+		t.Fatalf("F got %+v, want taken by its echo", got)
+	}
+	r.expect("message_end", nil)
+	r.expect("agent_end", nil)
+	for range 2 {
+		cards.writeLine(card)
+		cards.withdrawnAnswer(releasedCardEvent)
+	}
+	cards.writeLine(releasedNoticeLine(releasedNoticeID, releasedNotice(releasedCardEvent, "say must not run", "the Legion inbox withdrew "+releasedCardEvent)))
+	cards.withdrawnAnswer(releasedNoticeID)
+	r.quiet()
+	again := r.restarted()
+	offered := again.dialInbox()
+	offered.writeLine(card)
+	offered.withdrawnAnswer(releasedCardEvent)
+	again.quiet()
+	if read := claudeRead(r.recorded()) + claudeRead(again.recorded()); strings.Contains(read, "must not run") || strings.Contains(read, "message not shown") {
+		t.Fatalf("Claude Code read the withdrawn card's Send:\n%s", read)
+	}
+}
+
 // A rewrite drops the Sends settled for good and every response record a restart does not read,
 // and a restart after it decides each attempt it keeps as a restart on the whole journal does: the
 // owed Send with responses of its capture after its handover stays undecided, the Send whose
