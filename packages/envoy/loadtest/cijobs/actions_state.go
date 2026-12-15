@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,15 +33,21 @@ var (
 type ActionsState struct {
 	dir   string
 	owner string
-	// first is the day of the first job file; a repository's span starts there and ends at its
-	// listing's end.
+	// first is the day of the first job file, and floor, once a run list needed it, the day no
+	// repository's span starts before (spanFloor). A repository's span starts at the later of floor
+	// and its listing's start, and ends at its listing's end.
 	first   time.Time
+	floor   time.Time
 	days    map[string]bool
-	listed  map[string]time.Time
+	listed  map[string]listing
 	created map[string][]int64
 	runs    map[int64]heldRun
 	// attempts holds, by job file day, each attempt the file has a line of: true when it ran a job.
 	attempts map[string]map[heldAttempt]bool
+}
+
+type listing struct {
+	start, end time.Time
 }
 
 type heldRun struct {
@@ -57,7 +64,7 @@ type heldAttempt struct {
 // OpenActionsState reads the directory's owner, spans and runs, refusing a line outside the
 // format: a run it skipped would make a range it holds look empty. Job files are read on first use.
 func OpenActionsState(dir string) (*ActionsState, error) {
-	h := &ActionsState{dir: dir, days: map[string]bool{}, listed: map[string]time.Time{}, created: map[string][]int64{}, runs: map[int64]heldRun{}, attempts: map[string]map[heldAttempt]bool{}}
+	h := &ActionsState{dir: dir, days: map[string]bool{}, listed: map[string]listing{}, created: map[string][]int64{}, runs: map[int64]heldRun{}, attempts: map[string]map[heldAttempt]bool{}}
 	owner, err := os.ReadFile(filepath.Join(dir, "owner"))
 	if err != nil {
 		return nil, err
@@ -87,11 +94,12 @@ func OpenActionsState(dir string) (*ActionsState, error) {
 		if len(cols) < 3 {
 			return fmt.Errorf("listed.tsv line %d has %d columns, not repository, start and end", line, len(cols))
 		}
-		end, err := strconv.ParseInt(string(cols[2]), 10, 64)
-		if err != nil {
-			return fmt.Errorf("listed.tsv line %d: the listing end %q is not epoch seconds", line, cols[2])
+		start, err1 := strconv.ParseInt(string(cols[1]), 10, 64)
+		end, err2 := strconv.ParseInt(string(cols[2]), 10, 64)
+		if err1 != nil || err2 != nil {
+			return fmt.Errorf("listed.tsv line %d: the listing start %q or end %q is not epoch seconds", line, cols[1], cols[2])
 		}
-		h.listed[strings.ToLower(string(cols[0]))] = time.Unix(end, 0).UTC()
+		h.listed[strings.ToLower(string(cols[0]))] = listing{time.Unix(start, 0).UTC(), time.Unix(end, 0).UTC()}
 		return nil
 	}); err != nil {
 		return nil, err
@@ -154,9 +162,13 @@ func (h *ActionsState) answer(repo string, q Request, attempts int) (Answer, boo
 	held := Answer{Status: 200, Source: ActionsStateSource}
 	switch q.Purpose {
 	case "runs":
-		end, ok := h.listed[name]
-		if !ok || h.first.IsZero() || q.From.Before(h.first) || !q.To.Before(end) {
+		span, ok := h.listed[name]
+		if !ok || q.From.Before(span.start) || !q.To.Before(span.end) {
 			return Answer{}, false, nil
+		}
+		floor, err := h.spanFloor()
+		if err != nil || floor.IsZero() || q.From.Before(floor) {
+			return Answer{}, false, err
 		}
 		created := h.created[name]
 		i, _ := slices.BinarySearch(created, q.From.Unix())
@@ -190,6 +202,31 @@ func (h *ActionsState) answer(repo string, q Request, attempts int) (Answer, boo
 		return Answer{}, false, nil
 	}
 	return held, true, nil
+}
+
+// spanFloor is the first job file's day, or the day after the last job file that holds a run
+// runs.tsv lacks. The loader cuts runs.tsv at 00:00Z of a day but deletes the job files of the days
+// before it only when its run finishes, so such a file is of a day runs.tsv no longer holds whole,
+// and so is each day before it. It reads every job file once.
+func (h *ActionsState) spanFloor() (time.Time, error) {
+	if !h.floor.IsZero() {
+		return h.floor, nil
+	}
+	for _, day := range slices.Backward(slices.Sorted(maps.Keys(h.days))) {
+		held, err := h.day(day)
+		if err != nil {
+			return time.Time{}, err
+		}
+		for key := range held {
+			if _, ok := h.runs[key.run]; !ok {
+				at, _ := time.Parse(time.DateOnly, day)
+				h.floor = at.AddDate(0, 0, 1)
+				return h.floor, nil
+			}
+		}
+	}
+	h.floor = h.first
+	return h.floor, nil
 }
 
 // day is the attempts one job file holds, or nil when the directory has no file of that day.

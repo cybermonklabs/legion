@@ -2,6 +2,7 @@ package cijobs
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 // cover the synthetic window and its discovery for repo-0001 and repo-0003, and end on
 // 2026-12-05 for repo-0002. Runs 101 and 102 have only no-job attempts, run 103 has a job,
 // run 104's second attempt is still going, and run 105 was created on a day it holds no job file of.
+// jobs/2026-09-27.tsv is empty, which the loader never writes: it starts the spans at the listing
+// start, so the discovery range, 65 days before the window, lies inside them.
 const actionsStateFixture = "testdata/actions-state"
 
 func openActionsState(t *testing.T, dir string) *ActionsState {
@@ -310,6 +313,113 @@ func TestActionsStateLeavesEveryReadItDoesNotHoldToGitHub(t *testing.T) {
 	})
 }
 
+// writeActionsState writes an Actions-history directory of owner-a whose files hold texts, keyed
+// by their path under it.
+func writeActionsState(t *testing.T, texts map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "owner"), []byte("owner-a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range texts {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// runRow is the runs.tsv line of a completed run whose latest attempt has the conclusion given.
+func runRow(repo string, id int64, created, conclusion string, attempt int) string {
+	return fmt.Sprintf("%s\t%d\t1\tci.yaml\tcompleted\t%s\t%s\t%s\t%d\tsha-%d\tpush\n", repo, id, created, created, conclusion, attempt, id)
+}
+
+func listedRow(repo string, start, end time.Time) string {
+	return fmt.Sprintf("%s\t%d\t%d\n", repo, start.Unix(), end.Unix())
+}
+
+func december(day, hour int) time.Time {
+	return time.Date(2026, time.December, day, hour, 0, 0, 0, time.UTC)
+}
+
+// answered is whether the store answers the first page of q of repo, whose run list gave attempts.
+func answered(t *testing.T, h *ActionsState, repo string, q Request, attempts int) bool {
+	t.Helper()
+	q.Page = 1
+	_, ok, err := h.answer(repo, q, attempts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
+
+func runList(from, to time.Time) Request {
+	return Request{Purpose: "runs", From: from, To: to}
+}
+
+func TestActionsStateSpanStartsWhereRunsTSVHoldsEveryRun(t *testing.T) {
+	t.Parallel()
+	t.Run("a repository listed late", func(t *testing.T) {
+		t.Parallel()
+		// new-name, renamed from old-name, was first listed on 12-11: its run 201 of 12-08 is held under old-name.
+		h := openActionsState(t, writeActionsState(t, map[string]string{
+			"listed.tsv":          listedRow("old-name", december(7, 0), december(11, 0)) + listedRow("new-name", december(11, 0), december(15, 3)),
+			"runs.tsv":            runRow("old-name", 200, "2026-12-07T10:00:00Z", "success", 1) + runRow("old-name", 201, "2026-12-08T10:00:00Z", "success", 1),
+			"jobs/2026-12-07.tsv": "200\t1\t-\tnone\n",
+			"jobs/2026-12-08.tsv": "201\t1\t-\tnone\n",
+		}))
+		if answered(t, h, "owner-a/new-name", runList(december(8, 0), december(9, 0).Add(-time.Second)), 0) {
+			t.Error("the store answered new-name's run list of 12-08, before its listing start, which GitHub holds run 201 in")
+		}
+		if !answered(t, h, "owner-a/new-name", runList(december(11, 1), december(11, 2)), 0) {
+			t.Error("the store did not answer an empty range inside new-name's listing span")
+		}
+	})
+	t.Run("a cut day whose job file the expiry left", func(t *testing.T) {
+		t.Parallel()
+		// The hourly run of 12-15 cut runs.tsv at 12-07 and listed repo from 12-11, then stopped
+		// before it deleted jobs/2026-12-06.tsv, so runs.tsv no longer holds run 300 of 12-06.
+		h := openActionsState(t, writeActionsState(t, map[string]string{
+			"listed.tsv":          listedRow("repo", december(11, 0), december(15, 0).Add(40*time.Minute)),
+			"runs.tsv":            runRow("repo", 301, "2026-12-07T10:00:00Z", "success", 1),
+			"jobs/2026-12-06.tsv": "300\t1\t3001\tcompleted\t2026-12-06T10:00:10Z\t2026-12-06T10:01:00Z\tubuntu\tr\tg\tsuccess\tbuild\n",
+			"jobs/2026-12-07.tsv": "301\t1\t-\tnone\n",
+		}))
+		if answered(t, h, "owner-a/repo", runList(december(6, 9), december(6, 11)), 0) {
+			t.Error("the store answered a range of the cut day 12-06, which GitHub holds run 300 in")
+		}
+		if !answered(t, h, "owner-a/repo", runList(december(11, 1), december(11, 2)), 0) {
+			t.Error("the store did not answer an empty range inside repo's listing span")
+		}
+	})
+	t.Run("a repository not listed for more than four days", func(t *testing.T) {
+		t.Parallel()
+		// From 12-10 on, each hourly run listed repo-a, failed to list repo-b, cut runs.tsv at eight
+		// days back and stopped before the expiry. repo-b keeps its listing of 12-09, from 12-05,
+		// but runs.tsv no longer holds its runs 401 and 402 of 12-05 and 12-06.
+		h := openActionsState(t, writeActionsState(t, map[string]string{
+			"listed.tsv":          listedRow("repo-a", december(11, 0), december(15, 0).Add(40*time.Minute)) + listedRow("repo-b", december(5, 0), december(9, 23).Add(40*time.Minute)),
+			"runs.tsv":            runRow("repo-b", 403, "2026-12-07T10:00:00Z", "success", 1) + runRow("repo-a", 404, "2026-12-12T10:00:00Z", "success", 1),
+			"jobs/2026-12-05.tsv": "401\t1\t-\tnone\n",
+			"jobs/2026-12-06.tsv": "402\t1\t-\tnone\n",
+			"jobs/2026-12-07.tsv": "403\t1\t-\tnone\n",
+			"jobs/2026-12-12.tsv": "404\t1\t-\tnone\n",
+		}))
+		for day, run := range map[int]int{5: 401, 6: 402} {
+			if answered(t, h, "owner-a/repo-b", runList(december(day, 9), december(day, 11)), 0) {
+				t.Errorf("the store answered repo-b's run list of 12-%02d, a day cut from runs.tsv since, which GitHub holds run %d in", day, run)
+			}
+		}
+		if !answered(t, h, "owner-a/repo-b", runList(december(8, 9), december(8, 11)), 0) {
+			t.Error("the store did not answer an empty range of repo-b after the cut, inside its listing span")
+		}
+	})
+}
+
 func copyTree(t *testing.T, from, to string) {
 	t.Helper()
 	if err := os.CopyFS(to, os.DirFS(from)); err != nil {
@@ -322,6 +432,7 @@ func TestOpenActionsStateRefusesADirectoryOutsideTheFormat(t *testing.T) {
 	for _, row := range []struct{ name, file, content, want string }{
 		{"a run row of ten columns", "runs.tsv", "repo-0001\t101\t1001\tpath\tcompleted\t2026-12-02T10:00:00Z\t2026-12-02T10:00:05Z\tcancelled\t1\tsha-101\n", "runs.tsv line 1"},
 		{"a run's creation time", "runs.tsv", "repo-0001\t101\t1001\tpath\tcompleted\tyesterday\t2026-12-02T10:00:05Z\tcancelled\t1\tsha-101\tpush\n", "runs.tsv line 1"},
+		{"a listing start", "listed.tsv", "repo-0001\tearly\t1796688000\n", "listed.tsv line 1"},
 		{"a listing end", "listed.tsv", "repo-0001\t1790467200\tsoon\n", "listed.tsv line 1"},
 		{"no owner", "owner", "\n", "owner"},
 	} {

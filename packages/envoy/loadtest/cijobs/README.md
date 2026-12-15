@@ -198,7 +198,7 @@ The directory holds these files, each line tab-separated:
 - `owner`: the organization whose runs it holds.
 
 - `listed.tsv`: a repository's bare name, then the start and the end of its last listing in epoch seconds.
-  runs.tsv holds every run of the repository created before that end.
+  runs.tsv holds every run of the repository created in that span, apart from the days the loader has cut from runs.tsv since.
 
 - `runs.tsv`: one line per run, of 19 or 21 columns.
   The collector reads the first 11: repository bare name, run id, workflow id, workflow path, status, `created_at`, `updated_at`, conclusion of the latest attempt, `run_attempt`, `head_sha` and event.
@@ -208,7 +208,9 @@ The directory holds these files, each line tab-separated:
   An attempt with no job has the one marker line `<run id>`, `<attempt>`, `-`, `none`.
   The current attempt of a run still going has no line.
 
-A repository's span runs from 00:00Z of the first job file's day to the end of its listing.
+A repository's span starts at the later of its listing's start and a day the job files give, and ends at its listing's end.
+That day is the first job file's day, or the day after the last job file that holds a run runs.tsv lacks: the loader cuts runs.tsv at 00:00Z of a day, and deletes the job files of the days before it only when its run finishes.
+The first run list the directory could answer reads every job file to find that day.
 The command reads `owner`, listed.tsv and runs.tsv when it starts, and a job file when the collection first needs it.
 A line outside the format stops it: exit 2 at the start, exit 1 for a job file.
 
