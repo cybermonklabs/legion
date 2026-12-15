@@ -18,10 +18,19 @@
 #     the same run and head, runs its part and passes, and an empty part of attempt 1's selection
 #     passes as a validated empty part;
 #   - the service step's runtime.bazelrc: its lines, its further lines and their refusals, its
-#     freeze and its recorded SHA-256;
+#     freeze and its recorded SHA-256; in a test-browser leg whose entry says playwright, the two
+#     identities of `runtime-inputs browser <lane>` in place of the services' (the lane
+#     pull-request on a pull request, full on a group), built and run from the checkout's root with
+#     the container's image and options, and refused with no output, one assignment, a failed run
+#     or a job service; a non-browser leg and a browser leg with no Playwright target keep the
+#     services' identities;
 #   - the ordinary run's command line, the fuzz and property variables, the change base
 #     (LEGION_BASE_SHA) and the event reaching Bazel's client environment, a failed run recorded
 #     while the step succeeds, and a fresh dispatch;
+#   - the run's Go ledger for go_cpu_record.py: invocations.jsonl, targets.txt and an empty
+#     executed.jsonl before Bazel starts, then bep.json and go-targets.txt, which lists a go_test
+#     and a Go service_test and never a shell service_test; none for a leg that runs no bazel test,
+#     only the pre-execution part for a run that left no BEP, and the fresh run's own;
 #   - the leg verdict reads the reader's judgment, not its exit status: the FLAKY control, Bazel's
 #     captured flaky shape (attempt 1 FAILED, attempt 2 PASSED, overallStatus FLAKY, Bazel's exit
 #     SUCCESS), fails it;
@@ -129,6 +138,9 @@ lost_flags="--experimental_remote_cache_eviction_retries=0"
 #         1 when its target is $STUB_FAILING_BUILD and 0 otherwise;
 #   run //tools/bazelci/cmd/runtime-inputs -- services ... --bazelrc PATH
 #         writes the two service identities to PATH as runtime-inputs does;
+#   build //tools/bazelci/cmd/runtime-inputs, info execution_root and cquery --output=files of
+#         it   name $work/execroot's stand-in runtime-inputs program (below), which the browser
+#         service step runs itself;
 #   run //bazel/tools:publish_bun_checkout   prints that it published;
 #   run //tools/bazelci/cmd/bazel-cache -- verdict ... BEP
 #         runs $STUB_READER where the harness has the real reader, else prints
@@ -163,8 +175,15 @@ case "$command" in
     done
     ;;
   info)
-    [ "${!#}" = bazel-bin ] || exit 2
-    printf '%s\n' "$RUNNER_TEMP/fake-bazel-bin"
+    case "${!#}" in
+      bazel-bin) printf '%s\n' "$RUNNER_TEMP/fake-bazel-bin" ;;
+      execution_root) printf '%s\n' "$STUB_EXECROOT" ;;
+      *) exit 2 ;;
+    esac
+    ;;
+  cquery)
+    [ "${!#}" = //tools/bazelci/cmd/runtime-inputs ] || exit 2
+    echo bazel-out/bin/tools/bazelci/cmd/runtime-inputs/runtime-inputs_/runtime-inputs
     ;;
   test)
     bep=
@@ -256,6 +275,24 @@ case "$command" in
   *) echo "stand-in bazel: no answer for $command" >&2; exit 2 ;;
 esac
 STUB
+# The stand-in runtime-inputs program the stand-in Bazel's execution root holds: it logs its
+# arguments, the directory it runs in and the two browser variables to $STUB_LOG, then exits
+# $STUB_BROWSER_EXIT where set, else prints $STUB_BROWSER_OUTPUT, the two identity assignments
+# where unset.
+mkdir -p "$work/execroot/bazel-out/bin/tools/bazelci/cmd/runtime-inputs/runtime-inputs_"
+cat > "$work/execroot/bazel-out/bin/tools/bazelci/cmd/runtime-inputs/runtime-inputs_/runtime-inputs" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'runtime-inputs %s in %s BROWSER_IMAGE=%s BROWSER_CONTAINER_OPTIONS=%s\n' "$*" "$PWD" \
+  "${BROWSER_IMAGE-unset}" "${BROWSER_CONTAINER_OPTIONS-unset}" >> "$STUB_LOG"
+if [ -n "${STUB_BROWSER_EXIT:-}" ]; then
+  echo "runtime-inputs: browser runtime input is missing or empty: packages/contracts/dist" >&2
+  exit "$STUB_BROWSER_EXIT"
+fi
+printf '%s' "${STUB_BROWSER_OUTPUT-$(printf 'LEGION_SERVICE_IMAGES=v1:sha256:%064d\nLEGION_SERVICE_SETTINGS=v1:sha256:%064d\n' 3 4)}"
+printf '\n'
+STUB
+chmod +x "$work/execroot/bazel-out/bin/tools/bazelci/cmd/runtime-inputs/runtime-inputs_/runtime-inputs"
 # The stand-in Docker: logs each call to $STUB_DOCKER_LOG and answers the second Postgres's start,
 # its readiness and its two settings, shared_preload_libraries from $STUB_PRELOAD where set, and an
 # `image inspect` of a built image: its ID and platform, linux/amd64 unless $STUB_IMAGE_PLATFORM
@@ -325,7 +362,8 @@ new_case() {
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_PRELOAD STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
     STUB_TEST_WORK_JSON CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
-    CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING
+    CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
+    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS CI_LEG_SERVICE_IMAGES_JSON CI_LEG_SERVICE_SETTINGS_JSON
   event=pull_request
   ref=refs/pull/7/merge
   first_parent=$base_sha
@@ -359,7 +397,7 @@ leg() {
     GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" \
     GITHUB_ACTIONS="$actions" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
     STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_SCRIPT_LOG="$temp/scripts.log" \
-    STUB_FIRST_PARENT="$first_parent" STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" \
+    STUB_FIRST_PARENT="$first_parent" STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" STUB_EXECROOT="$work/execroot" \
     bash "$root/.github/scripts/ci-leg.sh" "$@" 2> "$work/err") || status=$?
   err=$(< "$work/err")
   calls=$(cat "$temp/bazel.log" 2> /dev/null || true)
@@ -693,6 +731,83 @@ check "two service identity lines, none of them GOCACHE" "$(is "$(wc -l < "$temp
 check "a services JSON left unset is passed as empty, which runtime-inputs reads as no services" \
   "$(contains "$calls" "services --services-json  --images-json")"
 
+# A test-browser leg whose entry says playwright takes its two service identities from
+# `runtime-inputs browser <lane>`, run from the checkout's root with the container's image and
+# options, so the browser bytes enter the shards' keys; other legs take `runtime-inputs services`.
+browser_image=ghcr.io/cybermonklabs/legion/ci@sha256:$(printf '%064d' 9)
+browser_options='--user 1001 --ipc=host'
+browser_rc="test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 3)
+test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:$(printf '%064d' 4)"
+for route in pull_request group; do
+  lane=full
+  [ "$route" != pull_request ] || lane=pull-request
+  new_case "a Playwright browser leg on the $route route freezes the $lane lane's browser identities"
+  select_leg test-browser 1 '["//packages/dispatch:e2e_full_shard_1"]' '[]' \
+    ".route = \"$route\" | .legs[\"test-browser\"][\"1\"].playwright = true"
+  export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options CI_LEG_SERVICES_JSON=null
+  leg service test-browser 1
+  check "exits 0" "$(is "$status" 0)"
+  check "runs the built runtime-inputs over the lane from the checkout's root, with the container's image and options" \
+    "$(has "$calls" "runtime-inputs browser $lane in $root BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options")"
+  check "builds it rather than running it under bazel run, whose directory is its runfiles" \
+    "$(has "$calls" "build --config=ci //tools/bazelci/cmd/runtime-inputs")"
+  check "the frozen runtime.bazelrc holds the browser identities and nothing else" "$(is "$(cat "$temp/runtime.bazelrc")" "$browser_rc")"
+  check "runs no runtime-inputs services" "$(is "$(count "$calls" "runtime-inputs -- services")" 0)"
+  check "is read-only and recorded" \
+    "$(is "$(stat -c %a "$temp/runtime.bazelrc") $(test -s "$temp/leg/runtime.bazelrc.sha256" && echo recorded)" "444 recorded")"
+done
+
+new_case "a non-browser leg's runtime.bazelrc holds the services' identities, never the browser's"
+select_leg test-x86_64 1 '["//packages/dispatch:e2e_host_test"]' '[]' '.legs["test-x86_64"]["1"].playwright = true'
+export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options
+leg service test-x86_64 1
+check "exits 0" "$(is "$status" 0)"
+check "runs no runtime-inputs browser" "$(is "$(count "$calls" "runtime-inputs browser")" 0)"
+check "holds the services' identities" "$(is "$(cat "$temp/runtime.bazelrc")" "test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 1)
+test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:$(printf '%064d' 2)")"
+
+new_case "a browser leg with no Playwright target holds the services' identities"
+select_leg test-browser 1 '["//:pass_test"]'
+leg service test-browser 1
+check "exits 0" "$(is "$status" 0)"
+check "runs no runtime-inputs browser" "$(is "$(count "$calls" "runtime-inputs browser")" 0)"
+
+# browser_refused <what> <the reason's text>: the service step of a Playwright browser leg fails,
+# writing and recording no runtime.bazelrc.
+browser_refused() {
+  leg service test-browser 1
+  check "$1: exits 1" "$(is "$status" 1)"
+  check "$1: names it" "$(contains "$err" "$2")"
+  check "$1: writes no runtime.bazelrc and records none" \
+    "$(is "$(test -e "$temp/runtime.bazelrc" && echo rc)$(test -e "$temp/leg/runtime.bazelrc.sha256" && echo sha)" "")"
+}
+for refusal in missing partial failed services; do
+  new_case "a Playwright browser leg's service step refuses: $refusal"
+  select_leg test-browser 1 '["//packages/dispatch:e2e_full_shard_1"]' '[]' '.legs["test-browser"]["1"].playwright = true'
+  export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options
+  case $refusal in
+    missing)
+      export STUB_BROWSER_OUTPUT=''
+      browser_refused "no output" "runtime-inputs browser pull-request printed \"\", not the two assignments"
+      ;;
+    partial)
+      STUB_BROWSER_OUTPUT="LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 3)"
+      export STUB_BROWSER_OUTPUT
+      browser_refused "one assignment" "not the two assignments LEGION_SERVICE_IMAGES=<identity> and LEGION_SERVICE_SETTINGS=<identity>"
+      ;;
+    failed)
+      export STUB_BROWSER_EXIT=1
+      browser_refused "a failed run" "runtime-inputs browser pull-request failed (its error is above)"
+      check "a failed run: keeps the program's own error" "$(contains "$err" "browser runtime input is missing or empty: packages/contracts/dist")"
+      ;;
+    services)
+      export CI_LEG_SERVICES_JSON='{"postgres":{"id":"c0ffee"}}'
+      browser_refused "a job service" "a test-browser leg takes its service identities from runtime-inputs browser, which holds no job service"
+      check "a job service: runs no runtime-inputs" "$(is "$(count "$calls" "runtime-inputs")" 0)"
+      ;;
+  esac
+done
+
 new_case "an unrelated caller comment changes no declared runtime input"
 select_leg test-x86_64 1 '["//:pass_test"]'
 leg service test-x86_64 1
@@ -862,6 +977,9 @@ check "the fresh run's environment holds the step's empty fuzz and property valu
   "$(is "$(count "$calls" "env LEGION_RUN_FUZZ_ITERS= LEGION_KEPT_PROPERTY_RUNS= LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=schedule CI_COMPARISON_KIND=unset")" 2)"
 check "records the fresh run's status" "$(is "$(cat "$temp/leg/fresh/status")" 0)"
 check "keeps the fresh run's evidence" "$(is "$(wc -l < "$temp/leg/fresh/test-results.jsonl" | tr -d ' ')" 3)"
+check "the fresh run keeps its own Go ledger: the set as its targets.txt, and its BEP" \
+  "$(is "$(cat "$temp/leg/fresh/go-test-events/bazel/invocations.jsonl") $(paste -sd ' ' "$temp/leg/fresh/go-test-events/bazel/test-arm64-1/targets.txt") $(cmp -s "$temp/leg/fresh/bep.json" "$temp/leg/fresh/go-test-events/bazel/test-arm64-1/bep.json" && echo same)" \
+    '{"name":"test-arm64-1"} //:pass_test //:reports_test same')"
 check "one comparator call, a --target for each label of the set" \
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- daily --cached-bep $temp/leg/ordinary/bep.json --fresh-bep $temp/leg/fresh/bep.json --suite test-arm64-1 --target //:pass_test --target //:reports_test --artifacts $temp/leg/daily")"
 check "only one" "$(is "$(count "$calls" "bazel-cache -- daily")" 1)"
@@ -998,6 +1116,74 @@ check "lists public Go targets, never the harness or the inners" \
 //pkg:wrapped_test
 //pkg:service_test
 //pkg:timed_test")"
+
+# The run's Go ledger, which go_cpu_record.py's bazel_cache_evidence reads from the run's
+# go-test-events/: ordinary writes invocations.jsonl, targets.txt and an empty executed.jsonl
+# before Bazel starts; evidence adds bep.json and go-targets.txt, the Go results the BEP
+# configured. A Go service_test, whose data holds its ci-inner go_test, is one; a shell
+# service_test is not.
+new_case "the evidence step keeps the Go ledger: a service-wrapped Go test is listed, a shell service test is not"
+select_leg test-arm64 1 '["//pkg:plain_test", "//pkg:service_test", "//pkg:shell_service_test"]' '[]' \
+  '.legs["test-arm64"]["1"].bun_checkout = true'
+{
+  rule //pkg:plain_test go_test '[]' '["//pkg:all_files"]'
+  rule //pkg:service_test service_test '[]' '["//pkg:service_test_inner", "//pkg:service_test_run"]'
+  rule //pkg:service_test_inner go_test '["ci-inner", "manual"]' '["//pkg:all_files"]'
+  rule //pkg:shell_service_test service_test '[]' '["//pkg:shell_service_test_run", "//pkg:harness.test.sh"]'
+} > "$temp/graph.jsonl"
+export STUB_GRAPH=$temp/graph.jsonl
+# Every result served from the cache, so leg-evidence.sh converts none and needs no test.log.
+{
+  jq -nc '{id: {started: {}}, started: {uuid: "go-ledger"}}'
+  for configured in "//pkg:plain_test go_test" "@@//pkg:service_test service_test" "//pkg:shell_service_test service_test"; do
+    read -r label kind <<<"$configured"
+    jq -nc --arg label "$label" --arg kind "$kind rule" '{id: {targetConfigured: {label: $label}}, configured: {targetKind: $kind}}'
+    jq -nc --arg label "$label" '{id: {testResult: {label: $label, run: 1, shard: 1, attempt: 1}},
+      testResult: {status: "PASSED", executionInfo: {cachedRemotely: true}}}'
+  done
+  jq -nc '{id: {buildFinished: {}}, finished: {overallSuccess: true, exitCode: {name: "SUCCESS"}}, lastMessage: true}'
+} > "$temp/go-ledger-bep.json"
+export STUB_ORDINARY_BEP=$temp/go-ledger-bep.json
+leg prepare test-arm64 1
+check "prepare exits 0" "$(is "$status" 0)"
+leg service test-arm64 1
+leg ordinary test-arm64 1
+ledger="$temp/leg/ordinary/go-test-events/bazel"
+check "ordinary names the one invocation before Bazel starts" "$(is "$(cat "$ledger/invocations.jsonl")" '{"name":"test-arm64-1"}')"
+check "its targets.txt is the part" "$(is "$(cat "$ledger/test-arm64-1/targets.txt")" "$(cat "$temp/ci-targets/parts/test-arm64-1.txt")")"
+check "its executed.jsonl starts empty" "$(is "$(test -f "$ledger/test-arm64-1/executed.jsonl" && wc -c < "$ledger/test-arm64-1/executed.jsonl" | tr -d ' ')" 0)"
+check "ordinary writes no go-targets.txt" "$(is "$(test -e "$ledger/test-arm64-1/go-targets.txt" && echo yes || echo no)" no)"
+leg evidence test-arm64 1 ordinary
+check "evidence exits 0" "$(is "$status" 0)"
+check "keeps the run's BEP beside the ledger" "$(cmp -s "$temp/go-ledger-bep.json" "$ledger/test-arm64-1/bep.json" && echo true || echo false)"
+check "go-targets.txt lists the go_test and the service-wrapped Go test" \
+  "$(is "$(cat "$ledger/test-arm64-1/go-targets.txt")" "//pkg:plain_test
+//pkg:service_test")"
+check "and not the shell service test" "$(is "$(count "$(cat "$ledger/test-arm64-1/go-targets.txt")" shell_service_test)" 0)"
+check "nor any other invocation" "$(is "$(find "$ledger" -mindepth 1 -maxdepth 1 -type d -printf '%f\n')" test-arm64-1)"
+
+new_case "a leg that runs no bazel test writes no Go ledger"
+select_leg test-arm64 1 '[]'
+leg ordinary test-arm64 1
+leg evidence test-arm64 1 ordinary
+check "evidence exits 0" "$(is "$status" 0)"
+check "no go-test-events at all" "$(is "$(test -e "$temp/leg/ordinary/go-test-events" && echo yes || echo no)" no)"
+
+new_case "a run that left no BEP keeps only its pre-execution ledger"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+leg ordinary test-arm64 1
+leg evidence test-arm64 1 ordinary
+check "evidence exits 0" "$(is "$status" 0)"
+ledger="$temp/leg/ordinary/go-test-events/bazel/test-arm64-1"
+check "targets.txt names the part, so the missing BEP reads as missing, not as an empty run" "$(is "$(cat "$ledger/targets.txt")" //:pass_test)"
+check "no bep.json and no go-targets.txt" \
+  "$(is "$(test -e "$ledger/bep.json" && echo bep)$(test -e "$ledger/go-targets.txt" && echo go)" "")"
+
+new_case "evidence of a run other than ordinary or fresh is a usage error"
+leg evidence test-arm64 1 daily
+check "exits 2" "$(is "$status" 2)"
+check "names it" "$(contains "$err" "evidence keeps an ordinary or a fresh run, not daily")"
 
 new_case "prepare downloads the workspace's Go modules in tools for a part with a label under //tools"
 select_leg test-arm64 1 '["//:pass_test", "//tools/moves/registry:registry_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'

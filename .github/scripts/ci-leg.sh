@@ -124,7 +124,18 @@
 #             LEGION_SERVICE_SETTINGS from `runtime-inputs services` over CI_LEG_SERVICES_JSON
 #             (toJSON(job.services)), with pg-stat-statements added on each nonempty arm64 leg,
 #             and the optional CI_LEG_SERVICE_IMAGES_JSON and CI_LEG_SERVICE_SETTINGS_JSON
-#             (services the job starts itself); in a test-arm64 leg,
+#             (services the job starts itself); in a test-browser leg whose entry says playwright
+#             (a Dispatch Playwright target, which starts the service "dispatch-browser" in the
+#             browser container), the two identities of `runtime-inputs browser <lane>` in their
+#             place instead: the bytes those targets run that no target declares (the contracts
+#             bundle prepare built, the generated API types and OpenAPI document, the leg's tools,
+#             the container's image and options from BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS,
+#             and its PostgreSQL server), as main's dispatch-browser workflow declared them before
+#             each shard, the lane pull-request on the pull_request route and full on every other,
+#             built and run from the checkout's root, which it reads, so they enter the shards'
+#             keys; a browser job starts no service container, and one given services there is
+#             refused, as the browser identities hold none; a failed run, or an output other than
+#             the two assignments, fails the leg by name; in a test-arm64 leg,
 #             GOCACHE at the one fixed path the go-daemon restore fills; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
@@ -139,16 +150,28 @@
 #             after one is off (--experimental_remote_cache_eviction_retries=0), since each restart
 #             truncates the BEP file and would erase a test that failed before it. It records
 #             Bazel's exit status in leg/ordinary/status and itself succeeds: the verdict judges
-#             the run.
+#             the run. Before Bazel starts it writes the run's pre-execution Go ledger, which
+#             .github/scripts/go_cpu_record.py (bazel_cache_evidence) reads, under
+#             leg/<run>/go-test-events/bazel/: invocations.jsonl, the one line {"name":
+#             "<job>-<leg>"}, and in <job>-<leg>/ targets.txt, the labels the run requests, and an
+#             empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
 #   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file,
-#             which keeps the run's results, testlogs and its Go tests' test2json events.
+#             which keeps the run's results, testlogs and its Go tests' test2json events (each
+#             executed result's file listed in the ledger's executed.jsonl), then the rest of the
+#             run's Go ledger, where the run wrote one: a copy of its BEP as bep.json, and
+#             go-targets.txt, the labels of leg/go-tests that the BEP configured, executed or
+#             reused: each go_test, and each wrapper whose data holds a ci-inner go_test, as a Go
+#             service_test does, never a shell service_test. A run that started no bazel test (a
+#             validated empty part) wrote no ledger, and this writes none. It validates no
+#             manifest, and exits with leg-evidence.sh's status.
 #   daily     The scheduled main run's pair, after the ordinary evidence. It refuses to start when
 #             runtime.bazelrc's SHA-256 is not the one the service step recorded. With an empty daily
 #             set it writes leg/daily/empty, naming the leg and its part, and runs nothing (the
 #             comparator refuses an empty --target list). Else it writes the set to
 #             leg/daily/set.txt, runs the fresh run over it (--nocache_test_results
 #             --noremote_accept_cached --noremote_upload_local_results; BEP in leg/fresh/bep.json,
-#             status in leg/fresh/status), keeps its evidence (leg-evidence.sh fresh), and calls the
+#             status in leg/fresh/status; its own Go ledger under leg/fresh/go-test-events/bazel/,
+#             the set as its targets.txt), keeps its evidence as evidence does (fresh), and calls the
 #             comparator once, `bazel-cache daily` with a --target for each label of the set and
 #             --artifacts leg/daily, its status in leg/daily/status and its output in
 #             leg/daily/comparison.txt. It runs after a failed ordinary run too, so the pair is kept.
@@ -198,8 +221,9 @@ if ! [[ $leg =~ ^[1-9][0-9]*$ ]]; then
   echo "::error::ci-leg: leg $leg is not a leg number from 1; $usage" >&2
   exit 2
 fi
-if [ "$command" = evidence ]; then
-  exec bash "$script_dir/leg-evidence.sh" "$job" "$leg" "$4"
+if [ "$command" = evidence ] && [ "$4" != ordinary ] && [ "$4" != fresh ]; then
+  echo "::error::ci-leg: evidence keeps an ordinary or a fresh run, not $4; $usage" >&2
+  exit 2
 fi
 
 : "${RUNNER_TEMP:?RUNNER_TEMP must name the runner temporary directory}"
@@ -254,7 +278,8 @@ no_later_attempt() {
 }
 
 # validate_selection: checks the manifest, the part and the base (the header's validate), sets
-# labels, daily, bun_checkout, machine_watch and manifest_sha from them, and exports LEGION_BASE_SHA.
+# labels, daily, bun_checkout, playwright, machine_watch and manifest_sha from them, and exports
+# LEGION_BASE_SHA.
 validate_selection() {
   [ -f "$manifest" ] || fail "no selection manifest: $manifest is missing (the targets job's artifact ci-targets)"
   local shape
@@ -272,8 +297,8 @@ validate_selection() {
   [ "$entry" != null ] || fail "no entry for $job leg $leg in the selection manifest $manifest"
   jq -e '(.labels | type == "array" and all(.[]; type == "string"))
     and (.daily | type == "array" and all(.[]; type == "string"))
-    and ([.bun_checkout, .machine_watch, .dispatch_build_cache] | all(type == "boolean"))' <<<"$entry" > /dev/null 2>&1 ||
-    fail "malformed entry for $job leg $leg in the selection manifest: want the label lists labels and daily and the booleans bun_checkout, machine_watch and dispatch_build_cache, got $entry"
+    and ([.bun_checkout, .playwright, .machine_watch, .dispatch_build_cache] | all(type == "boolean"))' <<<"$entry" > /dev/null 2>&1 ||
+    fail "malformed entry for $job leg $leg in the selection manifest: want the label lists labels and daily and the booleans bun_checkout, playwright, machine_watch and dispatch_build_cache, got $entry"
   [ -f "$part" ] || fail "no part file: $part is missing (the targets job's artifact ci-targets)"
   local listed parted
   listed=$(jq -r '.labels[]' <<<"$entry")
@@ -290,6 +315,7 @@ validate_selection() {
   mapfile -t labels < <(jq -r '.labels[]' <<<"$entry")
   mapfile -t daily < <(jq -r '.daily[]' <<<"$entry")
   bun_checkout=$(jq -r '.bun_checkout' <<<"$entry")
+  playwright=$(jq -r '.playwright' <<<"$entry")
   machine_watch=$(jq -r '.machine_watch' <<<"$entry")
   dispatch_build_cache=$(jq -r '.dispatch_build_cache' <<<"$entry")
   manifest_sha=$(sha256sum < "$manifest")
@@ -634,6 +660,36 @@ start_pg_stat() {
   [ "$value" = off ] || fail "the Postgres on port 5433 has pg_textsearch.compress_segments \"$value\", not off"
 }
 
+# browser_identities: writes runtime.bazelrc's two service identities from `runtime-inputs browser
+# <lane>` (the header's service step): the lane pull-request on the pull_request route and full on
+# every other. The program reads the checkout from its working directory, which `bazel run` would
+# set to its runfiles, so the step builds it and runs it from the checkout's root.
+browser_identities() {
+  local given
+  for given in "${CI_LEG_SERVICES_JSON:-}" "${CI_LEG_SERVICE_IMAGES_JSON:-}" "${CI_LEG_SERVICE_SETTINGS_JSON:-}"; do
+    case "$given" in
+      '' | null | '{}') ;;
+      *) fail "a test-browser leg takes its service identities from runtime-inputs browser, which holds no job service, but the job gives $given" ;;
+    esac
+  done
+  local lane=full
+  [ "$(field route)" != pull_request ] || lane=pull-request
+  local root files program lines
+  bazel build --config=ci //tools/bazelci/cmd/runtime-inputs ||
+    fail "building //tools/bazelci/cmd/runtime-inputs failed, so the browser shards' runtime inputs are unknown"
+  root=$(bazel info --config=ci execution_root) || fail "reading the execution root for runtime-inputs failed"
+  files=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs) ||
+    fail "reading the output of //tools/bazelci/cmd/runtime-inputs failed"
+  program=$root/$files
+  lines=$("$program" browser "$lane") ||
+    fail "runtime-inputs browser $lane failed (its error is above), so the browser shards' runtime inputs are unknown"
+  local want='^LEGION_SERVICE_IMAGES=[^[:space:]]+'$'\n''LEGION_SERVICE_SETTINGS=[^[:space:]]+$'
+  [[ $lines =~ $want ]] ||
+    fail "runtime-inputs browser $lane printed \"$lines\", not the two assignments LEGION_SERVICE_IMAGES=<identity> and LEGION_SERVICE_SETTINGS=<identity>"
+  sed 's/^/test:ci --test_env=/' <<<"$lines" > "$rc"
+  echo "ci-leg: $job leg $leg: the browser runtime inputs of the $lane lane are this leg's service identities"
+}
+
 cmd_service() {
   [ ! -e "$rc" ] || fail "$rc exists already; the service step writes it once"
   local services=${CI_LEG_SERVICES_JSON:-}
@@ -647,12 +703,16 @@ cmd_service() {
   if [ -f "$legdir/pg-stat-statements" ]; then
     services=$(jq -c '(if . == null then {} else . end) + {"pg-stat-statements": {id: "pg-stat-statements"}}' <<<"${services:-null}")
   fi
-  bazel run --config=ci //tools/bazelci/cmd/runtime-inputs -- services \
-    --services-json "$services" \
-    --images-json "${CI_LEG_SERVICE_IMAGES_JSON:-}" \
-    --settings-json "${CI_LEG_SERVICE_SETTINGS_JSON:-}" \
-    --bazelrc "$rc"
-  [ -s "$rc" ] || fail "runtime-inputs services wrote no $rc"
+  if [ "$job" = test-browser ] && [ "$playwright" = true ]; then
+    browser_identities
+  else
+    bazel run --config=ci //tools/bazelci/cmd/runtime-inputs -- services \
+      --services-json "$services" \
+      --images-json "${CI_LEG_SERVICE_IMAGES_JSON:-}" \
+      --settings-json "${CI_LEG_SERVICE_SETTINGS_JSON:-}" \
+      --bazelrc "$rc"
+    [ -s "$rc" ] || fail "runtime-inputs services wrote no $rc"
+  fi
   # Runner bytes are keyed by runtime-inputs runner, service bytes/settings by the command above,
   # and target data, tools, arguments and execution configuration by Bazel itself. Do not hash
   # the caller: an unrelated workflow comment is not a runtime dependency. Uncovered host,
@@ -747,6 +807,63 @@ test_target_of() {
   done
 }
 
+# go_ledger <run> <the labels file the run requests>: the run's pre-execution Go ledger, which
+# .github/scripts/go_cpu_record.py (bazel_cache_evidence) reads from the run's go-test-events/:
+# bazel/invocations.jsonl names the one invocation, and bazel/<job>-<leg>/ holds targets.txt and an
+# empty executed.jsonl, both before Bazel starts, so a missing or cut BEP never reads as a run with
+# nothing in it. The evidence step adds bep.json and go-targets.txt (keep_go_ledger).
+go_ledger() {
+  local events="$legdir/$1/go-test-events/bazel"
+  mkdir -p "$events/$job-$leg"
+  jq -nc --arg name "$job-$leg" '{name: $name}' > "$events/invocations.jsonl"
+  cp "$2" "$events/$job-$leg/targets.txt"
+  : > "$events/$job-$leg/executed.jsonl"
+}
+
+# keep_go_ledger <run>: the rest of the run's Go ledger, where the run wrote one (go_ledger) and
+# left a BEP: bep.json, a copy of it, and go-targets.txt, the labels of leg/go-tests that it
+# configured, executed or reused. prepare's go-tests holds each go_test and each wrapper whose data
+# holds a ci-inner go_test (a Go service_test does; a shell service_test holds none), so those
+# are this leg's Go results; with no go-tests it says so and writes no go-targets.txt, as
+# leg-evidence.sh then converts nothing. It returns 1, naming the reason, where it cannot write
+# them; it is called where errexit does not hold, so each step checks its own status.
+keep_go_ledger() {
+  local out="$legdir/$1" ledger configured
+  ledger="$out/go-test-events/bazel/$job-$leg"
+  if [ ! -d "$ledger" ] || [ ! -f "$out/bep.json" ]; then
+    return 0
+  fi
+  if ! cp "$out/bep.json" "$ledger/bep.json"; then
+    echo "::error::ci-leg: $job leg $leg: copying the $1 run's BEP into $ledger failed" >&2
+    return 1
+  fi
+  if [ ! -f "$legdir/go-tests" ]; then
+    echo "ci-leg: $job leg $leg: no $legdir/go-tests (prepare writes it), so the $1 run's Go ledger holds no go-targets.txt" >&2
+    return 0
+  fi
+  if ! configured=$(jq -R -r --rawfile listed "$legdir/go-tests" '
+    ($listed | split("\n") | map(select(length > 0))) as $go |
+    fromjson? | select(.id.targetConfigured) | .id.targetConfigured.label | ltrimstr("@@") |
+    select(. as $label | any($go[]; . == $label))' "$out/bep.json"); then
+    echo "::error::ci-leg: $job leg $leg: reading the $1 run's BEP $out/bep.json for its Go targets failed" >&2
+    return 1
+  fi
+  if ! { [ -z "$configured" ] || LC_ALL=C sort -u <<<"$configured"; } > "$ledger/go-targets.txt"; then
+    echo "::error::ci-leg: $job leg $leg: writing $ledger/go-targets.txt failed" >&2
+    return 1
+  fi
+  echo "ci-leg: $job leg $leg: the $1 run's Go ledger names $(wc -l < "$ledger/go-targets.txt") Go target(s) in $ledger"
+}
+
+# cmd_evidence <run>: leg-evidence.sh, then the rest of the run's Go ledger; leg-evidence.sh's
+# status, or 1 where it passed and the ledger failed.
+cmd_evidence() {
+  local status=0
+  bash "$script_dir/leg-evidence.sh" "$job" "$leg" "$1" || status=$?
+  keep_go_ledger "$1" || [ "$status" -ne 0 ] || status=1
+  exit "$status"
+}
+
 cmd_ordinary() {
   frozen_rc
   local fresh=()
@@ -756,6 +873,7 @@ cmd_ordinary() {
     *) fail "CI_LEG_FRESH is $CI_LEG_FRESH; want true, false or empty" ;;
   esac
   mkdir -p "$legdir/ordinary"
+  go_ledger ordinary "$part"
   # A line of the machine as the run starts and every 15 s while it lasts, in this step's own log,
   # which GitHub keeps as the step writes it: when a hosted runner is lost mid-run, no later step of
   # the job runs, and these lines are the only reading of what the runner had left before it went.
@@ -789,6 +907,7 @@ cmd_daily() {
   fi
   printf '%s\n' "${daily[@]}" > "$legdir/daily/set.txt"
   mkdir -p "$legdir/fresh"
+  go_ledger fresh "$legdir/daily/set.txt"
   local status=0
   bazel --bazelrc="$rc" test --config=ci --nocache_test_results --noremote_accept_cached --noremote_upload_local_results \
     --build_event_json_file="$legdir/fresh/bep.json" --nobuild_event_json_file_path_conversion \
@@ -796,6 +915,7 @@ cmd_daily() {
   printf '%s\n' "$status" > "$legdir/fresh/status"
   local evidence=0
   bash "$script_dir/leg-evidence.sh" "$job" "$leg" fresh || evidence=$?
+  keep_go_ledger fresh || [ "$evidence" -ne 0 ] || evidence=1
   local targets=() label
   for label in "${daily[@]}"; do
     targets+=(--target "$label")
@@ -807,7 +927,7 @@ cmd_daily() {
   printf '%s\n' "$status" > "$legdir/daily/status"
   cat "$legdir/daily/comparison.txt"
   echo "ci-leg: $job leg $leg: the fresh run exited $(< "$legdir/fresh/status") and the comparator $status; the verdict step judges both"
-  [ "$evidence" -eq 0 ] || fail "keeping the fresh run's evidence failed: leg-evidence.sh exited $evidence"
+  [ "$evidence" -eq 0 ] || fail "keeping the fresh run's evidence failed with status $evidence (leg-evidence.sh, or the Go ledger above)"
 }
 
 problems=()
@@ -924,6 +1044,10 @@ cmd_restores() {
   echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra"
 }
 
+# evidence validates no manifest: it keeps what a run left, whatever happened before it.
+if [ "$command" = evidence ]; then
+  cmd_evidence "$4"
+fi
 validate_selection
 export_prepared
 case "$command" in

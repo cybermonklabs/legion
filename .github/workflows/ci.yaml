@@ -919,8 +919,8 @@ jobs:
     if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-browser' }}
     runs-on: ubuntu-24.04
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
-      options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+      image: &browser-image ghcr.io/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
+      options: &browser-options --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-browser-{0}', matrix.leg)] }}
     strategy:
       fail-fast: false
@@ -931,6 +931,11 @@ jobs:
       GOPROXY: https://proxy.golang.org|direct
       # ci-leg.sh validate recomputes the change base as targets does (edited-migrations-base.sh).
       MIGRATION_BASE: ${{ inputs.migration-base }}
+      # The container's image and options, which the service step's `runtime-inputs browser` reads
+      # into the shards' service identities, so a change to either reaches their keys.
+      # why: .github/ci-notes/ci-job-test-browser.md#the-browser-runtime-inputs
+      BROWSER_IMAGE: *browser-image
+      BROWSER_CONTAINER_OPTIONS: *browser-options
     steps:
       - *checkout
       - *selection
