@@ -65,19 +65,21 @@ const (
 const dequeueRetry = 20 * time.Millisecond
 
 // TestADequeuedPullRequestReachesItsMerger holds that a pull request GitHub takes out of the merge
-// queue reaches the issue's merger (dispatch://INFRA-3274/spec R1): the daemon reads the pull
-// request once, applies the merge when GitHub reports one, and otherwise tells the merger on its
+// queue reaches the issue's merger: the daemon reads the pull request once, applies the merge when
+// GitHub reports one, and otherwise tells the merger on its
 // own role topic, waking its pod when the idle release took it and holding the message until the
 // woken session holds the merger's role. Nothing else tells a merger of the removal: its pull
 // request would wait out of the queue with nobody to enqueue it again or send the issue back.
 //
 // The daemon is the whole daemon (run, through startDaemonLogging) on a database of its own and on
 // the NATS server testnats names (LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL, in a pod
-// with no Docker). The event enters as production's does: an Envoy envelope of GitHub's
-// pull_request action `dequeued` on notifications.github.acme.widgets.pr.<number>, with the keys
-// the listener publishes for every pull_request action (packages/envoy/internal/contracts/
-// normalize.go), GitHub's reason for the removal not among them. GitHub is dequeueGitHub, which
-// answers GET /pulls/<number> as each case sets it and counts every read. Envoy's listener is
+// with no Docker). The event enters as an Envoy envelope of GitHub's pull_request action
+// `dequeued` on notifications.github.acme.widgets.pr.<number>. Its payload differs from the one
+// the listener writes (packages/envoy/internal/contracts/normalize.go) in two ways: it has no
+// `state`, `draft`, `stack_read` or `reason`, none of which the daemon's decode of a pull request
+// reads (intake's pullRequestFact), and it holds `before`, `merge_commit_sha` and `merged_by` as
+// empty strings, which the listener drops. GitHub is dequeueGitHub, which answers
+// GET /pulls/<number> as each case sets it and counts every read. Envoy's listener is
 // dequeueListener, which answers that no live session holds a merger's topic (the 404 notify
 // reads as ErrNoHolder), and counts each such refusal, until the test says the woken session holds
 // it. The project sets `production_check: off` (workflowConfig's project names no check), so the
@@ -117,8 +119,8 @@ const dequeueRetry = 20 * time.Millisecond
 //  1. The removal R1 is about: the issue in merging, the event at the head the record holds,
 //     GitHub answering open, the merger's pod released. GitHub is read once; the merger's claim is
 //     resumed once; the listener refuses the woken merger's topic at the row's second try, and
-//     the session takes the topic only after it; and the session is then told once, of the pull
-//     request, the head, and that the event names no reason. A row that ended on that refusal, as
+//     the session takes the topic only after it; and the session is then told once, with the
+//     message record.MergeQueueRemoval builds for that removal. A row that ended on that refusal, as
 //     a hook prompt's does, would leave the merger it woke untold. The removal moves no
 //     phase and writes no slot.
 //  2. GitHub's merge queue reports a removal in the same second as the merge it makes, so the read
@@ -128,8 +130,8 @@ const dequeueRetry = 20 * time.Millisecond
 //     moved past, is of a head the merger no longer holds: neither reads GitHub, writes a
 //     message, publishes or wakes anyone.
 //  5. GitHub fails every read: the daemon reads five times, the wait between reads cut through
-//     overrides.mergeStateRetry, and then tells the merger once that it could not read the pull
-//     request, rather than saying nothing or reading on.
+//     overrides.mergeStateRetry, and then tells the merger once, with the message built for a read
+//     that never succeeded, rather than saying nothing or reading on.
 //  6. The issue leaves merging while the message waits for the woken session, by the merger's own
 //     backward move as the API applies it, which records no handoff and applies no push: the row
 //     ends with nothing delivered, and its line names why, since the merger would read of a phase
@@ -212,10 +214,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.await(t, "the message's row to finish once the woken session holds the merger's role", func() bool {
 			return outboxRowsOfKind(t, rig.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
 		})
-		told := rig.told(t, issue)
-		if strings.Contains(told, "could not read") {
-			t.Fatalf("the merger was told %q, want no word of a failed read: GitHub answered the read", told)
-		}
+		rig.told(t, issue, false)
 		rig.readsWere(t, issue, reads, 1)
 		rig.wokenOnce(t, issue)
 		if stands := rig.phase(t, issue.key); stands != phase.Merging {
@@ -269,9 +268,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.await(t, "the message's row to finish once the woken session holds the merger's role", func() bool {
 			return outboxRowsOfKind(t, rig.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
 		})
-		if told := rig.told(t, issue); !strings.Contains(told, "could not read the pull request") {
-			t.Fatalf("the merger was told %q, want it told that the daemon could not read the pull request", told)
-		}
+		rig.told(t, issue, true)
 		rig.readsWere(t, issue, reads, mergeStateLadderReads)
 		rig.wokenOnce(t, issue)
 	})
@@ -358,7 +355,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.await(t, "the message's row to finish once the woken session holds the merger's role", func() bool {
 			return outboxRowsOfKind(t, rig.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
 		})
-		rig.told(t, issue)
+		rig.told(t, issue, false)
 		rig.readsWere(t, issue, reads, 1)
 		rig.wokenOnce(t, issue)
 	})
@@ -392,7 +389,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 
 	t.Run("a read queued before the record holds another pull request for the issue reads nothing", func(t *testing.T) {
 		rig.queuedBeforeItLeft(t, renumbered, func(t *testing.T, issue dequeueIssue) {
-			// Each pull request is a row of its own (dispatch://INFRA-5910 D1), so the record holds
+			// Each pull request is a row of its own, so the record holds
 			// another pull request for the issue once the earlier row is gone beside the new one.
 			var repo string
 			var number int
@@ -425,7 +422,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.await(t, "the message's row to finish once the woken session holds the merger's role", func() bool {
 			return outboxRowsOfKind(t, rig.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
 		})
-		rig.told(t, issue)
+		rig.told(t, issue, false)
 		rig.readsWere(t, issue, reads, 1)
 		rig.wokenOnce(t, issue)
 	})
@@ -903,21 +900,15 @@ func (r *dequeueRig) nothingPublished(t *testing.T, issue dequeueIssue) {
 	}
 }
 
-// told is the one message delivered to issue's merger, which it holds names the pull request, its
-// repository and the head, and says that the event names no reason.
-func (r *dequeueRig) told(t *testing.T, issue dequeueIssue) string {
+// told holds that issue's merger was delivered one message, the one record.MergeQueueRemoval
+// builds for the pull request at the issue's head, with unread saying no read of GitHub succeeded.
+func (r *dequeueRig) told(t *testing.T, issue dequeueIssue, unread bool) {
 	t.Helper()
 	delivered := r.listener.accepted(issue.topic)
-	if len(delivered) != 1 {
-		t.Fatalf("the merger's topic was delivered %d messages %v, want exactly one", len(delivered), delivered)
+	want := record.MergeQueueRemoval{Number: issue.number, Head: issue.head, Unread: unread}.Message(issue.key, startedAgainRepo)
+	if len(delivered) != 1 || delivered[0].Message != want {
+		t.Fatalf("the merger's topic was delivered %v, want exactly one message, %q", delivered, want)
 	}
-	message := delivered[0].Message
-	for _, want := range []string{fmt.Sprintf("pull request %s#%d", startedAgainRepo, issue.number), "at head " + issue.head, "names no reason"} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("the merger was told %q, want it to say %q", message, want)
-		}
-	}
-	return message
 }
 
 // wokenOnce holds that issue's released merger was resumed through one wake: one delivery wake of

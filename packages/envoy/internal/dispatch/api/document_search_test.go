@@ -72,14 +72,16 @@ func (s documentSearchStatement) oracleArgs() []any {
 	return s.arguments
 }
 
-// documentSearchSeen is the acting credential and the caller's viewer every statement of this
-// build binds last (refs.VisibilityArg, access.VisibilityArgument): these reads act for a
-// credential that proves no author, which is what a read of a corpus holding no author-private
-// node answers for anyone, and for the server's viewer, which sees every project. Search's own
-// two statements take them from searchQueryArguments; the related-item check's four are bound by
-// hand here, as the check binds them.
+// documentSearchSeen is the acting credential, the caller's viewer and the snippet-origin flag and
+// cut every statement of this build binds after its own parameters (refs.VisibilityArg,
+// access.VisibilityArgument, appendSearchOrigins): these reads act for a credential that proves no
+// author, which is what a read of a corpus holding no author-private node answers for anyone, for
+// the server's viewer, which sees every project, and request no display trees. Search's own two
+// statements take them from searchQueryArguments; the related-item check's four are bound by hand
+// here, as the check binds them.
 func documentSearchSeen() []any {
-	return []any{refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer)}
+	return appendSearchOrigins(context.Background(),
+		[]any{refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer)}, false)
 }
 
 // documentSearchFixture is the corpus of R1's plan and equality tests: one project whose
@@ -202,7 +204,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 	ctx := context.Background()
 	present := searchKinds(0).statements()
 	searchArguments := presentKeywordArguments(t, ctx, f.database, subject)
-	meaningArguments := searchMeaningQueryArguments(subject, queryVector(), f.embedder.Identity())
+	meaningArguments := searchMeaningQueryArguments(ctx, subject, queryVector(), f.embedder.Identity())
 	relatedKeyword, relatedMeaning := f.relatedArguments()
 	documents := []string{f.notes, f.atlas}
 	return []documentSearchStatement{
@@ -224,7 +226,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			// Main's own meaning statement at 497581c7, written out whole (search_oracle_test.go):
 			// the older main's meaning arms read the whole-text rows this release deletes, for the
 			// reason document_search_oracle_test.go gives. It binds main's own eighteen parameters,
-			// without the caller's viewer.
+			// without the caller's viewer or the snippet-origin flag and cut.
 			oracle:          mainAt4975SearchQueryMeaningScoped,
 			arguments:       presentSearchArguments(t, ctx, f.database, subject, meaningArguments),
 			oracleArguments: mainAt4975Arguments(meaningArguments, true),
@@ -244,7 +246,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			statement:       relatedMeaningScopedQuery,
 			oracle:          mainAt4975RelatedMeaningScopedQuery,
 			arguments:       slices.Concat(relatedMeaning, documentSearchSeen()),
-			oracleArguments: withoutViewer(slices.Concat(relatedMeaning, documentSearchSeen())),
+			oracleArguments: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(relatedMeaning, documentSearchSeen()))),
 			holds:           documents,
 		},
 		{

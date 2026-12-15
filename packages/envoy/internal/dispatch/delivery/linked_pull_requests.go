@@ -168,4 +168,4 @@ var mergeInQuery = `
 		` + linkedHeadJoin + `
 		where lower(l.repo) = lower($2) and h.state = 'merged'
 	) merged
-	order by ` + newestMergeFirst
+	order by ` + NewestMergeFirst

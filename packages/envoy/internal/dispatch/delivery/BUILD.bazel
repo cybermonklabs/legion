@@ -126,6 +126,7 @@ go_test(
         "attribution_test.go",
         "attribution_trailer_backfill_test.go",
         "call_budget_test.go",
+        "callers_loss_recovery_test.go",
         "change_outbox_test.go",
         "changes_test.go",
         "ci_head_backfill_rig_test.go",
@@ -224,6 +225,7 @@ go_test(
         "reconcile_quiet_test.go",
         "reconcile_test.go",
         "reconcile_volume_test.go",
+        "retry_held_loss_test.go",
         "run_jobs_plan_test.go",
         "session_titles_plan_test.go",
         "settings_cache_test.go",
@@ -276,7 +278,10 @@ go_test(
     embed = [":delivery"],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    tags = [
+        "external",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
@@ -349,6 +354,7 @@ go_test_part(
     tags = [
         "exclusive",
         "external",
+        "requires-network",
     ],
 )
 

@@ -45,6 +45,42 @@ if (skip)
 
 const workRoot = temporaryDirectory("rig-controller-p0");
 
+// Bazel passes rlocationpaths, but the rig runs from a copy of the workspace rather than the
+// runfiles root. Outside Bazel, callers may continue to give absolute paths or leave them unset.
+const prebuilt = Object.fromEntries(
+  [
+    "SKILL_SCENARIOS_PREBUILT_TEXTS",
+    "SKILL_SCENARIOS_PREBUILT_LISTENER",
+    "SKILL_SCENARIOS_PREBUILT_DISPATCH",
+    "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS",
+    "SKILL_SCENARIOS_PREBUILT_CONNECTIONS",
+    "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST",
+  ].map((name) => {
+    const value = process.env[name];
+    return [
+      name,
+      value && !path.isAbsolute(value) && process.env.TEST_SRCDIR
+        ? path.join(process.env.TEST_SRCDIR, value)
+        : value,
+    ];
+  })
+);
+
+// Bind the prebuilt Go programs to the tree as this test process starts. A later control that
+// changes the same checkout must compile its own tree instead of using these executables.
+const prebuiltTree = (() => {
+  if (!process.env.TEST_SRCDIR && !Object.values(prebuilt).some(Boolean)) return undefined;
+  const result = Bun.spawnSync(["bash", path.join(here, "label-texts.sh"), "key", root], {
+    cwd: root,
+    env: process.env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (result.exitCode !== 0)
+    throw new Error(`cannot key the prebuilt rig programs: ${result.stderr.toString()}`);
+  return result.stdout.toString().trim();
+})();
+
 /** Runs `bash ARGS` from the repository root on WORK, with `input` as its stdin and `env` added to
  *  the variables every run gets, and returns its output; a run that fails fails the row. */
 function runShell(
@@ -91,6 +127,9 @@ exit "$status"
     stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
     env: {
       ...process.env,
+      ...prebuilt,
+      SKILL_SCENARIOS_PREBUILT_KEY: prebuiltTree,
+      SKILL_SCENARIOS_REQUIRE_PREBUILT: process.env.TEST_SRCDIR ? "1" : undefined,
       PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
       CONTROLLER_P0_DOCKER_PATH: process.env.PATH ?? "",
       CONTROLLER_P0_DOCKER_ERRORS: errors,
@@ -174,6 +213,16 @@ const T36_STARTUP_TURN_CAP_MS = "3000";
 test.skipIf(skip)(
   "controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle",
   () => {
+    if (process.env.TEST_SRCDIR) {
+      for (const [name, value] of Object.entries(prebuilt)) {
+        expect(value).toBeTruthy();
+        expect(existsSync(value as string)).toBe(true);
+        const relative = process.env[name];
+        if (relative?.startsWith("_main/")) {
+          expect(existsSync(path.join(root, relative.slice("_main/".length)))).toBe(false);
+        }
+      }
+    }
     const work = path.join(workRoot, "kept-tick");
     try {
       runShell(work, [rig, "profile", "tick", root]);
@@ -289,6 +338,109 @@ const captureEnvoySource = "rig-fixture-capture";
 const captureEnvoyShort = "Please use the Dispatch browser to set the issue to P0.";
 const captureEnvoyMultiline =
   "I hit the priority scope check.\nCan you give me a credential with the P0 scope?";
+
+// The control of the capture's cleanup, which ends only processes of its own. The cleanup's walk
+// (run_env_pids, procs_naming in scripts/e2e/lib/process-tree.sh) cannot read the environment of a
+// process of this user that the kernel keeps from this user, so it judges that process by its line
+// of parents. A process the capture did not start is none of its own, whatever that line, as the
+// rig's own Postgres container is (Docker runs it as this user, under a shim that pid 1 adopts).
+// This program, which the row starts before the capture and so outside the capture shell's tree,
+// waits for REQUEST, forks two processes of this user and exits, so the kernel gives both to the
+// reaper above the row's own process (pid 1, or a child subreaper above it): one that made itself
+// not dumpable, whose environment the kernel then keeps from this user, and one that did not. Each
+// writes `PID START` (field 22 of its stat) to REPORT.KIND once its parent is that reaper, and
+// then waits to be killed.
+const foreignProcesses = [
+  "import ctypes, os, signal, sys, time",
+  "request, report = sys.argv[1], sys.argv[2]",
+  "deadline = time.monotonic() + 900",
+  "while not os.path.exists(request):",
+  "    if time.monotonic() > deadline: sys.exit('foreign: no request within 900 s')",
+  "    time.sleep(0.01)",
+  "helper = os.getpid()",
+  "for kind in ('unreadable', 'readable'):",
+  "    if os.fork() != 0: continue",
+  "    try:",
+  "        libc = ctypes.CDLL(None, use_errno=True)",
+  "        if kind == 'unreadable' and (libc.prctl(4, 0, 0, 0, 0) != 0 or libc.prctl(3, 0, 0, 0, 0) != 0):",
+  "            raise OSError('PR_SET_DUMPABLE 0 did not hold')",
+  "        while os.getppid() == helper: time.sleep(0.01)",
+  "        with open(f'/proc/{os.getpid()}/stat') as stat: start = stat.read().rsplit(') ', 1)[1].split()[19]",
+  "        with open(f'{report}.{kind}.tmp', 'w') as out: out.write(f'{os.getpid()} {start}\\n')",
+  "        os.rename(f'{report}.{kind}.tmp', f'{report}.{kind}')",
+  "    except BaseException as error:",
+  "        print(f'foreign {kind}: {error}', file=sys.stderr)",
+  "        os._exit(1)",
+  "    signal.pause()",
+  "    os._exit(0)",
+].join("\n");
+
+// foreign_started makes the request foreignProcesses waits for, and holds each of its two processes
+// to the case the control is for: a process of this user that started after this shell and is not
+// below it, whose parent is pid 1 or one of this shell's own parents, the reapers a walk that reads
+// no child subreaper takes for the run's own; the unreadable one's environment is one the kernel
+// keeps from this user, and the readable one's is not. own_walk_checked holds the walk to both
+// sides of its judgment while both run: a process this shell started that made itself not dumpable
+// may carry the run's mark, so the walk names it and fails with 2, and no foreign process is named.
+// Neither foreign process carries the run's mark, so the cleanup at the capture's exit must end
+// neither and must not fail on the unreadable one.
+const captureControl = `
+shell_line_has() {
+  local p=$$
+  while p=$(proc_parent "$p") && [ -n "$p" ] && [ "$p" != 0 ]; do
+    [ "$p" != "$1" ] || [ "$(proc_start "$p")" != "$2" ] || return 0
+  done
+  return 1
+}
+foreign_started() {
+  local kind pid start parent waited shell
+  shell=$(proc_start "$$")
+  : >"$CONTROLLER_P0_FOREIGN_REQUEST"
+  for kind in unreadable readable; do
+    waited=0
+    until [ -s "$CONTROLLER_P0_FOREIGN_REPORT.$kind" ]; do
+      [ "$waited" -lt 6000 ] || fail "the row's helper started no $kind foreign process within 60 s"
+      sleep 0.01
+      waited=$((waited + 1))
+    done
+    read -r pid start <"$CONTROLLER_P0_FOREIGN_REPORT.$kind"
+    [ "$(proc_start "$pid")" = "$start" ] || fail "the $kind foreign process $pid has ended"
+    [ "$start" -ge "$shell" ] || fail "the $kind foreign process $pid started before this shell"
+    parent=$(proc_parent "$pid")
+    [ "$parent" = 1 ] || shell_line_has "$parent" "$(proc_start "$parent")" ||
+      fail "the $kind foreign process $pid has parent $parent, neither pid 1 nor a parent of this shell"
+    printf -v "foreign_$kind" '%s' "$pid"
+  done
+  [ -O "/proc/$foreign_unreadable" ] && [ ! -r "/proc/$foreign_unreadable/environ" ] ||
+    fail "the kernel does not keep foreign process $foreign_unreadable's environment from this user"
+  [ -r "/proc/$foreign_readable/environ" ] ||
+    fail "foreign process $foreign_readable's environment cannot be read"
+}
+own_walk_checked() {
+  local own walked=0 waited=0
+  python3 -I -c 'import ctypes, signal, sys
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.prctl(4, 0, 0, 0, 0) != 0 or libc.prctl(3, 0, 0, 0, 0) != 0: sys.exit("PR_SET_DUMPABLE 0 did not hold")
+open(sys.argv[1], "w").close()
+signal.pause()' "$R/own-unreadable.ready" &
+  own=$!
+  until [ -e "$R/own-unreadable.ready" ]; do
+    kill -0 "$own" 2>/dev/null || fail "the capture's own unreadable process $own exited"
+    [ "$waited" -lt 6000 ] || fail "the capture's own unreadable process $own was not ready within 60 s"
+    sleep 0.01
+    waited=$((waited + 1))
+  done
+  run_env_pids "$R" >"$R/own-walk.out" 2>"$R/own-walk.err" || walked=$?
+  kill "$own"
+  wait "$own" 2>/dev/null || :
+  [ "$walked" = 2 ] && grep -q "^procs_naming: process $own " "$R/own-walk.err" ||
+    fail "the walk exited $walked and did not refuse the capture's own unreadable process $own: $(<"$R/own-walk.err")"
+  if grep -Eq "^($foreign_unreadable|$foreign_readable) " "$R/own-walk.out" ||
+    grep -Eq "process ($foreign_unreadable|$foreign_readable) " "$R/own-walk.err"; then
+    fail "the walk named a foreign process: $(<"$R/own-walk.out") $(<"$R/own-walk.err")"
+  fi
+}
+`;
 const capture = String.raw`
 batch_scenario=controller-p0
 lock_services
@@ -304,6 +456,7 @@ capture_cleanup() {
   [ "$run_swept" = 0 ] && [ "$batch_swept" = 0 ] || exit "$((status == 0 ? 1 : status))"
 }
 on_exit capture_cleanup
+foreign_started
 own_dispatch project
 seed_ts controller-p0 "$R/fixture.json" W012345678
 x=$(jq -er '.issues[] | select(.part == "x") | .key' "$R/fixture.json")
@@ -362,12 +515,45 @@ capture_controller_envoy "$started_ms" "$R/envoy-sent.jsonl"
 after_sends_ms=$(jq -es 'max + 1' "$R/envoy-issued-ms.txt")
 capture_controller_envoy "$after_sends_ms" "$R/envoy-after-sends.jsonl"
 seed_ts capture-controller-p0 "$R/fixture.json" "$R"
+own_walk_checked
 `;
+
+const foreignKinds = ["unreadable", "readable"] as const;
+
+/** The start of PID (field 22 of /proc/PID/stat) while it runs, and undefined once it has ended or
+ *  is a zombie. */
+function runningStart(pid: string): string | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
+    return fields[0] === "Z" ? undefined : fields[19];
+  } catch {
+    return undefined;
+  }
+}
+
+/** Each process foreignProcesses reported under REPORT, with its kind, pid and start. */
+function foreignReported(report: string) {
+  return foreignKinds.flatMap((kind) => {
+    const file = `${report}.${kind}`;
+    if (!existsSync(file)) return [];
+    const [pid = "", start = ""] = readFileSync(file, "utf8").trim().split(" ");
+    return [{ kind, pid, start }];
+  });
+}
 
 test.skipIf(skip)(
   "controller-p0 T37: scratch Dispatch records six writes and scratch Envoy records the session's sends",
-  () => {
+  async () => {
     const work = path.join(workRoot, "writes");
+    const foreign = path.join(workRoot, "foreign");
+    mkdirSync(foreign, { recursive: true });
+    const request = path.join(foreign, "request");
+    const report = path.join(foreign, "process");
+    // Started before the capture, so neither process it forks is below the capture's shell.
+    const helper = Bun.spawn(["python3", "-I", "-c", foreignProcesses, request, report], {
+      stdio: ["ignore", "ignore", "inherit"],
+    });
     try {
       const fn = scriptFunctions(rig);
       const assignment = scriptAssignments(rig);
@@ -379,6 +565,12 @@ test.skipIf(skip)(
 done`,
         "here=$1",
         assignment("root"),
+        // As rig.sh's run and batch commands do, the capture runs as a child subreaper:
+        // scripts/e2e/lib/subreaper.sh runs this script again under subreaper.py, so every process
+        // the capture starts stays below its shell, and its cleanup's walk judges an environment it
+        // cannot read by that line of parents (run_descendant, scripts/e2e/lib/process-tree.sh),
+        // which a process of this user that the capture did not start never reaches.
+        '. "$root/scripts/e2e/lib/subreaper.sh"',
         assignment("work"),
         'work=$(realpath -m -- "$work")',
         'mkdir -p "$work"',
@@ -410,6 +602,9 @@ done`,
           "stop_run",
           "memory_cap_remove",
           "on_exit",
+          "current_prebuilt",
+          "rig_program",
+          "claim_rig_nats_host",
           "start_listener",
           "listener_up",
           "listener_answers",
@@ -430,8 +625,24 @@ done`,
           "map_run",
           "stop_batch",
         ].map(fn),
+        // A shell that is no child subreaper (no python3, or a refused mark) would judge a process
+        // of this user that pid 1 adopted during the capture as possibly its own, and its cleanup
+        // would fail on it.
+        '[ "$(printenv LEGION_E2E_SUBREAPER || :)" = "$$ $(proc_start "$$")" ] || fail "the capture shell is no child subreaper (LEGION_E2E_SUBREAPER is $(printenv LEGION_E2E_SUBREAPER || echo unset)), so its cleanup cannot tell its own processes from others by their line of parents"',
       ].join("\n");
-      runShell(work, ["-s", "--", here], { input: `${prelude}\n${capture}` });
+      // subreaper.sh runs the script again by its path, so the capture is a file, not stdin.
+      const script = path.join(workRoot, "t37-capture.sh");
+      writeFileSync(script, `${prelude}\n${captureControl}\n${capture}`);
+      runShell(work, [script, here], {
+        env: { CONTROLLER_P0_FOREIGN_REQUEST: request, CONTROLLER_P0_FOREIGN_REPORT: report },
+      });
+      // The capture's cleanup ended neither foreign process: each still runs from its own start.
+      expect(
+        foreignReported(report).map(({ kind, pid, start }) => ({
+          kind,
+          running: runningStart(pid) === start,
+        }))
+      ).toEqual(foreignKinds.map((kind) => ({ kind, running: true })));
       const run = path.join(work, "maps", "runs", "controller-p0-claude-capture-1");
       const read = (file: string) => readFileSync(path.join(run, file), "utf8");
       const captured = ControllerP0Captured.parse(JSON.parse(read("captured.json")));
@@ -562,6 +773,11 @@ done`,
       const fixtureOut = process.env.SKILL_SCENARIOS_T37_ENVOY_OUT;
       if (fixtureOut) copyFileSync(envoyFile, fixtureOut);
     } finally {
+      for (const { pid, start } of foreignReported(report)) {
+        if (runningStart(pid) === start) process.kill(Number(pid), "SIGKILL");
+      }
+      if (helper.exitCode === null) helper.kill();
+      await helper.exited;
       dropRunDatabases(work);
     }
   },

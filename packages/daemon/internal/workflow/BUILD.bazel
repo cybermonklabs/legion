@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -35,6 +35,7 @@ go_library(
         "hold_began.go",
         "hooks.go",
         "idle.go",
+        "late_count.go",
         "line.go",
         "linger.go",
         "links.go",
@@ -256,6 +257,7 @@ go_test(
         "linked_pull_request_round8_test.go",
         "linked_pull_request_round9_clock_test.go",
         "linked_pull_request_round9_follow_test.go",
+        "live_final_wait_test.go",
         "look_claim_spare_test.go",
         "look_claim_test.go",
         "look_id_boot_test.go",
@@ -516,6 +518,18 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# The skill-scenario rig runs this executable with its own -test.run selection.
+go_test_part(
+    name = "rig_binary",
+    of = "workflow_test",
+    args = [],
+    data = [],
+    gotags = ["e2e"],
+    services = [],
+    tags = ["manual"],
+    visibility = ["//packages/daemon:__pkg__"],
 )
 
 # The sources of this package's test binary and of everything it imports, which
