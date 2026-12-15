@@ -113,6 +113,10 @@ func TestWriteDirChangesAllOrNone(t *testing.T) {
 			refused + syscall.ENOTSUP.Error() + ". This file system does not exchange two directories, as some network and FUSE file systems do not: run print on a checkout on a local file system of Linux or macOS"},
 		{"the exchange on a file system that answers it as unsupported", failing(callFault{"exchange", "/spec", fmt.Errorf("the exchange: %w", errors.ErrUnsupported)}),
 			refused + "the exchange: unsupported operation. This file system does not exchange two directories, as some network and FUSE file systems do not: run print on a checkout on a local file system of Linux or macOS"},
+		// A system that gives no call that exchanges two directories answers ENOSYS, which Go reads as
+		// errors.ErrUnsupported too, and a checkout on another file system would not help there.
+		{"the exchange on a system that gives no such call", failing(callFault{"exchange", "/spec", syscall.ENOSYS}),
+			refused + syscall.ENOSYS.Error() + ". This system gives no call that exchanges two directories, as an old kernel or a sandbox that blocks the call does not: run print where renameat2 (Linux) or renamex_np (macOS) runs"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
