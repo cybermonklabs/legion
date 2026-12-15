@@ -39,6 +39,7 @@ go_test(
     name = "cistore_test",
     srcs = [
         "burst_test.go",
+        "callers_loss_recovery_test.go",
         "cistore_test.go",
         "claim_takeover_test.go",
         "e2e_test.go",
@@ -79,6 +80,8 @@ go_test(
         "verify_watch_stall_test.go",
         "verify_watch_test.go",
         "whole_reads_test.go",
+        "write_close_test.go",
+        "write_loss_recovery_test.go",
         "writer_test.go",
     ],
     # dispatch-memory's cistore unit passes its tests as --test_filter; the skip takes only the
@@ -97,6 +100,7 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/logging",
