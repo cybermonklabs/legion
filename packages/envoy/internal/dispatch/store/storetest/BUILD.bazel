@@ -154,8 +154,9 @@ go_test(
     }),
 )
 
-# These checks observe the runner and are not cacheable. The whole-package alone target below
-# also runs them without the race detector and requires the quota checks to execute.
+# These checks observe the runner and are not cacheable. The part also runs without the race
+# detector, where its trace and quota measurements need an unloaded runner, so it is exclusive.
+# The whole-package alone target below also runs them and requires the quota checks to execute.
 go_test_part(
     name = "storetest_host_test",
     of = "storetest_test",

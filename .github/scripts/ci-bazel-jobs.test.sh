@@ -836,7 +836,7 @@ def unheld_test_expression(held, universe="tests(//...)"):
 
 def service_ownership_control():
     """A held service owns its internals, but not an unrelated manual Go test."""
-    owner = "//packages/daemon/internal/store:store_test"
+    owner = "//packages/envoy/internal/dispatch/store:store_test"
     runner = owner + "_run"
     inner = owner + "_inner"
     unrelated = "//packages/envoy/internal/dispatch/api:api_group2_test_inner"
