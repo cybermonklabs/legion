@@ -43,14 +43,16 @@ func TestGeneratedSequencesReachEachEffect(t *testing.T) {
 	}
 }
 
-// The two rules of a blocked recipient (doc.go:88-98, notices.go): a notice whose controller is
-// blocked goes to the operator, and a publish to a blocked agent is refused. A seed run that reaches
-// neither says nothing about them.
+// The rules of a blocked recipient (doc.go:88-98, notices.go) and of a relaunch's record
+// (tasks.go:457-466): a notice whose controller is blocked goes to the operator, a publish to a
+// blocked agent is refused, and a launch that ended with no cause still leaves its agent a record to
+// be sent, told as "stopped". A seed run that reaches none says nothing about them.
 func TestGeneratedSequencesReachTheBlockedRecipientRules(t *testing.T) {
 	l := delivery.Defaults()
 	reached := map[string]bool{
 		"a notice to the operator while the controller is blocked": false,
 		"a publish refused to a blocked agent":                     false,
+		"a relaunch record of a launch that ended with no cause":   false,
 	}
 	for seed := uint64(1); seed <= 32; seed++ {
 		s := delivery.State{}
@@ -72,6 +74,13 @@ func TestGeneratedSequencesReachTheBlockedRecipientRules(t *testing.T) {
 					return f.Kind == delivery.EffectPublish && f.Publish.Recipient == x.Agent
 				}) {
 					reached["a publish refused to a blocked agent"] = true
+				}
+			}
+			// A down with no cause still leaves the ended launch to tell, so the relaunch record of
+			// the next launch is made.
+			if e.Kind == delivery.EventDown && e.Down.Cause == "" {
+				if x, ok := sessionOf(s, e.Down.Agent); ok && x.EndToTell != "" {
+					reached["a relaunch record of a launch that ended with no cause"] = true
 				}
 			}
 		}

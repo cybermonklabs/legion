@@ -108,6 +108,7 @@ func withdrawals() []sequence {
 		s.Now, s.LastEffect, s.Alarm = 4000, 10, 0
 		a := &s.Sessions[0]
 		a.Up, a.Activity, a.TurnBy, a.Told = false, ActivityUnknown, "", Work{Busy: true}
+		a.EndToTell = "stopped" // the down names no cause: its launch ended, told as stopped
 		s.Tasks = nil
 	})
 

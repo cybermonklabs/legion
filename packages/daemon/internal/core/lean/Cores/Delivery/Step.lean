@@ -657,9 +657,10 @@ def St.down (st : St) (ev : Down) : St :=
         let st := st.onTask seq fun v => { closeInvocation v with phase := TaskQueued, doubt := false, effect := 0 }
         st.requeueOrDrop seq
     let st := (st.s.tasks.map (·.seq)).foldl one st
-    let st := if ev.cause != "" then
-        st.onSession ev.agent fun y => { y with endToTell := ev.cause, endOOM := ev.oom }
-      else st
+    -- The record a relaunch is sent depends on this launch having ended, never on its cause: an
+    -- idle stop's down carries no cause, and is told as "stopped".
+    let cause := if ev.cause == "" then "stopped" else ev.cause
+    let st := st.onSession ev.agent fun y => { y with endToTell := cause, endOOM := ev.oom }
     st.downNotices ev.agent ev.launch
 
 /-- `blockWithdrawal`: the word a block moots the agent's deliver obligations by; `task_stopped`
