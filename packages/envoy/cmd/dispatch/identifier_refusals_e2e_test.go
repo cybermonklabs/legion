@@ -207,8 +207,12 @@ type identifierBuiltRequest struct {
 	AfterWToHComparison func(t *testing.T, req *identifierBuiltRequest, wStack, hStack *identifierRoleStack, wAns, hAns identifierObservedAnswer, binder *identifierIDBinder)
 	// ExchangeHook reads a source of the case's answer on the stack that serves each request of the
 	// case, at that request (identifierExchangeHook).
-	ExchangeHook     identifierExchangeHook
-	inventoryEffects *identifierRequestEffectDelta
+	ExchangeHook identifierExchangeHook
+	// KeepFixtureSessions keeps the stack's fixture sessions in the state the case's builder left
+	// them, for a case whose subject is a fixture session's own lapsed, stopped or gone state: no
+	// settle or send of the case registers them again (keepFixtureSessions).
+	KeepFixtureSessions bool
+	inventoryEffects    *identifierRequestEffectDelta
 }
 
 // identifierExchangeMoment is when sendBuiltWitnessed calls a request's exchange hook.
@@ -1064,6 +1068,23 @@ func identifierPresentsBrokerToken(req identifierBuiltRequest) bool {
 	return req.Credential == credBrokerPerson || req.Headers.Get("DPoP") != ""
 }
 
+// identifierOwnRequestTablesOf is each table of identifierOwnRequestTables that req's own credential
+// writes: the proof a broker token presents spends a dpop_proofs row, and a personal token stamps
+// its last use on its own row (agent_tokens, or agent_read_tokens for a read token).
+func identifierOwnRequestTablesOf(req identifierBuiltRequest) []string {
+	var tables []string
+	if identifierPresentsBrokerToken(req) {
+		tables = append(tables, "dpop_proofs")
+	}
+	switch req.Credential {
+	case credPersonalPerson:
+		tables = append(tables, "agent_tokens")
+	case credPersonalRead:
+		tables = append(tables, "agent_read_tokens")
+	}
+	return tables
+}
+
 // TestIdentifierCaptureWaitsOutEachBrokerToken holds the capture start's broker settle: a request
 // that presents a broker token, by its credential or by a DPoP proof of its own, waits until no
 // Dispatch process holds the introspection the front last answered, a request that presents none
@@ -1300,6 +1321,7 @@ func assertEffectSnapshotEqual(t *testing.T, label string, before, after identif
 	t.Helper()
 	diffs := identifierSnapshotTableDiffs(before, after, nil)
 	diffs = append(diffs, identifierSnapshotProbeDiffs(before, after, nil)...)
+	diffs = append(diffs, identifierEventHorizonRefusal(before, after)...)
 	if len(diffs) > 0 {
 		t.Errorf("%s: refusal caused unexpected side effects:\n  %s", label, strings.Join(diffs, "\n  "))
 	}
@@ -1442,13 +1464,19 @@ type identifierRoleStack struct {
 	natsDisabled       bool
 	listenerSessionsMu sync.Mutex
 	listenerSessions   identifierListenerRegistrations
-	stopped            bool
-	startupDur         time.Duration
-	dutyLeaseConn      *pgx.Conn
-	githubWindowStart  time.Time
-	listenerReadyMu    sync.Mutex
-	listenerReadyCount int
-	listenerReadyAt    time.Time
+	// fixtureRenewedAt is when renewFixtureSessions last finished, lastSentAt when
+	// sendBuiltWitnessed last sent a request, and fixtureSessionsKept whether the case under way
+	// keeps its fixture sessions (keepFixtureSessions); listenerSessionsMu guards the three.
+	fixtureRenewedAt    time.Time
+	lastSentAt          time.Time
+	fixtureSessionsKept bool
+	stopped             bool
+	startupDur          time.Duration
+	dutyLeaseConn       *pgx.Conn
+	githubWindowStart   time.Time
+	listenerReadyMu     sync.Mutex
+	listenerReadyCount  int
+	listenerReadyAt     time.Time
 	// passes are the witnessed reconcile passes launched on the stack, settled at stop while its
 	// pool is open (identifierPassRecord.settle).
 	passes []*identifierPassRecord
@@ -1466,6 +1494,17 @@ func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInp
 	t.Helper()
 	return startIdentifierRoleStackWith(t, role, input, rig, identifierStackOptions{DatabaseURL: databaseURL})
 }
+
+// identifierProcessHeartbeat is how often each stack's Dispatch process stamps its row in the
+// registry of live server processes (server_processes.heartbeat_at), 5 s by default
+// (processes.HeartbeatInterval), so that few case windows hold a beat; a beat that still lands in
+// one is judged by the own-row rule (identifierOwnRowChanges). It stays well below
+// processes.PruneAge, 10 minutes at W, B and H, past which the prune deletes a process's own row.
+// identifierProcessHeartbeatSource is where each build reads the setting.
+const (
+	identifierProcessHeartbeat       = 5 * time.Minute
+	identifierProcessHeartbeatSource = "DISPATCH_TEST_PROCESS_HEARTBEAT read at cmd/dispatch/boot_config_testing.go:36 at W 6cece6d2, :37 at B d4ead431 and at H, applied at startup_preflight.go:42-44 in each"
+)
 
 func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, opts identifierStackOptions) *identifierRoleStack {
 	t.Helper()
@@ -1540,6 +1579,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 		"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "0",
 		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":   "24h",
 		"DISPATCH_TEST_EDIT_NOTICE_QUIET":            "24h",
+		"DISPATCH_TEST_PROCESS_HEARTBEAT":            identifierProcessHeartbeat.String(),
 		"AWS_ENDPOINT_URL_S3":                        probes.BlobProxy.URL(),
 		"AWS_REGION":                                 "us-east-1",
 		"AWS_ACCESS_KEY_ID":                          "test",
@@ -1573,6 +1613,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 		Without:       []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	proc.waitHealthy(t)
+	identifierServesDatabase(proc.url(""), databaseURL)
 	binarySHA := verifyRunningProcessExecutable(t, "envoy-dispatch-"+role, proc.Cmd.Process.Pid, input.DispatchBin)
 	health := verifyDispatchProcessHealth(t, role, proc, input.DispatchCommit)
 	alignment := identifierRecordProcessAlignment(t, role, input.DispatchCommit, proc)
@@ -1631,10 +1672,10 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 
 	t.Logf("role %s ready in %s: dispatch_commit=%s dispatch_exe_sha256=%s listener_exe_sha256=%s schema_version=%d",
 		role, stack.startupDur.Round(time.Millisecond), stack.Health.Commit, stack.BinarySHA[:12], stack.Listener.binarySHA[:12], stack.Health.SchemaVersion)
-	t.Logf("role %s background settings: app=%t settle_delay=2s listener_agent_wait=0s ci_reconcile=%s ci_at_start=%s redelivery=%s delivery_reconcile=%s delivery_at_start=%s architecture_at_start=%s maintenance=%s edit_notice_quiet=%s",
+	t.Logf("role %s background settings: app=%t settle_delay=2s listener_agent_wait=0s ci_reconcile=%s ci_at_start=%s redelivery=%s delivery_reconcile=%s delivery_at_start=%s architecture_at_start=%s maintenance=%s edit_notice_quiet=%s process_heartbeat=%s (%s)",
 		role, opts.GitHub, env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"], env["DISPATCH_TEST_CI_RECONCILE_AT_START"], env["DISPATCH_TEST_REDELIVERY_INTERVAL"],
 		env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"], env["DISPATCH_TEST_RECONCILE_AT_START"], env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"],
-		env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"], env["DISPATCH_TEST_EDIT_NOTICE_QUIET"])
+		env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"], env["DISPATCH_TEST_EDIT_NOTICE_QUIET"], env["DISPATCH_TEST_PROCESS_HEARTBEAT"], identifierProcessHeartbeatSource)
 
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -2087,7 +2128,9 @@ func (s *identifierRoleStack) ensureListenerSession(t *testing.T, sessionID stri
 	}
 }
 
-// renewFixtureSessions registers each of the stack's fixture sessions again (renewal).
+// renewFixtureSessions registers each of the stack's fixture sessions again (renewal), unless the
+// case under way keeps them (keepFixtureSessions), and records when the last registration was
+// listed.
 func (s *identifierRoleStack) renewFixtureSessions(t *testing.T) {
 	t.Helper()
 	if s == nil || s.Listener == nil {
@@ -2095,10 +2138,76 @@ func (s *identifierRoleStack) renewFixtureSessions(t *testing.T) {
 	}
 	s.listenerSessionsMu.Lock()
 	ids := s.listenerSessions.renewal()
+	kept := s.fixtureSessionsKept
 	s.listenerSessionsMu.Unlock()
+	if kept {
+		return
+	}
 	for _, id := range ids {
 		s.registerListenerSession(t, id)
 	}
+	s.listenerSessionsMu.Lock()
+	s.fixtureRenewedAt = time.Now()
+	s.listenerSessionsMu.Unlock()
+}
+
+// keepFixtureSessions keeps the stack's fixture sessions as they stand until t ends: no settle or
+// send of t's case registers them again (identifierBuiltRequest.KeepFixtureSessions).
+func (s *identifierRoleStack) keepFixtureSessions(t *testing.T) {
+	t.Helper()
+	s.listenerSessionsMu.Lock()
+	s.fixtureSessionsKept = true
+	s.listenerSessionsMu.Unlock()
+	t.Cleanup(func() {
+		s.listenerSessionsMu.Lock()
+		s.fixtureSessionsKept = false
+		s.listenerSessionsMu.Unlock()
+	})
+}
+
+// logFixtureSessions logs, on the line prefixed "fixture-sessions:", the state of each fixture
+// session of the stack just before req is sent: its label, its state as the listener lists it and
+// the age bucket of its last registration (identifierRegistrationAgeBucket), so one case of each
+// family shows whether W, B and H met the same state. A listing that fails is logged as such.
+func (s *identifierRoleStack) logFixtureSessions(t *testing.T, req identifierBuiltRequest) {
+	t.Helper()
+	if s.Listener == nil {
+		return
+	}
+	s.listenerSessionsMu.Lock()
+	regs := maps.Clone(s.listenerSessions)
+	s.listenerSessionsMu.Unlock()
+	states := map[string]string{}
+	listing := "listed"
+	list := doHTTPRequest(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/sessions"), "", http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}, "")
+	sessions, err := parseNativeListenerSessions(list.body)
+	if list.status != http.StatusOK || err != nil {
+		listing = fmt.Sprintf("unlisted (status=%d)", list.status)
+	}
+	for _, sess := range sessions {
+		states[sess.SessionID] = sess.State
+	}
+	now := time.Now()
+	parts := make([]string, 0, len(regs))
+	for _, id := range slices.Sorted(maps.Keys(regs)) {
+		state := states[id]
+		if state == "" {
+			state = "absent"
+		}
+		parts = append(parts, fmt.Sprintf("%s state=%s registered=%s", identifierFixtureSessionLabel(id), state, identifierRegistrationAgeBucket(now.Sub(regs[id]))))
+	}
+	t.Logf("fixture-sessions: role=%s method=%s keep=%t listing=%s %s", s.Role, req.Method, req.KeepFixtureSessions, listing, strings.Join(parts, " "))
+}
+
+// identifierFixtureSessionLabel names a fixture session in the fixture-sessions log line.
+func identifierFixtureSessionLabel(id string) string {
+	switch id {
+	case idRefSharedAgentSess:
+		return "shared-agent"
+	case idRefBrokerSession:
+		return "broker"
+	}
+	return "other"
 }
 
 // registerListenerSession registers sessionID on this stack's native listener directly (bypassing
@@ -2522,9 +2631,11 @@ func TestIdentifierFixtureSessionsRefreshEachCase(t *testing.T) {
 	}
 }
 
-// quiesceResult waits for the stack's background writers to settle, and for a listener_ready
-// report and a document compaction due within readyLead (identifierCompactionOwed); a readyLead of 0
-// waits for neither.
+// quiesceResult waits for the stack's background writers to settle, the search coverage fold among
+// them, which a write's triggers give work (search_coverage_deltas emptied, its completion), and
+// for a listener_ready report, a document compaction (identifierCompactionOwed) and a suggestion
+// outcome pass (identifierSuggestionPassOwed) due within readyLead; a readyLead of 0 waits for none
+// of these three.
 func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration) error {
 	if s == nil || s.Pool == nil || s.stopped {
 		return fmt.Errorf("quiesce unavailable stack")
@@ -2559,6 +2670,10 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 	}
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.ask_rewrites') IS NOT NULL`).Scan(&hasAskRewrites); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check ask_rewrites table: %w", s.Role, label, err)
+	}
+	var hasCoverageDeltas, hasSuggestionCursor bool
+	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.search_coverage_deltas') IS NOT NULL, to_regclass('public.suggestion_outcome_cursor') IS NOT NULL`).Scan(&hasCoverageDeltas, &hasSuggestionCursor); err != nil {
+		return fmt.Errorf("%s quiesce (%s) check worker tables: %w", s.Role, label, err)
 	}
 	start := time.Now()
 	deadline := start.Add(20 * time.Second)
@@ -2725,6 +2840,27 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				busy = append(busy, fmt.Sprintf("doc compaction of artifact %s due in %s", artifact, dueIn.Round(time.Millisecond)))
 			}
 		}
+		if hasCoverageDeltas {
+			var deltas int
+			if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM search_coverage_deltas`).Scan(&deltas); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check search coverage deltas: %w", s.Role, label, err)
+			}
+			if deltas > 0 {
+				busy = append(busy, fmt.Sprintf("search coverage deltas the fold has not moved: %d", deltas))
+			}
+		}
+		if readyLead > 0 && hasSuggestionCursor {
+			age, err := s.suggestionPendingAge(ctx)
+			if err != nil {
+				return fmt.Errorf("%s quiesce (%s) check the suggestion outcome cursor: %w", s.Role, label, err)
+			}
+			if dueIn, owed := identifierSuggestionPassOwed(age, readyLead); owed {
+				if dueDeadline := time.Now().Add(max(dueIn, 0) + identifierSuggestionPassGrace); dueDeadline.After(deadline) {
+					deadline = dueDeadline
+				}
+				busy = append(busy, fmt.Sprintf("suggestion outcome pass due in %s", dueIn.Round(time.Millisecond)))
+			}
+		}
 		if len(busy) == 0 {
 			return nil
 		}
@@ -2778,6 +2914,25 @@ func (s *identifierRoleStack) compactionsDue(ctx context.Context) (map[string]ti
 		}
 	}
 	return due, rows.Err()
+}
+
+// suggestionPendingAge is the age, on the database's clock, of the oldest row the suggestion outcome
+// pass has yet to judge: an event past the cursor or a suggestion not yet swept, the two it judges
+// once they are identifierSuggestionSettle old (api/suggestion_outcomes.go readSuggestionPage); nil
+// where none is pending. Before the pass's first run the cursor is null and nothing reads pending.
+func (s *identifierRoleStack) suggestionPendingAge(ctx context.Context) (*time.Duration, error) {
+	var seconds *float64
+	if err := s.Pool.QueryRow(ctx, `
+		SELECT extract(epoch FROM now() - least(
+			(SELECT min(e.created_at) FROM events e WHERE e.id > (SELECT c.event_id FROM suggestion_outcome_cursor c)),
+			(SELECT min(w.created_at) FROM write_suggestions w WHERE NOT w.swept)))::float8`).Scan(&seconds); err != nil {
+		return nil, err
+	}
+	if seconds == nil {
+		return nil, nil
+	}
+	age := time.Duration(*seconds * float64(time.Second))
+	return &age, nil
 }
 
 func (s *identifierRoleStack) credentialHeaders(t *testing.T, kind identifierCredentialKind, method, path string) http.Header {
@@ -2847,16 +3002,31 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		t.Fatalf("%s %s %s: an exchange hook needs the key every build of its case shares", s.Role, req.Method, req.Path)
 	}
 	// Every request meets the stack's fixture sessions freshly registered, as the same request
-	// does on each other build (renewal); a capture's settle takes the registrations' writes.
-	s.renewFixtureSessions(t)
+	// does on each other build. The renewal is done before the window opens and writes nothing
+	// inside it: here only where no settle has renewed them since the stack's last request
+	// (identifierFixtureRenewalDue), since a caller that settled and then took its own before
+	// snapshot has opened its window already; the capture's settle and before snapshot follow it.
+	if req.KeepFixtureSessions {
+		s.keepFixtureSessions(t)
+	}
+	s.listenerSessionsMu.Lock()
+	due := identifierFixtureRenewalDue(s.fixtureRenewedAt, s.lastSentAt, s.fixtureSessionsKept)
+	s.listenerSessionsMu.Unlock()
+	if due {
+		s.renewFixtureSessions(t)
+	}
 	// The capture's waits come before the credential is signed, so a DPoP proof is as fresh as
 	// the request it signs. A builder signs the proof it puts in req.Headers when the case is
 	// built, before the caller's quiesce, whose wait for owed session reaps can outlast the
-	// proof's window, so that proof is signed again here.
+	// proof's window, so that proof is signed again here. What the request's own credential writes
+	// (identifierOwnRequestTablesOf) joins the compared set of its capture.
+	var windowOpen time.Time
 	if req.inventoryEffects != nil {
-		capture := s.beginInventoryEffectCapture(req.ExtraTables, identifierPresentsBrokerToken(req))
+		tables := append(slices.Clone(req.ExtraTables), identifierOwnRequestTablesOf(req)...)
+		capture := s.beginInventoryEffectCapture(tables, identifierPresentsBrokerToken(req))
+		windowOpen = capture.before.At
 		defer func() {
-			delta, guard := s.finishInventoryEffectCapture(capture, req.ExtraTables)
+			delta, guard := s.finishInventoryEffectCapture(capture, tables)
 			*req.inventoryEffects = *delta
 			if len(guard) > 0 {
 				t.Errorf("%s %s: tables outside the compared set changed in the request's capture window:\n  %s", s.Role, req.Method, strings.Join(guard, "\n  "))
@@ -2876,14 +3046,27 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	if req.IdempotencyKey != "" {
 		h.Set("Idempotency-Key", req.IdempotencyKey)
 	}
+	s.logFixtureSessions(t, req)
 	s.readAroundExchange(t, req, identifierBeforeExchange)
 	beforeLogLen := len(s.Process.Output.String())
 	winStart := time.Now().UTC().Add(-100 * time.Millisecond)
+	if windowOpen.IsZero() {
+		windowOpen = winStart
+	}
+	s.listenerSessionsMu.Lock()
+	renewedAt := s.fixtureRenewedAt
+	s.listenerSessionsMu.Unlock()
+	if err := identifierFixtureRenewalPrecedes(renewedAt, windowOpen); err != nil {
+		t.Errorf("%s %s: %v", s.Role, req.Method, err)
+	}
 	bracket := s.beginClockBracket(t, req.Method, req.Path)
 	ans, te := doHTTPRequestWithTE(t, s.DirectHTTP, req.Method, s.Process.url(req.Path), idRefCanonicalHost, h, req.Body)
 	bracket.exchanged(h, te)
 	clocks := bracket.end(t)
 	winEnd := time.Now().UTC().Add(100 * time.Millisecond)
+	s.listenerSessionsMu.Lock()
+	s.lastSentAt = time.Now()
+	s.listenerSessionsMu.Unlock()
 	s.readAroundExchange(t, req, identifierAfterExchange)
 	if req.UserAgent != "" {
 		deadline := time.Now().Add(5 * time.Second)
@@ -3110,6 +3293,7 @@ func doHTTPRequestWithTE(t *testing.T, client *http.Client, method, target, host
 	if host != "" {
 		req.Host = host
 	}
+	identifierRecordPresentation(target, req.Header)
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, target, err)
@@ -3827,6 +4011,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 						}
 						env := &identifierCaseEnv{Stack: target, Project: idRefProjectKey, Form: form, Seq: h.caseSeq(id, form)}
 						req := reg.Builder(t, env, entry, form)
+						if req.KeepFixtureSessions {
+							env.Stack.keepFixtureSessions(t)
+						}
 						if inputs.Mode == idRefModeComplete && identifierInventoryEnabled() {
 							req.inventoryEffects = &identifierRequestEffectDelta{}
 						}
@@ -4009,6 +4196,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 							}
 							env := &identifierCaseEnv{Stack: targetHead, Project: idRefProjectKey, Form: form, Seq: h.caseSeq(id, form)}
 							req := reg.Builder(t, env, entry, form)
+							if req.KeepFixtureSessions {
+								env.Stack.keepFixtureSessions(t)
+							}
 							if req.UserAgent == "" {
 								req.UserAgent = h.nextUserAgent("h-" + id + "-" + form)
 							}
@@ -4060,6 +4250,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
+									if baseReq.KeepFixtureSessions {
+										baseEnv.Stack.keepFixtureSessions(t)
+									}
 									if identifierInventoryEnabled() {
 										baseReq.inventoryEffects = &identifierRequestEffectDelta{}
 									}
@@ -4134,6 +4327,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
+									if baseReq.KeepFixtureSessions {
+										baseEnv.Stack.keepFixtureSessions(t)
+									}
 									if identifierInventoryEnabled() {
 										baseReq.inventoryEffects = &identifierRequestEffectDelta{}
 									}
@@ -4191,6 +4387,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
+									if baseReq.KeepFixtureSessions {
+										baseEnv.Stack.keepFixtureSessions(t)
+									}
 									if identifierInventoryEnabled() {
 										baseReq.inventoryEffects = &identifierRequestEffectDelta{}
 									}
@@ -4678,6 +4877,9 @@ type identifierInventoryEffectCapture struct {
 	// readyReports counts the listener_ready reports the listener had logged at the before
 	// snapshot (latestListenerReadyLog).
 	readyReports int
+	// presentedAt counts the credentials the harness had presented to the stack's database at the
+	// before snapshot (identifierPresentedCount).
+	presentedAt int
 }
 
 // identifierWakeSettle is how long the notification stream and the listener's wake report lines
@@ -4703,12 +4905,14 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(tables []string, intro
 	if err != nil {
 		return identifierInventoryEffectCapture{failure: identifierFailedEffects("before-snapshot", err)}
 	}
-	return identifierInventoryEffectCapture{before: snap, readyReports: ready}
+	return identifierInventoryEffectCapture{before: snap, readyReports: ready, presentedAt: identifierPresentedCount(s.DatabaseURL)}
 }
 
 // finishInventoryEffectCapture reads the after snapshot once Dispatch's work and the listener's
 // wakes have settled, and answers the request's effects and the table guard's findings for the
-// window (identifierTableGuard). A listener_ready report, which the listener publishes on its own
+// window (identifierTableGuard), with each write a compared table of identifierOwnRequestTables
+// holds that is no own effect of a credential the window's requests presented
+// (identifierOwnRequestRowChanges). A listener_ready report, which the listener publishes on its own
 // schedule (cmd/listener/wake.go startListenerReadyReports) and no request causes, makes the
 // capture a failure where it falls inside the window: the effects are then reported unexamined,
 // never compared with it, and the guard's findings stand.
@@ -4730,6 +4934,13 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 		return identifierFailedEffects("after-snapshot", err), nil
 	}
 	guard := identifierTableGuard(c.before, after)
+	window := identifierTimeWindow{Start: c.before.At, End: time.Now()}
+	presented := identifierPresentedSince(s.DatabaseURL, c.presentedAt)
+	for _, table := range tables {
+		if _, compared := after.Rows[table]; compared && identifierOwnRequestTables[table] {
+			guard = append(guard, identifierOwnRequestRowChanges(table, identifierSnapshotRowsOf(c.before, table), identifierSnapshotRowsOf(after, table), presented, window)...)
+		}
+	}
 	if ready := s.listenerReadyReports(); ready != c.readyReports {
 		return identifierFailedEffects("listener-ready-in-window", fmt.Errorf("%s listener logged %d listener_ready reports inside the window", s.Role, ready-c.readyReports)), guard
 	}

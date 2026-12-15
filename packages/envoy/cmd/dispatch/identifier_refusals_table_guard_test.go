@@ -3,15 +3,19 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,7 +26,11 @@ import (
 )
 
 // defaultSnapshotTables are the tables every effect snapshot compares row by row, beside the
-// case's own (identifierBuiltRequest.ExtraTables).
+// case's own (identifierBuiltRequest.ExtraTables). The last two are a request's own effect: the
+// counted tables' triggers write search_coverage_deltas inside the request's write (migration
+// 20261124011834), and the fold that the write gives work moves them into search_coverage_counts
+// (embedqueue/counts.go RunCounts, every coverageFoldInterval, 10 s, plus up to 1 s at W, B and
+// H), which the settle after the request waits for (quiesceResult).
 var defaultSnapshotTables = []string{
 	"issues",
 	"near_copy_checks",
@@ -32,6 +40,8 @@ var defaultSnapshotTables = []string{
 	"request_keys",
 	"request_key_steps",
 	"message_send_request_keys",
+	"search_coverage_deltas",
+	"search_coverage_counts",
 }
 
 // compareBeforeAfter is the mode of the table guard's records in the difference inventory: each
@@ -43,10 +53,12 @@ const compareBeforeAfter identifierComparisonMode = "before-after"
 // and an update each change it, an update that writes every value as it was among them, since an
 // update writes a row version of its own ctid and xmin. Nothing else a case runs moves a live row
 // version: VACUUM keeps its ctid and freezing keeps the xmin it reads; only VACUUM FULL and CLUSTER
-// rewrite a table.
+// rewrite a table. Images is, for a table of identifierJudgedTables alone, its rows by their key
+// and what its rule reads beside them (identifierTableImage), read in the same statement.
 type identifierTableFingerprint struct {
 	Rows     int64
 	Versions string
+	Images   string
 }
 
 // captureEffectTables reads the storage of one effect snapshot from pool: every row of
@@ -179,8 +191,10 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 
 // readUnlistedTableFingerprints fingerprints every table of schema public that compared does not
 // name in two statements: the catalog's list of the tables, and one statement that scans each of
-// them once and reads only the ctid and xmin of its row versions. A partitioned table's rows are
-// its partitions', each a table of its own.
+// them once and reads only the ctid and xmin of its row versions, and for each table of
+// identifierJudgedTables its rows and what its rule reads beside them (Images), so every image
+// holds the database as of one moment. A partitioned table's rows are its partitions', each a
+// table of its own.
 func readUnlistedTableFingerprints(ctx context.Context, pool *pgxpool.Pool, compared map[string]struct{}) (map[string]identifierTableFingerprint, error) {
 	listed, err := pool.Query(ctx, `
 		SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -207,8 +221,12 @@ func readUnlistedTableFingerprints(ctx context.Context, pool *pgxpool.Pool, comp
 		if i > 0 {
 			query.WriteString("\nUNION ALL ")
 		}
-		fmt.Fprintf(&query, `SELECT %d, count(*), coalesce(md5(string_agg(r.ctid::text || ' ' || r.xmin::text, ',' ORDER BY r.ctid)), '') FROM %s r`,
-			i, pgx.Identifier{"public", name}.Sanitize())
+		images := "NULL::text"
+		if key, judged := identifierJudgedTables[name]; judged {
+			images = identifierImageSQL(name, key)
+		}
+		fmt.Fprintf(&query, `SELECT %d, count(*), coalesce(md5(string_agg(r.ctid::text || ' ' || r.xmin::text, ',' ORDER BY r.ctid)), ''), %s FROM %s r`,
+			i, images, pgx.Identifier{"public", name}.Sanitize())
 	}
 	fingerprints, err := pool.Query(ctx, query.String())
 	if err != nil {
@@ -218,8 +236,16 @@ func readUnlistedTableFingerprints(ctx context.Context, pool *pgxpool.Pool, comp
 	for fingerprints.Next() {
 		var at int
 		var fingerprint identifierTableFingerprint
-		if err := fingerprints.Scan(&at, &fingerprint.Rows, &fingerprint.Versions); err != nil {
+		var images *string
+		if err := fingerprints.Scan(&at, &fingerprint.Rows, &fingerprint.Versions, &images); err != nil {
 			return nil, fmt.Errorf("scan a table fingerprint: %w", err)
+		}
+		if images != nil {
+			image, err := identifierCompleteImage(pool.Config().ConnString(), names[at], *images)
+			if err != nil {
+				return nil, err
+			}
+			fingerprint.Images = image
 		}
 		out[names[at]] = fingerprint
 	}
@@ -230,10 +256,12 @@ func readUnlistedTableFingerprints(ctx context.Context, pool *pgxpool.Pool, comp
 }
 
 // identifierTableChange is a table outside a pair of snapshots' compared set that changed between
-// them, with its fingerprint in each, nil where the table was absent.
+// them, with its fingerprint in each, nil where the table was absent, and for a table of
+// identifierJudgedTables the writes its rule refused (identifierJudgedViolations).
 type identifierTableChange struct {
 	Table         string
 	Before, After *identifierTableFingerprint
+	Violations    []string
 }
 
 func (c identifierTableChange) detail() string {
@@ -242,6 +270,8 @@ func (c identifierTableChange) detail() string {
 		return "a table outside the case's compared set was created between its two snapshots"
 	case c.After == nil:
 		return "a table outside the case's compared set was dropped between its two snapshots"
+	case len(c.Violations) > 0:
+		return "a write its table's rule refuses: " + strings.Join(c.Violations, "; ")
 	}
 	return "a row of a table outside the case's compared set was inserted, updated or deleted between its two snapshots"
 }
@@ -271,9 +301,16 @@ func identifierUnlistedTableChanges(before, after identifierEffectSnapshot) []id
 		_, comparedBefore := before.Tables[table]
 		_, comparedAfter := after.Tables[table]
 		switch {
-		case had && has && old == next:
 		case had && has:
-			changes = append(changes, identifierTableChange{Table: table, Before: &old, After: &next})
+			if violations, judged := identifierJudgedViolations(table, before, after); judged {
+				if len(violations) > 0 {
+					changes = append(changes, identifierTableChange{Table: table, Before: &old, After: &next, Violations: violations})
+				}
+				continue
+			}
+			if old != next {
+				changes = append(changes, identifierTableChange{Table: table, Before: &old, After: &next})
+			}
 		case comparedBefore || comparedAfter:
 		case had:
 			changes = append(changes, identifierTableChange{Table: table, Before: &old})
@@ -282,6 +319,678 @@ func identifierUnlistedTableChanges(before, after identifierEffectSnapshot) []id
 		}
 	}
 	return changes
+}
+
+// identifierJudgedTables are the tables outside a case's compared set whose writes a rule of their
+// own judges in place of the fingerprint, by the key expression of their rows: the stack's own
+// renewals (identifierOwnRowTables, identifierOwnRowChanges), the persisted event horizon
+// (identifierEventHorizonViolations) and what a request's own credential writes
+// (identifierOwnRequestTables, identifierOwnRequestRowChanges).
+var identifierJudgedTables = map[string]string{
+	"duty_holds":        "r.name",
+	"duty_passes":       "r.lease",
+	"server_processes":  "r.instance::text",
+	"event_horizon":     "r.id::text",
+	"dpop_proofs":       "r.jti || ' ' || r.htu",
+	"agent_tokens":      "r.id::text",
+	"agent_read_tokens": "r.id::text",
+}
+
+// identifierOwnRowTables are the tables a Dispatch process's own background loops write on a
+// schedule of their own, beside every request: the holds it renews (duty_holds, duty.Hold,
+// migration 20261101143201), the record of each leased timer's last pass (duty_passes,
+// duty.Exclusive, migration 0115) and the registry row its heartbeat stamps (server_processes,
+// processes.Registration, migration 0135). No server setting stops the first two; the heartbeat
+// runs long (identifierProcessHeartbeat) and can still land in a window.
+var identifierOwnRowTables = map[string]bool{"duty_holds": true, "duty_passes": true, "server_processes": true}
+
+// identifierOwnRequestTables are the tables a request's own credential writes outside any case's
+// compared set, by the credential's own value: the proof a DPoP request spends (dpop_proofs,
+// store/dpop_proofs.go CheckAndSetDPoPProofUsed, the one writer) and the last use a personal token
+// stamps (agent_tokens and agent_read_tokens, api/agent_tokens.go agentTokenUse).
+var identifierOwnRequestTables = map[string]bool{"dpop_proofs": true, "agent_tokens": true, "agent_read_tokens": true}
+
+// identifierTableImage is a judged table as one snapshot read it: its rows by key, and what its
+// rule reads beside them. For event_horizon, the log's largest event id (LogMax) and the created_at
+// of the event each row's safe names (SafeCreatedAt), read in the same statement, and the highest
+// safe any earlier snapshot of the same database read (Floor). For a table of
+// identifierOwnRequestTables, the database (a digest of its URL) and how many credentials the
+// harness had presented to it when the snapshot was read (PresentedAt), so the presentations
+// between two snapshots are the ledger's entries between their two counts.
+type identifierTableImage struct {
+	Rows          map[string]map[string]any `json:"rows"`
+	LogMax        *json.Number              `json:"log_max,omitempty"`
+	SafeCreatedAt map[string]any            `json:"safe_created_at,omitempty"`
+	Floor         int64                     `json:"floor,omitempty"`
+	Database      string                    `json:"database,omitempty"`
+	PresentedAt   int                       `json:"presented_at,omitempty"`
+}
+
+// identifierImageSQL is the expression, over a table aliased r whose rows key reads, that reads
+// table's identifierTableImage in the fingerprint statement.
+func identifierImageSQL(table, key string) string {
+	fields := fmt.Sprintf(`'rows', coalesce(json_object_agg(%[1]s, row_to_json(r) ORDER BY %[1]s), '{}'::json)`, key)
+	if table == "event_horizon" {
+		fields += `, 'log_max', (SELECT max(e.id) FROM public.events e)` +
+			`, 'safe_created_at', coalesce(json_object_agg(r.id::text, (SELECT e.created_at FROM public.events e WHERE e.id = r.safe)), '{}'::json)`
+	}
+	return "json_build_object(" + fields + ")::text"
+}
+
+// identifierDecodeImage reads an identifierTableImage, with numbers kept as written.
+func identifierDecodeImage(raw string) (*identifierTableImage, error) {
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.UseNumber()
+	var image identifierTableImage
+	if err := decoder.Decode(&image); err != nil {
+		return nil, err
+	}
+	return &image, nil
+}
+
+// identifierCompleteImage is the image a snapshot of the database at databaseURL read of table
+// (raw), with what the harness itself knows beside it: event_horizon's Floor, which it then raises
+// to the safe this image holds, and an own-request table's database and PresentedAt.
+func identifierCompleteImage(databaseURL, table, raw string) (string, error) {
+	image, err := identifierDecodeImage(raw)
+	if err != nil {
+		return "", fmt.Errorf("read the image of table %s: %w", table, err)
+	}
+	database := identifierDatabaseKey(databaseURL)
+	identifierPresentedMu.Lock()
+	switch {
+	case table == "event_horizon":
+		image.Floor = identifierHorizonFloor[database]
+		if safe, ok := identifierHorizonSafe(image); ok && safe > image.Floor {
+			identifierHorizonFloor[database] = safe
+		}
+	case identifierOwnRequestTables[table]:
+		image.Database, image.PresentedAt = database, len(identifierPresentedTo[database])
+	}
+	identifierPresentedMu.Unlock()
+	out, err := json.Marshal(image)
+	if err != nil {
+		return "", fmt.Errorf("write the image of table %s: %w", table, err)
+	}
+	return string(out), nil
+}
+
+// identifierSnapshotImage is table's image in snap, which holds it outside its compared set.
+func identifierSnapshotImage(snap identifierEffectSnapshot, table string) (*identifierTableImage, error) {
+	fingerprint, ok := snap.Unlisted[table]
+	if !ok || fingerprint.Images == "" {
+		return nil, fmt.Errorf("the snapshot holds no image of table %s", table)
+	}
+	return identifierDecodeImage(fingerprint.Images)
+}
+
+// identifierJudgedViolations is the rule of table, one of identifierJudgedTables, over its images in
+// before and after, within the window from before's start to now, the guard's own reading, which
+// follows every write after holds; judged is false for any other table, or one either snapshot
+// holds no image of, which the guard holds to its fingerprint.
+func identifierJudgedViolations(table string, before, after identifierEffectSnapshot) (violations []string, judged bool) {
+	if _, ok := identifierJudgedTables[table]; !ok {
+		return nil, false
+	}
+	old, errOld := identifierSnapshotImage(before, table)
+	next, errNext := identifierSnapshotImage(after, table)
+	if errOld != nil || errNext != nil {
+		return nil, false
+	}
+	window := identifierTimeWindow{Start: before.At, End: time.Now()}
+	switch {
+	case identifierOwnRowTables[table]:
+		rows := func(snap identifierEffectSnapshot, table string) map[string]map[string]any {
+			if image, err := identifierSnapshotImage(snap, table); err == nil {
+				return image.Rows
+			}
+			return nil
+		}
+		own := identifierOwnRowsOf(rows(before, "server_processes"), rows(after, "server_processes"), rows(before, "duty_holds"), before.At)
+		return identifierOwnRowChanges(table, old.Rows, next.Rows, own, window), true
+	case table == "event_horizon":
+		return identifierEventHorizonViolations(old, next, window), true
+	default:
+		return identifierOwnRequestRowChanges(table, old.Rows, next.Rows, identifierPresentedBetween(old, next), window), true
+	}
+}
+
+// identifierPresentation is what one request presented to a Dispatch process: the claims of the
+// DPoP proof it carried, and the SHA-256 of the token its Authorization carried, never the token.
+type identifierPresentation struct {
+	JTI         string `json:"jti,omitempty"`
+	HTU         string `json:"htu,omitempty"`
+	IAT         int64  `json:"iat,omitempty"`
+	TokenSHA256 string `json:"token_sha256,omitempty"`
+}
+
+// The ledger of what the harness presented to each database's processes, and the highest
+// event_horizon safe each database's snapshots read, by identifierDatabaseKey.
+var (
+	identifierPresentedMu  sync.Mutex
+	identifierDatabaseOf   = map[string]string{}
+	identifierPresentedTo  = map[string][]identifierPresentation{}
+	identifierHorizonFloor = map[string]int64{}
+)
+
+// identifierDatabaseKey names the database at databaseURL in the ledger without its credentials.
+func identifierDatabaseKey(databaseURL string) string {
+	return sha256HexString(databaseURL)[:16]
+}
+
+// identifierServesDatabase records that the Dispatch process at origin serves the database at
+// databaseURL, so what a request to origin presents is presented to that database.
+func identifierServesDatabase(origin, databaseURL string) {
+	identifierPresentedMu.Lock()
+	defer identifierPresentedMu.Unlock()
+	identifierDatabaseOf[strings.TrimSuffix(origin, "/")] = identifierDatabaseKey(databaseURL)
+}
+
+// identifierRecordPresentation records what a request to target presents (header's DPoP proof and
+// Authorization token) against the database the process at target's origin serves, before the
+// request is sent, so a snapshot read after any write it makes counts it. A request to no such
+// process records nothing.
+func identifierRecordPresentation(target string, header http.Header) {
+	parsed, err := url.Parse(target)
+	if err != nil {
+		return
+	}
+	identifierPresentedMu.Lock()
+	defer identifierPresentedMu.Unlock()
+	database, ok := identifierDatabaseOf[parsed.Scheme+"://"+parsed.Host]
+	if !ok {
+		return
+	}
+	var presented identifierPresentation
+	if _, token, found := strings.Cut(header.Get("Authorization"), " "); found && token != "" {
+		presented.TokenSHA256 = sha256HexString(token)
+	}
+	if proof := strings.Split(header.Get("DPoP"), "."); len(proof) == 3 {
+		if payload, err := base64.RawURLEncoding.DecodeString(proof[1]); err == nil {
+			_ = json.Unmarshal(payload, &presented)
+		}
+	}
+	if presented != (identifierPresentation{}) {
+		identifierPresentedTo[database] = append(identifierPresentedTo[database], presented)
+	}
+}
+
+// identifierPresentedBetween is what the harness presented to the database of before and after
+// between the two snapshots.
+func identifierPresentedBetween(before, after *identifierTableImage) []identifierPresentation {
+	identifierPresentedMu.Lock()
+	defer identifierPresentedMu.Unlock()
+	ledger := identifierPresentedTo[after.Database]
+	if before.Database != after.Database || before.PresentedAt > after.PresentedAt || after.PresentedAt > len(ledger) {
+		return nil
+	}
+	return slices.Clone(ledger[before.PresentedAt:after.PresentedAt])
+}
+
+// identifierPresentedCount is how many presentations the ledger holds for the database at
+// databaseURL.
+func identifierPresentedCount(databaseURL string) int {
+	identifierPresentedMu.Lock()
+	defer identifierPresentedMu.Unlock()
+	return len(identifierPresentedTo[identifierDatabaseKey(databaseURL)])
+}
+
+// identifierPresentedSince is what the harness presented to the database at databaseURL after the
+// ledger held from presentations.
+func identifierPresentedSince(databaseURL string, from int) []identifierPresentation {
+	identifierPresentedMu.Lock()
+	defer identifierPresentedMu.Unlock()
+	ledger := identifierPresentedTo[identifierDatabaseKey(databaseURL)]
+	if from > len(ledger) {
+		return nil
+	}
+	return slices.Clone(ledger[from:])
+}
+
+// identifierSnapshotRowsOf is the rows snap compares of table, each column's value decoded with its
+// numbers kept as written, by the row's snapshot key.
+func identifierSnapshotRowsOf(snap identifierEffectSnapshot, table string) map[string]map[string]any {
+	rows := map[string]map[string]any{}
+	for key, row := range snap.Rows[table].Rows {
+		decoded := make(map[string]any, len(row))
+		for column, raw := range row {
+			decoder := json.NewDecoder(strings.NewReader(string(raw)))
+			decoder.UseNumber()
+			var value any
+			if err := decoder.Decode(&value); err != nil {
+				value = string(raw)
+			}
+			decoded[column] = value
+		}
+		rows[key] = decoded
+	}
+	return rows
+}
+
+// identifierProofRetention is how long past a DPoP proof's acceptance window dpop_proofs keeps it
+// (store/dpop_proofs.go jtiRetentionMargin), and identifierProofAcceptance how long after the
+// check the window can end (ciphertoken ProofLifespan plus ProofClockSkew); each is the same at W
+// 6cece6d2, B d4ead431 and H.
+const (
+	identifierProofRetention  = time.Minute
+	identifierProofAcceptance = time.Second + time.Minute
+)
+
+// identifierOwnRequestRowChanges is each write to table, one of identifierOwnRequestTables, between
+// its rows before and after a window that is not the own effect of a credential presented in the
+// window (presented). A dpop_proofs row may only be inserted, and only as a presented proof: its
+// jti and its htu exactly the proof's, the htu as the proof named it without query or fragment;
+// expires_at is the server's own time, the end of the proof's acceptance window on the checking
+// process's clock plus identifierProofRetention, so it falls between the proof's iat plus the
+// retention and the window's end plus the acceptance and the retention. An agent_tokens or
+// agent_read_tokens row may only move last_used_at, forward, into the window, and only on the row
+// of a presented token (its token_hash). Any other insert, delete or column fails.
+func identifierOwnRequestRowChanges(table string, before, after map[string]map[string]any, presented []identifierPresentation, window identifierTimeWindow) []string {
+	var violations []string
+	refuse := func(key, format string, args ...any) {
+		violations = append(violations, fmt.Sprintf("%s row %s ", table, key)+fmt.Sprintf(format, args...))
+	}
+	for _, key := range sortedMapKeys(before, after) {
+		old, had := before[key]
+		next, has := after[key]
+		var moved []string
+		if had && has {
+			for _, column := range sortedMapKeys(old, next) {
+				if !jsonEqualExact(old[column], next[column]) {
+					moved = append(moved, column)
+				}
+			}
+			if len(moved) == 0 {
+				continue
+			}
+		}
+		switch {
+		case !has:
+			refuse(key, "deleted")
+		case table == "dpop_proofs" && had:
+			refuse(key, "changed %s: a request spends a proof once", strings.Join(moved, ", "))
+		case table == "dpop_proofs":
+			at := slices.IndexFunc(presented, func(p identifierPresentation) bool {
+				return p.JTI != "" && p.JTI == fmt.Sprint(next["jti"]) && identifierProofHTU(p.HTU) == fmt.Sprint(next["htu"])
+			})
+			if at < 0 {
+				refuse(key, "inserted, but no request in the window presented a proof of that jti and htu")
+				continue
+			}
+			expires, err := time.Parse(time.RFC3339Nano, fmt.Sprint(next["expires_at"]))
+			earliest := time.Unix(presented[at].IAT, 0).Add(identifierProofRetention)
+			latest := window.End.Add(identifierProofAcceptance + identifierProofRetention)
+			if err != nil || expires.Before(earliest) || expires.After(latest) {
+				refuse(key, "expires_at=%v outside %s..%s", next["expires_at"], earliest.Format(time.RFC3339Nano), latest.Format(time.RFC3339Nano))
+			}
+		case !had:
+			refuse(key, "inserted")
+		case !slices.Equal(moved, []string{"last_used_at"}):
+			refuse(key, "changed %s, not only its last_used_at", strings.Join(moved, ", "))
+		case !slices.ContainsFunc(presented, func(p identifierPresentation) bool {
+			return p.TokenSHA256 != "" && `\x`+p.TokenSHA256 == fmt.Sprint(next["token_hash"])
+		}):
+			refuse(key, "is the row of no token a request in the window presented")
+		default:
+			used, err := time.Parse(time.RFC3339Nano, fmt.Sprint(next["last_used_at"]))
+			was, errWas := time.Parse(time.RFC3339Nano, fmt.Sprint(old["last_used_at"]))
+			switch {
+			case err != nil:
+				refuse(key, "last_used_at=%v is no time", next["last_used_at"])
+			case old["last_used_at"] != nil && (errWas != nil || !used.After(was)):
+				refuse(key, "last_used_at went backwards (before=%v after=%v)", old["last_used_at"], next["last_used_at"])
+			case !window.contains(used):
+				refuse(key, "last_used_at=%s outside the window %s..%s", used.Format(time.RFC3339Nano), window.Start.Format(time.RFC3339Nano), window.End.Format(time.RFC3339Nano))
+			}
+		}
+	}
+	return violations
+}
+
+// identifierProofHTU is the htu a proof names as dpop_proofs stores it: without its query and
+// fragment, which RFC 9449 section 4.2 leaves out of htu.
+func identifierProofHTU(htu string) string {
+	parsed, err := url.Parse(htu)
+	if err != nil {
+		return htu
+	}
+	parsed.RawQuery, parsed.ForceQuery, parsed.Fragment, parsed.RawFragment = "", false, "", ""
+	return parsed.String()
+}
+
+// identifierHorizonSafe is the safe of image's one row, id 1.
+func identifierHorizonSafe(image *identifierTableImage) (int64, bool) {
+	row, ok := image.Rows["1"]
+	if !ok {
+		return 0, false
+	}
+	safe, err := strconv.ParseInt(fmt.Sprint(row["safe"]), 10, 64)
+	return safe, err == nil
+}
+
+// identifierEventHorizonViolations is the rule of event_horizon (dispatch://LINUX-3242/comment/
+// 5c293f4e), which holds each side to its own log and never compares the row between sides. Its one
+// writer, persistHorizonSQL (events/horizon.go:183-188), runs after any horizon observation, at most
+// once every horizonPersistEvery, and only raises the value (horizon.go:839-860 at B d4ead431): a
+// write the interval skipped leaves no mark that one is owed, so no settle can observe the row
+// settled, and one request can leave it moved on one side and unmoved on the other. So each
+// snapshot of a side must hold exactly one row, id 1, whose safe is an id of the side's own events
+// at that snapshot (SafeCreatedAt), whose safe_at is that event's created_at, and whose safe is at
+// most the log's largest id (LogMax) and at least the highest safe an earlier snapshot of the side
+// read (Floor); a snapshot taken before the writer's first write, when no earlier snapshot read a
+// row, holds none. Between before and after, no column but safe, safe_at and updated_at moves, the
+// row is never deleted, and updated_at moves by the clock rule, into window, exactly where the row
+// changed in the window, and stays as it was otherwise.
+func identifierEventHorizonViolations(before, after *identifierTableImage, window identifierTimeWindow) []string {
+	var violations []string
+	refuse := func(format string, args ...any) {
+		violations = append(violations, "event_horizon "+fmt.Sprintf(format, args...))
+	}
+	for _, side := range []struct {
+		name  string
+		image *identifierTableImage
+	}{{"before", before}, {"after", after}} {
+		image := side.image
+		if len(image.Rows) == 0 {
+			if image.Floor > 0 {
+				refuse("%s holds no row after an earlier snapshot read safe %d", side.name, image.Floor)
+			}
+			continue
+		}
+		row, ok := image.Rows["1"]
+		if len(image.Rows) != 1 || !ok {
+			refuse("%s holds rows %v, want exactly one, id 1", side.name, slices.Sorted(maps.Keys(image.Rows)))
+			continue
+		}
+		safe, ok := identifierHorizonSafe(image)
+		created, inLog := image.SafeCreatedAt["1"]
+		var logMax int64 = -1
+		if image.LogMax != nil {
+			logMax, _ = image.LogMax.Int64()
+		}
+		switch {
+		case !ok:
+			refuse("%s safe=%v is no event id", side.name, row["safe"])
+		case !inLog || created == nil:
+			refuse("%s safe=%d is no id of the side's own events", side.name, safe)
+		case fmt.Sprint(row["safe_at"]) != fmt.Sprint(created):
+			refuse("%s safe_at=%v is not the created_at %v of event %d", side.name, row["safe_at"], created, safe)
+		case safe > logMax:
+			refuse("%s safe=%d exceeds the side's largest event id %d", side.name, safe, logMax)
+		case safe < image.Floor:
+			refuse("%s safe=%d is below the safe %d an earlier snapshot of the side read", side.name, safe, image.Floor)
+		}
+	}
+	old, had := before.Rows["1"]
+	next, has := after.Rows["1"]
+	switch {
+	case had && !has:
+		refuse("row deleted")
+	case !has:
+	default:
+		var moved []string
+		for _, column := range sortedMapKeys(old, next) {
+			if !jsonEqualExact(old[column], next[column]) {
+				moved = append(moved, column)
+			}
+		}
+		for _, column := range moved {
+			if column != "safe" && column != "safe_at" && column != "updated_at" {
+				refuse("column %s changed", column)
+			}
+		}
+		changed := !had || slices.Contains(moved, "safe") || slices.Contains(moved, "safe_at")
+		updated, err := time.Parse(time.RFC3339Nano, fmt.Sprint(next["updated_at"]))
+		switch {
+		case changed && (err != nil || !window.contains(updated)):
+			refuse("updated_at=%v of a write in the window lies outside it, %s..%s", next["updated_at"], window.Start.Format(time.RFC3339Nano), window.End.Format(time.RFC3339Nano))
+		case !changed && slices.Contains(moved, "updated_at"):
+			refuse("updated_at moved (before=%v after=%v) where safe and safe_at did not", old["updated_at"], next["updated_at"])
+		}
+	}
+	return violations
+}
+
+// identifierEventHorizonRefusalViolations is the refusal's part of the event_horizon rule: a
+// refusal creates no event, so the safe after it is at most the largest event id before it.
+func identifierEventHorizonRefusalViolations(before, after *identifierTableImage) []string {
+	safe, ok := identifierHorizonSafe(after)
+	if !ok {
+		return nil
+	}
+	var logMax int64
+	if before.LogMax != nil {
+		logMax, _ = before.LogMax.Int64()
+	}
+	if safe > logMax {
+		return []string{fmt.Sprintf("event_horizon safe=%d after the refusal exceeds the largest event id %d before it", safe, logMax)}
+	}
+	return nil
+}
+
+// identifierEventHorizonRefusal is identifierEventHorizonRefusalViolations over the event_horizon
+// images of a refusal's two snapshots, nothing where either holds none.
+func identifierEventHorizonRefusal(before, after identifierEffectSnapshot) []string {
+	old, errOld := identifierSnapshotImage(before, "event_horizon")
+	next, errNext := identifierSnapshotImage(after, "event_horizon")
+	if errOld != nil || errNext != nil {
+		return nil
+	}
+	return identifierEventHorizonRefusalViolations(old, next)
+}
+
+// identifierSuggestionSettle is how old an event or a suggestion must be before the suggestion
+// outcome pass judges it, and identifierSuggestionPassGrace how long past that a pass can still
+// come: the loop runs a pass when the oldest held-back row settles, but never sooner than a
+// minimum gap after its last pass (api/suggestion_outcomes.go suggestionOutcomeSchedule, settle
+// and minGap a minute each at W 6cece6d2, B d4ead431 and H), plus 5 s for the pass itself.
+const (
+	identifierSuggestionSettle    = time.Minute
+	identifierSuggestionPassGrace = time.Minute + 5*time.Second
+)
+
+// identifierSuggestionPassOwed reports when the suggestion outcome pass is due to move its cursor,
+// given the age of the oldest row it has yet to judge (nil when none is pending), and whether that
+// falls within lead, so that a settle waits it out. A pass due later lands after the window; one
+// already due is owed too. An earlier write's events are what make such a pass due: a request's
+// own events are younger than the settle for the whole of its window.
+func identifierSuggestionPassOwed(oldest *time.Duration, lead time.Duration) (dueIn time.Duration, owed bool) {
+	if oldest == nil {
+		return 0, false
+	}
+	dueIn = identifierSuggestionSettle - *oldest
+	return dueIn, dueIn <= lead
+}
+
+// identifierFixtureRenewalDue reports whether a request's send must register the stack's fixture
+// sessions again: unless the case keeps them, exactly where no renewal finished after the stack's
+// last request was sent. A renewal since then was a settle's, which a caller may have followed with
+// its own before snapshot, so a renewal now could write inside that caller's window.
+func identifierFixtureRenewalDue(renewedAt, lastSentAt time.Time, kept bool) bool {
+	return !kept && !renewedAt.After(lastSentAt)
+}
+
+// identifierFixtureRenewalPrecedes is the check that the fixture sessions' last renewal, finished
+// at renewedAt (zero for none), was done before the request's window opened at windowOpen.
+func identifierFixtureRenewalPrecedes(renewedAt, windowOpen time.Time) error {
+	if renewedAt.IsZero() || renewedAt.Before(windowOpen) {
+		return nil
+	}
+	return fmt.Errorf("the fixture sessions' renewal finished at %s, not before the window opened at %s", renewedAt.UTC().Format(time.RFC3339Nano), windowOpen.UTC().Format(time.RFC3339Nano))
+}
+
+// identifierRegistrationAgeBucket is the coarse age of a fixture session's last registration that
+// the fixture-sessions log line shows, against the listener's session windows: live within
+// contracts.SessionLiveWindow (5 minutes) and reaped past session.GoneHorizon (1 hour).
+func identifierRegistrationAgeBucket(age time.Duration) string {
+	for _, bucket := range []struct {
+		bound time.Duration
+		label string
+	}{{time.Second, "<1s"}, {10 * time.Second, "<10s"}, {time.Minute, "<1m"}, {5 * time.Minute, "<5m"}, {time.Hour, "<1h"}} {
+		if age < bucket.bound {
+			return bucket.label
+		}
+	}
+	return ">=1h"
+}
+
+// identifierOwnHolds is each hold a Dispatch process of W (6cece6d2), B (d4ead431) and H takes, by
+// name, with the TTL each renewal stamps its expires_at with, now() + TTL on the database's clock
+// (duty/hold.go renewHold). The names and the TTLs are the same at the three builds: the events
+// outbox's publisher (outbox/lease.go publisherHold, publisherHoldOptions), the keyword fill
+// (textversions/fill.go fillHoldName, run.go holdOptions) and each held durable's,
+// delivery-intake-<durable> (delivery/held_durable.go intakeHoldName, intakeHoldTTL), for the
+// delivery intakes' two durables (consumernames/family.go) and the Legion state intake's
+// (bus/stream.go DispatchLegionStateDurable).
+var identifierOwnHolds = map[string]time.Duration{
+	"dispatch-outbox":                     6 * time.Second,
+	"search-text-versions-fill":           15 * time.Second,
+	"delivery-intake-delivery-events":     15 * time.Second,
+	"delivery-intake-delivery-jobs":       15 * time.Second,
+	"delivery-intake-legion-state-events": 15 * time.Second,
+}
+
+// identifierOwnTimers is each leased timer a Dispatch process of W, B and H records its passes of
+// in duty_passes, by lease name: every loop that hands duty.Exclusive a period (duty.RunLeased,
+// RunLeasedTo, RunLeasedOn and RunLeasedAfterEachPassTo, and the loops that call Exclusive with a
+// period of their own). The names are the same at the three builds. A pass row's key is the
+// timer's name, or its name and the period, <name>/<period_ns> (duty/exclusive.go passKey).
+var identifierOwnTimers = map[string]bool{
+	"architecture-import":    true,
+	"ci-reconcile":           true,
+	"delivery-reconcile":     true,
+	"document-compaction":    true,
+	"block-index":            true,
+	"issue-ask-repair":       true,
+	"merge-window-reconcile": true,
+	"refs-forms-result":      true,
+	"search-term-stats":      true,
+	"server-processes":       true,
+	"settlement-resumption":  true,
+	"suggestion-outcomes":    true,
+	"text-tree-fill":         true,
+	"webhook-redelivery":     true,
+}
+
+// identifierOwnRows is whose rows of identifierOwnRowTables a stack's database owns: the registry
+// rows of the Dispatch processes that serve it and the holders those processes hold under.
+type identifierOwnRows struct {
+	Instances map[string]bool
+	Holders   map[string]bool
+}
+
+// identifierOwnRowsOf is the own rows of a database through a window that starts at start: each
+// registry row both images hold, a process that stayed registered through the window, and the
+// holder of each hold of identifierOwnHolds that was live at start. A hold is renewed only by its
+// holder (duty/hold.go renewHold), and a holder is a hold's own value (uuid.New() at each taker), so
+// a live hold's holder is a serving process's; a lapsed row's holder is a process that let it go.
+func identifierOwnRowsOf(processesBefore, processesAfter, holds map[string]map[string]any, start time.Time) identifierOwnRows {
+	own := identifierOwnRows{Instances: map[string]bool{}, Holders: map[string]bool{}}
+	for instance := range processesBefore {
+		if _, kept := processesAfter[instance]; kept {
+			own.Instances[instance] = true
+		}
+	}
+	if len(own.Instances) == 0 {
+		return own
+	}
+	for name, row := range holds {
+		expires, err := time.Parse(time.RFC3339Nano, fmt.Sprint(row["expires_at"]))
+		if _, listed := identifierOwnHolds[name]; listed && err == nil && expires.After(start) {
+			own.Holders[fmt.Sprint(row["holder"])] = true
+		}
+	}
+	return own
+}
+
+// identifierOwnRowChanges is each write to table, one of identifierOwnRowTables, between its rows
+// before and after a window that is not a renewal of the stack's own: only the renewal column of
+// an own row may move, forward, to a value the clock rule binds to window. A hold of
+// identifierOwnHolds under an own holder moves expires_at, to now() + its TTL (duty/hold.go
+// renewHold); a pass row of a timer of identifierOwnTimers moves boundary, to the start of the
+// period its tick was due in (duty/exclusive.go recordPass, periodBoundary), a tick due at most one
+// period before the window; an own registry row moves heartbeat_at, to now(). Any insert, any
+// delete, any other column, any row of another holder, timer or process, and a renewal going
+// backwards or outside the window is a violation. The table guard calls it on a stack's two
+// snapshots (identifierJudgedViolations); a comparator or an R4 window that holds both tables'
+// rows calls it as well.
+func identifierOwnRowChanges(table string, before, after map[string]map[string]any, own identifierOwnRows, window identifierTimeWindow) []string {
+	var violations []string
+	refuse := func(key, format string, args ...any) {
+		violations = append(violations, fmt.Sprintf("%s row %s ", table, key)+fmt.Sprintf(format, args...))
+	}
+	renewed := func(key, column string, old, next any, earliest, latest time.Time, shift time.Duration) {
+		was, errWas := time.Parse(time.RFC3339Nano, fmt.Sprint(old))
+		now, errNow := time.Parse(time.RFC3339Nano, fmt.Sprint(next))
+		switch {
+		case errWas != nil || errNow != nil:
+			refuse(key, "%s is no time (before=%v after=%v)", column, old, next)
+		case !now.After(was):
+			refuse(key, "%s went backwards (before=%s after=%s)", column, was.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+		case now.Add(-shift).Before(earliest) || now.Add(-shift).After(latest):
+			refuse(key, "%s=%s outside the window %s..%s", column, now.Format(time.RFC3339Nano), window.Start.Format(time.RFC3339Nano), window.End.Format(time.RFC3339Nano))
+		}
+	}
+	for _, key := range sortedMapKeys(before, after) {
+		old, had := before[key]
+		next, has := after[key]
+		if !had {
+			refuse(key, "inserted")
+			continue
+		}
+		if !has {
+			refuse(key, "deleted")
+			continue
+		}
+		var moved []string
+		for _, column := range sortedMapKeys(old, next) {
+			if !jsonEqualExact(old[column], next[column]) {
+				moved = append(moved, column)
+			}
+		}
+		if len(moved) == 0 {
+			continue
+		}
+		switch table {
+		case "duty_holds":
+			ttl, listed := identifierOwnHolds[key]
+			switch {
+			case !listed:
+				refuse(key, "is no hold the stack takes")
+			case !own.Holders[fmt.Sprint(old["holder"])]:
+				refuse(key, "is another holder's (%v)", old["holder"])
+			case !slices.Equal(moved, []string{"expires_at"}):
+				refuse(key, "changed %s, not only its renewal's expires_at", strings.Join(moved, ", "))
+			default:
+				renewed(key, "expires_at", old["expires_at"], next["expires_at"], window.Start, window.End, ttl)
+			}
+		case "duty_passes":
+			timer, _, _ := strings.Cut(key, "/")
+			period, err := strconv.ParseInt(fmt.Sprint(next["period_ns"]), 10, 64)
+			switch {
+			case !identifierOwnTimers[timer]:
+				refuse(key, "is a pass of no timer the stack runs")
+			case !slices.Equal(moved, []string{"boundary"}):
+				refuse(key, "changed %s, not only its pass's boundary", strings.Join(moved, ", "))
+			case err != nil || period <= 0:
+				refuse(key, "has no period (%v)", next["period_ns"])
+			default:
+				renewed(key, "boundary", old["boundary"], next["boundary"], window.Start.Add(-2*time.Duration(period)), window.End, 0)
+			}
+		case "server_processes":
+			switch {
+			case !own.Instances[key]:
+				refuse(key, "is the registry row of no process that served the window")
+			case !slices.Equal(moved, []string{"heartbeat_at"}):
+				refuse(key, "changed %s, not only its heartbeat_at", strings.Join(moved, ", "))
+			default:
+				renewed(key, "heartbeat_at", old["heartbeat_at"], next["heartbeat_at"], window.Start, window.End, 0)
+			}
+		default:
+			refuse(key, "is in no table of a stack's own rows")
+		}
+	}
+	return violations
 }
 
 // identifierTableGuard is the table guard of one pair of snapshots: a line naming each table
