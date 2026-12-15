@@ -488,9 +488,8 @@ func serveUnsigned(handler http.Handler, bodies []*testBody) (codes []int, done 
 }
 
 // requireServedPushes sends handler n signed 3.6 MB pushes at once and fails the test unless every
-// one is answered 200 within 5 s (requireServed), well inside the 10 s GitHub gives a delivery. It
-// returns how long the slowest took.
-func requireServedPushes(t *testing.T, handler http.Handler, secret, behind string, n int) time.Duration {
+// one is answered 200 within 5 s (requireServed), well inside the 10 s GitHub gives a delivery.
+func requireServedPushes(t *testing.T, handler http.Handler, secret, behind string, n int) {
 	t.Helper()
 	push := largePushPayload(t, 1000)
 	var answered sync.WaitGroup
@@ -499,7 +498,7 @@ func requireServedPushes(t *testing.T, handler http.Handler, secret, behind stri
 	for i := range recorders {
 		recorders[i] = startPush(handler, secret, push, bytes.NewReader(push), i, &answered)
 	}
-	return requireServed(t, recorders, &answered, began, fmt.Sprintf("%d signed pushes behind %s", n, behind))
+	requireServed(t, recorders, &answered, began, fmt.Sprintf("%d signed pushes behind %s", n, behind))
 }
 
 // startPush starts handler on signed push delivery i, whose body is push read from body, adds it
@@ -522,9 +521,8 @@ func startPush(handler http.Handler, secret string, push []byte, body io.Reader,
 // requireServed fails the test unless every delivery in answered has been answered 200 within 5 s
 // of began, well inside the 10 s GitHub gives a delivery. In a testing/synctest bubble the 5 s are
 // the bubble's, which pass only while every goroutine in it is blocked: there a delivery fails only
-// when it waited out a room wait or a deadline, never because the machine was slow to read it. It
-// returns how long the slowest took.
-func requireServed(t *testing.T, recorders []*httptest.ResponseRecorder, answered *sync.WaitGroup, began time.Time, what string) time.Duration {
+// when it waited out a room wait or a deadline, never because the machine was slow to read it.
+func requireServed(t *testing.T, recorders []*httptest.ResponseRecorder, answered *sync.WaitGroup, began time.Time, what string) {
 	t.Helper()
 	served := make(chan struct{})
 	go func() {
@@ -541,5 +539,4 @@ func requireServed(t *testing.T, recorders []*httptest.ResponseRecorder, answere
 			t.Fatalf("push %d: status = %d, want 200; body = %s", i, rr.Code, rr.Body.String())
 		}
 	}
-	return time.Since(began)
 }
