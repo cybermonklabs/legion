@@ -833,11 +833,18 @@ async function sequenceSteps(driving: Driving, phase: "before" | "after"): Promi
       process: processOf(driving, step.writer),
     });
     const tree = page === undefined ? undefined : await pageTree(page.page);
-    if (tree !== undefined) {
-      const why = prepared.shows === undefined ? wordsShow(step, tree) : prepared.shows(tree);
-      if (why !== undefined) {
-        throw new Error(`${step.writer}'s ${phase} producer did not make its step: ${why}`);
-      }
+    const why =
+      tree === undefined
+        ? undefined
+        : prepared.shows === undefined
+          ? wordsShow(step, tree)
+          : prepared.shows(tree);
+    // A row with no assertion records what main does, and main can leave an after step nothing
+    // to act on, such as an Undo of a carry it never made: the step is recorded with why, and
+    // the run is judged without it.
+    const recordedOnly = phase === "after" && driving.run.expectation?.class === "recorded only";
+    if (why !== undefined && !recordedOnly) {
+      throw new Error(`${step.writer}'s ${phase} producer did not make its step: ${why}`);
     }
     driving.record.sequence.push({
       at: Date.now(),
@@ -847,9 +854,17 @@ async function sequenceSteps(driving: Driving, phase: "before" | "after"): Promi
       producer: prepared.producer,
       tree: tree ?? null,
       writer: step.writer,
+      ...(why === undefined ? {} : { notMade: why }),
     });
-    note(driving, `${step.writer} made a ${phase} step`, { producer: prepared.producer });
+    note(
+      driving,
+      why === undefined
+        ? `${step.writer} made a ${phase} step`
+        : `${step.writer}'s ${phase} step was not made: ${why}`,
+      { producer: prepared.producer }
+    );
     await settle(driving, `${step.writer}'s ${phase} step`);
+    if (why !== undefined) return;
   }
 }
 
@@ -1010,8 +1025,13 @@ async function observe(driving: Driving): Promise<void> {
   for (const [target, read] of Object.entries(record.reloaded.readers)) {
     if (read !== undefined) surfaces.push(pageSurface(`reader:${target}`, read));
   }
+  const made = record.sequence.filter(
+    (entry) => entry.phase === "after" && entry.notMade === undefined
+  ).length;
   record.judgement = judge({
-    ...netChange([...run.before, ...run.steps, ...run.after].map(({ step }) => step)),
+    ...netChange(
+      [...run.before, ...run.steps, ...run.after.slice(0, made)].map(({ step }) => step)
+    ),
     fixture: run.case.fixture,
     surfaces,
   });

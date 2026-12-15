@@ -1012,7 +1012,8 @@ The record's `expectation` and the list reporter's title (`[main: <class>]`) say
   including their variants, which #8471 did not record: `KEPT` absent on every judged surface;
 
 - `recorded only`: every other row, including other unmeasured variants, records its verdict and passes.
-  A harness error still fails the row.
+  Where main leaves an after step nothing to act on, as in `K-tab-undo` and `K-tab-redo`, whose Undo takes out a carried `KEPT` that main never carried, the record keeps the step with why (`notMade`), and the run is judged without it.
+  Any other harness error still fails the row.
 
 Build the merge base's server and dashboard, but run this checkout's harness and tests:
 

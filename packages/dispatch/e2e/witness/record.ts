@@ -150,7 +150,8 @@ export interface MarkdownRead {
 
 /** A step the run makes before the held steps or after it has settled: which edit, which producer
  *  made it, and the writer's tree once it was checked (null for an API step, whose producer reads
- *  back the store). Each entry is made only once the producer's own-tree check holds. */
+ *  back the store). Each entry is made only once the producer's own-tree check holds, except a
+ *  `recorded only` row's after step, which records why its tree did not show it. */
 export interface SequenceRecord {
   readonly at: number;
   readonly phase: "before" | "after";
@@ -159,6 +160,9 @@ export interface SequenceRecord {
   readonly producer: string;
   readonly does: string;
   readonly tree: DocumentJSON | null;
+  /** Why the writer's tree did not show this after step; the run makes no later after step and
+   *  judges without this one. */
+  readonly notMade?: string;
 }
 
 export interface WitnessRecord {
