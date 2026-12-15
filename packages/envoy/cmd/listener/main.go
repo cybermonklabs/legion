@@ -1139,9 +1139,10 @@ func dependencyUnavailable(dependency string, err error) string {
 }
 
 // webhookRoute is one configured webhook path and the handler it serves over the only
-// dependencies a webhook uses: the publisher it publishes through, the CI lane the GitHub route
-// publishes each workflow_job delivery on, and the CI store the GitHub route records checks in,
-// which main opens only when that route is configured.
+// dependencies a webhook uses: the publisher it publishes through; the CI lane, on which the
+// GitHub route publishes each workflow_job delivery and, with CI copies on, each workflow_run and
+// check_run delivery; and the CI store the GitHub route records checks in, which main opens only
+// when that route is configured.
 //
 // The handler is built here, and not before webhookRoutes is called, because none is open when
 // main registers the paths: the routes answer 503 until they are.
@@ -1162,8 +1163,7 @@ const webhookCICopyMetric = "envoy_webhook_ci_copy_total"
 
 // webhookRoutes lists the webhook routes the configuration enables. main registers the paths
 // before NATS is up, so they answer 503 while it connects, and builds the handlers once NATS and,
-// for the GitHub route, the CI store are open. The GitHub route counts its CI-lane publishes in
-// ciLane.
+// for the GitHub route, the CI store are open.
 //
 // Every route reads its bodies against one budget of cfg.BodyBudget bytes, made here once for the
 // listener (webhook.BodyBudget), so what anonymous senders can make the listener hold before any

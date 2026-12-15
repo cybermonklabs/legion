@@ -30,6 +30,8 @@ Use a corpus that includes both `workflow_run` and `check_run`, including PR-ass
 Check that each kind reaches `ENVOY_CI_EVENTS` before interpreting the storage measurements.
 The copy counts are in `envoy_webhook_ci_copy_total` by `event` and `result`.
 The job counter is separate so a busy workflow cannot hide a missing job subscription.
+Check the listener's side of repairing the gap that turning copies off leaves (`deploy/README.md`, `ENVOY_GITHUB_CI_COPIES`).
+Send a `workflow_run` of a pull request while its copy fails (503, no copy), again under the same delivery id with copies `off` (200, no copy), then again with copies `on` (200, one copy).
 
 From `packages/envoy`, against the staging listener, with its webhook secret in a file only the
 operator reads:

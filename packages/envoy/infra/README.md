@@ -6140,13 +6140,14 @@ server refuses each to every other set built on these entries:
   service's `webhook-listener` kind (`natsgrant.WebhookListener`). Its `listener` kind keeps the
   deny.
 - `notifications.ci.>`, the CI lane. Only the same user publishes it: that listener's webhook route
-  publishes each GitHub `workflow_job` delivery there, raw, on `ENVOY_CI_EVENTS`.
+  publishes each GitHub `workflow_job` delivery there, raw, on `ENVOY_CI_EVENTS`, and with
+  `ENVOY_GITHUB_CI_COPIES=on` each `workflow_run` and `check_run` delivery too.
   `WebhookListenerHostPermissions` and the `webhook-listener` kind take it off their deny with
   GitHub's lane.
 
 The Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
-deciding review from an event on GitHub's lane; the event store reads a `workflow_job` on the CI
-lane as GitHub's. The deny refuses a direct publish on each lane by a session on a host. A caller
+deciding review from an event on GitHub's lane; the event store reads a delivery on the CI lane as
+GitHub's. The deny refuses a direct publish on each lane by a session on a host. A caller
 of a listener's `/v1/messages/publish` publishes with the listener's user, so the deny covers that
 caller too, except on the two listeners whose user publishes the lane: the listener beside
 `envoy-dispatch`, which shares Dispatch's user, and the webhook listener. No grant can refuse that
@@ -6266,7 +6267,7 @@ left out, then each of the session's the base lacks, and `notifications.>`
 itself, which keeps a shared host user's sessions at today's reach until the auth service's
 per-session credentials, but for the CI lane: its subscribe denies `notifications.ci.>`, so
 nats-server withholds each CI message from that subscription, and no session on the host reads a
-raw `workflow_job` body or answers a CI publish no stream took;
+raw CI-lane body or answers a CI publish no stream took;
 a listener connecting as this user can give its sessions no consumer, so it refuses their
 registrations `no_grant`. Its publish direction keeps the base entries' deny of Dispatch's lane,
 GitHub's lane and the CI lane, so no session on the host publishes directly on any of them. A
@@ -6306,7 +6307,7 @@ keeps the base entries' deny of Dispatch's lane, GitHub's lane and the CI lane.
 `WebhookListenerHostPermissions(machineID)` is the grant of the user of the listener that
 receives GitHub's webhook, whose `ENVOY_WEBHOOKS` names `github`: `ListenerHostPermissions(machineID)`
 with GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, taken off its
-publish deny, and `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS` last in its publish. A `workflow_job`
+publish deny, and `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS` last in its publish. A CI-lane
 publish that draws "no responders" reads that stream's info: while the stream is there and
 captures the subject, as during its leader change, the publish is sent again within its 5 s bound,
 and while the stream is absent it is sent once and the route answers `503` after that send. A user
