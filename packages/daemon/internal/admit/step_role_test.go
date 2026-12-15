@@ -223,10 +223,8 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 // The stalled-tree notice gives the turn to the role of each running step of a member, of every
 // task of it and not only of the task at the phase it stands in, each role once, in task id order:
 // LEGION-733, in implementing with task a at the implementer's step 1 and task b at the checker's
-// step 2, names the implementer and then the checker. A stopped task's step is no running step and
-// its role has no turn: LEGION-734, held from testing for task a's escalation at the tester's step
-// 2 while its task b is stopped, names the tester alone, and LEGION-735, whose one task stopped at
-// testing, says that its tasks are stopped and names no role. LEGION-736, at admitted, names none.
+// step 2, names the implementer and then the checker. LEGION-734, held from testing for task a's
+// escalation at the tester's step 2, names the tester. LEGION-736, at admitted, names none.
 //
 // The fault it catches is a notice that reads the roles at the phase a member stands in alone (its
 // control: stalledTreeReason reading member.RolesAt(record.StandsAt(member))), under which
@@ -243,14 +241,12 @@ func TestTheStalledTextGivesTheTurnToTheRoleOfEachRunningStep(t *testing.T) {
 			pods.RunningRow{Task: "b", Kind: record.PlaceStep, Position: 2, Role: string(checker), At: 2}),
 		ofTasks(record.Issue{Key: "LEGION-734", Phase: phase.Held, Hold: &record.Hold{From: phase.Testing, Reason: record.HoldEscalated}},
 			pods.RunningRow{Task: "a", Held: true, Kind: record.PlaceStep, Position: 2, Role: string(claim.RoleTester), At: 2}),
-		ofTasks(record.Issue{Key: "LEGION-735", Phase: phase.Testing, TasksStopped: true}),
 		ofTasks(record.Issue{Key: "LEGION-736", Phase: phase.Admitted}),
 	}
 	reason := stalledTreeReason("LEGION-733", record.TreeQuiet{Quiet: 3 * time.Hour}, members, nil)
 	for _, want := range []string{
 		"\nLEGION-733 is in implementing. The implementer has the turn. The checker has the turn. The record holds no pull request.",
 		"\nLEGION-734 is in held. The tester has the turn. The record holds no pull request.",
-		"\nLEGION-735 is in testing. Its tasks are stopped, and its owner's later version of the plan starts them again. No role works this phase. The record holds no pull request.",
 		"\nLEGION-736 is in admitted. No role works this phase. The record holds no pull request.",
 	} {
 		if !strings.Contains(reason, want) {

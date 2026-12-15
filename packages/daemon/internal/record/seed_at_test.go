@@ -39,24 +39,7 @@ func seedAt(t *testing.T, tx pgx.Tx, issue Issue, at phase.Phase) Issue {
 	return seedAtStanding(t, tx, issue, at, s)
 }
 
-// seedStopped writes issue with the one task of its plan stopped at the place of at, as seedAt
-// writes an issue at a phase. It follows recordtest.SeedStoppedAt, whose doc comment states the
-// rule, for running_steps_test.go: change the two together.
-func seedStopped(t *testing.T, tx pgx.Tx, issue Issue, at phase.Phase) Issue {
-	t.Helper()
-	if issue.Hold != nil || issue.Awaiting != nil || issue.ChildrenWait != nil {
-		t.Fatalf("seed %s stopped at %s: a stopped task's issue carries no hold, no wait on a person and no wait on its children", issue.Key, at)
-	}
-	s := seedStanding{from: at, state: TaskStopped, run: seedEndedRun, planned: true}
-	if at == phase.Admitted {
-		s = seedStanding{state: TaskStopped, run: seedNoRun, own: IssueAdmitted, planned: true}
-	} else if at != phase.Step && !slices.Contains(phase.Order, at) {
-		t.Fatalf("seed %s stopped at %s: %q is no phase a place of a task's line stands in", issue.Key, at, at)
-	}
-	return seedAtStanding(t, tx, issue, at, s)
-}
-
-// seedAtStanding writes issue standing at at as s says (seedAt, seedStopped).
+// seedAtStanding writes issue standing at at as s says (seedAt).
 func seedAtStanding(t *testing.T, tx pgx.Tx, issue Issue, at phase.Phase, s seedStanding) Issue {
 	t.Helper()
 	ctx := context.Background()
@@ -356,9 +339,8 @@ func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored
 		return err
 	}
 	moved := s.state
-	if moved == TaskHeld || moved == TaskStopped {
-		// A held or stopped task was running at its place when the hold or the stop came, and a
-		// task stopped at no act was waiting there for its first step.
+	if moved == TaskHeld {
+		// A held task was running at its place when the hold came, and one at no act waiting there.
 		moved = TaskRunning
 		if !place.Started() {
 			moved = TaskWaiting
@@ -374,13 +356,8 @@ func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored
 			return err
 		}
 	}
-	switch s.state {
-	case TaskHeld:
+	if s.state == TaskHeld {
 		if err := records.HoldTask(ctx, tx, task.ID, s.reason); err != nil {
-			return err
-		}
-	case TaskStopped:
-		if err := records.StopTask(ctx, tx, task.ID, "task "+task.Task+" of "+issue.Key+" was stopped by its owner"); err != nil {
 			return err
 		}
 	}
@@ -389,8 +366,8 @@ func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored
 
 // seedRuns writes the runs of task, the task of issue whose steps are steps, standing at place as s
 // says: each open run of the generation ended but the open run of place where s keeps one, an
-// ended run of each place before place and of every place for a done task, an ended run of place
-// for a stop, and an open run of place where s opens one and none stands (recordtest's placeRuns).
+// ended run of each place before place and of every place for a done task, and an open run of
+// place where s opens one and none stands (recordtest's placeRuns).
 func seedRuns(ctx context.Context, tx pgx.Tx, records Store, issue Issue, task TaskID, steps []PlanStep, merges bool,
 	place TaskPlace, s seedStanding,
 ) error {

@@ -10,11 +10,10 @@ import (
 // mainEntriesBelowTheFloor are the ids of the merged entries that sort below the floor's entry,
 // stable-delivery-id (20261214145907): the 77 entries this branch's base held below it at
 // 175e05bd, main's, #6145's and W1Fix's (working-copy-command among them); W2's
-// plugin-serving-floor; and the slice entries below it: idle-release-removed,
-// stopped-task-holds-nothing and backlog-pause. Every new entry
-// takes the UTC second its script ran (scripts/daemon-contract-entry.sh), so a new entry sorts
-// above every merged one. A change that raises the floor (version.go's rule) adds here each merged
-// entry that then sorts below the new floor's entry, since a merged entry is never renamed
+// plugin-serving-floor; and the slice entries below it: idle-release-removed and backlog-pause.
+// Every new entry takes the UTC second its script ran (scripts/daemon-contract-entry.sh), so a new
+// entry sorts above every merged one. A change that raises the floor (version.go's rule) adds here
+// each merged entry that then sorts below the new floor's entry, since a merged entry is never renamed
 // (CONTRIBUTING.md).
 var mainEntriesBelowTheFloor = []int{
 	20261125161152, // gate-basis
@@ -95,7 +94,6 @@ var mainEntriesBelowTheFloor = []int{
 	20261214073354, // phase-entry-role
 	20261214075104, // plugin-serving-floor
 	20261214082110, // idle-release-removed
-	20261214085204, // stopped-task-holds-nothing
 	20261214094821, // backlog-pause
 	20261214113738, // working-copy-command
 }

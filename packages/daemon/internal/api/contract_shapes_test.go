@@ -447,11 +447,11 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	groupWords := []string{config.MemoryVariantMemory, config.MemoryVariantNone}
 	modeWords := []config.ExperimentMode{config.ExperimentOff, config.ExperimentOn, config.ExperimentRandom}
 	// `task_stopped` and `task-stopped`, which the plugin's enumerations name and no record
-	// constant spells since a stopped task holds nothing (answers.go's heldReasons and holdReasons).
+	// constant spells since no task stops (answers.go's heldReasons and holdReasons).
 	heldWords := []record.HeldReason{record.HeldTreeClosed, record.HeldTreeParked, record.HeldLabelOff,
 		record.HeldAncestry, record.HeldRootAwaitingPerson, record.HeldAwaitingChildren, record.HeldDesignGate,
 		record.HeldDispatchBlocker, record.HeldChildrenFirst, record.HeldAcceptedAncestor, record.HeldChildrenBeforeRetro,
-		"task_stopped", record.HeldTasksStopped, record.HeldCloseWaits, record.HeldAtWork, record.HeldUnclassified}
+		"task_stopped", record.HeldCloseWaits, record.HeldAtWork, record.HeldUnclassified}
 	holdWords := []record.HoldReason{record.HoldEscalated, "task-stopped", record.HoldForChildren}
 	roleWords := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester,
 		claim.RoleReviewer, claim.RoleMerger}

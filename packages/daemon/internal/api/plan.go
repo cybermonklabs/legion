@@ -107,10 +107,11 @@ const registerPlanRoute = "register_plan"
 // routes register_plan and stop_task with register_plan's answer (answers.go's
 // AnswerPlanRegister) and the `reasons` of its refusal (PlanRefusal), a failed step's returnTo on
 // handoff_complete, the hold reasons task-stopped and children of an issue's holdReason, and the
-// words of those two holds in `admission.held` (children_before_retro and task_stopped), the
-// stopped task's two of which no answer carries since stoppedTaskHoldsNothingContract. The
-// declared table records the four values at it (answers.go's holdReasons and heldReasons), and
-// the value strips hold each back from a caller below it (shaping.go's valueStrips).
+// words of those two holds in `admission.held` (children_before_retro and task_stopped).
+// stopTaskRemovedContract removed stop_task's route (removedStopTaskRoute), and no answer carries
+// the two words of a stopped task since. The declared table records the four values at it
+// (answers.go's holdReasons and heldReasons), and the value strips hold each back from a caller
+// below it (shaping.go's valueStrips).
 //
 // It is a literal of its own and never DaemonAPIVersion: the number a later contract takes moves
 // that constant, and the contract these keys and values arrived at stays where it is. It moves
@@ -342,42 +343,13 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issu
 	return credential.Grant{}, 0, false
 }
 
-// TaskStopRequest is stop_task: the owner of a recorded issue stops one task of the plan Legion
-// runs for it, so that a later version of the plan may change that task.
-type TaskStopRequest struct {
-	GrantID string `json:"grantId"`
-	Issue   string `json:"issue"`
-	Task    string `json:"task"`
-}
-
-// stopTask is stop_task: an architect of the tree of an issue the daemon has recorded
-// (architectForIssue) stops one task of it, answered 200 with no body. The stop is the
-// workflow's (intake.TaskStopped), at the generation the route read: the workflow judges the
-// owner and the generation again under the fact lock, since an adoption or a new run can commit
-// between this read and the fact, and it answers a task the plan does not hold (TaskNotFound), one
-// that is done (TaskDone), and every task of an issue whose experiment's group runs the project's
-// default steps (intake.TaskNotStopped, PLAN_NOT_TAKEN). This route's own refusals are the early ones.
-// Each request is its own fact (requestFactID): a task the owner stops, starts again with a later
-// version and stops once more is stopped twice, and a retry of a stop already applied finds the
-// task stopped, which changes nothing.
-func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
-	var req TaskStopRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
-		field{"grantId", req.GrantID},
-		field{"issue", req.Issue},
-		field{"task", req.Task},
-	) {
-		return
-	}
-	if !claim.IsIssueKey(req.Issue) {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
-		return
-	}
-	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
-	if !ok {
-		return
-	}
-	s.applyFact(w, r, requestFactID("tasks/stop"), intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation}, EmptyResponse{})
+// removedStopTaskRoute answers an older plugin's stop_task, which this daemon no longer serves:
+// Legion stops no single task of a plan. So the route reads no body and changes nothing, and
+// answers 410 ROUTE_REMOVED with what to do instead, as removedChildRoute does: an older plugin's
+// tool gives its agent the code and the reason of any 4xx as the result of the call.
+func (s *server) removedStopTaskRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed: Legion stops no single task of a plan. "+
+		"To stop an issue's work, move the issue to backlog in Dispatch or take its Legion label off.")
 }
 
 // planAt is the plan in version of the document artifactID, which documentOfIssue already held

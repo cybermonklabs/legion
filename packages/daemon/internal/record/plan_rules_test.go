@@ -51,7 +51,7 @@ func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 }
 
 // A task stands where its place's phase is (at), and a held task stands held from that phase, for
-// its hold's reason; a stopped task stands at its place, held by nothing. A held task whose hold
+// its hold's reason. A held task whose hold
 // came from no phase the record knows (PlanTask.HoldOriginUnknown) stands held from no phase, for
 // the same reason, though its place at no act derives admitted, and its issue stands at held
 // (StandsAtOf), where a hold from admitted stands at admitted; the datum moves no other task.
@@ -74,12 +74,10 @@ func TestATaskStandsAtItsPlaceOrHeldFromIt(t *testing.T) {
 		{phase.Testing, TaskRunning, "", false, phase.Testing, nil, phase.Testing},
 		{phase.Testing, TaskHeld, "", false, phase.Held, &Hold{From: phase.Testing}, phase.Testing},
 		{phase.Testing, TaskHeld, HoldEscalated, false, phase.Held, &Hold{From: phase.Testing, Reason: HoldEscalated}, phase.Testing},
-		{phase.Testing, TaskStopped, "", false, phase.Testing, nil, phase.Testing},
 		{phase.Testing, TaskWaiting, "", false, phase.Testing, nil, phase.Testing},
 		{phase.Admitted, TaskHeld, "", false, phase.Held, &Hold{From: phase.Admitted}, phase.Admitted},
 		{phase.Admitted, TaskHeld, "", true, phase.Held, &Hold{}, phase.Held},
 		{phase.Admitted, TaskHeld, HoldEscalated, true, phase.Held, &Hold{Reason: HoldEscalated}, phase.Held},
-		{phase.Admitted, TaskStopped, "", true, phase.Admitted, nil, phase.Admitted},
 		{phase.Admitted, TaskWaiting, "", true, phase.Admitted, nil, phase.Admitted},
 	} {
 		got, hold := TaskStanding(tc.at, tc.state, tc.reason, tc.unknown)

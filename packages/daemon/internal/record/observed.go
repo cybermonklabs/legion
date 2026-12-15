@@ -79,8 +79,7 @@ type IssueObservation struct {
 // event's values are not read from it: PutStanding compares the observation it scans from the issues
 // row before and after the write (scanObservedIssue), which reads the phase, the tree and the wait
 // as this does and the step role from that column, since the role lives in the step-run rows the
-// workflow moves before it writes the issue. So the route and the events name one step role, also
-// for a task stopped at a step, which has no running step (Issue.Running).
+// workflow moves before it writes the issue. So the route and the events name one step role.
 func ObservationOf(issue Issue) IssueObservation {
 	return observationAt(issue.Phase, issue.Tree, issue.Awaiting, string(issue.ObservedStepRole))
 }

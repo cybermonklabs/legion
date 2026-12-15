@@ -431,10 +431,10 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 
 // A completion of a task of a plan of several whose agent runs no step is keyed and judged where
 // that task stands (record.StandingOfTask), never where the issue stands: task a of LEGION-219
-// stands at its implementer's step, so the issue stands in implementing, and task b was stopped at
-// its tester's step at pass 2. The tester's report of the run the stop ended is keyed by b's
-// testing step and pass, and names task b; sent again, it is refused in words that name testing
-// and task b.
+// stands at its implementer's step, so the issue stands in implementing, and task b stands at its
+// tester's step at pass 2, where the tester's run has ended. The tester's report of that run is
+// keyed by b's testing step and pass, and names task b; sent again, it is refused in words that
+// name testing and task b.
 //
 // The fault it catches is a completion of a task whose agent runs no step read at the issue's
 // phase, so its key and its phase checks are those of another task's step (its control:
@@ -479,15 +479,11 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *tes
 	}
 	seedIssueAt(t, h, key, phase.Implementing)
 	tester := newLiveClaim(t, h, key, claim.RoleTester)
-	// The row the start of b's tester's step raised, which names the tester's claim and b's step;
-	// then the owner's stop of b, which keeps b at that step.
+	// The row the start of b's tester's step raised, which names the tester's claim and b's step.
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: tester.token, StepTask: "b", StepPlace: 2}); err != nil {
-			return err
-		}
-		return records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), "task b of "+key+" was stopped by its owner")
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: tester.token, StepTask: "b", StepPlace: 2})
 	}); err != nil {
-		t.Fatalf("seed the tester's row of %s and stop task b: %v", key, err)
+		t.Fatalf("seed the tester's row of %s: %v", key, err)
 	}
 	ranStep(t, h, key, "b", 2, tester.token, false)
 
@@ -495,7 +491,7 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *tes
 	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}
 	completion(t, h.complete(request))
 	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:testing:b:2:"+written+":pass"; len(got) != 1 || got[0] != want {
-		t.Fatalf("the completion keys of %s = %q, want [%q]: task b stopped at its testing step", key, got, want)
+		t.Fatalf("the completion keys of %s = %q, want [%q]: task b stands at its testing step", key, got, want)
 	}
 	applied := facts.recorded()
 	if fact, ok := applied[len(applied)-1].(intake.HandoffComplete); !ok || fact.Task != "b" {

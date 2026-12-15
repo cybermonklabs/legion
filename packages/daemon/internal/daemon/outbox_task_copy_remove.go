@@ -16,7 +16,7 @@ import (
 
 // removeTaskCopy removes the working copy of a task that a later version of the plan of the row's
 // issue removed (record.TaskCopyRemove): the jj workspace on the task's branch beside the issue's
-// own working copy on the daemon's host (workspace.TaskLocation), and nothing else. Four fences
+// own working copy on the daemon's host (workspace.TaskLocation), and nothing else. Three fences
 // come first.
 //
 // A runtime that provisions each claim's workspace in its pod made the copy on the issue's pod
@@ -27,15 +27,13 @@ import (
 // works in that copy: a generation gives a name to one task, but a later generation gives the
 // names of an earlier one again, so a late row finishes without acting.
 //
-// The process of the removed task's step may still work in the copy: the row waits while a
-// step_stop row queued before it, the stop of that step (workflow's stopTask), is still in the
-// outbox (record.Store.StepStopQueued), since a lifecycle row that backs off holds none of its
-// issue's later rows back. It waits too while a claim of the issue that is not retired holds a
-// pending delivery on the branch (supervise.Delivery.Branch): its turn works in the copy, and its
-// task's `legion working-copy` line makes the copy again where it is gone. The claims of the issue are told
-// from the claim each machine last published (supervise.Machine.Published), as claimsOfIssueWhere
-// tells them, so a decision another issue's claim has in flight holds no removal; only theirs is
-// read whole (supervise.Machine.Claim), which waits out a decision of its own in flight.
+// A claim of the issue that is not retired may still work in the copy: the row waits while one
+// holds a pending delivery on the branch (supervise.Delivery.Branch), since its turn works in the
+// copy, and its task's `legion working-copy` line makes the copy again where it is gone. The
+// claims of the issue are told from the claim each machine last published
+// (supervise.Machine.Published), as claimsOfIssueWhere tells them, so a decision another issue's
+// claim has in flight holds no removal; only theirs is read whole (supervise.Machine.Claim), which
+// waits out a decision of its own in flight.
 //
 // The removal takes the issue's turn, then the clone's store lock, which a role's `legion
 // working-copy` takes across processes while it makes a task's working copy (workspace.CloneLock), as removeWorkspace
@@ -54,13 +52,9 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 		return err
 	}
 	var stored *record.StoredPlan
-	var stopping bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if stored, err = r.records.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-			return err
-		}
-		stopping, err = r.records.StepStopQueued(ctx, tx, issue.Key, row.ID)
+		stored, err = r.records.Plan(ctx, tx, issue.Key, issue.Generation)
 		return err
 	}); err != nil {
 		return fmt.Errorf("read the plan of %s for the removal of task %s's working copy: %w", issue.Key, payload.Task, err)
@@ -77,9 +71,6 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 				"issue", issue.Key, "task", payload.Task, "branch", payload.Branch, "holder", holder, "generation", issue.Generation)
 			return nil
 		}
-	}
-	if stopping {
-		return wait.Errorf("the removal of task %s's working copy of %s waits for the stop of the step a stopped task ran, which is still queued", payload.Task, issue.Key)
 	}
 	for _, machine := range r.supervisor.supervised() {
 		if machine.Published().Issue != issue.Key {

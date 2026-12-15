@@ -14,9 +14,9 @@ import (
 // the project's default steps: the group the refusals below name.
 var inPlanningB = record.Assignment{Experiment: "planning", Unit: "issue", Variant: "b", Mode: "random", Plan: "default"}
 
-// The refusals of register_plan and stop_task that the workflow answers, each with its exact
-// words: the route and the workflow name them through these constructors, so an owner reads the
-// same text whichever of the two refused, and a change of a word is a change of this test.
+// The refusals of register_plan that the workflow answers, each with its exact words: the route
+// and the workflow name them through these constructors, so an owner reads the same text whichever
+// of the two refused, and a change of a word is a change of this test.
 func TestThePlanRefusalsSayWhy(t *testing.T) {
 	t.Parallel()
 	accepting := func(starts int64) record.StepEntry {
@@ -45,20 +45,9 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 			Message: "the plan in force of LEGION-208 is version 3, and Legion takes only a later version: version 2 changed nothing."}},
 		{"a version of another document", PlanDocumentChanged("LEGION-208", "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80"), Refusal{Status: http.StatusConflict,
 			Code: "PLAN_DOCUMENT_CHANGED", Message: "the plan in force of LEGION-208 is document 6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80; give a later version of that document."}},
-		{"a task the plan does not hold", TaskNotFound("LEGION-208", "b", []string{"a"}), Refusal{Status: http.StatusNotFound, Code: "TASK_NOT_FOUND",
-			Message: "the plan Legion runs for LEGION-208 has no task b; its tasks are a. This stop changed nothing."}},
-		{"a task of an issue with no plan rows", TaskNotFound("LEGION-208", "a", nil), Refusal{Status: http.StatusNotFound, Code: "TASK_NOT_FOUND",
-			Message: "LEGION-208 has no plan of tasks in Legion's record, so it has no task a. This stop changed nothing."}},
-		{"a stop of a task that is done", FinishedTask("LEGION-208", "a", record.TaskDone, StopOfTask), Refusal{Status: http.StatusConflict, Code: "TASK_DONE",
-			Message: "task a of LEGION-208 is done, so nothing of it is left to stop. This stop changed nothing."}},
-		{"a stop of a task that left the workflow with its issue", FinishedTask("LEGION-208", "a", record.TaskLeft, StopOfTask), Refusal{Status: http.StatusConflict, Code: "TASK_DONE",
-			Message: "task a of LEGION-208 left the workflow with its issue before it was done, so nothing of it is left to stop. This stop changed nothing."}},
-		{"a task of a root that waits on a person before its first step", TaskAwaitsPerson("LEGION-208", "a"), Refusal{Status: http.StatusConflict, Code: "TASK_AWAITING_PERSON",
-			Message: "LEGION-208 waits on a person before its first step, and Legion cannot stop task a there. To change the task, give a later version of the plan with register_plan; " +
-				"to stop it, call stop_task again once the person has answered. This stop changed nothing."}},
-		{"a version that changes a task that is done", FinishedTask("LEGION-208", "a", record.TaskDone, ChangeOfTask), Refusal{Status: http.StatusConflict, Code: "TASK_DONE",
+		{"a version that changes a task that is done", FinishedTask("LEGION-208", "a", record.TaskDone), Refusal{Status: http.StatusConflict, Code: "TASK_DONE",
 			Message: "task a of LEGION-208 is done, so nothing of it is left to change. This plan changed nothing."}},
-		{"a version that changes a task that left the workflow", FinishedTask("LEGION-208", "a", record.TaskLeft, ChangeOfTask), Refusal{Status: http.StatusConflict, Code: "TASK_DONE",
+		{"a version that changes a task that left the workflow", FinishedTask("LEGION-208", "a", record.TaskLeft), Refusal{Status: http.StatusConflict, Code: "TASK_DONE",
 			Message: "task a of LEGION-208 left the workflow with its issue before it was done, so nothing of it is left to change. This plan changed nothing."}},
 		{"an issue that started before Legion took plans", PlanRefused([]plan.Refusal{StartedBeforePlans("LEGION-208")}), Refusal{Status: http.StatusConflict,
 			Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: LEGION-208 started its work before Legion took plans, " +
@@ -76,13 +65,8 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 			Code: "PLAN_NOT_TAKEN", Message: "LEGION-208 is in the variant b of the experiment planning, whose issues run the project's default steps. " +
 				"Legion takes no plan from its owner for this issue, only a version that changes nothing but the text of its running task default. " +
 				"This plan changed nothing."}},
-		{"a stop of a task of an issue whose group runs the default steps", TaskNotStopped("LEGION-208", inPlanningB), Refusal{Status: http.StatusConflict,
-			Code: "PLAN_NOT_TAKEN", Message: "LEGION-208 is in the variant b of the experiment planning, whose issues run the project's default steps. " +
-				"Legion takes no stop of its tasks from its owner. This stop changed nothing."}},
-		{"a stop asked at a generation the issue has left", TaskStaleGeneration("LEGION-208", 1, 2), Refusal{Status: http.StatusConflict, Code: "TASK_STALE_GENERATION",
-			Message: "the stop was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Ask for the stop again if the task of this run must stop. This stop changed nothing."}},
-		{"a request of an architect that is no architect of the issue's tree now", IssueOutsideTree("LEGION-209", "legion-legion-legion-210-architect", "stop_task"), Refusal{Status: http.StatusForbidden,
-			Code: "ISSUE_OUTSIDE_TREE", Message: "LEGION-209 is outside the architect tree now: legion-legion-legion-210-architect is no architect of its tree, so stop_task changed nothing."}},
+		{"a request of an architect that is no architect of the issue's tree now", IssueOutsideTree("LEGION-209", "legion-legion-legion-210-architect", "register_plan"), Refusal{Status: http.StatusForbidden,
+			Code: "ISSUE_OUTSIDE_TREE", Message: "LEGION-209 is outside the architect tree now: legion-legion-legion-210-architect is no architect of its tree, so register_plan changed nothing."}},
 		{"a request of an architect that is not above the issue now", IssueNotOwned("sign_off", "LEGION-211", "legion-legion-legion-209-architect"), Refusal{Status: http.StatusForbidden,
 			Code: "ISSUE_NOT_OWNED", Message: "sign_off of LEGION-211 belongs to its own architect or one above it in the tree, and legion-legion-legion-209-architect is neither now, so sign_off changed nothing."}},
 		{"a sign-off asked at a generation the issue has left", SignOff{Issue: "LEGION-208", Generation: 1}.StaleGeneration(2), Refusal{Status: http.StatusConflict, Code: "SIGNOFF_STALE_GENERATION",
@@ -104,13 +88,11 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 			}
 		})
 	}
-	// A task that is neither done nor left has its work still before it, so no act on it is
-	// refused TASK_DONE.
-	for _, state := range []record.TaskState{record.TaskWaiting, record.TaskRunning, record.TaskStopped} {
-		for _, act := range []TaskAct{ChangeOfTask, StopOfTask} {
-			if got := FinishedTask("LEGION-208", "a", state, act); got != nil {
-				t.Fatalf("FinishedTask of a task %s = %+v, want no refusal", state, got)
-			}
+	// A task that is neither done nor left has its work still before it, so no version that
+	// changes it is refused TASK_DONE.
+	for _, state := range []record.TaskState{record.TaskWaiting, record.TaskRunning, record.TaskHeld, record.TaskPassed} {
+		if got := FinishedTask("LEGION-208", "a", state); got != nil {
+			t.Fatalf("FinishedTask of a task %s = %+v, want no refusal", state, got)
 		}
 	}
 	// Only a refused plan carries reasons: every other refusal is a code and a sentence, which is

@@ -2727,15 +2727,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		payload.CatchUp, payload.Reason = &delivered, recomposed.reason
 		withheld = recomposed.withheld
 	}
-	// The architect whose stop_task stopped the task is answered by its own call, so a
-	// task-stopped notice that names it finishes here, and the one the issue's notices reach is
-	// told only when that is another claim (record.Notice.StoppedBy). Published keeps the field,
-	// so a re-held copy is judged the same way.
-	if payload.StoppedBy == architect {
-		r.log.Info("outbox notice finished without publishing: its architect stopped the task itself",
-			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
-		return nil
-	}
 	// An owner-step names the run of the acceptance it tells (record.Notice.OwnerStep), and a run
 	// that ended, or an issue that a hold or a move took off its acceptance, makes it stale: it
 	// finishes undelivered with one line, before it wakes anyone (ownerStepRuns). The Reason of one
@@ -4076,34 +4067,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					"issue", issue.Key, "status", issue.Status, "role", payload.Role)
 				return nil
 			}
-			// The role of a stopped task's step starts again only when its task does
-			// (workflow.StoppedTaskRole): the start a later version of the plan queues for it comes
-			// with the task running again. Every other start of that role while its task stands
-			// stopped — a promotion's start of a member's roles after a hand-over or a re-admission,
-			// a wake — finishes here, the one place every start row of a role runs, above
-			// StartedBy, so it records no start and the claim stays where the stop left it. The plan
-			// rows are read only where they can answer a stop: the task the start names runs no
-			// step, or a start that names none is of an issue whose tasks are each stopped, done or
-			// left.
-			mayStop := issue.TasksStopped
-			if payload.PlanTask != "" {
-				mayStop = !slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool { return step.Task == payload.PlanTask })
-			}
-			if mayStop {
-				var stopped claim.Role
-				if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-					var err error
-					stopped, err = workflow.StoppedTaskRole(ctx, r.records, tx, issue, payload.PlanTask)
-					return err
-				}); err != nil {
-					return fmt.Errorf("read the stopped task of %s for outbox row %d: %w", issue.Key, row.ID, err)
-				}
-				if stopped == payload.Role {
-					r.log.Info("outbox start of the role of a stopped task's step; finished without acting", "row", row.ID,
-						"issue", issue.Key, "role", payload.Role, "task", payload.PlanTask, "phase", issue.Phase)
-					return nil
-				}
-			}
 			// A tree that lingers has left the workflow, and linger holds each member where it
 			// stood: a start that reaches its claim after the close (queued before it and backing
 			// off) finishes without acting and records no start, so the close's suspend still
@@ -4660,11 +4623,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		return nil
-	case "suspend", "step_stop":
-		// A step stop is a suspend of the process of the step a stopped task ran (workflow's
-		// stopTask): the same fence, the same source (the daemon), so the session stays, and the
-		// step's pending task retires with its phase. It is an op of its own only so
-		// the open-issue invariant can tell it from the stop of an issue the workflow takes out.
+	case "suspend":
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)
 		}

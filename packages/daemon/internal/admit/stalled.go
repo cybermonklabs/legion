@@ -521,14 +521,12 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // the stall itself (at_work). None of them is the daemon holding work it means to start, which
 // is what a wait by design is.
 //
-// The two states of an owner's plan do not silence either: a parent held before its retro for
-// the issues beneath it (children_before_retro) and an issue whose tasks are each stopped, done or
-// left (tasks_stopped). A held parent has had its start and stands in held, which
+// A hold of an owner's plan does not silence either: a parent held before its retro for the
+// issues beneath it (children_before_retro) has had its start and stands in held, which
 // lineHolds.waitsByDesign reads as stopped before it reads any word, so its row here is never what
 // decides, and false says the same as that rule; it is then judged as a parent that waits in
-// accepting for its children is judged, and each issue beneath it by its own word. An issue whose
-// tasks are each stopped has had its start too, and waits for its owner's later version of the
-// plan, which is the tree's own work, so a quiet tree of it is told (TestAHoldOfAPlanIsNoWaitByDesign).
+// accepting for its children is judged, and each issue beneath it by its own word
+// (TestAHoldOfAPlanIsNoWaitByDesign).
 //
 // A word with no row here fails admit's TestTheMeasureAnswersEveryHeldReason, which reads the
 // words from the record package's own source: a word added to the vocabulary and left out of
@@ -546,7 +544,6 @@ var silencedTree = map[record.HeldReason]bool{
 	record.HeldAwaitingChildren:    true,
 	record.HeldAcceptedAncestor:    false,
 	record.HeldChildrenBeforeRetro: false,
-	record.HeldTasksStopped:        false,
 	record.HeldCloseWaits:          true,
 	record.HeldAtWork:              false,
 	record.HeldUnclassified:        false,
@@ -961,10 +958,7 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 // steps are read at the phase it was held from (record.RunningOf). It ends by telling the
 // controller to read the tree and decide. An issue standing at admitted runs no step
 // (record.RunningOf), so it is told as a phase no role works, and an issue standing at accepting
-// names the architect, whose step the owner's acceptance is. A stopped task's step is no running
-// step and no role has its turn: a member whose tasks are each stopped, done or left
-// (record.Issue.TasksStopped) says so, and that its owner's later version of the plan starts them
-// again.
+// names the architect, whose step the owner's acceptance is.
 //
 // The membership is the measure's own and is read from the one predicate, so the notice names
 // exactly the issues whose stillness was measured: a root, whatever its own status says, and
@@ -989,9 +983,6 @@ func stalledTreeReason(root string, measure record.TreeQuiet, members []record.I
 			if !slices.Contains(roles, step.Role) {
 				roles = append(roles, step.Role)
 			}
-		}
-		if member.TasksStopped {
-			reason.WriteString("Its tasks are stopped, and its owner's later version of the plan starts them again. ")
 		}
 		if len(roles) == 0 {
 			reason.WriteString("No role works this phase. ")

@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  `LegionTaskStopRequest` is gone: `POST /legion/v1/tasks/stop` (`stop_task`) is a removed route that answers `410 ROUTE_REMOVED` (daemon API contract entry `20261215172907`, `stop-task-removed`), and the fixture of its answer, `task-stop.json`, goes with it. A task view no longer reads `stoppedReason`. To stop an issue's work, move the issue to backlog or take its Legion label off. The `holdReason` enumeration still admits `task-stopped`, and `LEGION_HELD_REASONS` still names `task_stopped`, because the daemon's rows of those fields record every value a reader from contract 219 on admits; no daemon serves either.
+time: 2026-12-15T17:52:02Z
+custom:
+    Issue: INFRA-3570

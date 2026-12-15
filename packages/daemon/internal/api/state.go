@@ -743,10 +743,9 @@ type Admission struct {
 	// issue key. It is the other half of the three lists above — a reader that has `active`,
 	// `waiting` and this one has every issue of the workflow and what each is doing — so the
 	// list names no issue `active` or `waiting` names. `heldBy` is absent where no issue holds
-	// the one that waits: a root whose Legion label is off, an issue whose tasks are each stopped,
-	// done or left (`tasks_stopped`), an issue none of the other words is true of, or an issue in
-	// accepting, retro or merging under `at_work`, which no other issue holds (record.HeldAtWork
-	// says which issues read it).
+	// the one that waits: a root whose Legion label is off, an issue none of the other words is
+	// true of, or an issue in accepting, retro or merging under `at_work`, which no other issue
+	// holds (record.HeldAtWork says which issues read it).
 	// Never null; empty when every issue of the workflow runs or waits in the line.
 	Held []HeldIssue `json:"held,omitzero"`
 	// Rank is the last decision read from Dispatch and why it cannot be used, if it cannot.
@@ -1221,7 +1220,7 @@ type Issue struct {
 // work of each task's entry to its own claim (admit's phaseWorkersOf), so a reader tells each
 // task's worker holding its work from one the daemon has still to reach. All three are absent for
 // a task that is not among the issue's running steps (record.RunningOf): one not started, waiting,
-// passed, done, left or stopped, and one whose step still waits (its agent, its join); for a held
+// passed, done or left, and one whose step still waits (its agent, its join); for a held
 // task; and for every task of a held issue, where no work is sent. PhaseEntryRole is present on
 // each other running task, with either number absent where it is 0, as api.Issue's are; a caller
 // below that contract is served the tasks without the three (withoutPhaseEntryRole).
@@ -1240,7 +1239,6 @@ type TaskView struct {
 	GivenEntry     int64            `json:"givenEntry,omitempty"`
 	PhaseEntryRole claim.Role       `json:"phaseEntryRole,omitempty"`
 	HoldReason     string           `json:"holdReason,omitempty"`
-	StoppedReason  string           `json:"stoppedReason,omitempty"`
 	Wait           string           `json:"wait,omitempty"`
 	WaitsFor       *AgentStepView   `json:"waitsFor,omitempty"`
 	PullRequest    *PullRequestView `json:"pullRequest,omitempty"`

@@ -117,17 +117,20 @@ func (r *ownerStepsRig) launchedInOrder(steps []claim.Role) error {
 	return nil
 }
 
-// A step that reads the implementer's pull request waits for an implementer step before it:
-// register_plan of `tester implementer` is refused (testerFirstRefused). register_plan of
-// `implementer planner` answers 200, and the issue walks it: no planner starts while the
-// implementer works, GitHub lists the pull request from the implementer's completion on, the
-// planner starts after that completion with the pull request recorded open, and its pass moves the
-// issue to merging with the retro beside the merge; the retro and the merge end the walk at done.
+// A step that reads the implementer's pull request waits for an implementer step before it, and a
+// step before the implementer is no refusal: register_plan of `tester implementer` answers 200 on
+// a first issue (testerFirstTaken), whose tester takes its own work again on a fail. On a second
+// issue, register_plan of `implementer planner` answers 200, and the issue walks it: no planner
+// starts while the implementer works, GitHub lists the pull request from the implementer's
+// completion on, the planner starts after that completion with the pull request recorded open, and
+// its pass moves the issue to merging with the retro beside the merge; the retro and the merge end
+// the walk at done.
 func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 	t.Parallel()
-	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
-	r.testerFirstRefused()
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
+	r.testerFirstTaken()
 
+	r.on(r.issues[1].key)
 	r.givePlan("implementer", "planner")
 	r.openGate(phase.Implementing)
 	implementer := r.worker(claim.RoleImplementer)
@@ -150,29 +153,26 @@ func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 	r.merge()
 }
 
-// testerFirstReason is the one reason register_plan gives the plan `tester implementer`: its
-// first step reads the pull request of an implementer no step before it names.
-const testerFirstReason = "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."
-
-// testerFirstRefused is the architect of the walk's issue giving the plan `tester implementer`
-// (register_plan): it answers 409 PLAN_REFUSED with the one reason testerFirstReason for task a,
-// and the issue holds no plan rows. It answers the refusal's body.
-func (r *ownerStepsRig) testerFirstRefused() string {
+// testerFirstTaken is the architect of the walk's issue giving the plan `tester implementer`
+// (register_plan): it answers 200 with version 1 and one task a naming tester then implementer,
+// and the issue holds the plan's rows. It answers the answer's body.
+func (r *ownerStepsRig) testerFirstTaken() string {
 	t := r.t
 	t.Helper()
-	status, body := r.registerPlan(r.document("tester-first.md", planOf("tester", "implementer")), 1)
-	var refusal api.PlanRefusal
-	if status == http.StatusConflict {
-		if err := json.Unmarshal([]byte(body), &refusal); err != nil {
-			t.Fatalf("decode the refusal of register_plan %q: %v", body, err)
+	steps := []string{"tester", "implementer"}
+	status, body := r.registerPlan(r.document("tester-first.md", planOf(steps...)), 1)
+	var answer api.PlanRegisterResponse
+	if status == http.StatusOK {
+		if err := json.Unmarshal([]byte(body), &answer); err != nil {
+			t.Fatalf("decode the answer of register_plan %q: %v", body, err)
 		}
 	}
-	want := []api.PlanReason{{Task: "a", Reason: testerFirstReason}}
-	if status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" || !slices.Equal(refusal.Reasons, want) {
-		t.Fatalf("register_plan of the plan `tester implementer` = %d %s, want 409 PLAN_REFUSED with the one reason %+v", status, body, want)
+	if status != http.StatusOK || answer.Plan.Version != 1 || len(answer.Plan.Tasks) != 1 || answer.Plan.Tasks[0].ID != "a" ||
+		!slices.Equal(answer.Plan.Tasks[0].Steps, steps) {
+		t.Fatalf("register_plan of the plan `tester implementer` = %d %s, want 200 with version 1 and one task a naming %v", status, body, steps)
 	}
-	if rows := r.planRows(); rows != 0 {
-		t.Fatalf("the refused plan left %d plan rows on %s, want none", rows, r.key)
+	if rows := r.planRows(); rows == 0 {
+		t.Fatalf("the taken plan left no plan rows on %s, want its rows", r.key)
 	}
 	return body
 }

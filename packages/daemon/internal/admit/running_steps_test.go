@@ -52,10 +52,10 @@ func promoteMembers(t *testing.T, pool *pgxpool.Pool, admission *Admission, root
 
 // putThreeTasks writes key's plan at generation 1 of three tasks, each with the steps `implementer
 // reviewer tester` of agents of its own: a running at the implementer's step 1, b running at the
-// reviewer's step 2, and c stopped at the tester's step 3, so the store reads the implementer's and
-// the reviewer's steps as running and the tester's as no running step (a stopped task's step is
-// none). A test writes it before key's seed (seedPut), which leaves a plan the test wrote first as
-// it stands and writes no runs for a plan of several tasks.
+// reviewer's step 2, and c done at the tester's step 3, its last, so the store reads the
+// implementer's and the reviewer's steps as running and the tester's as no running step (a done
+// task runs none). A test writes it before key's seed (seedPut), which leaves a plan the test wrote
+// first as it stands and writes no runs for a plan of several tasks.
 func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -73,8 +73,12 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 		var tasks []record.PlanTask
 		var steps []record.PlanStep
 		for i, task := range []string{"a", "b", "c"} {
+			state := record.TaskRunning
+			if task == "c" {
+				state = record.TaskDone
+			}
 			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
-				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}})
+				State: state, Place: record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}})
 			for position, role := range []string{"implementer", "reviewer", "tester"} {
 				steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: task, Position: position + 1, Role: role,
 					Type: plan.BuiltinRoles()[role].Type, Agent: claim.Agent(role + "-" + task)})
@@ -83,16 +87,13 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", key, err)
 		}
-		if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"), "the owner stopped it"); err != nil {
-			t.Fatalf("stop task c of %s: %v", key, err)
-		}
 	})
 }
 
 // A promotion brings back the worker of each running step of a member (workflow.OpenStepWorkers,
 // over readSteps' plan, report rows and open runs): a member with task a at the implementer's
 // step and task b at the reviewer's, read as the store reads it, has the implementer and the
-// reviewer as owners while it stands in implementing, and task c stopped at the tester's step adds
+// reviewer as owners while it stands in implementing, and task c done at the tester's step adds
 // none. A member on the task default standing in testing, which its seed writes as its first step
 // writes it (seedPut), has its tester, as before; one held from a phase has none, since a held step
 // takes no work; and one at accepting has none, since that step is the architect's own.
@@ -192,10 +193,9 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 }
 
 // promoteMemberOfTasks seeds LEGION-306 as a member of the running rmRoot's tree standing at at
-// with hold, or, where stopped, with the one task of its plan stopped at the place of at
-// (seedStopped), after put writes its plan; gives each of roles a suspended claim; and promotes
-// the tree's members.
-func promoteMemberOfTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, hold *record.Hold, stopped bool,
+// with hold, after put writes its plan; gives each of roles a suspended claim; and promotes the
+// tree's members.
+func promoteMemberOfTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, hold *record.Hold,
 	put func(*testing.T, *pgxpool.Pool, string), roles ...claim.Role,
 ) string {
 	t.Helper()
@@ -214,11 +214,7 @@ func promoteMemberOfTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, hold
 	seeded := record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: member, Tree: rmRoot, Parent: &parent, Phase: at, Hold: hold, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", Rank: "B6", LastDispatchSeq: 1}
-	if stopped {
-		seedStopped(t, pool, seeded, at)
-	} else {
-		putIssue(t, pool, seeded)
-	}
+	putIssue(t, pool, seeded)
 	current := issue(t, pool, member)
 	tokens := make(map[claim.Role][]claim.Token)
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -315,7 +311,7 @@ func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
 func TestAPromotionStartsTheCheckerOfOneTaskBesideTheImplementerOfAnother(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	member := promoteMemberOfTasks(t, pool, phase.Implementing, nil, false, putCheckerBesideImplementer, claim.RoleImplementer, checker)
+	member := promoteMemberOfTasks(t, pool, phase.Implementing, nil, putCheckerBesideImplementer, claim.RoleImplementer, checker)
 	got, runs := enteredRoles(t, pool, member)
 	if want := []string{string(checker), string(claim.RoleImplementer)}; !slices.Equal(got, want) {
 		t.Fatalf("the promotion of %s raised the entries of %v (runs %+v, starts %+v), want %v: the checker of b's step beside a's implementer",

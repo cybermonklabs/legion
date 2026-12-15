@@ -213,14 +213,13 @@ func deploymentWith(name string, typ plan.Type) plan.Deployment {
 
 // register_plan judges a plan against the deployment the server is given (Options.Deployment):
 // with checker in it, `implementer checker` is taken; without it, the plan is refused naming
-// checker; and `reviewer implementer` is refused with the reason of a step that reads a pull
-// request before the implementer, whatever the deployment. A server given no deployment judges
-// against Legion's own roles alone, and answers as a server given them does: checker refused,
-// `reviewer implementer` refused, `implementer reviewer` taken. A role of the deployment of the
-// type implementation after the implementer is refused, since Legion's retro is done by the
-// implementer.
+// checker; and `reviewer implementer` is taken whatever the deployment, since a step that fails
+// with no step of the type implementation before it runs again itself. A server given no
+// deployment judges against Legion's own roles alone, and answers as a server given them does:
+// checker refused, `reviewer implementer` and `implementer reviewer` taken. A role of the
+// deployment of the type implementation after the implementer is refused, since Legion's retro
+// is done by the implementer.
 func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
-	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."}
 	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}
 	checker := deploymentWith("checker", plan.TypeTesting)
 	for _, tc := range []struct {
@@ -231,9 +230,9 @@ func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 	}{
 		{"checker in the deployment", checker, "implementer checker", nil},
 		{"checker not in the deployment", plan.Deployment{Roles: plan.BuiltinRoles()}, "implementer checker", []PlanReason{checkerUndefined}},
-		{"a review before the implementer", checker, "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
+		{"a review before the implementer", checker, "reviewer implementer", nil},
 		{"checker with no deployment given", plan.Deployment{}, "implementer checker", []PlanReason{checkerUndefined}},
-		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
+		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer", nil},
 		{"implementer reviewer with no deployment given", plan.Deployment{}, "implementer reviewer", nil},
 		{"a coder after the implementer", deploymentWith("coder", plan.TypeImplementation), "implementer coder",
 			[]PlanReason{{Task: "a", Reason: "task a names coder at step 2, a step of the type implementation after the step implementer at step 1, and Legion's retro is done by the implementer in this release. This release of Legion does not carry it out yet."}}},
@@ -1112,7 +1111,7 @@ func seedMember(t *testing.T, h *harness, key, tree string) {
 // at the issue's first step. A sub-architect, the architect of LEGION-211, gives a plan for
 // LEGION-209 while LEGION-211 stands in the tree LEGION-208. Once LEGION-211 stands in a tree of
 // its own it is no architect of that tree, whatever tree its claim was registered in:
-// register_plan and stop_task both refuse it, and the root's architect is still taken.
+// register_plan refuses it, and the root's architect is still taken.
 func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
 	h, facts, statuses := planHarness(t)
 	seedMember(t, h, "LEGION-209", "LEGION-208")
@@ -1129,8 +1128,6 @@ func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
 	seedIssueAt(t, h, "LEGION-211", phase.Admitted)
 	refusedSaying(t, registerPlan(h, sub.grant(t), "LEGION-209", childDoc, 2), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
 		"issue is outside the architect tree")
-	refusedSaying(t, stopTask(h, sub.grant(t), "LEGION-209", "a"), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
-		"issue is outside the architect tree")
 	if recorder := registerPlan(h, root.grant(t), "LEGION-209", childDoc, 3); recorder.Code != http.StatusOK {
 		t.Fatalf("the root's architect's plan = %d %s, want 200", recorder.Code, recorder.Body)
 	}
@@ -1144,42 +1141,33 @@ func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
 	}
 }
 
-func stopTask(h *harness, grant, issue, task string) *httptest.ResponseRecorder {
-	return h.request(http.MethodPost, "/legion/v1/tasks/stop", map[string]any{"grantId": grant, "issue": issue, "task": task}, nil)
-}
-
-// stop_task is the owner's stop of one task of a recorded issue: the architect of the
-// issue's tree asks for it, and the route records the one fact the workflow stops the task by
-// (intake.TaskStopped), each request its own, so a task stopped, started again by a later version
-// and stopped once more is stopped twice. Whether the plan holds the task and whether it is done
-// is the workflow's to answer, in the words the route writes as they came.
-func TestStopTaskRecordsTheOwnersStop(t *testing.T) {
+// An older plugin's stop_task still posts its grant, an issue and a task to the stop route.
+// Legion stops no single task of a plan, so the route stays only to refuse the call: 410
+// ROUTE_REMOVED with what to do instead, which the older tool shows its agent. It reads no body,
+// so a call with no body or with one that does not decode gets the same answer; it records no
+// fact; and RemovedRoutes declares the route removed.
+func TestTheStopTaskRouteAnswersRouteRemoved(t *testing.T) {
+	const reason = "This route is removed: Legion stops no single task of a plan. " +
+		"To stop an issue's work, move the issue to backlog in Dispatch or take its Legion label off."
 	h, facts, _ := planHarness(t)
-	seedIssueAt(t, h, "LEGION-500", phase.Implementing)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-
-	refused(t, stopTask(h, worker.grant(t), "LEGION-208", "a"), http.StatusForbidden, "ARCHITECT_REQUIRED")
-	refusedSaying(t, stopTask(h, architect.grant(t), "LEGION-208", " "), http.StatusBadRequest, "MISSING_FIELD", "task is required")
-	refusedSaying(t, stopTask(h, architect.grant(t), "LEGION-404", "a"), http.StatusNotFound, "ISSUE_NOT_FOUND", "issue is not recorded")
-	refusedSaying(t, stopTask(h, architect.grant(t), "LEGION-500", "a"), http.StatusForbidden, "ISSUE_OUTSIDE_TREE", "issue is outside the architect tree")
+	for _, tc := range []struct {
+		name string
+		body any
+	}{
+		{"an older plugin's stop", map[string]string{"grantId": architect.grant(t), "issue": "LEGION-208", "task": "a"}},
+		{"no body", nil},
+		{"a body that does not decode", "{"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refusedSaying(t, h.request(http.MethodPost, "/legion/v1/tasks/stop", tc.body, nil), http.StatusGone, "ROUTE_REMOVED", reason)
+		})
+	}
 	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("refused stops recorded %#v, want nothing", got)
+		t.Fatalf("the refused stops recorded %#v, want nothing", got)
 	}
-	for range 2 {
-		if stopped := stopTask(h, architect.grant(t), "LEGION-208", "a"); stopped.Code != http.StatusOK || strings.TrimSpace(stopped.Body.String()) != `{}` {
-			t.Fatalf("stop task a = %d %s, want 200 {}", stopped.Code, stopped.Body)
-		}
-	}
-	// The fact carries the generation the route read, which the workflow judges again.
-	stop := intake.TaskStopped{Issue: "LEGION-208", Task: "a", By: architect.token, Generation: 1}
-	if got, want := facts.recorded(), []intake.Fact{stop, stop}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("facts = %#v, want %#v: each stop its own fact", got, want)
-	}
-
-	for _, refusal := range []*intake.Refusal{intake.TaskNotFound("LEGION-208", "b", []string{"a"}), intake.FinishedTask("LEGION-208", "a", record.TaskDone, intake.StopOfTask)} {
-		facts.refusal = refusal
-		refusedSaying(t, stopTask(h, architect.grant(t), "LEGION-208", "a"), refusal.Status, refusal.Code, refusal.Message)
+	if _, removed := RemovedRoutes()["POST /legion/v1/tasks/stop"]; !removed {
+		t.Error("RemovedRoutes holds no POST /legion/v1/tasks/stop")
 	}
 }
 
@@ -1198,9 +1186,11 @@ func ownerKeyedSteps(role string, typ plan.Type) string {
 // for each family the release refuses (plan.Supported), (a) a key owner on a role but acceptance,
 // one row for each role plan.BuiltinRoles lists but acceptance, built from the roles themselves so
 // that a new role gets its row (ownerKeyedSteps), (b1) acceptance with no key, (b2) acceptance with
-// another key, (c) no step implementer, (d) a review step before any implementer and (f) an
-// acceptance with no step before it. Its family (a) rows are built from Legion's own roles
-// (plan.BuiltinRoles), so none names a role of the deployment or a role a plan defines.
+// another key, (c) no step implementer and (d) an acceptance with no step before it. Its family (a)
+// rows are built from Legion's own roles (plan.BuiltinRoles), so none names a role of the
+// deployment or a role a plan defines. A review step before any implementer is no such family: a
+// step that fails with no step of the type implementation before it runs again itself, and
+// TestRegisterPlanTakesARoleTheDeploymentDefines holds that such a plan is taken.
 //
 // The control: the causes of these families deleted from plan.stepReasons, on a scratch copy, make
 // each registration taken.
@@ -1224,7 +1214,6 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 		family{name: "acceptance with no key", steps: "implementer reviewer acceptance"},
 		family{name: "acceptance with another key", steps: "implementer reviewer acceptance:x"},
 		family{name: "no step implementer", steps: "tester"},
-		family{name: "a review step before any implementer", steps: "reviewer implementer"},
 		family{name: "an acceptance with no step before it", steps: "acceptance"},
 	)
 	for i, family := range families {

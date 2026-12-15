@@ -57,15 +57,6 @@ func planHeld(key, tree string, parent *string, from phase.Phase, reason HoldRea
 	return issue
 }
 
-// planStopped is the record of key whose tasks are each stopped, done or left, standing at stands,
-// the phase of its stopped task's place, with no hold: a stop is a state of its task.
-func planStopped(key, tree string, parent *string, stands phase.Phase) Issue {
-	issue := linePartIssue(key, tree, "needs_review", stands, key)
-	issue.Parent = parent
-	issue.TasksStopped = true
-	return issue
-}
-
 // planChild is the record of key beneath parent in tree, standing in stands at status.
 func planChild(key, tree, parent, status string, stands phase.Phase) Issue {
 	issue := linePartIssue(key, tree, status, stands, key)
@@ -73,17 +64,15 @@ func planChild(key, tree, parent, status string, stands phase.Phase) Issue {
 	return issue
 }
 
-// The two states of an owner's plan each read a word of their own in the held list, in place of
-// unclassified, which C2 calls a gap in the words (HeldUnclassified). A parent held before its
-// retro for the issues beneath it (HoldForChildren) reads children_before_retro and names each of
-// them whose work has still to happen (WorkBeneath, over the chain the pass walks, so a grandchild
-// under a child already done is named and an issue beside the parent is not). An issue whose
-// tasks are each stopped, done or left (Issue.TasksStopped) reads tasks_stopped wherever its
-// stopped task stands, a phase whose running task keeps a slot among them, and names nobody.
+// A hold of an owner's plan reads a word of its own in the held list, in place of unclassified,
+// which C2 calls a gap in the words (HeldUnclassified): a parent held before its retro for the
+// issues beneath it (HoldForChildren) reads children_before_retro and names each of them whose
+// work has still to happen (WorkBeneath, over the chain the pass walks, so a grandchild under a
+// child already done is named and an issue beside the parent is not).
 //
 // The controls read unclassified, as each reads it today: a hold of any other reason — a failed
 // claim, which is the only hold an issue with no plan rows has, and an escalation. A word above
-// the two that is true of the issue still answers first.
+// it that is true of the issue still answers first.
 func TestEachHoldOfAPlanReadsItsOwnHeldWord(t *testing.T) {
 	parked := linePartIssue("LEGION-73", "LEGION-73", "backlog", phase.Admitted, "LEGION-73")
 	doneChild := planChild("LEGION-42", "LEGION-40", "LEGION-41", DoneStatus, phase.Done)
@@ -98,11 +87,6 @@ func TestEachHoldOfAPlanReadsItsOwnHeldWord(t *testing.T) {
 		planHeld("LEGION-41", "LEGION-40", new("LEGION-40"), phase.Retro, HoldForChildren),
 		planChild("LEGION-43", "LEGION-40", "LEGION-42", "in_progress", phase.Implementing),
 		planChild("LEGION-44", "LEGION-40", "LEGION-40", "in_progress", phase.Implementing),
-		// Tasks stopped, where a running task keeps no slot and where one keeps a slot.
-		planStopped("LEGION-50", "LEGION-50", nil, phase.Accepting),
-		planStopped("LEGION-51", "LEGION-51", nil, phase.Retro),
-		planStopped("LEGION-52", "LEGION-52", nil, phase.Merging),
-		planStopped("LEGION-60", "LEGION-60", nil, phase.Testing),
 		// The controls.
 		planHeld("LEGION-61", "LEGION-61", nil, phase.Retro, HoldEscalated),
 		planHeld("LEGION-62", "LEGION-62", nil, phase.Retro, ""),
@@ -111,7 +95,7 @@ func TestEachHoldOfAPlanReadsItsOwnHeldWord(t *testing.T) {
 		planHeld("LEGION-70", "LEGION-70", nil, phase.Retro, HoldForChildren),
 		planChild("LEGION-71", "LEGION-70", "LEGION-70", "in_progress", phase.Implementing),
 		parked,
-		planStopped("LEGION-72", "LEGION-73", new("LEGION-73"), phase.Merging),
+		planHeld("LEGION-72", "LEGION-73", new("LEGION-73"), phase.Retro, HoldForChildren),
 		// Roots held before their retro with nothing beneath them in the workflow: one a root of
 		// another tree rests on, one an open Dispatch child holds, and one held by both, which
 		// names the resting root, the hold that comes first in R8's order.
@@ -119,8 +103,8 @@ func TestEachHoldOfAPlanReadsItsOwnHeldWord(t *testing.T) {
 		planHeld("LEGION-81", "LEGION-81", nil, phase.Retro, HoldForChildren),
 		planHeld("LEGION-82", "LEGION-82", nil, phase.Retro, HoldForChildren),
 	}
-	facts := planHoldFacts([]string{"LEGION-30", "LEGION-40", "LEGION-50", "LEGION-51", "LEGION-52",
-		"LEGION-60", "LEGION-61", "LEGION-62", "LEGION-63", "LEGION-70", "LEGION-73", "LEGION-80", "LEGION-81", "LEGION-82"}, doneChild)
+	facts := planHoldFacts([]string{"LEGION-30", "LEGION-40",
+		"LEGION-61", "LEGION-62", "LEGION-63", "LEGION-70", "LEGION-73", "LEGION-80", "LEGION-81", "LEGION-82"}, doneChild)
 	facts.Held = map[string][]string{"LEGION-70": {"LEGION-900"}}
 	facts = withRetroHolds(facts, issues, map[string]ChildWait{
 		"LEGION-81": {Parent: "LEGION-81", Open: []OpenChild{{Key: "LEGION-91", Status: "backlog"}}},
@@ -140,15 +124,11 @@ func TestEachHoldOfAPlanReadsItsOwnHeldWord(t *testing.T) {
 	}{
 		{"a root held before its retro names its child in the workflow", "LEGION-30", HeldChildrenBeforeRetro, []string{"LEGION-31"}},
 		{"a child held before its retro names the issue beneath its done child", "LEGION-41", HeldChildrenBeforeRetro, []string{"LEGION-43"}},
-		{"a task stopped in accepting", "LEGION-50", HeldTasksStopped, nil},
-		{"a task stopped in its retro", "LEGION-51", HeldTasksStopped, nil},
-		{"a task stopped in its merge", "LEGION-52", HeldTasksStopped, nil},
-		{"a task stopped in testing, where a running task keeps a slot", "LEGION-60", HeldTasksStopped, nil},
 		{"control: an escalated hold from retro", "LEGION-61", HeldUnclassified, nil},
 		{"control: a failed claim from retro, the hold of an issue with no plan rows", "LEGION-62", HeldUnclassified, nil},
 		{"control: a failed claim from implementing, the hold of an issue with no plan rows", "LEGION-63", HeldUnclassified, nil},
 		{"a Dispatch blocker answers before the hold for children", "LEGION-70", HeldDispatchBlocker, []string{"LEGION-900"}},
-		{"a parked tree answers before the stopped task", "LEGION-72", HeldTreeParked, []string{"LEGION-73"}},
+		{"a parked tree answers before the hold for children", "LEGION-72", HeldTreeParked, []string{"LEGION-73"}},
 		{"a root held before its retro names the root resting on it", "LEGION-80", HeldChildrenBeforeRetro, []string{"LEGION-90"}},
 		{"a root held before its retro names its open Dispatch child", "LEGION-81", HeldChildrenBeforeRetro, []string{"LEGION-91"}},
 		{"a resting root comes before an open Dispatch child", "LEGION-82", HeldChildrenBeforeRetro, []string{"LEGION-92"}},
@@ -179,17 +159,15 @@ func TestTheHeldListGivesEachHoldOfAPlanItsWord(t *testing.T) {
 		planHeld("LEGION-30", "LEGION-30", nil, phase.Retro, HoldForChildren),
 		planChild("LEGION-31", "LEGION-30", "LEGION-30", "in_progress", phase.Implementing),
 		planChild("LEGION-32", "LEGION-30", "LEGION-30", DoneStatus, phase.Done),
-		planStopped("LEGION-52", "LEGION-52", nil, phase.Merging),
 		planHeld("LEGION-62", "LEGION-62", nil, phase.Retro, ""),
 	}
-	facts := withRetroHolds(planHoldFacts([]string{"LEGION-30", "LEGION-52", "LEGION-62"}), issues, nil, nil)
+	facts := withRetroHolds(planHoldFacts([]string{"LEGION-30", "LEGION-62"}), issues, nil, nil)
 	slots := []Slot{{Issue: "LEGION-31", Index: 0, AdmittedAt: admitted}}
 
 	line, dropped := Waiting(issues, slots, facts)
 	got := HeldList(issues, slots, line, dropped, facts)
 	want := []HeldIssue{
 		{Issue: "LEGION-30", Reason: HeldChildrenBeforeRetro, HeldBy: []string{"LEGION-31"}},
-		{Issue: "LEGION-52", Reason: HeldTasksStopped},
 		{Issue: "LEGION-62", Reason: HeldUnclassified},
 	}
 	if !reflect.DeepEqual(got, want) {

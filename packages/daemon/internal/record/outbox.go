@@ -556,14 +556,6 @@ type Notice struct {
 	//
 	// It is a field of its own rather than Reason, which keeps its one value `escalated`.
 	Escalation string `json:"escalation,omitempty"`
-	// StoppedBy is the claim of the architect whose stop_task stopped the task a task-stopped
-	// notice reports (workflow's taskStopped), carried by no other kind (validateOutboxPayload),
-	// and absent from the task-stopped notice of a task that no architect stopped (workflow's
-	// stopUnreturned and lostStop). The architect that made the call is answered by its own call,
-	// so the daemon's notice executor publishes the notice only when the architect the issue's
-	// notices reach is another claim (the daemon's deliverNotice). Published keeps it, so a re-held
-	// copy is judged the same way.
-	StoppedBy claim.Token `json:"stoppedBy,omitempty"`
 	// Resends counts the times the notice was queued again after the listener could not forward
 	// it to its architect's session (the daemon's rehold), which stops at a cap.
 	Resends int `json:"resends,omitempty"`
@@ -1391,12 +1383,7 @@ func NoticePerClaim(kind NoticeKind) bool {
 }
 
 // SuperviseOp identifies a worker-session operation: "start" starts, resumes, or retries the role's
-// claim; "suspend" stops its process and keeps its session; "step_stop" stops the process
-// of the step a stopped task ran and keeps its session, as a suspend does and from the same source
-// (the daemon), and is its own op rather than a second "suspend" because the open-issue invariant
-// reads the op to say which act it is reading: a suspend stops a role of an issue the workflow is
-// taking out, and the stopped task's issue stays in the workflow until a later version of its plan
-// starts the task again (workflow's stopTask); "tree_close" is the tree's
+// claim; "suspend" stops its process and keeps its session; "tree_close" is the tree's
 // close — the request that ends the claim, the tree's root claim included; "issue_close" is a
 // child issue's close as done, which ends the claim as a tree close does and keeps its session, so
 // the issue's next run, should a person set it todo again, resumes each claim's session rather
@@ -4129,9 +4116,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validateNoticeGiveUps(value.Kind, value.Role, value.Count, value.GiveUps); err != nil {
 			return err
 		}
-		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
-			return err
-		}
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
@@ -4185,9 +4169,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 		if err := validateNoticeEscalation(value.Kind, value.Reason, value.Escalation); err != nil {
-			return err
-		}
-		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
 			return err
 		}
 		if value.Kind == ArchitectStalledNotice && value.Reason == "" {
@@ -4755,15 +4736,6 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // replaces the phase-finished notice that start would have sent, and carries that notice's summary
 // and verdict.
 //
-// `task-stopped` is a task stopped where it stands, which holds no slot, and whose stop holds only
-// the tasks that need it: by its owner's stop_task (workflow's taskStopped), whose notice names the
-// architect that made the call (StoppedBy) and reaches the issue's architect only when that is
-// another claim (the daemon's deliverNotice); or by a failed step that no step before it of the
-// type implementation can take the work back from (workflow's stopUnreturned); or by a step whose
-// role the deployment no longer defines, stopped on a move onto it or at the daemon's boot
-// (workflow's stopLostRole), whose notice, which lostStop writes, names that role. The task's owner reads which task, and
-// which step, which architect or which role, in its reason.
-//
 // `retro-held` is a parent whose task's last step is not the owner's acceptance, held before its
 // retro because it passed its last step, or moved back out of merging, while a hold on its
 // acceptance holds it: issues beneath it whose work has still to happen (WorkBeneath), roots that
@@ -4916,7 +4888,7 @@ var validNoticeKinds = []NoticeKind{
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,
-	"task-stopped", "plan-not-taken", "retro-held",
+	"plan-not-taken", "retro-held",
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
@@ -5108,17 +5080,6 @@ func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps 
 	return nil
 }
 
-// validateNoticeStopper holds the claim of the architect that stopped a task to the one notice
-// that carries it: the task-stopped notice of its owner's stop_task (workflow's taskStopped),
-// which the daemon's executor publishes only to an architect that is not that claim. Both arms
-// of the switch above call it, as they call validateNoticeFailure and for the same reason.
-func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
-	if stoppedBy != "" && kind != "task-stopped" {
-		return fmt.Errorf("a %s notice names the architect that stopped its task; only a task-stopped notice does", kind)
-	}
-	return nil
-}
-
 // NoticeClass says who acts on a notice. The controller receives wakes and escalations. The
 // daemon's alert route delivers operational alerts outside the controller when it has an alert
 // topic. Without a topic, alerts are logged as undelivered and reach no controller.
@@ -5211,7 +5172,7 @@ func namedClaim(named claim.Token, issue string) error {
 
 func validSuperviseOp(op SuperviseOp) bool {
 	switch op {
-	case "start", "suspend", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
+	case "start", "suspend", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
 		return true
 	default:
 		return false

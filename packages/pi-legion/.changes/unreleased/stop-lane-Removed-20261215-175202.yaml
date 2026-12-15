@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The `legion` tool has no `stop_task` operation: Legion stops no single task of a plan, and the daemon answers the route `410 ROUTE_REMOVED` (daemon API contract entry `20261215172907`, `stop-task-removed`). To stop an issue's work, a person or the project controller moves the issue to backlog. The `task` field now describes the task that `sign_off`, `retry_or_escalate` and `request_backward_move` name, and `register_plan`'s and `sign_off`'s texts no longer speak of a stopped task.
+time: 2026-12-15T17:52:02Z
+custom:
+    Issue: INFRA-3570

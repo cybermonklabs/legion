@@ -520,16 +520,10 @@ type Issue struct {
 	// for children whose steps are read at another phase than the hold is from (workflow's arrive,
 	// StartHeldRetro).
 	Running []RunningStep
-	// TasksStopped says that a task of the issue's run stands stopped and every other task of it
-	// is stopped, done or left (plan_tasks.state, tasksStoppedColumn): nothing of its work runs,
-	// and it waits for its owner's later version of the plan. It keeps no admission slot
-	// (SlotRule.KeepsSlot), no worker of it has work (AtWork), and its first phase is offered to no
-	// line (firstPhaseStartsNow). It is read only, as Running is.
-	TasksStopped bool
 	// ObservedStepRole is the role of the step the issue stands at where it stands at step, held
 	// or not, as the one function of it computes it from the issue's step-run rows when the issue
 	// is read (stepRoleSQL: the role of the open run of a step of the issue's run, else of the
-	// run a stopped task's stop ended), empty at every other phase. It is read only: the state
+	// ended run of a held task's step), empty at every other phase. It is read only: the state
 	// route serves it (ObservationOf), and PutStanding writes issues.observed_step_role from the same
 	// function and nothing of this field, the copy a state event compares before and after a write
 	// (scanObservedIssue), since a move writes the rows before the issue: so the route and the
@@ -921,10 +915,9 @@ type PhaseCopy struct {
 // an issue stands at held itself (StandsAt, PlacedAt), and the copy writes its From as null
 // (PutStanding), so Dispatch's API names no phase for it. A known From is never "".
 //
-// Since is read from issue_holds, which each of the engine's four moves into held writes
-// (workflow's holdBegan, Store.MarkHoldBegan): a failed claim's hold, the stop of a task that
-// leaves the issue held for another task's hold, a parent's hold before its retro and the move of
-// a task that leaves the issue held for another task's hold. PutStanding
+// Since is read from issue_holds, which each of the engine's three moves into held writes
+// (workflow's holdBegan, Store.MarkHoldBegan): a failed claim's hold, a parent's hold before its
+// retro and the move of a task that leaves the issue held for another task's hold. PutStanding
 // never writes it: a hold that began before the release that keeps the time,
 // and one a test writes by hand, carries none. Nor does a hold whose origin the record does not
 // know: no move of this release begins one, so a time issue_holds keeps beside it is an earlier
@@ -952,13 +945,12 @@ const HoldForChildren HoldReason = "children"
 
 // TaskStanding is where an issue stands for one task alone, whose place's phase is at (PhaseAt)
 // and whose state is state: at itself, and for a held task held from at for its hold's reason
-// (reason, PlanTask.HoldReason). A stopped task stands at its place's phase with no hold: a stop is
-// a state of the task, never a hold of its issue. originUnknown is PlanTask.HoldOriginUnknown: a
-// held task whose hold came from no phase the record knows is held from no phase (Hold.From ""),
-// for the same reason, never from the admitted its place at no act derives. It is the one reading
-// of a task's own standing: where one task stands starts from it (StandingOfTask), which keeps the
-// issue's own states in the cases it lists; and the derivation of an issue's phase from its tasks
-// ranks it (workflow's issuePhaseOfTasks).
+// (reason, PlanTask.HoldReason). originUnknown is PlanTask.HoldOriginUnknown: a held task whose
+// hold came from no phase the record knows is held from no phase (Hold.From ""), for the same
+// reason, never from the admitted its place at no act derives. It is the one reading of a task's
+// own standing: where one task stands starts from it (StandingOfTask), which keeps the issue's own
+// states in the cases it lists; and the derivation of an issue's phase from its tasks ranks it
+// (workflow's issuePhaseOfTasks).
 func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnknown bool) (phase.Phase, *Hold) {
 	if state != TaskHeld {
 		return at, nil
@@ -1190,9 +1182,9 @@ type ChildrenWait struct {
 // store's read of the row writes the wait it reads here (scanIssue), the move into
 // awaiting_children sets it (the workflow's awaitChildren), a child a later admission pass finds
 // open under the waiting parent keeps it with the children added (KeepWaitChildren), and the
-// return out of awaiting_children (goBack), the owner's stop by its architect (the workflow's
-// taskStopped), a re-admission (admit's readmit), an adoption (the workflow's moveIntoTree), a
-// leave (endTaskWithLeave) and a next change's start and end (StartNextChange, endChange) clear
+// return out of awaiting_children (goBack), a re-admission (admit's readmit), an adoption (the
+// workflow's moveIntoTree), a leave (endTaskWithLeave) and a next change's start and end
+// (StartNextChange, endChange) clear
 // it, owner and all. A wait written where i holds none is a move into it, so it begins there:
 // ChildrenWaitedAt takes the wait's moment (ChildrenWait.Since) and outlives the wait (the
 // workflow's leftItsPhase); beside this, only the store's read writes that mark, the one its row
@@ -1433,7 +1425,7 @@ type RunningStep struct {
 // RolesAt, RunWorkerAt and the workflow's) answers for such a parent as
 // it does on that line, with no case of its own. A read that holds no hold reason (IssueStanding)
 // reads the merge row as it stands, and takes no open step from a held issue. A reader of the
-// task's own place reads the plan rows (StoredPlan.Running, StoredPlan.StoppedRole) or PlacedAtOf.
+// task's own place reads the plan rows (StoredPlan.Running) or PlacedAtOf.
 func RunningOf(stands PhaseCopy, planned bool, rows []pods.RunningRow) []RunningStep {
 	if !standsAtStep(PlacedAtOf(stands.Phase, stands.Hold)) {
 		return nil
@@ -3742,9 +3734,8 @@ type Store interface {
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 	// MarkHoldBegan records at as when key's hold began (Hold.Since), on its row of issue_holds,
 	// replacing the time of any hold before it. It is the one writer of that row, and its callers
-	// are the engine's four moves into held (workflow's holdBegan): a failed claim's hold
-	// (claimFailed), the stop of a task that leaves the issue held for another task's hold
-	// (stopTask), a parent's hold before its retro
+	// are the engine's three moves into held (workflow's holdBegan): a failed claim's hold
+	// (claimFailed), a parent's hold before its retro
 	// (holdBeforeRetro) and the move of a task that leaves the issue held for another task's hold
 	// (arrive), each in the transaction that writes the hold. A write that keeps an issue already
 	// held in held does not call it, so the hold keeps the moment it began. PutStanding names the row
@@ -3802,7 +3793,7 @@ type Store interface {
 	// and branch, and the completion on that step's own phases row. A higher entry of the same
 	// role, another task's pull request and the copied issue phase or hold decide nothing.
 	// StandingOfTask supplies the task's standing, including the issue's wait on its children;
-	// a held, stopped, done, left or agent-waiting task is not listed. Results are ordered by
+	// a held, done, left or agent-waiting task is not listed. Results are ordered by
 	// issue and task, and retain the stored run's StepRef for the caller.
 	HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error)
 	// RepoNote is what the daemon last said on issue about its repository, nil for nothing;
@@ -4605,7 +4596,7 @@ type Store interface {
 	// a newer run of that claim has started or the claim works another role at the same entry.
 	RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, role claim.Role, entry int64) (Run, bool, error)
 	// StepStands says whether token runs an open run of issue at generation whose place's phase is
-	// at and whose task is neither held nor stopped (Postgres.StepStands): whether a delivery or a
+	// at and whose task is not held (Postgres.StepStands): whether a delivery or a
 	// start queued for at on that run is still its claim's work.
 	StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error)
 	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told: the
@@ -4646,7 +4637,7 @@ type Store interface {
 	// PutPlan stores version v of the plan of v's issue at v's generation, with the tasks it
 	// gives and their steps. The same version given twice is refused, and so is a step of a task
 	// it does not give. A task the generation holds already takes the version's text and
-	// attributes and keeps where it stands (MoveTask, StopTask, PutReturnCounts); the steps of
+	// attributes and keeps where it stands (MoveTask, PutReturnCounts); the steps of
 	// each task it gives are its steps alone.
 	PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error
 	// PutPlanRoles writes the roles version of the plan of issue at generation defines over every
@@ -4692,19 +4683,16 @@ type Store interface {
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// DeletePlan deletes the plan of issue at generation from its four tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
-	// DeleteTasks deletes each of tasks, waiting or stopped, with its steps.
+	// DeleteTasks deletes each of tasks, which waits, with its steps.
 	DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error
 	// RunningSteps is issue's running steps as a fresh read would answer them (Issue.Running),
 	// read from its plan rows with issue standing where stands says (RunningOf): the caller's
 	// standing, never issue's copy of its phase and hold.
 	RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) ([]RunningStep, error)
-	// MoveTask writes where task stands and its state, which is not stopped (StopTask) or held
-	// (HoldTask), clears a stop's reason and ends a hold's reason, its step's wait and what its
-	// start kept for after that wait, and clears the hold's unknown-origin mark.
+	// MoveTask writes where task stands and its state, which is not held (HoldTask), and ends a
+	// hold's reason, its step's wait and what its start kept for after that wait, and clears the
+	// hold's unknown-origin mark.
 	MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error
-	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason, its
-	// step's wait and what its start kept for after that wait.
-	StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string) error
 	// HoldTask writes a running or held task held at the place it stands, for reason: "" for a
 	// failed claim, HoldEscalated or HoldForChildren.
 	HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error
@@ -5124,10 +5112,6 @@ type Store interface {
 	TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error)
 	// TaskAttestationReadQueued fences a computed read to one step entry as well as its join.
 	TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskBranch) (bool, error)
-	// StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
-	// step_stop, queued before the row before, whatever its lease or its next_at: the process of a
-	// stopped task's step may still run.
-	StepStopQueued(ctx context.Context, tx pgx.Tx, issue string, before int64) (bool, error)
 	// OutboxQueued says whether the outbox still holds a row of kind for issue, whatever its lease
 	// or its next_at, the row a lane runs now among them.
 	OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error)
@@ -5604,10 +5588,9 @@ func architectOfTree(architect claim.Token, issue Issue, members func() ([]Issue
 
 // OwnerRule is which architects own an issue for an architect's request on it, the rule the
 // request's route judges and its fact judges again under the fact lock (workflow's Engine.Apply):
-// OwnerOfTree, every architect of the issue's tree (ArchitectOfTree), for register_plan and
-// stop_task; or OwnerAbove, of those the issue's own architect or one above it in its tree
-// (ArchitectAbove), for sign_off, request_backward_move, retry_or_escalate, close_root and
-// register_gate.
+// OwnerOfTree, every architect of the issue's tree (ArchitectOfTree), for register_plan; or
+// OwnerAbove, of those the issue's own architect or one above it in its tree (ArchitectAbove), for
+// sign_off, request_backward_move, retry_or_escalate, close_root and register_gate.
 type OwnerRule int
 
 const (

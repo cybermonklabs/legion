@@ -45,7 +45,6 @@ import (
 //   - so does a held root moved back to todo whose open Dispatch children hold the release, once
 //     the return out of awaiting_children starts that worker on a later fact, and one whose child
 //     opens before the outbox runs the release's start, which admission's pass then holds;
-//   - and one whose task was stopped before its first step, once admission starts that step;
 //   - a claim that took a child's re-admission and then its root's does not take the child's again;
 //   - a running child moved back to todo: its architect, running when the re-admission's start
 //     reached it, takes the re-admission there, and the workflow's own revive of it later in the

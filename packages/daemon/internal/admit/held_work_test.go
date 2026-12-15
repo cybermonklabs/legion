@@ -64,17 +64,6 @@ func planByOwner(t *testing.T, pool *pgxpool.Pool, key string, place record.Task
 	})
 }
 
-// stopByOwner is the owner's stop_task of task a of key, the fact the route applies: the task's
-// running step ends stopped, and key stands at the stopped task's place with no hold.
-func stopByOwner(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, key string) {
-	t.Helper()
-	stop := intake.TaskStopped{Issue: key, Task: "a", By: ownersArchitect(t, finishedRoot), Generation: issue(t, pool, key).Generation}
-	result, err := applyRankedFact(t, context.Background(), pool, "api", "stop-"+key, stop, engine, admission)
-	if err != nil || result.Refusal != nil {
-		t.Fatalf("the owner's stop of task a of %s = %+v, %v; want it taken", key, result.Refusal, err)
-	}
-}
-
 // holdForChildren holds key, whose plan holds task a at its retro, for the open issue heldBeneath
 // in implementing beneath it, as the transition does only while a hold on its acceptance holds it
 // (workflow's retroHeld), and the last one's leave starts the retro.
@@ -115,22 +104,17 @@ func workStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 }
 
 // The fifth path that resumes work, a re-admission's promotion (startMidPhaseMembers), read
-// against a stopped task and a parent held for its children (workflow's
-// TestAStoppedTaskAndAHeldParentGetNoWork reads the other four). A member whose task is stopped
-// stands at the stopped task's place with no hold and no running step, and a member held for its
-// children has no owner, since held has no role (record.Issue.RunWorkerAt), so no start carries
-// either work; a role of either that has run comes back with no task. Nor does its step start
-// again: the stopped task's step, task a's step 2, ended stopped when its owner stopped it, and it
-// stays so until a later version of the plan starts the task again, and a parent held for its
-// children has started no retro (workflow's StartStepRecord). The twin is the same tree on the
-// default plan its seed writes: its member held from testing by a failed claim and its member in
-// retro each start their step again, and the one in retro gets its implementer's phase work, as today.
-func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
+// against a parent held for its children (workflow's tests read the other four). A member held
+// for its children has no owner, since held has no role (record.Issue.RunWorkerAt), so no start
+// carries its work; a role of it that has run comes back with no task. Nor does its step start
+// again: a parent held for its children has started no retro (workflow's StartStepRecord). The
+// twin is the same tree on the default plan its seed writes: its member held from testing by a
+// failed claim and its member in retro each start their step again, and the one in retro gets its
+// implementer's phase work, as today.
+func TestAHeldParentGetsNoWorkFromAPromotion(t *testing.T) {
 	t.Parallel()
-	t.Run("a stopped task and a parent held for its children", func(t *testing.T) {
+	t.Run("a parent held for its children", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
-		planByOwner(t, pool, heldTesting, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
-		stopByOwner(t, pool, admission, engine, heldTesting)
 		planByOwner(t, pool, inRetro, record.TaskPlace{Kind: record.PlaceRetro})
 		holdForChildren(t, pool, inRetro)
 		parentHold := *issue(t, pool, inRetro).Hold
@@ -140,16 +124,9 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 		if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.Lingers() {
 			t.Fatalf("the reopened root = %#v, want generation 2, no longer lingering: the promotion this case reads did not run", root)
 		}
-		assertStepWrites(t, pool, heldTesting, end("stopped", "step", 2, 1, 1).of("a"))
 		assertStepWrites(t, pool, inRetro)
-		for _, key := range []string{heldTesting, inRetro} {
-			if n := workStarts(t, pool, key); n != 0 {
-				t.Errorf("the promotion wrote %d starts carrying work for %s, want none", n, key)
-			}
-		}
-		if got := issue(t, pool, heldTesting); got.Phase != phase.Testing || got.Hold != nil || !got.TasksStopped {
-			t.Errorf("%s after the promotion = %s with hold %+v (tasks stopped %t), want testing, its stopped task's place, with no hold",
-				heldTesting, got.Phase, got.Hold, got.TasksStopped)
+		if n := workStarts(t, pool, inRetro); n != 0 {
+			t.Errorf("the promotion wrote %d starts carrying work for %s, want none", n, inRetro)
 		}
 		if got := issue(t, pool, inRetro); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Retro ||
 			got.Hold.Reason != record.HoldForChildren || !sameHoldSince(got.Hold.Since, parentHold.Since) {

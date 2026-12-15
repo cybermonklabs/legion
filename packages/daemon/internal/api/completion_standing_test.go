@@ -85,7 +85,6 @@ func TestTheClaimedRecordUsesTheCompletionsTaskStanding(t *testing.T) {
 			f.rows, f.run = nil, record.Run{}
 			f.plan.Tasks[1].Needs = nil
 		}},
-		{name: "stopped task keeps its worked phase", change: func(f *completionRecords) { f.plan.Tasks[0].State = record.TaskStopped }, want: "testing"},
 		{name: "done task remains descriptive of its worked phase", change: func(f *completionRecords) { f.plan.Tasks[0].State = record.TaskDone }, want: "testing"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
