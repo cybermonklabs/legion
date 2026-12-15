@@ -52,11 +52,14 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 |`part2-the-first-round-keeps-the-pod-with-unpushed-work`|the round's read finds work 2 and keeps the pod: the round ends with no replacement, the keep names the pod and the work, and origin does not hold work 2|
 |`part2-the-role-pushes-the-work-in-a-later-turn`|a turn that opened after the keep pushes work 2, and origin's issue branch holds it|
 |`part2-a-second-round-replaces-the-pod`|a second round opens over the pod and replaces it with a pod built with the slot `implementer-2`|
-|`part2-the-task-resumes-in-its-session-with-its-work`|the implementer's first turn in the replacement pod carries its session's turns, the daemon lists the same session, and the pod's workspace holds work 1 and work 2; the task and the question are kept|
+|`part2-the-task-resumes-in-its-session-with-its-work`|the implementer's own resume reminder opens its first turn in the replacement pod before the idle release can take that pod, with no person's act; the turn carries its session's turns, the daemon lists the same session, and the pod's workspace holds work 1 and work 2; the task and the question are kept|
 |`no-controller-took-a-turn`|the project's controller sent no model request and was never launched|
 
 No build of this head names a numbered agent in a plan (`record.NameAgents`, and `plan.Supported` refuses keyed steps and more than one task), so the driver writes the plan in force itself, as a later build's `register_plan` would store it; the drift, the rounds, their reads, the keep, the replacement and the resume are the daemon's own.
-Where no turn of the implementer opens on its own where the driver waits for one (the refusal's message, or the resume after the second round), the driver delivers a task through the operator's API and `report.json` records it as a person's act.
+Where no turn of the implementer opens on its own after the refusal's message, the driver delivers a task through the operator's API and `report.json` records it as a person's act.
+The resume after the second round has no such act.
+The implementer's session had completed the turn of its phase assignment and was given no other phase assignment since, so the daemon gives its new process no task at its ready (`readyWorkerTask` in `packages/daemon/internal/workflow/catch_up.go`), and the worker's own resume reminder wakes it.
+The driver sets that reminder to 20 s (`LEGION_STALL_RESUME_MS`, which the daemon passes from its environment to every launch), below the run's one-minute idle release; at the plugin's own two minutes the release would take the quiet replacement pod first.
 
 Each control runs the driver again on the same cluster with `LEGION_E2E_UPGRADE_CONTROL` set, and passes only where the driver fails at its step:
 

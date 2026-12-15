@@ -29,7 +29,10 @@
 // round ends with no replacement. The role pushes in a later turn, which ends that keep
 // (pods.IdleDecline.Stands); the slot still lacking opens a second round, whose clean read lets
 // it replace the pod; the implementer resumes in its session in the new pod, which holds both
-// works.
+// works. Its session had completed the turn of its phase assignment and was given no other phase
+// assignment since, so the daemon gives it no task at its ready (workflow's readyWorkerTask,
+// ReadyNoTaskCompleted): its own resume reminder wakes it there (upgradeResumeReminder), and no
+// person acts in part 2.
 //
 // Each part records the task, the session, the pod and the open request before and after
 // (report.json in the evidence). Every step prints `== <name>`, what it read, and `ok <name>` or
@@ -102,6 +105,14 @@ var upgradeControls = map[string]string{
 // (automatic_upgrade_config_test.go) rather than the production minute between two reads.
 const upgradeTick = 10 * time.Second
 
+// upgradeResumeReminder is how long after a boot on an open phase each worker's own resume reminder
+// comes due (LEGION_STALL_RESUME_MS, which the daemon passes from its environment to every launch:
+// specs.go's stallLimitVariables). Its production two minutes would come after the proof's
+// one-minute idle release (upgradeIdleMinutes) had taken the quiet pod of part 2's replacement,
+// whose worker is woken by that reminder alone. A launch that carries a task opens its turn on it
+// within seconds, and that turn makes the reminder stale.
+const upgradeResumeReminder = 20 * time.Second
+
 // upgradeRouteConfigMap is the ConfigMap holding the pods' model route.
 const upgradeRouteConfigMap = "automatic-upgrade-route"
 
@@ -110,8 +121,10 @@ var upgradeRepository = ghrepo.MustParse("legion-e2e/automatic-upgrade")
 
 // TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive is the proof (the file's header).
 func TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment (fixtureenv.Live).
+	// Not parallel: it gives the process back the operator's own environment (fixtureenv.Live), and
+	// sets the workers' resume reminder in it (upgradeResumeReminder).
 	fixtureenv.Live(t)
+	t.Setenv("LEGION_STALL_RESUME_MS", strconv.FormatInt(upgradeResumeReminder.Milliseconds(), 10))
 	r := newUpgradeRun(t)
 	defer r.writeReport()
 	r.step("boot-on-the-image-the-run-starts-from", func(s *upgradeStep) { r.boot(s, r.images[0]) })
@@ -962,26 +975,26 @@ func (r *upgradeRun) secondRoundReplaces(s *upgradeStep) {
 	r.model.enqueue(upgradeAction{kind: "verify", held: []string{r.work1, r.work2}})
 }
 
-// resumedAfterRound waits for the implementer's first turn in the replacement pod, reads that it
-// is of the session it had and that the pod's workspace holds both works. A turn the daemon's own
-// resume does not open within eight minutes is opened by a task the operator delivers, which the
-// report records as a person's act letting the task continue.
+// resumedAfterRound waits for the implementer's first turn in the replacement pod, which the
+// worker's own resume reminder opens (upgradeResumeReminder), and reads that it is of the session it
+// had and that the pod's workspace holds both works. No person acts in this step: it fails where
+// the replacement pod is gone before that turn opens, as the idle release takes the quiet pod of a
+// worker nothing woke.
 func (r *upgradeRun) resumedAfterRound(s *upgradeStep) {
-	find := func() *upgradeRequest {
+	var turn *upgradeRequest
+	s.await(5*time.Minute, "the implementer's first turn in the replacement pod", func() (bool, string) {
 		for _, req := range r.model.since(r.replacedMark, "implementer") {
 			if req.opensTurn() && strings.HasPrefix(req.toolUse, "upgrade_verify_") {
-				return req
+				turn = req
+				return true, req.file
 			}
 		}
-		return nil
-	}
-	if !testwait.Holds(8*time.Minute, 2*time.Second, func() bool { return find() != nil }) {
-		r.deliver(s, "Automatic upgrade proof: go on with the task.")
-	}
-	var turn *upgradeRequest
-	s.await(8*time.Minute, "the implementer's first turn in the replacement pod", func() (bool, string) {
-		turn = find()
-		return turn != nil, fmt.Sprintf("pods %+v, implementer %s", r.livePods(s), r.claimLine())
+		pods := r.livePods(s)
+		if !slices.ContainsFunc(pods, func(p upgradePod) bool { return p.UID == r.pod3.UID }) {
+			s.fail("the replacement pod %s went before any turn of the implementer opened in it: nothing woke the worker there; the task runs in %+v, implementer %s",
+				r.pod3.UID, pods, r.claimLine())
+		}
+		return false, fmt.Sprintf("pods %+v, implementer %s", pods, r.claimLine())
 	})
 	if !turn.carries(r.commit1Call) {
 		s.fail("the implementer's turn in the replacement pod (%s) carries none of its earlier turns: it did not resume in its session", turn.file)

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The automatic-upgrade live proof (`scripts/e2e/automatic-upgrade-kind.sh`) holds that the implementer resumed in the pod a second update round built is woken by its own resume reminder, with no operator delivery: the driver sets `LEGION_STALL_RESUME_MS` to 20 s, below the run's one-minute idle release, and fails where the replacement pod goes before that turn opens.
+time: 2026-12-15T09:14:19Z
+custom:
+  Issue: pr9118
