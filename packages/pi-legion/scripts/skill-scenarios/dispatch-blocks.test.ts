@@ -66,13 +66,13 @@ import {
 } from "./dispatch-blocks-glue";
 import {
   capturedAnswer,
-  checkoutServed,
   dispatchIssue,
   parserCheckoutKey,
   repositoryParser,
   send,
 } from "./dispatch-fixtures";
 import { ReplayWrites } from "./replay-writes";
+import { checkoutServed } from "./served-checkout";
 import { PARSER_BUILD, rowWithLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");

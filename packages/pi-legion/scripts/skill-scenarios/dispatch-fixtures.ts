@@ -3,12 +3,13 @@
 // each read one way, and the Dispatch parser those tests answer blocks with (repositoryParser),
 // named as built from the commit a test's case asks for (parserFor, parserProgramFor).
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
-import { spawnWithin } from "@legion/test-fixtures/row-clock";
+import { prebuiltProgram } from "../../test/prebuilt";
+import { buildAskOracle } from "./ask-oracle";
 import { caseBlockSchema } from "./block-schema";
-import { gitEnvironment, PUBLIC_ORIGIN } from "./case-patch";
+import { gitEnvironment } from "./case-patch";
 import {
   buildDispatchBlocks,
   DispatchBlocks,
@@ -29,6 +30,7 @@ import { shellWord } from "./rebuild";
 import { isJson, type Json } from "./replay-values";
 import type { ReplayWrites, WriteOutcome } from "./replay-writes";
 import type { DispatchCodeRefusal } from "./scored-runs-contracts";
+import { checkoutServed } from "./served-checkout";
 
 let repository: DispatchBlocks | undefined;
 
@@ -83,63 +85,64 @@ export function parserCheckoutKey(module: string, sources: readonly string[]) {
   return { commit, key };
 }
 
-/** A detached checkout of a served commit: from this repository when it holds the commit, else
- * from the public origin. Both origins are injectable so shallow-checkout tests need no network.
- * The caller owns directory. Synchronous git keeps the checkout inside a kept build's lock. */
-export function checkoutServed(
-  commit: string,
-  directory: string,
-  repository = path.resolve(ENVOY_MODULE, "../.."),
-  fallback = PUBLIC_ORIGIN
-): void {
-  const env = { ...gitEnvironment, GIT_ALLOW_PROTOCOL: "file:https" };
-  const git = (cwd: string, ...args: string[]) =>
-    spawnWithin(
-      { part: `served parser git ${args[0]}`, boundMs: Number.POSITIVE_INFINITY },
-      ["git", "-c", "core.hooksPath=/dev/null", ...args],
-      { cwd, env }
-    );
-  const held = git(repository, "cat-file", "-e", `${commit}^{commit}`).exitCode === 0;
-  mkdirSync(directory);
-  for (const args of [
-    ["init", "--quiet", "--template="],
-    ["fetch", "--quiet", "--depth=1", "--no-tags", held ? repository : fallback, commit],
-    ["checkout", "--quiet", "--detach", commit],
-  ]) {
-    const result = git(directory, ...args);
-    if (result.exitCode !== 0)
-      throw new Error(
-        `git ${args[0]} exited ${result.exitCode}: ${result.stderr.toString().trim()}`
-      );
-  }
-}
-
 const servedParsers = new Map<string, DispatchBlocks>();
 
-/** A real parser of a served commit, shared through KEPT_PARSERS and built from the checkout of
- * that commit kept beside it (servedCheckout). Only a missing build needs that checkout, and it
- * makes it, under the build's lock, where none is kept yet, staged under directory from the
- * calling test file's temporary-directory fixture. */
+/** The directory of `commit`'s builds that served-parsers.ts made ahead of the run, where the run
+ * names them (SKILL_SCENARIOS_SERVED_PARSERS: //packages/pi-legion:bun_test names
+ * //packages/pi-legion:served_parsers, read through `prebuiltProgram`): `<commit>/dispatch-blocks`,
+ * `<commit>/ask-oracle` and `<commit>/checkout`, the sources of the checkout's packages the glues
+ * read. Undefined where the run names none, or none of `commit`. */
+function prebuiltServed(commit: string): string | undefined {
+  const given = prebuiltProgram("SKILL_SCENARIOS_SERVED_PARSERS");
+  if (given === undefined) return undefined;
+  const builds = path.join(given, commit);
+  return existsSync(path.join(builds, "dispatch-blocks")) ? builds : undefined;
+}
+
+/** A real parser of a served commit: the one served-parsers.ts built ahead of the run
+ * (prebuiltServed), else one shared through KEPT_PARSERS and built from the checkout of that
+ * commit kept beside it (servedCheckout). Only a missing build needs that checkout, and it makes
+ * it, under the build's lock, where none is kept yet, staged under directory from the calling test
+ * file's temporary-directory fixture. */
 export function servedParser(commit: string, directory: string): DispatchBlocks {
   const held = servedParsers.get(commit);
   if (held !== undefined) return held;
-  const parser = keptDispatchBlocks(KEPT_PARSERS, commit, (binary) => {
-    const checkout = keptCheckout(commit, directory);
-    buildDispatchBlocks(path.join(checkout, "packages/envoy"), commit, binary);
-  });
+  const prebuilt = prebuiltServed(commit);
+  const parser =
+    prebuilt !== undefined
+      ? openDispatchBlocks(path.join(prebuilt, "dispatch-blocks"))
+      : keptDispatchBlocks(KEPT_PARSERS, commit, (binary) => {
+          const checkout = keptCheckout(commit, directory);
+          buildDispatchBlocks(path.join(checkout, "packages/envoy"), commit, binary);
+        });
   servedParsers.set(commit, parser);
   return parser;
 }
 
-/** The checkout of a served commit kept beside its parser (servedParser), so a test file that
- * reads the commit's sources, as the captured-ask tests' oracle builds from them, shares the one
- * fetch and checkout the kept build was made from rather than making its own. A kept build that
- * stands without one, as one an older run or the rig (rebuild.ts keptParsers) kept does, gets one
- * here, staged under directory as servedParser stages its own; the parser is opened or built
- * first, so a missing build makes the checkout under its lock. */
+/** The checkout of a served commit its parser was built from (servedParser), so a test file that
+ * reads the commit's sources reads the ones its parser read: the sources served-parsers.ts kept
+ * beside its build, else the checkout kept beside the kept build, so it shares the one fetch and
+ * checkout the kept build was made from rather than making its own. A kept build that stands
+ * without one, as one an older run or the rig (rebuild.ts keptParsers) kept does, gets one here,
+ * staged under directory as servedParser stages its own; the parser is opened or built first, so
+ * a missing build makes the checkout under its lock. */
 export function servedCheckout(commit: string, directory: string): string {
   servedParser(commit, directory);
+  const prebuilt = prebuiltServed(commit);
+  if (prebuilt !== undefined) return path.join(prebuilt, "checkout");
   return keptCheckout(commit, directory);
+}
+
+/** The captured-ask tests' oracle of a served commit (ask-oracle.ts): the one served-parsers.ts
+ * built ahead of the run, else one built in `directory` from the commit's checkout. */
+export function servedAskOracle(commit: string, directory: string): string {
+  const prebuilt = prebuiltServed(commit);
+  if (prebuilt !== undefined) return path.join(prebuilt, "ask-oracle");
+  return buildAskOracle(
+    path.join(servedCheckout(commit, directory), "packages/envoy"),
+    directory,
+    false
+  );
 }
 
 /** The checkout of `commit` kept in KEPT_PARSERS, `<commit>-checkout`: one per commit, since it

@@ -1,6 +1,7 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
+load(":scripts/skill-scenarios/served-parsers.bzl", "served_parsers")
 
 _PACKAGE = glob(
     ["**"],
@@ -130,13 +131,36 @@ _RIG_ENV = dict(
 
 # Programs test:main's rows run as Bazel builds them from this checkout, rather than linking each
 # with the host go at test time (test/prebuilt.ts prebuiltProgram): the Dispatch server of the
-# controller-start records rows (test/controller-start-omp-records-support.ts) and the legion of
-# scripts/skill-scenarios/rebuild.test.ts's credentials rows. Each BUN_RUNNER_RUNFILE_ONLY_ twin
-# keeps it out of the test's copy of the tree, as _RIG_ENV's do.
+# controller-start records rows (test/controller-start-omp-records-support.ts), the legion of
+# scripts/skill-scenarios/rebuild.test.ts's credentials rows, and the served commits' parsers
+# (:served_parsers, read by scripts/skill-scenarios/dispatch-fixtures.ts servedParser). Each
+# BUN_RUNNER_RUNFILE_ONLY_ twin keeps it out of the test's copy of the tree, as _RIG_ENV's do.
 _ROW_PROGRAMS = {
     "LEGION_TEST_DISPATCH_SERVER": "//packages/envoy/cmd/dispatch:dispatch",
     "LEGION_TEST_LEGION": "//packages/daemon/cmd/legion:legion",
+    "SKILL_SCENARIOS_SERVED_PARSERS": ":served_parsers",
 }
+
+# The commits production Dispatch served that the replay tests read (captured-asks.test.ts,
+# replay-writes.test.ts and replay-write-contracts.test.ts): each one's Dispatch parser, the
+# captured-ask tests' oracle and the sources the glues read, built once by an action Bazel caches
+# (scripts/skill-scenarios/served-parsers.ts), which fetches the commit and its modules from the
+# network, rather than at each run of the tests. A test that asks for a commit this does not name
+# builds its own, as outside Bazel.
+served_parsers(
+    name = "served_parsers",
+    srcs = glob(
+        ["scripts/skill-scenarios/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "//packages/cipher-client:srcs",
+        "//packages/contracts:srcs",
+        "//packages/envoy-client:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+    commits = ["36267ca7f326fe9dc622d65c27a76e24c028df27"],
+    tags = ["requires-network"],
+)
 
 _ROW_PROGRAMS_ENV = dict(
     [(
