@@ -687,6 +687,10 @@ func (c *actorRowCase) buildArtifactDelete(prefix string) identifierBuiltRequest
 		path:    prefix + "/artifacts/" + doc.ID,
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowArtifactSources,
+		// The deleted mark's trigger bumps the document's question-map revision
+		// (artifact_deletions_question_revisions); a build before the mark deletes the artifacts row,
+		// whose trigger bumps it too (artifacts_question_revisions).
+		tables: []string{"issue_sessions", "question_document_revisions"},
 	})
 }
 
@@ -746,6 +750,8 @@ func (c *actorRowCase) buildArchitectureSourceDelete(prefix string) identifierBu
 		path:    prefix + "/projects/" + proj + "/architecture-sources/" + idRefGitHubOwner + "/" + idRefGitHubRepo,
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowProjectSources,
+		// The project's event moves its row's last_seq (events.Broker.QueueAppendWithLogins).
+		tables: []string{"projects"},
 	})
 }
 
@@ -791,6 +797,8 @@ func (c *actorRowCase) buildSessionGroupDelete(base string) identifierBuiltReque
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowSessionGroupSources,
 		stored:  c.storedAbsent(`SELECT count(*) FROM delivery_session_groups WHERE id = $1::uuid`, id),
+		// The group's delete trigger logs the change (delivery_session_groups_changed).
+		tables: []string{"delivery_changes"},
 	})
 }
 

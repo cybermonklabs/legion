@@ -240,7 +240,7 @@ func (c *actorRowCase) needsOwnershipRewrite() bool {
 	return c.isLoneCRForm() && c.form != "only"
 }
 
-func (c *actorRowCase) extraTables() []string {
+func (c *actorRowCase) extraTables(more ...string) []string {
 	var tables []string
 	for _, eff := range c.entry.Effects {
 		if strings.Contains(eff, ":") || eff == "blobs" {
@@ -248,6 +248,11 @@ func (c *actorRowCase) extraTables() []string {
 		}
 		if isSafeSQLIdent(eff) && !slices.Contains(tables, eff) {
 			tables = append(tables, eff)
+		}
+	}
+	for _, table := range more {
+		if !slices.Contains(tables, table) {
+			tables = append(tables, table)
 		}
 	}
 	return tables
@@ -278,6 +283,10 @@ type actorRowReq struct {
 	deriveETag func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
 	// bearer is a token the request is sent on in place of the harness's credentials.
 	bearer string
+	// tables are the tables the request writes that its inventory effects name no table for: rows
+	// its writes' triggers change, such as the issue_sessions row events_issue_sessions_inserted
+	// writes for a session's first event on an issue, and rows a worker the request starts writes.
+	tables []string
 }
 
 // expectStoredRefusal holds W's and B's answer to a lone-CR form whose control the inventory
@@ -345,7 +354,7 @@ func (c *actorRowCase) built(r actorRowReq) identifierBuiltRequest {
 		Headers:              r.headers,
 		Credential:           cred,
 		SideTokens:           c.sideTokens,
-		ExtraTables:          c.extraTables(),
+		ExtraTables:          c.extraTables(r.tables...),
 		ExpectWarning:        warn,
 		ExpectedWarningRoute: wRoute,
 		ExpectedWarningField: wField,

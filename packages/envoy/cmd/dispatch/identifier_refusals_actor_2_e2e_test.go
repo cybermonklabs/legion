@@ -591,6 +591,15 @@ func (c *actorRowCase) buildCommentDelete(prefix string) identifierBuiltRequest 
 		path:    prefix + "/comments/" + id,
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowCommentSources,
+		// The clear re-indexes the emptied body and tombstones its blocks and windows
+		// (api.clearDeletedPostBody, refs.TombstoneItem); the comments update's triggers raise the
+		// list watermark and mark and queue the term statistics and the search index, whose worker
+		// rewrites search_items; the keyword fill records comment.deleted.
+		tables: []string{
+			"comment_block_state", "comment_block_texts", "comment_blocks", "comment_list_marks",
+			"comment_watermarks", "embedding_window_states", "issue_sessions", "search_items",
+			"search_term_queue", "search_text_versions",
+		},
 	})
 }
 
@@ -611,6 +620,11 @@ func (c *actorRowCase) buildMessageDelete(prefix string) identifierBuiltRequest 
 		path:    prefix + "/messages/" + id,
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowMessageSources,
+		// As a comment's delete (buildCommentDelete), for a message's tables.
+		tables: []string{
+			"embedding_window_states", "issue_sessions", "message_block_state", "message_blocks",
+			"search_items", "search_term_queue", "search_text_versions",
+		},
 	})
 }
 
@@ -780,11 +794,15 @@ func (c *actorRowCase) buildAskFollower(prefix string, ownSession, isDelete bool
 			c.seedSQL(`INSERT INTO ask_followers (ask_id, session_id) VALUES ($1::uuid, $2) ON CONFLICT DO NOTHING`, askID, pathSession)
 		}
 	}
-	return c.built(actorRowReq{
+	r := actorRowReq{
 		path:    prefix + "/asks/" + askID + "/followers/" + url.PathEscape(pathSession),
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowAskSources,
-	})
+	}
+	if ownSession {
+		r.tables = []string{"issue_sessions"}
+	}
+	return c.built(r)
 }
 
 func (c *actorRowCase) buildCommentFollower(ownSession, isDelete bool) identifierBuiltRequest {
@@ -801,11 +819,15 @@ func (c *actorRowCase) buildCommentFollower(ownSession, isDelete bool) identifie
 			c.seedSQL(`INSERT INTO comment_thread_follows (comment_id, session_id, follows) VALUES ($1::uuid, $2, true) ON CONFLICT DO NOTHING`, commentID, pathSession)
 		}
 	}
-	return c.built(actorRowReq{
+	r := actorRowReq{
 		path:    "/api/v1/comments/" + commentID + "/followers/" + url.PathEscape(pathSession),
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowCommentSources,
-	})
+	}
+	if ownSession {
+		r.tables = []string{"issue_sessions"}
+	}
+	return c.built(r)
 }
 
 func (c *actorRowCase) buildIssueSubscriberDelete(prefix string, ownSession bool) identifierBuiltRequest {
@@ -824,6 +846,7 @@ func (c *actorRowCase) buildIssueSubscriberDelete(prefix string, ownSession bool
 		stored:  c.verifySubscriberEvent(),
 	}
 	if ownSession {
+		r.tables = []string{"issue_sessions"}
 		return c.ownSessionRemoval(r, issue.Key, pathSession)
 	}
 	return c.built(r)
@@ -845,6 +868,9 @@ func (c *actorRowCase) buildArtifactSubscriberDelete(prefix string, ownSession b
 		stored:  c.verifySubscriberEvent(),
 	}
 	if ownSession {
+		// The removal's events are the project document's own, whose append moves its row's
+		// last_seq (events.Broker.QueueAppendWithLogins).
+		r.tables = []string{"artifacts"}
 		return c.ownSessionRemoval(r, doc.ID, pathSession)
 	}
 	return c.built(r)

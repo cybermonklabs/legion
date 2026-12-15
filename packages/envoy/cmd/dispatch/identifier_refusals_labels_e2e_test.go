@@ -30,6 +30,22 @@ func init() {
 	)
 }
 
+// identifierIssueCreateTables are the tables an accepted POST /api/v1/issues or /api/v2/issues
+// (api.createIssueFrom) changes beyond its issue, spec and near-copy rows: the spec document's
+// rows and the triggers its inserts fire, the related-item check's record, and what the workers
+// the create starts write, the search index (api.RunSearchItemsWorker), the keyword fill
+// (textversions.Run) and the refresh of a new project's term statistics
+// (api.ensureSearchTermStats), which also drains the search_term_queue rows the create's triggers
+// wrote.
+var identifierIssueCreateTables = []string{
+	"artifact_versions", "doc_updates", "document_block_versions", "document_indexed_versions",
+	"document_search", "embeddings", "issue_resolved", "issue_sessions", "projects",
+	"question_document_revisions", "question_owner_revisions", "question_version_revisions",
+	"reference_excerpt_freshness", "refs_grammar_owed", "related_checks", "search_coverage_issues",
+	"search_items", "search_term_queue", "search_term_stats", "search_term_totals",
+	"search_text_versions",
+}
+
 func buildIssueLabelsCreateV1(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
 	t.Helper()
 	const (
@@ -92,7 +108,7 @@ func buildIssueLabelsCreateV1(t *testing.T, env *identifierCaseEnv, entry identi
 		Credential:           credPersonalPerson,
 		IdempotencyKey:       idemKey,
 		SideTokens:           sideTokens,
-		ExtraTables:          []string{"issues", "artifacts", "near_copy_checks"},
+		ExtraTables:          append([]string{"issues", "artifacts", "near_copy_checks"}, identifierIssueCreateTables...),
 		ExpectWarning:        expectWarn,
 		ExpectedWarningRoute: "POST /api/v1/issues",
 		ExpectedWarningField: "labels",
