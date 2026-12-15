@@ -1,0 +1,66 @@
+load("@rules_itest//:itest.bzl", "itest_service", "service_test")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/postgres:defs.bzl", "postgres_server")
+
+go_library(
+    name = "porttaker_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/tools/testservices/porttaker",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "porttaker",
+    embed = [":porttaker_lib"],
+    visibility = ["//visibility:public"],
+)
+
+# svcinit holds the port it assigns a service until the service binds it (bazel/patches'
+# rules_itest-hold-service-ports.patch), so no other socket gets that port in the window between
+# the assignment and the service's bind, which pg_server.sh's initdb makes about a second long.
+# port_hold_test fails where that window is open. porttaker_service binds the server's port in it
+# (main.go), and server_after_porttaker, a server of //bazel/postgres:server's definition, starts
+# only after that. Without the hold porttaker gets the port, the server cannot bind it and exits,
+# and svcinit fails the test as it failed //bazel/go/testdata/wrapped:cacheable_service_test
+# (INFRA-6469). With the hold porttaker is refused, the server starts, and the test reads
+# porttaker's verdict.
+itest_service(
+    name = "porttaker_service",
+    args = [
+        "$${@@//tools/testservices/porttaker:server_after_porttaker}",
+        "$${SOCKET_DIR}/porttaker.verdict",
+    ],
+    exe = ":porttaker",
+    health_check = ":ready",
+    health_check_args = ["$${SOCKET_DIR}/porttaker.verdict"],
+    hygienic = False,
+)
+
+postgres_server(
+    name = "server_after_porttaker",
+    deps = [":porttaker_service"],
+)
+
+sh_binary(
+    name = "ready",
+    srcs = ["ready.sh"],
+)
+
+sh_test(
+    name = "port_hold_check",
+    srcs = ["port_hold_check.sh"],
+    tags = ["manual"],
+)
+
+service_test(
+    name = "port_hold_test",
+    env = {
+        "PGPORT": "$${@@//tools/testservices/porttaker:server_after_porttaker}",
+        "PORTTAKER_VERDICT": "$${SOCKET_DIR}/porttaker.verdict",
+    },
+    services = [":server_after_porttaker"],
+    tags = ["block-network"],
+    test = ":port_hold_check",
+)

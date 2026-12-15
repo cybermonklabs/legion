@@ -11,11 +11,15 @@ bazel_dep(name = "rules_itest", version = "0.0.61")
 
 # --config=race builds rules_itest's svcinit with the race detector too, and 0.0.61 reads a
 # service's exit state while another goroutine writes it, a race the detector fails the test on
-# (hermeticbuild/rules_itest#71); the patch is the fix of its open pull request #75.
+# (hermeticbuild/rules_itest#71); the first patch is the fix of its open pull request #75. The
+# second keeps the port svcinit assigns a service held until the service binds it (its header).
 single_version_override(
     module_name = "rules_itest",
     patch_strip = 1,
-    patches = ["//bazel/patches:rules_itest-processstate-race.patch"],
+    patches = [
+        "//bazel/patches:rules_itest-processstate-race.patch",
+        "//bazel/patches:rules_itest-hold-service-ports.patch",
+    ],
 )
 
 # The real-hub topology test runs the upstream server, not the version linked into Go tests: the

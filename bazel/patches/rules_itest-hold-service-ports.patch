@@ -1,0 +1,154 @@
+rules_itest 0.0.61 assigns a service that is not so_reuseport_aware its port by listening on
+127.0.0.1:0, then closes that listener before it starts any service (cmd/svcinit/main.go,
+assignPorts: the `toClose` list). From that close until the service binds the port, which for
+//bazel/postgres:server is all of pg_server.sh's initdb, seconds long, the port is free. In a
+network namespace that other tests share (a Bazel run without linux-sandbox, such as one under
+processwrapper-sandbox), another process's listener on port 0 or its connect() can be handed the
+port, and the service then fails to bind it and exits: svcinit stops with "exited before
+becoming healthy" or panics with "exit status 1".
+
+This patch changes that one behaviour, on Linux alone: for a service that is not
+so_reuseport_aware, svcinit binds 127.0.0.1:0 with a socket that sets SO_REUSEADDR and never
+listens, and keeps that socket open until svcinit exits, as it already keeps the reservation of a
+so_reuseport_aware service. While that socket is open, Linux hands the port to no bind of port 0
+and to no connect(). A service listener that sets SO_REUSEADDR (Go's net.Listen, PostgreSQL) binds
+and listens beside it; one that does not set it is refused the port. A health check that connects
+before the service listens is refused, as before. so_reuseport_aware services and other platforms
+keep upstream's behaviour.
+
+No upstream issue or pull request exists yet. MODULE.bazel applies the patch; drop it with the
+first release that holds a non-aware service's port until the service binds it.
+
+diff --git a/cmd/svcinit/BUILD.bazel b/cmd/svcinit/BUILD.bazel
+index 7b4a22a..24f4802 100644
+--- a/cmd/svcinit/BUILD.bazel
++++ b/cmd/svcinit/BUILD.bazel
+@@ -6,6 +6,8 @@ go_library(
+         "main.go",
+         "reserve_reusable_port_unix.go",
+         "reserve_reusable_port_windows.go",
++        "reserve_service_port_linux.go",
++        "reserve_service_port_other.go",
+         "set_sockopts_for_port_assignment_unix.go",
+         "set_sockopts_for_port_assignment_windows.go",
+     ],
+diff --git a/cmd/svcinit/main.go b/cmd/svcinit/main.go
+index 6114f6c..bcf6863 100644
+--- a/cmd/svcinit/main.go
++++ b/cmd/svcinit/main.go
+@@ -388,8 +388,9 @@ func assignPorts(
+ 			namedPorts[""] = spec.Port
+ 		}
+ 
+-		// Note, this can cause collisions. So be careful!
+-		// To avoid port collisions, set so_reuseport_aware on the service definition
++		// On Linux, svcinit holds each port it assigns until it exits (reserveServicePort), so no
++		// other socket takes it before the service binds it. Elsewhere this can cause collisions,
++		// so be careful! To avoid port collisions, set so_reuseport_aware on the service definition
+ 		// and use SO_REUSEPORT on Unix or SO_REUSEADDR on Windows in your services.
+ 		for portName, port := range namedPorts {
+ 			var reservedPort io.Closer
+@@ -403,6 +404,12 @@ func assignPorts(
+ 				if err != nil {
+ 					return nil, nil, err
+ 				}
++			} else if holdServicePorts {
++				requested := port
++				reservedPort, port, err = reserveServicePort(requested)
++				if err != nil {
++					return nil, nil, fmt.Errorf("reserve port %q for %s: %w", requested, label, err)
++				}
+ 			} else {
+ 				// We do a bit of a dance here to set SO_LINGER to 0. For details, see
+ 				// https://stackoverflow.com/questions/71975992/what-really-is-the-linger-time-that-can-be-set-with-so-linger-on-sockets
+@@ -459,7 +466,7 @@ func assignPorts(
+ 				ports.Set(qualifiedPortName, port)
+ 			}
+ 
+-			if !spec.SoReuseportAware {
++			if !spec.SoReuseportAware && !holdServicePorts {
+ 				toClose = append(toClose, reservedPort)
+ 			} else {
+ 				reservedPorts[label] = append(reservedPorts[label], reservedPort)
+diff --git a/cmd/svcinit/reserve_service_port_linux.go b/cmd/svcinit/reserve_service_port_linux.go
+new file mode 100644
+index 0000000..cb2a355
+--- /dev/null
++++ b/cmd/svcinit/reserve_service_port_linux.go
+@@ -0,0 +1,53 @@
++//go:build linux
++
++package main
++
++import (
++	"fmt"
++	"io"
++	"os"
++	"strconv"
++	"syscall"
++)
++
++// holdServicePorts: on Linux, svcinit keeps the port it assigns a service that is not
++// so_reuseport_aware until svcinit exits, rather than closing it before the service starts.
++const holdServicePorts = true
++
++// reserveServicePort binds a socket that never listens to 127.0.0.1:port (0: a free port the kernel
++// picks) with SO_REUSEADDR, and returns it and its port. While it is open, Linux hands the port to
++// no other bind of port 0 and to no connect() as its source port, so nothing else in the network
++// namespace takes it between the assignment and the service's own bind, however long the service
++// takes to start. A listener that sets SO_REUSEADDR too, as Go's net.Listen and PostgreSQL do, may
++// bind the port beside a socket that is not listening, and then listen; one that does not set it is
++// refused the port.
++func reserveServicePort(port string) (io.Closer, string, error) {
++	requested, err := strconv.Atoi(port)
++	if err != nil || requested < 0 || requested > 65535 {
++		return nil, "", fmt.Errorf("invalid port %q", port)
++	}
++	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, syscall.IPPROTO_TCP)
++	if err != nil {
++		return nil, "", fmt.Errorf("socket: %w", err)
++	}
++	file := os.NewFile(uintptr(fd), "rules_itest_reserved_port")
++	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
++		file.Close()
++		return nil, "", fmt.Errorf("set SO_REUSEADDR on the port reservation: %w", err)
++	}
++	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Port: requested, Addr: [4]byte{127, 0, 0, 1}}); err != nil {
++		file.Close()
++		return nil, "", fmt.Errorf("bind the port reservation: %w", err)
++	}
++	addr, err := syscall.Getsockname(fd)
++	if err != nil {
++		file.Close()
++		return nil, "", fmt.Errorf("getsockname of the port reservation: %w", err)
++	}
++	inet4, ok := addr.(*syscall.SockaddrInet4)
++	if !ok {
++		file.Close()
++		return nil, "", fmt.Errorf("getsockname of the port reservation returned %T, not *syscall.SockaddrInet4", addr)
++	}
++	return file, strconv.Itoa(inet4.Port), nil
++}
+diff --git a/cmd/svcinit/reserve_service_port_other.go b/cmd/svcinit/reserve_service_port_other.go
+new file mode 100644
+index 0000000..f672ee2
+--- /dev/null
++++ b/cmd/svcinit/reserve_service_port_other.go
+@@ -0,0 +1,17 @@
++//go:build !linux
++
++package main
++
++import (
++	"errors"
++	"io"
++)
++
++// holdServicePorts: elsewhere svcinit closes each port it assigns before the service starts, as
++// upstream does; the hold relies on Linux's rule for SO_REUSEADDR, which a socket bound to the port
++// and not listening leaves free for a listener that sets it.
++const holdServicePorts = false
++
++func reserveServicePort(string) (io.Closer, string, error) {
++	return nil, "", errors.New("svcinit holds a service's port on Linux alone")
++}

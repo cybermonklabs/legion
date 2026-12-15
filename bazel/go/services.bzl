@@ -48,7 +48,9 @@ SERVICES = {
 
 # The tags that take a test out of the sandbox or let it reach the network. A target with services
 # runs in the sandbox under block-network: linux-sandbox gives it a network namespace of its own,
-# so no other test takes the port svcinit assigned, and its servers answer on its own loopback.
+# and its servers answer on its own loopback. Where no linux-sandbox runs (processwrapper-sandbox),
+# svcinit still holds each port it assigned until the server binds it (bazel/patches'
+# rules_itest-hold-service-ports.patch), so no other test takes it.
 SANDBOX_EXITS = ["no-sandbox", "requires-network", "local"]
 
 def without(tags, dropped):
