@@ -1672,6 +1672,7 @@ func TestARefusedPatchForgetsOnlyAProvenForeignAppRun(t *testing.T) {
 			h.GitHub.RefuseRunRead(row.readStatus)
 			h.GitHub.RefuseAppRead(row.appReadStatus)
 			h.GitHub.RefuseWritesWithBody(http.MethodPatch, http.StatusForbidden, 1, row.body)
+			appReads := h.GitHub.PublicationRequests() - h.GitHub.PublicationReads()
 			attempts := h.GitHub.Attempts()
 			h.Issue("ACME-1", "ACME", 3, "M")
 			h.Pass()
@@ -1684,6 +1685,13 @@ func TestARefusedPatchForgetsOnlyAProvenForeignAppRun(t *testing.T) {
 			}
 			if row.body != invalidAppID && row.body != invalidAppIDShort && h.GitHub.RunReads() != 0 {
 				t.Fatal("an unrelated refusal read the run back")
+			}
+			wantAppReads := 0
+			if (row.body == invalidAppID || row.body == invalidAppIDShort) && row.readStatus == 0 {
+				wantAppReads = 1
+			}
+			if got := h.GitHub.PublicationRequests() - h.GitHub.PublicationReads() - appReads; got != wantAppReads {
+				t.Fatalf("App identity reads = %d, want %d", got, wantAppReads)
 			}
 			var count int
 			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_verdicts where repo=$1 and head_sha=$2 and check_run_id=$3`, mergewindowtest.Repo, x.p, first.ID).Scan(&count); err != nil {

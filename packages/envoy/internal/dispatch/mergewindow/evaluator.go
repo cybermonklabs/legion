@@ -1505,7 +1505,11 @@ func (e *Evaluator) post(p *publication, c change) {
 		case hasStatus && !c.create && status.Status == 403 && strings.HasPrefix(status.Message(), "Invalid app_id"):
 			// A refused patch alone does not prove who owns the run.
 			run, readErr := e.GitHub.CheckRun(ctx, p.token, p.owner, p.name, id)
-			appID, _, appErr := e.GitHub.AppIdentity(ctx)
+			var appID int64
+			var appErr error
+			if readErr == nil {
+				appID, _, appErr = e.GitHub.AppIdentity(ctx)
+			}
 			if readErr == nil && appErr == nil && appID > 0 && run.AppID > 0 && run.AppID != appID {
 				tag, deleteErr := lease.Exec(ctx, `delete from merge_window_verdicts where repo = $1 and head_sha = $2 and check_run_id = $3`, repo, c.verdict.Head, id)
 				if deleteErr != nil {
