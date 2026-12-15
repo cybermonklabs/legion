@@ -1352,10 +1352,11 @@ func TestAStopSettledAtItsBoundByRuleBAnswersWithAWithdrawalPending(t *testing.T
 // claude-envoy 7.3.0 card waits on Dispatch's read, so the stop withdraws it in the batch it makes
 // durable before its interrupt. Where that batch is durable before the bound, the card is answered
 // withdrawn then; where the journal holds the batch past the bound, once it is durable. Either way
-// the card's Send reaches Dispatch late, through the withdrawal reply the bridge posts for that
-// client, and the card never runs. A head that answers stopped on the interrupt's acknowledgement
-// tells the person the turn stopped while it may still run; one that never posts a withdrawal no
-// answer named leaves Dispatch without it.
+// the withdrawal is late, and the card's Send reaches Dispatch through the withdrawal reply the
+// bridge posts for that client, once, and the card never runs. A head that answers stopped on the
+// interrupt's acknowledgement tells the person the turn stopped while it may still run; one that
+// marks no withdrawal of that answer late never posts the reply, and the card reads Delivered
+// until the bridge next starts.
 func TestAStopWhoseInterruptIsAnsweredButWhoseStepHasNoResultIsNotTaken(t *testing.T) {
 	for _, durable := range []bool{true, false} {
 		t.Run(map[bool]string{true: "the card's withdrawal is durable", false: "the journal holds the batch"}[durable], func(t *testing.T) {
@@ -1409,14 +1410,28 @@ func TestAStopWhoseInterruptIsAnsweredButWhoseStepHasNoResultIsNotTaken(t *testi
 				release()
 				cards.withdrawnAnswer(releasedCardEvent)
 			}
-			reply := heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: "withdrawn by a stop of turn " + turn}
-			if !testwait.Holds(5*time.Second, 5*time.Millisecond, func() bool { return slices.Contains(held.taken(), reply) }) {
-				t.Fatalf("the card's Send was withdrawn, a not_taken answer naming it not, and its withdrawal was never posted to Dispatch: %+v", held.taken())
-			}
+			repliedOnce(t, held, heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: "withdrawn by a stop of turn " + turn})
 			r.release("no-result")
 			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return strings.Contains(claudeRead(r.recorded()), "must not run") }) {
 				t.Fatalf("Claude Code read the withdrawn card:\n%s", claudeRead(r.recorded()))
 			}
 		})
+	}
+}
+
+// repliedOnce fails t unless held takes reply, the bridge's post of a claude-envoy 7.3.0 Send's
+// withdrawal that no stop's answer named, within five seconds, and takes no other post of that
+// Send's withdrawal after it. The reply shows the card the bridge's withdrawal, with the stop's
+// words (withdrawalReply); a card with none reads Delivered until the bridge next starts.
+func repliedOnce(t *testing.T, held *fakeHeld, reply heldCall) {
+	t.Helper()
+	replies := func() []heldCall {
+		return slices.DeleteFunc(held.taken(), func(c heldCall) bool { return c.method != reply.method || c.message != reply.message })
+	}
+	if !testwait.Holds(5*time.Second, 5*time.Millisecond, func() bool { return len(replies()) > 0 }) {
+		t.Fatalf("the withdrawal of %s, which no stop's answer named, was never posted to Dispatch: %+v", reply.message, held.taken())
+	}
+	if got := replies(); got[0] != reply || testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return len(replies()) > 1 }) {
+		t.Fatalf("the withdrawal of %s was posted as %+v, want %+v once", reply.message, replies(), reply)
 	}
 }
