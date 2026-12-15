@@ -36,6 +36,7 @@ go_library(
         "source.go",
         "stream.go",
         "visibility.go",
+        "visibility_daemon.go",
         "visibility_transport.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/leakguard",

@@ -1,9 +1,22 @@
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
+load(":rig_binaries.bzl", "rig_binaries")
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
+
+# The current checkout's three label executables; historical labels compile their own trees.
+rig_binaries(
+    name = "rig_test_binaries",
+    testonly = True,
+    binaries = {
+        "//packages/daemon/internal/api:rig_binary": "api.test",
+        "//packages/daemon/internal/daemon:rig_binary": "daemon.test",
+        "//packages/daemon/internal/workflow:rig_binary": "workflow.test",
+    },
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
 
 # Job worker-image: the build of its step "Build and push" (.github/workflows/worker-image.yaml),
 # its image target. Its data are the Dockerfile, the .dockerignore that shapes the
@@ -377,7 +390,6 @@ filegroup(
         "//packages/daemon/internal/testtypes:all_files",
         "//packages/daemon/internal/testwait:all_files",
         "//packages/daemon/internal/textcheck:all_files",
-        "//packages/daemon/internal/textcheck/claimwalk:all_files",
         "//packages/daemon/internal/timewords:all_files",
         "//packages/daemon/internal/treelifecycle:all_files",
         "//packages/daemon/internal/volumestat:all_files",
@@ -516,7 +528,6 @@ filegroup(
         "//packages/daemon/internal/testtypes:context_files",
         "//packages/daemon/internal/testwait:context_files",
         "//packages/daemon/internal/textcheck:context_files",
-        "//packages/daemon/internal/textcheck/claimwalk:context_files",
         "//packages/daemon/internal/timewords:context_files",
         "//packages/daemon/internal/treelifecycle:context_files",
         "//packages/daemon/internal/volumestat:context_files",
