@@ -20,6 +20,10 @@ go_library(
 go_test(
     name = "corerun_test",
     srcs = [
+        "choice_test.go",
+        "fact_turn_test.go",
+        "points_test.go",
+        "reentrant_test.go",
         "runner_test.go",
         "settle_test.go",
         "tally_test.go",
@@ -34,6 +38,7 @@ go_test(
         ":corerun",
         "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/core",
+        "//packages/daemon/internal/store",
         "//packages/daemon/internal/testpg",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",

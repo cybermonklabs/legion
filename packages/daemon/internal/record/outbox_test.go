@@ -418,7 +418,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
-		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue}
+		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage}
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneDocuments, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
@@ -561,6 +561,10 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// which waits for the resume as each task, notice and wake of such a role does, so the wait
 		// stands through the pause and its time reaches the worker at the resume.
 		OutboxKindWaitDue: "every row",
+		// A core_outage opens or closes the project's one outage issue on Dispatch for an obligation
+		// that stayed open; it starts no worker turn and is not in pauseHolds (outbox.go), so the
+		// pause holds none of its rows and the escalation reaches Dispatch through the pause.
+		OutboxKindCoreOutage: "",
 	}
 	for _, lane := range OutboxLanes() {
 		for _, kind := range LaneKinds(lane) {
@@ -1661,6 +1665,13 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tests passed", Verdict: "pass"},
 		{Kind: OwnerStepNotice, Role: claim.RoleArchitect, Phase: phase.Accepting, Reason: "Accept LEGION-208.",
 			OwnerStep: &NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}},
+		// A core-obligation-owner notice is valid with its obligation and a recipient claim of the
+		// issue's project, as the validation requires (outbox.go NewOutboxRow, the Notice case's
+		// CoreObligationOwnerNotice branch); the adapter's carryTable enqueues it to the issue's
+		// architect when an obligation stays open past its work point.
+		{Kind: CoreObligationOwnerNotice, Claim: "legion-legion-legion-208-architect",
+			Reason:     "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open after its work point.",
+			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
 		{Kind: "worker-died", Role: claim.RoleImplementer, Phase: phase.Implementing, Failure: &NoticeFailure{
 			Cause: "launch_refused", Detail: "the pod did not start",
 			LaunchFailures: FailureBudget{Count: 3, Limit: 3}, Deaths: FailureBudget{Count: 1, Limit: 3},
@@ -2348,6 +2359,30 @@ func TestCoreObligationNoticesKeepTheirExplicitDestination(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := DecodeOutboxPayload(OutboxRow{Issue: "LEGION-209", Kind: tc.kind, Payload: json.RawMessage(tc.body)})
+			if (err == nil) != tc.want {
+				t.Fatalf("decode = %v, want accepted=%t", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestOwedStartCarriesItsOriginalObligation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"exact, different from claim generation", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":17}}`, true},
+		{"legacy without identity", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17}`, true},
+		{"different episode", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":18}}`, false},
+		{"empty identity", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","episode":17}}`, false},
+		{"non-start", `{"op":"suspend","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":17}}`, false},
+		{"identity without original generation", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":17}}`, false},
+		{"generation without identity", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecodeOutboxPayload(OutboxRow{Issue: "LEGION-208", Kind: OutboxKindSupervise, Payload: json.RawMessage(tc.body)})
 			if (err == nil) != tc.want {
 				t.Fatalf("decode = %v, want accepted=%t", err, tc.want)
 			}

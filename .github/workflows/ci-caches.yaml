@@ -13,8 +13,9 @@ on:
         description: >-
           all runs every job (Dispatch builds on main only). dispatch-builds runs the two Dispatch
           builds. bazel fills the Bazel repository cache without saving other families on the branch.
+          lean-cores fills the daemon cores' Lake build alone.
         type: choice
-        options: [all, dispatch-builds, bazel]
+        options: [all, dispatch-builds, bazel, lean-cores]
         default: all
 
 # One running fill per ref and `only` value, never cut short: a cancelled run saves nothing.
@@ -892,7 +893,7 @@ jobs:
   dispatch-builds:
     # Main alone: a dispatched run on another branch would save the builds in that branch's scope,
     # which only that branch's runs read. No bazel dispatch: it fills the Bazel caches alone.
-    if: github.ref == 'refs/heads/main' && inputs.only != 'bazel'
+    if: github.ref == 'refs/heads/main' && inputs.only != 'bazel' && inputs.only != 'lean-cores'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -1024,7 +1025,7 @@ jobs:
   # why: .github/ci-notes/ci-caches.md#what-dispatch-builds-superseded-deletes
   dispatch-builds-superseded:
     needs: dispatch-builds
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.only != 'bazel' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.only != 'bazel' && inputs.only != 'lean-cores' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1055,7 +1056,8 @@ jobs:
         run: .github/scripts/cache-superseded.sh build
 
   # The elan home ci-job-formal-models.yaml's Lean legs and ci-results.yaml's job formal-models
-  # restore, keyed on the airlock model's Lean toolchain pin.
+  # restore, keyed on the airlock model's Lean toolchain pin, and the one ci-job-lean-cores.yaml's
+  # two jobs restore, keyed on the daemon cores' pin.
   # why: .github/ci-notes/ci-caches.md#the-elan-home
   elan:
     if: (inputs.only || 'all') == 'all'
@@ -1092,12 +1094,74 @@ jobs:
           path: ${{ runner.temp }}/elan
           key: ${{ steps.elan-cache.outputs.cache-primary-key }}
 
+      # After the airlock's save: while the two pins name one toolchain, the two keys are one
+      # entry, which this lookup then finds.
+      - id: elan-cores-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/elan
+          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/daemon/internal/core/lean/lean-toolchain') }}
+          lookup-only: true
+
+      - if: steps.elan-cores-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/install-elan
+
+      - name: Install the Lean toolchain the daemon cores pin
+        if: steps.elan-cores-cache.outputs.cache-hit != 'true'
+        run: lake --version
+        working-directory: packages/daemon/internal/core/lean
+
+      - if: steps.elan-cores-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/elan
+          key: ${{ steps.elan-cores-cache.outputs.cache-primary-key }}
+
+  # The daemon cores' Lake build, which ci-job-lean-cores.yaml's two jobs restore.
+  # why: .github/ci-notes/ci-caches.md#the-lake-build-of-the-daemon-cores
+  lean-cores-lake:
+    if: (inputs.only || 'all') == 'all' || inputs.only == 'lean-cores'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: lake-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/daemon/internal/core/lean/.lake/build
+          key: lean-cores-lake-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/daemon/internal/core/lean/lean-toolchain') }}-${{ hashFiles('packages/daemon/internal/core/lean/**/*.lean', 'packages/daemon/internal/core/lean/entries/*.json') }}
+          lookup-only: true
+
+      - if: steps.lake-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/install-elan
+
+      - name: Build the harness's targets and each entry's modules and archive
+        if: steps.lake-cache.outputs.cache-hit != 'true'
+        working-directory: packages/daemon/internal/core/lean
+        run: |
+          shopt -s nullglob
+          targets=(Cores.Codec Cores.Core.Link:archive)
+          for entry in entries/*.json; do
+            more=$(jq -er '.lean.modules[], "\(.lean.archive):archive"' "$entry")
+            mapfile -t -O "${#targets[@]}" targets <<< "$more"
+          done
+          lake build "${targets[@]}"
+
+      - if: steps.lake-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/daemon/internal/core/lean/.lake/build
+          key: ${{ steps.lake-cache.outputs.cache-primary-key }}
+
   # The platforms on which a job of ci.yaml restores the shared Bazel repository cache through
   # .github/actions/setup-bazel, one per OS and architecture, read from the units the workflows
   # write.
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-units:
-    if: inputs.only != 'dispatch-builds'
+    if: inputs.only != 'dispatch-builds' && inputs.only != 'lean-cores'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     outputs:
@@ -1119,7 +1183,7 @@ jobs:
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-repository:
     needs: bazel-units
-    if: inputs.only != 'dispatch-builds'
+    if: inputs.only != 'dispatch-builds' && inputs.only != 'lean-cores'
     strategy:
       fail-fast: false
       matrix:

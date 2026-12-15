@@ -1,0 +1,193 @@
+{
+  "id": "step-workflow",
+  "protocol": "the workflow core's application of a phase worker's report: the next task owed, the current entry's task for a stale entry, a stop with its notice, or nothing for an applied retry (internal/core/workflow)",
+  "owner": "INFRA-6532",
+  "limit": "5m",
+  "code": ["packages/daemon/internal/core/workflow/", "packages/daemon/internal/core/core.go"],
+  "lean": {
+    "modules": ["Cores.Workflow"],
+    "archive": "Cores.Workflow.Link"
+  },
+  "go": {
+    "packages": ["./internal/core/workflow/leancopy/..."],
+    "fuzz": { "package": "./internal/core/workflow/leancopy", "target": "FuzzStepAgreesWithLean" }
+  },
+  "theorems": [
+    {
+      "name": "Workflow.valid_report_advances",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances"
+    },
+    {
+      "name": "Workflow.open_once",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_open_once"
+    },
+    {
+      "name": "Workflow.close_only_at_outcome",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_close_only_at_outcome"
+    },
+    {
+      "name": "Workflow.moot_only_at_withdrawal",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_moot_only_at_withdrawal"
+    },
+    {
+      "name": "Workflow.work_point_closes_nothing",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_work_point_closes_nothing"
+    },
+    {
+      "name": "Workflow.refused_again_opens_nothing",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_refused_again_opens_nothing"
+    },
+    {
+      "name": "Workflow.restart_changes_nothing",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_restart_changes_nothing"
+    }
+  ],
+  "faults": [
+    {
+      "id": "l15-two-call-stale-entry-fence",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.L15",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.L15.refutes"
+    },
+    {
+      "id": "b1-attesting-pass-dropped",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestingPass",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.AttestingPass.refutes"
+    },
+    {
+      "id": "b3-refusal-writes-receipt",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RefusalReceipt",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.RefusalReceipt.refutes"
+    },
+    {
+      "id": "b3-taken-report-resets-allocator",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ResetAllocator",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.ResetAllocator.refutes"
+    },
+    {
+      "id": "attesting-pass-let-through-dropped",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestingPassThrough",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.AttestingPassThrough.refutes"
+    },
+    {
+      "id": "attesting-merger-completion-silent",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestingSilent",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.AttestingSilent.refutes_merger"
+    },
+    {
+      "id": "attesting-held-implementation-silent",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestingSilent",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.AttestingSilent.refutes_held"
+    },
+    {
+      "id": "c5-open-twice",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OpenTwice",
+      "refutes": "Workflow.open_once",
+      "witness": "Workflow.Faults.OpenTwice.refutes"
+    },
+    {
+      "id": "c5-close-early",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.CloseEarly",
+      "refutes": "Workflow.close_only_at_outcome",
+      "witness": "Workflow.Faults.CloseEarly.refutes"
+    },
+    {
+      "id": "c5-moot-any-by",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MootAnyBy",
+      "refutes": "Workflow.moot_only_at_withdrawal",
+      "witness": "Workflow.Faults.MootAnyBy.refutes"
+    },
+    {
+      "id": "c5-work-point-closes",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.WorkPointCloses",
+      "refutes": "Workflow.work_point_closes_nothing",
+      "witness": "Workflow.Faults.WorkPointCloses.refutes"
+    },
+    {
+      "id": "c5-owe-again",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OweAgain",
+      "refutes": "Workflow.refused_again_opens_nothing",
+      "witness": "Workflow.Faults.OweAgain.refutes"
+    },
+    {
+      "id": "c5-restart-moots",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RestartMoots",
+      "refutes": "Workflow.restart_changes_nothing",
+      "witness": "Workflow.Faults.RestartMoots.refutes"
+    },
+    {
+      "id": "lean-moved-at",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/lean_moved_at",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "lean-moved-back",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/lean_moved_back",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-state-field",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_state_field",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-effect-field",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_effect_field",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-recorded-serving",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_recorded_serving",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-allocator-reset",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_allocator_reset",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-effect-id",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_effect_id",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "codec-swapped-fields",
+      "kind": "go",
+      "test": "TestCodecAgreesWithLean_PlantedFault",
+      "refutes": "TestCodecAgreesWithLean"
+    }
+  ]
+}

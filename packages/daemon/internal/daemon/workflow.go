@@ -33,6 +33,7 @@ import (
 	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/core"
+	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
@@ -76,7 +77,7 @@ type workflowRuntime struct {
 	dispatch  dispatch.Client
 	// runner is the workflow core's runner (workflowcore.Runner), which decides what a phase
 	// worker's completion advances and is told each delivery of a task it owed.
-	runner *corerun.Runner[coreworkflow.State, coreworkflow.Event, coreworkflow.Effect]
+	runner *corerun.Runner[coredaemon.WorkflowDeliveryState, coredaemon.WorkflowDeliveryEvent, coredaemon.WorkflowDeliveryEffect]
 	// alerts is the route shared by the outbox and watched-workflow intake. Alerts go to this
 	// route, never to the controller; without a topic they are logged as undelivered.
 	alerts *alertline.Route
@@ -3272,7 +3273,7 @@ func (w *workflowRuntime) applyCore(ctx context.Context, issue, key string, e co
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return err
 		}
-		_, err := w.runner.Apply(ctx, issue, key, e)
+		_, err := w.runner.Apply(ctx, issue, key, coredaemon.WorkflowDeliveryWorkflowEvent(coredaemon.WorkflowCoreEvent(issue, e)))
 		return err
 	})
 }
