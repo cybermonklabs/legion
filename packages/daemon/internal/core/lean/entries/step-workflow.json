@@ -166,6 +166,21 @@
       "test": "TestLean_Faults_StartMootUnwithdrawn_unchanged"
     },
     {
+      "name": "Workflow.Faults.MootUnentered.refutes",
+      "module": "Cores.Workflow.Faults.MootUnentered",
+      "test": "TestLean_Faults_MootUnentered_refutes"
+    },
+    {
+      "name": "Workflow.Faults.MootUnentered.refutes_take",
+      "module": "Cores.Workflow.Faults.MootUnentered",
+      "test": "TestLean_Faults_MootUnentered_refutes_take"
+    },
+    {
+      "name": "Workflow.C5Reach.report_takenAt",
+      "module": "Cores.Workflow.C5Reach",
+      "test": "TestLean_C5Reach_report_takenAt"
+    },
+    {
       "name": "Workflow.Witnesses.ReturnSettle.return_ends_wait",
       "module": "Cores.Workflow.Witnesses.ReturnSettle",
       "test": "TestLean_Witnesses_ReturnSettle_return_ends_wait"
@@ -993,6 +1008,22 @@
       "module": "Cores.Workflow.Faults.WorkPointCloses",
       "refutes": "Workflow.work_point_closes_nothing",
       "witness": "Workflow.Faults.WorkPointCloses.refutes"
+    },
+    {
+      "id": "c5-moot-unentered",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MootUnentered",
+      "refutes": "Workflow.moot_only_at_withdrawal",
+      "witness": "Workflow.Faults.MootUnentered.refutes",
+      "test": "TestLean_Faults_MootUnentered_refutes"
+    },
+    {
+      "id": "c5-moot-unentered-take",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MootUnentered",
+      "refutes": "Workflow.moot_only_at_withdrawal",
+      "witness": "Workflow.Faults.MootUnentered.refutes_take",
+      "test": "TestLean_Faults_MootUnentered_refutes_take"
     },
     {
       "id": "c5-start-moot-unwithdrawn",

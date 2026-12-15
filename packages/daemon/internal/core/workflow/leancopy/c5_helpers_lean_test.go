@@ -42,6 +42,22 @@ func TestLean_Faults_StartMootUnwithdrawn_unchanged(t *testing.T) {
 	startMootUnwithdrawn.Check(t, "Workflow.Faults.StartMootUnwithdrawn.unchanged")
 }
 
+var mootUnentered = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MootUnentered",
+	"Workflow.Faults.MootUnentered.refutes", "Workflow.Faults.MootUnentered.refutes_take")
+
+func TestLean_Faults_MootUnentered_refutes(t *testing.T) {
+	mootUnentered.Check(t, "Workflow.Faults.MootUnentered.refutes")
+}
+func TestLean_Faults_MootUnentered_refutes_take(t *testing.T) {
+	mootUnentered.Check(t, "Workflow.Faults.MootUnentered.refutes_take")
+}
+
+var c5Reach = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Reach", "Workflow.C5Reach.report_takenAt")
+
+func TestLean_C5Reach_report_takenAt(t *testing.T) {
+	c5Reach.Check(t, "Workflow.C5Reach.report_takenAt")
+}
+
 var returnSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReturnSettle",
 	"Workflow.Witnesses.ReturnSettle.return_ends_wait")
 

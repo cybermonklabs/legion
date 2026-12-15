@@ -199,24 +199,36 @@ jobs:
           echo "corpus=packages/daemon/${FUZZ_PACKAGE#./}/testdata/fuzz" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/go-test-events"
       # The comparison needs only the archive, the executable copy; the theorem tests need every
-      # module's .olean. So the copy builds first, then its archive's C compiles while the proofs
-      # build in the background, and the theorem tests run last, after the comparison and the fuzz.
-      # The two lake processes build disjoint targets once the copy's .olean and .c files exist.
-      - name: Build the entry's copy, then its archive beside its proofs
+      # module's .olean. One lake build in the background makes both, so each proof starts once its
+      # imports exist. This step ends when the archive's facet writes `<archive>.a.built`; the
+      # comparison and the fuzz then run while that build goes on, and the theorem tests run last.
+      - name: Build the entry's archive, and its proofs beside the comparison
         id: archive
         working-directory: packages/daemon/internal/core/lean
         env:
           MODULES: ${{ join(matrix.entry.lean.modules, ' ') }}
         run: |
           start=$(date +%s)
-          lake build "$ARCHIVE"
-          # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
-          nohup bash -c 'read -r -a modules <<< "$1"; start=$(date +%s); status=0; lake build "${modules[@]}" || status=$?
-            printf "lake build %s\t%s\t%s\n" "$1" "$start" "$(date +%s)" >> "$2/lean-cores-stages.tsv"
+          built=".lake/build/lib/$ARCHIVE.a.built"
+          status="$RUNNER_TEMP/lean-cores-modules.status"
+          # A restored cache's marker names an archive this build may yet replace.
+          rm -f "$built"
+          # shellcheck disable=SC2016 # $1, $2 and $3 are the inner bash's arguments, expanded there
+          nohup bash -c 'read -r -a modules <<< "$1"; start=$(date +%s); status=0
+            lake build "$3:archive" "${modules[@]}" || status=$?
+            printf "lake build %s:archive %s\t%s\t%s\n" "$3" "$1" "$start" "$(date +%s)" >> "$2/lean-cores-stages.tsv"
             echo "$status" > "$2/lean-cores-modules.status.tmp" && mv "$2/lean-cores-modules.status.tmp" "$2/lean-cores-modules.status"' \
-            _ "$MODULES" "$RUNNER_TEMP" > "$RUNNER_TEMP/lean-cores-modules.log" 2>&1 &
-          echo $! > "$RUNNER_TEMP/lean-cores-modules.pid"
-          lake build "$ARCHIVE:archive"
+            _ "$MODULES" "$RUNNER_TEMP" "$ARCHIVE" > "$RUNNER_TEMP/lean-cores-modules.log" 2>&1 &
+          pid=$!
+          echo "$pid" > "$RUNNER_TEMP/lean-cores-modules.pid"
+          until [ -e "$built" ]; do
+            if [ -s "$status" ] || ! kill -0 "$pid" 2>/dev/null; then
+              echo "::error::the lake build of entry $ID ended before it wrote the archive $ARCHIVE.a"
+              cat "$RUNNER_TEMP/lean-cores-modules.log"
+              exit 1
+            fi
+            sleep 1
+          done
           printf 'lake build %s:archive\t%s\t%s\n' "$ARCHIVE" "$start" "$(date +%s)" >> "$RUNNER_TEMP/lean-cores-stages.tsv"
       - name: Run the entry's comparison tests
         id: compare
