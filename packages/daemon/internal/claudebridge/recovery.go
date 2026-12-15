@@ -116,8 +116,9 @@ func (b *bridge) stateOf(a JournalAttempt) *attemptState {
 }
 
 // indexJournal adds records, durable now, to what the bridge holds of each attempt, to the Sends
-// a stop withdrew (withdrawnSends), and to the refused lines a relay's notice may name (refused).
-// Of two stops' intents for one attempt the first stands (holdIntents).
+// a stop withdrew (withdrawnSends), to the refused lines a relay's notice may name (refused), and
+// to the row ids of the bridge's own frames went to Claude Code under (relate). Of two stops'
+// intents for one attempt the first stands (holdIntents).
 func (b *bridge) indexJournal(records []JournalRecord) {
 	for i := range records {
 		r := records[i]
@@ -125,6 +126,9 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 		case JournalHandover:
 			s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID})
 			s.handover, s.earlier = &r, b.journal == nil || !b.recovered
+			if r.RowUUID != "" {
+				b.relate(JournalAttempt{ID: r.ID, UUID: r.UUID}, r.RowUUID)
+			}
 		case JournalHeld:
 			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).held = &r
 		case JournalTake:
@@ -181,6 +185,23 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 			}
 		}
 	}
+}
+
+// relate keeps row, a row id of the bridge's own attempt a went to Claude Code under, as a's: each
+// UUID Claude Code reports under it is a's (lineUUID), each row a read finds under it is a's row
+// (transcriptRows.alias), and a's take names it (underRow).
+func (b *bridge) relate(a JournalAttempt, row string) {
+	if b.rowAttempts == nil {
+		b.rowAttempts, b.rowUUIDs = make(map[string]string), make(map[JournalAttempt]string)
+	}
+	b.rowAttempts[row], b.rowUUIDs[a] = a.UUID, row
+	b.rows.alias(row, a.UUID)
+}
+
+// handoverRow is the row id of handover h's frame: the row id of the bridge's own it carries, or
+// else its attempt's own UUID.
+func handoverRow(h *JournalRecord) string {
+	return cmp.Or(h.RowUUID, h.UUID)
 }
 
 // recoveryRead is a whole read of the restored transcript for the restart's decisions: the
@@ -560,7 +581,8 @@ func (b *bridge) restoreHeld() []delivery {
 	return restored
 }
 
-// recoverAttempt decides one attempt (C1 to C4) on its newest handover.
+// recoverAttempt decides one attempt (C1 to C4) on its newest handover, by the rows of the row id
+// its frame went to Claude Code under (handoverRow).
 func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr error) {
 	s := b.attempts[a]
 	h := s.handover
@@ -579,12 +601,12 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 		b.record(&journalOp{records: []JournalRecord{markRecord(JournalOwed, d)}, durable: func() {}, unwritable: keepTrying})
 	case s.taken:
 		b.recoverTake(s, d, read)
-	case read.descends(a.UUID):
+	case read.descends(handoverRow(h)):
 		b.log.Printf("the restart takes attempt %s: the restored transcript holds it or a turn it began", a.UUID)
 		s.outcome = recoveredTaken
 		// The take owes a settled line to a client answered undecided or owed before the
 		// restart (Journal.Receipts); the decided record keeps the restart's decision.
-		found := read.holds(a.UUID)
+		found := read.holds(handoverRow(h))
 		b.recordDecided(s, d, found, JournalRecord{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: JournalEvidenceRow, RowFound: found && b.rows.durable(a.UUID)})
 	case s.output || forwarded:
 		b.leaveUndecided(s, d, "the journal holds output, a failed write or a model response of its capture after its handover, and no take of it")
@@ -630,7 +652,7 @@ func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 		b.log.Printf("the restart hands attempt %s over once more, though the journal holds a take of it: its context is lost whole, and no model response reached Claude Code after its handover", d.uuid)
 		b.replay(s, d)
 		return
-	case read.descends(d.uuid) && !s.stopIntent():
+	case read.descends(handoverRow(s.handover)) && !s.stopIntent():
 		b.log.Printf("the restart takes attempt %s: the journal holds a take of it, and the restored transcript holds it or a turn it began", d.uuid)
 		whole = true
 	default:
@@ -641,7 +663,7 @@ func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 		s.decided = true
 		return
 	}
-	b.recordDecided(s, d, whole && read.holds(d.uuid))
+	b.recordDecided(s, d, whole && read.holds(handoverRow(s.handover)))
 }
 
 // withdrawStopped gives attempt s's Send, d, the withdrawal the stop that targeted it meant
@@ -709,7 +731,7 @@ func (b *bridge) replayBar(s *attemptState, read recoveryRead) (why string, last
 	switch {
 	case s.stopIntent():
 		return "a stop targeted it meaning to withdraw it, and no instruction a stop interrupted runs twice", true
-	case read.descends(h.UUID):
+	case read.descends(handoverRow(h)):
 		return "the restored transcript holds it or a turn it began", true
 	}
 	if why := b.absenceUnproved(s, read); why != "" {
@@ -765,13 +787,14 @@ func (b *bridge) absenceUnproved(s *attemptState, read recoveryRead) string {
 	return ""
 }
 
-// replay hands attempt s's exact frame, d's, over once more. The frame's own handover record,
-// durable before Claude Code reads it, names this bridge's capture, so the next restart judges
-// the replay by its own evidence (replayBar).
+// replay hands attempt s's exact frame, d's, over once more, under the row id it went to Claude
+// Code under (handoverRow), which no Claude Code since the restart has read. The frame's own
+// handover record, durable before Claude Code reads it, names this bridge's capture, so the next
+// restart judges the replay by its own evidence (replayBar).
 func (b *bridge) replay(s *attemptState, d delivery) {
 	h := s.handover
 	s.outcome = recoveredReplayed
-	d.line = h.Line
+	d.line, d.row = h.Line, h.RowUUID
 	// claude-envoy 7.3.0 sends its own line of a Send once, under the message's id and tag;
 	// what comes again is the card, which names no attempt to hand over.
 	d.owned = !h.ReceiptRequired && h.Message != "" && h.ID == h.Message && h.UUID == heldTag(h.Message)

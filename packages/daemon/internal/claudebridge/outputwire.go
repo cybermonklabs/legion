@@ -119,7 +119,7 @@ func (b *bridge) heldEnd(l *heldOutput) bool {
 	if head.Type != "result" || !(resultLine{terminalReason: head.TerminalReason}).interrupted() {
 		return false
 	}
-	if b.anotherTurns(decoded[string](head.UserMessageUUID), decoded[[]string](head.UserMessageUUIDs)) {
+	if b.anotherTurns(b.lineUUID(decoded[string](head.UserMessageUUID)), b.lineUUIDs(decoded[[]string](head.UserMessageUUIDs))) {
 		return false
 	}
 	for _, earlier := range b.backlog[:len(b.backlog)-1] {

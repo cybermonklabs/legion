@@ -354,8 +354,8 @@ func TestALaterReadThatFindsItsRowTakesASendAnsweredTranscriptUnread(t *testing.
 
 // lateOwedBridge is a bridge with no loop whose durable journal holds a marked person's Send it
 // handed over under the capture's start and then answered transcript_unread: its handover and its
-// owed mark. Claude Code has reported no state of the frame yet, and no delivery of it waits in the
-// bridge.
+// owed mark. Its line was marked rehand_uuid, as the current claude-envoy marks it. Claude Code has
+// reported no state of the frame yet, and no delivery of it waits in the bridge.
 func lateOwedBridge(t *testing.T) *bridge {
 	t.Helper()
 	b := &bridge{log: log.New(io.Discard, "", 0), offered: map[string]struct{}{}, claimed: map[string]struct{}{}}
@@ -366,7 +366,7 @@ func lateOwedBridge(t *testing.T) *bridge {
 		t.Fatal(err)
 	}
 	b.indexJournal(records)
-	b.handed = map[string]*handedFrame{dispatchUUID: {}}
+	b.handed = map[string]*handedFrame{dispatchUUID: {mark: true}}
 	return b
 }
 

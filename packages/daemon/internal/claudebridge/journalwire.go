@@ -114,7 +114,9 @@ func claudeConfigDir(env []string) (string, error) {
 // changed, where set; lost keeps each row no sync can cover any more. log, where set, takes each
 // failed fsync and each failure the journal could not record; fsync, where set, syncs a file or a
 // directory in place of File.Sync; recording, where set, runs before each failure's record is
-// appended.
+// appended. aliases is the attempt UUID each row id of the bridge's own stands for (alias): a row
+// found under such an id is kept under its attempt too, so the syncs and the journal's rewrites
+// read the take of a frame handed over again under its row as any other take.
 type transcriptRows struct {
 	mu         sync.Mutex
 	loaded     bool
@@ -130,7 +132,8 @@ type transcriptRows struct {
 	barred     map[transcriptInode]syncFailure
 	root       string
 	// pinned counts, by UUID, the takes whose rows a rewrite must not settle yet (pin).
-	pinned map[string]int
+	pinned  map[string]int
+	aliases map[string]string
 	// dirs is what the fsyncs of each directory syncDirs fsynced covered. Only the goroutine that
 	// runs syncAll touches it, and one runs at a time (syncing).
 	dirs      map[transcriptInode]*dirSync
@@ -245,19 +248,50 @@ func (t *transcriptRows) found(files []transcriptFile) {
 		}
 		s.path, s.dir = f.path, f.dir
 		for uuid, span := range f.rows {
-			_, counted := t.rows[uuid]
-			_, waits := t.pending[uuid]
-			if counted || waits {
-				continue
+			t.keep(uuid, f.inode, span)
+			if attempt, ok := t.aliases[uuid]; ok {
+				t.keep(attempt, f.inode, span)
 			}
-			if t.pending == nil {
-				t.pending = make(map[string]pendingRow)
-			}
-			t.pending[uuid] = pendingRow{inode: f.inode, span: span}
 		}
 	}
 	t.settle()
 	t.startSyncs()
+}
+
+// keep keeps the row of uuid that lies at span in the file inode until a sync covers it, where no
+// read found it before. The caller holds t.mu.
+func (t *transcriptRows) keep(uuid string, inode transcriptInode, span rowSpan) {
+	_, counted := t.rows[uuid]
+	_, waits := t.pending[uuid]
+	if counted || waits {
+		return
+	}
+	if t.pending == nil {
+		t.pending = make(map[string]pendingRow)
+	}
+	t.pending[uuid] = pendingRow{inode: inode, span: span}
+}
+
+// alias keeps each row found under row, a row id of the bridge's own, under uuid, the attempt it
+// stands for, too: from now on, and as reads found it already, a restart's among them.
+func (t *transcriptRows) alias(row, uuid string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.aliases == nil {
+		t.aliases = make(map[string]string)
+	}
+	t.aliases[row] = uuid
+	if p, ok := t.pending[row]; ok {
+		t.keep(uuid, p.inode, p.span)
+	}
+	if _, ok := t.rows[row]; ok {
+		delete(t.pending, uuid)
+		t.rows[uuid] = struct{}{}
+		t.notify()
+	}
+	if _, ok := t.lost[row]; ok {
+		t.lose(uuid)
+	}
 }
 
 // settle counts each pending row a sync has covered once the journal is open and holds the
@@ -962,9 +996,9 @@ func (b *bridge) journalWritable() bool {
 }
 
 // handoverRecord is the record of d's frame, line, which the bridge writes to Claude Code once it
-// is durable.
+// is durable, with the row id of the bridge's own line carries, where it carries one (delivery.row).
 func (b *bridge) handoverRecord(d delivery, line []byte) JournalRecord {
-	return JournalRecord{Kind: JournalHandover, ID: d.id, UUID: d.uuid, LegacyUUID: d.legacy, Message: d.message, Line: line,
+	return JournalRecord{Kind: JournalHandover, ID: d.id, UUID: d.uuid, LegacyUUID: d.legacy, Message: d.message, Line: line, RowUUID: d.row,
 		ReceiptRequired: d.receipts, ClaudePID: b.claudePID, ClaudeStart: b.claudeStart, ClaudeVersion: b.claudeVersion, CaptureID: b.captureID}
 }
 

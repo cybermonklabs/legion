@@ -68,8 +68,17 @@ type InboxDelivery struct {
 	// Content, so a bridge that predates the mark refuses it as malformed rather than handing it
 	// over.
 	RowSeen bool `json:"row_seen,omitempty"`
+	// RehandUUID marks a person's Send of a client that takes the line handed over again under a
+	// row id of the bridge's own, which the bridge announces on a rehand receipts line before it
+	// writes the line under it and names as row_uuid on the line's take (rehand). Claude Code skips
+	// a line whose uuid it has read, so only such a line is handed over again once Claude Code
+	// dropped it at a stop's cancel; an unmarked one is held undecided until the next start.
+	RehandUUID bool `json:"rehand_uuid,omitempty"`
 }
 
+// InboxAnswer is the answer to one inbox line. RowUUID names, on a take, the row id of the bridge's
+// own the line was handed over under (InboxDelivery.RehandUUID), and is left out where it was handed
+// over under its own uuid.
 type InboxAnswer struct {
 	ID        string    `json:"id"`
 	OK        bool      `json:"ok"`
@@ -77,6 +86,7 @@ type InboxAnswer struct {
 	Code      string    `json:"code,omitempty"`
 	Outcome   string    `json:"outcome,omitempty"`
 	Withdrawn *[]string `json:"withdrawn,omitempty"` // present (possibly empty) for stopped only
+	RowUUID   string    `json:"row_uuid,omitempty"`
 }
 
 const (
@@ -193,9 +203,10 @@ type turnWatch struct {
 	peerGone chan struct{}
 }
 
-// respond answers d, nil once Claude Code has taken it and err otherwise. A delivery whose answer
-// was given already, which the bridge kept to write (delivery.rewrite), has no answer channel and
-// is owed no other answer: nothing is sent.
+// respond answers d, nil once Claude Code has taken it and err otherwise; a take names the row id
+// of the bridge's own d was handed over under, where it has one (delivery.row). A delivery whose
+// answer was given already, which the bridge kept to write (delivery.rewrite), has no answer
+// channel and is owed no other answer: nothing is sent.
 func (d delivery) respond(err error) {
 	if d.answer == nil {
 		return
@@ -203,6 +214,8 @@ func (d delivery) respond(err error) {
 	answer := InboxAnswer{ID: d.id, OK: err == nil}
 	if err != nil {
 		answer.Error = err.Error()
+	} else {
+		answer.RowUUID = d.row
 	}
 	d.answer <- answer
 }
@@ -286,7 +299,9 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 					// A redelivery may change its rendered text, but keeps the same wire id.
 					d.UUID = heldTag(d.ID)
 				}
-				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, derived: derived, message: d.Message, content: d.Content, blocks: d.Blocks, receipts: d.TakeReceipts, rowSeen: d.RowSeen, answer: answer}}
+				// A row id of the bridge's own is announced, and its take named, only on the receipts
+				// wire, which a line marked take_receipts alone reads.
+				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, derived: derived, message: d.Message, content: d.Content, blocks: d.Blocks, receipts: d.TakeReceipts, rowSeen: d.RowSeen, mark: d.RehandUUID && d.TakeReceipts, answer: answer}}
 			case d.Kind == "turns" && d.ID == "":
 				refusal = "an inbox turns line has no id"
 			case d.Kind == "turns":
@@ -310,6 +325,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			case d.Kind == "receipts":
 				receipts = newReceiptsWatch(d.ID)
 				receipts.unsynced = slices.Contains(d.Reads, JournalAckUnsynced)
+				receipts.rehand = slices.Contains(d.Reads, receiptRehand)
 			default:
 				refusal = "the bridge reads no inbox line of kind " + d.Kind
 			}

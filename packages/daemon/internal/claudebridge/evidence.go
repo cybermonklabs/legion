@@ -74,6 +74,11 @@ type handedFrame struct {
 	// waits for (awaitsTarget).
 	stop   *turnStop
 	cancel string
+	// row is the row id of the bridge's own it went to Claude Code under, where not its own UUID
+	// (delivery.row), which a cancel of it names (writeCancel); mark is its line's rehand_uuid mark,
+	// which a Send Claude Code drops at a stop's cancel keeps (lateDropped).
+	row  string
+	mark bool
 }
 
 // resultInputs is what a result line says of the inputs of its turn: listed is whether it carries
@@ -104,7 +109,7 @@ func (b *bridge) handOver(d delivery) {
 	if b.handed == nil {
 		b.handed = make(map[string]*handedFrame)
 	}
-	h := &handedFrame{}
+	h := &handedFrame{row: d.row, mark: d.mark}
 	b.handed[d.uuid] = h
 	b.armFrame(d.uuid, h)
 }

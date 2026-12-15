@@ -8,6 +8,8 @@ import (
 	"net"
 	"slices"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // A receipts connection is an inbox connection whose one opening line is
@@ -46,8 +48,22 @@ import (
 // answered, say. The bridge never hands such a line to Claude Code (answerSeen). Where nothing it
 // holds decides it, the line keeps an owed mark of its own (oweSeen), and only a read that finds
 // its row takes it, which owes its client a settled line as above.
+//
+// A client whose opening line also lists rehand, "reads":["transcript_unread","rehand"], marks
+// each person's Send rehand_uuid and takes it handed over again under a row id of the bridge's
+// own. Claude Code skips a stdin line whose uuid it has read, answering it with its echo alone,
+// so a frame it dropped unrun at a stop's cancel, given back by a stop that did not take, goes to
+// it again under a new row id, never its own uuid. Before the bridge writes it under that id, it
+// writes {"kind":"rehand","id":"<delivery id>","uuid":"<attempt uuid>","row_uuid":"<row id>"} on
+// each such connection and waits for {"kind":"ack","id":...,"uuid":...,"of":"rehand"}, which the
+// client sends once it has saved the id, so every row under it reaches a client that maps it to its
+// Send (announceRehand). That ack is not journaled: a later bridge's Claude Code has read no uuid,
+// so it hands the frame over under the row its handover record names, which the client saved. The
+// take of such a line names the row, on its answer {"id":...,"ok":true,"row_uuid":...} or its
+// settled line {"kind":"settled","id":...,"uuid":...,"row_uuid":...}; every other line and ack
+// stays keyed by the attempt's own uuid.
 
-// receiptLine is one settled, refused or transcript_unread line.
+// receiptLine is one settled, refused, transcript_unread or rehand line.
 type receiptLine struct {
 	Kind      string `json:"kind"`
 	ID        string `json:"id"`
@@ -55,6 +71,7 @@ type receiptLine struct {
 	Error     string `json:"error,omitempty"`
 	Count     int    `json:"count,omitempty"`
 	Withdrawn bool   `json:"withdrawn,omitempty"`
+	RowUUID   string `json:"row_uuid,omitempty"`
 }
 
 // receiptAck is a client's acknowledgement of one receipt line.
@@ -66,15 +83,15 @@ type receiptAck struct {
 }
 
 // receiptsWatch is one receipts connection: lines holds what the loop has for its writer, sent
-// each receipt the loop has handed it, unsynced whether its opening line lists transcript_unread,
-// and dropped is closed where its writer fell behind.
+// each receipt the loop has handed it, unsynced and rehand whether its opening line lists
+// transcript_unread and rehand, and dropped is closed where its writer fell behind.
 type receiptsWatch struct {
-	id       string
-	lines    chan receiptLine
-	sent     map[JournalReceipt]bool
-	unsynced bool
-	dropped  chan struct{}
-	peerGone chan struct{}
+	id               string
+	lines            chan receiptLine
+	sent             map[JournalReceipt]bool
+	unsynced, rehand bool
+	dropped          chan struct{}
+	peerGone         chan struct{}
 }
 
 func newReceiptsWatch(id string) *receiptsWatch {
@@ -133,7 +150,8 @@ func serveReceipts(conn net.Conn, encoder *json.Encoder, w *receiptsWatch, hand 
 	}
 }
 
-// addReceipts takes a new receipts connection and writes it every receipt the journal owes.
+// addReceipts takes a new receipts connection and writes it every receipt the journal owes, and,
+// where it reads rehand, the rehand line of the frame given back that waits for its row's ack.
 func (b *bridge) addReceipts(w *receiptsWatch) {
 	if b.receiptConns == nil {
 		b.receiptConns = make(map[*receiptsWatch]struct{})
@@ -141,6 +159,7 @@ func (b *bridge) addReceipts(w *receiptsWatch) {
 	b.receiptConns[w] = struct{}{}
 	b.log.Printf("receipts connection %s opened", w.id)
 	b.publishReceipts()
+	b.announceRehand()
 }
 
 func (b *bridge) removeReceipts(w *receiptsWatch) {
@@ -148,9 +167,10 @@ func (b *bridge) removeReceipts(w *receiptsWatch) {
 }
 
 // publishReceipts writes on each receipts connection each receipt the journal owes that it has
-// not written there yet, a transcript_unread line only where the connection reads it. A
-// connection whose writer has fallen inboxPending lines behind is closed; its client reconnects
-// and is written every one again.
+// not written there yet, a transcript_unread line only where the connection reads it, and a
+// settled line naming the row id of the bridge's own its take rests on, where it has one
+// (rowUUIDs). A connection whose writer has fallen inboxPending lines behind is closed
+// (sendReceipt); its client reconnects and is written every one again.
 //
 // A settled line goes out only once a sync of the transcript has covered its take's row
 // (transcriptRows): a line whose row waits for its sync goes out once the sync counts it
@@ -191,26 +211,36 @@ func (b *bridge) publishReceipts() {
 			}
 			line := receiptLine{Kind: r.Of, ID: r.Attempt.ID, UUID: r.Attempt.UUID}
 			switch r.Of {
+			case JournalAckSettled:
+				line.RowUUID = b.rowUUIDs[r.Attempt]
 			case JournalAckRefused:
 				line.Error, line.Count, line.Withdrawn = cmp.Or(r.Reason, refusedReason), r.Count, r.Reason != ""
 			case JournalAckUnsynced:
 				line.Error = r.Reason
 			}
-			select {
-			case w.lines <- line:
-				w.sent[r] = true
-				if r.Of != JournalAckRefused {
-					b.endAwaitingTake(r.Attempt)
-				}
-			default:
-				b.log.Printf("closing receipts connection %s, which stopped reading", w.id)
-				delete(b.receiptConns, w)
-				close(w.dropped)
-			}
-			if _, open := b.receiptConns[w]; !open {
+			if !b.sendReceipt(w, line) {
 				break
 			}
+			w.sent[r] = true
+			if r.Of != JournalAckRefused {
+				b.endAwaitingTake(r.Attempt)
+			}
 		}
+	}
+}
+
+// sendReceipt hands line to w's writer, and answers whether it could: a connection whose writer has
+// fallen inboxPending lines behind is closed, and its client reconnects and is written every line
+// again.
+func (b *bridge) sendReceipt(w *receiptsWatch, line receiptLine) bool {
+	select {
+	case w.lines <- line:
+		return true
+	default:
+		b.log.Printf("closing receipts connection %s, which stopped reading", w.id)
+		delete(b.receiptConns, w)
+		close(w.dropped)
+		return false
 	}
 }
 
@@ -325,8 +355,10 @@ func (w *syncWait) attempt() JournalAttempt { return JournalAttempt{ID: w.d.id, 
 // It is answered transcript_unread where no sync can cover that row (refuseUnsynced), as is an
 // attempt an earlier bridge handed over whose row the restart's read did not find: the Claude Code
 // that took it is gone, so no later row of it comes. Otherwise it is held until a sync covers the
-// row (holdUnsynced). Every other delivery is answered taken at once.
+// row (holdUnsynced). Every other delivery is answered taken at once. A taken answer names the row
+// id of the bridge's own the attempt went to Claude Code under, where it has one (underRow).
 func (b *bridge) answerSynced(d delivery) {
+	d = b.underRow(d)
 	if !syncAnswered(d) {
 		d.respond(nil)
 		return
@@ -441,8 +473,13 @@ func (b *bridge) refuseUnsynced(d delivery, why string, owe bool) {
 	d.refuse(codeTranscriptUnread, reason)
 }
 
-// acknowledged journals a client's ack of a receipt line, which retires it once durable.
+// acknowledged journals a client's ack of a receipt line, which retires it once durable. An ack of
+// a rehand line lets the frame it names go to Claude Code (rehandAcked), and is not journaled.
 func (b *bridge) acknowledged(a receiptAck) {
+	if a.Of == receiptRehand {
+		b.rehandAcked(a)
+		return
+	}
 	record := JournalRecord{Kind: JournalAck, ID: a.ID, UUID: a.UUID, Of: a.Of}
 	if a.Of == JournalAckRefused {
 		record.Count = a.Count
@@ -502,7 +539,7 @@ func (b *bridge) answerSeen(d delivery) {
 	switch {
 	case s != nil && s.taken && synced:
 		b.log.Printf("Envoy delivery %s, whose client saw its row, is taken: the journal holds its take", d.id)
-		d.respond(nil)
+		b.underRow(d).respond(nil)
 	case s != nil && s.refused > 0:
 		b.log.Printf("Envoy delivery %s, whose client saw its row, is refused: the journal holds a refusal of its attempt", d.id)
 		d.respond(errSeenRefused)
@@ -607,7 +644,7 @@ func (b *bridge) lateDropped(uuid string) []delivery {
 			continue
 		}
 		b.log.Printf("Envoy delivery %s, answered %s, was dropped unrun at a stop's cancel, so Claude Code did not take it: the stop's outcome decides it", a.ID, codeTranscriptUnread)
-		dropped = append(dropped, delivery{id: a.ID, uuid: a.UUID, message: late.message, line: b.attempts[a].handover.Line, receipts: true, owned: true})
+		dropped = append(dropped, delivery{id: a.ID, uuid: a.UUID, message: late.message, line: b.attempts[a].handover.Line, receipts: true, owned: true, mark: h.mark, row: h.row})
 	}
 	return dropped
 }
@@ -694,4 +731,129 @@ func (j *Journal) owedSends() []owedSend {
 		}
 	}
 	return sends
+}
+
+// receiptRehand is the kind of the receipts line that announces a row id of the bridge's own, the
+// word a receipts opening line lists to read it, and the line an ack of it names.
+const receiptRehand = "rehand"
+
+// rehandAckBound bounds the wait for a client's ack of a rehand line: the plugin saves the row id in
+// its turn file and acknowledges at once, so a wait past it is a plugin that is not there.
+const rehandAckBound = 5 * time.Second
+
+// rehandWait is the announcement of the frame at the queue's head that goes to Claude Code again
+// under a row id of the bridge's own: the attempt and row it names, each receipts connection it
+// went out on, whether a client acknowledged it, and the bound of the wait for that, nil once it
+// passed.
+type rehandWait struct {
+	attempt JournalAttempt
+	row     string
+	sent    map[*receiptsWatch]bool
+	acked   bool
+	bound   <-chan time.Time
+}
+
+// announceRehand announces the frame at the queue's head where it is a frame given back
+// (delivery.rehand), which goes to Claude Code again only under a row id of the bridge's own. It
+// picks the row, a new id where the frame has none or Claude Code read a line under the one it has
+// (rowAttempts), and writes the rehand line on each receipts connection that reads rehand and has
+// not had it, until a client acknowledges it (rehandAcked). Until then the frame, and so the queue
+// behind it, waits (sendable). The wait is bounded (expireRehand), and a connection that opens
+// after the bound gets the line all the same (addReceipts): the frame goes on its ack, in its order.
+func (b *bridge) announceRehand() {
+	if len(b.queue) == 0 || !b.queue[0].rehand {
+		return
+	}
+	d := &b.queue[0]
+	if _, read := b.rowAttempts[d.row]; d.row == "" || read {
+		d.row = uuid.NewString()
+	}
+	a := JournalAttempt{ID: d.id, UUID: d.uuid}
+	w := b.rehanding
+	if w == nil || w.attempt != a || w.row != d.row {
+		w = &rehandWait{attempt: a, row: d.row, sent: make(map[*receiptsWatch]bool), bound: b.cfg.clock().After(rehandAckBound)}
+		b.rehanding = w
+		b.log.Printf("Envoy delivery %s, which Claude Code dropped unrun at a stop's cancel, goes to Claude Code again under row %s once its client acknowledges that row", d.id, d.row)
+	}
+	if w.acked {
+		return
+	}
+	line := receiptLine{Kind: receiptRehand, ID: a.ID, UUID: a.UUID, RowUUID: w.row}
+	for c := range b.receiptConns {
+		if c.rehand && !w.sent[c] && b.sendReceipt(c, line) {
+			w.sent[c] = true
+		}
+	}
+}
+
+// awaitsRehand is whether the frame at the queue's head is a frame given back whose row no client
+// has acknowledged yet (announceRehand).
+func (b *bridge) awaitsRehand() bool {
+	if len(b.queue) == 0 || !b.queue[0].rehand {
+		return false
+	}
+	w, d := b.rehanding, b.queue[0]
+	return w == nil || !w.acked || w.attempt != (JournalAttempt{ID: d.id, UUID: d.uuid}) || w.row != d.row
+}
+
+// rehandAcked takes a client's ack of the rehand line announced: the client holds the row, so the
+// frame may go to Claude Code under it, in its order.
+func (b *bridge) rehandAcked(a receiptAck) {
+	w := b.rehanding
+	if w == nil || w.acked || w.attempt != (JournalAttempt{ID: a.ID, UUID: a.UUID}) {
+		return
+	}
+	w.acked, w.bound = true, nil
+	b.log.Printf("the row %s of Envoy delivery %s is acknowledged: the frame goes to Claude Code under it in its order", w.row, a.ID)
+	b.startQueued()
+}
+
+// rehandBound is the bound of the wait for a client's ack of the frame announced, nil where none
+// waits.
+func (b *bridge) rehandBound() <-chan time.Time {
+	if w := b.rehanding; w != nil && !w.acked {
+		return w.bound
+	}
+	return nil
+}
+
+// expireRehand passes the bound of the wait for the ack of the frame announced: no client
+// acknowledged its row within rehandAckBound. The frame is held as any undecided input is, its line,
+// where an answer is still owed, answered undecided once its undecided mark is durable, so its take
+// or refusal owes its client a settled or refused line. It stays at the queue's head, unwritten,
+// with the queue behind it, and goes to Claude Code once a client acknowledges its row
+// (announceRehand); nothing waits for the next start.
+func (b *bridge) expireRehand() {
+	w := b.rehanding
+	w.bound = nil
+	if len(b.queue) == 0 || !b.queue[0].rehand || (JournalAttempt{ID: b.queue[0].id, UUID: b.queue[0].uuid}) != w.attempt {
+		return
+	}
+	d := b.queue[0]
+	b.log.Printf("no client acknowledged the row %s of Envoy delivery %s within %v: it is held undecided, unwritten, until a client acknowledges that row", w.row, d.id, rehandAckBound)
+	b.hold(d, HeldUndecidedInput)
+	if d.answer == nil {
+		return
+	}
+	b.queue[0].answer, b.queue[0].owned = nil, true
+	answered := false
+	undecided := func() {
+		if !answered {
+			answered = true
+			d.refuse(codeUndecided, "Claude Code dropped this delivery unrun at a stop's cancel, and the bridge hands it over again only once its client acknowledges the row id it goes under; it is not written yet, and this answer claims no take, no refusal and no write")
+		}
+	}
+	b.record(&journalOp{records: []JournalRecord{markRecord(JournalUndecided, d)}, durable: undecided,
+		unwritable: func(err error) bool {
+			b.log.Printf("the undecided mark of Envoy delivery %s waits for the journal: %v", d.id, err)
+			undecided()
+			return true
+		}})
+}
+
+// underRow is d naming, for its take's answer, the row id of the bridge's own its attempt went to
+// Claude Code under, where it has one (rowUUIDs).
+func (b *bridge) underRow(d delivery) delivery {
+	d.row = b.rowUUIDs[JournalAttempt{ID: d.id, UUID: d.uuid}]
+	return d
 }

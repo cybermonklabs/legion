@@ -3,6 +3,7 @@ package claudebridge
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -139,6 +140,14 @@ type delivery struct {
 	// being made durable (saveBehind).
 	owned  bool
 	saving bool
+	// rehand marks a frame Claude Code read and then dropped unrun at a stop's cancel
+	// (withdrawCancelled), given back by a stop that did not take (giveBack): Claude Code skips a
+	// line whose uuid it has read, so the frame goes to it again only under row, a row id of the
+	// bridge's own, once the line's client acknowledges that row (announceRehand). mark is the
+	// line's rehand_uuid mark (InboxDelivery.RehandUUID), without which it is held undecided
+	// instead. row is also the row id a replay writes again (replay), and "" for every other line.
+	rehand, mark bool
+	row          string
 }
 
 // wireID is the id d's client wrote its line under: the card's own, for a card answered as its
@@ -436,6 +445,15 @@ type bridge struct {
 	owedReads    int
 	// receiptConns is each open receipts connection (receipts.go).
 	receiptConns map[*receiptsWatch]struct{}
+	// rowAttempts is the attempt UUID of each row id of the bridge's own that a frame went to
+	// Claude Code under, and rowUUIDs the newest such row id of each attempt (rehand): each UUID
+	// Claude Code reports, in an echo, a lifecycle row, an init, a result or the transcript, is read
+	// as its attempt's (lineUUID), and a take of the attempt names its row (underRow). The
+	// journal's handover records give both, after a restart too (indexJournal). rehanding is the
+	// announcement of the given-back frame at the queue's head, until it is handed over.
+	rowAttempts map[string]string
+	rowUUIDs    map[JournalAttempt]string
+	rehanding   *rehandWait
 	// syncWaits is each person's Send answered take_unrecorded, or to be once its owed mark is
 	// durable, whose row no sync covered at its take, until its bound (holdUnsynced).
 	syncWaits []*syncWait
@@ -755,6 +773,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.publishReceipts()
 		case <-b.syncBound():
 			b.expireSyncWait()
+		case <-b.rehandBound():
+			b.expireRehand()
 		case err := <-b.journalDone:
 			b.journaled(err)
 		case <-b.journalRetry:
@@ -1074,6 +1094,8 @@ func (b *bridge) deliver(d delivery) {
 		b.holdBehind()
 	case b.turn != "" || b.holdingStartup():
 		b.log.Printf("Envoy delivery %s waits for the next step", d.id)
+	case b.awaitsRehand():
+		b.log.Printf("Envoy delivery %s waits behind a frame the bridge hands over again once its client acknowledges the frame's row", d.id)
 	case !b.sendable():
 		b.log.Printf("Envoy delivery %s waits for the read of the native transcript", d.id)
 	default:
@@ -1087,18 +1109,21 @@ func (b *bridge) deliver(d delivery) {
 // that records (journalWritable), and every one waits while a stop whose turn has ended may still
 // withdraw it (settling) or waits for the record of a withdrawal (withdrawing), while a frame's
 // record is being made durable (recording), behind a frame Claude Code may still hold
-// (framesHold), and while its own held record is being made durable (saveBehind).
+// (framesHold), while its own held record is being made durable (saveBehind), and while it is a
+// frame given back whose row its client has not acknowledged (awaitsRehand).
 func (b *bridge) sendable() bool {
-	if len(b.queue) == 0 || b.recording || len(b.settling) > 0 || len(b.withdrawing) > 0 || b.framesHold() || b.queue[0].saving {
+	if len(b.queue) == 0 || b.recording || len(b.settling) > 0 || len(b.withdrawing) > 0 || b.framesHold() || b.queue[0].saving || b.awaitsRehand() {
 		return false
 	}
 	return b.queue[0].uuid == "" || b.native != nil && b.journalWritable() && b.recovered
 }
 
 // startQueued starts a turn with the oldest queued delivery where nothing holds it: no turn runs,
-// startup is over, and the delivery can be sent (sendable).
+// startup is over, and the delivery can be sent (sendable). A frame given back at the queue's head
+// is announced first (announceRehand).
 func (b *bridge) startQueued() {
 	b.holdBehind()
+	b.announceRehand()
 	if b.turn == "" && !b.holdingStartup() && b.sendable() {
 		b.sendQueued()
 	}
@@ -1121,12 +1146,15 @@ func (b *bridge) sendQueued() {
 // bridge withdrew or holds (answeredNotice), and a card of a Send whose attempt the bridge now
 // holds is answered from that attempt (answeredAsCard): one queued before the first recovery, or
 // while the Send's frame was being recorded, is never handed over. Where nothing sendable is left
-// after such lines, orElse ends the turn running, if one is.
+// after such lines, orElse ends the turn running, if one is. A frame given back goes to Claude Code
+// under its row (delivery.row), and waits at the queue's head until its client acknowledges that
+// row (announceRehand).
 func (b *bridge) sendNext(orElse func()) {
 	for len(b.queue) > 0 && (b.answeredWithdrawn(b.queue[0]) || b.answeredNotice(b.queue[0]) || b.answeredAsCard(b.queue[0])) {
 		b.queue[0] = delivery{}
 		b.queue = b.queue[1:]
 	}
+	b.announceRehand()
 	if !b.sendable() {
 		if orElse != nil {
 			orElse()
@@ -1147,8 +1175,11 @@ func (b *bridge) sendNext(orElse func()) {
 		input = uuid.NewString()
 	}
 	line, err := d.line, error(nil)
-	if line == nil {
-		line, err = userLine(d.content, d.blocks, input)
+	switch {
+	case line == nil:
+		line, err = userLine(d.content, d.blocks, cmp.Or(d.row, input))
+	case d.rehand:
+		line, err = rowLine(line, d.row)
 	}
 	if err != nil {
 		b.log.Printf("could not write Envoy delivery %s to Claude Code: %v", d.id, err)
@@ -1160,6 +1191,10 @@ func (b *bridge) sendNext(orElse func()) {
 	if d.uuid == "" {
 		b.handTo(d, line, input, nil)
 		return
+	}
+	if d.rehand {
+		b.rehanding = nil
+		b.log.Printf("Envoy delivery %s, which Claude Code dropped unrun at a stop's cancel, is handed over again under row %s", d.id, d.row)
 	}
 	b.recording, b.recordingUUID = true, d.uuid
 	records := []JournalRecord{b.handoverRecord(d, line)}
@@ -1183,7 +1218,11 @@ func (b *bridge) sendNext(orElse func()) {
 		if errors.Is(err, ErrJournalUnconfirmed) {
 			b.markFiled(d)
 		}
-		if held := d; b.holdUnrecorded(&held, err) {
+		// A frame given back may have no answer left to refuse, so the bridge keeps it, with its
+		// acknowledged row, until a record can be written.
+		if d.rehand {
+			b.queue = slices.Insert(b.queue, 0, d)
+		} else if held := d; b.holdUnrecorded(&held, err) {
 			b.queue = slices.Insert(b.queue, 0, held)
 		}
 		b.endTurnWithout(orElse)
@@ -1413,7 +1452,7 @@ func (b *bridge) fromClaude(line []byte) {
 		if !head.IsReplay {
 			break
 		}
-		uuid := decoded[string](head.UUID)
+		uuid := b.lineUUID(decoded[string](head.UUID))
 		if !b.echoTakes(uuid) {
 			b.log.Printf("Claude Code echoed %s with no started state since the bridge wrote it, as it answers a line whose UUID it already read: the echo takes nothing", uuid)
 			break
@@ -1421,10 +1460,10 @@ func (b *bridge) fromClaude(line []byte) {
 		b.echoed(uuid)
 	case "system":
 		if head.Subtype == "init" {
-			b.systemInit(head.Model, decoded[[]string](head.UserMessageUUIDs))
+			b.systemInit(head.Model, b.lineUUIDs(decoded[[]string](head.UserMessageUUIDs)))
 		}
 	case "command_lifecycle":
-		b.commandLifecycle(head.CommandUUID, head.State)
+		b.commandLifecycle(b.lineUUID(head.CommandUUID), head.State)
 	case "control_request":
 		b.log.Printf("refusing Claude Code's control request %s: the bridge serves none", head.RequestID)
 		b.writeClaude(map[string]any{"type": "control_response", "response": map[string]string{
@@ -1432,7 +1471,11 @@ func (b *bridge) fromClaude(line []byte) {
 	case "control_response":
 		b.controlResponse(head.Response.RequestID, head.Response.Subtype, head.Response.Body)
 	case "result":
-		inputs := readResultInputs(decoded[*[]string](head.UserMessageUUIDs), decoded[int](head.NumTurns), head.Errors)
+		named := decoded[*[]string](head.UserMessageUUIDs)
+		if named != nil {
+			*named = b.lineUUIDs(*named)
+		}
+		inputs := readResultInputs(named, decoded[int](head.NumTurns), head.Errors)
 		open := ""
 		if b.result(resultLine{
 			subtype:        head.Subtype,
@@ -1441,12 +1484,31 @@ func (b *bridge) fromClaude(line []byte) {
 			httpStatus:     decoded[int](head.APIErrorStatus),
 			terminalReason: head.TerminalReason,
 			inputs:         inputs,
-			user:           decoded[string](head.UserMessageUUID),
+			user:           b.lineUUID(decoded[string](head.UserMessageUUID)),
 		}) {
 			open = b.input.uuid
 		}
 		b.seal(inputs, open)
 	}
+}
+
+// lineUUID is the UUID of the line that Claude Code's UUID row stands for: the attempt a row id of
+// the bridge's own was handed over under (rowAttempts), and row itself otherwise. Every UUID of an
+// input Claude Code reports goes through it before any lookup, so a frame handed over again under
+// a row of its own is its attempt's frame in every list and map the bridge keys by the attempt.
+func (b *bridge) lineUUID(row string) string {
+	if uuid, ok := b.rowAttempts[row]; ok {
+		return uuid
+	}
+	return row
+}
+
+// lineUUIDs is rows, each read as the line it stands for (lineUUID), in place.
+func (b *bridge) lineUUIDs(rows []string) []string {
+	for i, row := range rows {
+		rows[i] = b.lineUUID(row)
+	}
+	return rows
 }
 
 // resultLine is what the bridge reads of one `result` line: what ended the step or the turn, and
@@ -2083,6 +2145,27 @@ func userLine(text string, blocks []json.RawMessage, uuid string) ([]byte, error
 		return nil, err
 	}
 	return append(line, '\n'), nil
+}
+
+// rowLine is line, the exact frame of a user message (userLine, a handover or held record's), under
+// the row id row in place of its uuid, every other member as it was: a frame given back whose own
+// line the delivery holds (delivery.line), as one a restart restored or Claude Code dropped while
+// its Send was answered transcript_unread, goes to Claude Code again under its row (rehand).
+func rowLine(line []byte, row string) ([]byte, error) {
+	var frame map[string]json.RawMessage
+	if err := json.Unmarshal(line, &frame); err != nil {
+		return nil, err
+	}
+	id, err := json.Marshal(row)
+	if err != nil {
+		return nil, err
+	}
+	frame["uuid"] = id
+	rowed, err := json.Marshal(frame)
+	if err != nil {
+		return nil, err
+	}
+	return append(rowed, '\n'), nil
 }
 
 // writeClaude queues v for Claude Code as one stream-json line.

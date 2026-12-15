@@ -560,18 +560,20 @@ func (b *bridge) handedDelivery(uuid string) (delivery, bool) {
 	return delivery{}, false
 }
 
-// writeCancel writes a cancel_async_message of the frame uuid that p targets.
+// writeCancel writes a cancel_async_message of the frame uuid that p targets, under the row id it
+// went to Claude Code under (handedFrame.row).
 func (b *bridge) writeCancel(p *turnStop, uuid string) {
 	b.cancels++
 	id := cancelPrefix + strconv.FormatUint(b.cancels, 10)
-	b.handed[uuid].cancel = id
+	h := b.handed[uuid]
+	h.cancel = id
 	if b.cancelling == nil {
 		b.cancelling = make(map[string]cancelRequest)
 	}
 	b.cancelling[id] = cancelRequest{p: p, uuid: uuid}
 	b.log.Printf("stop %s cancels %s, a frame Claude Code has not started (%s)", p.requests[0].id, uuid, id)
 	b.writeClaude(map[string]any{"type": "control_request", "request_id": id,
-		"request": map[string]string{"subtype": "cancel_async_message", "message_uuid": uuid}})
+		"request": map[string]string{"subtype": "cancel_async_message", "message_uuid": cmp.Or(h.row, uuid)}})
 }
 
 // cancelAnswered takes Claude Code's answer to a cancel a stop wrote. cancelled true is Claude
@@ -612,10 +614,11 @@ func (b *bridge) cancelAnswered(id, subtype string, body json.RawMessage) {
 // withdrawal p's answer cannot name reaches Dispatch as one made after a stop's bound does: through
 // the line's own answer, or for a claude-envoy 7.3.0 Send through the bridge's reply
 // (withdrawRecorded). Where p did not take (released), each such line goes back to the queue
-// instead, to be handed over again in its order (giveBack); until its released record is durable
-// the line is withheld, as a withdrawal waiting for its record is, so no later delivery is handed
-// over first (sendable). Where the frame was the last of p's step and no turn of Claude Code's ran
-// on that step, p ends it (endUnrunStep).
+// instead, to be handed over again in its order (giveBack), under a row id of the bridge's own,
+// since Claude Code skips a line whose uuid it has read (rehand); until its released record is
+// durable the line is withheld, as a withdrawal waiting for its record is, so no later delivery is
+// handed over first (sendable). Where the frame was the last of p's step and no turn of Claude
+// Code's ran on that step, p ends it (endUnrunStep).
 func (b *bridge) withdrawCancelled(p *turnStop, uuid string) {
 	if b.handed[uuid] == nil {
 		return
@@ -624,6 +627,7 @@ func (b *bridge) withdrawCancelled(p *turnStop, uuid string) {
 	delete(b.handed, uuid)
 	pending := &pendingWithdrawal{p: p, reason: stopReason(p), expired: p.answer != nil}
 	for _, d := range ds {
+		d.rehand = true
 		if send, ok := b.handedSendOf(d); ok {
 			pending.lines = append(pending.lines, withheldLine{d: d, send: send})
 		} else {
@@ -891,11 +895,15 @@ func (b *bridge) releaseStop(p *turnStop) {
 // undoes, in the journal, so that no restart withdraws them (indexJournal); then, after done, it
 // puts each line back where it waited: a card p took while Dispatch's record of its Send was read
 // is read again (readCardWithdrawal), and handed over only once a read shows no withdrawal; any
-// other line goes back into the queue in its order, before any delivery that came after it. A
-// crash before that record is durable leaves the withdrawal standing, so a restart withdraws those
-// lines late, with the withdrawal reply, and none runs twice. A target whose intent is another
-// stop's (holdIntents) keeps it, with no released record: that stop may have taken. It answers the
-// op of the released records, nil where there are none.
+// other line goes back into the queue in its order, before any delivery that came after it. A line
+// of a frame Claude Code dropped unrun at p's cancel (delivery.rehand) goes back only where it is
+// marked rehand_uuid, to be handed over again under a row id of the bridge's own (announceRehand):
+// Claude Code skips a line whose uuid it has read. An unmarked one, whose client knows no such row,
+// is held undecided (holdUndecided), and the next start, whose Claude Code has read no uuid,
+// decides it (recoverAttempt). A crash before that record is durable leaves the withdrawal
+// standing, so a restart withdraws those lines late, with the withdrawal reply, and none runs
+// twice. A target whose intent is another stop's (holdIntents) keeps it, with no released record:
+// that stop may have taken. It answers the op of the released records, nil where there are none.
 func (b *bridge) giveBack(p *turnStop, lines []withheldLine, targets []JournalRecord, done func()) *journalOp {
 	var records []JournalRecord
 	release := func(a JournalAttempt, message string) {
@@ -915,8 +923,13 @@ func (b *bridge) giveBack(p *turnStop, lines []withheldLine, targets []JournalRe
 	put := func() {
 		done()
 		for _, l := range lines {
-			if l.read {
+			switch {
+			case l.read:
 				b.readCardWithdrawal(l.d, l.send.message)
+				continue
+			case l.d.rehand && !l.d.mark:
+				b.log.Printf("Envoy delivery %s, which Claude Code dropped unrun at a stop's cancel, is held undecided: its line is not marked rehand_uuid, so it goes to Claude Code under no row id of the bridge's own, and Claude Code skips its own uuid until the next start", l.d.id)
+				b.holdUndecided(l.d)
 				continue
 			}
 			at := slices.IndexFunc(b.queue, func(q delivery) bool { return q.seq > l.d.seq })

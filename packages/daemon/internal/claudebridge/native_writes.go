@@ -145,6 +145,8 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 				b.log.Printf("skipped %d bytes at offset %d of %s: a complete line of the native transcript that is not a transcript row proves no write", text.bytes, text.offset, text.path)
 			}
 		}
+		b.asLines(snapshot.written)
+		b.asLines(snapshot.dropped)
 		if b.native == nil {
 			b.native = snapshot.written
 		} else {
@@ -235,6 +237,17 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 		b.retryRead = b.cfg.clock().After(rereadDelay)
 	}
 	b.startQueued()
+}
+
+// asLines adds to rows, UUIDs a read of the transcript found, the attempt each row id of the
+// bridge's own among them stands for (lineUUID): a row of a frame handed over again under its row,
+// a fold of it and a hook's drop of it are its attempt's.
+func (b *bridge) asLines(rows map[string]struct{}) {
+	for row := range rows {
+		if uuid, ok := b.rowAttempts[row]; ok {
+			rows[uuid] = struct{}{}
+		}
+	}
 }
 
 // answerUnechoed answers the deliveries in unechoed that the read just ended covers, those that
