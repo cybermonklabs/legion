@@ -5890,10 +5890,11 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 // window (identifierTableGuard), with each write a compared table of identifierOwnRequestTables
 // holds that is no own effect of a credential the window's requests presented
 // (identifierOwnRequestRowChanges), a token table the case's own set (caseTables) compares judged
-// here for its use alone. A listener_ready report, which the listener publishes on its own
-// schedule (cmd/listener/wake.go startListenerReadyReports) and no request causes, makes the
-// capture a failure where it falls inside the window: the effects are then reported unexamined,
-// never compared with it, and the guard's findings stand.
+// here for its use alone, and a compared people row whose change holds a sign-in refresh named on
+// the delta (identifierSignInRefreshesOf). A listener_ready report, which the listener publishes
+// on its own schedule (cmd/listener/wake.go startListenerReadyReports) and no request causes,
+// makes the capture a failure where it falls inside the window: the effects are then reported
+// unexamined, never compared with it, and the guard's findings stand.
 func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, caseTables, tables []string) (*identifierRequestEffectDelta, []string) {
 	if c.failure != nil {
 		return c.failure, nil
@@ -5915,11 +5916,15 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 	window := identifierTimeWindow{Start: c.before.At, End: time.Now()}
 	presented := identifierPresentedSince(s.DatabaseURL, c.presentedAt)
 	read := func() []identifierAccessLine { return identifierAccessLinesFor(identifierDatabaseKey(s.DatabaseURL)) }
+	var refreshes []string
 	for _, table := range tables {
 		if _, compared := after.Rows[table]; compared && identifierOwnRequestTables[table] {
 			beforeRows, afterRows := identifierSnapshotRowsOf(c.before, table), identifierSnapshotRowsOf(after, table)
 			lines := identifierAwaitAccessLines(read, identifierAccessLinesOwed(table, presented, beforeRows, afterRows), identifierAccessLineBound)
 			guard = append(guard, identifierOwnRequestRowChanges(table, beforeRows, afterRows, presented, lines, window, slices.Contains(caseTables, table))...)
+			if table == "people" {
+				refreshes = identifierSignInRefreshesOf(beforeRows, afterRows, presented, lines, window)
+			}
 		}
 	}
 	if ready := s.listenerReadyReports(); ready != c.readyReports {
@@ -5929,7 +5934,7 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 	if err != nil {
 		return identifierFailedEffects("delta", err), guard
 	}
-	delta.Endpoints = s.effectEndpoints()
+	delta.Endpoints, delta.SignInRefreshes = s.effectEndpoints(), refreshes
 	out := s.Process.Output.String()
 	from := min(c.logFrom, len(out))
 	delta.ReadHolds, delta.PriorReadHolds = identifierReadHoldsOf(out[from:]), identifierReadHoldsOf(out[:from])

@@ -10358,6 +10358,10 @@ type identifierRequestEffectDelta struct {
 	// (identifierReadHoldsOf), which each legion_event_cursors read holder is held to
 	// (bindReadHold).
 	ReadHolds, PriorReadHolds map[string][]identifierReadHold
+	// SignInRefreshes is the email of each people row whose change on this side holds a sign-in
+	// refresh that passed this side's check (identifierSignInRefreshesOf), whose refresh columns the
+	// comparison leaves out (leaveOutSignInRefreshes).
+	SignInRefreshes []string
 	// EffectConfig is how the stack this delta was read on signs the calls it sends, and the calls
 	// its request makes at once, for a comparison whose own configuration names neither: an R4
 	// window's (r4WindowFronts), whose case configures no answer's effects. A comparison takes it
@@ -11896,6 +11900,86 @@ func (c *identifierEffectContext) dropOneSidedTokenUses(res *identifierCompariso
 	c.left, c.right = &left, &right
 }
 
+// leaveOutSignInRefreshes takes refresh_token and confirmed_at (identifierSignInRefreshColumns) out
+// of the comparison of each people row whose change on its side holds a sign-in refresh that passed
+// that side's check (identifierRequestEffectDelta.SignInRefreshes), and out of the other side's row
+// of the same person where that row leaves the two unchanged, so a refresh on one side is no
+// difference. A cookie request refreshes its person's confirmation once that side's own
+// confirmed_at is an hour old on that side's own database clock: identity.Membership.Confirm
+// returns at membership.go:75 while fresh holds (:137-138, ConfirmedAge, the now() - confirmed_at
+// that store/people.go:184 reads, under MembershipMaxAge, one hour, :21), and refreshes otherwise
+// (:92-127), the same lines at W 6cece6d2, B d4ead431 and H. Each side's confirmed_at is set by
+// its own stack's sign-in (store/people.go SignIn :105-110, SignInSubject :132-157) and its own
+// refreshes (:206-207, :219-220), so the two sides refresh at times of their own, and the two
+// columns hold values of each side's own. Every other column of such a row stays compared, and a
+// row whose change is then nothing leaves the comparison with a binding recorded. The deltas
+// themselves stay whole; the comparison reads copies.
+func (c *identifierEffectContext) leaveOutSignInRefreshes(res *identifierComparisonResult) {
+	lRefreshed, rRefreshed := map[string]bool{}, map[string]bool{}
+	for _, email := range c.left.SignInRefreshes {
+		lRefreshed[email] = true
+	}
+	for _, email := range c.right.SignInRefreshes {
+		rRefreshed[email] = true
+	}
+	if len(lRefreshed) == 0 && len(rRefreshed) == 0 {
+		return
+	}
+	withoutRefresh := func(image map[string]any) map[string]any {
+		if image == nil {
+			return nil
+		}
+		image = maps.Clone(image)
+		for _, column := range identifierSignInRefreshColumns {
+			delete(image, column)
+		}
+		return image
+	}
+	strip := func(side string, rows []r4TableRow, own, other map[string]bool) []r4TableRow {
+		kept := []r4TableRow{}
+		for _, row := range rows {
+			before, _ := row.Columns["before"].(map[string]any)
+			after, _ := row.Columns["after"].(map[string]any)
+			email := fmt.Sprint(before["email"])
+			if after != nil {
+				email = fmt.Sprint(after["email"])
+			}
+			unchanged := before != nil && after != nil && !slices.ContainsFunc(identifierSignInRefreshColumns, func(column string) bool {
+				return !jsonEqualExact(before[column], after[column])
+			})
+			if !own[email] && !(other[email] && unchanged) {
+				kept = append(kept, row)
+				continue
+			}
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: fmt.Sprintf("table:people[%s]", row.Key), Kind: "sign-in-refresh-" + side, Source: "identifierSignInRefreshesOf"})
+			before, after = withoutRefresh(before), withoutRefresh(after)
+			if row.Columns["operation"] == "changed" && maps.EqualFunc(before, after, jsonEqualExact) {
+				continue
+			}
+			columns := maps.Clone(row.Columns)
+			if before != nil {
+				columns["before"] = before
+			}
+			if after != nil {
+				columns["after"] = after
+			}
+			kept = append(kept, r4TableRow{Key: row.Key, Columns: columns})
+		}
+		return kept
+	}
+	left, right := *c.left, *c.right
+	left.Tables, right.Tables = maps.Clone(c.left.Tables), maps.Clone(c.right.Tables)
+	lKept := strip("left", c.left.Tables["people"], lRefreshed, rRefreshed)
+	rKept := strip("right", c.right.Tables["people"], rRefreshed, lRefreshed)
+	if len(lKept) == 0 && len(rKept) == 0 {
+		delete(left.Tables, "people")
+		delete(right.Tables, "people")
+	} else {
+		left.Tables["people"], right.Tables["people"] = lKept, rKept
+	}
+	c.left, c.right = &left, &right
+}
+
 // pairOwnProofs pairs the one dpop_proofs row each side's request inserted, where the two name one
 // htu once every pair the binder already holds is put for its counterpart, as the raw comparison
 // reads a string carrying bound ids (identifierEmbeddedBoundIDs): an htu holds the request's path,
@@ -13049,6 +13133,7 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 	ctx.countersByChange(res)
 	ctx.bindFixtureTokens()
 	ctx.dropOneSidedTokenUses(res)
+	ctx.leaveOutSignInRefreshes(res)
 	left, right = ctx.left, ctx.right
 	res.Bindings = append(res.Bindings, ctx.pairRows()...)
 	ctx.pairOwnProofs(res)
@@ -14275,7 +14360,11 @@ func TestIdentifierRefusalBuildBindingsRejectOtherSources(t *testing.T) {
 // TestIdentifierRequestEffectBindingsRejectOtherSources holds each binding of a request's effects
 // to its own side's source: a value of each side's own stand-in, stream, capture window, issuer key
 // or signing secret binds, and the same value taken from the other side, from outside the request's
-// window, or from no source still fails.
+// window, or from no source still fails. A people row whose change on its side holds a passing
+// sign-in refresh is compared without its refresh_token and confirmed_at: refreshes made on each
+// side at times of its own, or on one side alone, compare equal, while another column changed
+// beside a refresh is still compared and fails where it differs, and a refresh that did not pass
+// its side's check is compared whole.
 func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
@@ -15970,6 +16059,53 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if effects(tokens(lWin, lMoved), tokens(rWin, rMoved(lWin.Start.Add(time.Second)))).Equal {
 			t.Fatal("a last use moved into the other side's window must fail")
+		}
+	})
+
+	t.Run("sign-in-refreshes-leave-out-only-their-two-columns", func(t *testing.T) {
+		const person = "ada@example.test"
+		signedIn := stamp(start.Add(-48 * time.Hour))
+		row := func(confirmed, reconfirmed time.Time, sealed, resealed string, name, renamed any) r4TableRow {
+			image := func(confirmed time.Time, sealed string, name any) map[string]any {
+				return map[string]any{"email": person, "signed_in_at": signedIn, "sub": "sub-1", "confirmed_at": stamp(confirmed), "refresh_token": sealed, "name": name}
+			}
+			return r4TableRow{Key: "email=" + person, Columns: map[string]any{
+				"operation": "changed", "before": image(confirmed, sealed, name), "after": image(reconfirmed, resealed, renamed),
+			}}
+		}
+		people := func(win identifierTimeWindow, refreshed bool, rows ...r4TableRow) *identifierRequestEffectDelta {
+			d := delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"people": rows})
+			if refreshed {
+				d.SignInRefreshes = []string{person}
+			}
+			return d
+		}
+		lLapsed, rLapsed := start.Add(-2*time.Hour), start.Add(-61*time.Minute)
+		lAt, rAt := lWin.Start.Add(time.Second), rWin.Start.Add(500*time.Millisecond)
+		lRefresh := row(lLapsed, lAt, "sealed-l1", "sealed-l2", nil, nil)
+		rRefresh := row(rLapsed, rAt, "sealed-r1", "sealed-r2", nil, nil)
+		if res := effects(people(lWin, true, lRefresh), people(rWin, true, rRefresh)); !res.Equal ||
+			!bound(res, "sign-in-refresh-left", "identifierSignInRefreshesOf") || !bound(res, "sign-in-refresh-right", "identifierSignInRefreshesOf") {
+			t.Fatalf("refreshes each side made at a time of its own must compare equal, their bindings recorded: %v", res.Differences)
+		}
+		if res := effects(people(lWin, true, lRefresh), delta(rWin, 0, nil, map[string][]map[string]any{}, nil)); !res.Equal || !bound(res, "sign-in-refresh-left", "") {
+			t.Fatalf("a refresh on one side alone must compare equal: %v", res.Differences)
+		}
+		lRenamed := row(lLapsed, lAt, "sealed-l1", "sealed-l2", nil, "Ada")
+		if res := effects(people(lWin, true, lRenamed), people(rWin, true, row(rLapsed, rAt, "sealed-r1", "sealed-r2", nil, "Ada"))); !res.Equal {
+			t.Fatalf("one column both sides changed beside their refreshes must compare equal: %v", res.Differences)
+		}
+		if res := effects(people(lWin, true, lRenamed), people(rWin, false, row(rLapsed, rLapsed, "sealed-r1", "sealed-r1", nil, "Ada"))); !res.Equal {
+			t.Fatalf("a refresh beside the column the other side changed alone must compare equal: %v", res.Differences)
+		}
+		if effects(people(lWin, true, lRenamed), people(rWin, true, row(rLapsed, rAt, "sealed-r1", "sealed-r2", nil, "Grace"))).Equal {
+			t.Fatal("another column changed beside a refresh must still be compared and fail where the sides differ")
+		}
+		if effects(people(lWin, true, lRenamed), people(rWin, true, rRefresh)).Equal {
+			t.Fatal("another column changed beside a refresh on one side alone must fail")
+		}
+		if effects(people(lWin, false, lRefresh), people(rWin, true, rRefresh)).Equal {
+			t.Fatal("a row whose refresh columns moved without passing its side's check must be compared whole")
 		}
 	})
 
