@@ -3884,6 +3884,59 @@ test("placement moves the early footer under its block: one card, the same answe
   }
 });
 
+test("a placed decision's footer says whose turn it is from its block's own ask row, as the base's card does, while its early form says it from the Inbox's read", async () => {
+  const ask = decisionAsk();
+  // A reply has moved the turn: the Inbox's own read of the thread holds it, and the issue's ask
+  // list, read again only at its next refresh, does not yet.
+  const replied: InboxRow = { ...ask, waiting_on: "agent" };
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([replied]);
+  const { client, runtime, view } = renderPane({
+    ask,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (seeded) => {
+      seedDocument(seeded, document());
+      seeded.setQueryData(["asks", "CORE-1"], [ask]);
+      seeded.setQueryData(["ask-thread", ask.id], {
+        ask: replied,
+        answers: [],
+        claimant: null,
+        edits: [],
+        followers: [],
+        replies: [],
+        route: null,
+        route_holder: null,
+        route_status: null,
+        route_status_reason: null,
+      });
+    },
+  });
+  const card = (): HTMLElement => {
+    const cards = view.container.querySelectorAll<HTMLElement>("[data-ask-card]");
+    if (cards.length !== 1) throw new Error(`the column drew ${cards.length} cards, not one`);
+    return cards[0] as HTMLElement;
+  };
+  try {
+    const early = await earlyDecision(view.container);
+    await waitFor(() => expect(early).toHaveTextContent("Waiting on"));
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() =>
+      expect(view.container.querySelector(`[data-inbox-placed="${ask.id}"]`)).not.toBeNull()
+    );
+    await act(async () => {});
+    expect(card()).not.toHaveTextContent("Waiting on");
+    act(() => client.setQueryData(["asks", "CORE-1"], [replied]));
+    await waitFor(() => expect(card()).toHaveTextContent("Waiting on"));
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
 // happy-dom lays nothing out, so the column is laid out here: its box 300 px tall at the top of
 // the window, the section's heading 1000 px and the decision's card 2000 px down its content,
 // each moved by the column's scroll.

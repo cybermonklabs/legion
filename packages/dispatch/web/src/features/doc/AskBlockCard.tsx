@@ -108,7 +108,7 @@ export function AskBlockCard({
     />
   );
   useLayoutEffect(() => {
-    onPlaced?.({ facts, readOnly, rowResolution }, own);
+    onPlaced?.({ ask, facts, readOnly, rowResolution }, own);
   });
   return (
     <>

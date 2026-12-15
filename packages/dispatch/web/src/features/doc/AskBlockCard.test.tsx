@@ -33,6 +33,7 @@ import type {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { DocumentOwner } from "../refs/routes";
 import { AskBlockCard } from "./AskBlockCard";
+import type { AskBlockFooterHost, PlacedAskBlock } from "./ask-block-footer";
 import {
   type AskBlockHost,
   type ServedAsk,
@@ -210,6 +211,7 @@ afterAll(() => {
 
 function renderCard({
   ask: indexed = ask,
+  footer: moved,
   indexed: hasIndexedAsk = true,
   node,
   onAnswered = () => {},
@@ -220,6 +222,8 @@ function renderCard({
   thread = threadRead(indexed),
 }: {
   ask?: Ask;
+  /** A footer drawn elsewhere and moved into the block, as the Inbox moves its decision's. */
+  footer?: AskBlockFooterHost;
   /** Render as the server would before it has indexed the block: no ask row at all. */
   indexed?: boolean;
   node: ProseMirrorNode;
@@ -249,6 +253,7 @@ function renderCard({
       <QueryClientProvider client={queryClient}>
         <AskBlockCard
           ask={hasIndexedAsk ? indexed : undefined}
+          footer={moved}
           host={host}
           inBody={false}
           onAnswered={onAnswered}
@@ -1187,5 +1192,24 @@ test("a malformed decision says what is wrong and offers no card", () => {
     expect(getAsk).not.toHaveBeenCalled();
   } finally {
     card.unmount();
+  }
+});
+
+test("a block drawing a footer moved into it tells that footer the ask row it reads, and none before the server indexed one", () => {
+  for (const indexed of [true, false]) {
+    const placed: PlacedAskBlock[] = [];
+    const card = renderCard({
+      footer: { host: <p>The Inbox's footer</p>, onPlaced: (block) => placed.push(block) },
+      indexed,
+      node: askNode({}),
+    });
+    try {
+      expect(card.footer.getByText("The Inbox's footer")).toBeDefined();
+      expect(card.footer.queryByRole("article")).not.toBeInTheDocument();
+      expect(placed.at(-1)?.facts.blockId).toBe("b-1");
+      expect(placed.at(-1)?.ask).toBe(indexed ? ask : undefined);
+    } finally {
+      card.unmount();
+    }
   }
 });

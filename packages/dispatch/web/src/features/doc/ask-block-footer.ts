@@ -32,9 +32,12 @@ export interface AskBlockFooterInput {
   readonly rowResolution: boolean;
 }
 
-/** What a placed block reads of itself: the facts and the surface's limits its own footer
- *  would be chosen from. */
+/** What a placed block reads of itself: the facts, the surface's limits and the ask row its own
+ *  footer would be chosen from. */
 export interface PlacedAskBlock {
+  /** The block's indexed ask row, from its owner's ask list, once that list holds one; absent
+   *  where no placed block reads it, as for the Inbox's early form of a decision. */
+  readonly ask?: Ask;
   readonly facts: AskBlockFacts;
   readonly readOnly: boolean;
   readonly rowResolution: boolean;

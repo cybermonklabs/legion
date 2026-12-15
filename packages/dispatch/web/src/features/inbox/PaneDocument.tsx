@@ -1446,7 +1446,10 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   const footerInBlock = underBlock || keptFooter !== undefined;
   // Under its block the decision's footer is chosen from what the placed block reads then, over
   // the ask the Inbox read, so a block whose facts changed since its readiness shows the footer
-  // the base chooses for them.
+  // the base chooses for them. Its ask is the selected ask's row of its owner's ask list, which
+  // the placed block reads, as the base's card draws it, so whose turn the question is moves when
+  // that list does. The Inbox's read stands where the block reads no row of that ask yet - none
+  // at all, or another ask's of the same block - and for the early form.
   const decisionBlock = !movesFooter
     ? undefined
     : footerInBlock && placedBlock?.item === item
@@ -1454,10 +1457,13 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
       : earlyForm?.kind === "ready"
         ? earlyForm
         : undefined;
+  const blockAsk = decisionBlock?.ask;
+  const footerAsk =
+    blockAsk !== undefined && blockAsk.id === decisionAsk?.id ? blockAsk : decisionAsk;
   const decisionFooter =
     decisionAsk === undefined || decisionBlock === undefined
       ? undefined
-      : askBlockFooterChoice({ ask: decisionAsk, ...decisionBlock });
+      : askBlockFooterChoice({ ...decisionBlock, ask: footerAsk });
   const decisionHeader =
     decision === undefined ||
     decisionAsk === undefined ||
@@ -1535,7 +1541,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     decisionFooter === undefined ||
     decisionBlock === undefined ? undefined : (
       <AskBlockFooter
-        ask={decisionAsk}
+        ask={footerAsk}
         choice={decisionFooter}
         detached={false}
         facts={decisionBlock.facts}
