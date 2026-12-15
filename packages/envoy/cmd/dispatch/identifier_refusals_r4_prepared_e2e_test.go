@@ -1068,6 +1068,18 @@ func (s *r4PreparedStack) restart(t *testing.T, env map[string]string) {
 	s.launch(t)
 }
 
+// r4PreparedWindowSettings records on delta, a window read on s, each setting of
+// identifierWindowSettings that s's process runs with, and answers delta.
+func r4PreparedWindowSettings(delta *identifierRequestEffectDelta, s *r4PreparedStack) *identifierRequestEffectDelta {
+	delta.Settings = map[string]string{}
+	for _, name := range identifierWindowSettings {
+		if value, ok := s.env[name]; ok {
+			delta.Settings[name] = value
+		}
+	}
+	return delta
+}
+
 // stop stops the stack as a role stack stops (identifierRoleStack.stop), after which its case's
 // GitHub front logs no call on the stack's probes.
 func (s *r4PreparedStack) stop(t testing.TB) {
