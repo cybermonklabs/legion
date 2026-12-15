@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/daemon/leancopy"
 	"github.com/sjawhar/legion/daemon/internal/core/delivery"
+	deliverycopy "github.com/sjawhar/legion/daemon/internal/core/delivery/leancopy"
+	"github.com/sjawhar/legion/daemon/internal/core/leancodec"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
@@ -188,4 +190,50 @@ func TestWorkflowDeliveryComparisonRejectsDroppedRefusal(t *testing.T) {
 		!strings.Contains(err.Error(), "event 1:") || !strings.Contains(err.Error(), "effects[0]") {
 		t.Fatalf("dropped refusal should differ at event 1 effects[0], got %v", err)
 	}
+}
+
+func TestWorkflowDeliveryCodecRoundTrip(t *testing.T) {
+	wfRequireLean(t)
+	types := []any{
+		daemon.WorkflowDeliveryNotice{}, daemon.WorkflowDeliveryPublish{}, daemon.WorkflowDeliveryState{},
+		daemon.WorkflowDeliveryEvent{}, daemon.WorkflowDeliveryRefusal{}, daemon.WorkflowDeliveryEffect{},
+		leancopy.WorkflowDeliveryRun{},
+	}
+	for kind, sample := range types {
+		values := deliverycopy.Values(16, uint64(6532+kind), sample)
+		if len(values) == 0 {
+			t.Fatalf("type %d produced no values", kind)
+		}
+		for i, value := range values {
+			got, err := leancopy.WorkflowDelivery.RoundTrip(uint32(kind), deliverycopy.Encode(value))
+			if err != nil {
+				t.Fatalf("type %d value %d: %v", kind, i, err)
+			}
+			r := leancodec.NewReader(got)
+			actual := deliverycopy.GetAs(r, value)
+			if err := r.Done(); err != nil {
+				t.Fatalf("type %d value %d: %v", kind, i, err)
+			}
+			if want := deliverycopy.Mark(1, value); !reflect.DeepEqual(actual, want) {
+				t.Fatalf("type %d value %d: got %+v, want %+v", kind, i, actual, want)
+			}
+		}
+	}
+	t.Run("swapped ID fields", func(t *testing.T) {
+		value := daemon.WorkflowDeliveryNotice{Notice: "notice", Ref: daemon.ID{Kind: "kind", Subject: "subject", Episode: 7}}
+		broken := value
+		broken.Ref.Kind, broken.Ref.Subject = broken.Ref.Subject, broken.Ref.Kind
+		got, err := leancopy.WorkflowDelivery.RoundTrip(0, deliverycopy.Encode(broken))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := leancodec.NewReader(got)
+		actual := deliverycopy.Get[daemon.WorkflowDeliveryNotice](r)
+		if err := r.Done(); err != nil {
+			t.Fatal(err)
+		}
+		if reflect.DeepEqual(actual, deliverycopy.Mark(1, value)) {
+			t.Fatal("round trip missed swapped ID fields")
+		}
+	})
 }

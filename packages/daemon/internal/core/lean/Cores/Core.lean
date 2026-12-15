@@ -27,6 +27,11 @@ def deliveryNoticeSubject (agent notice : String) := "delivery:" ++ agent ++ "/"
 example : workflowNoticeSubject "LEG-7" "a" = "workflow:LEG-7/a" := by decide
 example : deliveryNoticeSubject "agent" "notice" = "delivery:agent/notice" := by decide
 
+theorem workflowNoticeSubject_slash_collision :
+    ("A/B" : String) ≠ "A" ∧ ("c" : String) ≠ "B/c" ∧
+      workflowNoticeSubject "A/B" "c" = workflowNoticeSubject "A" "B/c" := by
+  decide
+
 /--
 `core.Open`: creates the obligation (kind, subject, episode), owed by `owner`. Its work limit is
 the bound `workLimit` when `until` is 0, and ends at `until` otherwise.

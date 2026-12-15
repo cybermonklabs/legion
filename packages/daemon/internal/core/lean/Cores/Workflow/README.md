@@ -36,6 +36,8 @@ The workflow core has no `Limits`: its step reads none, so no theorem takes one.
 
 ## The input's contracts
 
+The producer supplies an issue key without `/`. This makes the workflow notice subject injective across issue and task pairs, even if a task id contains `/`. Without that contract, `Core.workflowNoticeSubject_slash_collision` gives two different pairs with the same subject. Dispatch's issue creation checks the project key and constructs the issue key as `PROJECT-number` (`packages/envoy/internal/dispatch/api/issue_create.go:231-232,435`); the project and issue key patterns exclude `/` (`packages/contracts/src/dispatch-tools-constants.ts:130`, `packages/envoy/internal/dispatch/api/server.go:65-69`).
+
 The step finds a task by `taskIndex`, which takes the first task with the id, as Go's does. With two tasks of one id, one task's pass of the settle moves the other, so what the settle moves holds only for a `State` whose task ids are distinct: [ProofsSettle.lean](ProofsSettle.lean)'s `settle_moves` takes `(st.s.tasks.map (·.id)).Nodup`, and `settle_moves_false_dup` proves the statement false without it.
 The input contract is supported by two guarantees on the plan and its stored tasks:
 

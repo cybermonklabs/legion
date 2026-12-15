@@ -63,6 +63,26 @@
   },
   "theorems": [
     {
+      "name": "Daemon.workflowDeliveryState_get_put",
+      "module": "Cores.Daemon.WorkflowDeliveryLink",
+      "test": "TestLean_workflowDeliveryState_get_put"
+    },
+    {
+      "name": "Daemon.workflowDeliveryEvent_get_put",
+      "module": "Cores.Daemon.WorkflowDeliveryLink",
+      "test": "TestLean_workflowDeliveryEvent_get_put"
+    },
+    {
+      "name": "Daemon.workflowDeliveryEffect_get_put",
+      "module": "Cores.Daemon.WorkflowDeliveryLink",
+      "test": "TestLean_workflowDeliveryEffect_get_put"
+    },
+    {
+      "name": "Daemon.workflowDeliveryRun_get_put",
+      "module": "Cores.Daemon.WorkflowDeliveryLink",
+      "test": "TestLean_workflowDeliveryRun_get_put"
+    },
+    {
       "name": "Daemon.obligation_created",
       "module": "Cores.Daemon.TableProofs",
       "test": "TestLean_obligation_created"
