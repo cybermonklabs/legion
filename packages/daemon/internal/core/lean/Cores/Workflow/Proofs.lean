@@ -6115,7 +6115,7 @@ def InputReturns (t : Task) (row : Row) (carried : Handoff) (round : Bool) :
 that passed is back at its last implementing place, every other task as it was. In order: `T` waits, the tasks that
 need a failed input are told its failed head, each failed input is returned (`InputReturns`), and the run `T` left ends
 unless `T` already waited for attestation; then the attestations settle. -/
-def InputsReturn (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
+def ReturnsInputs (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
   let B := failBase s t r
   let i := Case.index s r
   let T := B.s.tasks.getD i default
@@ -6375,7 +6375,7 @@ theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     (himp : implements (failTask s t r) = false)
     (hin : attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [])
     (hf : failedOf (failBase s t r) (Case.index s r) ≠ []) :
-    InputsReturn s t r (report s t r) := by
+    ReturnsInputs s t r (report s t r) := by
   have hc : Case.current s r = true := hv.2
   obtain ⟨k1, k2, k3, k4, k5, k6, katt⟩ := failBase_frame (t := t) hc ha
   obtain ⟨hi, -⟩ := hv.found
@@ -6910,7 +6910,7 @@ theorem clause7_any (hv : Valid s r) (hp : Passing s t r) :
 theorem clause8_any (hv : Valid s r) (hf : Failed s t r) :
     PlanCases s (TakenBase s t r (report s t r).1 ∧ Returns s t r (report s t r).1 (report s t r).2)
       (LateReviewOutcome s t r (report s t r) ∨ NormalReturnOutcome s t r (report s t r) ∨
-       InputsReturn s t r (report s t r) ∨ StaysAttest s t r (report s t r) (failedReturnedEnd s t r) ∨
+       ReturnsInputs s t r (report s t r) ∨ StaysAttest s t r (report s t r) (failedReturnedEnd s t r) ∨
        StaysAttest s t r (report s t r) []) := by
   refine ⟨fun h => clause8 hv h hf, fun ha => ?_⟩
   by_cases hlate : LateReviewed s r
@@ -7032,7 +7032,7 @@ def ValidReportAdvancesAt (stepFn : State → Event → State × List Effect)
     (Valid s r → Failed s t r →
       PlanCases s (TakenBase s t r s' ∧ Returns s t r s' effs)
         (LateReviewOutcome s t r out ∨ NormalReturnOutcome s t r out ∨
-          InputsReturn s t r out ∨ StaysAttest s t r out (failedReturnedEnd s t r) ∨ StaysAttest s t r out [])) ∧
+          ReturnsInputs s t r out ∨ StaysAttest s t r out (failedReturnedEnd s t r) ∨ StaysAttest s t r out [])) ∧
     (Valid s r → HeldImplementation s r →
       PlanCases s (TakenBase s t r s' ∧ Stays s t r s' effs [missingNotice s r])
         (LateReviewOutcome s t r out ∨ StaysAttest s t r out [missingNotice s r])) ∧
@@ -7073,7 +7073,7 @@ def ValidReportAdvancesAt (stepFn : State → Event → State × List Effect)
       implements (failTask s t r) = false →
       attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [] →
       failedOf (failBase s t r) (Case.index s r) ≠ [] →
-      InputsReturn s t r out) ∧
+      ReturnsInputs s t r out) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → FailedAttest s t r →
       EmptyFailedAttest s t r → StaysAttest s t r out (failedReturnedEnd s t r)) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → PassingStep s t r →
