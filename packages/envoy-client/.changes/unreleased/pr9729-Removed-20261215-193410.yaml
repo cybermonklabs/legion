@@ -6,10 +6,8 @@ body: |-
   `pruneSessions` no longer keeps a session directory for its AskGate record and no longer sweeps
   AskGate's marker stores. The `./askgate-marker` and `./askgate-new-asks` exports,
   `askgateSetting`, `CheckoutEnvoyConfig.askgateError`, `ResultEntry.askgate`,
-  `DISPATCH_DRY_RUN_LOCAL` and `fakeRecordClient` of `./test/fake-dispatch` are removed.
-  `DispatchClient.projectArtifact` and `docEdit` no longer take a caller's own `Idempotency-Key`:
-  every keyed write mints its own. An `askgate` section in `envoy.json`, the session's or a
-  checkout's, is now ignored with no notice.
+  `DISPATCH_DRY_RUN_LOCAL` and `fakeRecordClient` of `./test/fake-dispatch` are removed. An
+  `askgate` section in `envoy.json`, the session's or a checkout's, is now ignored with no notice.
 time: 2026-12-15T19:34:10Z
 custom:
   Issue: pr9729

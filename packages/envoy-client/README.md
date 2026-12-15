@@ -983,8 +983,9 @@ It prints no hint if an existing subscription covers the issue or if the client 
 `DispatchClient` sends named `POST` and `PATCH` calls under one key, except the read-only `deliveryRank` POST.
 That route declares `NoRequestKey` and neither stores nor replays its answer.
 Raw `sendRoute` calls also carry no key.
-Each keyed JSON or multipart call mints a `crypto.randomUUID()` `Idempotency-Key` once (`#writeCall`),
-and sends it on every attempt: the
+Each keyed JSON or multipart call mints a `crypto.randomUUID()` `Idempotency-Key` once (`#writeCall`), or uses
+the key its caller gives (`docEdit` and a project's upload take one, and an empty key names
+nothing: [`docs/write-answers.md`](docs/write-answers.md)), and sends it on every attempt: the
 write's own attempts, the re-send after `401 BROKER_TOKEN_NOT_ACTIVE`, and each retry after an old
 build's answer of no route.
 So Dispatch runs the write once however many attempts reach it and
@@ -1074,7 +1075,9 @@ A final refusal is one of these:
   call. That needs the client never to send one key for two different writes: `#writeCall`
   (`src/dispatch-http.ts`) mints one per call, `dispatch-keyed-writes.test.ts` ("send one
   Idempotency-Key per write call") shows five writes going under five keys, and
-  `dispatch-write-outcomes.test.ts` fails any run whose attempts carried two keys;
+  `dispatch-write-outcomes.test.ts` fails any run whose attempts carried two keys. A caller that
+  names its own key (`projectArtifact`, `docEdit`) names one intent with it, so `KEY_REUSED` there
+  means another writer of that intent;
 - a fresh answer that has a 4xx status `storedStatus` keeps
   (not 401, 408 or 429), and has none of the keyed layer's own codes `KEY_IN_FLIGHT`,
   `KEY_COMMITTED` and `KEY_REUSED`: a handler answered under the key's claim, and Dispatch keeps

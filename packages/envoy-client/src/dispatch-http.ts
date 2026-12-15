@@ -1082,9 +1082,10 @@ function armTimer(ms: number, cut: () => void): () => void {
 }
 
 /** Whether `response` names back the key its request sent, which says the answer came through
- *  Dispatch's keyed layer. */
+ *  Dispatch's keyed layer. An empty key names no request, so no answer names it back: an answer
+ *  that names no key is not this call's for a caller that gave an empty key of its own. */
 function keyEchoed(response: Response, key: string): boolean {
-  return keyNamedBack(response) === key;
+  return key !== "" && keyNamedBack(response) === key;
 }
 
 /** A request body encoded once, so every attempt of a write sends the bytes the first one did. */
@@ -1726,6 +1727,8 @@ type WriteRow = ZodType;
 interface WriteOptions {
   /** The write's query, such as `follow_up`. */
   readonly query?: object | undefined;
+  /** The caller's own `Idempotency-Key`, where it has one intent across calls and processes. */
+  readonly key?: string | undefined;
   /** Cipher's proxy the write goes through (`#throughProxy`), for a person's review alone. */
   readonly via?: ProxyTransport | undefined;
   /** A synchronous check before the first request of an acceptance. */
@@ -2251,15 +2254,22 @@ export class DispatchClient {
     );
   }
 
-  /** `POST /api/v1/projects/{key}/artifacts`: an upload the project owns. */
+  /**
+   * `POST /api/v1/projects/{key}/artifacts`: an upload the project owns. `key` is the caller's own
+   * `Idempotency-Key` for the upload, where the caller has one intent across calls and processes —
+   * a document made once however many processes reach for it — and replaces the key this call
+   * would mint for itself. It must match `IDEMPOTENCY_KEY_PATTERN`.
+   */
   async projectArtifact(
     project: string,
-    input: CreateArtifactInput
+    input: CreateArtifactInput,
+    key?: string
   ): Promise<DocumentAdvised<ArtifactUploadResponse>> {
     return this.#upload(
       ["api", "v1", "projects", project, "artifacts"],
       input,
-      WRITE_ROWS.projectArtifact
+      WRITE_ROWS.projectArtifact,
+      key
     );
   }
 
@@ -3521,9 +3531,20 @@ export class DispatchClient {
     );
   }
 
-  /** `POST /api/v1/artifacts/{id}/edits`: an edit of a document's text. */
-  async docEdit(id: string, input: EditArtifactInput): Promise<Advised<EditArtifactResponse>> {
-    return this.#write("POST", ["api", "v1", "artifacts", id, "edits"], WRITE_ROWS.docEdit, input);
+  /**
+   * `POST /api/v1/artifacts/{id}/edits`: an edit of a document's text. `key` is the caller's own
+   * `Idempotency-Key` for the edit, where the caller has one intent across calls and processes —
+   * an append a resumed session must not write twice — and replaces the key this call would mint
+   * for itself. It must match `IDEMPOTENCY_KEY_PATTERN`.
+   */
+  async docEdit(
+    id: string,
+    input: EditArtifactInput,
+    key?: string
+  ): Promise<Advised<EditArtifactResponse>> {
+    return this.#write("POST", ["api", "v1", "artifacts", id, "edits"], WRITE_ROWS.docEdit, input, {
+      key,
+    });
   }
 
   async nameArtifactVersion(id: string, input: CreateVersionInput): Promise<Version> {
@@ -4100,7 +4121,8 @@ export class DispatchClient {
    * that names none does not compile; a read, a PUT or a DELETE goes through `#json`, which takes
    * none. A POST whose row stores nothing (`rowStores`: a conversion, the related-item check, a
    * result's dry run) is sent as every write is, under one key with its retries, never read as a
-   * write that may have landed, and its failure is told as a read's. `options.via` sends the write
+   * write that may have landed, and its failure is told as a read's. `options.key` is the caller's
+   * own `Idempotency-Key`, where it has one intent across calls; `options.via` sends the write
    * through Cipher's proxy (`#throughProxy`).
    */
   async #writeAnswer<T>(
@@ -4111,7 +4133,7 @@ export class DispatchClient {
     options: WriteOptions = {}
   ): Promise<{ readonly status: number; readonly payload: T }> {
     const url = this.#url(path, options.query);
-    const write = this.#writeCall(method, url, row);
+    const write = this.#writeCall(method, url, row, options.key);
     const answer = await this.#sendWrite(
       method,
       url,
@@ -4351,11 +4373,12 @@ export class DispatchClient {
 
   /**
    * A write's one key and what its attempts have shown, made once per call, so every attempt of
-   * the call goes under one `Idempotency-Key`, minted for this call alone.
+   * the call goes under one `Idempotency-Key`: the caller's own, where it has one intent across
+   * calls and processes, else one minted for this call alone.
    */
-  #writeCall(method: WriteMethod, url: string, row: WriteRow): WriteCall {
+  #writeCall(method: WriteMethod, url: string, row: WriteRow, key: string | undefined): WriteCall {
     return {
-      key: crypto.randomUUID(),
+      key: key ?? crypto.randomUUID(),
       request: `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`,
       row,
       progress: { sent: 0, running: false, toldRunning: false },
@@ -4366,9 +4389,14 @@ export class DispatchClient {
    *  inline content, and a name alone, which makes an empty document. A base the upload names
    *  travels in the JSON body as `precondition`, and in a multipart form as the field
    *  `precondition` holding that same JSON object's text, which is how the route reads it. */
-  async #upload<T>(path: readonly string[], input: CreateArtifactInput, row: WriteRow): Promise<T> {
+  async #upload<T>(
+    path: readonly string[],
+    input: CreateArtifactInput,
+    row: WriteRow,
+    key?: string
+  ): Promise<T> {
     if (input.file === undefined) {
-      return this.#write("POST", path, row, input);
+      return this.#write("POST", path, row, input, { key });
     }
     const form = new FormData();
     form.set("name", input.name);
@@ -4377,7 +4405,7 @@ export class DispatchClient {
       form.set("precondition", JSON.stringify(input.precondition));
     if (input.actor !== undefined) form.set("actor", JSON.stringify(input.actor));
     form.set("file", input.file, input.name);
-    return this.#form(path, form, row);
+    return this.#form(path, form, row, key);
   }
 
   /**
@@ -4387,12 +4415,17 @@ export class DispatchClient {
    * to Dispatch, which refuses a key reused for one (`422 KEY_REUSED`), and every attempt of the
    * call carries its one key.
    */
-  async #form<T>(path: readonly string[], form: FormData, row: WriteRow): Promise<T> {
+  async #form<T>(
+    path: readonly string[],
+    form: FormData,
+    row: WriteRow,
+    key: string | undefined
+  ): Promise<T> {
     const url = this.#url(path);
     const encoded = new Response(form);
     const type = encoded.headers.get("Content-Type") ?? "multipart/form-data";
     const body: EncodedBody = { content: new Uint8Array(await encoded.arrayBuffer()), type };
-    const write = this.#writeCall("POST", url, row);
+    const write = this.#writeCall("POST", url, row, key);
     const answer = await this.#sendWrite("POST", url, body, "application/json", undefined, write);
     return this.#writePayload<T>("POST", url, answer, write);
   }
