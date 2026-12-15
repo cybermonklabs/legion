@@ -336,3 +336,135 @@ func TestCloseNoticesNameTheClosedPullRequestsTaskPhase(t *testing.T) {
 		})
 	}
 }
+
+func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
+	t.Parallel()
+	const sharedHead = "4344434443444344434443444344434443444344"
+	for _, row := range []struct {
+		name                    string
+		lowerDraft, higherDraft bool
+		wantPhase               phase.Phase
+		// wantStuck is the review-stuck notices the branch read sends. The baseline of the held
+		// round is the round as the read found it, whichever link's row the read writes first, so
+		// the two orders of one reopened draft and one reopened ready link send the same notices.
+		// None is sent because that baseline puts back the closed rows of A and B the reopen held
+		// (holdPrior), reviewRound counts the closed unapproved A as a stuck member, and the round
+		// after the read is stuck on the same head (round.stuckAs). This changes only which notice
+		// is deduped: the round waits on the reopened ready link either way.
+		wantStuck int
+	}{
+		{name: "lower_numbered_draft_first", lowerDraft: true, wantPhase: phase.Reviewing},
+		{name: "lower_numbered_ready_first", higherDraft: true, wantPhase: phase.Reviewing},
+		{name: "both reopened links are drafts so the held round reaches accepting", lowerDraft: true, higherDraft: true, wantPhase: phase.Accepting},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pool, engine, apply, root := reviewingWithLink(t)
+			branch := claim.IssueBranch(root.Key)
+			a := intake.PullRequestLink{Repo: root.Repo, Number: 43}
+			b := intake.PullRequestLink{Repo: root.Repo, Number: 44}
+			mustSpend(t, "P's approval", apply("approve-own", reviewerReview(root.Repo, 42, headOne, "approved", 40)))
+			mustSpend(t, "reviewer completes", apply("review-complete", intake.HandoffComplete{
+				Issue: root.Key, Generation: root.Generation, Role: claim.RoleReviewer, Claim: reviewClaim,
+				Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1}))
+			if reviewer := phaseRowOf(t, pool, claim.RoleReviewer); !reviewer.Completed() || reviewer.HandoffCommit != headOne ||
+				reviewer.Decision == nil || reviewer.Decision.State != "approved" || reviewer.Decision.Head != headOne {
+				t.Fatalf("the reviewer's row = %+v, want its completion with P approved at %s", reviewer, headOne)
+			}
+			if pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); pr == nil || !pr.Linked || pr.State != record.PullRequestOpen || pr.Draft {
+				t.Fatalf("the external link = %+v, want it linked, open and ready", pr)
+			}
+			decisionOf(t, pool, deployLink.Repo, deployLink.Number, "", "", "the reviewer's completion")
+			stillOpen(t, pool, root.Key, phase.Reviewing, "the ready unapproved external link holds the completed round")
+			mustSpend(t, "P merges outside merging", apply("merged-own", intake.PullRequestMerged{
+				Repo: root.Repo, Number: 42, HeadSHA: headOne, MergeSHA: "merge-42"}))
+			stillOpen(t, pool, root.Key, phase.Reviewing, "P merged but the ready unapproved external link still holds the round")
+
+			mustSpend(t, "link A and B on the task branch", apply("links-a-b", linkEvent(t, pool, root.Key, "", 3, deployLink, a, b)))
+			for _, pair := range []struct {
+				link intake.PullRequestLink
+				base string
+			}{{a, "release-a"}, {b, "release-b"}} {
+				read := linkRead(root.Key, pair.link.Repo, pair.link.Number, record.PullRequestOpen, branch)
+				read.HeadSHA, read.Base, read.UpdatedAt = sharedHead, pair.base, linkedAt.Add(time.Minute)
+				mustSpend(t, "read linked task-branch PR", apply("read-"+pair.base, read))
+				if pr := storedPullRequest(t, pool, pair.link.Repo, pair.link.Number); pr == nil || !pr.Linked ||
+					pr.State != record.PullRequestOpen || pr.Draft || pr.Issue != root.Key || pr.Branch != branch || pr.HeadSHA != sharedHead {
+					t.Fatalf("the linked task-branch PR = %+v, want it linked, open and ready on %s at %s", pr, branch, sharedHead)
+				}
+				decisionOf(t, pool, pair.link.Repo, pair.link.Number, "", "", "the linked task-branch read")
+			}
+			mustSpend(t, "the external link closes", apply("close-external", intake.PullRequestClosed{
+				Repo: deployLink.Repo, Number: deployLink.Number, HeadSHA: reviewLinkedHead, UpdatedAt: linkedAt.Add(2 * time.Minute)}))
+			stillOpen(t, pool, root.Key, phase.Reviewing, "A and B remain ready and unapproved")
+			mustSpend(t, "A closes unmerged", apply("close-a", intake.PullRequestClosed{
+				Repo: a.Repo, Number: a.Number, HeadSHA: sharedHead, UpdatedAt: linkedAt.Add(3 * time.Minute)}))
+			if reads := branchReadsOf(t, pool, root.Key); len(reads) != 0 {
+				t.Fatalf("before the last close queued branch reads = %+v, want none", reads)
+			}
+			mustSpend(t, "B closes unmerged", apply("close-b", intake.PullRequestClosed{
+				Repo: b.Repo, Number: b.Number, HeadSHA: sharedHead, UpdatedAt: linkedAt.Add(4 * time.Minute)}))
+			stillOpen(t, pool, root.Key, phase.Reviewing, "the last close queued the branch read")
+			wantRead := record.PullRequestBranchRead{Generation: root.Generation, Repo: root.Repo, Number: b.Number, Branches: []string{branch}}
+			if reads := branchReadsOf(t, pool, root.Key); len(reads) != 1 || !reflect.DeepEqual(reads[0], wantRead) {
+				t.Fatalf("the last close queued branch reads = %+v, want exactly %+v", reads, wantRead)
+			}
+			for _, link := range []intake.PullRequestLink{a, b} {
+				if pr := storedPullRequest(t, pool, link.Repo, link.Number); pr == nil || !pr.Linked || pr.State != record.PullRequestClosed {
+					t.Fatalf("before the branch read %s#%d = %+v, want it linked and closed", link.Repo, link.Number, pr)
+				}
+			}
+			ownershipOf := func(after string) {
+				t.Helper()
+				tx, err := pool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(t.Context())
+				issue, err := engine.store.Issue(t.Context(), tx, root.Key)
+				if err != nil || issue == nil {
+					t.Fatalf("read issue: %+v %v", issue, err)
+				}
+				first, err := engine.pullRequestRow(t.Context(), tx, a.Repo, a.Number)
+				if err != nil || first == nil {
+					t.Fatalf("read A: %+v %v", first, err)
+				}
+				scope, err := pullRequestScope(t.Context(), engine.store, tx, *issue, *first)
+				if err != nil {
+					t.Fatal(err)
+				}
+				own, err := engine.scopePullRequestRow(t.Context(), tx, scope)
+				if err != nil || own == nil || own.Repo != root.Repo || own.Number != 42 || own.State != record.PullRequestMerged ||
+					!first.Linked || first.Issue != root.Key {
+					t.Fatalf("%s own = %+v, A = %+v, error = %v, want merged own P #42 and linked non-own A", after, own, first, err)
+				}
+			}
+			ownershipOf("before the branch read")
+			opened := func(link intake.PullRequestLink, base string, draft bool) intake.PullRequestOpened {
+				return intake.PullRequestOpened{Repo: link.Repo, Number: link.Number, Branch: branch, Base: base,
+					HeadSHA: sharedHead, Draft: new(draft), UpdatedAt: linkedAt.Add(5 * time.Minute)}
+			}
+			// The producer sorts by number, so vary the draft flag rather than the observation order.
+			toldStuck := len(noticesOf(t, pool, root.Key, "review-stuck"))
+			readBranches(t, pool, apply, root.Key, opened(a, "release-a", row.lowerDraft), opened(b, "release-b", row.higherDraft))
+			for _, want := range []struct {
+				link  intake.PullRequestLink
+				draft bool
+			}{{a, row.lowerDraft}, {b, row.higherDraft}} {
+				if pr := storedPullRequest(t, pool, want.link.Repo, want.link.Number); pr == nil || !pr.Linked ||
+					pr.State != record.PullRequestOpen || pr.Draft != want.draft || pr.Issue != root.Key || pr.Branch != branch || pr.HeadSHA != sharedHead {
+					t.Fatalf("after the branch read %s#%d = %+v, want it linked and open on %s at %s with draft=%t",
+						want.link.Repo, want.link.Number, pr, branch, sharedHead, want.draft)
+				}
+				decisionOf(t, pool, want.link.Repo, want.link.Number, "", "", "the reopened link has no deciding review")
+			}
+			ownershipOf("after the branch read")
+			if notices := noticesOf(t, pool, root.Key, "pr-closed-unmerged"); len(notices) != 0 {
+				t.Fatalf("the branch read sent closed-unmerged despite open links: %+v", notices)
+			}
+			if got := len(noticesOf(t, pool, root.Key, "review-stuck")) - toldStuck; got != row.wantStuck {
+				t.Fatalf("the branch read sent %d review-stuck notices, want %d: the baseline of the held round is the round the read found, whichever link it wrote first", got, row.wantStuck)
+			}
+			stillOpen(t, pool, root.Key, row.wantPhase, "the complete branch read must settle the held round on both reopened links")
+		})
+	}
+}

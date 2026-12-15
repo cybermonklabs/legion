@@ -165,6 +165,9 @@ func pullRequestOf(fact intake.Fact) (string, int, bool) {
 	// It re-asks the review round, which can end the step (mergeStateUnread, settleRound).
 	case intake.PullRequestMergeStateUnread:
 		return fact.Repo, fact.Number, true
+	// It re-asks the review round, which can end the step (recordDraft, settleRound).
+	case intake.PullRequestDraft:
+		return fact.Repo, fact.Number, true
 	}
 	return "", 0, false
 }

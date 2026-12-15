@@ -1325,6 +1325,8 @@ type PullRequestOpened struct {
 	// heldImplementationReady); it still moves the issue on one held at its head. False for the
 	// webhook's opened and the daemon's per-issue read.
 	ForCompletion bool
+	// Draft is GitHub's draft flag, nil where an older listener sent none.
+	Draft *bool
 }
 
 func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
@@ -1336,7 +1338,7 @@ func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
 // reader's to say (Reopened).
 func OpenedOn(repo, branch string, pull githubrest.PullRequest) PullRequestOpened {
 	return PullRequestOpened{Repo: repo, Number: pull.Number, Branch: branch, Base: pull.Base.Ref, HeadSHA: pull.Head.SHA, Body: pull.Body,
-		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt}
+		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Draft: &pull.Draft}
 }
 
 // OpenedRead is the PullRequestOpened the implementer's completion's read of GitHub that found
@@ -1388,6 +1390,8 @@ type PullRequestSynchronized struct {
 	// Webhooks leave them empty and keep the lifecycle-clock rule alone.
 	ReadHeadSHA       string
 	ReadHeadUpdatedAt time.Time
+	// Draft is GitHub's draft flag, nil where an older listener sent none.
+	Draft *bool
 }
 
 func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }
@@ -1685,6 +1689,20 @@ type PullRequestReviewRequests struct {
 
 func (PullRequestReviewRequests) namedIssue() (string, bool) { return "", false }
 
+// PullRequestDraft is GitHub's pull_request action `converted_to_draft` (Draft true) or
+// `ready_for_review` (Draft false) of a pull request on an issue's branch or one an issue links
+// (decodePullRequest), at head HeadSHA, "" where the event names none, and GitHub's updated_at,
+// which fences a late redelivery (record.Store.SetPullRequestDraft).
+type PullRequestDraft struct {
+	Repo      string
+	Number    int
+	HeadSHA   string
+	Draft     bool
+	UpdatedAt time.Time
+}
+
+func (PullRequestDraft) namedIssue() (string, bool) { return "", false }
+
 // PullRequestMerged records GitHub's terminal merged observation: the merge commit, HeadSHA, the
 // head the pull request merged at, "" when the observation names none, Base, the branch it merged
 // into, and MergedAt, GitHub's merged_at of the pull request, which orders a later merge of the
@@ -1881,6 +1899,7 @@ type PullRequestLinkReadDone struct {
 	ClosedAt  time.Time
 	URL       string
 	UpdatedAt time.Time
+	Draft     bool
 	NotFound  bool
 	Unserved  string
 	Cleared   bool
@@ -1909,7 +1928,7 @@ func LinkRead(project, issue, repo string, pull githubrest.PullRequest) (PullReq
 		state = record.PullRequestOpen
 	}
 	fact := PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: pull.Number, State: state, HeadSHA: pull.Head.SHA, HeadRepo: pull.HeadRepository(),
-		BaseRepo: pull.BaseRepository(), Branch: pull.Head.Ref, Base: pull.Base.Ref, URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt}
+		BaseRepo: pull.BaseRepository(), Branch: pull.Head.Ref, Base: pull.Base.Ref, URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Draft: pull.Draft}
 	switch {
 	case state == record.PullRequestMerged:
 		fact.MergeSHA = pull.MergeCommitSHA
@@ -1919,7 +1938,13 @@ func LinkRead(project, issue, repo string, pull githubrest.PullRequest) (PullReq
 	case state == record.PullRequestClosed && pull.ClosedAt != nil:
 		fact.ClosedAt = pull.ClosedAt.UTC()
 	}
-	return fact, fmt.Sprintf("link-read:%s:%s:%s#%d:%s:%s:%s", project, issue, repo, pull.Number, state, pull.Head.SHA, pull.UpdatedAt.UTC().Format(time.RFC3339Nano))
+	id := fmt.Sprintf("link-read:%s:%s:%s#%d:%s:%s:%s", project, issue, repo, pull.Number, state, pull.Head.SHA, pull.UpdatedAt.UTC().Format(time.RFC3339Nano))
+	if pull.Draft {
+		// Replaying an answer processed before draft tracking must not hide its flag;
+		// ready answers retain their existing identity.
+		id += ":draft"
+	}
+	return fact, id
 }
 
 // LinkUnserved is the PullRequestLinkReadDone of the link of issue to pull request number of repo,

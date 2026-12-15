@@ -84,6 +84,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"PullRequestClosed":           PullRequestClosed{},
 		"PullRequestDequeued":         PullRequestDequeued{},
 		"PullRequestReviewRequests":   PullRequestReviewRequests{},
+		"PullRequestDraft":            PullRequestDraft{},
 		"PullRequestMergeStateUnread": PullRequestMergeStateUnread{},
 		"Push":                        Push{},
 		"BasePush":                    BasePush{},

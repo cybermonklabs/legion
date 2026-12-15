@@ -418,6 +418,7 @@ go_test(
         "root_close_generation_test.go",
         "root_requests_test.go",
         "round_records_test.go",
+        "round_scope_test.go",
         "run_end_test.go",
         "run_start_test.go",
         "running_steps_readers_test.go",

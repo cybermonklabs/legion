@@ -460,6 +460,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.PullRequestReviewRequests:
 		// It records nothing: the read it asks for (askMergeState) counts the requests.
 		return intake.Result{}, nil
+	case intake.PullRequestDraft:
+		return e.pullRequestDraft(ctx, tx, fact)
 	case intake.PullRequestMergeStateUnread:
 		return e.mergeStateUnread(ctx, tx, fact)
 	case intake.MergeQueueReadDone:
@@ -1906,7 +1908,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// adds nothing to it; a round the completion itself leaves stuck - one it completed with no
 	// decision, or with an approval of other code - was not stuck before it, and is told. The round
 	// judges its task's own pull request and, for the task that works the issue's links, each open
-	// linked pull request (roundPullsOn).
+	// linked pull request that is not a draft on GitHub (reviewRound).
 	pulls, err := e.roundPullsOn(ctx, tx, s, pr)
 	if err != nil {
 		return intake.Result{}, err

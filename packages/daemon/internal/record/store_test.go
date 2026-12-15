@@ -1201,10 +1201,12 @@ func TestAWriteThatEndsAHoldEndsItsReasonWhateverWritesIt(t *testing.T) {
 	})
 }
 
-// samePullRequest compares every field pullRequestColumns selects, and what the pull request
-// remembers of its settled heads, its own and its head run's, which pull_request_settled_heads
-// holds, and nothing else: a field the store writes and reads that this passes over is a field
-// TestStoreRoundTripsEveryRecord cannot fail for, however the store treats it. The fields of
+// samePullRequest compares every field pullRequestColumns selects but draft, draft_at and
+// draft_changed_at, and what the pull request remembers of its settled heads, its own and its head
+// run's, which pull_request_settled_heads holds, and nothing else: a field the store writes and
+// reads that this passes over is a field TestStoreRoundTripsEveryRecord cannot fail for, however
+// the store treats it. The three draft columns are written by SetPullRequestDraft alone, never by
+// PutPullRequest, and TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites round-trips them. The fields of
 // record.PullRequest that no column of that list holds - the attempt counts, the required sets
 // and the head's own counted mark, which PutPullRequest writes its own literals for - are left out
 // for that same reason: the store round-trips none of them.

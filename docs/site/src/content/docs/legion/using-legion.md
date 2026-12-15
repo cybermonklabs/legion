@@ -154,7 +154,7 @@ onto the default branch.
 ## Merge
 
 When the task's steps have passed, the merger merges each pull request of the issue itself, a
-linked one only where an approval stands at its head, while the
+linked one only where an approval stands at its head and it is not a draft on GitHub, while the
 implementer's retro runs beside it: the pass of the last step starts the two together, and the retro
 moves no work back and holds neither the merge nor the close; on a task with no acceptance step it
 reports a requirement it finds unmet as a defect. An issue whose run started before the retro moved

@@ -243,8 +243,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// pull request on the branch of its plan's task and each pull request it links, in any repository,
 	// which the issue serves under `pullRequests`. The merge is the own pull request of the task that
 	// merges, or of the issue where it has no plan rows: what the issue serves as its own pull
-	// request, open or merged, the pull request whose round's wait it serves where none of its set is
-	// open (issuePullRequest), and the one pull request of the set whose decision is the reviewer's
+	// request, open or merged, and the one pull request of the set whose decision is the reviewer's
 	// row's (reviewerOn). Each task's own pull request is what that task's view serves (taskView): the
 	// one the latest run of the task's place names, an ended run's too, and, before the place has a
 	// run, the one the record ranks for the task.
@@ -568,10 +567,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// (taskView), and nil where that task's view holds none or the plan names no task that
 		// merges. The task is found by its id, never by a pull request's number: the merge the
 		// record ranks for the task need not be the pull request the task's run works on. An issue
-		// with no plan rows serves the wait of the phase it stands in, on the newest open pull
-		// request of its set, else on its merge (issuePullRequest).
+		// with no plan rows serves the wait of the phase it stands in, on the newest open member
+		// of its review round, else its merge (roundPullRequest), so a linked draft cannot hide a
+		// member's wait.
 		if len(tasks) == 0 {
-			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, pr, merge), pr)
+			waitPR := roundPullRequest(set, merge)
+			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, waitPR, merge), waitPR)
 		} else {
 			var merging string
 			var merges, mergingRead bool
@@ -1355,8 +1356,8 @@ func checkView(check record.ProductionCheck) api.CheckView {
 
 // mergeWaitView is what the review round of pr waits on from GitHub (api.MergeWaitView), issue
 // standing in the round's phase, nil for a round that waits on nothing there: pr is a task's own
-// pull request (taskView), and for an issue with no plan rows the newest open pull request of its
-// set else its merge (issuePullRequest); reviewer is the reviewer's row as it bears on pr
+// pull request (taskView), and for an issue with no plan rows the newest open member of its review
+// round else its merge (roundPullRequest); reviewer is the reviewer's row as it bears on pr
 // (reviewerOfTask, reviewerOn). The rule is classify.RoundWaitsOnMergeState, the one the engine
 // reads to decide whether this round waits on a read of GitHub (workflow's reviewRound and
 // mergeStateOwed), so the view carries the object for exactly the rounds the daemon is reading for.
@@ -1565,16 +1566,34 @@ func pullRequestView(pr *record.PullRequest, reviewer record.PhaseRow) *api.Pull
 	return view
 }
 
-// issuePullRequest is the pull request whose review round's wait on GitHub an issue with no plan
-// rows serves (api.Issue.MergeWait), and the one an issue serves as its own (api.Issue.PullRequest)
-// where it has no merge: of set, its set of pull requests, the newest open one, the one GitHub
-// changed last (record.PullRequest.ChangedAfter: the later HeadUpdatedAt, a pull request with none
-// the oldest, then the higher number); where none of set is open, merge, the issue's merge; nil
-// for neither. An issue with a merge serves that merge as its own, open or merged.
+// issuePullRequest keeps the API's own-pull-request fallback independent of round membership:
+// even a linked draft remains visible when the issue has no merge. The fallback is the newest
+// open row of the set (ChangedAfter), else merge, nil for neither.
 func issuePullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
 	var newest *record.PullRequest
 	for at := range set {
 		if pr := &set[at]; pr.State == record.PullRequestOpen && (newest == nil || pr.ChangedAfter(newest)) {
+			newest = pr
+		}
+	}
+	if newest != nil {
+		return newest
+	}
+	return merge
+}
+
+// roundPullRequest is issuePullRequest without the draft linked pull requests the issue's round
+// leaves out, as the workflow judges round membership (workflow's mergesInRound): merge stays,
+// draft or not, since the round exists to merge it.
+func roundPullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
+	var newest *record.PullRequest
+	for at := range set {
+		pr := &set[at]
+		if pr.State != record.PullRequestOpen || pr.Draft && pr.Linked &&
+			(merge == nil || pr.Number != merge.Number || !strings.EqualFold(pr.Repo, merge.Repo)) {
+			continue
+		}
+		if newest == nil || pr.ChangedAfter(newest) {
 			newest = pr
 		}
 	}

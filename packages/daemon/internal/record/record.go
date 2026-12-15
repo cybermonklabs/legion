@@ -2170,6 +2170,16 @@ type PullRequest struct {
 	// redelivery and changes nothing (classify.LateLifecycle). A close stores its updated_at here,
 	// not its closed_at.
 	HeadUpdatedAt time.Time
+	// Draft is GitHub's draft flag as the newest applied observation found it, written only by
+	// Store.SetPullRequestDraft; false also covers a row no observation has reached.
+	Draft bool
+	// DraftAt is GitHub's updated_at of that observation, written by Store.SetPullRequestDraft;
+	// zero means no applied observation carried a clock.
+	DraftAt time.Time
+	// DraftChangedAt is the daemon's own clock when Store.SetPullRequestDraft last changed Draft;
+	// zero where no observation has changed it. GitHub's updated_at moves on any activity, so a
+	// merge-state read, timed by the daemon's clock, is ordered against this and not DraftAt.
+	DraftChangedAt time.Time
 	// CheckedHead is the head whose CI settlement Failing, Cancelled, CheckRuns, Generation,
 	// Snapshot and Statuses record, empty while none is recorded: the current head, or an earlier
 	// head whose settlement no longer counts, since a settlement stands only for the head it names.
@@ -4108,9 +4118,16 @@ type Store interface {
 	// PutPullRequest writes pr whole, what it remembers of its settled heads with it, as the row of
 	// its repository and number, in place of the row the record holds for them in any spelling of
 	// the repository, whose issue it keeps; pr.Task and pr.Linked are read and never written
-	// (PullRequest.Task, PullRequest.Linked). It refuses a record that a list read or a row read
-	// made, which loads none of that memory (PullRequest.SettledHeads says why).
+	// (PullRequest.Task, PullRequest.Linked). Draft, DraftAt and DraftChangedAt belong to
+	// SetPullRequestDraft, so a stale copy cannot undo a newer GitHub observation. It refuses a
+	// record that a list read or a row read made, which loads none of that memory
+	// (PullRequest.SettledHeads).
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
+	// SetPullRequestDraft fences GitHub's draft observation by its updated_at, accepting an equal
+	// time or none and retaining the recorded clock where at is zero. Where the flag changes, it
+	// stamps DraftChangedAt with recordedAt, the daemon's clock. It reports a changed flag; an
+	// older observation or an absent row writes nothing.
+	SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at, recordedAt time.Time) (changed bool, err error)
 	// SetPullRequestBaseMoved writes the BaseMoved of the pull request number of repo, after, and no
 	// other field: the one write a list read's record calls for (workflow's basePush), which
 	// PutPullRequest refuses.

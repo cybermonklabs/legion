@@ -1581,10 +1581,72 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 			t.Fatalf("%s's mergeWait = %+v, want none: %s", tc.key, wait, tc.why)
 		}
 	}
+	for _, tc := range []struct {
+		name     string
+		own      bool
+		ownDraft bool
+		ready    bool
+		wantHead string
+	}{
+		{name: "only an approved linked draft"},
+		{name: "an older own head still waits", own: true, wantHead: "h2"},
+		{name: "an older ready linked head still waits", own: true, ready: true, wantHead: "ready-head"},
+		{name: "the task's own draft still waits even when linked", own: true, ownDraft: true, wantHead: "h2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const key = "LEGION-216"
+			draft := behind(key, 52)
+			draft.Repo, draft.HeadSHA, draft.Linked, draft.Draft = "acme/deploy", "draft-head", true, true
+			draft.HeadUpdatedAt = updated.Add(2 * time.Hour)
+			draft.ReviewDecision = &record.ReviewDecision{State: "approved", Head: draft.HeadSHA}
+			rows := []record.PullRequest{*draft}
+			var own *record.PullRequest
+			if tc.own {
+				own = behind(key, 50)
+				own.Draft, own.Linked = tc.ownDraft, tc.ownDraft
+				if tc.ready {
+					own.MergeState = record.MergeStateClean
+				}
+				setOwn := *own
+				setOwn.Repo = "ACME/Widgets"
+				rows = append(rows, setOwn)
+			}
+			if tc.ready {
+				ready := behind(key, 51)
+				ready.Repo, ready.HeadSHA, ready.Linked = "acme/deploy", "ready-head", true
+				ready.HeadUpdatedAt = updated.Add(time.Hour)
+				ready.ReviewDecision = &record.ReviewDecision{State: "approved", Head: ready.HeadSHA}
+				rows = append(rows, *ready)
+			}
+			store := projectionStore{issues: []record.Issue{issue(key, phase.Reviewing)},
+				phases:       map[string][]record.PhaseRow{key: reviewer(key, approved())},
+				pullRequests: map[string]*record.PullRequest{key: own}, sets: map[string][]record.PullRequest{key: rows}}
+			state, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+			if err != nil {
+				t.Fatal(err)
+			}
+			view := state.Issues[key]
+			if tc.wantHead == "" {
+				if view.MergeWait != nil {
+					t.Fatalf("linked draft supplies mergeWait %+v, want none", view.MergeWait)
+				}
+			} else if view.MergeWait == nil || view.MergeWait.WaitsOn != tc.wantHead {
+				t.Fatalf("mergeWait = %+v, want the older round member at %s", view.MergeWait, tc.wantHead)
+			}
+			wantOwn := draft.Number
+			if own != nil {
+				wantOwn = own.Number
+			}
+			if view.PullRequest == nil || view.PullRequest.Number != wantOwn || len(view.PullRequests) != len(rows) {
+				t.Fatalf("draft filtering changed served identities: own %+v, set %+v", view.PullRequest, view.PullRequests)
+			}
+		})
+	}
 }
 
 // An issue with no plan rows has no task whose wait it could serve, so it serves the wait of the
-// phase it stands in, on the newest open pull request of its set else its merge (issuePullRequest),
+// phase it stands in, on the newest open member of its review round else its merge (roundPullRequest),
 // with its reviewer's row now on its task (record.TaskRowNow), as before plans. The record holds such an issue in
 // reviewing only as a release before plans left it: every run of this release writes its plan rows
 // at its first step, as recordtest.SeedAt does, so the fixture is that release's record. LEGION-230

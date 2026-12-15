@@ -683,7 +683,7 @@ func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Iss
 	at := func(pr record.PullRequest) string {
 		named := prName(pr.Repo, pr.Number) + " at " + pr.HeadSHA
 		if pr.Linked {
-			named += " (linked on the issue)"
+			named += " (" + linkedClause(!mergesInRound(pr, e.roundsOwn(own, pr))) + ")"
 		}
 		return named
 	}
@@ -839,9 +839,9 @@ func pullRequestBase(base string) string {
 // pullRequestPart is what the worker of a task at phase at is told of its pull requests
 // (Standing.pull), pr being its task's own and pulls the linked ones beside it
 // (issuePullRequests): each pull request named as owner/name#number (dispatch://INFRA-5910
-// decision 21). After its own, or `none of its own` where it has none, come each open linked pull
-// request, `(linked on the issue)`, and then each holding link with no open row. In merging, each
-// open linked pull request also says whether an approval stands at its head (approvalStands).
+// decision 21). After its own, or `none of its own` where it has none, come the open linked pull
+// requests, with drafts marked outside the round, then holding links with no open row. In merging,
+// each ready linked pull request also says whether an approval stands at its head (approvalStands).
 // With no pulls it is the line of the task's own pull request alone (Standing.own), "" for none.
 func pullRequestPart(at phase.Phase, pr *record.PullRequest, pulls scopedPulls) string {
 	var named []string
@@ -873,18 +873,20 @@ func linkedPart(at phase.Phase, pulls scopedPulls) string {
 	return fmt.Sprintf(" %s: %s.", linkedPullRequestsLabel, strings.Join(named, "; "))
 }
 
-// linkedNames is each of pulls as pullRequestPart names it for a task at phase at: each open
-// linked pull request, `(linked on the issue)`, which in merging, the phase of the task's own place
-// and never the issue's copy, also says whether an approval stands at its head (approvalStands),
-// then each holding link with no open row.
+// linkedNames keeps drafts visible, but does not tell the merger to merge them.
 func linkedNames(at phase.Phase, pulls scopedPulls) []string {
 	var named []string
 	for _, linked := range pulls.scoped {
-		clause := "linked on the issue"
+		outside := !mergesInRound(linked, false)
+		clause := linkedClause(outside)
 		if at == phase.Merging {
-			clause += "; no approval stands at its head, so do not merge it"
-			if approvalStands(linked) {
-				clause = "linked on the issue; an approval stands at its head, so merge it too"
+			switch {
+			case outside:
+				clause += ", so do not merge it"
+			case approvalStands(linked):
+				clause += "; an approval stands at its head, so merge it too"
+			default:
+				clause += "; no approval stands at its head, so do not merge it"
 			}
 		}
 		named = append(named, fmt.Sprintf("%s (%s)", prName(linked.Repo, linked.Number), clause))
@@ -893,6 +895,13 @@ func linkedNames(at phase.Phase, pulls scopedPulls) []string {
 		named = append(named, held.named())
 	}
 	return named
+}
+
+func linkedClause(outside bool) string {
+	if outside {
+		return "linked on the issue; a draft on GitHub, which does not merge in this round"
+	}
+	return "linked on the issue"
 }
 
 // approvalStands says whether the decision pr holds of its own (record.PullRequest.ReviewDecision,
