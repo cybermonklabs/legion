@@ -2,6 +2,7 @@ package leancopy
 
 import (
 	"math/rand/v2"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/delivery"
@@ -35,15 +36,32 @@ type generator struct {
 	launch map[string]int64
 	conn   map[string]int64
 	frame  map[string]int64
+	// accepted counts accepted prompts; every second is followed at once by a restart.
+	accepted int
 }
 
-// Generate is a sequence of n events from seed, each at a time that never goes back. It uses the
-// package's exported New<Kind> constructors only.
+// CompareLimits is the Limits a comparison runs: Defaults, which holds no stall bound, with one for
+// the implementer behind one for a role no session of the world has. So an implementer's lookup
+// passes a miss before its match, a reviewer's finds none, and a turn that shows no step expires.
+func CompareLimits() delivery.Limits {
+	l := delivery.Defaults()
+	l.StallBounds = []delivery.RoleBound{{Role: "architect", Bound: 60_000}, {Role: "implementer", Bound: 120_000}}
+	return l
+}
+
+// Generate is a sequence of n events from seed, each at a time that never goes back, made to fit
+// the state the core reaches under CompareLimits. It uses the package's exported New<Kind>
+// constructors only.
 func Generate(n int, seed uint64) []delivery.Event {
-	g := &generator{r: rand.New(rand.NewPCG(seed, seed+1)), l: delivery.Defaults(), at: 1000,
+	g := &generator{r: rand.New(rand.NewPCG(seed, seed+1)), l: CompareLimits(), at: 1000,
 		launch: map[string]int64{}, conn: map[string]int64{}, frame: map[string]int64{}}
 	for len(g.out) < n {
 		g.at += core.Time(g.r.IntN(5) * 20_000)
+		// The runner wakes at each alarm that comes before the next event, but now and then the
+		// event comes first, so a deadline is also met after its time.
+		for a := g.s.Alarm; a != 0 && a <= g.at && !g.chance(4); a = g.s.Alarm {
+			g.add(delivery.NewTick(a))
+		}
 		g.next()
 	}
 	return g.out[:n]
@@ -224,15 +242,20 @@ func (g *generator) cutRunning(agent string) {
 }
 
 // drive takes the next step of a task on its way to a turn, so a sequence reaches the states that
-// need the whole chain: a prompt answered, a turn that confirms the task, and its result.
+// need the whole chain: a prompt answered, a turn that confirms the task, and its result. A prepare
+// it answers is now and then refused, so the task waits out its SendAt.
 func (g *generator) drive(agent string) {
 	for _, u := range g.s.Tasks {
 		switch u.Phase {
 		case delivery.TaskRendering:
 			g.add(delivery.NewRendered(g.at, delivery.Rendered{Effect: u.Effect, Digest: "d"}))
 		case delivery.TaskPreparing:
+			outcome := delivery.PrepareOK
+			if g.chance(3) {
+				outcome = delivery.PrepareRefused
+			}
 			g.add(delivery.NewPrepared(g.at, delivery.Prepared{Effect: u.Effect, Obs: g.obs(u.Agent),
-				Outcome: delivery.PrepareOK}))
+				Outcome: outcome}))
 		case delivery.TaskPrompting:
 			g.add(delivery.NewPromptAnswer(g.at, delivery.PromptAnswer{Effect: u.Effect,
 				Obs: g.obs(u.Agent), Outcome: delivery.AnswerAccepted}))
@@ -270,7 +293,13 @@ func (g *generator) drive(agent string) {
 func (g *generator) next() {
 	agent := g.pick(agents)
 	worker := g.pick(workers)
-	switch g.r.IntN(36) {
+	switch g.r.IntN(44) {
+	case 36, 37:
+		g.tick()
+	case 38, 39:
+		g.agentState(agent)
+	case 40, 41:
+		g.report(agent)
 	case 29, 30, 31, 32, 33, 34, 35:
 		g.drive(agent)
 	case 0, 1:
@@ -322,8 +351,21 @@ func (g *generator) next() {
 	case 16, 17:
 		outcomes := []string{delivery.AnswerAccepted, delivery.AnswerAccepted, delivery.AnswerBusy,
 			delivery.AnswerRefused, delivery.AnswerLost}
+		outcome := outcomes[g.r.IntN(len(outcomes))]
 		g.add(delivery.NewPromptAnswer(g.at, delivery.PromptAnswer{Effect: g.pending(delivery.EffectPrompt),
-			Obs: g.obs(agent), Outcome: outcomes[g.r.IntN(len(outcomes))]}))
+			Obs: g.obs(agent), Outcome: outcome}))
+		// A restart while the task is started leaves it in doubt, whose expiry owes it again (R7).
+		// The result bound is short, so the restart comes at once or the bound ends the task first.
+		// It follows a fixed share of the acceptances and draws no number, so the rest of the
+		// sequence still reaches the result bound's own expiry.
+		if outcome == delivery.AnswerAccepted {
+			g.accepted++
+		}
+		if outcome == delivery.AnswerAccepted && g.accepted%2 == 0 && slices.ContainsFunc(g.s.Tasks, func(u delivery.Task) bool {
+			return u.Phase == delivery.TaskRunning || u.Phase == delivery.TaskAccepted
+		}) {
+			g.add(delivery.NewRestart(g.at))
+		}
 	case 18, 19:
 		g.result()
 	case 20:
@@ -340,7 +382,7 @@ func (g *generator) next() {
 		outcomes := []string{delivery.PrepareOK, delivery.PrepareOK, delivery.PrepareBusy, delivery.PrepareRefused}
 		g.add(delivery.NewPrepared(g.at, delivery.Prepared{Effect: g.pending(delivery.EffectPrepare),
 			Obs: g.obs(agent), Outcome: outcomes[g.r.IntN(len(outcomes))]}))
-	case 23:
+	case 23, 42, 43:
 		g.publishStep(agent)
 	default:
 		g.other(agent)
@@ -359,6 +401,58 @@ func (g *generator) publishStep(agent string) {
 	outcomes := []string{delivery.PublishAccepted, delivery.PublishAccepted, delivery.PublishNoHolder,
 		delivery.PublishFailed}
 	g.add(delivery.NewPublished(g.at, g.pending(delivery.EffectPublish), outcomes[g.r.IntN(len(outcomes))]))
+}
+
+// tick is the runner's wake at the alarm though no event comes before it, or a millisecond early,
+// so a deadline is also met just before it comes. With no alarm it is a wake that finds nothing due.
+func (g *generator) tick() {
+	if g.s.Alarm != 0 {
+		g.at = g.s.Alarm
+		if g.chance(5) {
+			g.at--
+		}
+	}
+	g.add(delivery.NewTick(g.at))
+}
+
+// agentState answers the core's ask of whether a session is in a turn. With no ask open it connects
+// an up session again, so the core asks, or now and then answers an ask that is not open.
+func (g *generator) agentState(agent string) {
+	var asked, up []delivery.Session
+	for _, x := range g.s.Sessions {
+		switch {
+		case x.Asked != 0:
+			asked = append(asked, x)
+		case x.Up:
+			up = append(up, x)
+		}
+	}
+	switch {
+	case len(asked) > 0 && !g.chance(8):
+		x := asked[g.r.IntN(len(asked))]
+		g.add(delivery.NewAgentState(g.at, delivery.AgentState{Effect: x.Asked, Obs: g.obs(x.Agent),
+			Streaming: g.chance(2)}))
+	case len(up) > 0 && !g.chance(8):
+		x := up[g.r.IntN(len(up))]
+		g.connect(x.Agent, x.Launch)
+	default:
+		g.add(delivery.NewAgentState(g.at, delivery.AgentState{Effect: g.pending(delivery.EffectAskState),
+			Obs: g.obs(agent), Streaming: g.chance(2)}))
+	}
+}
+
+// connect is a new connection to the agent's launch, after which the core does not know whether
+// the session is in a turn.
+func (g *generator) connect(agent string, launch int64) {
+	g.conn[agent]++
+	g.frame[agent] = 0
+	g.add(delivery.NewConnected(g.at, delivery.Connected{Agent: agent, Launch: launch, Conn: g.conn[agent]}))
+}
+
+// report is the agent's report of whether a background job of its launch runs.
+func (g *generator) report(agent string) {
+	g.add(delivery.NewActivityReported(g.at, delivery.Background{Agent: agent,
+		Launch: g.launchOf(agent), Running: g.chance(2)}))
 }
 
 // other makes the events that need no open work: a restart, a begun effect, a work point, an
@@ -381,18 +475,14 @@ func (g *generator) other(agent string) {
 		}
 		g.add(delivery.NewWorkPoint(g.at, delivery.KindDeliver, g.pick(taskIDs), 1))
 	case 4:
-		g.add(delivery.NewActivityReported(g.at, delivery.Background{Agent: agent,
-			Launch: g.launchOf(agent), Running: g.chance(2)}))
+		g.report(agent)
 	case 5:
 		g.add(delivery.NewCompactAsked(g.at, delivery.CompactAsked{Agent: agent, Request: "c1", By: "ctl"}))
 	case 6:
 		g.add(delivery.NewCompactEnded(g.at, g.pending(delivery.EffectCompact), g.chance(2)))
 	default:
 		if x, ok := g.session(agent); ok && g.chance(2) {
-			g.conn[agent]++
-			g.frame[agent] = 0
-			g.add(delivery.NewConnected(g.at, delivery.Connected{Agent: agent, Launch: x.Launch,
-				Conn: g.conn[agent]}))
+			g.connect(agent, x.Launch)
 			return
 		}
 		g.add(delivery.NewTurnOutcome(g.at, delivery.TurnOutcome{Agent: agent, Launch: g.launchOf(agent),
