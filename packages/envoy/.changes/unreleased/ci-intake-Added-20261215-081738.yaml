@@ -17,8 +17,14 @@ body: |-
   repair. A write the database does not take is handed back for up to 30 deliveries; at the last,
   the read of its run is owed to the repair and the message acknowledged, so one message cannot
   hold the lane. Each message the intake terminates is logged once at ERROR by a line beginning
-  `dispatch delivery: CI event terminated: `, the prefix an alert matches. Dispatch never creates
-  or changes the stream or the durable, and its NATS user needs the durable's pull
+  `dispatch delivery: CI event terminated: `, the prefix an alert matches. The repair no longer
+  drops an owed read for its age: a row stays owed until a read finishes it or the stored run meets
+  it, and each unfinished read's WARN line carries the row's `owed_at`. A held job stays held while
+  any read of its run is owed. A held job dropped after 28 days with no such read, and an envelope
+  the GitHub intake acknowledges at the last delivery because Postgres refused its owe, is logged
+  once at ERROR by a line beginning `dispatch delivery: CI facts dropped: `, the prefix an alert on
+  lost facts matches. Dispatch never creates or changes the stream or the durable, and its NATS user
+  needs the durable's pull
   (`$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.dispatch-ci-delivery`) and acknowledgements
   (`$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>`) and the private reply prefix
   `_INBOX_envoy._dispatch_ci.>`. The CI intake runs in the job intake's place on
@@ -37,8 +43,8 @@ body: |-
   due later never delays an unmet one already due. A run's delivery moves the Delivery page's event
   freshness to the time the listener stored it, so a replay of the lane's retained deliveries does
   not read as fresh. The GitHub intake still reads CI-results runs and records merge-group run
-  hints. The server README's "The CI intake" gives the durable's configuration, the terminate line
-  and the turn-on and turn-off order.
+  hints. The server README's "The CI intake" gives the durable's configuration, the terminate line,
+  the CI facts dropped line and the turn-on and turn-off order.
 time: 2026-12-15T08:17:38Z
 custom:
     Issue: INFRA-3663

@@ -708,7 +708,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		return
 	case errors.Is(err, errOwedReadRefused):
 		notStored = in.notStoredHandBack(msg, err,
-			"dispatch delivery: Postgres refused the owe of an unfinished read of the delivery timeline in the deliveries allowed; acknowledging the envelope, whose fact only a scan of the delivery reconcile can still find",
+			"Postgres refused the owe of an unfinished read of the delivery timeline in the deliveries allowed; the envelope is acknowledged, and only a scan of the delivery reconcile can still find its fact",
 			"dispatch delivery: Postgres refused the owe of an unfinished read of the delivery timeline; handing the envelope back",
 			"delivery_guid", envelope.SourceEventID)
 		return
@@ -730,12 +730,18 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 }
 
 // notStoredHandBack reports whether deliver hands msg back, an envelope whose write failed with
-// err. It logs handBack at WARN until the delivery limit is reached, then logs spent
-// at ERROR. Temporary failures to save pending reads use owedReadHandBack instead.
+// err. It logs handBack at WARN until the delivery limit is reached, then logs spent at ERROR; where
+// err is an owe Postgres refused (errOwedReadRefused), no owe stands for the envelope's fact, so
+// spent is the reason of a drop of facts (logCIFactsDropped). Temporary failures to save pending
+// reads use owedReadHandBack instead.
 func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack string, fields ...any) bool {
 	delivered, done := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	attrs := append([]any{"subject", msg.Subject}, fields...)
-	if done {
+	switch {
+	case done && errors.Is(err, errOwedReadRefused):
+		logCIFactsDropped(in.tuning.log, spent, append(attrs, "deliveries", delivered, "error", err)...)
+		return false
+	case done:
 		in.tuning.log.Error(spent, append(attrs, "deliveries", delivered, "error", err)...)
 		return false
 	}

@@ -11,14 +11,16 @@ import (
 )
 
 // A job held while a write of its run is open, and a write of the run while a hold is open, meet
-// on the run's row, so one of the two writes the held job whichever commits first.
+// on the run's row, so one of the two writes the held job whichever commits first. The write run
+// beside the open transaction must queue behind its lock of the run's row: one that answers first
+// took no lock of it.
 //
 // "a hold beside an open run write": a transaction stands for a run write that moved run 1060 to
 // attempt 2 and found no held job, and has not committed. The CI intake's hold of a job of attempt
 // 2 (holdRunJob, then applyHeldJobs, as holdJob makes them) waits on the run's row until that
 // write commits, then writes the job.
-// Negative control: a hold that takes no lock of the run's row waits on nothing, commits beside the
-// open write, and its applyHeldJobs reads attempt 1, so neither writes the job.
+// Negative control: a hold that takes no lock of the run's row waits on nothing, and answers before
+// the open write commits.
 //
 // "a run write beside an open hold": a transaction stands for a hold of a job of attempt 2 of run
 // 1061, with the run's row locked, and has not committed. A write of the run at attempt 2
@@ -81,7 +83,18 @@ func TestAHoldAndARunWriteThatMeetWriteTheHeldJob(t *testing.T) {
 				}
 			}
 			met := goTimed(func() error { return row.meets(ctx, pool) })
-			storetest.WaitForLockWaiters(t, gate, 1)
+			testwait.Until(t, "the write that met the open transaction to queue behind its lock of the run's row", func() (int, bool) {
+				select {
+				case call := <-met:
+					t.Fatalf("the write that met the open transaction answered (%v) before that transaction committed: it took no lock of the run's row", call.err)
+				default:
+				}
+				waiting, err := storetest.LockWaiters(ctx, gate)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return waiting, waiting >= 1
+			})
 			if err := gate.Commit(ctx); err != nil {
 				t.Fatalf("commit the open transaction: %v", err)
 			}

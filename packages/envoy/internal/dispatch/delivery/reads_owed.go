@@ -324,15 +324,6 @@ func dueOwedReads(ctx context.Context, q store.Queryer, now time.Time, limit int
 	return pgx.CollectRows(rows, scanOwedRead)
 }
 
-// dropOwedReadsBefore deletes every row first owed before floor, and answers what it deleted.
-func dropOwedReadsBefore(ctx context.Context, q store.Queryer, floor time.Time) ([]owedReadRow, error) {
-	rows, err := q.Query(ctx, `delete from delivery_reads_owed where owed_at < $1 returning `+owedReadColumns, floor)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, scanOwedRead)
-}
-
 // countOwedReads is how many rows delivery_reads_owed holds, or "unknown" where Postgres did not
 // answer, so a count that failed never reads as none owed.
 func countOwedReads(ctx context.Context, q store.Queryer) any {

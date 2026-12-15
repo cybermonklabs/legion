@@ -5,13 +5,16 @@ package delivery
 // order, so a re-run's jobs can come before its workflow_run, and a job is written only while the
 // run's row holds its attempt and commit (upsertRunJobs, held). A write of the run applies the jobs
 // held for the attempt it stores (upsertRun), and the delivery reconcile's repair drops a held job
-// no write applied within BackfillWindow (Reconcile.dropExpiredHeldJobs).
+// no write applied within BackfillWindow, once no owed read of its run can apply it
+// (Reconcile.dropExpiredHeldJobs).
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -120,8 +123,49 @@ func applyHeldJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 	return nil
 }
 
-// dropHeldJobsBefore deletes every job held before floor, and answers how many it deleted.
-func dropHeldJobsBefore(ctx context.Context, pool *store.Pool, floor time.Time) (int64, error) {
-	tag, err := pool.Exec(ctx, `delete from delivery_held_jobs where held_at < $1`, floor)
-	return tag.RowsAffected(), err
+// heldJobsDropped is the jobs of one run attempt dropHeldJobsBefore deleted: the run, the attempt
+// and how many jobs.
+type heldJobsDropped struct {
+	repo                 string
+	runID, attempt, jobs int64
+}
+
+// heldRunsBefore is each run a job held before floor is of that its row can take now: the row holds
+// that job's attempt or a later one, so applyHeldJobs writes or deletes it. A job of a later attempt
+// than its row's waits for a write of the run, and costs the repair's pass nothing meanwhile.
+func heldRunsBefore(ctx context.Context, pool *store.Pool, floor time.Time) ([]runKey, error) {
+	rows, err := pool.Query(ctx, `
+		select distinct h.repo, h.run_id from delivery_held_jobs h
+		join delivery_runs r on r.repo = h.repo and r.run_id = h.run_id
+		where h.held_at < $1 and h.run_attempt <= r.run_attempt
+		order by h.repo, h.run_id`, floor)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (runKey, error) {
+		var run runKey
+		err := row.Scan(&run.repo, &run.runID)
+		return run, err
+	})
+}
+
+// dropHeldJobsBefore deletes every job held before floor of a run no read is owed of: any owed read
+// of the run, at any attempt, stores the attempt GitHub reports, whose write applies the job, or
+// deletes it as an earlier attempt's (applyHeldJobs). It answers what it deleted of each run
+// attempt.
+func dropHeldJobsBefore(ctx context.Context, pool *store.Pool, floor time.Time) ([]heldJobsDropped, error) {
+	rows, err := pool.Query(ctx, `
+		with dropped as (
+			delete from delivery_held_jobs h where h.held_at < $1 and not exists (
+				select 1 from delivery_reads_owed o where o.repo = h.repo and o.subject = 'run' and o.number = h.run_id)
+			returning h.repo, h.run_id, h.run_attempt)
+		select repo, run_id, run_attempt, count(*) from dropped group by repo, run_id, run_attempt order by repo, run_id, run_attempt`, floor)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (heldJobsDropped, error) {
+		var held heldJobsDropped
+		err := row.Scan(&held.repo, &held.runID, &held.attempt, &held.jobs)
+		return held, err
+	})
 }

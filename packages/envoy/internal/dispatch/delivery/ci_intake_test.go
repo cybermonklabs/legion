@@ -1207,10 +1207,10 @@ func ciPRChecksRun(id int64, attempt int, prs, ended bool) DeliveryRun {
 // end, due ciRunEndGrace later, in the write's own transaction: here a GitHub answer's write, as the
 // reconcile's listings and the repair's reads make it (UpsertRun). An owe of the run's start, 27
 // days old and read twice, that the stored run meets takes the end's due time, a count of no reads
-// and the end's own age, so the repair's drop past BackfillWindow does not take it. The same write
-// again leaves the owe as it stands, revision and all. A relayed run's write, a write of the run
-// ended, and a delivery the stored row refuses owe nothing. A write whose owe the database refuses
-// stores no run.
+// and the end's own age, which an alert on old owes reads, since the read it owes is a new fact's.
+// The same write again leaves the owe as it stands, revision and all. A relayed run's write, a
+// write of the run ended, and a delivery the stored row refuses owe nothing. A write whose owe the
+// database refuses stores no run.
 // Negative controls: a run write that owes no end leaves the 27-day start owe alone, which the
 // stored running run meets unread; one that owes it outside the run's transaction stores the run
 // with no owe.

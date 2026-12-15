@@ -28,6 +28,20 @@ const owedReadsPerPass = 100
 // (githubrate.WithCaller), so the rate reading counts its calls apart from the rest of the pass.
 const owedReadRepairCaller = "delivery_read_repair"
 
+// ciFactsDropped begins the one line the delivery timeline logs, at ERROR, for each drop of a fact
+// no read or write can bring any more, followed by why (logCIFactsDropped): the repair's drop of the
+// jobs held for a run attempt no write stored within BackfillWindow, with no read of their run owed
+// (dropExpiredHeldJobs), and the GitHub intake's acknowledgement of an envelope whose owe Postgres
+// refused (Intake.notStoredHandBack). An alert on lost facts matches it, so no other line carries
+// it.
+const ciFactsDropped = "dispatch delivery: CI facts dropped: "
+
+// logCIFactsDropped logs on log, at ERROR, the line of one drop of facts no read or write can bring
+// any more: ciFactsDropped, then why, with attrs.
+func logCIFactsDropped(log *slog.Logger, why string, attrs ...any) {
+	log.Error(ciFactsDropped+why, attrs...)
+}
+
 // owedReadCounts is what one pass's repair did, as its one INFO line reports it. read counts the
 // rows it read; of those, stored the rows whose read stored the fact, settled those whose read
 // finished and stored none (a pull request outside the population), again those left owed for a
@@ -35,17 +49,15 @@ const owedReadRepairCaller = "delivery_read_repair"
 // those whose settle Postgres did not take. met counts the runs it settled unread because the
 // stored run already met the owe (storedRunMeets), and failed those whose comparison Postgres did
 // not answer too, which stay due. unowned counts the runs of a repository the settings no longer
-// name the deploy repository, which it deletes unread, and expired the rows it dropped past
-// BackfillWindow.
+// name the deploy repository, which it deletes unread.
 type owedReadCounts struct {
-	read, stored, settled, met, again, superseded, failed, unowned, expired int
+	read, stored, settled, met, again, superseded, failed, unowned int
 }
 
-// repairOwedReads reads the delivery facts the intakes left owed, as of now, by settings, once it
-// has dropped the owed reads and the held jobs past BackfillWindow (dropExpiredOwedReads,
-// dropExpiredHeldJobs), and logs one INFO line of what it did: how many rows were owed as it began
-// and how many remain as it ends, and its counts (owedReadCounts), with whether a rate limit ended
-// it.
+// repairOwedReads reads the delivery facts the intakes left owed, as of now, by settings
+// (readOwedRows), then drops the held jobs no write can take any more (dropExpiredHeldJobs), and
+// logs one INFO line of what it did: how many rows were owed as it began and how many remain as it
+// ends, and its counts (owedReadCounts), with whether a rate limit ended it.
 //
 // It runs once in each pass, after the deploy repository's permission check and before the
 // merged-PR search and the run listings (runOnce), so a fact it stores is one those scans then find
@@ -57,43 +69,42 @@ func (r *Reconcile) repairOwedReads(ctx context.Context, settings DeliverySettin
 	ctx = githubrate.WithCaller(ctx, owedReadRepairCaller)
 	var c owedReadCounts
 	owed := countOwedReads(ctx, r.pool)
-	r.dropExpiredOwedReads(ctx, &c, now)
-	r.dropExpiredHeldJobs(ctx, now)
 	limited := r.readOwedRows(ctx, settings, &c, now)
+	r.dropExpiredHeldJobs(ctx, settings, now)
 	slog.Info("dispatch delivery: read the delivery facts failed reads left owed",
-		"owed", owed, "remain", countOwedReads(ctx, r.pool), "expired", c.expired, "read", c.read, "stored", c.stored,
+		"owed", owed, "remain", countOwedReads(ctx, r.pool), "read", c.read, "stored", c.stored,
 		"settled", c.settled, "met", c.met, "again", c.again, "superseded", c.superseded, "failed", c.failed, "unowned", c.unowned,
 		"rate_limited", limited != nil)
 }
 
-// dropExpiredHeldJobs deletes each job the CI intake held before BackfillWindow ago (holdRunJob),
-// past the window the timeline shows, and names how many at ERROR, since no write of its run
-// stored the attempt it ran in.
-func (r *Reconcile) dropExpiredHeldJobs(ctx context.Context, now time.Time) {
-	dropped, err := dropHeldJobsBefore(ctx, r.pool, now.Add(-BackfillWindow))
-	if dropped > 0 {
-		slog.Error("dispatch delivery: dropped the jobs held for a run attempt no write stored within the timeline's window", "jobs", dropped)
+// dropExpiredHeldJobs drops the jobs the CI intake held before BackfillWindow ago (holdRunJob) that
+// no write can take any more. It first writes those whose attempt their run's row now holds
+// (applyHeldJobs), since a write that stored the attempt may have stopped short of them, and keeps
+// every job of a run whose read is still owed, since that read stores the attempt GitHub reports,
+// whose write takes them; a failure of either leaves every held job for a later pass. What it drops
+// is of an attempt no write stored within the window, with no read of its run owed: each run
+// attempt of the deploy repository is named with how many jobs (logCIFactsDropped), and a run of a
+// repository the settings no longer name the deploy repository is no fact of the timeline, and goes
+// unnamed.
+func (r *Reconcile) dropExpiredHeldJobs(ctx context.Context, settings DeliverySettings, now time.Time) {
+	floor := now.Add(-BackfillWindow)
+	runs, err := heldRunsBefore(ctx, r.pool, floor)
+	for i := 0; err == nil && i < len(runs); i++ {
+		err = applyHeldJobs(ctx, r.pool, runs[i].repo, runs[i].runID)
+	}
+	var dropped []heldJobsDropped
+	if err == nil {
+		dropped, err = dropHeldJobsBefore(ctx, r.pool, floor)
+	}
+	for _, held := range dropped {
+		if held.repo == settings.DeployRepo {
+			logCIFactsDropped(slog.Default(), "the jobs held for a run attempt no write stored within the timeline's window",
+				"repo", held.repo, "run_id", held.runID, "run_attempt", held.attempt, "jobs", held.jobs)
+		}
 	}
 	if err != nil && ctx.Err() == nil {
 		slog.Warn("dispatch delivery: dropped no expired held jobs", "error", err)
 		githubreads.NoteFailuref(ctx, "drop the expired held jobs: %w", err)
-	}
-}
-
-// dropExpiredOwedReads deletes each row first owed before BackfillWindow ago, past the window the
-// timeline shows, and names each at ERROR, since no read finished the fact it was owed for.
-func (r *Reconcile) dropExpiredOwedReads(ctx context.Context, c *owedReadCounts, now time.Time) {
-	dropped, err := dropOwedReadsBefore(ctx, r.pool, now.Add(-BackfillWindow))
-	for _, row := range dropped {
-		slog.Error("dispatch delivery: dropped an owed read no read finished within the timeline's window",
-			"repo", row.repo, "subject", row.subject, "number", row.number, "reason", row.reason, "reads", row.reads,
-			"owed_at", row.owedAt, "last_owed_at", row.lastOwedAt, "delivery_guid", row.deliveryID,
-			"run_attempt", attemptText(row.need.attempt), "completed", row.need.completed)
-	}
-	c.expired += len(dropped)
-	if err != nil && ctx.Err() == nil {
-		slog.Warn("dispatch delivery: dropped no expired owed delivery reads", "error", err)
-		githubreads.NoteFailuref(ctx, "drop the expired owed delivery reads: %w", err)
 	}
 }
 
@@ -103,9 +114,14 @@ func (r *Reconcile) dropExpiredOwedReads(ctx context.Context, c *owedReadCounts,
 // it found. A run the stored run already meets (storedRunMeets) is settled with no read, as a read
 // that finished is, and one whose comparison Postgres did not answer stays due as it is. A row an
 // owe changed while it was read is left as that owe wrote it. A run of a repository the settings no
-// longer name the deploy repository is no fact of the timeline, and its row is deleted unread. A
-// rate limit, one GitHub answers or one the shared ledger holds, ends the repair at the row it
-// reached, which stays due, and it answers that limit; the end of ctx ends it where it stands.
+// longer name the deploy repository is no fact of the timeline, and its row is deleted unread.
+// Whatever its age, a row stays owed until a read finishes it or the stored run meets it: a read
+// GitHub fails, refuses or answers behind the envelope can finish later, a repository the App
+// regains or a pull request labeled at last, and a row that never finishes costs a read each
+// owedReadBackoffLimit. Each read that does not finish is logged at WARN with the row's owed_at, by
+// which an alert sees a fact the timeline has gone without for long. A rate limit, one GitHub
+// answers or one the shared ledger holds, ends the repair at the row it reached, which stays due,
+// and it answers that limit; the end of ctx ends it where it stands.
 func (r *Reconcile) readOwedRows(ctx context.Context, settings DeliverySettings, c *owedReadCounts, now time.Time) *githubapp.RateLimitError {
 	rows, err := dueOwedReads(ctx, r.pool, now, owedReadsPerPass)
 	if err != nil {
@@ -139,7 +155,7 @@ func (r *Reconcile) readOwedRows(ctx context.Context, settings DeliverySettings,
 			stored, again, err = r.readOwedRow(ctx, settings, row)
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				slog.Warn("dispatch delivery: stopped reading owed delivery reads: rate limit",
-					"repo", row.repo, "subject", row.subject, "number", row.number, "error", err)
+					"repo", row.repo, "subject", row.subject, "number", row.number, "owed_at", row.owedAt, "error", err)
 				return limited
 			}
 			if ctx.Err() != nil {
@@ -152,7 +168,7 @@ func (r *Reconcile) readOwedRows(ctx context.Context, settings DeliverySettings,
 				}
 				slog.Warn("dispatch delivery: an owed delivery read did not finish",
 					"repo", row.repo, "subject", row.subject, "number", row.number, "reason", again, "reads", row.reads+1,
-					"delivery_guid", row.deliveryID, "error", err)
+					"owed_at", row.owedAt, "delivery_guid", row.deliveryID, "error", err)
 			}
 		}
 		held, err := settleOwedRead(ctx, r.pool, row.owedReadKey, row.state(), again, row.reads, now)

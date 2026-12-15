@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -444,9 +446,13 @@ func TestAnOweTheDatabaseDidNotTakeIsHandedBackPastTheCapUntilItIsWritten(t *tes
 // GitHub fails names a delivery GUID holding a NUL byte, which Postgres refuses in any text column,
 // so no delivery of it can write its owe. It is handed back under the cap a head row has, two
 // deliveries here, and then acknowledged with an ERROR naming it, as a head row that cannot be
-// written is: no envelope holds the intake's in-flight window for ever.
-// Negative control: a deliver that hands every unwritten owe back under no cap delivers the
-// envelope for ever, and the wait for its acknowledgement gives up.
+// written is: no envelope holds the intake's in-flight window for ever. A merged pull request #79
+// whose read GitHub refuses, and whose owe a trigger refuses, is acknowledged at the cap the same
+// way. No owe stands for either fact, so each is acknowledged by one ERROR naming its delivery that
+// begins ciFactsDropped.
+// Negative controls: a deliver that hands every unwritten owe back under no cap delivers the
+// envelopes for ever, and the wait for their acknowledgement gives up; one that acknowledges a
+// refused owe by any other line fails the prefix check.
 func TestAnOwePostgresRefusesIsAcknowledgedAtTheCap(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -457,27 +463,44 @@ func TestAnOwePostgresRefusesIsAcknowledgedAtTheCap(t *testing.T) {
 	run := &edgeRun{}
 	run.answer(1, false, true)
 	fake := edgeRunGitHub(t, run)
+	for _, statement := range []string{
+		`create function delivery_test_refuse_merge_owe() returns trigger language plpgsql as $$
+			begin raise exception 'the test refuses the owe of a merge' using errcode = '23514'; end $$`,
+		`create trigger delivery_test_refuse_merge_owe before insert or update on delivery_reads_owed for each row
+			when (new.subject = 'merge') execute function delivery_test_refuse_merge_owe()`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("refuse every owe of a merge: %v", err)
+		}
+	}
 	natsClient := intakeTestClient(t)
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(),
 		loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 	before := deliveryConsumerInfo(t, natsClient).Delivered.Consumer
 
-	const guid = "delivery-\x00-refused"
+	const guid, mergeGUID = "delivery-\x00-refused", "delivery-merge-refused"
 	publishDelivery(t, natsClient, contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.DeployWorkflowPath), "completed"), guid,
 		edgeRunEnvelope(settings.DeployWorkflowPath, "completed", 1))
+	publishDelivery(t, natsClient, contracts.GithubResourceSubject("acme", "widgets", "pr", "79"), mergeGUID, map[string]string{
+		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets", "number": "79", "author": "octocat",
+	})
 	awaitAcknowledged(t, natsClient)
-	if delivered := deliveryConsumerInfo(t, natsClient).Delivered.Consumer - before; delivered != 2 {
-		t.Errorf("the envelope whose owe Postgres refused was delivered %d times, want the cap's 2", delivered)
+	if delivered := deliveryConsumerInfo(t, natsClient).Delivered.Consumer - before; delivered != 4 {
+		t.Errorf("the two envelopes whose owes Postgres refused were delivered %d times, want the cap's 2 each", delivered)
 	}
-	spent := false
+	spent := map[string][]string{}
 	for _, record := range logs() {
-		if record["level"] == "ERROR" && record["delivery_guid"] == guid {
-			spent = true
+		if delivery, _ := record["delivery_guid"].(string); record["level"] == "ERROR" && (delivery == guid || delivery == mergeGUID) {
+			message, _ := record["msg"].(string)
+			spent[delivery] = append(spent[delivery], message)
 		}
 	}
-	if !spent {
-		t.Errorf("the intake acknowledged the envelope whose owe Postgres refused with no ERROR naming its delivery: %v", logs())
+	for _, delivery := range []string{guid, mergeGUID} {
+		if lines := spent[delivery]; len(lines) != 1 || !strings.HasPrefix(lines[0], ciFactsDropped) {
+			t.Errorf("the intake acknowledged the envelope of delivery %q whose owe Postgres refused by the ERROR lines %q, want one that begins the CI facts dropped prefix: %v",
+				delivery, lines, logs())
+		}
 	}
 	if got := count(t, ctx, pool, edgeOwedRuns); got != 0 {
 		t.Errorf("run 78's read is owed %d times though Postgres refused its owe, want none", got)
@@ -593,5 +616,112 @@ func TestAScanThatFailedOrNeverRanNeverReadsAsFindingNothing(t *testing.T) {
 	}
 	if group := edgeScan(t, tallies[1], "deploy_runs"); group["status"] != "finished" || group["examined"] != float64(0) || group["recovered"] != float64(0) {
 		t.Errorf("control: a deploy listing that answered nothing reads %v, want finished with nothing examined and nothing recovered", group)
+	}
+}
+
+// The repair keeps every owed read, whatever its age, until a read finishes it or the stored run
+// meets it, and drops a held job only where no write and no owed read of its run can take it; each
+// drop it makes logs one ERROR line whose message begins ciFactsDropped, which an alert on lost
+// facts matches: the jobs held past BackfillWindow for a run attempt of the deploy repository with
+// no read of their run owed, one line for each attempt with how many (run 1070's two). Past the
+// window it keeps owed, with no such line, a run's and a merged pull request's owe whose read GitHub
+// refuses (run 1071, #77: 404), a run's whose read GitHub fails (run 1077: 500), and one not due yet
+// (run 1078); deletes the held job and the owed read of a run of a repository the settings no
+// longer name the deploy repository, which are no facts of the timeline (run 1072); writes a job
+// held past the window whose attempt its run's row now holds (run 1074); keeps one whose run's read
+// is still owed, at an earlier attempt, which stores the attempt GitHub reports (run 1075); settles
+// an owe the stored run meets (run 1076); and keeps run 1073's held job and owed read, inside the
+// window.
+// Negative controls: a held-job drop logged without the prefix, one that names a run of another
+// repository, one that writes no job first or drops a job some owe of its run can still write, and
+// an owe dropped for its age, each fail it.
+func TestEachDropOfCIFactsTheRepairMakesLogsTheDropPrefix(t *testing.T) {
+	// Not parallel: it replaces the process's default logger, which the repair logs to (logtest.SetDefault).
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	now := time.Now()
+	past, inside := now.Add(-BackfillWindow-time.Hour), now.Add(-BackfillWindow+time.Hour)
+	for _, runID := range []int64{1074, 1076} {
+		if err := UpsertRun(ctx, pool, ciPRChecksRun(runID, 2, false, false)); err != nil {
+			t.Fatalf("store run %d at attempt 2: %v", runID, err)
+		}
+	}
+	for _, held := range []struct {
+		repo  string
+		runID int64
+		name  string
+		at    time.Time
+	}{
+		{"acme/widgets", 1070, "lint", past},
+		{"acme/widgets", 1070, "test / unit", past},
+		{"acme/other", 1072, "lint", past},
+		{"acme/widgets", 1073, "lint", inside},
+		{"acme/widgets", 1074, "lint", past},
+		{"acme/widgets", 1075, "lint", past},
+	} {
+		if _, err := pool.Exec(ctx, `insert into delivery_held_jobs (repo, run_id, run_attempt, name, head_sha, started_at, held_at)
+			values ($1, $2, 2, $3, $4, $5, $5)`, held.repo, held.runID, held.name, ciHeadSHA, held.at); err != nil {
+			t.Fatalf("hold job %q of run %d of %s: %v", held.name, held.runID, held.repo, err)
+		}
+	}
+	for _, owe := range []struct {
+		key     owedReadKey
+		attempt int64
+		at, due time.Time
+	}{
+		{owedReadKey{repo: "acme/widgets", subject: OwedReadRun, number: 1071}, 2, past, past},
+		{owedReadKey{repo: "acme/other", subject: OwedReadRun, number: 1072}, 2, past, past},
+		{owedReadKey{repo: "acme/widgets", subject: OwedReadMerge, number: 77}, 0, past, past},
+		{owedReadKey{repo: "acme/widgets", subject: OwedReadRun, number: 1073}, 2, inside, now.Add(time.Hour)},
+		{owedReadKey{repo: "acme/widgets", subject: OwedReadRun, number: 1075}, 1, inside, now.Add(time.Hour)},
+		{owedReadKey{repo: "acme/widgets", subject: OwedReadRun, number: 1076}, 2, past, past},
+		{owedReadKey{repo: "acme/widgets", subject: OwedReadRun, number: 1077}, 2, past, past},
+		{owedReadKey{repo: "acme/widgets", subject: OwedReadRun, number: 1078}, 2, past, now.Add(time.Hour)},
+	} {
+		read := owedRead{owedReadKey: owe.key, reason: OwedReadFailure}
+		if owe.key.subject == OwedReadRun {
+			read.runKind, read.need = DeliveryRunKindPRChecks, runObligation{attempt: new(owe.attempt)}
+		}
+		if err := writeOwedRead(ctx, pool, read, owe.at, owe.due); err != nil {
+			t.Fatalf("owe the read of %s %d of %s: %v", owe.key.subject, owe.key.number, owe.key.repo, err)
+		}
+	}
+	github := newFakeGitHub(t)
+	github.handle("GET /repos/acme/widgets/actions/runs/1077", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprint(w, `{"message":"Server Error"}`)
+	})
+
+	NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor()).repairOwedReads(ctx, settings, now)
+
+	var dropped []string
+	for _, line := range logtest.JSONLines(t, logged.String()) {
+		message, _ := line["msg"].(string)
+		if !strings.Contains(message, strings.TrimSpace(ciFactsDropped)) {
+			continue
+		}
+		if line["level"] != "ERROR" || !strings.HasPrefix(message, ciFactsDropped) {
+			t.Errorf("a line carries the CI facts dropped prefix other than as the start of an ERROR line: %v", line)
+			continue
+		}
+		dropped = append(dropped, fmt.Sprintf("%v %v %v %v attempt %v jobs %v",
+			line["repo"], line["subject"], line["number"], line["run_id"], line["run_attempt"], line["jobs"]))
+	}
+	slices.Sort(dropped)
+	if want := []string{"acme/widgets <nil> <nil> 1070 attempt 2 jobs 2"}; !slices.Equal(dropped, want) {
+		t.Errorf("the repair's lines that begin the CI facts dropped prefix name %q, want %q", dropped, want)
+	}
+	for statement, want := range map[string]int{
+		`select count(*) from delivery_held_jobs where run_id in (1070, 1072, 1074)`:                       0,
+		`select count(*) from delivery_run_jobs where run_id = 1074 and name = 'lint' and run_attempt = 2`: 1,
+		`select count(*) from delivery_reads_owed where number in (1072, 1076)`:                            0,
+		`select count(*) from delivery_held_jobs where run_id in (1073, 1075)`:                             2,
+		`select count(*) from delivery_reads_owed where number in (1071, 77, 1073, 1075, 1077, 1078)`:      6,
+	} {
+		if got := count(t, ctx, pool, statement); got != want {
+			t.Errorf("%s = %d after the repair, want %d", statement, got, want)
+		}
 	}
 }
