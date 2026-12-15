@@ -47,8 +47,6 @@
 #     the bot's two prefixes, and merge-bot-staging neither true, false nor empty;
 #     merge-bot-intent without merge-bot-staging true, beside a round-trips other than default,
 #     or not a UUID (of either case); and merge-bot-staging true with no migration-base;
-#   * a refs/heads/force-march/ dispatch by any other actor that names no job;
-#   * any other dispatch off main that names neither a job nor two-builds-previous.
 #
 # The ref and the actor are compared exactly, where GitHub's expressions ignore case: a dispatch of
 # refs/heads/Main, or of refs/heads/Force-March/x, that names no job, targets or two-builds-previous

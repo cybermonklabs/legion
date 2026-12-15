@@ -61,7 +61,6 @@ Release and named runs are evidence for that workload, not full CI passes; runni
 
 ## Graph selection and partitioning
 
-`.github/scripts/ci-targets/targets.py#select` queries tests in the impacted universe on pull requests, and `//...` on every other route.
 A merge group, the train and the merge bot's dispatch request every required test, and Bazel's test cache answers the tests the change did not touch (root R6), so bazel-diff serves pull requests alone.
 The impacted universe comes from bazel-diff over the base and head, each hashed in the current run.
 A base with no MODULE.bazel or a different .bazelversion uses `//...` instead.
