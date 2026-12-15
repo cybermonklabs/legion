@@ -17,19 +17,20 @@ id dispatch-browser, which it passes as `job`: GitHub puts it before every job n
 (`dispatch-browser / shard (1)`), and it starts every artifact name.
 ci.yaml calls this file no longer. Its test legs run the same Bazel targets, each where the
 graph places it: the shard, alone and reference targets, tagged `browser`, in the `test-browser`
-legs, and the two-process, embedder, ask-card, visual and cross-build targets, which run
-Playwright on the host, tagged `x86_64`, in the `test-x86_64` legs
+legs, and the two-process, two-process witness, embedder, ask-card, visual and cross-build
+targets, which run Playwright on the host, tagged `x86_64`, in the `test-x86_64` legs
 ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)); ci-ok's browser row
 accounting reads the browser-class targets' rows ([the verdict](ci-job-targets.md#the-selection-and-the-verdict)).
 The jobs take their dashboard and Go programs from Bazel's build outputs.
 The rows run on the shards, the three `-alone` projects, the `chromium-bus` project, and the
-two-process, fake-embedder and visual jobs.
+two-process, two-process witness, fake-embedder and visual jobs.
 The merge job combines the reports from the shard and alone legs and publishes the run's flake rate.
 
 One lane, the full one: every parallel project, the three `-alone` ones, `chromium-bus`, the
-two-process job, the visual review and the embedder job, over every row, the ask card's among
-them. The pull-request lane's rows (those tagged `@pr`) and the reference rows are Bazel targets
-of their own, which this file runs no job for ([the reference rows](#the-third-lane-references)).
+two-process job, the two-process witness job ([its section](#two-process-witness-job)), the
+visual review and the embedder job, over every row, the ask card's among them. The pull-request
+lane's rows (those tagged `@pr`) and the reference rows are Bazel targets of their own, which
+this file runs no job for ([the reference rows](#the-third-lane-references)).
 
 The ask-card target has [its own placement](ci-job-test-x86_64.md#ask-card-placement): reached pull requests, scheduled full and named x86 dispatches retain it; merge groups, trains and manual-main full exclude it.
 That exclusion does not remove the ask-card rows that the full browser suite itself covers.
@@ -107,12 +108,13 @@ The data build is longest cold, where it compiles the six Go programs and runs t
 Its 296 s, webkit-alone's cold leg, was read before this job published the declared install, so that step also ran a second install of the workspace; the shard legs, which published it, took 194 to 283 s cold, and the next cold run reads the step again.
 The browser step's bound is then what the job's ceiling leaves, in whole minutes, but never less than the step's own longest run plus 15 per cent, which would cancel a run that passes, and never more than the bound the step's own section derives:
 
-  job           browser step, longest  x 1.15 ->  bound  job sum                 ceiling
-  shard         1,599 s                31 min     34   2,832 s, 47 min 12 s        56, 528 s left for 2 unread steps
-  alone           367 s                8 min      8     1,273 s, 21 min 13 s        22, 47 s left
-  multiprocess    431 s                9 min     10   1,899 s, 31 min 39 s        33, 81 s left
-  embedder         94 s                2 min      3     1,035 s, 17 min 15 s        19, 105 s left
-  visual          183 s                4 min      4       992 s, 16 min 32 s        17, 28 s left
+  job                    browser step, longest  x 1.15 ->  bound  job sum                 ceiling
+  shard                  1,599 s                31 min     34   2,832 s, 47 min 12 s        56, 528 s left for 2 unread steps
+  alone                    367 s                8 min      8     1,273 s, 21 min 13 s        22, 47 s left
+  multiprocess             431 s                9 min     10   1,899 s, 31 min 39 s        33, 81 s left
+  multiprocess-witness   1,079 s                21 min     21   2,115 s, 35 min 15 s        37, 105 s left
+  embedder                  94 s                2 min      3     1,035 s, 17 min 15 s        19, 105 s left
+  visual                   183 s                4 min      4       992 s, 16 min 32 s        17, 28 s left
 
 The browser step's longest is the most over the runs its own section reads, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs above.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the three steps added at their maxima, 32 + 32 + 296 = 360 s; each job's head comment writes it out.
@@ -122,9 +124,10 @@ The alone row is chromium-alone's, whose browser step also runs `conversation-la
 Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 8 minutes, so the step's bound fires first: the target's attempt in run 48960447382 took 273.68 s, and 274 x 1.15 = 315 s passes `moderate`'s 300 s, which the other three alone targets keep ([the alone job's budget](#alone-budget)).
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`).
-The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
+The multiprocess, two-process witness and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
 Its bound is 10 minutes, under the 11 those sections derive, and the embedder job's is 3 minutes, under the 4 its section derives: a change that only lowers a job's sum leaves its bound as it leaves its ceiling, and each bound is above its step's longest run plus 15 per cent.
 The multiprocess job's sum counts the fetch, the retention and the install steps at their budgets (2 + 3 + 4 min) and the steps without a budget at 279 s, as its section counts them.
+The two-process witness job's browser step runs the two-process witness file's rows in one target (//packages/dispatch:e2e_multiprocess_witness); its longest, 1,079 s, is a pod figure, and its bound is that longest plus 15 per cent, 21 minutes, which its ceiling leaves ([its section](#two-process-witness-job) derives both and counts its sum).
 Every job's sum fits its ceiling; the shard job's leaves room for two steps no census has read yet ([its section](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)).
 The shard job's browser step has 34 minutes, the hang guard its own section derives, under the 42 its ceiling leaves beside the steps the job counts (3,360 - 792 = 2,568 s), and 31 minutes (the longest plus 15 per cent) is under the guard.
 The alone and visual jobs carry no bound beside the browser step's, and the rest of each sum is the measured maxima its section counts.
@@ -1165,7 +1168,8 @@ rolling release puts in front of a browser. In the two-builds step B serves the 
 release's web dist, so a tab of one build meets the other build's process; in the steps after it
 B serves the same dashboard as A. It runs only the *.multiprocess.e2e.ts specs, in Chromium, in a
 job of its own so the default suite's job does not wait on the previous release's build and two
-more servers.
+more servers. The two-process witness file is the one such spec it leaves out, which runs in a job
+of its own as well ([its section](#two-process-witness-job)).
 
 That Postgres is the harness's own, a `docker run` of the image the job's "Pull the multiprocess stack's Postgres image" step pulls, per Playwright run
 (e2e/harness-postgres.ts), as the visual job's is, and not a `services:` container. The
@@ -1361,8 +1365,9 @@ of that is gone, and with it this step's removal of the runner image's chrome-st
 apt source, which it carried only because that source's index intermittently failed
 `apt-get update`.
 
-The fonts are not needed: this job's specs are every *.multiprocess.e2e.ts there is --
-coedit, cross-build, read-marker-disk-stall, signin and two-builds today
+The fonts are not needed: the specs of the two jobs that run this step for two processes are every *.multiprocess.e2e.ts there is --
+coedit, cross-build, read-marker-disk-stall, signin and two-builds today in the multiprocess job, and
+concurrent-witness in the two-process witness job
 (`packages/dispatch/e2e/configurations.ts#multiprocessSpecs` matches them by that suffix, so a new
 one joins without an edit here) -- and they run
 headless Chromium and compare no screenshot (none holds `toHaveScreenshot` or
@@ -1437,7 +1442,8 @@ two CPUs against the runner's four.
 Runs the multiprocess specs through the round-robin proxy with both processes serving A's
 dashboard, the `//packages/dispatch:web_dist` the target takes from Bazel: the step names no DISPATCH_E2E_WEB_DIST_B, and
 e2e/playwright.config.ts leaves the two-builds spec out of a run that names no B, so the step
-before runs that one. `bun run e2e:multiprocess:run` runs the rows alone, where
+before runs that one, and the two-process witness file out of a run that does not name it, which
+the two-process witness job runs ([its section](#two-process-witness-job)). `bun run e2e:multiprocess:run` runs the rows alone, where
 `bun run e2e:multiprocess`, the command a person runs, builds the contracts and the dashboard first
 (packages/dispatch/package.json).
 It runs against one Postgres the harness
@@ -1460,6 +1466,42 @@ Its Postgres is a second one the harness starts from the same image.
 `retries: 0` (e2e/playwright.config.ts), so a row that fails fails this job and this
 upload runs. The shard job's copy is `if: always()` because a retried row there can pass
 and leave the job green.
+
+## Two-process witness job
+
+The rows of e2e/concurrent-witness.multiprocess.e2e.ts outside witness mode, on two envoy-dispatch processes against one Postgres behind the round-robin proxy, both serving this tree's dashboard: the two real-stack controls, each class's one-shape controls (`packages/dispatch/e2e/witness/cases.ts#twoProcessCiControls`), and one case with no measured loss from each class that has one, each in an order whose frames cross the relay between the processes (`packages/dispatch/e2e/witness/cases.ts#twoProcessCiCases`).
+Witness mode, which runs every control and every case in every order, runs outside CI.
+
+Why a job of its own.
+Each row takes about 48 s.
+The multiprocess job's ceiling of 33 minutes leaves its browser step 10 minutes over a longest run of 431 s, and a ceiling rises only for a step whose measured maximum the sum cannot hold otherwise ([Bazel budgets](#bazel-budgets)), so that step's 15 per cent margin holds about two such rows, not these.
+This job runs on the full lane alone, as the multiprocess job does, and needs no other job, so it starts with the shard legs and runs beside them.
+
+How the file is held to this job.
+e2e/playwright.config.ts runs the file only in a run that names it, `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode, `DISPATCH_E2E_WITNESS=1` (`packages/dispatch/e2e/playwright.config.ts#namesTwoProcessWitness`), as it runs the two-builds spec only where a B is named.
+//packages/dispatch:e2e_multiprocess_witness sets the first and names the file (`bun run e2e:multiprocess:run -- concurrent-witness.multiprocess`); //packages/dispatch:e2e_multiprocess names neither, so the multiprocess job leaves the file out.
+In ci.yaml the target is a `test-x86_64` test the graph selects; it carries `merge-group-placement`, so a pull request leaves it out and every other route runs it, as main held this job back from pull requests.
+In this file's nightly run the job runs it by name, with the 21-minute browser-step bound inside its 37-minute ceiling.
+The witness collection runs `DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1` with `--project=chromium`, the one project two-process mode declares, and so takes the file with no second variable.
+
+What it reads, and the steps it leaves out.
+Both processes serve this tree's web app, the `//packages/dispatch:web_dist` the target takes from Bazel with the stack's Go programs ([what the legs take from Bazel](#what-the-legs-take-from-bazel)), so the step names no DISPATCH_E2E_WEB_DIST_B, and the rows read no previous release, no retention build and none of main's history.
+So the job has none of the multiprocess job's fetch, Go set-up and cache restore, resolve, restore and build of the previous release, nor its web-dist and retention steps.
+It sets no DISPATCH_E2E_PG_STALL_DIR, which only e2e/read-marker-disk-stall.multiprocess.e2e.ts reads.
+Each record names the commit it ran from by `git rev-parse HEAD` of the checkout, which the step runs in (`bazel/sh/defs.bzl#step_test`).
+Its other steps are the embedder job's, for the reasons their sections give: the checkout, Bun, the three steps [the Bazel budgets](#bazel-budgets) count before the browser step, the contracts build, the Chromium install and the pull of the Postgres image, whose name says this job's stack.
+
+The budget, by the rule in this file's head.
+The Chromium install carries 4 minutes, as in the multiprocess and embedder jobs.
+The browser step carries 21 minutes, its longest run, 1,079 s, plus 15 per cent, rounded up to whole minutes (1,079 x 1.15 = 1,241 s).
+That longest is not yet a GitHub run's: it is the longer of two runs of the witness file on two processes outside witness mode (`DISPATCH_E2E_PROCESSES=2 bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 e2e/concurrent-witness.multiprocess.e2e.ts`) on a build-cluster pod with a 10-CPU limit, 1,079 s and 775 s, the first of which started the stack cold, with all 16 rows passing in both; the job's own runs replace it when this budget is derived again.
+The steps without a budget count at 135 s, the multiprocess job's measured maximum for every step without one that [the embedder job](#embedder) counts for the same steps, and the image's pull at 120 s, as both those jobs count it.
+The three steps before the browser step count at their maxima, 32 + 32 + 296 s ([Bazel budgets](#bazel-budgets)).
+4 + 21 min plus 135 + 120 + 32 + 32 + 296 s = 2,115 s, 35 min 15 s, under the job's ceiling of 37 minutes, 105 s left.
+That ceiling is the one this job was given before its data moved to Bazel, the sum of its steps then rounded up; the sum fell, and a ceiling rises only for a step whose measured maximum the sum cannot hold, so it stays.
+
+Its test results upload on `if: failure()`, for the reason [the multiprocess job's traces](#multiprocess-traces) give: the project sets `retries: 0`.
+The merge job needs this job, as it needs every job of this workflow, and its verdict step reads no result of it, as it reads none of the embedder job's: this job uploads no blob report, and a failure of it fails the nightly workflow that calls this one.
 
 ## Embedder
 

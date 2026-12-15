@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Harness for dispatch-stack-rows-check.py, the check of //packages/pi-legion:bun_test, over Bun
-# JUnit reports this harness writes, each holding the check's rows (its --list) as a case says,
-# beside an unrelated test of the same file and a test of another file inside a describe:
-#   list             --list names the four rows of extensions/controller-start-omp.test.ts;
+# JUnit reports this harness writes, each holding the check's rows (its --list) as a case says, each
+# in its own file's suite, beside an unrelated test of each such file and a test of another file
+# inside a describe:
+#   list             --list names the four rows: one of extensions/controller-start-omp-records.test.ts
+#                    and three of extensions/controller-start-omp-handover.test.ts;
 #   all ran          every row passed: the check passes, in CI and outside it;
 #   one skipped      in CI the check fails, naming that row and no other; outside CI it passes and
 #                    names the row as skipped;
@@ -65,12 +67,14 @@ def case(parent, name, file, line, child=None, **attributes):
     element = ET.SubElement(parent, "testcase", name=name, classname="", time="0.1", file=file, line=str(line))
     if child:
         ET.SubElement(element, child, **attributes)
-file = listed[0][0]
-top = suite(root, file, file)
+tops = {}
+for file in dict.fromkeys(file for file, _ in listed):
+    tops[file] = suite(root, file, file)
+    case(tops[file], "an unrelated row of the same file", file, 10)
 other = suite(root, "extensions/other.test.ts", "extensions/other.test.ts")
-case(top, "an unrelated row of the same file", file, 10)
 case(suite(other, "a describe", "extensions/other.test.ts"), "a row inside a describe", "extensions/other.test.ts", 20)
-for line, ((_, name), outcome) in enumerate(zip(listed, outcomes), start=100):
+for line, ((file, name), outcome) in enumerate(zip(listed, outcomes), start=100):
+    top = tops[file]
     if outcome == "pass":
         case(top, name, file, line)
     elif outcome == "skip":
@@ -83,7 +87,9 @@ for line, ((_, name), outcome) in enumerate(zip(listed, outcomes), start=100):
         case(top, name, file, line)
         case(top, name, file, line + 50)
     elif outcome == "elsewhere":
-        case(other, name, "extensions/other.test.ts", line)
+        # The row's title in the other file of the check's two: still no row there.
+        elsewhere = next((f for f in tops if f != file), "extensions/other.test.ts")
+        case(tops.get(elsewhere, other), name, elsewhere, line)
     elif outcome != "absent":
         sys.exit(f"unknown outcome {outcome}")
 root.set("tests", str(len(list(root.iter("testcase")))))
@@ -107,8 +113,9 @@ run() {
 
 echo "case: list"
 check "--list names four rows" "$(is "${#rows[@]}" 4)"
-check "every row is of extensions/controller-start-omp.test.ts" \
-  "$(is "$("$check_py" --list | cut -f1 | sort -u)" extensions/controller-start-omp.test.ts)"
+check "the rows are of the records and handover files, one and three" \
+  "$(is "$("$check_py" --list | cut -f1 | sort | uniq -c | awk '{print $1" "$2}' | paste -sd,)" \
+    "3 extensions/controller-start-omp-handover.test.ts,1 extensions/controller-start-omp-records.test.ts")"
 
 echo "case: all ran"
 report "$work/all.xml" pass pass pass pass

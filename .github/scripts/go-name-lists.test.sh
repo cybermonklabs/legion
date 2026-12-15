@@ -167,7 +167,7 @@ run_check pass
 check "exits 0" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
 check "asks one query, including service test wrappers" \
-  "$(is "$(cat "$work/pass.log")" 'kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...)')"
+  "$(is "$(cat "$work/pass.log")" 'kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...) except labels(binaries, kind("^rig_binaries rule$", //packages/...))')"
 
 echo "case: rule 2 fails naming a plugin-pack test the plugin-pack wrapper does not run"
 defaults
