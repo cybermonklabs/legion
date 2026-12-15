@@ -720,6 +720,72 @@ func TestARestartHandsARestoredFrameOverAwaitingItsTake(t *testing.T) {
 	}
 }
 
+// B3: a person's Send a restart's failed read left owed is decided once a later read of the
+// transcript succeeds, not at the next start: the Claude Code it went to is gone, so the capture's
+// witness proves that its turn reached no model. With no row and that witness it is handed over
+// once more, once, its exact line; where a stop's intent names it, it is withdrawn late, and its
+// client, which the restart answered transcript_unread, reads one refused receipts line. Until
+// that read it stays owed.
+func TestARestartOwedSendIsDecidedOnTheFirstGoodRead(t *testing.T) {
+	const reason = "withdrawn by a stop of turn turn-1"
+	for _, row := range []struct {
+		name   string
+		after  []JournalRecord
+		replay bool
+	}{
+		{name: "C1 holds", replay: true},
+		{name: "a stop's intent names it", after: []JournalRecord{{Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, Message: "dispatch-send", Reason: reason}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seed, line := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}, row.after, nil)
+			var unreadable string
+			clock := &stopClock{}
+			r := restartRig(t, &journalFiles{}, clock, readAhead, seed, func(config string) {
+				// A directory where the transcript file goes fails every read of it.
+				unreadable = filepath.Join(config, "projects", "unreadable")
+				if err := os.MkdirAll(filepath.Join(unreadable, sessionID+".jsonl"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}, "-p", "--resume", sessionID)
+			inbox := r.dialInbox()
+			inbox.writeLine(marked("send", dispatchUUID, sendScript))
+			inbox.refusedAs("send", codeTranscriptUnread)
+			r.waitFor("the owed mark", func() bool { return r.journalHolds(JournalOwed, dispatchUUID) != nil })
+			clock.raise(rereadDelay)
+			r.logged("the read of the restored transcript failed again")
+			if n := r.writes(dispatchUUID); n != 0 {
+				t.Fatalf("the owed Send was handed over %d times while reads failed", n)
+			}
+			if err := os.RemoveAll(unreadable); err != nil {
+				t.Fatal(err)
+			}
+			clock.raise(rereadDelay + 2*rereadDelay)
+			r.logged("a read of the restored transcript succeeded")
+			if row.replay {
+				r.waitFor("the owed Send handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
+				r.stepEnds()
+				if !strings.Contains(r.recorded(), "in "+string(bytes.TrimRight(line, "\n"))) {
+					t.Fatalf("Claude Code did not read the Send's exact line:\n%s", r.recorded())
+				}
+			} else {
+				r.waitFor("the late withdrawal", func() bool { return r.journalHolds(JournalWithdrawn, dispatchUUID) != nil })
+				receipts := r.receiptClient("receipts")
+				if got := receipts.receipt("refused", "send", dispatchUUID, 1); got.Error != reason {
+					t.Fatalf("the refused receipts line carries %q, want the stop's words %q", got.Error, reason)
+				}
+			}
+			r.quiet()
+			want := 0
+			if row.replay {
+				want = 1
+			}
+			if n := r.writes(dispatchUUID); n != want {
+				t.Fatalf("the owed Send was handed over %d times, want %d", n, want)
+			}
+		})
+	}
+}
+
 // C1: only a response of the capture the handover names bars the replay. The restarted Claude
 // Code calls its model through the restarted bridge's own capture, here while the restart still
 // waits for the dead Claude Code's end: that response went to a Claude Code that resumed from a
