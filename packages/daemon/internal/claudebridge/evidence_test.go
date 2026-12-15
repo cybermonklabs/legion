@@ -273,6 +273,11 @@ var readAhead = []string{"FAKE_CLAUDE_READ_AHEAD=1"}
 // decides of a handed-over frame run under it.
 var noLifecycle = []string{"FAKE_CLAUDE_NO_LIFECYCLE=1"}
 
+// preLifecycleVersion is a Claude Code release that predates command_lifecycle rows, which a rig of
+// a fake that reports none (noLifecycle) answers for --version (answerVersion): a result of its
+// that names no input is its step's own (anotherTurns).
+const preLifecycleVersion = "2.0.0"
+
 // undecidedAnswer is the inbox's answer to a marked line whose frame the evidence left undecided.
 func (c *inboxClient) undecidedAnswer(id string) {
 	c.t.Helper()
@@ -512,19 +517,23 @@ func TestAFinalStateAndAResultNotNamingTheFrameLeaveItUndecided(t *testing.T) {
 // started after the result waits past it.
 func TestUndecidedOnlyAtTheBound(t *testing.T) {
 	for _, row := range []struct {
-		name, script string
-		undecided    bool
+		name, script       string
+		undecided, foreign bool
 	}{
 		{name: "a final state and no result", script: "queued,started,init,assistant,result:none:1,completed", undecided: true},
-		{name: "a frame left queued with no turn running", script: "queued,init,assistant,result:other:1", undecided: true},
-		{name: "a frame started after a result", script: "queued,init,assistant,result:other:1,started"},
+		{name: "a frame left queued with no turn running", script: "queued,init,assistant,result:other:1", undecided: true, foreign: true},
+		{name: "a frame started after a result", script: "queued,init,assistant,result:other:1,started", foreign: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			clock := &stopClock{}
 			r := newRigOn(t, clock, "-p", "--session-id", sessionID)
 			inbox := r.dialInbox()
 			inbox.writeLine(marked("send", dispatchUUID, "script "+row.script))
-			r.stepEnds()
+			if row.foreign {
+				r.anotherTurnsResult()
+			} else {
+				r.stepEnds()
+			}
 			inbox.noAnswer()
 			clock.raise(5 * unreadBound)
 			if row.undecided {
@@ -536,13 +545,14 @@ func TestUndecidedOnlyAtTheBound(t *testing.T) {
 	}
 }
 
-// A3b: a frame Claude Code still held queued when its step ended keeps a later delivery from being
-// written until its final state, and then the later one is written and answered.
+// A3b: a frame Claude Code still holds queued when another turn's result comes keeps its step open
+// (anotherTurnsResult), so a later delivery is not written while it waits; once its own result ends
+// that step, the later one is written and answered.
 func TestALaterDeliveryWaitsForAFrameStillInClaudeCodesQueue(t *testing.T) {
 	r := newRigWithEnv(t, readAhead, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
 	inbox.writeLine(marked("send", dispatchUUID, "script queued,init,assistant,result:none:1,gate:start,started,init,echo,gate:end,result:self:1,completed"))
-	r.stepEnds()
+	r.anotherTurnsResult()
 	later := r.dialInbox()
 	later.writeLine(InboxDelivery{ID: "later", UUID: exactUUID, Content: "say the later one"})
 	r.logged("Envoy delivery later waits")
@@ -550,7 +560,6 @@ func TestALaterDeliveryWaitsForAFrameStillInClaudeCodesQueue(t *testing.T) {
 	if answer := inbox.answer(); answer != (InboxAnswer{ID: "send", OK: true}) {
 		t.Fatalf("answer = %+v, want taken by its echo", answer)
 	}
-	r.expect("agent_start", nil)
 	r.quiet()
 	if n := r.writes(exactUUID); n != 0 {
 		t.Fatalf("the later delivery was written while the first ran:\n%s\nthe bridge logged:\n%s", r.recorded(), r.log)
@@ -559,6 +568,14 @@ func TestALaterDeliveryWaitsForAFrameStillInClaudeCodesQueue(t *testing.T) {
 	if answer := later.answer(); answer != (InboxAnswer{ID: "later", OK: true}) {
 		t.Fatalf("the later delivery was answered %+v, want taken", answer)
 	}
+}
+
+// anotherTurnsResult waits for the result of a turn that is not the open step's, which leaves that
+// step and its turn open (bridge.go's anotherTurnsResult).
+func (r *rig) anotherTurnsResult() {
+	r.t.Helper()
+	r.expect("agent_start", nil)
+	r.logged("another turn's result")
 }
 
 // Late evidence decides an undecided frame: a result naming it alone answers it taken, and one
@@ -1002,14 +1019,14 @@ func TestAQueuedFramesBoundStartsWhenItsQueuedOnlyWaitStarts(t *testing.T) {
 		clock.advance(10 * unreadBound)
 		queued.noAnswer()
 		r.release("background")
-		r.stepEnds()
+		r.anotherTurnsResult()
 		clock.advance(unreadBound - time.Second)
 		queued.noAnswer()
 		clock.advance(time.Second)
 		queued.undecidedAnswer("queued")
 		r.release("thaw")
 		r.logged("Envoy delivery queued is taken: its echo")
-		r.stepEnds()
+		r.expect("agent_end", nil)
 	})
 	t.Run("behind a command block", func(t *testing.T) {
 		clock := &advanceClock{}
@@ -1079,7 +1096,8 @@ func TestAFirstFrameWithNoStateIsUndecidedAtItsHandOverBound(t *testing.T) {
 func TestAFrameOfAClaudeCodeWithNoLifecycleStatesHasItsHandOverBound(t *testing.T) {
 	start := func(t *testing.T, clock Clock) *rig {
 		t.Helper()
-		return startRig(t, slices.Concat(noLifecycle, readAhead), clock, "-p", "--session-id", sessionID)
+		return startRigWith(t, slices.Concat(noLifecycle, readAhead), clock, func(cfg *Config) { answerVersion(t, cfg, preLifecycleVersion) },
+			"-p", "--session-id", sessionID)
 	}
 	t.Run("echoed within the bound", func(t *testing.T) {
 		clock := &advanceClock{}
@@ -1154,6 +1172,41 @@ func TestAFrameOfAClaudeCodeWithNoLifecycleStatesHasItsHandOverBound(t *testing.
 			if n := r.writes(dispatchUUID); n != 1 {
 				t.Fatalf("the bridge wrote the frame %d times, want once:\n%s", n, r.recorded())
 			}
+		})
+	}
+}
+
+// A Claude Code whose version is unknown (its --version printed none) and that reports no lifecycle
+// state of any input runs a turn of its own and never echoes or names the frame of the open step.
+// At the frame's hand-over bound the frame is undecided and its step ends with it, so the turn
+// ends (endUndecidedStep). The control, a listed version, which writes lifecycle rows, keeps the
+// step open past the bound: only the frame's own result or final row ends it.
+func TestAnUnknownClaudeCodeEndsAStepItNeverStartedAtTheFramesBound(t *testing.T) {
+	for _, row := range []struct {
+		name, version string
+		ends          bool
+	}{
+		{name: "an unknown version", version: "garbage", ends: true},
+		{name: "control: a listed version", version: fakeClaudeVersion},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &advanceClock{}
+			r := startRigWith(t, slices.Concat(noLifecycle, readAhead), clock, func(cfg *Config) { answerVersion(t, cfg, row.version) },
+				"-p", "--session-id", sessionID)
+			inbox := r.dialInbox()
+			inbox.writeLine(marked("send", dispatchUUID, "script init,assistant,result:none:1"))
+			r.anotherTurnsResult()
+			clock.advance(unreadBound - time.Second)
+			inbox.noAnswer()
+			r.quiet()
+			clock.advance(time.Second)
+			inbox.undecidedAnswer("send")
+			if row.ends {
+				r.expect("agent_end", nil)
+				return
+			}
+			clock.advance(2 * unreadBound)
+			r.quiet()
 		})
 	}
 }

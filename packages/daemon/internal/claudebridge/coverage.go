@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -76,6 +77,35 @@ func (b *bridge) probeClaudeVersion(ctx context.Context) string {
 		b.log.Printf("the Claude Code version is unknown: %v", err)
 	}
 	return version
+}
+
+// firstLifecycleVersion is the first Claude Code release that writes command_lifecycle rows on
+// stdout for a user input that carries a UUID: 2.1.206 emits them, with all four states from the
+// first, and 2.1.205 does not, as each release's code and a run of each binary show; every release
+// from 2.1.206 to 2.1.347 writes them.
+const firstLifecycleVersion = "2.1.206"
+
+// writesLifecycle is whether a Claude Code of version writes command_lifecycle rows for its inputs
+// (writes), and whether its version is known at all: "" is a probe that failed or printed none. A
+// known version before firstLifecycleVersion predates those rows.
+func writesLifecycle(version string) (writes, known bool) {
+	if version == "" {
+		return false, false
+	}
+	return versionAtLeast(version, firstLifecycleVersion), true
+}
+
+// versionAtLeast is whether release a, a claudeVersionWord, is release b or a later one.
+func versionAtLeast(a, b string) bool {
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	for i := range min(len(as), len(bs)) {
+		x, _ := strconv.Atoi(as[i])
+		y, _ := strconv.Atoi(bs[i])
+		if x != y {
+			return x > y
+		}
+	}
+	return len(as) >= len(bs)
 }
 
 // captureCoverage is what the capture's start records of the Claude Code it serves: its version

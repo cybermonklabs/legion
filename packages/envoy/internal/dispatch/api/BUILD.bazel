@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load(":test_groups.bzl", "GROUPS")  # keep
+load(":test_groups.bzl", "GROUPS", "NO_DATABASE")  # keep
 
 go_library(
     name = "api",
@@ -49,6 +49,8 @@ go_library(
         "comment_create.go",
         "comment_delete.go",
         "comment_delivery.go",
+        "comment_list_rows.go",
+        "comment_list_warm.go",
         "comment_mention_claims.go",
         "comment_mention_held.go",
         "comment_mention_sender.go",
@@ -820,6 +822,7 @@ go_library(
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legionfacts",
+        "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
         "//packages/envoy/internal/dispatch/mergewindow",
@@ -1084,6 +1087,8 @@ go_test(
         "comment_delivery_supersede_test.go",
         "comment_document_authors_test.go",
         "comment_follow_node_order_test.go",
+        "comment_list_rows_test.go",
+        "comment_list_warm_test.go",
         "comment_list_watermark_test.go",
         "comment_mention_claim_model_checks_test.go",
         "comment_mention_claim_model_run_test.go",
@@ -1606,6 +1611,7 @@ go_test(
         "results_after_merge_rig_test.go",
         "results_after_merge_test.go",
         "results_branch_newest_test.go",
+        "results_check_branches_test.go",
         "results_ci_at_commit_test.go",
         "results_ci_each_head_test.go",
         "results_ci_each_repository_test.go",
@@ -1875,10 +1881,11 @@ go_test(
         "xid_window_test.go",
     ],
     # The race legs' third group, and every test no group names (test_groups.bzl) but the
-    # repository walks and module-wide source guards (both run by text-checks).
+    # repository walks and module-wide source guards (both run by text-checks) and the tests that
+    # need no database (api_no_database_test).
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS),
+        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE),
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
@@ -1943,10 +1950,7 @@ go_test(
     # setup-bazel writes the identities of no services into the client environment.
     env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    # daily-compare: the scheduled run on main compares its cached and fresh results
-    # (bazel-cache daily).
     tags = [
-        "daily-compare",
         "no-sandbox",
         "requires-network",
     ],  # keep
@@ -2117,7 +2121,6 @@ go_test(
 )
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
-# Each writes api_test's tags whole, since a part inherits every tag of api_test but daily-compare.
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -2125,11 +2128,6 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[0]),
-    ],
-    tags = [
-        "daily-compare",
-        "no-sandbox",
-        "requires-network",
     ],
 )
 
@@ -2141,12 +2139,28 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[1]),
     ],
-    tags = [
-        "daily-compare",
-        "no-sandbox",
-        "requires-network",
-    ],
     tools = ["postgresql"],
+)
+
+# The tests that open no database, run no command and read no checkout (NO_DATABASE,
+# test_groups.bzl, whose header names the one that reads /proc/net/tcp), sandboxed with no service:
+# their result is cached until an input changes. Both database variables name a port nothing
+# listens on, which keeps the job's Postgres out of the tests' reach and the action's key: a test
+# that comes to need a database fails here on the refused connection, where with no variable set it
+# would skip and pass.
+# keep
+go_test_part(
+    name = "api_no_database_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(NO_DATABASE),
+    ],
+    env = {
+        "BROKER_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "DISPATCH_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+    },
+    tags = [],
 )
 
 # The repository walks (REPOSITORY_WALKS), with the whole tree in their data; text-checks' unit,

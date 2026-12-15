@@ -1385,6 +1385,10 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 		// no turn because the agent was busy carries both, and neither is dropped for the other.
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy}},
+		// The bridge's turn report number orders the result against the claim's reports; a result
+		// that loses it ends or counts the provider-error run as though it named none.
+		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Status: "completed", TurnSequence: 7},
+			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Status: "completed", TurnSequence: 7}},
 		{stream.LateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
 			Outcome: runtime.OutcomeAgentBusy},
 			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
@@ -1407,11 +1411,12 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 			t.Errorf("superviseEvent(%#v) = %#v, %v; want %#v", testCase.in, got, err, testCase.want)
 		}
 	}
-	// The pump takes two events itself and maps neither (pump). A Drained is no agent fact, and the
-	// pump puts it behind the claim's events. A FinalTotals is what a launch counted, which no
-	// machine decides on.
-	if sealed := streamEventTypes(t); len(sealed) != len(mapped)+2 || !slices.Contains(sealed, "Drained") || !slices.Contains(sealed, "FinalTotals") {
-		t.Fatalf("internal/stream seals %d event types %v; this test maps %d and the pump keeps Drained and FinalTotals — map the new one", len(sealed), sealed, len(mapped))
+	// The pump takes three events itself and maps none (pump). A Drained and a Passed are no agent
+	// fact: the pump puts a Drained behind the claim's events and closes a Passed. A FinalTotals is
+	// what a launch counted, which no machine decides on.
+	kept := []string{"Drained", "FinalTotals", "Passed"}
+	if sealed := streamEventTypes(t); len(sealed) != len(mapped)+len(kept) || slices.ContainsFunc(kept, func(name string) bool { return !slices.Contains(sealed, name) }) {
+		t.Fatalf("internal/stream seals %d event types %v; this test maps %d and the pump keeps %v — map the new one", len(sealed), sealed, len(mapped), kept)
 	}
 }
 

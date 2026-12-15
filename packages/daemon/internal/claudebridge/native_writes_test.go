@@ -298,14 +298,13 @@ func TestDispatchSendWithoutItsNativeUUIDStillArrivesAndOnlyItsExactEchoAcknowle
 		t.Fatal("an unwritten Send was suppressed by matching text")
 	}
 	bridge.taking, bridge.queue = bridge.queue, nil
-	message := json.RawMessage(`{"role":"user","content":[{"type":"text","text":"same words"}]}`)
-	bridge.echoed(message, "another-native-turn")
+	bridge.echoed("another-native-turn")
 	select {
 	case <-answer:
 		t.Fatal("another UUID acknowledged this Send")
 	default:
 	}
-	bridge.echoed(message, dispatchUUID)
+	bridge.echoed(dispatchUUID)
 	select {
 	case got := <-answer:
 		t.Fatalf("the Send was answered %+v before its take was durable", got)

@@ -1813,6 +1813,10 @@ const (
 	ReasonRepositoryUnreadable  = "repository_unreadable"
 	ReasonReadFailed            = "read_failed"
 	ReasonNotMerged             = "not_merged"
+	// ReasonNoPullRequestOnBranches means no open or merged pull request matches the check's branches.
+	ReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
+	// ReasonNotYetDue means a whole-issue check is waiting for an open part to merge.
+	ReasonNotYetDue = "not_yet_due"
 )
 
 // CommitAtBasis, CommitOtherCommit and CommitUnknown are where one result's commit stands: at
@@ -2079,6 +2083,27 @@ type CheckResultRetraction struct {
 	EventSeq  *int64    `json:"event_seq,omitempty"`
 }
 
+// CheckBranch names an exact head ref, in any repository or in one lowercased owner/name.
+type CheckBranch struct {
+	Repo string
+	Ref  string
+}
+
+// CheckBranchSet is the parsed branch entries a results comparison matches heads against.
+type CheckBranchSet map[CheckBranch]struct{}
+
+// Matches reports whether a branch-only or repository-qualified entry matches the head.
+func (branches CheckBranchSet) Matches(repo, ref string) bool {
+	if len(branches) == 0 {
+		return false
+	}
+	if _, ok := branches[CheckBranch{Ref: ref}]; ok {
+		return true
+	}
+	_, ok := branches[CheckBranch{Repo: strings.ToLower(repo), Ref: ref}]
+	return ok
+}
+
 // CIStatePass, CIStateFail, CIStateNoResult and CIStateUnread are what the read of a check CI
 // proves answered (CheckCI.State): the named run passed, it failed, nothing the read found proves
 // the check either way, or a read that decides it did not answer: GitHub's, or Dispatch's own read
@@ -2095,14 +2120,17 @@ const (
 // the check's issue, in the repository of that head's pull request: the run's name, the state of
 // the check, the case that decided it (a conclusion GitHub wrote, or one of the cases of no
 // conclusion), one sentence naming that case, and the line the pull-request body carries for the
-// check. Dispatch reads it at the head of each open pull request of the issue, or, where none is
-// open, at the final head of the newest merged one, and in a read at a commit (?at=) at that
-// commit too, in each repository where it heads an open or a merged pull request of the issue;
-// for a check that carries `ci_repo`, at those heads of the issue's pull requests in that
-// repository alone. A check's own `ci` is the read of the open pull request of the highest number
-// among them, or in a read at a commit the read at the first head that commit is, and the check's
-// pass_stands, not its `ci`, is the verdict there; each subject of the check carries the read at
-// its head.
+// check. With no named commit, Dispatch reads it at each subject, and each subject carries its
+// own read. The check's own `ci` comes from the highest-numbered open pull request in scope or
+// the sole merged subject. A check that is not yet due has no `ci` or pull-request line. A check
+// that carries `ci_repo` is read at the heads of the issue's pull requests in that repository
+// alone.
+//
+// With `?at=`, Dispatch reads the issue-wide heads: every open head, or if none is open, the
+// final head of the latest merge, of the check's `ci_repo` alone where it carries one. It also
+// reads the named commit in each repository among those where it heads an open or merged pull
+// request of the issue. The first matching head supplies `ci`. The check's pass_stands, not its
+// `ci`, is the verdict for that commit.
 //
 // Commit and Repo name the head the read is of: its commit, and the repository of the pull
 // request whose head it is, where the check runs were read. Two repositories may hold one commit,
@@ -2453,7 +2481,7 @@ type Ask struct {
 	ReferencedByCount *int `json:"referenced_by_count,omitempty"`
 	// Revision is the current revision of the ask's parts, the number a reference to one of them
 	// pins (`dispatch://<key>/ask/<id>#b-<part>@v<N>`). Batched with the part ids of the options
-	// and the answer (api.attachAskPartIDs), so it is absent from /api/v1's ask write answers,
+	// and the answer (api.applyAskPartIDs), so it is absent from /api/v1's ask write answers,
 	// present in /api/v2's (api.writtenAskV2's readBack), and zero while the ask's parts are not
 	// indexed yet, where no revision can be pinned.
 	Revision int     `json:"revision,omitempty"`
@@ -2936,7 +2964,7 @@ type BlockInvalidEventPayload struct {
 
 // AskOption is an answer choice. ID is the id of the block this option is stored as - the part
 // `dispatch://<key>/ask/<ask id>#b-<id>` names (refs.PlanAskParts) - which every read that shows
-// an ask's options carries (api.attachAskPartIDs) and no write accepts: a caller that sends an
+// an ask's options carries (api.applyAskPartIDs) and no write accepts: a caller that sends an
 // option back as it read it has its id emptied (api.validateAskOptions). Absent on a write's own
 // response and while the ask's parts are not indexed yet.
 type AskOption struct {

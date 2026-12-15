@@ -1412,6 +1412,20 @@ export function inboundTimestamp(milliseconds: number | undefined): string {
   return Number.isNaN(date.getTime()) ? "unknown" : date.toISOString().replace(".000Z", "Z");
 }
 
+/** How `renderInbound` renders one frame. */
+export interface RenderInboundOptions {
+  /**
+   * Render every frame as a card, for a session that is told every message Envoy delivers to it
+   * (a Legion controller): a quiet Dispatch event, the session's own Dispatch event, and a
+   * subscription removal or a follower change that names another session are each laid out as
+   * any other Dispatch event is; a frame that is no envelope shows its topic and the text it came
+   * as; and a Dispatch frame whose event cannot be read shows its topic, its summary and its
+   * payload's text. Without it each of the first renders `skip`, a frame that is no envelope
+   * names only what was unrecognised, and an unreadable Dispatch frame shows no payload.
+   */
+  readonly skipNothing?: boolean;
+}
+
 /** One inbound envelope's JSON as a card for the agent, with what the host does with it. A body
  *  is bounded block by block, so one event can carry its first part alone, or none of it, and
  *  the result names that item as `cutItem`: a host that reads it whole
@@ -1421,16 +1435,22 @@ export function renderInbound(
   raw: string,
   sessionID: string,
   subject?: string,
-  wholeBody?: string
+  wholeBody?: string,
+  { skipNothing = false }: RenderInboundOptions = {}
 ): RenderInboundResult {
   let value: unknown;
   try {
     value = parseFrameJSON(raw);
   } catch {
+    // A session told everything (`skipNothing`) is shown the frame's text as well.
     return {
       skip: false,
       content: encode({
-        envoy: { topic: subject ?? "unknown", unrecognised: "payload was not JSON" },
+        envoy: {
+          topic: subject ?? "unknown",
+          unrecognised: "payload was not JSON",
+          ...(skipNothing ? { text: raw } : {}),
+        },
       }),
     };
   }
@@ -1445,9 +1465,14 @@ export function renderInbound(
   } else {
     const tolerant = TolerantInboundEnvelopeSchema.safeParse(value);
     if (!tolerant.success) {
+      const unrecognised = parseIssues.join(", ") || "envelope";
       return {
         skip: false,
-        content: encode({ envoy: { unrecognised: parseIssues.join(", ") || "envelope" } }),
+        content: encode({
+          envoy: skipNothing
+            ? { topic: subject ?? "unknown", unrecognised, text: raw }
+            : { unrecognised },
+        }),
       };
     }
     const data = tolerant.data as Partial<InboundEnvelope>;
@@ -1498,75 +1523,83 @@ export function renderInbound(
         // subscribed to `notifications.dispatch.issue.<KEY>.>` asked for
         // (skills/using-dispatch/SKILL.md). A frame with no `quiet` was published by a Dispatch from
         // before this field and is judged by the old rule: the stream still holds 72 hours of
-        // them, and a replay must not start showing their receipts and autosaves.
+        // them, and a replay must not start showing their receipts and autosaves. A session told
+        // everything (`skipNothing`) is shown each of them, and its own events too.
         const quiet = frame.quiet === undefined ? frame.notify === false : frame.quiet === true;
-        if (quiet && topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true) {
+        if (!skipNothing && quiet && topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true) {
           return { skip: true, content: "", envelope };
         }
-        if (frame.event.actor.kind === "session" && frame.event.actor.id === sessionID) {
+        if (
+          !skipNothing &&
+          frame.event.actor.kind === "session" &&
+          frame.event.actor.id === sessionID
+        ) {
           return { skip: true, content: "", envelope };
         }
         // A meta-notice about Envoy plumbing, not a domain event: a short plain
         // sentence is higher signal here than the generic TOON envelope below.
         // This event also reaches the issue's own topic — every other subscriber,
         // not just the removed session — so it renders only for the session it
-        // names; every other receiving session sees nothing (high signal).
+        // names; every other receiving session sees nothing (high signal), unless it is
+        // told everything (`skipNothing`), which reads it as any other event.
         if (frame.event.type === "subscription.removed") {
           const removed = SubscriptionRemovedPayloadSchema.safeParse(frame.event.payload);
-          if (!removed.success || removed.data.session_id !== sessionID) {
-            return { skip: true, content: "", envelope };
+          if (removed.success && removed.data.session_id === sessionID) {
+            const who = removed.data.by?.id ?? "someone";
+            return {
+              skip: false,
+              content: `Unsubscribed from ${dispatchOwner(frame.event, topic)} by ${who}`,
+              envelope,
+            };
           }
-          const who = removed.data.by?.id ?? "someone";
-          return {
-            skip: false,
-            content: `Unsubscribed from ${dispatchOwner(frame.event, topic)} by ${who}`,
-            envelope,
-          };
+          if (!skipNothing) return { skip: true, content: "", envelope };
         }
         // Same shape for a human curating an ask's followers: only the session the
         // payload names hears it (the removed session on its own topic, an added one
-        // wherever it listens); every other subscriber of the owner topic sees nothing.
+        // wherever it listens); every other subscriber of the owner topic sees nothing, unless
+        // it is told everything (`skipNothing`).
         if (
           frame.event.type === "ask.follower_added" ||
           frame.event.type === "ask.follower_removed"
         ) {
           const follower = AskFollowerPayloadSchema.safeParse(frame.event.payload);
-          if (!follower.success || follower.data.session_id !== sessionID) {
-            return { skip: true, content: "", envelope };
+          if (follower.success && follower.data.session_id === sessionID) {
+            const who = follower.data.by?.id ?? "someone";
+            const owner = dispatchOwner(frame.event, topic);
+            const ask = follower.data.ask_id ?? "?";
+            return {
+              skip: false,
+              content:
+                frame.event.type === "ask.follower_added"
+                  ? `Now following ask ${ask} on ${owner} (added by ${who}): its answer and replies reach you directly; ${commandLine("dispatch_unfollow", { ask })} to stop following it.`
+                  : `No longer following ask ${ask} on ${owner} (removed by ${who}).`,
+              envelope,
+            };
           }
-          const who = follower.data.by?.id ?? "someone";
-          const owner = dispatchOwner(frame.event, topic);
-          const ask = follower.data.ask_id ?? "?";
-          return {
-            skip: false,
-            content:
-              frame.event.type === "ask.follower_added"
-                ? `Now following ask ${ask} on ${owner} (added by ${who}): its answer and replies reach you directly; ${commandLine("dispatch_unfollow", { ask })} to stop following it.`
-                : `No longer following ask ${ask} on ${owner} (removed by ${who}).`,
-            envelope,
-          };
+          if (!skipNothing) return { skip: true, content: "", envelope };
         }
         // A comment thread's follow or leave, by a person or by another session, reads the same
-        // way: only the session the payload names hears it, with the command that undoes it.
+        // way: only the session the payload names hears it, with the command that undoes it,
+        // unless the session is told everything (`skipNothing`).
         if (
           frame.event.type === "thread.follower_added" ||
           frame.event.type === "thread.follower_removed"
         ) {
           const follower = ThreadFollowerPayloadSchema.safeParse(frame.event.payload);
-          if (!follower.success || follower.data.session_id !== sessionID) {
-            return { skip: true, content: "", envelope };
+          if (follower.success && follower.data.session_id === sessionID) {
+            const who = follower.data.by?.id ?? "someone";
+            const owner = dispatchOwner(frame.event, topic);
+            const comment = follower.data.comment_id ?? "?";
+            return {
+              skip: false,
+              content:
+                frame.event.type === "thread.follower_added"
+                  ? `Now following the thread of comment ${comment} on ${owner} (added by ${who}): its replies reach you directly; ${commandLine("dispatch_unfollow", { comment })} to stop following it.`
+                  : `No longer following the thread of comment ${comment} on ${owner} (removed by ${who}): its replies no longer reach you as its follower; a reply that mentions you still does, every reply does while you hold the issue's claim (until you release it with dispatch claim --release), and every reply does while the issue's route names you; ${commandLine("dispatch_follow", { comment })} to rejoin.`,
+              envelope,
+            };
           }
-          const who = follower.data.by?.id ?? "someone";
-          const owner = dispatchOwner(frame.event, topic);
-          const comment = follower.data.comment_id ?? "?";
-          return {
-            skip: false,
-            content:
-              frame.event.type === "thread.follower_added"
-                ? `Now following the thread of comment ${comment} on ${owner} (added by ${who}): its replies reach you directly; ${commandLine("dispatch_unfollow", { comment })} to stop following it.`
-                : `No longer following the thread of comment ${comment} on ${owner} (removed by ${who}): its replies no longer reach you as its follower; a reply that mentions you still does, every reply does while you hold the issue's claim (until you release it with dispatch claim --release), and every reply does while the issue's route names you; ${commandLine("dispatch_follow", { comment })} to rejoin.`,
-            envelope,
-          };
+          if (!skipNothing) return { skip: true, content: "", envelope };
         }
         const comment =
           frame.event.type === "comment.created"
@@ -1797,9 +1830,15 @@ export function renderInbound(
           },
         }),
     ...(dispatchRendered
-      ? dispatchEvent === undefined
-        ? {}
-        : { dispatch: dispatchEvent }
+      ? dispatchEvent !== undefined
+        ? { dispatch: dispatchEvent }
+        : skipNothing
+          ? {
+              topic: subject ?? envelope.topic ?? "unknown",
+              summary: payloadSummary,
+              text: envelope.payload,
+            }
+          : {}
       : {
           ...(summaryIsHead ? {} : { summary: payloadSummary }),
           ...(message === undefined ? {} : { message }),

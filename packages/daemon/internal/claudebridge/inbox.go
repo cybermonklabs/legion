@@ -34,10 +34,10 @@ const InboxAttemptRowsVariable = "LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"
 // advertises nothing.
 const InboxReceiptsVariable = "LEGION_CLAUDE_INBOX_RECEIPTS"
 
-// InboxDelivery is one line a client writes to the inbox: an Envoy delivery, already rendered, that
-// becomes a user turn. InboxAnswer is the line the bridge writes back once Claude Code has taken the
-// delivery, re-emitting it as the user message it reads (--replay-user-messages), or with an error
-// once it never will: the delivery is in the transcript, which is what claude-envoy's `done` says.
+// InboxDelivery is one rendered Envoy delivery written to the inbox, which becomes a user turn.
+// InboxAnswer is ok once Claude Code has taken the delivery (the bridge's echoed, or the evidence
+// that decides it taken); otherwise it carries the error of the step's end, the process's exit or a
+// Stop's withdrawal. An error does not prove the delivery was never taken.
 type InboxDelivery struct {
 	ID string `json:"id"`
 	// UUID joins this delivery to its native user row, including after a lost acknowledgement.

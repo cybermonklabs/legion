@@ -48,6 +48,7 @@ go_library(
 go_test(
     name = "claudebridge_test",
     srcs = [
+        "background_result_test.go",
         "bridge_stop_test.go",
         "bridge_test.go",
         "capture_coverage_test.go",
@@ -65,6 +66,7 @@ go_test(
         "model_calls_test.go",
         "native_attempts_test.go",
         "native_family_test.go",
+        "native_identity_test.go",
         "native_writes_test.go",
         "outcome_test.go",
         "outputheld_test.go",
@@ -72,6 +74,7 @@ go_test(
         "phase_completion_status_test.go",
         "receipts_test.go",
         "recovery_test.go",
+        "retired_outcome_test.go",
         "turnoutcome_tail_test.go",
         "turnoutcome_test.go",
         "turnoutcome_tls_timeout_test.go",

@@ -55,7 +55,7 @@ type handedFrame struct {
 	// fieldless one that listed none.
 	foreign, fieldless bool
 	// behind is a turn of Claude Code's own having begun while it was unstarted in its open step
-	// (ownTurnStarts), which that turn's result, the end of the step, ends.
+	// (ownTurnStarts), which that turn's result ends (ownTurnEnds), as the end of the step does.
 	behind    bool
 	undecided bool
 	// readAtStepEnd is its having been undecided while its step was still open: Claude Code may
@@ -155,6 +155,10 @@ func (b *bridge) resultEvidence(in resultInputs) {
 		h := b.handed[uuid]
 		named := slices.Contains(in.named, uuid)
 		switch {
+		case named && in.promptCheck && b.pendingStop != nil && slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == uuid }):
+			// Not taken, and its step's Stop settles it (settleStop): a person's Send is withdrawn,
+			// once that withdrawal is durable where the journal could hand it over later.
+			delete(b.handed, uuid)
 		case named && in.promptCheck:
 			b.decideNotTaken(uuid, "a prompt_check result names it")
 		case named && len(in.named) == 1 && in.turns >= 1:
@@ -238,6 +242,18 @@ func (b *bridge) ownTurnStarts() {
 	b.paceQueued()
 }
 
+// ownTurnEnds reads the result of a turn Claude Code ran ahead of the open step's frames, which
+// does not end that step (anotherTurnsResult): no turn of its own runs ahead of them any more, so
+// the queued-only wait of each starts its bound (paceQueued).
+func (b *bridge) ownTurnEnds() {
+	for _, h := range b.handed {
+		if !h.stepEnded {
+			h.behind = false
+		}
+	}
+	b.paceQueued()
+}
+
 // turnRuns is whether Claude Code runs a turn ahead of a frame waiting queued-only in its open
 // step: a frame reported started with no final state, a slash command's block, which is agent work
 // however long it runs (commandLifecycle), or a turn of its own (ownTurnStarts). The bridge's own
@@ -313,6 +329,7 @@ func (b *bridge) expireFrame(e frameExpiry) {
 		b.undecide(e.uuid, "no result named it within "+unreadBound.String()+" of its final state")
 	case h.state == "":
 		b.undecide(e.uuid, "Claude Code reported no state of it within "+unreadBound.String())
+		b.endUndecidedStep(e.uuid)
 	case h.state == "queued" && !h.stepEnded:
 		if !b.turnRuns() {
 			b.undecide(e.uuid, "it stayed queued with no turn running for "+unreadBound.String())

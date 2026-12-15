@@ -1954,18 +1954,18 @@ func (c *advanceClock) time() time.Duration {
 }
 
 // undecidedReleasedSend starts a fresh session reporting to held on clock, and hands claude-envoy
-// 7.3.0's line of a person's Send to Claude Code, which plays script, leaving it queued at its
-// step's end with no result naming it, so 30 s on the clock later the evidence rule leaves it
-// undecided. It answers the rig and the one connection 7.3.0 writes its deliveries on, one at a
-// time, once the bridge has refused that line, with the clock 30 s past the step's end: 7.3.0
-// knows no undecided answer, and while its line waits for an answer it writes no later delivery.
+// 7.3.0's line of a person's Send to Claude Code, which plays script, leaving it queued behind
+// another turn's result that names no input, which leaves its step open (anotherTurnsResult), so
+// 30 s on the clock later the evidence rule leaves it undecided. It answers the rig and the one
+// connection 7.3.0 writes its deliveries on, one at a time, once the bridge has refused that line,
+// with the clock 30 s past that result: 7.3.0 knows no undecided answer, and while its line waits
+// for an answer it writes no later delivery.
 func undecidedReleasedSend(t *testing.T, held *fakeHeld, clock *advanceClock, script string) (*rig, *inboxClient) {
 	t.Helper()
 	r := startRigWith(t, readAhead, clock, func(cfg *Config) { cfg.Held = held }, "-p", "--session-id", sessionID)
 	chain := r.dialInbox()
 	chain.writeLine(releasedSendLine(releasedCardMessage, script))
-	r.stepEnds()
-	r.logged("Envoy delivery " + releasedCardMessage + " waits for the native transcript: its step ended without its echo")
+	r.anotherTurnsResult()
 	chain.noAnswer()
 	clock.advance(unreadBound)
 	r.logged("Envoy delivery " + releasedCardMessage + " is undecided")
@@ -2018,10 +2018,9 @@ func TestAnUndecidedReleasedSendIsRefusedSoTheSendsBehindItReachTheBridge(t *tes
 	r.reported(held, heldCall{method: "Session", count: 3, reason: HeldBehindUndecided})
 	r.release("start")
 	r.release("end")
-	// The undecided Send runs in a turn Claude Code starts by itself, and the two behind it in one
-	// turn of the bridge's.
-	r.stepEnds()
-	r.stepEnds()
+	// The undecided Send's own result ends its step, which another turn's result left open, and the
+	// two behind it run as later steps of that same turn: one turn ends.
+	r.expect("agent_end", nil)
 	r.reported(held, heldCall{method: "Message", message: releasedCardMessage, reason: HeldNone})
 	r.reported(held, heldCall{method: "Message", message: releasedLaterMessage, reason: HeldNone})
 	r.reported(held, heldCall{method: "Message", message: releasedThirdMessage, reason: HeldNone})
@@ -2045,18 +2044,20 @@ func TestAnUndecidedReleasedSendIsRefusedSoTheSendsBehindItReachTheBridge(t *tes
 // A stop while the bridge holds G, a claude-envoy 7.3.0 Send saved behind an undecided one,
 // withdraws G once the journal holds that durable, naming it, and G never reaches Claude Code: not
 // in that process, and not after a restart, where the journal holds G withdrawn and G's card is
-// answered withdrawn.
+// answered withdrawn. Another turn's result left the undecided Send's step open
+// (anotherTurnsResult), so the stop is of that turn: Claude Code drops the undecided Send it holds
+// queued at the stop's cancel, which withdraws it too, and its cancelled row ends the step, where
+// the stop settles, naming both.
 func TestAStopWithdrawsAReleasedSendSavedBehindAnUndecidedOne(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
-	r, chain := undecidedReleasedSend(t, held, clock, releasedStuckScript)
+	r, chain := undecidedReleasedSend(t, held, clock, "cancelscript queued,init,assistant,result:none:1,cancel:true,waitinterrupt")
 	chain.writeLine(releasedSendLine(releasedLaterMessage, "say must not run"))
 	chain.plainlyRefused(releasedLaterMessage)
-	turn := r.beginStopPrompt(toolStop)
+	turn := r.watch("watch").turnState("watch", true)
 	stop := r.requestStop("stop", turn)
 	r.waitInterrupts(1)
-	r.release("stop-result")
-	stop.stopAnswer("stop", "stopped", releasedLaterMessage)
-	r.endPrompt("prompt", true)
+	stop.stopAnswer("stop", "stopped", releasedLaterMessage, releasedCardMessage)
+	r.expect("agent_end", nil)
 	if r.journalHolds(JournalWithdrawn, releasedLaterMessage) == nil {
 		t.Fatal("the stop answered with no withdrawn record of the Send it named")
 	}

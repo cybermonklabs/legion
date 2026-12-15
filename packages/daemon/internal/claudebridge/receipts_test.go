@@ -386,7 +386,7 @@ func TestASendAnsweredTranscriptUnreadStaysOwedWhereALaterReadFindsNoRow(t *test
 	}))
 	defer upstream.Close()
 	r, inbox, held := unreadAtTheBound(t, &journalFiles{}, append([]string{"ANTHROPIC_BASE_URL=" + upstream.URL}, noLifecycle...),
-		"script init,model,result:other:1")
+		"script init,model,result:both:1")
 	receipts := r.receiptClient("receipts")
 	laterRead(r, inbox, held)
 	r.quiet()
@@ -497,7 +497,7 @@ func TestAReplayOfASendAnsweredTranscriptUnreadSendsOneSettledLine(t *testing.T)
 	}))
 	defer upstream.Close()
 	first, _, _ := unreadAtTheBound(t, &journalFiles{}, append([]string{"ANTHROPIC_BASE_URL=" + upstream.URL}, noLifecycle...),
-		"script init,row,result:other:1,gate:never")
+		"script init,row,result:both:1,gate:never")
 	second := first.restartedWith(nil)
 	receipts := second.receiptClient("receipts")
 	second.stepEnds()

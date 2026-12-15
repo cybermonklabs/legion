@@ -200,19 +200,21 @@ func TestAnUnrecordedTakeHoldsThePersonsSendUntilTheTakeIsDurable(t *testing.T) 
 
 // B, the held state: a person's Send waiting behind a frame Claude Code may still hold queued is
 // reported held, behind_undecided, until its own take is durable: one that arrives behind it, and
-// one queued for the next step before that frame's step ended. Its marked line is answered
-// undecided while it waits, and its take sends its settled line.
+// one queued for the next step before that frame was left undecided. Another turn's result leaves
+// the frame's step open, and the frame stays queued with no turn running until its bound leaves it
+// undecided. Its marked line is answered undecided while it waits, and its take sends its settled
+// line.
 func TestAPersonsSendBehindAnUndecidedFrameIsHeldUntilItsTake(t *testing.T) {
 	for _, row := range []struct {
 		name, script string
 		queuedFirst  bool
 	}{
 		{name: "arriving behind it", script: "script queued,init,assistant,result:none:1,gate:start,started,init,echo,gate:end,result:self:1,completed"},
-		{name: "queued before its step ended", script: "script queued,gate:arrive,init,assistant,result:none:1,gate:start,started,init,echo,gate:end,result:self:1,completed", queuedFirst: true},
+		{name: "queued before it was left undecided", script: "script queued,gate:arrive,init,assistant,result:none:1,gate:start,started,init,echo,gate:end,result:self:1,completed", queuedFirst: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			held := &fakeHeld{}
-			r := heldRig(t, held, &journalFiles{}, nil, nil, nil)
+			held, clock := &fakeHeld{}, &stopClock{}
+			r := heldRig(t, held, &journalFiles{}, clock, nil, nil)
 			first := r.dialInbox()
 			first.writeLine(marked("first", exactUUID, row.script))
 			line, attempt := guardedSend(t, "send", "dispatch-send", 2, sendScript)
@@ -222,17 +224,26 @@ func TestAPersonsSendBehindAnUndecidedFrameIsHeldUntilItsTake(t *testing.T) {
 				send.writeLine(line)
 				r.logged("Envoy delivery send waits for the next step")
 				r.release("arrive")
+				r.anotherTurnsResult()
+				clock.raise(unreadBound)
+				r.logged("Envoy delivery first is undecided")
 			} else {
-				r.stepEnds()
+				r.anotherTurnsResult()
+				clock.raise(unreadBound)
+				r.logged("Envoy delivery first is undecided")
 				send.writeLine(line)
 				r.logged("Envoy delivery send waits behind an input Claude Code has not decided")
 			}
 			r.reported(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldBehindUndecided})
-			r.reported(held, heldCall{method: "Session", count: 1, reason: HeldBehindUndecided})
+			// The session counts the undecided first frame and the Send behind it, under the
+			// Send's stronger reason.
+			r.reported(held, heldCall{method: "Session", count: 2, reason: HeldBehindUndecided})
 			send.undecidedAnswer("send")
 			receipts := r.receiptClient("receipts")
 			r.release("start")
 			r.release("end")
+			// The first frame was answered undecided too, so its take sends its settled line first.
+			receipts.receipt(JournalAckSettled, "first", exactUUID, 0)
 			receipts.receipt(JournalAckSettled, "send", line["uuid"].(string), 0)
 			send.noAnswer()
 			r.reported(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone})
@@ -341,21 +352,25 @@ func TestARestartReportsEachUnsettledSendHeld(t *testing.T) {
 	}
 }
 
-// heldBehindFirst starts a rig whose first frame Claude Code leaves queued at its step's end, so
-// the person's Send line that follows it is held behind_undecided; Claude Code runs the first
-// frame once the test releases "start" and "end". It answers the rig, the Send's client and its
-// attempt.
+// heldBehindFirst starts a rig whose first frame Claude Code leaves queued behind another turn's
+// result, which leaves its step open (anotherTurnsResult), with no turn running until its bound
+// leaves it undecided, so the person's Send line that follows it is held behind_undecided; Claude
+// Code runs the first frame once the test releases "start" and "end". It answers the rig, the
+// Send's client and its attempt.
 func heldBehindFirst(t *testing.T, held *fakeHeld, script string) (*rig, *inboxClient, HeldAttempt) {
 	t.Helper()
-	r := heldRig(t, held, &journalFiles{}, nil, nil, nil)
+	clock := &stopClock{}
+	r := heldRig(t, held, &journalFiles{}, clock, nil, nil)
 	first := r.dialInbox()
 	first.writeLine(marked("first", exactUUID, "script queued,init,assistant,result:none:1,gate:start,started,init,echo,gate:end,result:self:1,completed"))
-	r.stepEnds()
+	r.anotherTurnsResult()
+	clock.raise(unreadBound)
+	r.logged("Envoy delivery first is undecided")
 	line, attempt := guardedSend(t, "send", "dispatch-send", 5, script)
 	send := r.dialInbox()
 	send.writeLine(line)
 	r.reported(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldBehindUndecided})
-	r.reported(held, heldCall{method: "Session", count: 1, reason: HeldBehindUndecided})
+	r.reported(held, heldCall{method: "Session", count: 2, reason: HeldBehindUndecided})
 	return r, send, attempt
 }
 
@@ -383,6 +398,7 @@ func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
 		receipts := r.receiptClient("receipts")
 		r.release("start")
 		r.release("end")
+		receipts.receipt(JournalAckSettled, "first", exactUUID, 0)
 		var refused receiptLine
 		receipts.readLine(&refused)
 		if refused.Kind != JournalAckRefused || refused.ID != "send" || refused.Count != 1 {

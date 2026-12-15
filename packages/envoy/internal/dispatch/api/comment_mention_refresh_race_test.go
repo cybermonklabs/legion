@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -152,7 +151,7 @@ func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *test
 			tryGo, letTryGo := heldUntilReleased(t)
 			refreshEntered, tryEntered := make(chan struct{}), make(chan struct{})
 			// Its claim refresh runs on a fake no one moves: the only refreshes are the row's.
-			sender := newMentionSenderOnHeld(served.lifetime,
+			sender := newMentionSenderOnHeld(served.lifetime, served.deps.Logger,
 				func(ctx context.Context, item mentionSend) (mentionSend, bool) {
 					if item.heldFor != (mentionCopyRecipient{}) && gated.Load() {
 						tryEntered <- struct{}{}
@@ -354,7 +353,7 @@ func TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPar
 			var unsureDuring bool
 			gate := newParkGate(t)
 			var sender *mentionSender
-			sender = newMentionSenderOnHeld(served.lifetime,
+			sender = newMentionSenderOnHeld(served.lifetime, served.deps.Logger,
 				func(ctx context.Context, item mentionSend) (mentionSend, bool) {
 					again, waits := served.sendCommentMention(ctx, item)
 					if (tc.during || tc.between) && item.heldFor == (mentionCopyRecipient{}) && refreshed.CompareAndSwap(false, true) {
@@ -501,7 +500,7 @@ func TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim(t *testing.T) {
 			var tried []time.Time
 			// Its claim refresh runs on a fake no one moves: nothing writes the parked send's claim
 			// again but what the row runs.
-			sender := newMentionSenderOnHeld(served.lifetime,
+			sender := newMentionSenderOnHeld(served.lifetime, served.deps.Logger,
 				func(ctx context.Context, item mentionSend) (mentionSend, bool) {
 					if item.heldFor != (mentionCopyRecipient{}) {
 						mu.Lock()
@@ -610,7 +609,7 @@ func TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim(t *testing.T) {
 // at reportLate's WARN, which the lane logs inside it; the control row hands off while the try is
 // in flight, which claimedDuring catches.
 func TestAHandOffAfterTheRetryCheckIsNotDropped(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		atLog bool
@@ -642,7 +641,7 @@ func TestAHandOffAfterTheRetryCheckIsNotDropped(t *testing.T) {
 				}
 			}
 			logs := &storetest.LockedLog{}
-			logtest.SetDefault(t, logHook{next: slog.NewTextHandler(logs, nil), hook: func(r slog.Record) {
+			logger := slog.New(logHook{next: slog.NewTextHandler(logs, nil), hook: func(r slog.Record) {
 				if tc.atLog && strings.Contains(r.Message, "waits behind an earlier event") {
 					doHandOff()
 				}
@@ -651,7 +650,7 @@ func TestAHandOffAfterTheRetryCheckIsNotDropped(t *testing.T) {
 			var tried []time.Time
 			triedHandOff := make(chan struct{}, 1)
 			// Its claim refresh runs on a fake no one moves, so none comes.
-			sender = newMentionSenderOnHeld(lifetime,
+			sender = newMentionSenderOnHeld(lifetime, logger,
 				func(_ context.Context, try mentionSend) (mentionSend, bool) {
 					mu.Lock()
 					tried = append(tried, try.claimed)

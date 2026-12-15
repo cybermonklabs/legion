@@ -204,20 +204,20 @@ func TestAStopCancelsASendClaudeCodeHoldsQueued(t *testing.T) {
 
 // Claude Code answers the cancel false, as it does for an input it has taken off its queue for a
 // turn but not yet reported started: F stays the stop's until Claude Code reports it started, and
-// then its own evidence decides it. The stop names only G, F runs after the stopped turn, its echo
-// takes it, and N waits behind F until F's turn ends.
+// then its own evidence decides it. The aborted result names no input before F started, so it is
+// another turn's and leaves F's step open (anotherTurnsResult). F starts, so the stop interrupts
+// again at F's own init; F's echo takes it, and the stop settles at F's own aborted result, naming
+// only G. N waits behind F until F's turn ends.
 func TestASendClaudeCodeStartsAfterTheStopsCancelStaysWithItsEvidence(t *testing.T) {
 	r := cancelRig(t, &stopClock{}, nil)
 	_, turn, fc := queueBehindOwnTurn(t, r, marked("f", cancelF,
-		"cancelscript queued,init,line:F-queued,cancel:false,waitinterrupt,aborted,started,init,echo,assistant,gate:f-result,result:self:1,completed"))
+		"cancelscript queued,init,line:F-queued,cancel:false,waitinterrupt,aborted,started,init,echo,gate:f-result,waitinterrupt,aborted:self,completed"))
 	g := r.dialInbox()
 	g.writeLine(marked("g", cancelG, "say must not run"))
 	r.logged("Envoy delivery g waits for the next step")
 	stop := r.requestStop("stop", turn)
-	r.waitInterrupts(1)
+	r.waitInterrupts(2)
 	cancelledBeforeInterrupt(t, r, cancelF)
-	stop.stopAnswer("stop", "stopped", "dispatch-g")
-	g.deliveryAnswer("g", "withdrawn by a stop of turn "+turn, "withdrawn")
 	if got := fc.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
 		t.Fatalf("F got %+v, want taken by its echo", got)
 	}
@@ -225,22 +225,26 @@ func TestASendClaudeCodeStartsAfterTheStopsCancelStaysWithItsEvidence(t *testing
 	n.writeLine(marked("n", cancelN, sendScript))
 	r.logged("Envoy delivery n waits")
 	n.noAnswer()
+	stop.noAnswer()
 	if got := r.writes(cancelN); got != 0 {
 		t.Fatalf("the bridge wrote N before F's turn ended:\n%s", claudeRead(r.recorded()))
 	}
 	r.release("f-result")
+	stop.stopAnswer("stop", "stopped", "dispatch-g")
+	g.deliveryAnswer("g", "withdrawn by a stop of turn "+turn, "withdrawn")
 	if got := n.answer(); got != (InboxAnswer{ID: "n", OK: true}) {
 		t.Fatalf("N got %+v, want taken", got)
 	}
 	writtenInOrder(t, r, cancelF, cancelN)
 }
 
-// Claude Code answers the cancel only after the stop's bound: the stop is answered then, naming G
-// alone, and F holds N. G, which the stop captured, waits behind F once the stopped turn ends with
-// F unstarted, so its line is answered undecided, and its withdrawal reaches its client as a
-// refused line on the receipts connection. The late answer that Claude Code removed F still
-// withdraws F: its line is answered withdrawn, a claude-envoy 7.3.0 Send's withdrawal is posted to
-// Dispatch, since no stop's answer named it, and N then starts a turn at once.
+// Claude Code answers the cancel only after the stop's bound. The aborted result names no input
+// before F started, so it is another turn's and leaves F's step open (anotherTurnsResult), with F
+// waiting only on the stop's cancel: at its bound the stop settles as at that result
+// (stoppedAnotherTurn), answered stopped, naming G alone, which it captured and which never runs.
+// The late answer that Claude Code removed F ends F's step and still withdraws F: its line is
+// answered withdrawn, a claude-envoy 7.3.0 Send's withdrawal is posted to Dispatch, since no stop's
+// answer named it, and N then starts a turn at once.
 func TestACancelAnsweredAfterTheStopsBoundStillWithdrawsTheSend(t *testing.T) {
 	const script = "cancelscript queued,init,line:F-queued,cancel:hold,waitinterrupt,aborted,gate:late-cancel,answercancel"
 	for _, legacy := range []bool{false, true} {
@@ -252,22 +256,18 @@ func TestACancelAnsweredAfterTheStopsBoundStillWithdrawsTheSend(t *testing.T) {
 				f, fUUID, fID = releasedSendLine(releasedCardMessage, script), heldTag(releasedCardMessage), releasedCardMessage
 			}
 			_, turn, fc := queueBehindOwnTurn(t, r, f)
-			receipts := r.receiptClient("receipts")
 			g := r.dialInbox()
 			g.writeLine(marked("g", cancelG, "say must not run"))
 			r.logged("Envoy delivery g waits for the next step")
 			stop := r.requestStop("stop", turn)
 			r.waitInterrupts(1)
 			cancelledBeforeInterrupt(t, r, fUUID)
-			r.logged("waits for what Claude Code does with the frames it cancelled")
-			g.undecidedAnswer("g")
+			r.logged("another turn's result")
 			stop.noAnswer()
 			clock.raise(turnStopTimeout)
 			stop.stopAnswer("stop", "stopped", "dispatch-g")
 			withdrawn := "withdrawn by a stop of turn " + turn
-			if got := receipts.receipt(JournalAckRefused, "g", cancelG, 1); got.Error != withdrawn {
-				t.Fatalf("G's refused line says %q, want the withdrawal's reason %q", got.Error, withdrawn)
-			}
+			g.deliveryAnswer("g", withdrawn, "withdrawn")
 			fc.noAnswer()
 			r.release("late-cancel")
 			fc.deliveryAnswer(fID, withdrawn, "withdrawn")
@@ -275,8 +275,8 @@ func TestACancelAnsweredAfterTheStopsBoundStillWithdrawsTheSend(t *testing.T) {
 				r.reported(held, heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: withdrawn})
 			}
 			runsNext(t, r)
-			if n := r.writes(fUUID); n != 1 {
-				t.Fatalf("the bridge wrote F %d times, want once:\n%s", n, claudeRead(r.recorded()))
+			if f, g := r.writes(fUUID), r.writes(cancelG); f != 1 || g != 0 {
+				t.Fatalf("the bridge wrote F %d times and G %d times, want once and never:\n%s", f, g, claudeRead(r.recorded()))
 			}
 			if !legacy && slices.ContainsFunc(held.taken(), func(c heldCall) bool { return c.method == "WithdrawalReply" }) {
 				t.Fatalf("the bridge posted a withdrawal of a marked line, whose plugin keeps its own:\n%s", heldCallsString(held.taken()))
@@ -427,12 +427,13 @@ func TestARestartDoesNotReplayASendWhoseTurnAStopInterrupted(t *testing.T) {
 // (C) A stopped step's frame that Claude Code wrote without its echo, which the transcript's read
 // after the stop's result finds: the stop answers it taken only once its take record is durable,
 // as every taken answer is, so no restart can find it owed with no take. The stop itself is
-// answered meanwhile.
+// answered meanwhile. Claude Code reports no lifecycle states, as a release before them does
+// (preLifecycleJournalRig), so the aborted result, which names no input, is F's step's own.
 func TestAStopsTakeFromTheTranscriptWaitsForItsRecord(t *testing.T) {
 	files := &journalFiles{}
 	files.holdSyncs(t)
 	holding(files, false)
-	r := journalRig(t, files, &stopClock{}, readAhead, nil, "-p", "--resume", sessionID)
+	r := preLifecycleJournalRig(t, files, &stopClock{})
 	w := r.idleWatch()
 	fc := r.dialInbox()
 	fc.writeLine(InboxDelivery{ID: "f", UUID: cancelF, Message: "dispatch-f", Content: "cancelscript init,row,line:F-row,waitinterrupt,aborted"})
@@ -453,16 +454,17 @@ func TestAStopsTakeFromTheTranscriptWaitsForItsRecord(t *testing.T) {
 	}
 }
 
-// (C) The same outside a stop: a Claude Code that reports no lifecycle states ends F's step without
-// its echo, and the transcript's read after that end finds F's row. F is answered taken only once
-// its take record is durable.
+// (C) The same outside a stop: a Claude Code that reports no lifecycle states, as a release before
+// them does (preLifecycleJournalRig), ends F's step without its echo at a result that names no
+// input, and the transcript's read after that end finds F's row. F is answered taken only once its
+// take record is durable.
 func TestATakeFromTheTranscriptWaitsForItsRecord(t *testing.T) {
 	files := &journalFiles{}
 	files.holdSyncs(t)
-	r := journalRig(t, files, nil, readAhead, nil, "-p", "--resume", sessionID)
+	r := preLifecycleJournalRig(t, files, nil)
 	journalStarts(t, files)
 	inbox := r.dialInbox()
-	inbox.writeLine(InboxDelivery{ID: "f", UUID: cancelF, Message: "dispatch-f", Content: "script init,row,assistant,result:other:1"})
+	inbox.writeLine(InboxDelivery{ID: "f", UUID: cancelF, Message: "dispatch-f", Content: "script init,row,assistant,result:none:1"})
 	take := heldSyncWithin(t, r, files, JournalTake, cancelF)
 	r.logged("Envoy delivery f is in the native transcript, so Claude Code took it")
 	inbox.noAnswer()
@@ -470,6 +472,19 @@ func TestATakeFromTheTranscriptWaitsForItsRecord(t *testing.T) {
 	if got := inbox.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
 		t.Fatalf("F got %+v, want taken once its take record was durable", got)
 	}
+}
+
+// preLifecycleJournalRig is journalRig over a fake that answers --version with a release before
+// command_lifecycle rows (preLifecycleVersion), as a Claude Code that reports none is: a result
+// that names no input is its open step's own (anotherTurns).
+func preLifecycleJournalRig(t *testing.T, files *journalFiles, clock Clock) *rig {
+	t.Helper()
+	r := startRigWith(t, readAhead, clock, func(cfg *Config) {
+		cfg.journalFile = files.open
+		answerVersion(t, cfg, preLifecycleVersion)
+	}, "-p", "--resume", sessionID)
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	return r
 }
 
 // cancelledSend is the line of a person's Send F with script, a marked line or, where legacy,
@@ -522,13 +537,16 @@ func restartDecides(t *testing.T, again *rig, uuid string) {
 }
 
 // An agent's message is no person's Send, which alone a stop withdraws: the stop writes no cancel
-// for it, and Claude Code runs it after the stopped turn.
+// for it, and Claude Code runs it after the turn the stop's interrupt aborted. That aborted result
+// names no input before the message started, so it is another turn's and leaves the message's
+// step open (anotherTurnsResult): the message starts, so the stop interrupts again at its own
+// init, and settles at its own aborted result.
 func TestAStopCancelsNoAgentsMessage(t *testing.T) {
 	r := cancelRig(t, &stopClock{}, nil)
 	_, turn, ac := queueBehindOwnTurn(t, r, map[string]any{"id": "agent", "uuid": cancelF,
-		"content": "cancelscript queued,init,line:F-queued,waitinterrupt,aborted,started,init,echo,assistant,result:self:1,completed"})
+		"content": "cancelscript queued,init,line:F-queued,waitinterrupt,aborted,started,init,echo,waitinterrupt,aborted:self,completed"})
 	stop := r.requestStop("stop", turn)
-	r.waitInterrupts(1)
+	r.waitInterrupts(2)
 	// A stop writes its cancels before its interrupt, so Claude Code has read any by now.
 	noCancel(t, r)
 	stop.stopAnswer("stop", "stopped")
@@ -537,16 +555,15 @@ func TestAStopCancelsNoAgentsMessage(t *testing.T) {
 	}
 }
 
-// F's step ended while Claude Code held F queued, and a result that named another input followed:
-// a final state of F would leave F undecided at once. After the stop's cancel, F's cancelled state,
-// which Claude Code writes before its answer, is F's drop: F's line gets one answer, withdrawn,
-// never undecided first, and the stop names F.
+// A result that named another input left F's step open while Claude Code held F queued
+// (anotherTurnsResult), and Claude Code runs a turn of its own: a final state of F would leave F
+// undecided at once. After the stop's cancel, F's cancelled state, which Claude Code writes before
+// its answer, is F's drop: it ends F's step, F's line gets one answer, withdrawn, never undecided
+// first, and the stop names F.
 func TestACancelledStateAfterTheStopsCancelWithdrawsTheSend(t *testing.T) {
 	r := cancelRig(t, &stopClock{}, nil)
-	w, _, fc := queueBehindOwnTurn(t, r, marked("f", cancelF,
+	_, turn, fc := queueBehindOwnTurn(t, r, marked("f", cancelF,
 		"cancelscript queued,init,line:F-queued,assistant,result:other:1,init,line:own-turn,cancel:true,waitinterrupt,aborted"))
-	w.turnState("watch", false)
-	turn := w.turnState("watch", true)
 	r.logged(notJSONLogged("own-turn"))
 	stop := r.requestStop("stop", turn)
 	r.waitInterrupts(1)

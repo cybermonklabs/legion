@@ -49,11 +49,13 @@ type heldOutput struct {
 }
 
 // lineHead is what a pending stop reads of a held line (heldEnd, heldInterruptAnswer): its type, a
-// result's terminal reason, and a control response's request id.
+// result's terminal reason and the inputs it names, and a control response's request id.
 type lineHead struct {
-	Type           string `json:"type"`
-	TerminalReason string `json:"terminal_reason"`
-	Response       struct {
+	Type             string          `json:"type"`
+	TerminalReason   string          `json:"terminal_reason"`
+	UserMessageUUID  json.RawMessage `json:"user_message_uuid"`
+	UserMessageUUIDs json.RawMessage `json:"user_message_uuids"`
+	Response         struct {
 		RequestID string `json:"request_id"`
 	} `json:"response"`
 }
@@ -102,8 +104,9 @@ func (b *bridge) heldInterruptAnswer(l *heldOutput) {
 // heldEnd is whether l, just held, is the result that ends the pending stop's step with its
 // interrupt (resultLine.interrupted), so that the stop is settled from it before the loop acts on
 // it (settleHeld): the interrupt is sent, the turn is the stop's, no frame is being recorded or
-// taken, and no held line before l is a result, a command's lifecycle or a line it cannot read,
-// any of which could make l another step's result or a command's.
+// taken, l is no other turn's result (anotherTurns), and no held line before l is a result, a
+// command's lifecycle or a line it cannot read, any of which could make l another step's result
+// or a command's.
 func (b *bridge) heldEnd(l *heldOutput) bool {
 	p := b.pendingStop
 	if p == nil || p.deferred || p.held || b.turn == "" || b.recording || len(b.taking) > 0 || b.seeding || b.commandResult {
@@ -112,7 +115,11 @@ func (b *bridge) heldEnd(l *heldOutput) bool {
 	if l.line.file != nil && l.line.size > nativeReadBuffer {
 		return false
 	}
-	if head := l.readHead(); head.Type != "result" || !(resultLine{terminalReason: head.TerminalReason}).interrupted() {
+	head := l.readHead()
+	if head.Type != "result" || !(resultLine{terminalReason: head.TerminalReason}).interrupted() {
+		return false
+	}
+	if b.anotherTurns(decoded[string](head.UserMessageUUID), decoded[[]string](head.UserMessageUUIDs)) {
 		return false
 	}
 	for _, earlier := range b.backlog[:len(b.backlog)-1] {
@@ -389,8 +396,10 @@ func (b *bridge) notTaken(d delivery) {
 
 // seal seals, at the result line just acted on (lineSeq), the turns it ended: every frame handed
 // over before it where it lists no inputs, and otherwise every frame handed over no later than the
-// newest frame it names.
-func (b *bridge) seal(in resultInputs) {
+// newest frame it names. open is the input of the step that result was another turn's result for
+// (anotherTurnsResult), and "" otherwise: that frame's own turn is still to come, so it is not
+// sealed.
+func (b *bridge) seal(in resultInputs, open string) {
 	limit, sealing := b.lineSeq, !in.listed
 	if in.listed {
 		for _, f := range b.unsealed {
@@ -404,7 +413,7 @@ func (b *bridge) seal(in resultInputs) {
 	}
 	var sealed []JournalAttempt
 	b.unsealed = slices.DeleteFunc(b.unsealed, func(f unsealedFrame) bool {
-		if f.after <= limit {
+		if f.after <= limit && (open == "" || f.attempt.UUID != open) {
 			sealed = append(sealed, f.attempt)
 			return true
 		}

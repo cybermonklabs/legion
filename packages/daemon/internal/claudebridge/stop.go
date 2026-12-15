@@ -307,7 +307,7 @@ func (b *bridge) pressStop(p *turnStop, cancels []string) {
 		}
 	}
 	if b.pendingStop == p && !p.held {
-		p.retry = b.stepping && (!b.stepInitialized || b.commandInit || b.commandResult)
+		p.retry = b.stepping() && (!b.input.initialized || b.commandInit || b.commandResult)
 		b.interrupt()
 		p.interruptFrom = b.interrupts
 	}
@@ -471,19 +471,25 @@ func (b *bridge) withdrawCancelled(p *turnStop, uuid string) {
 }
 
 // endUnrunStep ends p's step where Claude Code dropped every frame of it at p's cancels and no
-// turn of its own ran on the step (no init since the step's frame was written): no result will end
-// it, so p settles now, as at a result its interrupt aborted, and the turn ends.
+// turn ran on the step (no init since the step's frame was written): no result will end it, so p
+// settles now, as at a result its interrupt aborted, and the turn ends. Where a turn of Claude
+// Code's own ran on the step, its result, which already showed its end, ends the step as at the
+// input's final row (inputEnded).
 func (b *bridge) endUnrunStep(p *turnStop) {
-	if b.pendingStop != p || p.held || !b.stepping || b.stepInitialized || len(b.taking) > 0 {
+	if b.pendingStop != p || p.held || !b.stepping() || b.input.initialized || len(b.taking) > 0 {
+		return
+	}
+	if b.foreignTurn || b.input.hasDeferred {
+		b.inputEnded(b.reads)
 		return
 	}
 	b.log.Printf("stop %s ends its step: Claude Code dropped its frames unrun, and ran no turn on it", p.requests[0].id)
 	b.pendingStop = nil
-	b.stepping, b.stepInitialized = false, false
+	b.input, b.foreignTurn = nativeStep{}, false
 	p.aborted, p.stepped, p.ended = true, true, b.arrivals
 	b.emitRaw(map[string]any{"type": "message_end", "message": map[string]any{
 		"role": "assistant", "stopReason": "aborted"}})
-	b.endTurn(resultLine{terminalReason: "aborted_streaming"}, p, "")
+	b.endTurn(p, true)
 }
 
 // awaitsTarget is whether p waits on what it targeted (recordAndPress): its records not durable
@@ -539,9 +545,19 @@ func (b *bridge) expireStopIfReady() {
 // Claude Code never answered the interrupt the stop sent, its turn may still run: the stop
 // withdraws and names the person's Sends it captured queued, none of which reached Claude Code, and
 // its answer says the interrupt had no answer (unanswered); one that names none is answered
-// not_taken (answerStop). Otherwise it is answered not_taken, withdrawing nothing.
+// not_taken (answerStop). One that stopped a turn ahead of its step's frame, which waits only on
+// the stop's cancel, settles as at that turn's result (stoppedAnotherTurn). Otherwise it is
+// answered not_taken, withdrawing nothing.
 func (b *bridge) expireStop() {
 	p := b.pendingStop
+	if b.stoppedAnotherTurn(p) {
+		b.log.Printf("stop %s settles at its bound as at the result of the turn its interrupt stopped: its step's frame waits on its cancel", p.requests[0].id)
+		p.held, p.retry = true, false
+		p.aborted, p.stepped, p.ended = true, true, b.arrivals
+		b.settleStop(p)
+		b.startQueued()
+		return
+	}
 	if p == nil || p.held || !p.pressed || p.interruptFrom == 0 || p.interruptAnswered || b.claudeExited {
 		b.dropStop("not_taken", nil)
 		return
@@ -557,6 +573,21 @@ func (b *bridge) expireStop() {
 	}
 	b.answerStop(p, "stopped", p.withdrawn, nil)
 	b.startQueued()
+}
+
+// stoppedAnotherTurn is whether p, past its bound, stopped a turn ahead of its step's frame while
+// that frame waits only on p's cancel: Claude Code answered p's interrupt, the open step holds the
+// interrupted result of that turn (anotherTurnsResult), and the step's frame, unstarted, waits on
+// p's cancel. The step ends at that frame's own final row, where its cancel withdraws it
+// (withdrawCancelled), which may come after p's bound; p need not wait for it, since its interrupt
+// stopped the turn that ran.
+func (b *bridge) stoppedAnotherTurn(p *turnStop) bool {
+	if p == nil || p.held || !p.interruptAnswered || b.claudeExited || !b.stepping() || b.input.started ||
+		!b.input.hasDeferred || !b.input.deferred.interrupted() {
+		return false
+	}
+	h := b.handed[b.input.uuid]
+	return h != nil && h.stop == p && h.cancel != ""
 }
 
 // dropStop answers the pending stop, if one is, with outcome or err, withdrawing nothing. A stop
@@ -579,7 +610,7 @@ func (b *bridge) dropStop(outcome string, err error) {
 // start before the loop acts on the result, which then ends the turn (result).
 func (b *bridge) settleHeld(p *turnStop) {
 	p.held, p.retry = true, false
-	p.aborted, p.stepped, p.ended = true, b.stepping, b.arrivals
+	p.aborted, p.stepped, p.ended = true, b.stepping(), b.arrivals
 	b.settleOrWait(p)
 }
 

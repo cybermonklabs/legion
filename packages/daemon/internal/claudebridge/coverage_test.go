@@ -208,13 +208,20 @@ func coverageRig(t *testing.T, version string, extra ...string) *rig {
 	r := startRigWith(t, append(extra, readAhead...), nil, func(cfg *Config) {
 		cfg.journalFile = files.open
 		if version != "" {
-			cfg.Argv[0] = writeProgram(t, "claude", `if [ "$#" = 1 ] && [ "$1" = --version ]; then echo `+shellprefix.Literal(version)+`; exit 0; fi
-exec `+shellprefix.Literal(cfg.Argv[0])+` "$@"
-`)
+			answerVersion(t, cfg, version)
 		}
 	}, "-p", "--resume", sessionID)
 	t.Cleanup(func() { freeHeldSyncs(files) })
 	return r
+}
+
+// answerVersion runs cfg's Claude Code through a wrapper that answers a lone --version with
+// version, and runs the fake otherwise.
+func answerVersion(t *testing.T, cfg *Config, version string) {
+	t.Helper()
+	cfg.Argv[0] = writeProgram(t, "claude", `if [ "$#" = 1 ] && [ "$1" = --version ]; then echo `+shellprefix.Literal(version)+`; exit 0; fi
+exec `+shellprefix.Literal(cfg.Argv[0])+` "$@"
+`)
 }
 
 // The capture's start and each hand-over name the version Claude Code printed for --version; the

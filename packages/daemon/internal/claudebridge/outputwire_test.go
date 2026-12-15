@@ -100,7 +100,7 @@ func TestOutputOfAnUnsealedTurnIsForwardedOnlyOnceItsRecordIsDurable(t *testing.
 func TestAnOutputRecordNamesEveryFrameOfItsTurn(t *testing.T) {
 	r := journalRig(t, &journalFiles{}, nil, readAhead, nil, "-p", "--resume", sessionID)
 	first := r.dialInbox()
-	first.writeLine(marked("first", dispatchUUID, "script init,row,result:empty:1"))
+	first.writeLine(marked("first", dispatchUUID, "script started,init,row,result:empty:1"))
 	r.expect("agent_start", nil)
 	// The second frame is another message's: a UUID of dispatchUUID's family, such as exactUUID,
 	// is superseded once a read records the first frame's row (superseded).
@@ -1050,11 +1050,24 @@ func TestAStopAtTheReadCapReadsOnIntoTheSpool(t *testing.T) {
 	}
 	// Each tool result is spooled for its length, and each line after them for being read past
 	// the cap: the journal holds their bytes, and those of no line kept in memory. The fake writes
-	// its answer to the interrupt with the interrupt's request id (fakeClaudeReply).
+	// its answer to the interrupt with the interrupt's request id (fakeClaudeReply), and names the
+	// Send in its result, as Claude Code 2.1.310 does (named).
 	want := make([]string, 0, len(lines)-3)
 	for _, line := range lines[3:] {
-		if strings.Contains(line, `"type":"control_response"`) {
+		switch {
+		case strings.Contains(line, `"type":"control_response"`):
 			fakeClaudeReply(func(reply []byte) { line = string(reply) }, []byte(line), interruptPrefix+"1")
+		case strings.Contains(line, `"type":"result"`):
+			var result map[string]any
+			if err := json.Unmarshal([]byte(line), &result); err != nil {
+				t.Fatal(err)
+			}
+			result["user_message_uuids"], result["user_message_uuid"] = []string{dispatchUUID}, dispatchUUID
+			named, err := json.Marshal(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			line = string(named)
 		}
 		want = append(want, line+"\n")
 	}
