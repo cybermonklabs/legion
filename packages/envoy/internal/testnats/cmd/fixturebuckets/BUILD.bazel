@@ -21,7 +21,6 @@ go_binary(
 # keep
 go_binary(
     name = "fixturebuckets_test_plain",
-    testonly = True,
     basename = "fixturebuckets",
     embed = [":fixturebuckets_lib"],
     race = "off",
@@ -30,6 +29,7 @@ go_binary(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
+        "//packages/envoy:__pkg__",
     ],
 )
 

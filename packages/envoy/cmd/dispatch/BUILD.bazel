@@ -183,7 +183,6 @@ go_binary(
 # keep
 go_binary(
     name = "dispatch_test_plain",
-    testonly = True,
     basename = "dispatch",
     embed = [":dispatch_lib"],
     race = "off",
@@ -191,6 +190,7 @@ go_binary(
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
+        "//packages/envoy:__pkg__",
     ],
 )
 
@@ -317,6 +317,7 @@ go_test(
         "session_answers_targeted_test.go",
         "settings_answerer_test.go",
         "settings_auth_test.go",
+        "settings_decisions_step_test.go",
         "settings_embedder_test.go",
         "settings_envoy_test.go",
         "settings_github_test.go",
