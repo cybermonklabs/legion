@@ -597,6 +597,10 @@ func TestAnOlderCommitReadCannotReplaceACompletedLinkRead(t *testing.T) {
 	seedLinkIssues(t, ctx, pool, 3)
 	seedReadyPull(t, ctx, pool, 20, "LINK-3")
 	payload := linkTestPull(20, "LINK-3: the work")
+	// GitHub updated #20 after Dispatch's read, so the read-through attributes it again
+	// (readCommitPulls) and has a row to write; one GitHub answers as Dispatch holds it is not
+	// written at all.
+	payload["updated_at"] = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	fake.rest[20] = payload
 	fake.app.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{payload})

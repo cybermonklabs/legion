@@ -356,13 +356,13 @@ func TestReadThroughCommitPullsStoresEveryPullRequestNamedForACommit(t *testing.
 	fake.handle("GET /repos/acme/widgets/pulls/8/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "fix: a typo"}}})
 	})
-	written, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, fake.newTestClient(), nil, "acme/widgets",
+	named, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, fake.newTestClient(), nil, "acme/widgets",
 		"5555555555555555555555555555555555555555", time.Now())
 	if err != nil {
 		t.Fatalf("read through the commit's pull requests: %v", err)
 	}
-	if written != 2 {
-		t.Fatalf("the read-through wrote %d rows, want 2", written)
+	if named != 2 {
+		t.Fatalf("the read-through answered that GitHub named %d pull requests, want 2", named)
 	}
 	open := readHead(t, ctx, pool, "acme/widgets", 7)
 	if open.State != "open" || open.IssueKey == nil || *open.IssueKey != "HEAD-2" {
@@ -380,6 +380,76 @@ func TestReadThroughCommitPullsStoresEveryPullRequestNamedForACommit(t *testing.
 	other, err := NewAttributor().HeadAttributedTo(ctx, pool, "HEAD-1", "5555555555555555555555555555555555555555")
 	if err != nil || other {
 		t.Fatalf("HeadAttributedTo(HEAD-1) = %v, %v; want false", other, err)
+	}
+}
+
+// TestAReadOfACommitsPullsLeavesAPullRequestItAlreadyHoldsAsItWas reads the pull requests of an
+// earlier head of #9, which GitHub names merged. Dispatch already holds #9 merged at the same head,
+// judged complete by this build's rule, with its merge, and read after GitHub last updated it: the
+// read learns nothing of #9, so it neither reads #9's commits nor writes its row, whose read time
+// stays the one it had (the order of a check's pull request bases sorts by it). It still answers
+// the commit. The control is the same read where GitHub updated #9 after Dispatch read it: the read
+// attributes #9 again and stamps its row.
+func TestAReadOfACommitsPullsLeavesAPullRequestItAlreadyHoldsAsItWas(t *testing.T) {
+	t.Parallel()
+	const (
+		earlier = "9999999999999999999999999999999999999990"
+		head    = "9999999999999999999999999999999999999999"
+		merge   = "9999999999999999999999999999999999999998"
+	)
+	read := time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
+	mergedAt := time.Date(2026, time.February, 1, 0, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name      string
+		updatedAt time.Time
+		rewritten bool
+	}{
+		{"GitHub last updated the pull request before Dispatch read it", mergedAt, false},
+		{"control: GitHub updated the pull request after Dispatch read it", read.Add(time.Hour), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 9)
+			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+				Repo: "acme/widgets", Number: 9, HeadSHA: head, HeadRef: "topic", BaseRef: "main", State: "merged",
+				IssueKey: &issue, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
+				Title: issue + ": the work", URL: "https://github.com/acme/widgets/pull/9",
+				EventAt: &mergedAt, CheckedAt: &read, MergeCommitSHA: merge, MergedAt: &mergedAt,
+			}); err != nil {
+				t.Fatalf("store #9 merged, read by this build's rule: %v", err)
+			}
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{map[string]any{
+					"number": 9, "title": issue + ": the work", "body": "", "html_url": "https://github.com/acme/widgets/pull/9",
+					"state": "closed", "merged_at": mergedAt.Format(time.RFC3339), "merge_commit_sha": merge,
+					"updated_at": row.updatedAt.Format(time.RFC3339),
+					"head":       map[string]any{"ref": "topic", "sha": head, "repo": map[string]any{"full_name": "acme/widgets"}},
+					"base":       map[string]any{"ref": "main"},
+				}})
+			})
+			var commitPages atomic.Int64
+			fake.handle("GET /repos/acme/widgets/pulls/9/commits", func(w http.ResponseWriter, _ *http.Request) {
+				commitPages.Add(1)
+				mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "the work"}}})
+			})
+			now := read.Add(2 * time.Hour)
+			if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, fake.newTestClient(), nil, "acme/widgets", earlier, now); err != nil {
+				t.Fatalf("read through the earlier head's pull requests: %v", err)
+			}
+			stored := readHead(t, ctx, pool, "acme/widgets", 9)
+			if rewritten := stored.CheckedAt == nil || !stored.CheckedAt.Equal(read); rewritten != row.rewritten {
+				t.Errorf("#9's read time after the read is %v, want it rewritten %t (it was %s)", stored.CheckedAt, row.rewritten, read)
+			}
+			if read := commitPages.Load() > 0; read != row.rewritten {
+				t.Errorf("the read asked GitHub for #9's commits %d times, want them read %t", commitPages.Load(), row.rewritten)
+			}
+			freshness, err := ReadStoredCommitPulls(ctx, pool, "acme/widgets", earlier, now)
+			if err != nil || freshness != AnswerFresh {
+				t.Fatalf("the earlier head's answered read = %v, %v; want it fresh", freshness, err)
+			}
+		})
 	}
 }
 

@@ -515,11 +515,10 @@ func (r *Reconcile) readOwed(ctx context.Context, row owedReadRow, now time.Time
 // request GitHub named heads the commit, which no stored head did when the read was owed (the
 // results read owes the read of a commit no stored head names), or where no answered read was
 // stored before, since a first answer that names no pull request, or none headed at the commit,
-// turns the result's unknown into an answer; answerSame otherwise. A head row written again counts
-// among the rows written, so that count says nothing of a change; a head write that moved an
-// attribution appended its own event.
+// turns the result's unknown into an answer; answerSame otherwise. How many pull requests GitHub
+// named says nothing of a change; a head write that moved an attribution appended its own event.
 func (r *Reconcile) readOwedCommitPulls(ctx context.Context, key owedReadKey, now time.Time) (owedAnswer, error) {
-	written, atHead, err := r.attributor.readThroughCommitPulls(ctx, r.clock, r.pool, r.github, r.events, key.repo, key.sha, now)
+	named, atHead, err := r.attributor.readThroughCommitPulls(ctx, r.clock, r.pool, r.github, r.events, key.repo, key.sha, now)
 	if err != nil {
 		if cannotSeeRepository(err) {
 			return nil, nil
@@ -531,7 +530,7 @@ func (r *Reconcile) readOwedCommitPulls(ctx context.Context, key owedReadKey, no
 		if err != nil {
 			return answerNone, err
 		}
-		if err := recordCommitPullRead(ctx, tx, key.repo, key.sha, commitPullReadStands(now, written, atHead)); err != nil {
+		if err := recordCommitPullRead(ctx, tx, key.repo, key.sha, commitPullReadStands(now, named, atHead)); err != nil {
 			return answerNone, err
 		}
 		return standingAnswer(atHead || before == AnswerMissing), nil
@@ -541,8 +540,8 @@ func (r *Reconcile) readOwedCommitPulls(ctx context.Context, key owedReadKey, no
 // commitPullReadStands is until when an answered read of a commit's pull requests made at now
 // stands: for CommitPullSettledFor where GitHub named pull requests and none of them heads the
 // commit, and for CommitPullReadStaleAfter otherwise.
-func commitPullReadStands(now time.Time, written int, atHead bool) time.Time {
-	if written > 0 && !atHead {
+func commitPullReadStands(now time.Time, named int, atHead bool) time.Time {
+	if named > 0 && !atHead {
 		return now.Add(CommitPullSettledFor)
 	}
 	return now.Add(CommitPullReadStaleAfter)

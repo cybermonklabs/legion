@@ -1853,8 +1853,8 @@ func RepositoryUnreadable(err error) bool {
 // (`GET /repos/{o}/{r}/commits/{sha}/pulls`) and writes each one's head row, so a result
 // recorded at the head of a pull request no event has reached Dispatch for stands at it at once.
 // It is its two halves in turn: readCommitPulls asks GitHub and answers the rows, and
-// storeCommitPulls writes them. It answers how many rows it wrote and whether any pull request
-// it saw has sha as its head (atHead). A repository the App cannot read writes nothing and comes
+// storeCommitPulls writes them. It answers how many pull requests GitHub named and whether any of
+// them has sha as its head (atHead). A repository the App cannot read writes nothing and comes
 // back as the App's own error, which the result write logs at Info and carries on from
 // (api/results.go's readThroughPullRequests) and the delivery reconcile reads as an answer
 // (readOwedCommitPulls): the answer about that result stands as its stored rows leave it.
@@ -1878,7 +1878,8 @@ func RepositoryUnreadable(err error) bool {
 // CommitPullReadStaleAfter (readOwedCommitPulls), and a results read owes no read of the commit
 // while it stands (ReadStoredCommitPulls). The rows written say nothing of it on their own: the
 // row of a pull request whose head has moved on is written at the head it has now, not at the
-// commit that was asked about.
+// commit that was asked about, and a pull request Dispatch already holds is not written at all
+// (readCommitPulls).
 //
 // An attribution that fails part-way leaves the rows attributed before it written, as it always
 // has, and answers its error. A write that fails stops the store and answers its error; by then
@@ -1892,12 +1893,12 @@ func RepositoryUnreadable(err error) bool {
 func (a *Attributor) ReadThroughCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull, sha string, now time.Time,
-) (written int, atHead bool, err error) {
-	written, atHead, err = a.readThroughCommitPulls(ctx, clock.Real(), pool, client, broker, repoFull, sha, now)
+) (named int, atHead bool, err error) {
+	named, atHead, err = a.readThroughCommitPulls(ctx, clock.Real(), pool, client, broker, repoFull, sha, now)
 	if err != nil {
-		return written, atHead, err
+		return named, atHead, err
 	}
-	return written, atHead, recordCommitPullRead(ctx, pool, repoFull, sha, commitPullReadStands(now, written, atHead))
+	return named, atHead, recordCommitPullRead(ctx, pool, repoFull, sha, commitPullReadStands(now, named, atHead))
 }
 
 // readThroughCommitPulls is ReadThroughCommitPulls whose reads wait between their tries on waits,
@@ -1906,20 +1907,22 @@ func (a *Attributor) ReadThroughCommitPulls(
 func (a *Attributor) readThroughCommitPulls(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull, sha string, now time.Time,
-) (written int, atHead bool, err error) {
+) (named int, atHead bool, err error) {
 	pulls, readErr := a.readCommitPulls(ctx, waits, pool, client, repoFull, sha, now)
-	written, err = storeCommitPulls(ctx, pool, broker, pulls)
+	_, err = storeCommitPulls(ctx, pool, broker, pulls)
 	if err == nil {
 		err = readErr
 	}
-	return written, pulls.AtHead, err
+	return pulls.Named, pulls.AtHead, err
 }
 
-// commitPulls is what one read of GitHub found for one commit (Attributor.readCommitPulls): the
-// head row each pull request GitHub named would be written as, in the order GitHub named them,
-// and whether any of them has the commit as its head (AtHead). storeCommitPulls writes it.
+// commitPulls is what one read of GitHub found for one commit (Attributor.readCommitPulls): how
+// many pull requests GitHub named (Named), the head row each one Dispatch does not already hold
+// as GitHub names it would be written as, in the order GitHub named them, and whether any of them
+// has the commit as its head (AtHead). storeCommitPulls writes it.
 type commitPulls struct {
 	Heads  []PullRequestHead
+	Named  int
 	AtHead bool
 }
 
@@ -1938,6 +1941,12 @@ type commitPulls struct {
 // (UpsertPullRequestHead), so the reconcile reads it again, a merged row included, rather than
 // this read-through standing as the last word. A complete row is stamped read at now.
 //
+// A pull request Dispatch already holds as GitHub names it (heldHead.answers) is neither
+// attributed nor written: the read learns nothing of it, so it asks GitHub for none of its commits
+// and leaves its read time as it was, which the order of a check's pull request bases sorts by
+// (headsAttributedQuery). An owed read of an earlier head of a pull request, or one the stored
+// answer of a commit staled into, names pull requests Dispatch read long since.
+//
 // repoFull comes from outside — the repository the check's issue resolves to — and every row is
 // keyed under it as it is given. Its reads wait between their tries on waits, the caller's clock
 // (readGitHubPage): the real clock for the result write (ReadThroughCommitPulls), and the
@@ -1954,10 +1963,17 @@ func (a *Attributor) readCommitPulls(
 	if err != nil {
 		return commitPulls{}, err
 	}
-	var pulls commitPulls
+	held, err := heldHeads(ctx, pool, repoFull, payloads)
+	if err != nil {
+		return commitPulls{}, err
+	}
+	pulls := commitPulls{Named: len(payloads)}
 	for _, payload := range payloads {
 		if payload.Head.SHA == sha {
 			pulls.AtHead = true
+		}
+		if stored, found := held[payload.Number]; found && stored.answers(payload) {
+			continue
 		}
 		attributed, err := a.attributePayload(ctx, waits, pool, client, token, repoFull, payload)
 		if err != nil {
@@ -1973,6 +1989,62 @@ func (a *Attributor) readCommitPulls(
 		pulls.Heads = append(pulls.Heads, head)
 	}
 	return pulls, nil
+}
+
+// heldHead is what Dispatch holds of one pull request whose stored head is a head a read of a
+// commit's pull requests names (heldHeads).
+type heldHead struct {
+	headSHA, state, mergeCommit string
+	complete                    bool
+	rule                        int
+	checkedAt, mergedAt         *time.Time
+}
+
+// answers is whether the stored row already holds what GitHub's payload says of the pull request:
+// the same head and state, an attribution this build's rule judged complete, the merge commit and
+// time of a merged one, and a read made no earlier than GitHub last updated it.
+func (h heldHead) answers(payload pullRequestPayload) bool {
+	merged := payload.Merged || payload.MergedAt != nil
+	return h.headSHA == payload.Head.SHA && h.state == PullRequestHeadState(payload.State, merged) &&
+		h.complete && h.rule >= AttributionRuleVersion && h.checkedAt != nil &&
+		(payload.UpdatedAt == nil || !payload.UpdatedAt.After(*h.checkedAt)) &&
+		(!merged || (h.mergeCommit != "" && h.mergedAt != nil))
+}
+
+// heldHeads is the stored row of each pull request of repoFull, compared without case, whose head
+// is the head of one of payloads, by number.
+func heldHeads(ctx context.Context, q store.Queryer, repoFull string, payloads []pullRequestPayload) (map[int]heldHead, error) {
+	if len(payloads) == 0 {
+		return nil, nil
+	}
+	heads := make([]string, 0, len(payloads))
+	for _, payload := range payloads {
+		heads = append(heads, payload.Head.SHA)
+	}
+	rows, err := q.Query(ctx, `
+		select number, head_sha, state, attribution_complete, attribution_rule, checked_at,
+			coalesce(merge_commit_sha, ''), merged_at
+		from pull_request_heads
+		where lower(repo) = lower($1) and head_sha = any($2::text[])
+	`, repoFull, heads)
+	if err != nil {
+		return nil, fmt.Errorf("read the stored pull requests of %s a commit's read names: %w", repoFull, err)
+	}
+	defer rows.Close()
+	held := map[int]heldHead{}
+	for rows.Next() {
+		var number int
+		var head heldHead
+		if err := rows.Scan(&number, &head.headSHA, &head.state, &head.complete, &head.rule, &head.checkedAt,
+			&head.mergeCommit, &head.mergedAt); err != nil {
+			return nil, fmt.Errorf("read the stored pull requests of %s a commit's read names: %w", repoFull, err)
+		}
+		held[number] = head
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the stored pull requests of %s a commit's read names: %w", repoFull, err)
+	}
+	return held, nil
 }
 
 // storeCommitPulls is the store half of readThroughCommitPulls: it writes each head row pulls
