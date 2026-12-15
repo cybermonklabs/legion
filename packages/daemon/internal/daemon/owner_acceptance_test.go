@@ -694,7 +694,7 @@ const generationBoundsMigration = 20261215102522
 // one issue at accepting on the default steps and another at retro, each with its open run that
 // an earlier release started with no agent. It boots on this release (Store.Migrate applies the
 // told migration, the step runs' migration, 20261207052831, which names each run's claim, and
-// 20261210084214 after it), and each issue goes on: the silent pass queues the accepting issue's owner-step;
+// 20261210084214 and 20261215102522 after it), and each issue goes on: the silent pass queues the accepting issue's owner-step;
 // the test then marks it told on the new columns, as the outbox does at a publish
 // (record.Store.MarkOwnerStepTold), and the root architect's sign_off takes the accepting issue to its retro;
 // the other issue's implementer moves it back to implementing, a new start that resets the told columns.
