@@ -1983,6 +1983,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   roots waiting on a person: 1, 0 answered and standing in the admission line — WIDGETS-9 waits on ask 7f3c2a10, unanswered
   open production checks: 1; the oldest, WIDGETS-12 #42 at 4b7d2a1, worked by the tester, look 1 woken by merge at 2026-10-03T10:15:02Z, next look 2026-10-17T10:15:02Z
   merge waits: 2; the oldest head, WIDGETS-11 #38, head 9c1f0be, GitHub said blocked, read 2026-10-03T10:40:11Z
+  merge wait: WIDGETS-12 #41, head 2e5c8a0, no read recorded for this head
   open update rounds: none
   agents in a tool call: 1 — WIDGETS-12 tester "bash toolu_01F3 since 2026-10-03T10:41:07Z"
   pending Dispatch status writes: none
@@ -2197,7 +2198,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   The `merge waits` line counts the review rounds whose approved head waits on GitHub's merge
   state and names the oldest head: its issue, the pull request the wait is on (`<repo>#<number>`
   when it is in another repository than the issue's own pull request), the head, and what the record holds
-  of the daemon's last read of that head (`merge waits: none` when no round waits). The part after
+  of the daemon's last read of that head (`merge waits: none` when no round waits). Each further wait
+  prints its own `merge wait:` line below, with the same fields, ordered by head age, then issue, then task. The part after
   the head reads one of four ways, each saying what the record holds; only a reading with a state
   on record says `GitHub said`. `GitHub said blocked, read 2026-10-19T09:00:00Z` is the state GitHub
   gave for this head and the moment of the daemon's read that gave it. `GitHub said blocked, read

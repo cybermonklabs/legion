@@ -172,7 +172,9 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   A part is a `plan_task` whose `parent` names a task with `owner`.
   That `owner` names the sub-owner's role, which writes the task's parts.
   A part can define its own `steps`, unlike an `Element`, which Legion does not execute.
-  `register_plan` currently refuses `owner` and parts through `plan.Supported`, so the daemon starts no sub-owner (`internal/api/plan.go`, `internal/plan/validate.go`).
+  `register_plan` accepts `owner` and parts through `plan.Supported`, authorizing the sub-owner registration against the current issue, generation, task, claim and owner-run before it writes (`internal/api/plan.go`, `internal/plan/validate.go`).
+  The daemon starts the sub-owner in the task's declared `owner` role; it writes and registers the task's parts and reports through `handoff_complete`.
+  The parts join on an owner-join fenced by the owner-run id, the clean joined head and the required attestation heads, and the owner task merges on its own pull request (`internal/daemon/outbox_owner_join.go`, `internal/workflow/sub_owner.go`).
 
 - The daemon learns check conclusions from CI settlements delivered through Envoy.
   Its own GitHub head read counts checks still running (`internal/daemon/merge_state_query.go`, `graphQLPull.headChecks`).
