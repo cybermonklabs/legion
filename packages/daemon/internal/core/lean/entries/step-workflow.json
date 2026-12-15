@@ -401,6 +401,26 @@
       "test": "TestLean_settle_moves_rule_coverage"
     },
     {
+      "name": "Workflow.SettleAttest.settle_chain",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_SettleAttest_settle_chain"
+    },
+    {
+      "name": "Workflow.SettleAttest.chain_left",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_SettleAttest_chain_left"
+    },
+    {
+      "name": "Workflow.SettleAttest.gateOpensAt_iff",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_SettleAttest_gateOpensAt_iff"
+    },
+    {
+      "name": "Workflow.SettleAttest.moveOn_other",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_SettleAttest_moveOn_other"
+    },
+    {
       "name": "Workflow.SettlePasses.identity_does_not_settle",
       "module": "Cores.Workflow.SettlePasses",
       "test": "TestLean_SettlePasses_identity_does_not_settle"
