@@ -14,6 +14,7 @@ import {
 import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { plannerMention, plannerSession, reviewerSession, setLiveSessions } from "./agents";
 import {
   answerAsk,
   baseUrl,
@@ -139,6 +140,12 @@ import { signIn } from "./users";
  * lists in its Pending changes, whose Retry sends it with no If-Match and is refused 400, and
  * this tree's page reloaded after that sends it held to that ETag again. That row runs only where
  * the previous build's page keeps a kept request's headers.
+ *
+ * The mention row sends, from a page of A against B's server, a comment that names a live session
+ * and a role its live holder holds. A page of A reads the parties' states before it sends
+ * (`GET /api/v1/agents/states`); a B from before that route answers it no route on every attempt,
+ * and the page then reads the same rows from the full list (`GET /api/v1/agents`), which every
+ * build serves. B stores the comment with both mentions, each in the mode its party advertises.
  *
  * Each seed call names the process it runs on (`process` in e2e/api.ts, which pins its sign-in
  * there too), so the build that wrote a row and the build that reads it back are both known.
@@ -1763,6 +1770,51 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
     await expect(field).not.toBeEditable();
     await expect(card.getByRole("button", { name: "Use my edit" })).toBeVisible();
     await expect(card.getByRole("button", { name: "Discard my edit" })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// The mention row: a page of A against B's server sends a comment that names a session and a role,
+// each party live and advertising Aside, and B stores it with both mentions in Aside. A B from
+// before `GET /api/v1/agents/states` answers that read no route on every attempt, as it answers
+// every path under /api/v1 it does not serve; the page then reads the same rows from the full
+// list (`listAgentStates` in web/src/api/client.ts), which every build serves. Against a B that
+// serves the route, the send reads it.
+// SLOW(>=2s): a Conversation page load, and a send that waits for its parties' states, which a B
+// without the states route answers only after the rolling-release waits (1, 2 and 4 s, jittered).
+test(`a page of ${builds.a} sends a comment naming a session and a role against the server of ${builds.b}`, async ({
+  browser,
+}) => {
+  await setLiveSessions([plannerSession, reviewerSession]);
+  const on = { process: "b" } as const;
+  await createProject({ key: "XM", name: "Cross build mentions" }, on);
+  const issue = await createIssue({ project: "XM", title: "Name a party" }, on);
+  // The role the reviewer session holds (`reviewerSession` in e2e/agents.ts).
+  const role = "reviewer";
+  const body = `Over to ${plannerMention} and [@${role}](dispatch://role/${role}).`;
+  const context = await splitContext(browser, "a", "b");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const composer = page.getByRole("form", { name: "Comment composer" });
+    const field = composer.getByRole("textbox", { name: "Comment" });
+    await field.fill(body);
+    await field.press("Control+Enter");
+    await expect
+      .poll(
+        async () => {
+          const comments = await listComments(issue.key, undefined, on);
+          const sent = comments.find((comment) => comment.body === body);
+          const mentions = (sent?.mentions ?? []).map(
+            ({ delivery, target }) => `${target} ${delivery}`
+          );
+          return mentions.sort();
+        },
+        { message: `${builds.b} stores the comment with both mentions`, timeout: bodyReadMs }
+      )
+      .toEqual([`role:${role} aside`, `session:${plannerSession.session_id} aside`]);
+    await expect(composer.getByText("Couldn't send")).toHaveCount(0);
   } finally {
     await context.close();
   }
