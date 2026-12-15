@@ -4392,6 +4392,15 @@ for form in historical wrong-symbol; do
     esac
 done
 
+dir="$(fresh citation-missing-commit)"
+claims_copy="$dir/repo/docs/research/internet-of-cognition/claims.jsonl"
+missing_commit=0123456789abcdef0123456789abcdef01234567
+jq -c --arg c "$missing_commit" 'if .id == "f-our-1" then .evidence.commit = $c else . end' \
+    "$claims_copy" >"$dir/claims.jsonl" && mv "$dir/claims.jsonl" "$claims_copy" || exit 1
+out="$(fixture_run "$dir" --citations)"
+ending_result "a citation whose commit is absent cannot run" 2 \
+    "^check\\.sh cannot run --citations: commit $missing_commit of row f-our-1 is not in this clone" "$out"
+
 
 dir="$(fresh citation-file-two-paths)"
 claims_copy="$dir/repo/docs/research/internet-of-cognition/claims.jsonl"

@@ -1033,6 +1033,7 @@ citations|tool|jq|reads claims.jsonl and sources.json|apt-get install jq
 citations|tool|python3|runs citations.py, the one extraction rule|apt-get install python3
 citations|tool|curl|reads each published page's live address|apt-get install curl
 citations|tool|dispatch|resolves each dispatch:// reference and reads the judgement|the dispatch command of a Legion pod, /opt/legion/pi-envoy/bin/dispatch on its PATH
+citations|history|IOC_HISTORY_REF|the research pull request's commits, which our-code citations may name and the default branch holds as one squash|git fetch origin refs/pull/3771/head:refs/remotes/origin/pr-3771, then export IOC_HISTORY_REF=refs/remotes/origin/pr-3771
 citations|clone|IOC_CLONES|the mode clones each repository a project-code row cites under it|export IOC_CLONES=<a directory this user can write>, or leave it unset for $TMPDIR/ioc-clones
 citations|tool|timeout|ends the mode, and each child of it the mode bounds, at its bound, in a process group of its own|apt-get install coreutils
 landed|tool|git|reads the commits of this pull request, fetches the commit of each step merged in another pull request from our repository, and runs the committed proof of each landed step, git show of the files at that commit|apt-get install git
@@ -7021,11 +7022,20 @@ PY
 mode_citations() {
     local commit bad_ours=0 bad_theirs=0 bad_published=0 bad_dispatch=0 bad_kinds=0 row id file symbol repo rcommit
     claims_judge citation-kinds || bad_kinds=1
+    commit="$(our_commit)"
+    claims >"$RUN_SCRATCH/citation-rows"
+    while IFS= read -r row; do
+        id="$(printf '%s' "$row" | jq -r '.id')"
+        rcommit="$(printf '%s' "$row" | jq -r '.evidence.commit // ""')"
+        [ -n "$rcommit" ] || rcommit="$commit"
+        if ! git -C "$ROOT" cat-file -e "$rcommit^{commit}" 2>/dev/null; then
+            cannot_run prerequisite " --citations: commit $rcommit of row $id is not in this clone; provided by: git fetch origin refs/pull/3771/head:refs/remotes/origin/pr-3771"
+        fi
+    done < <(jq -c 'select(.kind == "our-code")' "$RUN_SCRATCH/citation-rows")
     # The flattened text of each committed copy, read once: eight rows cite one page of
     # 400 KB, and reading it per row is the cost of the mode.
     local flat_dir="$RUN_SCRATCH/citations"
     mkdir -p "$flat_dir"
-    commit="$(our_commit)"
     while IFS= read -r repo; do
         [ -n "$repo" ] && { clone_fetch "$repo" || true; }
     done < <(claims | jq -r 'select(.kind=="project-code") | .evidence.repo // empty' | sort -u)
@@ -7042,7 +7052,6 @@ mode_citations() {
         refs_read=0
     fi
     judgement_load
-    claims >"$RUN_SCRATCH/citation-rows"
     while IFS= read -r row; do
         id="$(printf '%s' "$row" | jq -r '.id')"
         case "$(printf '%s' "$row" | jq -r '.kind')" in
