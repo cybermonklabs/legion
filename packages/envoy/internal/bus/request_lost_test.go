@@ -1267,8 +1267,8 @@ func interruptedFlushCases(t *testing.T, core bool) {
 				}
 			default:
 				if !errors.Is(err, ErrRequestLostWithConnection) || RequestUnsent(err) ||
-					!errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, ErrReconnecting) {
-					t.Fatalf("interrupted flush = %v; want ErrRequestLostWithConnection, sent, retaining nats.ErrConnectionClosed", err)
+					errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, ErrReconnecting) {
+					t.Fatalf("interrupted flush = %v; want ErrRequestLostWithConnection, sent, and not nats.ErrConnectionClosed, which a caller reads as lasting", err)
 				}
 			}
 			if got := relay.sends.Load(); got != 1 {
