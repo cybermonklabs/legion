@@ -18,9 +18,10 @@ import (
 
 // listStatements records, on a traced pool, each statement sent on a context that carries
 // countedRead: its SQL, and for a read of what replies name (refs.ReplyBlocksWithin) how many
-// replies it names, for a read of the blocks themselves how many blocks, and for a read of marked
-// comments by id (readOwnerCommentsAmong) how many ids. afterRead, where a test sets it, runs once
-// each such statement has been read to its end, before the next is sent.
+// replies it names, for a read of the blocks themselves how many blocks by node, or the item whose
+// blocks it reads by key, and for a read of marked comments by id (readOwnerCommentsAmong) how many
+// ids. afterRead, where a test sets it, runs once each such statement has been read to its end,
+// before the next is sent.
 type listStatements struct {
 	mu        sync.Mutex
 	sent      []listStatement
@@ -31,6 +32,7 @@ type listStatement struct {
 	sql                    string
 	replies, blocks, among int
 	nodes                  []string
+	item                   string
 }
 
 type listStatementKey struct{}
@@ -47,6 +49,9 @@ func (l *listStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data 
 	case strings.Contains(data.SQL, "b.node_id = any($1::text[])") && len(data.Args) > 0:
 		statement.nodes, _ = data.Args[0].([]string)
 		statement.blocks = len(statement.nodes)
+	case strings.Contains(data.SQL, "where post.id = $2::uuid") && len(data.Args) > 1:
+		statement.item, _ = data.Args[1].(string)
+		statement.blocks = 1
 	case strings.Contains(data.SQL, "id = any($3::uuid[])") && len(data.Args) > 2:
 		ids, _ := data.Args[2].([]string)
 		statement.among = len(ids)
@@ -176,7 +181,7 @@ func TestAKeptCommentListsUpdateReadsOneSliceInItsSnapshotAndTheRestAfterIt(t *t
 	for _, statement := range inside {
 		among += statement.among
 	}
-	nodes := map[string]int{}
+	nodes, keyed := map[string]int{}, map[string]int{}
 	for _, statement := range after {
 		if statement.replies > 2 || statement.among > 1 {
 			t.Fatalf("a statement after the snapshot read what %d replies name and %d marked comments, want at most 2 and 1:\n%s",
@@ -188,10 +193,13 @@ func TestAKeptCommentListsUpdateReadsOneSliceInItsSnapshotAndTheRestAfterIt(t *t
 		for _, node := range statement.nodes {
 			nodes[node]++
 		}
+		if statement.item != "" {
+			keyed[statement.item]++
+		}
 	}
-	if replyReads != 6 || among != 3 || len(nodes) != 3 || blockReads != 1 {
-		t.Fatalf("the update read what %d replies name, %d blocks in %d statements and %d marked comments, want 6, 3 in 1 and 3:\n%s",
-			replyReads, len(nodes), blockReads, among, listStatementLines(sent))
+	if replyReads != 6 || among != 3 || blockReads != 1 || (len(nodes) != 3 && keyed[parent] != 1) {
+		t.Fatalf("the update read what %d replies name, %d blocks by node and the parent's by its key %d times in %d statements, and %d marked comments, want 6, the parent's 3 in 1 and 3:\n%s",
+			replyReads, len(nodes), keyed[parent], blockReads, among, listStatementLines(sent))
 	}
 	for node, reads := range nodes {
 		if reads != 1 {
