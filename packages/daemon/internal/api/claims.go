@@ -431,7 +431,11 @@ func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req c
 	return "", nil, false
 }
 
-// claimByBootToken checks that the token belongs to the current supervised launch.
+// claimByBootToken holds a launch to the same rules as the shim's hello (stream.Listener.hello):
+// a token of a replaced launch and a request for another generation are refused. Otherwise a
+// pane left running after replacement could add its provider refusals to the current claim's run
+// and fail it. The visibility route uses the same check so a stale pane cannot read through the
+// newer launch.
 func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation uint64, operation string) (claim.Token, *supervise.Machine, bool) {
 	launch, known, err := s.bootTokens.Resolve(r.Context(), caller.BootToken)
 	if err != nil {
