@@ -1343,11 +1343,13 @@ go_test(
 )
 
 # The skill-scenario rig runs this executable with its own -test.run selection.
+# The rig runs it directly, not under `bazel test`, so no inherited test env reaches it: env = {}.
 go_test_part(
     name = "rig_binary",
     of = "daemon_test",
     args = [],
     data = [],
+    env = {},
     gotags = ["e2e"],
     services = [],
     tags = ["manual"],
