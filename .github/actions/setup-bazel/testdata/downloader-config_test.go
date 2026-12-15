@@ -24,8 +24,9 @@ import (
 
 // The repository's pinned Bazel fetches modules of a fixture registry with the ~/.bazelrc and the
 // downloader config that home-rc.sh writes, in a fixture repository's checkout and in a detached
-// worktree of its older commit, as `bazel-shards plan` hashes the base. Each case has a repository
-// cache and an output base of its own, so every byte is downloaded in that case.
+// worktree of its older commit, as .github/scripts/ci-targets/impacted.sh hashes the base. Each
+// case has a repository cache and an output base of its own, so every byte is downloaded in that
+// case.
 //
 // The registry names each archive by an http URL, so Bazel sends that URL, and each rewrite of it,
 // to the stand-in proxy that http_proxy names (Bazel's ProxyHelper), which plays mirror.bazel.build
@@ -314,7 +315,7 @@ func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 	f.proxy = server.URL
 
 	// The fixture repository: an older commit with no downloader config of its own, as the real
-	// base has none, and a newer one; the base is checked out as impactedTargets checks it out.
+	// base has none, and a newer one; the base is checked out as impacted.sh checks it out.
 	head := filepath.Join(work, "repository")
 	write(t, filepath.Join(head, ".bazelversion"), version+"\n")
 	write(t, filepath.Join(head, "BUILD.bazel"), "")

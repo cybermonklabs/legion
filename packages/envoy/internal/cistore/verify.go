@@ -208,7 +208,7 @@ func verifyBackoffAfter(stops int) time.Duration {
 // asks for, the generation and ID of the claim it was written for. Only the surviving claim with
 // that same nonempty ID and generation waits on it rather than writing another (ask). Kind names
 // it, so a value read alone says what it is; an earlier listener decodes it as a record stored
-// under another key than its own, and keeps none of it (decodeState).
+// under another key than its own, and keeps none of it (DecodeState).
 type verifyRequest struct {
 	Kind       string `json:"kind"`
 	Owner      string `json:"owner"`

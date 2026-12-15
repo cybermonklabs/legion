@@ -17,8 +17,9 @@ package api
 // a role its claim's, the controller its registration's. A plugin before this entry sends none and
 // is refused at once rather than warned first, since what the refusal closes is a read of a private
 // project's state; such a role can still push and answer an update round, since the plugin's
-// `ready_for_update` reads neither. This entry's number makes that plugin stale, so the stale-plugin
-// lane relaunches an Oh My Pi role onto the daemon's own plugin. No relaunch reaches a Claude Code
+// `ready_for_update` reads no state and sends its answer when its record read is refused, leaving
+// out only the branch head. This entry's number makes that plugin stale, so the stale-plugin lane
+// relaunches an Oh My Pi role onto the daemon's own plugin. No relaunch reaches a Claude Code
 // role's plugin, the claude-envoy of the worker image its pod was made from, so this entry raises
 // the floor to itself (DaemonAPIFloor, version.go's floor rule): every issue pod made before it
 // records a contract below the floor, or none, so the drift read gives it the floor kind, which

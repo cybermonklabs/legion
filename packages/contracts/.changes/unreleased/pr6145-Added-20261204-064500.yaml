@@ -1,0 +1,5 @@
+kind: Added
+body: Record daemon contract entry `20261204065549` (task-join-failed). The daemon tells a task's architect, in a notice of the kind `task-join-failed`, that the join of the task's needs cannot end because GitHub has no branch of a need. Daemon HTTP answer shapes are unchanged.
+time: 2026-12-04T06:45:00Z
+custom:
+    Issue: pr6145

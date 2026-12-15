@@ -129,7 +129,7 @@ real_timeout=$(type -P timeout) ||
     exit 1; }
 
 # The control's tracer, refused by name where there is none, in the shape of the guards above.
-# GitHub's ubuntu-24.04-arm image, on which ci.yaml's test job runs this file, carries strace:
+# GitHub's ubuntu-24.04-arm image, on which a test-arm64 leg of ci.yaml runs this file, has strace:
 # that job's log read on 2026-11-21 (image version 20261116.188.1) holds `strace is already the
 # newest version (6.8-0ubuntu2)`. So no step installs it, and an image without it fails here.
 real_strace=$(type -P strace) ||
