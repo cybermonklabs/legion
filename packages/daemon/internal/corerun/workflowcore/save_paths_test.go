@@ -1,7 +1,9 @@
 package workflowcore_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -150,6 +152,55 @@ func TestAHoldForChildrenOutOfAnAttestationWaitIsSavesToWrite(t *testing.T) {
 			}
 			if n := r.count(`select count(*) from plan_tasks where issue = $1 and state = 'held' and hold_reason = 'children' and step_wait = ''`, issueKey); n != 1 {
 				t.Errorf("tasks held for their children with no wait = %d, want 1", n)
+			}
+		})
+	}
+}
+
+// A move into the owner's step on the reviewer's own approval, which no carrier enters (writeMove),
+// carries the reviewer's row as its report, as the engine's settle did (its transition on the
+// reviewer's row): the move names the reviewer's trigger, review_approved. The control is the same
+// row approved by a person, whose work does not stand: the move's report is the latest completed
+// row, the tester's, and it names tester_passed.
+//
+// The fault it catches is a lastReport that reads only completed rows, under which the first case
+// carries the tester's row and names tester_passed.
+func TestAMoveIntoTheOwnersStepOnTheReviewersOwnApprovalReportsTheReviewersRow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		person  bool
+		trigger string
+	}{
+		{"the reviewer's own approval", false, "review_approved"},
+		{"control: a person's approval", true, "tester_passed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, phase.Reviewing, nil)
+			var logged bytes.Buffer
+			r.log = slog.New(slog.NewTextHandler(&logged, nil))
+			r.completed(record.PhaseRow{Role: claim.RoleTester, Claim: "legion-legion-legion-208-tester", StepPlace: 3, HandoffCommit: "c3",
+				Verdict: workflow.VerdictPass, Summary: "the tests pass", HandoffRecord: "rec-test", HandoffVersion: 1, HandoffSession: "ses-tester"})
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, StepTask: "default", Role: claim.RoleReviewer,
+					Claim: "legion-legion-legion-208-reviewer", StepPlace: 4,
+					Decision: &record.ReviewDecision{State: workflow.DecisionApproved, Head: "c3", Person: tc.person}})
+			})
+			task := r.load(workflow.NewRestart(0)).Tasks[0]
+			accepting := int64(slicesIndexPhase(task.Line, workflow.Accepting) + 1)
+			if accepting != task.At+1 {
+				t.Fatalf("the default line %+v holds accepting at place %d, want it right after the review at %d", task.Line, accepting, task.At)
+			}
+			r.carry("into-accepting", func(s *workflow.State) { s.Tasks[0].At = accepting })
+			var moved []string
+			for _, line := range strings.Split(logged.String(), "\n") {
+				if strings.Contains(line, `msg="workflow: phase changed"`) && strings.Contains(line, " to=accepting ") {
+					moved = append(moved, line)
+				}
+			}
+			if len(moved) != 1 || !strings.Contains(moved[0], " trigger="+tc.trigger+" ") {
+				t.Fatalf("the moves into accepting logged %q, want one naming trigger=%s", moved, tc.trigger)
 			}
 		})
 	}

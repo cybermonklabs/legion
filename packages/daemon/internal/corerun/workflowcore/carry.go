@@ -681,7 +681,7 @@ func deferredMove(ctx context.Context, task string) bool {
 // writeMove writes m, a move no carrier entered. A move into a running step is still the engine's
 // own move (Engine.EnterStep, owing no effect), as the move into the owner's step, which owes no
 // worker task, is: the waits it ends, the step's start, the news and the merge forward. Its report
-// is the task's latest completed row (lastReport). A release no start carrier made, as of a retro
+// is the report of the step the move left (lastReport). A release no start carrier made, as of a retro
 // its owner does, is the rest of that release owing no effect (Engine.ReleaseHeldStep). Any other
 // move is written as Save writes one: the task's place and state, and the issue where its tasks put
 // it.
@@ -694,7 +694,7 @@ func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
 		return c.flow.ReleaseHeldStep(ctx, tx, issue, m.line.task.Task, record.ObligationRef{}, 0)
 	}
 	if m.state == workflow.TaskRunning {
-		report, err := c.lastReport(ctx, tx, issue.Key, m.line)
+		report, err := c.lastReport(ctx, tx, issue.Key, m.line, m.from)
 		if err != nil {
 			return err
 		}
@@ -706,16 +706,27 @@ func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
 	return c.flow.PutTaskStanding(ctx, tx, issue, m.line.task.Task)
 }
 
-// lastReport is the completed phases row of l's task whose completion is the latest, the zero row
-// for none.
-func (c Core) lastReport(ctx context.Context, tx pgx.Tx, issue string, l line) (record.PhaseRow, error) {
+// lastReport is the report of the step at the core's place from, the one a move from there left,
+// on l's task: that step's row where it is the reviewer's own approval (ownApproval), the row whose
+// work stands before the reviewer completes, as handoffOf reads a report; else the completed phases
+// row of l's task whose completion is the latest, the zero row for none. An approval holds no
+// moment of its completion to order it by, so only the step the move left reads one: an approval an
+// earlier step's row still holds is no report of a later step's move.
+func (c Core) lastReport(ctx context.Context, tx pgx.Tx, issue string, l line, from int64) (record.PhaseRow, error) {
 	rows, err := c.store.Phases(ctx, tx, issue)
 	if err != nil {
 		return record.PhaseRow{}, err
 	}
 	var last record.PhaseRow
 	for _, row := range rows {
-		if row.StepTask == l.task.Task && row.CompletedAt.After(last.CompletedAt) && (row.Completed() || !row.CompletedAt.IsZero()) {
+		if row.StepTask != l.task.Task {
+			continue
+		}
+		completed := row.Completed() || !row.CompletedAt.IsZero()
+		if !completed && ownApproval(row) && from >= 1 && l.rowPlace(row) == from {
+			return row, nil
+		}
+		if completed && row.CompletedAt.After(last.CompletedAt) {
 			last = row
 		}
 	}
