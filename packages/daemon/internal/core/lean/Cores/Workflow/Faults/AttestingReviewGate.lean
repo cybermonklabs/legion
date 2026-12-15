@@ -27,7 +27,7 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   intro h
   obtain ⟨hv, hnl, hp, hg, he, ht⟩ := adjacent
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h25, _⟩ :=
-    h reviewPlan 200 reviewer
+    h reviewPlan 200 reviewer (by decide +kernel)
   obtain ⟨pre, _, _, _, _, _, _, _, _, m, hm, hk⟩ := h25 hv rfl hnl hp hg
   rw [he] at hm
   have hm0 : m = [] := (List.append_eq_nil_iff.mp hm.symm).2

@@ -40,7 +40,7 @@ theorem refusal_changes_a_later_report :
 with the state as it was but for the allocator, and `poisonReceipt` leaves a receipt behind. -/
 theorem refutes : ¬ ValidReportAdvances poisonReceipt := by
   intro h
-  have hc := (h verifying 200 refusedMerger).2.2.2.2.1 (by decide) (by decide)
+  have hc := (h verifying 200 refusedMerger (by decide +kernel)).2.2.2.2.1 (by decide) (by decide)
   exact absurd (congrArg State.receipts hc.1) (by decide +kernel)
 
 /--

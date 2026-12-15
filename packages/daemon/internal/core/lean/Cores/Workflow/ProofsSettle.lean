@@ -234,6 +234,11 @@ theorem frame_set (a : Stepping) (j : Nat) (x : Task) (hx : (a.s.tasks.getD j de
     Frame j a { a with s.tasks := putTask a.s.tasks j x } :=
   ⟨⟨rfl, rfl, map_id_set hx, [], by simp⟩, fun _ hi => Or.inl (getD_set_ne hi)⟩
 
+theorem frame_of_set {j : Nat} {a c : Stepping} (x : Task) (ht : c.s.tasks = a.s.tasks.set j x)
+    (hx : (a.s.tasks.getD j default).id = x.id) (ha : c.s.applied = a.s.applied) (hm : c.s.movedAt = a.s.movedAt)
+    (he : ∃ l, c.effects = a.effects ++ l) : Frame j a c :=
+  ⟨⟨ha, hm, by rw [ht]; exact map_id_set hx, he⟩, fun _ hi => Or.inl (by rw [ht]; exact getD_set_ne hi)⟩
+
 /-! ### The parts that move no task -/
 
 theorem same_emit (a : Stepping) (e : Effect) : Same a (emit a e).2 := ⟨rfl, rfl, rfl, [_], rfl⟩
@@ -255,25 +260,21 @@ theorem same_owe (a : Stepping) (k : EffectKind) (o : Owe) : Same a (owe a k o) 
   rw [owe_eq]
   exact ⟨rfl, rfl, rfl, _, rfl⟩
 
-set_option maxHeartbeats 1000000 in
 theorem frame_takeMerge (st : Stepping) (t : Task) (line : LineStep) (claim : String) (n : Notice)
     (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) :
     Frame j st (takeMerge st t line claim n) := by
-  have hf : (taskIndex st.s.tasks t.id).2 = true := by rw [hti]
-  have hid := taskIndex_found hf
-  rw [hti] at hid
-  let base : Stepping := { st with
-    s.mergerOwed := (entryRun st.s.runs t.id t.«at» line.role).2 &&
-      (entryRun st.s.runs t.id t.«at» line.role).1.given }
-  have hb : Same st base := ⟨rfl, rfl, rfl, [], by simp [base]⟩
-  have hx : (base.s.tasks.getD j default).id = t.id := hid
-  have hF := (hb.whole.frame j).trans (frame_set base j { t with state := TaskVerifying } hx)
+  have hid : (st.s.tasks.getD j default).id = t.id := by
+    have h := taskIndex_found (show (taskIndex st.s.tasks t.id).2 = true by rw [hti])
+    rw [hti] at h
+    exact h
   unfold takeMerge
   dsimp only [Id.run, pure, bind]
   rw [hti]
-  change Frame j st (emit (tellEnded { base with
-    s.tasks := putTask base.s.tasks j ({ t with state := TaskVerifying }) } n) _).2
-  exact (hF.same (same_tellEnded _ _)).same (same_emit _ _)
+  generalize entryRun st.s.runs t.id t.«at» line.role = er
+  obtain ⟨entry, ran⟩ := er
+  dsimp only
+  refine Frame.same (Frame.same ?_ (same_tellEnded _ _)) (same_emit _ _)
+  exact frame_of_set { t with state := TaskVerifying } rfl hid rfl rfl ⟨[], by simp⟩
 
 theorem same_queue (st : Stepping) (s : State) (T : Task) : Same st (queueAttestationRead st s T) := by
   unfold queueAttestationRead
@@ -294,12 +295,25 @@ theorem same_tellInputHead (st : Stepping) (input source verdict head : String) 
     | exact h
     | exact h.trans (Same.trans ⟨rfl, rfl, rfl, [], by simp⟩ (same_emit _ _))
 
+open Lean in
+/-- The stepping a record `Stepping.mk` was updated from: an update copies its source's effects unchanged. -/
+def recordBase? (x : Expr) : Option Expr :=
+  match x.getArg! 1 with
+  | .proj ``Workflow.Stepping 1 b => some b
+  | e => if e.isAppOfArity ``Workflow.Stepping.effects 1 then some e.appArg! else none
+
 open Lean Elab Tactic Meta in
-/-- One step of `Same a b` by the head of `b`: a part that moves no task, or record updates of `a` that keep its
-tasks, keys, `movedAt` and effects. Choosing by the head keeps the unifier from unfolding the parts. -/
+/-- One step of `Same a b` by the head of `b`: `a` itself, a part that moves no task, or a record update of a base
+that keeps its tasks, keys, `movedAt` and effects. Choosing by the head keeps the unifier from unfolding the parts. -/
 elab "same_step" : tactic => do
   let tgt ← instantiateMVars (← getMainTarget)
-  let x := tgt.appArg!
+  unless tgt.isAppOfArity ``Same 2 do
+    throwError "same_step: the goal is not `Same a b`"
+  let a := tgt.getArg! 0
+  let x := tgt.getArg! 1
+  if x == a then
+    evalTactic (← `(tactic| exact Same.refl _))
+    return
   let n := match x with
     | .proj ``Prod 1 _ => some ``Prod.snd
     | _ => x.getAppFn.constName?
@@ -308,9 +322,27 @@ elab "same_step" : tactic => do
     | some ``Workflow.owe => `(tactic| refine Same.trans ?_ (same_owe _ _ _))
     | some ``Workflow.mootOwed => `(tactic| refine Same.trans ?_ (same_mootOwed _ _ _))
     | some ``Prod.snd => `(tactic| refine Same.trans ?_ (same_emit _ _))
-    | some ``Workflow.Stepping.mk => `(tactic| exact ⟨rfl, rfl, rfl, [], by simp⟩)
+    | some ``Workflow.Stepping.mk => do
+      let some base := recordBase? x | throwError "same_step: no base for the record{indentExpr x}"
+      let b ← Term.exprToSyntax base
+      `(tactic| refine Same.trans (b := $b) ?_ ⟨rfl, rfl, rfl, [], by simp⟩)
     | _ => throwError "same_step: no rule for {x.getAppFn}" : TacticM (TSyntax `tactic))
   evalTactic tac
+
+theorem frame_ite {j : Nat} {a A B : Stepping} {c : Prop} {d : Decidable c}
+    (hA : c → Frame j a A) (hB : ¬c → Frame j a B) : Frame j a (@ite _ c d A B) := by
+  cases d with
+  | isTrue h => exact hA h
+  | isFalse h => exact hB h
+
+open Lean Elab Tactic Meta in
+/-- Splits `Frame j a (if c then A else B)` on `c`. `split` also runs simp over the whole target, which on `enter`
+runs out of steps. -/
+elab "frame_split" : tactic => do
+  let tgt ← instantiateMVars (← getMainTarget)
+  unless tgt.isAppOfArity ``Frame 3 && (tgt.getArg! 2).isAppOfArity ``ite 5 do
+    throwError "frame_split: the goal is not `Frame j a (if c then A else B)`"
+  evalTactic (← `(tactic| refine frame_ite (fun _ => ?_) (fun _ => ?_)))
 
 /-! ### `finishAttested` makes passed tasks done -/
 
@@ -567,11 +599,6 @@ theorem passAttested_frame (st : Stepping) (j : Nat) :
 
 /-! ### `enter` moves the task of its id only -/
 
-theorem frame_of_set {j : Nat} {a c : Stepping} (x : Task) (ht : c.s.tasks = a.s.tasks.set j x)
-    (hx : (a.s.tasks.getD j default).id = x.id) (ha : c.s.applied = a.s.applied) (hm : c.s.movedAt = a.s.movedAt)
-    (he : ∃ l, c.effects = a.effects ++ l) : Frame j a c :=
-  ⟨⟨ha, hm, by rw [ht]; exact map_id_set hx, he⟩, fun _ hi => Or.inl (by rw [ht]; exact getD_set_ne hi)⟩
-
 theorem frame_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (n : Notice)
     (hid : (st.s.tasks.getD ti default).id = t.id) : Frame ti st (holdRetro st ti t hold n) := by
   unfold holdRetro
@@ -635,22 +662,22 @@ theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     have hn : (st'.s.tasks.map (·.id)).Nodup := by rw [hH.1.2.2.1]; exact hN
     have hti : taskIndex st'.s.tasks t.id = ((taskIndex st.s.tasks t.id).1, true) := by
       simpa only [hj] using taskIndex_nodup hn hl
-    by_cases haccept : ((stepAt t t.«at»).1.phase == Accepting) = true
-    · rw [ite_eq_left haccept]
-      exact hH.same ((show Same st' _ from ⟨rfl, rfl, rfl, [], by simp⟩).trans (same_tellEnded _ _))
-    · rw [ite_eq_right haccept]
-      by_cases hbusy : agentBusy st'.s t (stepAt t t.«at»).1 (claimOf st'.s t t.«at») = true
-      · rw [ite_eq_left hbusy, hti]
-        exact (hH.trans (frame_set st' _ { t with wait := WaitAgent } hj)).same ((same_emit _ _).trans (same_tellEnded _ _))
-      · rw [ite_eq_right hbusy]
-        split
-        all_goals
-          repeat' split
-          all_goals first
-            | (refine Frame.trans ?_ (frame_takeMerge _ _ _ _ _ _ ?_)
-               · refine Frame.same hH ?_; repeat' same_step
-               · simpa only [mootOwed_tasks] using hti)
-            | (refine Frame.same hH ?_; repeat' same_step)
+    frame_split
+    · refine Frame.same hH ?_
+      repeat' same_step
+    frame_split
+    · rw [hti]
+      exact (hH.trans (frame_set st' _ { t with wait := WaitAgent } hj)).same
+        ((same_emit _ _).trans (same_tellEnded _ _))
+    generalize enteredRow st'.s t (stepAt t t.«at»).1 = er
+    obtain ⟨row, stands⟩ := er
+    dsimp only
+    repeat' frame_split
+    all_goals first
+      | (refine Frame.same hH ?_; repeat' same_step; done)
+      | (refine Frame.trans ?_ (frame_takeMerge _ _ _ _ _ _ ?_)
+         · refine Frame.same hH ?_; repeat' same_step
+         · simpa only [mootOwed_tasks] using hti)
   · exact hH
 
 /-! ### `moveOn` and `rejoinAttester` move the task at their index only -/

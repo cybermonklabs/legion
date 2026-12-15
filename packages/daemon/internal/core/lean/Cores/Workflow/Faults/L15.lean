@@ -221,10 +221,12 @@ theorem refutes : ¬ ValidReportAdvances step := by
       ¬ (Case.task twoTesters (tester VerdictPass)).«at» + 1 >
         Int64.ofNat (Case.task twoTesters (tester VerdictPass)).line.length := by
     decide
-  have h7 := (((h twoTesters 200 (tester VerdictPass)).2.2.2.2.2.2.2.2.2.2.2.2.1 hcase.1 hcase.2.2.1).1
-    hcase.2.1).2.2 hcase.2.2.2
-  have htasks := (h7.2.2.2 (by decide) (by decide) (by decide)).1
-  exact absurd htasks (by decide)
+  have h7 := (((h twoTesters 200 (tester VerdictPass) (by decide +kernel)).2.2.2.2.2.2.2.2.2.2.2.2.1 hcase.1 hcase.2.2.1).1
+    hcase.2.1).2.2.2 hcase.2.2.2 (by decide)
+  have hentry := h7.2.2.2.2.2.2 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+  obtain ⟨⟨last, hs⟩, _, _, _⟩ := hentry
+  have htasks := congrArg State.tasks hs
+  exact absurd htasks (by decide +kernel)
 
 /-- The faulted step refuses the case with the role's entry; the copy takes it and moves `a` on. -/
 theorem refuses_the_valid_pass :
