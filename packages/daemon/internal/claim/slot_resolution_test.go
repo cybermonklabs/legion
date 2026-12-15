@@ -51,3 +51,47 @@ func TestResolveSlotUsesTheNamedClaimOrTheRolesOwn(t *testing.T) {
 		})
 	}
 }
+
+func TestSubOwnerClaimsAreDistinctRecoverableAndReserved(t *testing.T) {
+	t.Parallel()
+	architect, err := NewToken("legion", "LEGION-1", RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := NewToken("legion", "LEGION-1", RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[Token]bool{architect: true, other: true, ControllerToken("legion"): true}
+	for _, agent := range []Agent{"sub-owner", "sub-owner-2"} {
+		token, err := AgentToken("legion", "LEGION-1", agent)
+		if err != nil {
+			t.Errorf("claim for %s: %v", agent, err)
+			continue
+		}
+		if seen[token] {
+			t.Errorf("claim %s for %s aliases another agent", token, agent)
+		}
+		seen[token] = true
+		if issue, ok := token.IssueKey(); !ok || issue != "LEGION-1" {
+			t.Errorf("%s IssueKey = %q, %t", token, issue, ok)
+		}
+		if project, ok := token.Project(); !ok || project != "legion" {
+			t.Errorf("%s Project = %q, %t", token, project, ok)
+		}
+		if slot, ok := token.Slot(); !ok || slot != agent {
+			t.Errorf("%s Slot = %q, %t; want %q", token, slot, ok, agent)
+		}
+		got, slot, err := ResolveSlot("legion", "LEGION-1", RoleSubOwner, token)
+		if err != nil || got != token || slot != agent {
+			t.Errorf("resolve %s = %q, %q, %v", token, got, slot, err)
+		}
+		if IsRole(Role(agent)) {
+			t.Errorf("%q can also be used as a deployment or plan role", agent)
+		}
+		if alias, err := NewToken("legion", "LEGION-1", Role(agent)); err == nil {
+			t.Errorf("role %q aliases the sub-owner's claim %q", agent, alias)
+		}
+	}
+}
+

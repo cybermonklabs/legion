@@ -161,3 +161,77 @@ func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 		t.Errorf("the start read every claim of the project: %v", every)
 	}
 }
+
+func TestSubOwnerClaimsSurviveSupervisorRestart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+	putOutboxIssue(t, pool, records, issue)
+	openTree(t, pool, "LEGION", issue.Tree)
+	holdSlot(t, pool, issue.Key)
+	st := outboxTreeStore(t, pool)
+
+	type owner struct {
+		agent   claim.Agent
+		session string
+	}
+	owners := []owner{{"sub-owner", "ses-f"}, {"sub-owner-2", "ses-g"}}
+	tokens := make([]claim.Token, 0, len(owners))
+	for _, owner := range owners {
+		token, err := claim.AgentToken("legion", issue.Key, owner.agent)
+		if err != nil {
+			t.Fatalf("derive %s: %v", owner.agent, err)
+		}
+		tokens = append(tokens, token)
+		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+			Role: claim.RoleSubOwner, Generation: 1, State: supervise.StateRetired,
+			Session: owner.session, SessionFile: "/sessions/" + owner.session + ".jsonl"}); err != nil {
+			t.Fatalf("store %s: %v", token, err)
+		}
+	}
+	stored, err := st.IssueClaims(ctx, "legion", issue.Key)
+	if err != nil {
+		t.Fatalf("read claims at restart: %v", err)
+	}
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	if _, err := sup.restore(ctx, stored); err != nil {
+		t.Fatalf("restore claims: %v", err)
+	}
+	for i, token := range tokens {
+		machine, ok := sup.Machine(token)
+		if !ok {
+			t.Errorf("restart lost %s", token)
+			continue
+		}
+		got := machine.Claim()
+		if got.Issue != issue.Key || got.Role != claim.RoleSubOwner || got.Generation != 1 || got.Session != owners[i].session {
+			t.Errorf("restored %s = %+v; want its issue, role, generation and session", token, got)
+		}
+	}
+}
+
+func TestSubOwnerStartRefusesMalformedAndCrossIssueClaims(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		token claim.Token
+		valid bool
+	}{
+		{"own issue", "legion-legion-legion-208-sub-owner-2", true},
+		{"malformed", "not-a-claim-token", false},
+		{"another issue", "legion-legion-legion-209-sub-owner-2", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{
+				Op: "start", Tree: "LEGION-208", Role: claim.RoleSubOwner, Claim: tc.token,
+				Task: "Manage the parts.", Generation: 1,
+			}, time.Now())
+			if (err == nil) != tc.valid {
+				t.Errorf("start with claim %q: %v; want valid=%t", tc.token, err, tc.valid)
+			}
+		})
+	}
+}

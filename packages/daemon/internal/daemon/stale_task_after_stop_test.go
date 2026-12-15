@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -193,5 +194,200 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 	}
 	if prompts := oldConn.Prompts(); len(prompts) != 0 {
 		t.Fatalf("old launch received prompts after its replacement: %+v", prompts)
+	}
+}
+
+func TestAnOldSubOwnerStartCannotLaunchOrDeliverAfterResume(t *testing.T) {
+	t.Parallel()
+	for _, persisted := range []bool{false, true} {
+		name := "queued start"
+		if persisted {
+			name = "pending delivery across restart"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main",
+				GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow",
+				Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress"}
+			putOutboxIssue(t, pool, records, issue)
+			trees := outboxTreeStore(t, pool, issue.Tree)
+			holdSlot(t, pool, issue.Key)
+			engine := entryEngine(t)
+			owner := mustClaimToken(t, issue.Key, claim.RoleArchitect)
+			const document = "plan-artifact"
+			plan := func(version int, text string) planmodel.Plan {
+				return planmodel.Plan{ArtifactID: document, Version: version,
+					Tasks: []planmodel.Task{{ID: "f", Owner: "planner", Text: text}}}
+			}
+			applyFact(t, pool, "api", "owner-plan-v1", intake.PlanGiven{
+				Issue: issue.Key, Generation: issue.Generation, GivenBy: owner, Plan: plan(1, "old owner task"),
+			}, engine)
+			if err := store.Transact(engine.OpenFact(ctx), pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
+					return err
+				}
+				return engine.SettleFact(ctx, tx)
+			}); err != nil {
+				t.Fatalf("start the owner task: %v", err)
+			}
+			starts := roleStartRows(t, pool, issue.Key, claim.RoleSubOwner)
+			if len(starts) != 1 {
+				t.Fatalf("initial sub-owner starts = %+v, want one", starts)
+			}
+			old := starts[0]
+			var oldPayload struct {
+				OwnerRunID string `json:"ownerRunId"`
+			}
+			if err := json.Unmarshal(old.row.Payload, &oldPayload); err != nil || oldPayload.OwnerRunID == "" {
+				t.Fatalf("old start owner-run identity = %q, %v", oldPayload.OwnerRunID, err)
+			}
+			token := old.request.Claim
+			if token == "" {
+				t.Fatal("the sub-owner start does not name its claim")
+			}
+			makeRunner := func() (*outbox, *supervisor, *fake.Runtime) {
+				sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+				sender := &workflowRuntime{pool: pool, records: records}
+				sup.deps.Store, sup.deps.StepStands, sup.deps.TaskText = trees, sender.stepStands, sender.taskText
+				return &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
+					supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
+					acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + issue.Key}, nil
+					}}}, sup, rt
+			}
+			runner, sup, _ := makeRunner()
+			if persisted {
+				if err := runner.execute(ctx, old.row); err != nil {
+					t.Fatalf("queue the old delivery: %v", err)
+				}
+				machine, ok := sup.Machine(token)
+				if !ok {
+					t.Fatal("old start created no claim")
+				}
+				machine.Wait()
+				if pending := machine.Claim().Pending; pending == nil || !pending.DeliveredAt.IsZero() {
+					t.Fatalf("old start did not persist an unsent delivery: %+v", pending)
+				}
+			}
+			applyFact(t, pool, "api", "owner-stop", intake.TaskStopped{
+				Issue: issue.Key, Task: "f", By: owner, Generation: issue.Generation,
+			}, engine)
+			stop := record.OutboxRow{Issue: issue.Key, Kind: record.OutboxKindSupervise}
+			if err := pool.QueryRow(ctx, `select id, payload from outbox where issue = $1 and kind = 'supervise'
+				and payload->>'op' = 'step_stop' and payload->>'role' = 'sub-owner' order by id`, issue.Key).Scan(&stop.ID, &stop.Payload); err != nil {
+				t.Fatalf("read the old owner stop: %v", err)
+			}
+			var stopPayload struct {
+				OwnerRunID string `json:"ownerRunId"`
+			}
+			if err := json.Unmarshal(stop.Payload, &stopPayload); err != nil || stopPayload.OwnerRunID != oldPayload.OwnerRunID {
+				t.Fatalf("old stop has owner-run identity %q, %v; want %q", stopPayload.OwnerRunID, err, oldPayload.OwnerRunID)
+			}
+			applyFact(t, pool, "api", "owner-plan-v2", intake.PlanGiven{
+				Issue: issue.Key, Generation: issue.Generation, GivenBy: owner, Plan: plan(2, "new owner task"),
+				Held: intake.HeldPlan{ArtifactID: document, Version: 1},
+			}, engine)
+			starts = roleStartRows(t, pool, issue.Key, claim.RoleSubOwner)
+			if len(starts) == 0 {
+				t.Fatal("resumed owner task queued no start")
+			}
+			current := starts[len(starts)-1]
+			var currentPayload struct {
+				OwnerRunID string `json:"ownerRunId"`
+			}
+			if err := json.Unmarshal(current.row.Payload, &currentPayload); err != nil ||
+				currentPayload.OwnerRunID == "" || currentPayload.OwnerRunID == oldPayload.OwnerRunID || current.request.Claim != token {
+				t.Fatalf("resumed start = %+v, identity %q, %v; want same claim and new owner-run identity", current.request, currentPayload.OwnerRunID, err)
+			}
+			sup.stop()
+			runner, sup, rt := makeRunner()
+			var conn *fake.Conn
+			if persisted {
+				stored, err := trees.IssueClaims(ctx, "legion", issue.Key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := sup.restore(ctx, stored); err != nil {
+					t.Fatalf("restore the old pending delivery: %v", err)
+				}
+				machine, ok := sup.Machine(token)
+				if !ok {
+					t.Fatal("restart lost the sub-owner claim")
+				}
+				conn = fake.NewConn()
+				sup.deps.Conns.(*fake.Conns).Register(token, conn)
+				generation := machine.Claim().Generation
+				for _, ev := range []supervise.Event{
+					supervise.StreamHello{Claim: token, Generation: generation},
+					supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-owner", SessionFile: t.TempDir() + "/owner.jsonl"},
+					supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-owner"},
+				} {
+					if err := machine.Handle(ctx, ev); err != nil {
+						t.Fatalf("restore and ready: %v", err)
+					}
+				}
+				machine.Wait()
+				if prompts := conn.Prompts(); len(prompts) != 0 {
+					t.Fatalf("the obsolete persisted delivery reached the owner: %+v", prompts)
+				}
+			} else {
+				if err := runner.execute(ctx, old.row); err != nil {
+					t.Fatalf("execute the obsolete start: %v", err)
+				}
+				if _, found := sup.Machine(token); found || len(rt.CallsOf("Spawn")) != 0 {
+					t.Fatal("the obsolete start launched a sub-owner")
+				}
+			}
+			if err := runner.execute(ctx, current.row); err != nil {
+				t.Fatalf("execute the current start: %v", err)
+			}
+			machine, ok := sup.Machine(token)
+			if !ok {
+				t.Fatal("the current start did not create or restore its claim")
+			}
+			machine.Wait()
+			if !persisted {
+				conn = fake.NewConn()
+				sup.deps.Conns.(*fake.Conns).Register(token, conn)
+				generation := machine.Claim().Generation
+				for _, ev := range []supervise.Event{
+					supervise.StreamHello{Claim: token, Generation: generation},
+					supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-owner", SessionFile: t.TempDir() + "/owner.jsonl"},
+					supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-owner"},
+				} {
+					if err := machine.Handle(ctx, ev); err != nil {
+						t.Fatalf("ready the current owner: %v", err)
+					}
+				}
+				machine.Wait()
+			}
+			if pending := machine.Claim().Pending; pending == nil || !strings.Contains(pending.Task, currentPayload.OwnerRunID) {
+				t.Fatalf("the current attempt was not queued with its identity: %+v", pending)
+			}
+			if prompts := conn.Prompts(); len(prompts) != 1 || !strings.Contains(prompts[0].Message, currentPayload.OwnerRunID) {
+				t.Fatalf("current owner prompts = %+v, want exactly one with the current owner-run identity", prompts)
+			}
+			if err := runner.execute(ctx, current.row); err != nil {
+				t.Fatalf("replay the current start: %v", err)
+			}
+			machine.Wait()
+			if prompts := conn.Prompts(); len(prompts) != 1 {
+				t.Fatalf("replaying the current start delivered %d prompts, want one total", len(prompts))
+			}
+			before := machine.Claim()
+			suspends := len(rt.CallsOf("Suspend"))
+			if err := runner.execute(ctx, stop); err != nil {
+				t.Fatalf("execute the old owner stop: %v", err)
+			}
+			machine.Wait()
+			after := machine.Claim()
+			if after.State != before.State || after.Pending == nil || before.Pending == nil ||
+				after.Pending.ID != before.Pending.ID || len(rt.CallsOf("Suspend")) != suspends {
+				t.Fatalf("old stop changed the current attempt: before %+v, after %+v", before, after)
+			}
+		})
 	}
 }

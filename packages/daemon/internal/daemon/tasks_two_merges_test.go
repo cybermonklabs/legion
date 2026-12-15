@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -241,5 +243,242 @@ func TestSubOwnersPartsRunBeforeDependentTask(t *testing.T) {
 	}
 	if state := r.taskStates()["h"]; state == record.TaskRunning || state == record.TaskDone {
 		t.Fatalf("h is %s before the sub-owner reported", state)
+	}
+}
+
+func TestTwoSubOwnersLaunchWithTheirOwnTaskRoles(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	text := ":::plan_task{#f owner=\"planner\"}\nPlan the amber component.\n:::\n\n" +
+		":::plan_task{#g owner=\"reviewer\"}\nReview the cobalt component.\n:::\n"
+	artifact := r.document("plan.md", text)
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register sub-owner tasks = %d %s, want 200", status, body)
+	}
+	r.firstStep()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]claim.Role{"Plan the amber component.": claim.RolePlanner, "Review the cobalt component.": claim.RoleReviewer}
+	seen := map[string]claim.Token{}
+	owners := map[string]*stepClaimant{}
+	runIDs := map[claim.Token]string{}
+	readRunID := func(text string) string {
+		t.Helper()
+		for _, line := range strings.Split(text, "\n") {
+			if strings.HasPrefix(line, "Owner run: ") && strings.HasSuffix(line, ".") {
+				id := strings.TrimSuffix(strings.TrimPrefix(line, "Owner run: "), ".")
+				if id != "" {
+					return id
+				}
+			}
+		}
+		t.Fatalf("sub-owner start has no owner-run identity: %q", text)
+		return ""
+	}
+	for len(seen) < len(want) {
+		c, message := r.nextPrompt("the two sub-owner tasks")
+		if c.role != claim.RoleSubOwner {
+			r.passOver(c, message)
+			continue
+		}
+		task := ""
+		for marker := range want {
+			if strings.Contains(message.Message, marker) {
+				task = marker
+				break
+			}
+		}
+		if task == "" || !strings.Contains(message.Message, r.key) {
+			t.Fatalf("sub-owner %s received a task without its issue and task text: %q", c.token, message.Message)
+		}
+		if _, exists := seen[task]; exists {
+			t.Fatalf("task %q launched more than one sub-owner", task)
+		}
+		seen[task] = c.token
+		owners[task] = c
+		runIDs[c.token] = readRunID(message.Message)
+		parts, err := composer.ComposeSubOwner(want[task])
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected, err := os.ReadFile(parts.RolePromptPaths[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := lastLaunch(t, r.rt, c.token)
+		found := false
+		for _, path := range spec.Prompt.RolePromptPaths {
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read launch prompt %s: %v", path, err)
+			}
+			if string(body) == string(expected) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("sub-owner %s for %q did not launch with its %s composition", c.token, task, want[task])
+		}
+		r.passOver(c, message)
+	}
+	f, g := seen["Plan the amber component."], seen["Review the cobalt component."]
+	if f == g || f == r.worker(claim.RoleArchitect).token || g == r.worker(claim.RoleArchitect).token ||
+		f == claim.ControllerToken(r.project) || g == claim.ControllerToken(r.project) {
+		t.Fatalf("sub-owner claims alias each other, the architect or controller: %s, %s", f, g)
+	}
+	if runIDs[f] == runIDs[g] {
+		t.Fatal("different sub-owners received the same owner-run identity")
+	}
+	for _, token := range []claim.Token{f, g} {
+		if issue, ok := token.IssueKey(); !ok || issue != r.key {
+			t.Errorf("sub-owner claim %s has issue %q, valid=%t; want %s", token, issue, ok, r.key)
+		}
+	}
+	r.restart()
+	ref := "dispatch://" + r.key + "/artifact/plan-md#b-"
+	fPart := fmt.Sprintf("\n:::plan_task{#f1 parent=%q steps=\"implementer reviewer\"}\nImplement amber.\n:::\n", ref+"f")
+	gPart := fmt.Sprintf("\n:::plan_task{#g1 parent=%q steps=\"implementer reviewer\"}\nImplement cobalt.\n:::\n", ref+"g")
+	writeVersion := func(content string) {
+		t.Helper()
+		r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts",
+			map[string]string{"name": "plan.md", "content": content}, http.StatusCreated, nil)
+	}
+	registerWith := func(c *stepClaimant, version int, runID string) (int, string) {
+		t.Helper()
+		status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", map[string]any{
+			"grantId": c.grant(), "issue": r.key, "artifactId": artifact, "version": version, "ownerRunId": runID,
+		}, false)
+		return status, string(body)
+	}
+	registerAs := func(c *stepClaimant, version int) (int, string) {
+		return registerWith(c, version, runIDs[c.token])
+	}
+	writeVersion(text + fPart)
+	if status, body := registerAs(owners["Plan the amber component."], 2); status != http.StatusOK {
+		t.Fatalf("amber sub-owner registering its part after restart = %d %s, want 200", status, body)
+	}
+	writeVersion(text + fPart + gPart)
+	if status, body := registerAs(owners["Plan the amber component."], 3); status/100 == 2 {
+		t.Fatalf("amber sub-owner registered cobalt's part: %d %s", status, body)
+	}
+	if status, body := registerAs(owners["Review the cobalt component."], 3); status != http.StatusOK {
+		t.Fatalf("cobalt sub-owner registering its part after restart = %d %s, want 200", status, body)
+	}
+	earlier := ":::plan_task{#a owner=\"planner\"}\nPlan the jade component.\n:::\n\n"
+	writeVersion(earlier + text + fPart + gPart)
+	if status, body := r.registerPlan(artifact, 4); status != http.StatusOK {
+		t.Fatalf("owner adding earlier task a = %d %s, want 200", status, body)
+	}
+	for {
+		c, message := r.nextPrompt("the earlier sub-owner task")
+		if c.role == claim.RoleSubOwner && strings.Contains(message.Message, "Plan the jade component.") {
+			if c.token == f || c.token == g {
+				t.Fatalf("earlier task a took an existing sub-owner claim: %s", c.token)
+			}
+			r.passOver(c, message)
+			break
+		}
+		r.passOver(c, message)
+	}
+	for task, owner := range owners {
+		current := r.d.claim(owner.token)
+		if owner.token != seen[task] || current.Session != owner.session {
+			t.Errorf("adding task a changed %q's claim or session: %+v", task, current)
+		}
+	}
+	fPart2 := fmt.Sprintf("\n:::plan_task{#f2 parent=%q steps=\"implementer reviewer\"}\nFinish amber.\n:::\n", ref+"f")
+	writeVersion(earlier + text + fPart + gPart + fPart2)
+	if status, body := registerAs(owners["Plan the amber component."], 5); status != http.StatusOK {
+		t.Fatalf("amber sub-owner lost its task after a was added = %d %s, want 200", status, body)
+	}
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop", api.TaskStopRequest{
+		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: r.key, Task: "f",
+	}, false); status != http.StatusOK {
+		t.Fatalf("stop task f = %d %s, want 200", status, body)
+	}
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		return r.taskStates()["f"] == record.TaskStopped
+	}) {
+		t.Fatal("task f did not stop")
+	}
+	r.ended[f] = true
+	revised := strings.Replace(text, "Plan the amber component.", "Plan the revised amber component.", 1)
+	writeVersion(earlier + revised + fPart + gPart + fPart2)
+	if status, body := r.registerPlan(artifact, 6); status != http.StatusOK {
+		t.Fatalf("restart task f with a revised plan = %d %s, want 200", status, body)
+	}
+	var resumed *stepClaimant
+	var resumedRun string
+	var held []takenPrompt
+	for {
+		c, message := r.nextPrompt("the resumed amber sub-owner")
+		if c.role == claim.RoleSubOwner && strings.Contains(message.Message, "Plan the revised amber component.") {
+			if c.token != f || c.session != owners["Plan the amber component."].session {
+				t.Fatalf("resumed f uses claim %s session %s, want %s session %s",
+					c.token, c.session, f, owners["Plan the amber component."].session)
+			}
+			resumed = c
+			resumedRun = readRunID(message.Message)
+			if resumedRun == runIDs[f] || resumedRun == runIDs[g] {
+				t.Fatalf("resumed task f reused an earlier owner-run identity %q", resumedRun)
+			}
+			r.passOver(c, message)
+			break
+		}
+		held = append(held, takenPrompt{agent: c, prompt: message})
+	}
+	r.queue = append(held, r.queue...)
+	fPart3 := fmt.Sprintf("\n:::plan_task{#f3 parent=%q steps=\"implementer reviewer\"}\nVerify amber.\n:::\n", ref+"f")
+	writeVersion(earlier + revised + fPart + gPart + fPart2 + fPart3)
+	for _, tc := range []struct {
+		name string
+		id   string
+	}{{"old attempt", runIDs[f]}, {"sibling task", runIDs[g]}} {
+		if status, body := registerWith(resumed, 7, tc.id); status/100 == 2 {
+			t.Errorf("%s owner-run registered a part of resumed f: %d %s", tc.name, status, body)
+		}
+	}
+	if status, body := registerWith(resumed, 7, resumedRun); status != http.StatusOK {
+		t.Fatalf("current owner-run could not register resumed f's part: %d %s", status, body)
+	}
+	reviewed := map[string]bool{}
+	for len(reviewed) < 3 {
+		c, step := r.nextStep("the resumed amber parts")
+		if step.task != "f1" && step.task != "f2" && step.task != "f3" {
+			c.endTurn()
+			continue
+		}
+		r.workStep(c, step)
+		if phase.Phase(step.phase) == phase.Reviewing {
+			reviewed[step.task] = true
+		}
+	}
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		states := r.taskStates()
+		return states["f1"].StepsPassed() && states["f2"].StepsPassed() && states["f3"].StepsPassed()
+	}) {
+		t.Fatalf("amber parts did not pass: %v", r.taskStates())
+	}
+	before := r.taskStates()["f"]
+	report := func(runID string) (int, []byte) {
+		return r.d.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+			"grantId": resumed.grant(), "summary": "Amber passed.", "verdict": "pass", "ownerRunId": runID,
+		}, false)
+	}
+	if status, body := report(runIDs[f]); status/100 == 2 {
+		t.Fatalf("the old owner-run reported after resume: %d %s", status, body)
+	}
+	if state := r.taskStates()["f"]; state != before {
+		t.Fatalf("stale report changed task f from %s to %s", before, state)
+	}
+	if status, body := report(resumedRun); status != http.StatusOK {
+		t.Fatalf("the current owner-run could not report joined parts: %d %s", status, body)
+	}
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		return r.taskStates()["f"].StepsPassed()
+	}) {
+		t.Fatalf("task f did not advance after its current owner-run reported: %v", r.taskStates())
 	}
 }
