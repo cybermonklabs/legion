@@ -909,6 +909,162 @@ theorem moveOn_moves (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
       rw [emit_eq]
       exact hx
 
+/-! ## The rounds that make tasks done -/
+
+/-- doc.go lines 651-652, one round: each task whose attestation is complete in the tasks `ts` (the rest of the state
+`s`'s) is made done. -/
+def roundOf (s : State) (ts : List Task) : List Task := ts.map (finished { s with tasks := ts })
+
+/-- The tasks of `ts` that are done. -/
+def doneCount (ts : List Task) : Nat := (ts.filter fun t => t.state == TaskDone).length
+
+/-- The rounds repeated until a round makes none done, at most `n` of them. -/
+def roundsOf (s : State) : Nat → List Task → List Task
+  | 0, ts => ts
+  | n + 1, ts => if doneCount (roundOf s ts) = doneCount ts then roundOf s ts else roundsOf s n (roundOf s ts)
+
+/-- The tasks the settle of the attestations reads: `s`'s, after the rounds, one more than `s` has tasks, which is
+as many as can each make one more task done. -/
+def finishedTasks (s : State) : List Task := roundsOf s (s.tasks.length + 1) s.tasks
+
+theorem growAttested_told (s : State) (T : List Told) :
+    ∀ (fuel : Nat) (r : List String), growAttested { s with told := T } fuel r = growAttested s fuel r
+  | 0, _ => rfl
+  | fuel + 1, r => by
+    rw [growAttested, growAttested, show attestedPass { s with told := T } r = attestedPass s r from rfl]
+    cases attestedPass s r with
+    | none => rfl
+    | some p =>
+      obtain ⟨r', g⟩ := p
+      dsimp only
+      rw [growAttested_told s T fuel r']
+
+theorem complete_told (s : State) (T : List Told) (t : Task) :
+    AttestationComplete { s with told := T } t ↔ AttestationComplete s t := by
+  unfold AttestationComplete
+  have h1 : taskAttested { s with told := T } t.id = taskAttested s t.id := growAttested_told s T _ _
+  rw [h1]
+  exact Iff.rfl
+
+/-- `a` is `s` but for its tasks, its told messages and its last effect id. -/
+def Rest (s a : State) : Prop := ∃ T L, a = { s with tasks := a.tasks, told := T, lastEffect := L }
+
+theorem complete_upd (s : State) (ts : List Task) (T : List Told) (L : Core.EffectID) (t : Task) :
+    AttestationComplete { s with tasks := ts, told := T, lastEffect := L } t ↔
+      AttestationComplete { s with tasks := ts } t := by
+  unfold AttestationComplete
+  have h1 : taskAttested { s with tasks := ts, told := T, lastEffect := L } t.id =
+      taskAttested { s with tasks := ts } t.id := by
+    unfold taskAttested
+    rw [show ({ s with tasks := ts, told := T, lastEffect := L } : State) =
+      { ({ { s with tasks := ts } with told := T } : State) with lastEffect := L } from rfl,
+      growAttested_lastEffect, growAttested_told]
+  rw [h1]
+  exact Iff.rfl
+
+theorem finished_rest {s a : State} (h : Rest s a) : finished a = finished { s with tasks := a.tasks } := by
+  obtain ⟨T, L, ha⟩ := h
+  generalize a.tasks = ts at ha ⊢
+  subst ha
+  funext t
+  have hc := complete_upd s ts T L t
+  unfold finished
+  by_cases hp : t.state = TaskPassed ∧ AttestationComplete { s with tasks := ts } t
+  · rw [if_pos ⟨hp.1, hc.mpr hp.2⟩, if_pos hp]
+  · rw [if_neg (fun h => hp ⟨h.1, hc.mp h.2⟩), if_neg hp]
+
+/-- `b` is `a` but for its tasks, its told messages and its last effect id. -/
+def Keeps3 (a b : State) : Prop := b = { a with tasks := b.tasks, told := b.told, lastEffect := b.lastEffect }
+
+theorem Keeps3.refl (a : State) : Keeps3 a a := rfl
+
+theorem Keeps3.trans {a b c : State} (h1 : Keeps3 a b) (h2 : Keeps3 b c) : Keeps3 a c := by
+  unfold Keeps3 at *
+  generalize c.tasks = ts at h2 ⊢
+  generalize c.told = T at h2 ⊢
+  generalize c.lastEffect = L at h2 ⊢
+  subst h2
+  rw [h1]
+
+theorem Keeps3.rest {s a : State} (h : Keeps3 s a) : Rest s a := ⟨_, _, h⟩
+
+theorem keeps3_tellInputHead (st : Stepping) (input source verdict head : String) :
+    Keeps3 st.s (tellInputHead st input source verdict head).s := by
+  unfold tellInputHead
+  simp only [Id.run_pure, Id.run_bind]
+  refine forIn_invariant _ st _ (fun x => Keeps3 st.s x.s) (Keeps3.refl _) ?_
+  intro _ x hx
+  repeat' split
+  all_goals first
+    | exact hx
+    | exact hx.trans rfl
+    | (simp only [ForInStep.run, emit]; exact hx.trans rfl)
+
+theorem keeps3_queue (x : Stepping) (s : State) (T : Task) : Keeps3 x.s (queueAttestationRead x s T).s := by
+  rcases queue_state x s T with h | h <;> rw [h]
+  · exact Keeps3.refl _
+  · rfl
+
+theorem keeps3_finishPass (X : Stepping) : Keeps3 X.s (finishPass X).s := by
+  unfold finishPass
+  refine forIn_pos (P := fun _ (p : Stepping × Nat) => Keeps3 X.s p.1.s) _ _ _ ?_ ?_
+  · refine forIn_invariant _ X _ (fun y => Keeps3 X.s y.s) (Keeps3.refl _) ?_
+    intro _ y hy
+    dsimp only
+    split
+    · exact hy
+    · refine forIn_invariant _ y _ (fun z => Keeps3 X.s z.s) hy ?_
+      intro _ z hz
+      split
+      · exact hz.trans (keeps3_tellInputHead _ _ _ _ _)
+      · exact hz
+  · rintro n hn ⟨y, i⟩ hy
+    dsimp only at hy ⊢
+    split
+    · exact ⟨_, rfl, hy⟩
+    · split
+      · exact ⟨_, rfl, hy.trans (keeps3_queue _ _ _)⟩
+      · exact ⟨_, rfl, (hy.trans (keeps3_queue _ _ _)).trans rfl⟩
+
+theorem doneTasks_eq (ts : List Task) : doneTasks ts = doneCount ts := by
+  unfold doneTasks doneCount
+  simp only [Id.run_pure, Id.run_bind]
+  suffices ∀ n, (forIn ts n fun t r => if (t.state == TaskDone) = true then pure (ForInStep.yield (r + 1))
+      else pure (ForInStep.yield r) : Id Nat) = n + (ts.filter fun t => t.state == TaskDone).length by
+    exact (this 0).trans (Nat.zero_add _)
+  induction ts with
+  | nil => intro n; rfl
+  | cons t ts ih =>
+    intro n
+    rw [List.forIn_cons, List.filter_cons]
+    by_cases h : (t.state == TaskDone) = true
+    · simp only [h, ↓reduceIte, List.length_cons]
+      show (forIn ts (n + 1) _ : Id Nat) = _
+      rw [ih, Nat.add_assoc, Nat.add_comm 1]
+    · simp only [h, Bool.false_eq_true, ↓reduceIte]
+      exact ih n
+
+theorem finishRounds_tasks (s : State) :
+    ∀ (fuel : Nat) (X : Stepping), Keeps3 s X.s → (finishRounds fuel X).s.tasks = roundsOf s fuel X.s.tasks
+  | 0, _, _ => rfl
+  | fuel + 1, X, h => by
+    have hY : (finishPass X).s.tasks = roundOf s X.s.tasks := by
+      rw [(finishPass_tasks X).1, finished_rest h.rest]
+      rfl
+    have hK : Keeps3 s (finishPass X).s := h.trans (keeps3_finishPass X)
+    unfold finishRounds
+    dsimp only
+    rw [roundsOf, ← hY, doneTasks_eq, doneTasks_eq]
+    by_cases hc : doneCount (finishPass X).s.tasks = doneCount X.s.tasks
+    · simp only [hc, beq_self_eq_true, ↓reduceIte]
+    · have hc' : (doneCount (finishPass X).s.tasks == doneCount X.s.tasks) = false := by simpa using hc
+      simp only [hc', hc, Bool.false_eq_true, ↓reduceIte]
+      exact finishRounds_tasks s fuel _ hK
+
+/-- The copy's finish makes done exactly the tasks the rounds of doc.go lines 651-652 make done. -/
+theorem finishAttested_tasks (st : Stepping) : (finishAttested st).s.tasks = finishedTasks st.s :=
+  finishRounds_tasks st.s _ st (Keeps3.refl _)
+
 /-! ## The stepping at a task's move -/
 
 /-- The body of `settleAttestations`'s loop, in the copy's own words, for the task `t` of the list `settled` that
@@ -1098,10 +1254,18 @@ def JoinReady (s : State) (t : Task) : Prop := (joinInputs s.tasks t).2 = true
 /-- The row of `t`'s step where it stands. -/
 def stepRow (s : State) (t : Task) : Row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role
 
-/-- doc.go line 653: a step's work stands once its row completed, or on a reviewer's own approval. -/
+/-- attest.go:851's guard: a reviewer's step whose row is not completed stands only on the reviewer's own approval;
+any other step stands. doc.go:653 differs on a non-reviewer row not completed (`Witnesses/WorkStandsGap.lean`). -/
 def WorkStands (s : State) (t : Task) : Prop :=
   (stepRow s t).role = Reviewer →
     (stepRow s t).completed ≠ 0 ∨ (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.person = false
+
+/-- doc.go line 653: a step's work stands once its row completed, or on a reviewer's own approval. The settle's
+moving and waiting cases read this once LEGION's fix of attest.go:851 (`infra-6532/workstands-test`) is copied in. -/
+def WorkStandsDoc (s : State) (t : Task) : Prop :=
+  (stepRow s t).completed ≠ 0 ∨
+    (stepRow s t).role = Reviewer ∧ (stepRow s t).decision.state = DecisionApproved ∧
+      (stepRow s t).decision.person = false
 
 /-- doc.go line 658: that work failed or requested changes. -/
 def WorkRejected (s : State) (t : Task) : Prop :=
@@ -1581,7 +1745,14 @@ doc.go lines 562-569 read the gate on the issue at `T`'s move, after the moves t
 `settleAt st j`. Where the gate is not read (`GateRead`), or is read and opens there (`GateOpensAt`), `T` moves on
 (`MovedOn`: its pass recorded, it leaves its place as lines 551-557 say, carrying its row's report) and its step
 ends with its row's claim and record; where the gate is read and shut there, `T` still waits for attestation, not
-passed. -/
+passed.
+
+The last clause is the making done read whole: the rounds of lines 651-652 repeated until a round makes none
+(`finishedTasks`), a task one of them makes done is that done task at the end.
+
+Pending: "a step's work stands" is the copy's guard (`WorkStands`, attest.go:851), which differs from doc.go:653 on a
+non-reviewer row not completed (`Witnesses/WorkStandsGap.lean`); LEGION drops that guard's reviewer condition on
+`infra-6532/workstands-test`, and `WorkStandsDoc` states the rule for that head. -/
 def AttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Prop :=
   let s := st.s
   let T := st.s.tasks.getD j default
@@ -1591,7 +1762,8 @@ def AttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Prop 
   (MovesOn s T → (¬ GateRead T ∨ GateOpensAt (settleAt st j) j) →
     EndsStep s T m ∧ MovedOn st j outT (st.effects ++ m)) ∧
   (MovesOn s T → GateRead T → ¬ GateOpensAt (settleAt st j) j →
-    outT.wait = WaitAttestation ∧ outT.state ≠ TaskPassed)
+    outT.wait = WaitAttestation ∧ outT.state ≠ TaskPassed) ∧
+  (((finishedTasks s).getD j default).state = TaskDone → outT = (finishedTasks s).getD j default)
 
 theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) :
@@ -1601,7 +1773,7 @@ theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
   have hlen : (finishAttested st).s.tasks.length = st.s.tasks.length :=
     length_of_ids (whole_finishAttested st).1.2.2.1
   obtain ⟨m, hm, -⟩ := hL.1.1.2.2.2
-  refine ⟨m, hm, fun j hj => ⟨fun hp hc => ?_, fun c hok => ?_, fun c hg => ?_, fun c g1 g2 => ?_⟩⟩
+  refine ⟨m, hm, fun j hj => ⟨fun hp hc => ?_, fun c hok => ?_, fun c hg => ?_, fun c g1 g2 => ?_, fun hd => ?_⟩⟩
   · have hS := finishAttested_done st hj hp hc
     rw [hL.2.1 j (by rw [hS])]
     exact hS
@@ -1616,6 +1788,8 @@ theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
     subst this
     exact ⟨he, hmv⟩
   · exact ((hL.2.2.2.1 j (by rw [hlen]; exact hj)).2 c).2 g1 g2
+  · rw [← finishAttested_tasks] at hd ⊢
+    exact hL.2.1 j hd
 
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
@@ -1787,5 +1961,9 @@ info: 'Workflow.SettleAttest.finishAttested_keeps' depends on axioms: [propext, 
 #guard_msgs in #print axioms SettleAttest.moveOn_ends
 /-- info: 'Workflow.SettleAttest.rejoin_exact' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.rejoin_exact
+/--
+info: 'Workflow.SettleAttest.finishAttested_tasks' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms SettleAttest.finishAttested_tasks
 
 end Workflow

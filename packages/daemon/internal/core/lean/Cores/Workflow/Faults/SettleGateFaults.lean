@@ -108,7 +108,7 @@ theorem ignoresGate_refuted : ¬ Settles (settleWith ignoresGate) := by
   obtain ⟨m, -, hj⟩ := h gateCase (by decide) rfl rfl
   have h1 := hj 0 (by decide)
   unfold AttestRule at h1
-  obtain ⟨-, -, -, h4⟩ := h1
+  obtain ⟨-, -, -, h4, -⟩ := h1
   have hw := (h4 (by decide +kernel) (by decide +kernel) (by decide +kernel)).1
   have hn : ((settleWith ignoresGate gateCase).s.tasks.getD 0 default).wait ≠ WaitAttestation := by decide +kernel
   exact hn hw
