@@ -1902,11 +1902,12 @@ func RepositoryUnreadable(err error) bool {
 // (api/results.go's readThroughPullRequests) and the delivery reconcile reads as an answer
 // (readOwedCommitPulls): the answer about that result stands as its stored rows leave it.
 //
-// A read that answered whole is recorded as the delivery reconcile records its own
-// (recordCommitPullRead), so the results read right after the result's write answers from it and
-// owes no second read of a commit GitHub has just answered. A read that failed, part-way included,
-// records nothing, and the results read owes the commit as it owes any commit no answered read
-// covers.
+// A read that answered whole and named a pull request is recorded as the delivery reconcile
+// records its own (recordCommitPullRead), so the results read right after the result's write
+// answers from it and owes no second read of a commit GitHub has just answered. A read that named
+// none records nothing: a result is recorded before its pull request opens as often as after, and
+// that answer leaves the question open (atHead, below), so the results read owes the commit and
+// the delivery reconcile reads it. A read that failed, part-way included, records nothing either.
 //
 // Its reads wait between their tries on the real clock (clock.Real): it is the result write's
 // read. The delivery reconcile's read of an owed commit waits on the reconcile's clock instead
@@ -1938,7 +1939,7 @@ func (a *Attributor) ReadThroughCommitPulls(
 	repoFull, sha string, now time.Time,
 ) (named int, atHead bool, err error) {
 	named, atHead, err = a.readThroughCommitPulls(ctx, clock.Real(), pool, client, broker, repoFull, sha, now)
-	if err != nil {
+	if err != nil || named == 0 {
 		return named, atHead, err
 	}
 	return named, atHead, recordCommitPullRead(ctx, pool, repoFull, sha, commitPullReadStands(now, named, atHead))
@@ -1982,13 +1983,16 @@ type commitPulls struct {
 // A row whose commit messages could not be read is answered incomplete and with no read time
 // instead: it keeps the attribution the row holds and leaves the row unread
 // (UpsertPullRequestHead), so the reconcile reads it again, a merged row included, rather than
-// this read-through standing as the last word. A complete row is stamped read at now.
+// this read-through standing as the last word. A complete row is stamped read at now, but for one
+// whose stored row holds the head and state GitHub names and a read time: an attribution an older
+// rule made, or a field GitHub updated since, judged again is no newer reading of the head, so the
+// row keeps its read time, which the order of a check's pull request bases sorts by
+// (headsAttributedQuery), as fillPullRequestHead keeps it.
 //
 // A pull request Dispatch already holds as GitHub names it (heldHead.answers) is neither
-// attributed nor written: the read learns nothing of it, so it asks GitHub for none of its commits
-// and leaves its read time as it was, which the order of a check's pull request bases sorts by
-// (headsAttributedQuery). An owed read of an earlier head of a pull request, or one the stored
-// answer of a commit staled into, names pull requests Dispatch read long since.
+// attributed nor written: the read learns nothing of it, so it asks GitHub for none of its commits.
+// An owed read of an earlier head of a pull request, or one the stored answer of a commit staled
+// into, names pull requests Dispatch read long since.
 //
 // repoFull comes from outside — the repository the check's issue resolves to — and every row is
 // keyed under it as it is given. Its reads wait between their tries on waits, the caller's clock
@@ -2015,7 +2019,8 @@ func (a *Attributor) readCommitPulls(
 		if payload.Head.SHA == sha {
 			pulls.AtHead = true
 		}
-		if stored, found := held[payload.Number]; found && stored.answers(payload) {
+		stored, found := held[payload.Number]
+		if found && stored.answers(payload) {
 			continue
 		}
 		attributed, err := a.attributePayload(ctx, waits, pool, client, token, repoFull, payload)
@@ -2027,6 +2032,9 @@ func (a *Attributor) readCommitPulls(
 			facts := payloadFacts(repoFull, payload)
 			facts.CommitMessages = attributed.messages
 			head.CheckedAt = &now
+			if found && stored.sameHead(payload) && stored.checkedAt != nil {
+				head.CheckedAt = stored.checkedAt
+			}
 			head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: headRepositoryOf(payload)}
 		}
 		pulls.Heads = append(pulls.Heads, head)
@@ -2037,21 +2045,34 @@ func (a *Attributor) readCommitPulls(
 // heldHead is what Dispatch holds of one pull request whose stored head is a head a read of a
 // commit's pull requests names (heldHeads).
 type heldHead struct {
-	headSHA, state, mergeCommit string
-	complete                    bool
-	rule                        int
-	checkedAt, mergedAt         *time.Time
+	headSHA, state, mergeCommit  string
+	complete                     bool
+	rule                         int
+	checkedAt, eventAt, mergedAt *time.Time
+}
+
+// sameHead is whether the stored row holds the head and the state GitHub's payload names.
+func (h heldHead) sameHead(payload pullRequestPayload) bool {
+	return h.headSHA == payload.Head.SHA &&
+		h.state == PullRequestHeadState(payload.State, payload.Merged || payload.MergedAt != nil)
 }
 
 // answers is whether the stored row already holds what GitHub's payload says of the pull request:
-// the same head and state, an attribution this build's rule judged complete, the merge commit and
-// time of a merged one, and a read made no earlier than GitHub last updated it.
+// the same head and state (sameHead), an attribution this build's rule judged complete with a read
+// time, the merge commit and time of a merged one, and GitHub's last update: the payload's
+// updated_at is no later than the update the row holds (its event time, else its read time).
 func (h heldHead) answers(payload pullRequestPayload) bool {
-	merged := payload.Merged || payload.MergedAt != nil
-	return h.headSHA == payload.Head.SHA && h.state == PullRequestHeadState(payload.State, merged) &&
-		h.complete && h.rule >= AttributionRuleVersion && h.checkedAt != nil &&
-		(payload.UpdatedAt == nil || !payload.UpdatedAt.After(*h.checkedAt)) &&
-		(!merged || (h.mergeCommit != "" && h.mergedAt != nil))
+	if !h.sameHead(payload) || !h.complete || h.rule < AttributionRuleVersion || h.checkedAt == nil {
+		return false
+	}
+	if (payload.Merged || payload.MergedAt != nil) && (h.mergeCommit == "" || h.mergedAt == nil) {
+		return false
+	}
+	updated := h.eventAt
+	if updated == nil {
+		updated = h.checkedAt
+	}
+	return payload.UpdatedAt == nil || !payload.UpdatedAt.After(*updated)
 }
 
 // heldHeads is the stored row of each pull request of repoFull, compared without case, whose head
@@ -2065,7 +2086,7 @@ func heldHeads(ctx context.Context, q store.Queryer, repoFull string, payloads [
 		heads = append(heads, payload.Head.SHA)
 	}
 	rows, err := q.Query(ctx, `
-		select number, head_sha, state, attribution_complete, attribution_rule, checked_at,
+		select number, head_sha, state, attribution_complete, attribution_rule, checked_at, event_at,
 			coalesce(merge_commit_sha, ''), merged_at
 		from pull_request_heads
 		where lower(repo) = lower($1) and head_sha = any($2::text[])
@@ -2079,7 +2100,7 @@ func heldHeads(ctx context.Context, q store.Queryer, repoFull string, payloads [
 		var number int
 		var head heldHead
 		if err := rows.Scan(&number, &head.headSHA, &head.state, &head.complete, &head.rule, &head.checkedAt,
-			&head.mergeCommit, &head.mergedAt); err != nil {
+			&head.eventAt, &head.mergeCommit, &head.mergedAt); err != nil {
 			return nil, fmt.Errorf("read the stored pull requests of %s a commit's read names: %w", repoFull, err)
 		}
 		held[number] = head

@@ -389,8 +389,7 @@ type resultsReadsRepo struct {
 	holds []string
 	// pulls is what GitHub names for a commit (GET /repos/{owner}/{repo}/commits/{sha}/pulls)
 	// once the stand-in names pull requests (resultsReadsGitHub.namePulls). Before that, as when
-	// the result was recorded, GitHub fails to list them, so the record's read stores no answered
-	// read of the commit; for every other commit it names none.
+	// the result was recorded, and for every other commit, it names none.
 	pulls map[string][]byte
 	// pull answers GET /repos/{owner}/{repo}/pulls/{number}, by number.
 	pull map[int][]byte
@@ -516,14 +515,9 @@ func (g *resultsReadsGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			status, body = http.StatusUnprocessableEntity, fmt.Appendf(nil, `{"message":"No commit found for SHA: %s","status":"422"}`, rest[1])
 		}
 	case len(rest) == 3 && rest[0] == "commits" && rest[2] == "pulls":
-		named := answers.pulls[rest[1]]
-		switch {
-		case named != nil && g.named.Load():
+		body = []byte("[]")
+		if named := answers.pulls[rest[1]]; named != nil && g.named.Load() {
 			body = named
-		case named != nil:
-			status, body = http.StatusInternalServerError, []byte(`{"message":"Server Error"}`)
-		default:
-			body = []byte("[]")
 		}
 	case len(rest) == 3 && rest[0] == "commits" && rest[2] == "check-runs":
 		body = answers.runs[rest[1]]
@@ -875,7 +869,7 @@ func resultsReadsStates(c resultsReadsCapture) []resultsReadsState {
 		{
 			name: "3 a result commit with no stored pull request", project: "RRC", repo: noPull,
 			verification: resultsReadsBeforeMerge, check: "k1", commit: c.head,
-			// No stored row heads the commit, and GitHub failed to list its pull requests when the
+			// No stored row heads the commit, and GitHub named no pull request of it when the
 			// result was recorded; from the pass on it names the captured merged pull request.
 			github: func(t *testing.T, issue string) map[string]*resultsReadsRepo {
 				return map[string]*resultsReadsRepo{noPull: {
@@ -894,8 +888,8 @@ func resultsReadsStates(c resultsReadsCapture) []resultsReadsState {
 			// The issue's own repository does not hold the captured head and linkedTools does; the
 			// issue links linkedTools' pull request, open, of which no row is stored, and its own
 			// open pull request is stored at another commit. The record takes the result to be of
-			// linkedTools, where GitHub failed to list the commit's pull requests then; from the
-			// pass on it names the linked pull request, open at the commit.
+			// linkedTools, where GitHub named no pull request of the commit then; from the pass on
+			// it names the linked pull request, open at the commit.
 			github: func(t *testing.T, issue string) map[string]*resultsReadsRepo {
 				return map[string]*resultsReadsRepo{
 					linkedOwn: {repository: repository(t, linkedOwn), holds: []string{c.runsHead}},

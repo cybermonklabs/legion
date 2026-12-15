@@ -384,28 +384,36 @@ func TestReadThroughCommitPullsStoresEveryPullRequestNamedForACommit(t *testing.
 }
 
 // TestAReadOfACommitsPullsLeavesAPullRequestItAlreadyHoldsAsItWas reads the pull requests of an
-// earlier head of #9, which GitHub names merged. Dispatch already holds #9 merged at the same head,
-// judged complete by this build's rule, with its merge, and read after GitHub last updated it: the
-// read learns nothing of #9, so it neither reads #9's commits nor writes its row, whose read time
-// stays the one it had (the order of a check's pull request bases sorts by it). It still answers
-// the commit. The control is the same read where GitHub updated #9 after Dispatch read it: the read
-// attributes #9 again and stamps its row.
+// earlier head of #9, which GitHub names merged, while Dispatch holds #9 merged at its head, read
+// at T0. Where the row holds what GitHub says (that head and state, an attribution this build's
+// rule judged complete, its merge, and GitHub's last update), the read learns nothing of #9: it
+// neither reads #9's commits nor writes its row. Where an older rule judged the row, or GitHub
+// updated #9 since, the read attributes #9 again, but GitHub still names the head and state the
+// row holds, so the row keeps T0 (the order of a check's pull request bases sorts by it). Each
+// read still answers the commit. The control is GitHub naming another head of #9: the read
+// attributes #9 and stamps its row read now.
 func TestAReadOfACommitsPullsLeavesAPullRequestItAlreadyHoldsAsItWas(t *testing.T) {
 	t.Parallel()
 	const (
 		earlier = "9999999999999999999999999999999999999990"
 		head    = "9999999999999999999999999999999999999999"
+		moved   = "9999999999999999999999999999999999999997"
 		merge   = "9999999999999999999999999999999999999998"
 	)
 	read := time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
 	mergedAt := time.Date(2026, time.February, 1, 0, 0, 0, 0, time.UTC)
 	for _, row := range []struct {
-		name      string
-		updatedAt time.Time
-		rewritten bool
+		name       string
+		olderRule  bool
+		updatedAt  time.Time
+		gitHubHead string
+		attributed bool
+		restamped  bool
 	}{
-		{"GitHub last updated the pull request before Dispatch read it", mergedAt, false},
-		{"control: GitHub updated the pull request after Dispatch read it", read.Add(time.Hour), true},
+		{"the row holds what GitHub says", false, mergedAt, head, false, false},
+		{"an older rule judged the row", true, mergedAt, head, true, false},
+		{"GitHub updated the pull request since the row's last update", false, read.Add(time.Hour), head, true, false},
+		{"control: GitHub names another head", false, mergedAt, moved, true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -417,7 +425,10 @@ func TestAReadOfACommitsPullsLeavesAPullRequestItAlreadyHoldsAsItWas(t *testing.
 				Title: issue + ": the work", URL: "https://github.com/acme/widgets/pull/9",
 				EventAt: &mergedAt, CheckedAt: &read, MergeCommitSHA: merge, MergedAt: &mergedAt,
 			}); err != nil {
-				t.Fatalf("store #9 merged, read by this build's rule: %v", err)
+				t.Fatalf("store #9 merged: %v", err)
+			}
+			if row.olderRule {
+				stampLegacyAttributionRule(t, ctx, pool, "acme/widgets", 9)
 			}
 			fake := newFakeGitHub(t)
 			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
@@ -425,7 +436,7 @@ func TestAReadOfACommitsPullsLeavesAPullRequestItAlreadyHoldsAsItWas(t *testing.
 					"number": 9, "title": issue + ": the work", "body": "", "html_url": "https://github.com/acme/widgets/pull/9",
 					"state": "closed", "merged_at": mergedAt.Format(time.RFC3339), "merge_commit_sha": merge,
 					"updated_at": row.updatedAt.Format(time.RFC3339),
-					"head":       map[string]any{"ref": "topic", "sha": head, "repo": map[string]any{"full_name": "acme/widgets"}},
+					"head":       map[string]any{"ref": "topic", "sha": row.gitHubHead, "repo": map[string]any{"full_name": "acme/widgets"}},
 					"base":       map[string]any{"ref": "main"},
 				}})
 			})
@@ -439,11 +450,14 @@ func TestAReadOfACommitsPullsLeavesAPullRequestItAlreadyHoldsAsItWas(t *testing.
 				t.Fatalf("read through the earlier head's pull requests: %v", err)
 			}
 			stored := readHead(t, ctx, pool, "acme/widgets", 9)
-			if rewritten := stored.CheckedAt == nil || !stored.CheckedAt.Equal(read); rewritten != row.rewritten {
-				t.Errorf("#9's read time after the read is %v, want it rewritten %t (it was %s)", stored.CheckedAt, row.rewritten, read)
+			if restamped := stored.CheckedAt == nil || !stored.CheckedAt.Equal(read); restamped != row.restamped {
+				t.Errorf("#9's read time after the read is %v, want it moved %t (it was %s)", stored.CheckedAt, row.restamped, read)
 			}
-			if read := commitPages.Load() > 0; read != row.rewritten {
-				t.Errorf("the read asked GitHub for #9's commits %d times, want them read %t", commitPages.Load(), row.rewritten)
+			if attributed := commitPages.Load() > 0; attributed != row.attributed {
+				t.Errorf("the read asked GitHub for #9's commits %d times, want them read %t", commitPages.Load(), row.attributed)
+			}
+			if stored.attributionRule != AttributionRuleVersion {
+				t.Errorf("#9's rule after the read is %d, want this build's %d", stored.attributionRule, AttributionRuleVersion)
 			}
 			freshness, err := ReadStoredCommitPulls(ctx, pool, "acme/widgets", earlier, now)
 			if err != nil || freshness != AnswerFresh {
