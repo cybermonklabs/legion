@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  The skill-scenarios rig's `askgate` scenario drops its `upload` case, which scored AskGate's
+  review of an uploaded copy of the person's comment: AskGate no longer reviews a markdown upload
+  against a rule of its charter. The `facts` case now looks for content failure 11, the number
+  AskGate's rules give "a fact the reader does not need" since content failure 10 was removed.
+time: 2026-12-15T18:36:21Z
+custom:
+  Issue: askgate-rule-10-removed

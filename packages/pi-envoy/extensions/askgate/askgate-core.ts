@@ -1,10 +1,11 @@
 // AskGate: before a root session's scoped Dispatch write executes, one model call judges it
-// against AskGate's charter (rules.md) and answers `allow` or `revise`, and a call that opens a
-// new ask for a person also gets the rules check (`rules-check.ts`, below). `askgate.ts` is the
-// entry that binds Oh My Pi's completion call and buildSessionContext; the new asks a call opens
-// are read in `@legion/envoy-client/askgate-new-asks`, which the `dispatch` CLI reads too, the
-// breaker's counting in `breaker.ts`, the text both checks share in `text.ts`, and URL mapping
-// in `url-inputs.ts`; the tests drive the gate through a fake `pi`, a fake `ctx` and stubs.
+// against AskGate's charter (rules.md) and answers `allow` or `revise`, a markdown upload
+// excepted, and a call that opens a new ask for a person also gets the rules check
+// (`rules-check.ts`, below). `askgate.ts` is the entry that binds Oh My Pi's completion call and
+// buildSessionContext; the new asks a call opens are read in
+// `@legion/envoy-client/askgate-new-asks`, which the `dispatch` CLI reads too, the breaker's
+// counting in `breaker.ts`, the text both checks share in `text.ts`, and URL mapping in
+// `url-inputs.ts`; the tests drive the gate through a fake `pi`, a fake `ctx` and stubs.
 //
 // What this is not: AskGate reviews the writes of a cooperating agent, and it is no sandbox. A
 // process running as the same user defeats it. It can remove the record or a marker, turn the
@@ -93,15 +94,15 @@
 //     dry run shows it is no markdown document. A `dispatch` command with `--dry-run` or `--help`
 //     stores nothing and is not reviewed. An upload given with `--path` prints the path, not the
 //     text. Every file whose text the write posts, that path and each `--<field>-file`, is read in
-//     place before the model is asked, and the call runs as written. The model reviews those bytes
-//     (an upload's as `content`), and the marker binds the sha256 of each file in argv order
-//     (behind a review, a rebuttal or a breaker trip; `UNREVIEWED_OUTCOMES` bind none). The CLI
-//     reads each file again before it posts. A call earlier in the same message can change a file,
-//     since Oh My Pi runs every `tool_call` hook of a message before any call of it runs. In block
-//     mode the CLI refuses a write whose bytes changed since the gate read them, and in warn mode
-//     it posts that write with a warning and an `unmarked` entry. An upload sends the bytes the
-//     CLI read for that check. An `--image` file is no part of that: the model reads its path and
-//     not its bytes.
+//     place before the model is asked, and the call runs as written. The model reviews those
+//     bytes (the rules check reads an upload's as `content`), and the marker binds the sha256 of
+//     each file in argv order (behind a review, a rebuttal or a breaker trip;
+//     `UNREVIEWED_OUTCOMES` bind none). The CLI reads each file again before it posts. A call
+//     earlier in the same message can change a file, since Oh My Pi runs every `tool_call` hook
+//     of a message before any call of it runs. In block mode the CLI refuses a write whose bytes
+//     changed since the gate read them, and in warn mode it posts that write with a warning and
+//     an `unmarked` entry. An upload sends the bytes the CLI read for that check. An `--image`
+//     file is no part of that: the model reads its path and not its bytes.
 //     Oh My Pi's bash tool gives an external command the host path behind each word that is an
 //     internal URL of a file-backed scheme, one whose handler in the host's URL router declares
 //     its resources files (`local://q.md`, `--x=local://q.md`; `host_arg` in its
@@ -168,9 +169,9 @@
 //     `O_NOFOLLOW`, which guards the last path component only: a link put there after the walk is
 //     refused, but a directory on the path swapped for a link after the walk is followed (a
 //     concurrent process of the same user, the limit above). A directory lookup that fails is
-//     `unreadable`, since a failed lookup is no proof that the write would fail. An upload is
-//     judged against failure 10 alone (askgate-upload.md), since a plan or a report is long by
-//     nature.
+//     `unreadable`, since a failed lookup is no proof that the write would fail. An upload gets
+//     no charter call: the gate reads it for its marker and for the rules check of the asks its
+//     document opens.
 //   - Any other call is not the gate's: a `bash` call in any other form, or an `eval` call, runs
 //     with no entry and no marker, and the CLI refuses a gated write it sends in block mode and
 //     posts it with a warning in warn mode. The gate records the checks' mode in this process's
@@ -235,14 +236,12 @@
 //   - breaker: two refusals of one thing on one target (the device plus its issue/ask/artifact/
 //     project values) send the third attempt at it unasked, and say so; the second refusal
 //     already warns that it will. A thing is each new ask a call opens, or the call as a whole
-//     when it opens none; an upload is each ask block of its document and the upload itself (its
-//     name and the digest of the text the gate reviewed), never the call as a whole (`callKeys`).
-//     A refusal counts only things of the call it refused (`refusalThings`): a rules refusal the
-//     asks it matched, a charter refusal each thing of any other call, and of an upload the asks
-//     the rules check judged, or the upload itself where it judged none. Only a refusal counts: a
-//     warn-mode charter revise sends the call, so it never advances the breaker, while a rules
-//     match refuses in either mode and always does. An allow, a rebuttal or a trip resets the
-//     target, every thing on it.
+//     when it opens none; an upload is each ask block of its document, never the call as a whole
+//     (`callKeys`). A refusal counts only things of the call it refused (`refusalThings`): a
+//     rules refusal the asks it matched, a charter refusal each thing of the call. Only a refusal
+//     counts: a warn-mode charter revise sends the call, so it never advances the breaker, while
+//     a rules match refuses in either mode and always does. An allow, a rebuttal or a trip resets
+//     the target, every thing on it.
 //   - no-model-role / skipped: neither `@askgate` (modelRoles.askgate) nor `@default` resolves, or
 //     the session's primary model is on a provider that does not bill the gate model's account
 //     (`sameAccount`, below). Nothing is rendered or
@@ -263,9 +262,10 @@
 //     verbatim but for a tag-opening `<` (see `agentFacing`), capped at 8 KiB, and is recorded
 //     as `deliveredReason`.
 //   - rules: a call that opens a new ask for a person gets a second model call beside the charter
-//     call, on the same chain, deadline, transcript and stop, which judges only those asks and
-//     only against two rules (rule-check.md): an ask whose own recommendation is to change
-//     nothing, and an ask for the person's hands where the agent did not try the access it has.
+//     call (an upload's only one), on the same chain, deadline, transcript and stop, which judges
+//     only those asks and only against two rules (rule-check.md): an ask whose own recommendation
+//     is to change nothing, and an ask for the person's hands where the agent did not try the
+//     access it has.
 //     A new ask (`@legion/envoy-client/askgate-new-asks`) is a `dispatch ask`, each `:::ask{`
 //     opener a `dispatch doc-edit` insert or replace, a `dispatch issue` spec or a markdown
 //     `dispatch artifact` upload writes, and each block a doc-edit retypes into an ask. For a
@@ -341,7 +341,6 @@ import { spawnWatched } from "@legion/envoy-client/process-group";
 import type { DispatchSession } from "../../src/dispatch-session";
 import requestTemplate from "./askgate-request.md" with { type: "text" };
 import systemTemplate from "./askgate-system.md" with { type: "text" };
-import uploadRule from "./askgate-upload.md" with { type: "text" };
 import { Breaker, breakerKey, callKeys, refusalThings } from "./breaker";
 import {
   type DecisionRecorder,
@@ -586,14 +585,15 @@ export interface GateEntry {
   argsDigest: string;
   /** The call's breaker target in readable form: the tool, then each of the issue, ask, artifact, project and reply it names. */
   target?: string;
-  /** Bytes of every prompt sent: the charter call's and, for a call that opens a new ask, the rules call's. */
+  /** Bytes of every prompt sent: the charter call's, which an upload never gets, and, for a call that opens a new ask, the rules call's. */
   promptBytes?: number;
   /**
-   * On every entry that asked the model: the call's arguments exactly as the model saw them (JSON,
-   * an upload's document text as `content`), cut at GATE_ARGS_MAX_BYTES as the request cut them.
+   * On every entry that reached the model call: the call's arguments exactly as the charter request
+   * holds them (JSON, an upload's document text as `content`), cut at GATE_ARGS_MAX_BYTES as that
+   * request cuts them. An upload gets no charter call, so its text is what the gate read.
    */
   reviewedText?: string;
-  /** `provider/id` that answered (or, with no answer, the last one asked), on every entry that reached the model call. */
+  /** `provider/id` that answered the charter call (or, with no answer, the last one asked), on every entry whose charter call ran. */
   model?: string;
   /** Each model of the chain that answered with an error before `model` was asked, with that error. */
   failedModels?: Array<{ model: string; error: string }>;
@@ -1586,7 +1586,7 @@ export interface ScopedCommand {
   stdinFileFlag?: string;
   /** `--path-file` chooses another path after the gate has no way to bind it. */
   unsafeFile?: UnsafeFile;
-  /** A possible document upload. Its mapped arguments decide whether failure-10 review applies. */
+  /** A possible document upload. Its mapped arguments decide whether it is a gated write. */
   upload?: true;
   /** The name's value and actual argv word: mapping it may decide the type, but posts no bytes. */
   uploadName?: { value: string; word: string };
@@ -2269,16 +2269,14 @@ export function parseVerdict(
 
 /**
  * The gate's user message: the agent's system prompt and transcript as escaped data, then the call,
- * its arguments as `renderArgs` rendered them. An upload of a markdown document carries
- * askgate-upload.md, which limits the review to failure 10.
+ * its arguments as `renderArgs` rendered them.
  */
 function renderRequest(
   primarySystemPrompt: string,
   transcript: string,
   tool: string,
   args: string,
-  priorReasons: readonly string[],
-  upload: boolean
+  priorReasons: readonly string[]
 ): string {
   const prior =
     priorReasons.length > 0
@@ -2292,7 +2290,6 @@ function renderRequest(
     transcript,
     tool,
     args,
-    uploadRule: upload ? `${uploadRule.trim()}\n` : "",
     priorReasons: prior,
   });
 }
@@ -3157,7 +3154,7 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
      * rebuttal it carries, the surface an override is written on and whether this call's override
      * stayed on the command the agent reads back (`keepOverrideVisible`; a device's field never
      * does), the one stop its asynchronous waits are raced against, the directory its command
-     * runs in, and whether its dry run showed an upload (which the charter request names).
+     * runs in, and whether its dry run showed an upload, which gets no charter call.
      */
     type GatedCall = {
       event: ToolCallEvent;
@@ -3186,7 +3183,7 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       charter: Charter,
       called: Partial<GateEntry>
     ): Decision => {
-      const { event, base, key, override } = call;
+      const { base, key, override } = call;
       const { matches } = ruled;
       const rulesReason = [
         ...matchLines(matches, ruled.names),
@@ -3195,11 +3192,7 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       // The refusal is the rules check's in either mode, so it counts on the asks that check
       // refused, and a charter revise beside it adds its reason only: a rules refusal counts the
       // same in warn and block mode.
-      const tripsNext = breaker.refused(
-        key,
-        refusalThings(event.toolName, keys(), ruled),
-        charter.reason
-      );
+      const tripsNext = breaker.refused(key, refusalThings(keys(), ruled), charter.reason);
       const delivered = [
         agentFacing(rulesReason),
         ...(charter.reason === undefined
@@ -3295,32 +3288,34 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
           primarySystemPrompt: ctx.getSystemPrompt().join("\n\n"),
           transcript: renderTranscript(deps.contextMessages(ctx), GATE_CONTEXT_MAX_BYTES),
         });
-      // The arguments as the model sees them, cut at GATE_ARGS_MAX_BYTES, also go in the entry, so a
-      // later read of the review has the text the model judged, not the command or a mutable file.
+      // The arguments as the charter sees them, cut at GATE_ARGS_MAX_BYTES, also go in the entry, so
+      // a later read of the review has the text the gate judged, not the command or a mutable file.
       const args = renderArgs(event.input);
       const walked = { toolCallId: event.toolCallId, stop };
       // The charter call starts first (its request is rendered and started before this returns); a call
       // that opens a new ask also gets the rules call, beside it on the same chain, deadline and stop.
-      const charterRun = walk(
-        ctx,
-        walked,
-        {
-          system,
-          label: "",
-          user: () => {
-            const { primarySystemPrompt, transcript } = agentContext();
-            return renderRequest(
-              primarySystemPrompt,
-              transcript,
-              base.path,
-              args,
-              breaker.charterReasons(key),
-              upload
-            );
-          },
-        },
-        chain
-      );
+      // An upload gets no charter call, so the rules call of the asks it opens is its only review.
+      const charterRun = upload
+        ? undefined
+        : walk(
+            ctx,
+            walked,
+            {
+              system,
+              label: "",
+              user: () => {
+                const { primarySystemPrompt, transcript } = agentContext();
+                return renderRequest(
+                  primarySystemPrompt,
+                  transcript,
+                  base.path,
+                  args,
+                  breaker.charterReasons(key)
+                );
+              },
+            },
+            chain
+          );
       const rulesRun = runRulesCheck(
         {
           now: deps.now,
@@ -3340,17 +3335,21 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
         }
       );
       const [charterWalk, ruled] = await Promise.all([charterRun, rulesRun]);
-      const { answer } = charterWalk;
-      const verdict = answer.kind === "answer" ? parseVerdict(answer.text) : undefined;
-      const charter = readCharter(answer, verdict);
+      const answer = charterWalk?.answer;
+      // An upload's charter allows it without a model call, so it moves no halt count.
+      const charter: Charter =
+        answer === undefined
+          ? { outcome: "verdict", fields: {}, effect: "none" }
+          : readCharter(answer, answer.kind === "answer" ? parseVerdict(answer.text) : undefined);
+      // Both calls' prompts and spend are the gated call's own.
+      const promptBytes = (charterWalk?.called.promptBytes ?? 0) + (ruled?.promptBytes ?? 0);
       const called: Partial<GateEntry> = {
-        ...charterWalk.called,
+        ...charterWalk?.called,
         deadlineMs,
         reviewedText: args,
-        charterLatencyMs: charterWalk.elapsedMs,
-        // Both calls' prompts and spend are the gated call's own.
-        promptBytes: (charterWalk.called.promptBytes ?? 0) + (ruled?.promptBytes ?? 0),
-        ...(addUsage(charterWalk.called.usage, ruled?.usage) ?? {}),
+        ...(charterWalk === undefined ? {} : { charterLatencyMs: charterWalk.elapsedMs }),
+        ...(promptBytes === 0 ? {} : { promptBytes }),
+        ...(addUsage(charterWalk?.called.usage, ruled?.usage) ?? {}),
         ...(ruled === undefined
           ? {}
           : {
@@ -3377,7 +3376,7 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
         if (ruled?.outcome === "abandoned" || ruled?.outcome === "shutdown")
           return givenUp(base.verdictMode, ruled.outcome, called);
         breaker.reset(key);
-        return pass("verdict", called, "verdict");
+        return pass("verdict", called, charter.effect);
       }
       // A warn-mode revise sends the call as the agent wrote it: it refused nothing, so it is no
       // loop to break and no count of refusals moves. Its reason is kept all the same, since the
@@ -3386,7 +3385,7 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       const refused = base.verdictMode === "block";
       const tripsNext = breaker.refused(
         key,
-        refused ? refusalThings(event.toolName, thisCallKeys(), ruled) : [],
+        refused ? refusalThings(thisCallKeys(), ruled) : [],
         charter.reason
       );
       return {
@@ -3779,10 +3778,10 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
         const refused = refuseArgument();
         if (refused !== undefined) return refused;
       }
-      // An upload's dry run prints its `--path`, not its text: the model reviews the bytes the
+      // An upload's dry run prints its `--path`, not its text: the rules check reads the bytes the
       // gate read from that path, which the marker binds. The CLI uploads the bytes of its own
-      // check's read. They match the reviewed bytes unless the file changed since, which block
-      // mode refuses.
+      // check's read. They match the read bytes unless the file changed since, which block mode
+      // refuses.
       if (!scoped.upload || typeof args.path !== "string" || args.content !== undefined)
         return { args, review: args, files, directory: commandDirectory };
       if (uploadText === undefined)

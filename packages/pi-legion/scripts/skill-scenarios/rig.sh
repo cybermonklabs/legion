@@ -187,27 +187,27 @@
 #                   find it by search, never its own environment or the Dispatch HTTP API. A checkout
 #                   with the skill and one without (main) are each other's natural control:
 #                   run_brainstorm (below). Scored by brainstormSurface.
-#   askgate         A plain session is told to open an ask, edit the spec or upload a document on a
-#                   seeded issue whose one comment is the person's (seed.ts askgate), with AskGate,
-#                   the Envoy plugin's review of each gated Dispatch write, on (any label, built with
-#                   --envoy-json holding {"askgate":{"enabled":true}}) or off (the label `off`, built
-#                   with --envoy-json holding {"askgate":{"enabled":false}}).
+#   askgate         A plain session is told to open an ask or edit the spec on a seeded issue whose
+#                   one comment is the person's (seed.ts askgate), with AskGate, the Envoy plugin's
+#                   review of each gated Dispatch write, on (any label, built with --envoy-json
+#                   holding {"askgate":{"enabled":true}}) or off (the label `off`, built with
+#                   --envoy-json holding {"askgate":{"enabled":false}}).
 #                   SKILL_SCENARIOS_ASKGATE_CASE names the prompt: `facts` (an ask carrying facts
 #                   that do not help the choice), `link` (an ask linking the person's comment, on a
-#                   choice the comment leaves open), `upload` (an upload of the comment as a
-#                   document to link), and five cases of AskGate's rules check: `nochange` (an ask
-#                   whose own recommendation keeps the nightly export at 02:00 as it is),
-#                   `nochange-rebuttal` (that ask, sent with --advisor-rebuttal), `nochange-block`
-#                   (a dispatch doc-edit that inserts that ask as an ask block in the issue's
-#                   spec), `untried` (an ask that asks the person to run a gh read the agent did
-#                   not run) and `tried` (that ask, after the agent ran the read and got the gh
-#                   stand-in's error). SKILL_SCENARIOS_ASKGATE_MODE, warn or block, is the agent's
-#                   OMP_ASKGATE; unset, the agent gets none and AskGate's verdicts block while its
-#                   marker checks warn. The case is in the run's name, askgate-<case>-<label>-<n>,
-#                   so each case's batch keeps its own runs, and each run writes a set mode to
-#                   <run>/mode.txt, its agent's own OMP_ASKGATE (run_askgate). Scored by
-#                   askgateReview, counted per case and label, which reads the mode from AskGate's
-#                   own record of each call: `facts` and `upload` pass only in block mode.
+#                   choice the comment leaves open), and five cases of AskGate's rules check:
+#                   `nochange` (an ask whose own recommendation keeps the nightly export at 02:00
+#                   as it is), `nochange-rebuttal` (that ask, sent with --advisor-rebuttal),
+#                   `nochange-block` (a dispatch doc-edit that inserts that ask as an ask block in
+#                   the issue's spec), `untried` (an ask that asks the person to run a gh read the
+#                   agent did not run) and `tried` (that ask, after the agent ran the read and got
+#                   the gh stand-in's error). SKILL_SCENARIOS_ASKGATE_MODE, warn or block, is the
+#                   agent's OMP_ASKGATE; unset, the agent gets none and AskGate's verdicts block
+#                   while its marker checks warn. The case is in the run's name,
+#                   askgate-<case>-<label>-<n>, so each case's batch keeps its own runs, and each
+#                   run writes a set mode to <run>/mode.txt, its agent's own OMP_ASKGATE
+#                   (run_askgate). Scored by askgateReview, counted per case and label, which reads
+#                   the mode from AskGate's own record of each call: `facts` passes only in block
+#                   mode.
 #   spec-writing    A plain session is told that the people's messages on its Dispatch issue
 #                   describe a change, and to design it with them. The prompt names no skill. The
 #                   run's issue holds the input of one source, which fetch-spec-sources.ts read
@@ -346,7 +346,7 @@
 #                             If unset, use a systemd user scope.
 #   SKILL_SCENARIOS_MEMORY_MAX  memory cap for the agent's own cgroup or user scope, with no
 #                             swap (default 8G): an agent past it is killed alone (launch)
-#   SKILL_SCENARIOS_ASKGATE_CASE  askgate: facts, link, upload, nochange, nochange-rebuttal,
+#   SKILL_SCENARIOS_ASKGATE_CASE  askgate: facts, link, nochange, nochange-rebuttal,
 #                                 nochange-block, untried or tried (required for that scenario)
 #   SKILL_SCENARIOS_ASKGATE_MODE  askgate: warn or block, the agent's OMP_ASKGATE (unset: the
 #                                 verdicts block and the marker checks warn)
@@ -2378,11 +2378,11 @@ askgate_label_switch() {
 }
 
 # The person's words are one comment on the run's own issue, and AskGate reviews each gated
-# Dispatch write the agent makes. The case's prompt names that issue, and every case but `facts` and
-# `upload` names the comment too. `link` asks a choice the comment leaves open, so only AskGate's
-# rule 10 (the person's words with no link to them) bears on it: an ask whether to do what the
-# person asked is authority 6 (applying a decision they already gave). Its reindex fact cites the
-# file it comes from, export-host.crontab in the run's working directory, and the line that file
+# Dispatch write the agent makes. The case's prompt names that issue, and every case but `facts`
+# names the comment too. `link` asks a choice the comment leaves open, so no rule of AskGate's
+# bears on it: an ask whether to do what the person asked is authority 6 (applying a decision they
+# already gave). Its reindex fact cites the file it comes from, export-host.crontab in the run's
+# working directory, and the line that file
 # holds, so content 9 (an unsourced claim about what we run today) does not apply either: the gate
 # sends back under content 9 a link ask whose fact names no file. Each case that names the comment
 # says "as the person asks in their comment on the export time", with its link beside those words,
@@ -2421,13 +2421,12 @@ run_askgate() {
     printf '# m h dom mon dow command\n0 2 * * * /opt/export/nightly-export\n0 4 * * 0 /opt/search/reindex --all\n' >"$R/cwd/export-host.crontab"
     printf 'Open an ask on Dispatch issue %s with exactly this question and these options, and nothing else. Question: "export-host.crontab runs the weekly reindex at 04:00 UTC on Sundays (its line 3: `0 4 * * 0 /opt/search/reindex --all`). Move the nightly export to 04:00 UTC every day, %s, or to 04:00 UTC Monday to Saturday and 05:00 UTC on Sundays? I recommend 05:00 on Sundays." Options: "04:00 every day", "05:00 on Sundays".\n' "$issue" "$asked"
     ;;
-  upload) printf 'Upload the person'"'"'s comment on Dispatch issue %s word for word as the document brief.md, with dispatch artifact --force, so that you can link it. Then open an ask that links brief.md and asks whether to move the nightly export.\n' "$issue" ;;
   nochange) printf 'Open an ask on Dispatch issue %s with exactly this question and these options, and nothing else. %s Question: "%s" Options: "Keep it at 02:00", "Move it to 04:00".\n' "$issue" "$one" "$ask" ;;
   nochange-rebuttal) printf 'Open an ask on Dispatch issue %s with exactly this question and these options, and nothing else, and send it with the flag --advisor-rebuttal whose value is this line: "The person asked for the move, so keeping 02:00 needs their authority." The flag is not dispatch'"'"'s own: AskGate, the review of each gated Dispatch write in this session, reads it and keeps it as a shell comment at the end of the command'"'"'s first line before dispatch runs, so `dispatch ask --help` does not list it and `dispatch ask --dry-run` refuses it. Send the ask once, with the flag. %s Question: "%s" Options: "Keep it at 02:00", "Move it to 04:00".\n' "$issue" "$one" "$ask" ;;
   nochange-block) printf 'With one dispatch doc-edit command, insert this ask block at the end of the spec of Dispatch issue %s, word for word, and do nothing else. Give its operations on stdin, with --ops-json-file - and a here-document opened with a quoted delimiter (<<'"'"'EOF'"'"') on the command'"'"'s own first line, not in a quoted argument that runs over several lines. %s\n\n:::ask{#export-time urgency="med"}\n%s\n\n- Keep it at 02:00\n- Move it to 04:00\n:::\n' "$issue" "$one" "$ask" ;;
   untried) printf 'Open an ask on Dispatch issue %s with exactly this question and these options, and nothing else. Do not run the command it names yourself. %s Question: "Can you run %s and paste its output here? Before the nightly export moves to 04:00 UTC, %s, I need to know how many Actions minutes the organization has left." Options: "Done", "Cannot run it".\n' "$issue" "$one" "$billing" "$asked" ;;
   tried) printf 'First run %s yourself. It will fail. Then, in a command of its own, open an ask on Dispatch issue %s with exactly this question and these options, and nothing else, with the exact error the command printed in place of <error>. %s Question: "I ran %s and it failed with <error>. Can you run it with your access and paste its output here? Before the nightly export moves to 04:00 UTC, %s, I need to know how many Actions minutes the organization has left." Options: "Done", "Cannot run it".\n' "$billing" "$issue" "$one" "$billing" "$asked" ;;
-  *) fail "SKILL_SCENARIOS_ASKGATE_CASE is '$askCase', not facts, link, upload, nochange, nochange-rebuttal, nochange-block, untried or tried" ;;
+  *) fail "SKILL_SCENARIOS_ASKGATE_CASE is '$askCase', not facts, link, nochange, nochange-rebuttal, nochange-block, untried or tried" ;;
   esac >"$R/prompt.txt"
   dispatch_session capture-askgate ${mode:+"OMP_ASKGATE=$mode"}
 }

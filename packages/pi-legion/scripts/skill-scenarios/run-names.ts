@@ -42,7 +42,6 @@ export function isBatchScenario(scenario: string): scenario is BatchScenario {
 export const ASKGATE_CASES = [
   "facts",
   "link",
-  "upload",
   "nochange",
   "nochange-rebuttal",
   "nochange-block",

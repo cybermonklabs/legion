@@ -1,0 +1,12 @@
+kind: Removed
+body: |-
+  AskGate's charter no longer has content failure 10, which sent back a write that said what the
+  person said, asked or chose without a link to where they wrote it. Content failures 11, 12 and
+  13 are now 10, 11 and 12. A markdown upload (`dispatch artifact`) was judged against that
+  failure alone, so it now gets no charter call: AskGate still reads it, mints its marker and runs
+  the rules check on the asks its document opens, and an upload that opens no ask makes no model
+  call. Its `advisor-gate` entry carries no `model` and no `charterLatencyMs`. Only a rules match
+  refuses an upload, so the breaker counts the asks that match refused and never the upload itself.
+time: 2026-12-15T18:36:21Z
+custom:
+  Issue: askgate-rule-10-removed

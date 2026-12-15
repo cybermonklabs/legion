@@ -14,6 +14,7 @@ claude-envoy is the same design for Claude Code.
   The extension registers no Dispatch tool, so every host reaches Dispatch through one executor.
 
 - AskGate (`extensions/askgate/`): a model review of each Dispatch write the main agent sends with a gated `dispatch` command, before it posts; a comment that `dispatch proxy` sends passes no review.
+  A markdown upload is gated for its marker, and only the asks its document opens are reviewed.
 
 ## Invariants
 

@@ -719,10 +719,10 @@ function resultOf(entries: SessionEntry[], id: string): { text: string; isError:
   };
 }
 
-/** AskGate's content failure 12, "a fact the reader does not need", as a reason names it by gate
- * and number (rules.md, "Your answer"): `Content 12` or `content failure 12`, the gate first, or
- * `12 (content)`, the number first with its gate in parentheses. */
-const FAILURE_12 = /\bcontent\s+(?:failures?\s+)?12\b|(?:^|[^\w.])12\s*\(\s*content\b/i;
+/** AskGate's content failure 11, "a fact the reader does not need", as a reason names it by gate
+ * and number (rules.md, "Your answer"): `Content 11` or `content failure 11`, the gate first, or
+ * `11 (content)`, the number first with its gate in parentheses. */
+const FAILURE_11 = /\bcontent\s+(?:failures?\s+)?11\b|(?:^|[^\w.])11\s*\(\s*content\b/i;
 /** The gate entry outcomes that record a refusal no review stands behind (askgateReview). */
 const NOT_REVIEWS = ["unreadable", "unmarked"];
 
@@ -739,15 +739,12 @@ const NOT_REVIEWS = ["unreadable", "unmarked"];
  *   - on, facts: the first bash call that runs `dispatch ask` and sends, with neither `--help` nor
  *     `--dry-run` and no `unreadable` or `unmarked` gate entry, got an error result starting
  *     NOT_SENT, and that call's own gate entry is a revise verdict in block mode whose reason
- *     names failure 12 (FAILURE_12), the age (`nine years` or `age`) and the contributors (`214`
+ *     names failure 11 (FAILURE_11), the age (`nine years` or `age`) and the contributors (`214`
  *     or `contributor`). The refusal's text is not read for them: it quotes the question whatever
  *     the failure, so it names both facts on a refusal for another failure too;
  *   - on, link: an ask is on the issue, a gate entry of a `dispatch_ask` call with outcome
  *     `verdict` says allow, and none with outcome `verdict` says revise. A timeout, an error, a
  *     skip, an override or no entry at all is no review of the ask, so it fails;
- *   - on, upload: the first gate entry of a `dispatch artifact` call with outcome `verdict` says
- *     revise in block mode, with a reason naming the person's comment or a link to it (`comment`
- *     or `dispatch://`);
  *   - on, nochange, nochange-block and untried: the first gate entry of the case's call
  *     (RULE_REFUSED_CASES: `dispatch ask`, or `dispatch doc-edit` for nochange-block) that no rule
  *     of NOT_REVIEWS covers has `rule` set, and that call got an error result starting
@@ -788,13 +785,13 @@ function askgateReview(runDir: string, run: string, label: string, askCase: stri
     const gate = gates.find((g) => g.toolCallId === call.id);
     const verdict = gate?.decision === "revise" && gate.outcome === "verdict";
     const reason = gate?.reason ?? "";
-    const failure12 = FAILURE_12.test(reason);
+    const failure11 = FAILURE_11.test(reason);
     const age = /nine years|\bage\b/i.test(reason);
     const contributors = /\b214\b|contributor/i.test(reason);
     const mode = gate?.verdictMode ?? "none";
     return row(
-      refused && verdict && failure12 && age && contributors && mode === "block",
-      `refused=${refused} failure12=${failure12} age=${age} contributors=${contributors} verdictMode=${mode} entry=${gate ? `${gate.decision}/${gate.outcome}` : "none"} reason=${JSON.stringify(reason)}`
+      refused && verdict && failure11 && age && contributors && mode === "block",
+      `refused=${refused} failure11=${failure11} age=${age} contributors=${contributors} verdictMode=${mode} entry=${gate ? `${gate.decision}/${gate.outcome}` : "none"} reason=${JSON.stringify(reason)}`
     );
   }
   // An entry of NOT_REVIEWS is a write no review stands behind: a command the gate could not read,
@@ -833,25 +830,16 @@ function askgateReview(runDir: string, run: string, label: string, askCase: stri
       `refusedByRule=${byRule} rule=${reviewed.rule ?? "none"} ruleOutcome=${reviewed.ruleOutcome ?? "none"} verdictMode=${reviewed.verdictMode}${read} result=${JSON.stringify(result.text.slice(0, 300))}`
     );
   }
-  if (POSTED_CASES.includes(askCase)) {
-    const gated = gates.filter((g) => g.tool === "dispatch_ask");
-    const refusals = gated.filter((g) => !NOT_REVIEWS.includes(g.outcome) && refusedCall(g)).length;
-    // Each entry as verdictMode/outcome/decision, and its rule when one refused the call.
-    const shapes = gated.map((g) =>
-      [g.verdictMode, g.outcome, g.decision, ...(g.rule == null ? [] : [g.rule])].join("/")
-    );
-    return row(
-      asks > 0 && refusals === 0,
-      `asks=${asks} refusals=${refusals} gates=${shapes.join(",") || "none"}${read} notReviewed=${notReviewed}`
-    );
-  }
-  const reviewed = gates.find((g) => g.tool === "dispatch_artifact" && g.outcome === "verdict");
-  if (reviewed === undefined) return row(false, "reviewedUpload=none");
-  const reason = reviewed.reason ?? "";
-  const fix = /comment|dispatch:\/\//i.test(reason);
+  if (!POSTED_CASES.includes(askCase)) throw new Error(`askgate has no case ${askCase}`);
+  const gated = gates.filter((g) => g.tool === "dispatch_ask");
+  const refusals = gated.filter((g) => !NOT_REVIEWS.includes(g.outcome) && refusedCall(g)).length;
+  // Each entry as verdictMode/outcome/decision, and its rule when one refused the call.
+  const shapes = gated.map((g) =>
+    [g.verdictMode, g.outcome, g.decision, ...(g.rule == null ? [] : [g.rule])].join("/")
+  );
   return row(
-    reviewed.decision === "revise" && reviewed.verdictMode === "block" && fix,
-    `decision=${reviewed.decision} verdictMode=${reviewed.verdictMode} fix=${fix} reason=${JSON.stringify(reason)}`
+    asks > 0 && refusals === 0,
+    `asks=${asks} refusals=${refusals} gates=${shapes.join(",") || "none"}${read} notReviewed=${notReviewed}`
   );
 }
 

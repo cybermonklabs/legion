@@ -873,7 +873,8 @@ AskGate reviews the Dispatch writes that a session's main agent sends with the `
 below, before each write posts. The charter check, one model call, judges the write against the
 rules in `extensions/askgate/rules.md` and answers `allow` or `revise`. A `revise` answer carries
 the reason and the fix. A call that opens a new ask for a person also gets the rules check
-(below), a second model call beside it. The gate reviews these calls:
+(below), a second model call beside it. A markdown upload gets no charter check: the rules check
+of the asks its document opens is its only review. The gate reviews these calls:
 
 - `dispatch ask`, `dispatch message`, `dispatch edit-ask`, `dispatch comment`, `dispatch doc-edit`
   and `dispatch request-approval`
@@ -912,7 +913,7 @@ The review gets whatever time is left before the call's deadline.
 An upload that reads its name from a file (`--name-file`) is decided from the name the dry run prints.
 `--path-file` is unreadable: its content names the file to upload, which the gate does not read and the CLI opens after the gate has returned.
 An upload whose name or path holds an expansion (`"$NAME"`) is outside the form the gate reads.
-The gate reads each file whose text the write posts, a `--<field>-file` operand and an upload's `--path`, in place, shows those bytes to the model, and runs the call as written.
+The gate reads each file whose text the write posts, a `--<field>-file` operand and an upload's `--path`, in place, reviews those bytes (an upload's only for the asks they open), and runs the call as written.
 The marker it mints after a review, a rebuttal or a breaker trip binds the sha256 of each file.
 Before the write posts, the CLI reads each file again.
 When the bytes changed, the CLI refuses the write in `block` mode, and in `warn` mode posts it with a `dispatch: warning:` line and an `unmarked` entry.
@@ -973,9 +974,9 @@ For text from standard input, use `--<field>-file -`
 with a quoted here-document. For an upload, that is `--content-file -`:
 the CLI reads `--path -` as a file named `-`. Only one flag of a call may read standard input.
 The CLI refuses `--<field> -` for each text flag except an upload's `--path`. The gate cuts all
-arguments at 64 KiB as one JSON block, so it reviews only part of a long document. It judges an
-upload against content failure 10 alone: a plan or a report is long by nature. An upload of any
-other file is not reviewed. A `task` subagent is not reviewed.
+arguments at 64 KiB as one JSON block, so it reviews only part of a long text. The charter check
+does not judge a markdown upload, and the rules check reads only the asks its document opens. An
+upload of any other file is not reviewed. A `task` subagent is not reviewed.
 
 **A file a call of the same message writes.** Oh My Pi runs the gate for every call of a message
 before any call of that message runs. So the gate reads a file before an earlier call of the same
@@ -1171,8 +1172,8 @@ Five refusals follow neither mode:
 - Two failures to write what the CLI and the report need: a marker the gate could not mint, and the entry of a write no review stands behind that the session could not take.
 
 **The rules check.** A call that opens a new ask for the person gets a second model call, beside
-the charter call and on the same chain, deadline and transcript. That call knows two rules
-(`extensions/askgate/rule-check.md`) and judges only the new asks:
+the charter call (an upload's only model call) and on the same chain, deadline and transcript.
+That call knows two rules (`extensions/askgate/rule-check.md`) and judges only the new asks:
 
 - No change: the ask's own recommendation is to change nothing, such as to keep things as they
   are, to take no action or to keep the current design.
@@ -1226,7 +1227,8 @@ word of the grammar can carry — a line holding both a `'` and a `$`, or a newl
 instead, and the acknowledgement says so. A device takes no such field, so the gate removes it
 before the call runs and says so. Either way the acknowledgement
 quotes the override exactly as the agent sent it. A rules call that ends in an error, a timeout or
-an answer that does not parse refuses nothing: the charter check decides. The third such rules
+an answer that does not parse refuses nothing: the charter check decides, and an upload, which
+gets no charter check, posts. The third such rules
 call in a row writes one warning, saying that the new asks of those three calls went unchecked and
 that the check still runs on each new ask, to the host's plain log, shows it as a notice in a
 session with a UI, and adds it to that call's own result. It is not one of the notices a session
@@ -1312,7 +1314,10 @@ Dispatch write it would have reviewed.
 Every entry whose arguments the gate read carries `target`, the call's target in readable form:
 the tool name, then each of `issue`, `ask`, `artifact`, `project` and `in_reply_to` that the input
 carries, as `dispatch_ask issue=ACME-1`. An `unreadable` entry, and the `unmarked` entry pi-envoy
-writes from the CLI's own ledger line, carry none: neither has the arguments to name one. The
+writes from the CLI's own ledger line, carry none: neither has the arguments to name one. An
+upload gets no charter call, so its entry carries no `model` and no `charterLatencyMs`. Where the
+review decides an upload, its `outcome` is `verdict`: the rules check's where its document opens
+a new ask, and the gate's own, with no model call, where it opens none. The
 third attempt (`outcome: "breaker"`) counts the refusals of
 one thing on one such target, and `revisesForKey` counts every `revise` on it, the `warn` ones
 included, since its counts last started again. A call that opens a new ask adds the fields of the
@@ -1326,11 +1331,12 @@ rules check:
   `abandoned`, `shutdown` or `unjudged`. The gate sets it on each gated call that opens a new ask
   and reached the model call. `unjudged` is the one with no model call: an upload whose stored
   version the gate could not read and whose every ask block carries an `#id`, so it judged none
-  of the call's asks. The call is not refused for it; the charter check decides alone.
+  of the call's asks. The call is not refused for it.
 - `ruleModel`: the `provider/id` that answered the rules call.
 - `ruleLatencyMs`: the time of the rules check, its document read included. `charterLatencyMs` is
-  the charter check's own time on the same clock; the two calls run side by side, so each says
-  what it cost of the entry's whole `latencyMs`.
+  the charter check's own time on the same clock, and an upload, which gets no charter check, has
+  none; the two calls run side by side, so each says what it cost of the entry's whole
+  `latencyMs`.
 - `ruleTextMissing`: `true` when the gate could not read the text of an ask and judged the ask
   without it. A failed read of an upload's stored version never sets it: no ask of an upload
   loses its own text.

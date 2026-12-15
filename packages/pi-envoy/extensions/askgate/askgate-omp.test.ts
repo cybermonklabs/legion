@@ -463,7 +463,7 @@ function uploadFake(): { readonly url: string; readonly uploads: readonly string
 }
 
 test.skipIf(omp === undefined && !onActions)(
-  "the real CLI: a markdown upload by --path is reviewed, carries its marker and posts its bytes once",
+  "the real CLI: a markdown upload by --path asks no model, carries its marker and posts its bytes once",
   async () => {
     const brief = "# Brief\n\nShip the release today.\n";
     const fake = uploadFake();
@@ -480,6 +480,9 @@ test.skipIf(omp === undefined && !onActions)(
         },
       }),
     });
+    // An upload gets no charter call, and a document with no ask block no rules call either.
+    expect(requests.filter(isGateRequest)).toEqual([]);
+    expect(requests.filter(isRuleRequest)).toEqual([]);
     expect(fake.uploads).toEqual([brief]);
     // The command's own line that the upload is stored: a command that failed after its post
     // (an answer that names no key back, say) still posted the bytes once.
@@ -547,6 +550,19 @@ function reviewedText(requests: readonly Request[]): string | undefined {
   return newestMessage(reviews[0]?.body ?? {})
     .split("### Gate request")
     .at(-1);
+}
+
+/** The text the gate read of the session's one upload, which its entry records: an upload gets no
+ *  charter call, so no gate request carries it. */
+async function uploadReadText(requests: readonly Request[], sessions: string): Promise<string> {
+  expect(requests.filter(isGateRequest)).toEqual([]);
+  const [entry] = await gateEntries(sessions);
+  return typeof entry === "object" &&
+    entry !== null &&
+    "reviewedText" in entry &&
+    typeof entry.reviewedText === "string"
+    ? entry.reviewedText
+    : "";
 }
 
 test.skipIf(omp === undefined && !onActions)(
@@ -624,7 +640,7 @@ test.skipIf(omp === undefined && !onActions)(
 );
 
 test.skipIf(omp === undefined && !onActions)(
-  "the real CLI: an extensionless upload by --path local://brief%2Emd is reviewed, posts its bytes once, and its marker names the path the bash tool gives the command",
+  "the real CLI: an extensionless upload by --path local://brief%2Emd is gated, posts its bytes once, and its marker names the path the bash tool gives the command",
   async () => {
     const brief = "# Brief\n\nShip the release today.\n";
     const fake = uploadFake();
@@ -661,7 +677,7 @@ test.skipIf(omp === undefined && !onActions)(
 );
 
 test.skipIf(omp === undefined && !onActions)(
-  "the real CLI: --name local://brief%2Emd with --path ../bytes.txt reviews and posts the source bytes, and its marker binds only the source",
+  "the real CLI: --name local://brief%2Emd with --path ../bytes.txt reads and posts the source bytes, and its marker binds only the source",
   async () => {
     const brief = "# Brief\n\nShip the actual upload source today.\n";
     const decoy = "The name target is not the upload source.";
@@ -691,9 +707,9 @@ test.skipIf(omp === undefined && !onActions)(
     expect(await gateEntries(sessions)).toMatchObject([
       { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
     ]);
-    const reviewed = reviewedText(requests);
-    expect(reviewed).toContain(JSON.stringify(`"content": ${JSON.stringify(brief)}`).slice(1, -1));
-    expect(reviewed).not.toContain(decoy);
+    const read = await uploadReadText(requests, sessions);
+    expect(read).toContain(`"content": ${JSON.stringify(brief)}`);
+    expect(read).not.toContain(decoy);
     expect(await readFile(named, "utf8")).toBe(decoy);
     expect(fake.uploads).toEqual([brief]);
     expect(lastTurn(requests)).toContain("Uploaded brief.md as version 1");
@@ -719,7 +735,7 @@ for (const row of [
   { mode: "block", cwd: "tool-dir", where: "with an explicit tool cwd" },
 ] as const)
   test.skipIf(omp === undefined && !onActions)(
-    `the real CLI in ${row.mode} mode: cd / ${row.where} reviews, binds and uploads the root-relative source, not the tool-directory decoy`,
+    `the real CLI in ${row.mode} mode: cd / ${row.where} reads, binds and uploads the root-relative source, not the tool-directory decoy`,
     async () => {
       const brief = "# Brief\n\nShip the source the filesystem root reaches.\n";
       const decoyLine = "The copy under the directory the call starts in.";
@@ -749,11 +765,9 @@ for (const row of [
           },
         ],
       });
-      const reviewed = reviewedText(requests);
-      expect(reviewed).toContain(
-        JSON.stringify(`"content": ${JSON.stringify(brief)}`).slice(1, -1)
-      );
-      expect(reviewed).not.toContain(decoyLine);
+      const read = await uploadReadText(requests, sessions);
+      expect(read).toContain(`"content": ${JSON.stringify(brief)}`);
+      expect(read).not.toContain(decoyLine);
       expect(await capturedMarkerFiles(capture)).toEqual([
         { flag: "--path", operand: relative, sha256: await fileSha256(source) },
       ]);

@@ -253,7 +253,6 @@ describe("the dispatch CLI the package ships", () => {
       for (const prompt of [
         "askgate-system.md",
         "askgate-request.md",
-        "askgate-upload.md",
         "rules.md",
         "rule-check-system.md",
         "rule-check.md",

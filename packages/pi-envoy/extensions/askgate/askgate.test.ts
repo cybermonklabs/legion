@@ -65,8 +65,6 @@ import {
 import * as fx from "./askgate-fixtures";
 import askgateRequest from "./askgate-request.md" with { type: "text" };
 import askgateSystem from "./askgate-system.md" with { type: "text" };
-import askgateUpload from "./askgate-upload.md" with { type: "text" };
-import { callKeys } from "./breaker";
 import { createDecisionRecorder, RECORD_CUT_DELAY_MS, type RecordClient } from "./decision-record";
 import ruleCheckSystem from "./rule-check-system.md" with { type: "text" };
 import askgateRules from "./rules.md" with { type: "text" };
@@ -1360,7 +1358,7 @@ describe("untrusted text (security)", () => {
     enterRow();
     // 2,000 three-byte characters is 6,000 UTF-8 bytes, and the reason names its failure and
     // quotes the words on top: the recommendation at its end must survive.
-    const reason = `failure 13 (content): "Hi! I hope this finds you well." is a preamble. Send: ${"€".repeat(2_000)} I recommend A.`;
+    const reason = `failure 12 (content): "Hi! I hope this finds you well." is a preamble. Send: ${"€".repeat(2_000)} I recommend A.`;
     const g = bind({ complete: reviseWith(reason) });
     const context = (await g.device("t1", "dispatch_comment", COMMENT))?.additionalContext ?? "";
     expect(context).toContain(reason);
@@ -1540,16 +1538,6 @@ describe("breaker (test 7)", () => {
     await g.device("b", "dispatch_message", { in_reply_to: "m-1", body: "two" });
     await g.device("c", "dispatch_message", { in_reply_to: "m-2", body: "other" });
     expect(g.entries.map((e) => e.outcome)).toEqual(["verdict", "verdict", "verdict"]);
-  });
-  test("an upload's key reads its name as Dispatch stores it, trimmed by Go's strings.TrimSpace", () => {
-    enterRow();
-    // goTrimSpace cuts U+0085, which `trim` keeps, so both names are the one document plan.md and
-    // the same text sent under either is the same upload; U+FEFF, which `trim` cuts, Go keeps.
-    const key = (name: string) =>
-      callKeys("dispatch_artifact", { issue: "X-1", name, content: "# Plan\n" });
-    expect(key("plan.md\u0085")).toEqual(key("plan.md"));
-    expect(key(" plan.md\u0085 ")).toEqual(key("plan.md"));
-    expect(key("plan.md\uFEFF")).not.toEqual(key("plan.md"));
   });
 });
 
@@ -3854,9 +3842,9 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
   });
   // After `cd sub`, `--path ../notes.md/` resolves to
   // the work directory's notes.md, so `--name Plan` sends a Markdown document, which the CLI gates
-  // and the gate holds for review, as it holds `--name Plan --path notes.md/` run from the work
+  // and the gate reads and marks, as it does `--name Plan --path notes.md/` run from the work
   // directory ("(o2)" below).
-  test("a leading cd and a --path that resolves to a Markdown file above it are reviewed, as the CLI gates the upload", async () => {
+  test("a leading cd and a --path that resolves to a Markdown file above it are gated, as the CLI gates the upload", async () => {
     enterRow();
     const notes = "# Notes\n\nThe person said: ship it on Friday.\n";
     fs.mkdirSync(path.join(work, "sub"), { recursive: true });
@@ -3865,11 +3853,11 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
     await g.bash("cd", "cd sub && dispatch artifact --issue X-1 --name Plan --path ../notes.md/");
     expect(g.entries.map((e) => [e.tool, e.outcome])).toEqual([["dispatch_artifact", "verdict"]]);
     expect(g.dryRuns[0]).toMatchObject({ script: "cd sub >/dev/null && pwd -P", cwd: work });
-    expect(g.calls).toHaveLength(1);
-    expect(g.calls[0].user).toContain(JSON.stringify(notes));
+    expect(g.calls).toHaveLength(0);
+    expect(g.entries[0]?.reviewedText).toContain(JSON.stringify(notes));
     expect(markersIn(g.store)).toMatchObject([{ outcome: "verdict" }]);
     // What can hang is the gate's dry runs, the cd's probe and the upload's dry run, each a
-    // subprocess it spawns through bash, or the model calls the harness answers.
+    // subprocess it spawns through bash.
   });
   test("a 2>&1 after the here-document opener runs as written and is left out of the dry-run", () => {
     enterRow();
@@ -3897,8 +3885,6 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
     for (const command of [
       "dispatch message --issue X-1 --body-file note.txt",
       "dispatch message --issue X-2 --body-file=note.txt",
-      // The gate reads an upload's --path itself, the same way.
-      "dispatch artifact --issue X-5 --name note.md --path note.txt",
     ]) {
       expect((await g.bash(command, command))?.reason).toContain(NOTE);
     }
@@ -3908,7 +3894,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
     ]) {
       expect((await g.bash(command, command))?.reason).not.toContain(NOTE);
     }
-    // What can hang is one of the five dry runs, each a real `dispatch` subprocess the gate
+    // What can hang is one of the four dry runs, each a real `dispatch` subprocess the gate
     // spawns through bash, or the model calls the harness answers.
   });
   // Oh My Pi reads no CDPATH ("(c2)" below): from `bin`, its bash tool takes `cd sub &&` as the
@@ -4887,10 +4873,17 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       fs.writeFileSync(path.join(work, "brief.md"), BRIEF);
       fs.writeFileSync(path.join(docs, "brief.md"), `${BRIEF}(the copy in docs)\n`);
     });
-    /** The upload request applies failure 10 alone: its own instruction, and no other rule's. */
-    const uploadRule = askgateUpload.trim();
+    /**
+     * The text the gate read of the one upload a bound gate took, which its entry records: an upload
+     * gets no charter call, and a document with no ask block gets no rules call either.
+     */
+    const readText = (g: BoundGate): string => {
+      expect(g.calls).toHaveLength(0);
+      expect(g.entries).toHaveLength(1);
+      return g.entries[0]?.reviewedText ?? "";
+    };
 
-    test("(a) --content-file reaches the model with the file's text, in a request that applies failure 10 alone", async () => {
+    test("(a) a --content-file upload asks no model: the gate reads the file's text and marks the call", async () => {
       enterRow();
       const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
       const result = await g.bash(
@@ -4898,14 +4891,27 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         "dispatch artifact --issue DSP-1 --name brief.md --content-file brief.md"
       );
       expect(result).toBeUndefined();
-      expect(g.calls).toHaveLength(1);
-      expect(g.calls[0].user).toContain(JSON.stringify(BRIEF));
-      expect(g.calls[0].user).toContain(uploadRule);
-      expect(g.entries).toMatchObject([{ tool: "dispatch_artifact", outcome: "verdict" }]);
+      expect(readText(g)).toContain(JSON.stringify(BRIEF));
+      expect(g.entries).toMatchObject([
+        { tool: "dispatch_artifact", decision: "allow", outcome: "verdict" },
+      ]);
+      expect(g.entries[0]?.model).toBeUndefined();
+      expect(markersIn(g.store)).toMatchObject([
+        {
+          outcome: "verdict",
+          files: [
+            {
+              flag: "--content-file",
+              operand: "brief.md",
+              sha256: createHash("sha256").update(BRIEF).digest("hex"),
+            },
+          ],
+        },
+      ]);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
-      // bash, or the model call the harness answers.
+      // bash.
     });
-    test("(b) --path reaches the model with the path as written and the file's text, and the marker binds the printed arguments", async () => {
+    test("(b) --path is read with the path as written and the file's text, and the marker binds the printed arguments", async () => {
       enterRow();
       const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
       const result = await g.bash(
@@ -4913,10 +4919,9 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         "dispatch artifact --issue DSP-1 --name brief.md --path brief.md"
       );
       expect(result).toBeUndefined();
-      expect(g.calls).toHaveLength(1);
-      expect(g.calls[0].user).toContain(`"content": ${JSON.stringify(BRIEF)}`);
-      expect(g.calls[0].user).toContain(`"path": "brief.md"`);
-      expect(g.calls[0].user).toContain(uploadRule);
+      const read = readText(g);
+      expect(read).toContain(`"content": ${JSON.stringify(BRIEF)}`);
+      expect(read).toContain(`"path": "brief.md"`);
       // The marker binds the dry run's own arguments, never the review's `content`.
       expect(markersIn(g.store)).toMatchObject([
         {
@@ -4931,7 +4936,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         },
       ]);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
-      // bash, or the model call the harness answers.
+      // bash.
     });
     // An upload of a markdown document that opens an ask gets the rules
     // check too, and the two reads stay apart — the rules check judges the `--path` file's text,
@@ -4952,6 +4957,8 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       });
       const command = "dispatch artifact --issue DSP-1 --name asking.md --path asking.md";
       expect(await g.bash("u-rules", command)).toBeUndefined();
+      // The rules call is the upload's only model call: an upload gets no charter call.
+      expect(g.calls).toHaveLength(1);
       const rules = g.calls.filter(isRules);
       expect(rules).toHaveLength(1);
       // The ask's text reached the rules call, which reads `review`.
@@ -4984,7 +4991,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         },
       ]);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
-      // bash, or the charter and rules calls the harness answers.
+      // bash, or the rules call the harness answers.
     });
     // The clock is held (HELD_CLOCK) for the DRY_RUN_TIMEOUT_MS this row asserts: the gate derives
     // that budget from the real clock (the dry run's `firstMs` in askgate-core.ts), and the row's
@@ -4996,15 +5003,14 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         "u3",
         "cd docs && dispatch artifact --issue DSP-1 --name brief.md --path brief.md"
       );
-      expect(g.calls).toHaveLength(1);
-      expect(g.calls[0].user).toContain(JSON.stringify(`${BRIEF}(the copy in docs)\n`));
+      expect(readText(g)).toContain(JSON.stringify(`${BRIEF}(the copy in docs)\n`));
       // The directory comes from the command's own cd and then pwd -P, run as the dry run runs.
       expect(g.dryRuns.map((run) => run.script)).toContain("cd docs >/dev/null && pwd -P");
       expect(
         g.dryRuns.every((run) => run.cwd === work && run.timeoutMs === core.DRY_RUN_TIMEOUT_MS)
       ).toBe(true);
       // What can hang here is this row's dry runs, real `dispatch` subprocesses the gate spawns
-      // through bash, or the model call the harness answers.
+      // through bash.
     });
     // Oh My Pi at its pin takes a leading `cd X &&` of a call with no `cwd` into the command's
     // directory with no CDPATH (`resolveShellDirectory`), and its shell's `cd` builtin reads no
@@ -5026,11 +5032,11 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         "cd docs && dispatch artifact --issue DSP-1 --name brief.md --path brief.md"
       );
       expect(result?.block).toBeUndefined();
-      expect(g.calls).toHaveLength(1);
-      expect(g.calls[0].user).toContain(JSON.stringify(`${BRIEF}(the copy in docs)\n`));
-      expect(g.calls[0].user).not.toContain("(the CDPATH copy)");
+      const read = readText(g);
+      expect(read).toContain(JSON.stringify(`${BRIEF}(the copy in docs)\n`));
+      expect(read).not.toContain("(the CDPATH copy)");
       // What can hang is this row's dry runs, the cd's probe and the upload's dry run, each a
-      // subprocess the gate spawns through bash, or the model call the harness answers.
+      // subprocess the gate spawns through bash.
     });
     // A `cd /` reaches the filesystem root: in a call with no `cwd`, Oh My Pi's bash tool takes it
     // as the command's directory (`resolveShellDirectory`, which keeps `/` the root), and in a call
@@ -5054,10 +5060,9 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       fs.writeFileSync(decoy, `${BRIEF}${ROOT_DECOY}\n`);
       return { session, relative };
     };
-    /** The review read `content`, and the one marker binds `operand` to its digest. */
+    /** The gate read `content`, and the one marker binds `operand` to its digest. */
     const expectSourceRead = (g: BoundGate, operand: string, content: string) => {
-      expect(g.calls).toHaveLength(1);
-      expect(g.calls[0].user).toContain(`"content": ${JSON.stringify(content)}`);
+      expect(readText(g)).toContain(`"content": ${JSON.stringify(content)}`);
       const markers = markersIn(g.store);
       expect(markers).toHaveLength(1);
       expect(markers[0]?.files).toEqual([
@@ -5069,7 +5074,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       ]);
     };
     for (const cd of ["cd /", "cd //", "cd ///"])
-      test(`(c3) ${cd} with no tool cwd reviews and binds a relative --path from the filesystem root, not the session decoy`, async () => {
+      test(`(c3) ${cd} with no tool cwd reads and binds a relative --path from the filesystem root, not the session decoy`, async () => {
         enterRow();
         const { session, relative } = stageRootSource();
         const g = bind({ env: STUB, cwd: session, dryRun: dryRunToGuard, now: clockHeldNow() });
@@ -5079,11 +5084,11 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         );
         expect(result?.block).toBeUndefined();
         expectSourceRead(g, relative, ROOT_SOURCE);
-        expect(g.calls[0].user).not.toContain(ROOT_DECOY);
+        expect(g.entries[0]?.reviewedText).not.toContain(ROOT_DECOY);
         // What can hang is this row's dry runs, the cd's probe and the upload's dry run, each a
-        // subprocess the gate spawns through bash, or the model call the harness answers.
+        // subprocess the gate spawns through bash.
       });
-    test("(c4) cd / with an explicit tool cwd reviews and binds a relative --path from the filesystem root, not the tool-directory decoy", async () => {
+    test("(c4) cd / with an explicit tool cwd reads and binds a relative --path from the filesystem root, not the tool-directory decoy", async () => {
       enterRow();
       const { session, relative } = stageRootSource("tool");
       const g = bind({ env: STUB, cwd: session, dryRun: dryRunToGuard, now: clockHeldNow() });
@@ -5094,14 +5099,14 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       );
       expect(result?.block).toBeUndefined();
       expectSourceRead(g, relative, ROOT_SOURCE);
-      expect(g.calls[0].user).not.toContain(ROOT_DECOY);
+      expect(g.entries[0]?.reviewedText).not.toContain(ROOT_DECOY);
       // What can hang is this row's dry runs, the cd's probe and the upload's dry run, each a
-      // subprocess the gate spawns through bash, or the model call the harness answers.
+      // subprocess the gate spawns through bash.
     });
     // The bash tool reads a `cwd` of only slashes as the session's own directory, so a call that
     // names one and no `cd` runs there.
     for (const cwd of ["/", "//"])
-      test(`(c5) tool cwd ${cwd} without a shell cd reviews and binds relative --path from the session directory`, async () => {
+      test(`(c5) tool cwd ${cwd} without a shell cd reads and binds relative --path from the session directory`, async () => {
         enterRow();
         const session = rootRows("session");
         const own = `${BRIEF}(the copy in the session's directory)\n`;
@@ -5114,8 +5119,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         );
         expect(result?.block).toBeUndefined();
         expectSourceRead(g, "brief.md", own);
-        // What can hang is this row's dry run, a subprocess the gate spawns through bash, or the
-        // model call the harness answers.
+        // What can hang is this row's dry run, a subprocess the gate spawns through bash.
       });
     // The CLI resolves --path against its process.cwd(), the physical directory, so `..` from a
     // symlinked directory leaves the link's target, not the link.
@@ -5135,12 +5139,11 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         "u9",
         "cd link && dispatch artifact --issue DSP-1 --name brief.md --path ../brief.md"
       );
-      expect(g.calls).toHaveLength(1);
-      expect(g.calls[0].user).toContain(
+      expect(readText(g)).toContain(
         JSON.stringify(`${BRIEF}(the copy beside the link's target)\n`)
       );
       // What can hang is this row's dry runs, the cd's probe and the upload's dry run, each a
-      // subprocess the gate spawns through bash, or the model call the harness answers.
+      // subprocess the gate spawns through bash.
     });
     test("(g) a call whose own directory is a symlink reads ../ from the link target's parent too", async () => {
       enterRow();
@@ -5148,12 +5151,10 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       await g.bash("u10", "dispatch artifact --issue DSP-1 --name brief.md --path ../brief.md", {
         cwd: "link",
       });
-      expect(g.calls).toHaveLength(1);
-      expect(g.calls[0].user).toContain(
+      expect(readText(g)).toContain(
         JSON.stringify(`${BRIEF}(the copy beside the link's target)\n`)
       );
-      // What can hang is this row's dry runs, each a subprocess the gate spawns through bash, or
-      // the model call the harness answers.
+      // What can hang is this row's dry runs, each a subprocess the gate spawns through bash.
     });
     // The CLI opens `resolvePath(cwd, path)`, which removes
     // a `..` before the kernel sees the link, also for an absolute operand.
@@ -5163,8 +5164,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
       const result = await g.bash("n1", command);
       expect(result).toBeUndefined();
-      expect(g.calls).toHaveLength(1);
-      expect(g.calls[0].user).toContain(`"content": ${JSON.stringify(BRIEF)}`);
+      expect(readText(g)).toContain(`"content": ${JSON.stringify(BRIEF)}`);
       // The CLI's own check reads the same file (`operandPath`), so the digest names its bytes.
       expect(markersIn(g.store)[0]?.files).toEqual([
         {
@@ -5174,7 +5174,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         },
       ]);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
-      // bash, or the model call the harness answers.
+      // bash.
     });
     test("(h) a directory whose name ends in a space keeps that space", async () => {
       enterRow();
@@ -5187,10 +5187,9 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         "u11",
         "cd 'spaced ' && dispatch artifact --issue DSP-1 --name brief.md --path brief.md"
       );
-      expect(g.calls).toHaveLength(1);
-      expect(g.calls[0].user).toContain(JSON.stringify(`${BRIEF}(the spaced copy)\n`));
+      expect(readText(g)).toContain(JSON.stringify(`${BRIEF}(the spaced copy)\n`));
       // What can hang is this row's dry runs, the cd's probe and the upload's dry run, each a
-      // subprocess the gate spawns through bash, or the model call the harness answers.
+      // subprocess the gate spawns through bash.
     });
     test("(d) a missing --path is refused before AskGate reads it", async () => {
       enterRow();
@@ -5397,26 +5396,20 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         expect(result?.reason).not.toContain("`--path -`");
       }
       expect(g.calls).toHaveLength(0);
-      // The advice, followed, is reviewed and posts.
+      // The advice, followed, is gated and posts.
       const followed = await g.bash(
         "p-followed",
         "dispatch artifact --issue DSP-1 --name brief.md --content-file - <<'EOF'\nhi\nEOF"
       );
       expect(followed?.block).toBeUndefined();
-      expect(g.calls).toHaveLength(1);
+      expect(g.entries.at(-1)).toMatchObject({ tool: "dispatch_artifact", outcome: "verdict" });
       // What can hang is a gate call's dry run, a real `dispatch` subprocess the gate spawns
-      // through bash, or the model call the harness answers for the advice followed.
+      // through bash.
     });
     // A file can change while the model reviews it. The marker binds the
     // bytes the model saw, so the CLI refuses the changed file (envoy-client's
     // dispatch-askgate.test.ts, and the real-CLI rows below).
     const reviewedThenChanged: Array<[string, string, string, string]> = [
-      [
-        "an upload's --path",
-        "snapshot.md",
-        "--path",
-        "dispatch artifact --issue DSP-1 --name snapshot.md --path snapshot.md",
-      ],
       [
         "a --question-file",
         "snapshot-question.md",
@@ -5530,16 +5523,14 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       fs.writeFileSync(path.join(work, "name-md.txt"), "brief.md\n");
       fs.writeFileSync(path.join(work, "name-png.txt"), "shot.png\n");
     });
-    test("(i) a --name-file whose name ends in .md is reviewed, decided from the name its dry run prints", async () => {
+    test("(i) a --name-file whose name ends in .md is gated, decided from the name its dry run prints", async () => {
       enterRow();
       const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
       await g.bash(
         "u12",
         "dispatch artifact --issue DSP-1 --name-file name-md.txt --path notes.txt"
       );
-      expect(g.calls).toHaveLength(1);
-      expect(g.calls[0].user).toContain(uploadRule);
-      expect(g.calls[0].user).toContain(JSON.stringify("The person said: ship it on Friday.\n"));
+      expect(readText(g)).toContain(JSON.stringify("The person said: ship it on Friday.\n"));
       expect(g.entries).toMatchObject([{ tool: "dispatch_artifact", outcome: "verdict" }]);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
       // bash, which prints the name the gate decides from.
@@ -5578,8 +5569,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
       await g.bash("u14", "dispatch artifact --issue DSP-1 --name notes --content-file notes.txt");
       await g.bash("u15", "dispatch artifact --issue DSP-1 --name notes --path brief.md");
-      expect(g.calls).toHaveLength(2);
-      for (const call of g.calls) expect(call.user).toContain(uploadRule);
+      expect(g.calls).toHaveLength(0);
       expect(g.entries.map((e) => [e.tool, e.outcome])).toEqual([
         ["dispatch_artifact", "verdict"],
         ["dispatch_artifact", "verdict"],
@@ -5591,15 +5581,14 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
     // the digits 0 to 9 alone is no extension (uploadTypeFrom): x.markdown sent from x.txt is a
     // document, Plan v1.2 has no extension so its .md path makes it one, and cases.txt sent from
     // cases.md is a file.
-    test("(m) x.markdown sent from x.txt and Plan v1.2 sent from plan.md are reviewed and marked", async () => {
+    test("(m) x.markdown sent from x.txt and Plan v1.2 sent from plan.md are gated and marked", async () => {
       enterRow();
       fs.writeFileSync(path.join(work, "x.txt"), BRIEF);
       fs.writeFileSync(path.join(work, "plan.md"), BRIEF);
       const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
       await g.bash("m1", "dispatch artifact --issue DSP-1 --name x.markdown --path x.txt");
       await g.bash("m2", "dispatch artifact --issue DSP-1 --name 'Plan v1.2' --path plan.md");
-      expect(g.calls).toHaveLength(2);
-      for (const call of g.calls) expect(call.user).toContain(uploadRule);
+      expect(g.calls).toHaveLength(0);
       expect(g.entries.map((e) => [e.tool, e.outcome])).toEqual([
         ["dispatch_artifact", "verdict"],
         ["dispatch_artifact", "verdict"],
@@ -5622,12 +5611,12 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
     // The CLI's predicate trims the name, as Dispatch does. Without trimming, the gate would let
     // `brief.md ` through unread and the CLI would refuse it for its missing marker. Both sides
     // use one predicate.
-    test("N7: a --name with a blank after .md is reviewed and marked, as the CLI gates it", async () => {
+    test("N7: a --name with a blank after .md is gated and marked, as the CLI gates it", async () => {
       enterRow();
       fs.writeFileSync(path.join(work, "n7-shot.png"), "image bytes");
       const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
       await g.bash("n7", "dispatch artifact --issue DSP-1 --name 'brief.md ' --path n7-shot.png");
-      expect(g.calls).toHaveLength(1);
+      expect(g.calls).toHaveLength(0);
       expect(g.entries.map((e) => [e.tool, e.outcome])).toEqual([["dispatch_artifact", "verdict"]]);
       expect(markersIn(g.store)).toMatchObject([{ outcome: "verdict" }]);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
@@ -5636,13 +5625,12 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
     // The last part of `notes.md/` holds a `/`, so it is no extension (uploadExtensionOf), and its
     // .md path makes the upload a document, which the CLI sends as text/markdown and gates.
     // Reading the name as .md/, a file, would let it run unread.
-    test("(o) notes.md/ sent from notes.md is reviewed and marked, as the CLI gates it", async () => {
+    test("(o) notes.md/ sent from notes.md is gated and marked, as the CLI gates it", async () => {
       enterRow();
       fs.writeFileSync(path.join(work, "notes.md"), BRIEF);
       const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
       await g.bash("o1", "dispatch artifact --issue DSP-1 --name notes.md/ --path notes.md");
-      expect(g.calls).toHaveLength(1);
-      expect(g.calls[0].user).toContain(uploadRule);
+      expect(g.calls).toHaveLength(0);
       expect(g.entries.map((e) => [e.tool, e.outcome])).toEqual([["dispatch_artifact", "verdict"]]);
       expect(markersIn(g.store)).toMatchObject([{ outcome: "verdict" }]);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
@@ -5652,14 +5640,12 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
     // notes.md as text/markdown, a document, and the CLI gates it (uploadIsDocument reads the
     // resolved path). Reading the path as written, which ends in `/`, would let the upload run
     // unread.
-    test("(o2) Plan sent from notes.md/ is reviewed and marked, as the CLI gates it", async () => {
+    test("(o2) Plan sent from notes.md/ is gated and marked, as the CLI gates it", async () => {
       enterRow();
       fs.writeFileSync(path.join(work, "notes.md"), BRIEF);
       const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
       await g.bash("o2", "dispatch artifact --issue DSP-1 --name Plan --path notes.md/");
-      expect(g.calls).toHaveLength(1);
-      expect(g.calls[0].user).toContain(uploadRule);
-      expect(g.calls[0].user).toContain(JSON.stringify(BRIEF));
+      expect(readText(g)).toContain(JSON.stringify(BRIEF));
       expect(g.entries.map((e) => [e.tool, e.outcome])).toEqual([["dispatch_artifact", "verdict"]]);
       expect(markersIn(g.store)).toMatchObject([{ outcome: "verdict" }]);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
@@ -5697,14 +5683,6 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         }
       }
       expect(missed).toEqual([]);
-    });
-    test("other writes keep the full rules and do not get the upload instruction", async () => {
-      enterRow();
-      const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
-      await g.bash("u8", ASK);
-      expect(g.calls[0].user).not.toContain(uploadRule);
-      // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
-      // bash.
     });
     // A rules refusal is the agent's own command refused, whatever the charter's outcome: an
     // unreviewed charter outcome hands an allowed call its own command back, never a refused one.
@@ -7393,13 +7371,14 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
     return { code, stdout, sent };
   }
 
-  test("a reviewed markdown upload by --path posts the bytes the model reviewed, once", async () => {
+  test("a gated markdown upload by --path posts the bytes the gate read, once", async () => {
     enterRow();
     fs.writeFileSync(path.join(work, "brief.md"), BRIEF);
     const command = "dispatch artifact --issue DSP-1 --name brief.md --path brief.md";
     const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
     expect(await g.bash("upload", command)).toBeUndefined();
-    expect(g.calls[0]?.user).toContain(`"content": ${JSON.stringify(BRIEF)}`);
+    expect(g.calls).toHaveLength(0);
+    expect(g.entries[0]?.reviewedText).toContain(`"content": ${JSON.stringify(BRIEF)}`);
     const posted = await post(command, g.store);
     expect(posted.stdout).not.toContain("was not called");
     expect(posted.code).toBe(0);
@@ -7407,8 +7386,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
     // The marker is spent: the same call again is refused.
     expect((await post(command, g.store)).code).toBe(1);
     // What can hang here is the dry run or the post, each a real `dispatch` subprocess this
-    // describe stages and the gate spawns through bash, and the model calls the harness
-    // answers between them.
+    // describe stages and the gate spawns through bash.
   });
 
   // The CLI's own `dispatch artifact --dry-run` asks Dispatch how it would store inline
@@ -7456,11 +7434,11 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       const command = `dispatch artifact --issue DSP-1 --name brief.md --content '${BRIEF}'`;
       const g = bind({ env: sessionEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
       expect(await g.bash("inline", command)).toBeUndefined();
-      // The model reviewed the text the real CLI's dry run printed, and that dry run asked nothing.
+      // The gate read the text the real CLI's dry run printed, and that dry run asked nothing.
       expect(g.entries).toMatchObject([
         { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
       ]);
-      expect(g.calls[0]?.user).toContain(`"content": ${JSON.stringify(BRIEF)}`);
+      expect(g.entries[0]?.reviewedText).toContain(`"content": ${JSON.stringify(BRIEF)}`);
       expect(requests).toEqual([]);
 
       holdRecord(g.store);
@@ -7710,7 +7688,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       // stages, and the model calls the harness answers between them.
     });
 
-    test("an upload's --path named local://a.md is reviewed as its bytes, keyed at the host path, and posts them once", async () => {
+    test("an upload's --path named local://a.md is read as its bytes, keyed at the host path, and posts them once", async () => {
       enterRow();
       const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
       const host = stage(g, "a.md", BRIEF);
@@ -7719,7 +7697,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       expect(g.entries).toMatchObject([
         { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
       ]);
-      expect(g.calls.find(isCharter)?.user).toContain(`"content": ${JSON.stringify(BRIEF)}`);
+      expect(g.entries[0]?.reviewedText).toContain(`"content": ${JSON.stringify(BRIEF)}`);
       expect(g.dryRuns[0]?.script).toBe(
         `dispatch artifact --issue DSP-1 --name a.md --path '${host}' --dry-run`
       );
@@ -7734,10 +7712,10 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       expect(posted.code).toBe(0);
       expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: BRIEF }]);
       // What can hang is the gate's dry run or the post, each a real `dispatch` this describe
-      // stages, and the model call the harness answers between them.
+      // stages.
     });
 
-    test("an extensionless upload over local://brief%2Emd reviews the mapped file and posts its bytes once", async () => {
+    test("an extensionless upload over local://brief%2Emd reads the mapped file and posts its bytes once", async () => {
       enterRow();
       const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
       const host = stage(g, "brief.md", BRIEF);
@@ -7746,7 +7724,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       expect(g.entries).toMatchObject([
         { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
       ]);
-      expect(g.calls.find(isCharter)?.user).toContain(`"content": ${JSON.stringify(BRIEF)}`);
+      expect(g.entries[0]?.reviewedText).toContain(`"content": ${JSON.stringify(BRIEF)}`);
       expect(g.dryRuns[0]?.script).toBe(
         `dispatch artifact --issue DSP-1 --name brief --path '${host}' --dry-run`
       );
@@ -7763,7 +7741,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: BRIEF }]);
     });
 
-    test("an extensionless upload over its own artifact://2 reviews the backing Markdown file and posts its bytes once", async () => {
+    test("an extensionless upload over its own artifact://2 reads the backing Markdown file and posts its bytes once", async () => {
       enterRow();
       const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
       const host = stage(g, "2.md", BRIEF, ".");
@@ -7772,7 +7750,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       expect(g.entries).toMatchObject([
         { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
       ]);
-      expect(g.calls.find(isCharter)?.user).toContain(`"content": ${JSON.stringify(BRIEF)}`);
+      expect(g.entries[0]?.reviewedText).toContain(`"content": ${JSON.stringify(BRIEF)}`);
       expect(g.dryRuns[0]?.script).toBe(
         `dispatch artifact --issue DSP-1 --name brief --path '${host}' --dry-run`
       );
@@ -7788,7 +7766,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: BRIEF }]);
     });
 
-    test("an extensionless upload over a contained local:// alias reviews the Markdown target and posts its bytes once", async () => {
+    test("an extensionless upload over a contained local:// alias reads the Markdown target and posts its bytes once", async () => {
       enterRow();
       const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
       const host = stage(g, "brief.md", BRIEF);
@@ -7799,7 +7777,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       expect(g.entries).toMatchObject([
         { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
       ]);
-      expect(g.calls.find(isCharter)?.user).toContain(`"content": ${JSON.stringify(BRIEF)}`);
+      expect(g.entries[0]?.reviewedText).toContain(`"content": ${JSON.stringify(BRIEF)}`);
       expect(g.dryRuns[0]?.script).toBe(
         `dispatch artifact --issue DSP-1 --name brief --path '${host}' --dry-run`
       );
@@ -7822,7 +7800,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       { name: "--name local://brief.txt", url: "local://brief.txt", alias: "brief.txt" },
       { name: "--name=artifact://2", url: "artifact://2", attached: true, artifact: true },
     ])
-      test(`an upload with ${row.name} and an ordinary .txt source reviews and posts only the source bytes`, async () => {
+      test(`an upload with ${row.name} and an ordinary .txt source reads and posts only the source bytes`, async () => {
         enterRow();
         const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
         const host = stage(
@@ -7842,7 +7820,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
         ]);
         expect(g.lookups.map((lookup) => lookup.url)).toEqual([row.url]);
         const mapped = `${row.prefix ?? ""}${host}`;
-        const review = g.calls.find(isCharter)?.user;
+        const review = g.entries[0]?.reviewedText;
         expect(review).toContain(`"name": ${JSON.stringify(mapped)}`);
         expect(review).toContain(`"content": ${JSON.stringify(BRIEF)}`);
         expect(review).not.toContain(NOTE.trim());
@@ -7862,7 +7840,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
           [{ flag: "--path", operand: source, sha256: sha256(BRIEF) }],
         ]);
         // The name's target chooses the type, not the uploaded bytes or their digest.
-        fs.writeFileSync(host, "The name target changed after review.");
+        fs.writeFileSync(host, "The name target changed after the gate read it.");
         const posted = await post(command, g.store, argv);
         expect(posted.code).toBe(0);
         expect(posted.stdout).not.toContain("was not called");
@@ -7989,7 +7967,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
         "local://mapped-name.txt",
         "local://mapped-source%2Emd",
       ]);
-      expect(g.calls.find(isCharter)?.user).toContain(`"content": ${JSON.stringify(BRIEF)}`);
+      expect(g.entries[0]?.reviewedText).toContain(`"content": ${JSON.stringify(BRIEF)}`);
       expect(markersIn(g.store).map((marker) => marker.files)).toEqual([
         [{ flag: "--path", operand: file, sha256: sha256(BRIEF) }],
       ]);
@@ -10280,7 +10258,7 @@ describe("rules check", () => {
   });
   /** The document Dispatch holds for the uploads below, under the name it trimmed on the way in. */
   const BRIEF = ":::ask{#window}\nWhich deployment window?\n:::\n";
-  test("an upload whose de-duplication read fails with an id on every opener goes out in block mode, no rules model asked, its entry unjudged", async () => {
+  test("an upload whose de-duplication read fails with an id on every opener goes out in block mode, no model asked, its entry unjudged", async () => {
     enterRow();
     const content =
       ":::ask{#window}\nWhich deployment window?\n:::\n\n:::ask{#new}\nShould I change the cache path? Recommendation: keep it as it is.\n:::\n";
@@ -10302,8 +10280,8 @@ describe("rules check", () => {
       `dispatch artifact --issue X-1 --name brief.md --content-file - <<'EOF'\n${content}EOF`
     );
     expect(result?.block).toBeUndefined();
-    expect(g.calls.filter(isRules)).toHaveLength(0);
-    expect(g.calls.filter(isCharter)).toHaveLength(1);
+    // An upload gets no charter call, and the rules check judged no opener.
+    expect(g.calls).toHaveLength(0);
     expect(g.entries).toMatchObject([
       {
         tool: "dispatch_artifact",
@@ -10368,15 +10346,15 @@ describe("rules check", () => {
       Array(3).fill(["dispatch_artifact", "verdict", "revise", "no_change"])
     );
   });
-  /** A block-mode gate whose charter revises and whose rules check matches nothing, uploading `brief.md` over its stored version, which holds `#window`. */
-  const charterRefusingUploads = () => {
+  /** A block-mode gate whose rules check refuses the one ask it judges, uploading `brief.md` over its stored version, which holds `#window`. */
+  const rulesRefusingUploads = () => {
     const served = dispatchServing([
       { id: "doc-brief", name: "brief.md", slug: "brief", markdown: BRIEF },
     ]);
     let content = "";
     const g = bind({
       env: { OMP_ASKGATE: "block" },
-      complete: bySystem(REVISE, RULES_NONE),
+      complete: bySystem(ALLOW, NO_CHANGE),
       dispatch: served.session,
       dryRun: async () => ({
         exitCode: 0,
@@ -10388,7 +10366,7 @@ describe("rules check", () => {
       cwd: SUITE_TMP,
     });
     const upload = (callId: string, id: string) => {
-      content = `${BRIEF}\n:::ask{#${id}}\nShould I change the ${id} cache path?\n:::\n`;
+      content = `${BRIEF}\n:::ask{#${id}}\nShould I change the ${id} cache path? Recommendation: keep it as it is.\n:::\n`;
       return g.bash(
         callId,
         `dispatch artifact --issue X-1 --name brief.md --content-file - <<'EOF'\n${content}EOF`
@@ -10396,29 +10374,9 @@ describe("rules check", () => {
     };
     return { g, upload };
   };
-  test("an upload's charter refusals count only the asks the rules check judged, never a block its stored version holds, so a third upload with a new ask is reviewed", async () => {
+  test("an upload sent again unchanged after two rules refusals goes out on the breaker, its judged new ask the thing refused", async () => {
     enterRow();
-    // The rules check judges each upload's own ask and matches nothing; the charter refuses each.
-    // `#window`, which every upload carries from the stored version, is counted by neither refusal.
-    const { g, upload } = charterRefusingUploads();
-    const refused = [await upload("alpha", "alpha"), await upload("beta", "beta")];
-    const third = await upload("gamma", "gamma");
-    expect(third?.additionalContext ?? "").not.toContain('outcome="breaker"');
-    expect(third?.block).toBe(true);
-    // Each refusal was its own ask's first, so neither warned that a resend goes out unasked.
-    for (const result of refused) {
-      expect(result?.block).toBe(true);
-      expect(result?.reason).not.toContain(SECOND);
-    }
-    expect(g.calls.filter(isCharter)).toHaveLength(3);
-    expect(g.calls.filter(isRules)).toHaveLength(3);
-    expect(g.entries.map((e) => [e.tool, e.outcome, e.decision, e.ruleOutcome])).toEqual(
-      Array(3).fill(["dispatch_artifact", "verdict", "revise", "none"])
-    );
-  });
-  test("an upload sent again unchanged after two charter refusals goes out on the breaker, its judged new ask the thing refused", async () => {
-    enterRow();
-    const { g, upload } = charterRefusingUploads();
+    const { g, upload } = rulesRefusingUploads();
     expect((await upload("a", "alpha"))?.reason).not.toContain(SECOND);
     const second = await upload("b", "alpha");
     expect(second?.block).toBe(true);
@@ -10428,179 +10386,11 @@ describe("rules check", () => {
     expect(third?.block).toBeUndefined();
     expect(third?.additionalContext).toContain('outcome="breaker"');
     expect(g.calls).toHaveLength(asked);
-    expect(g.entries.map((e) => [e.outcome, e.decision])).toEqual([
-      ["verdict", "revise"],
-      ["verdict", "revise"],
-      ["breaker", "allow"],
-    ]);
-  });
-  /**
-   * A block-mode gate whose charter revises and whose rules check matches nothing, uploading
-   * documents of any name on X-1, where Dispatch holds `brief.md` with `#window`; `served` false
-   * leaves the session without a Dispatch, so the read of the stored version fails.
-   */
-  const charterRefusingDocuments = (served = true) => {
-    let sent = { name: "", content: "" };
-    const g = bind({
-      env: { OMP_ASKGATE: "block" },
-      complete: bySystem(REVISE, RULES_NONE),
-      ...(served
-        ? {
-            dispatch: dispatchServing([
-              { id: "doc-brief", name: "brief.md", slug: "brief", markdown: BRIEF },
-            ]).session,
-            // A directory that exists: the gate reads the stored version through its Dispatch.
-            cwd: SUITE_TMP,
-          }
-        : {}),
-      dryRun: async () => ({
-        exitCode: 0,
-        stdout: JSON.stringify({ issue: "X-1", ...sent }),
-        stderr: "",
-        timedOut: false,
-      }),
-    });
-    const upload = (callId: string, name: string, content: string) => {
-      sent = { name, content };
-      return g.bash(
-        callId,
-        `dispatch artifact --issue X-1 --name ${name} --content-file - <<'EOF'\n${content}EOF`
-      );
-    };
-    return { g, upload };
-  };
-  test("an unchanged re-upload whose stored version holds every ask is refused twice, warned on the second, and goes out on the breaker the third time", async () => {
-    enterRow();
-    // No rules check runs (every opener is stored), so each charter refusal counts the upload itself.
-    const { g, upload } = charterRefusingDocuments();
-    const first = await upload("a", "brief.md", BRIEF);
-    expect(first?.block).toBe(true);
-    expect(first?.reason).not.toContain(SECOND);
-    const second = await upload("b", "brief.md", BRIEF);
-    expect(second?.block).toBe(true);
-    expect(second?.reason?.trimEnd().endsWith(SECOND)).toBe(true);
-    const asked = g.calls.length;
-    const third = await upload("c", "brief.md", BRIEF);
-    expect(third?.block).toBeUndefined();
-    expect(third?.additionalContext).toContain('outcome="breaker"');
-    expect(g.calls).toHaveLength(asked);
-    // The trip reset the target: the fourth send is reviewed afresh, its refusal the first again.
-    const fourth = await upload("d", "brief.md", BRIEF);
-    expect(fourth?.block).toBe(true);
-    expect(fourth?.reason).not.toContain(SECOND);
-    expect(g.calls.filter(isRules)).toHaveLength(0);
-    expect(g.entries.map((e) => [e.outcome, e.decision])).toEqual([
-      ["verdict", "revise"],
-      ["verdict", "revise"],
-      ["breaker", "allow"],
-      ["verdict", "revise"],
-    ]);
-  });
-  test("after two charter refusals of one upload on an issue, a different upload there with no ask block is reviewed", async () => {
-    enterRow();
-    // The breaker's target names the issue, not the document: the refusals of `brief.md` count on
-    // that upload alone, never on the call as a whole that another document opening no ask is.
-    const { g, upload } = charterRefusingDocuments();
-    await upload("a", "brief.md", BRIEF);
-    expect((await upload("b", "brief.md", BRIEF))?.reason?.trimEnd().endsWith(SECOND)).toBe(true);
-    const charters = g.calls.filter(isCharter).length;
-    const other = await upload("c", "notes.md", "# Notes\n\nThe person said: ship it on Friday.\n");
-    expect(other?.additionalContext ?? "").not.toContain('outcome="breaker"');
-    expect(other?.block).toBe(true);
-    expect(other?.reason).not.toContain(SECOND);
-    expect(g.calls.filter(isCharter)).toHaveLength(charters + 1);
-    expect(g.entries.map((e) => [e.outcome, e.decision])).toEqual(
-      Array(3).fill(["verdict", "revise"])
-    );
-  });
-  test("after two charter refusals of an upload with no ask block, a different document with no ask block on the issue is reviewed", async () => {
-    enterRow();
-    // Neither document opens an ask: each is its own upload, never the call as a whole they would share.
-    const { g, upload } = charterRefusingDocuments();
-    const notes = "# Notes\n\nThe person said: ship it on Friday.\n";
-    await upload("a", "notes.md", notes);
-    expect((await upload("b", "notes.md", notes))?.reason?.trimEnd().endsWith(SECOND)).toBe(true);
-    const charters = g.calls.filter(isCharter).length;
-    const other = await upload(
-      "c",
-      "other.md",
-      "# Other\n\nThe person said: hold it until Monday.\n"
-    );
-    expect(other?.additionalContext ?? "").not.toContain('outcome="breaker"');
-    expect(other?.block).toBe(true);
-    expect(other?.reason).not.toContain(SECOND);
-    expect(g.calls.filter(isCharter)).toHaveLength(charters + 1);
-    expect(g.entries.map((e) => [e.outcome, e.decision])).toEqual(
-      Array(3).fill(["verdict", "revise"])
-    );
-  });
-  test("after two charter refusals of an upload with no ask block, the same document name with other text is reviewed", async () => {
-    enterRow();
-    // The upload key carries the text's digest: a changed document is a new upload, not a resend.
-    const { g, upload } = charterRefusingDocuments();
-    const notes = "# Notes\n\nThe person said: ship it on Friday.\n";
-    await upload("a", "notes.md", notes);
-    expect((await upload("b", "notes.md", notes))?.reason?.trimEnd().endsWith(SECOND)).toBe(true);
-    const charters = g.calls.filter(isCharter).length;
-    const changed = await upload(
-      "c",
-      "notes.md",
-      "# Notes\n\nThe person said: hold it until Monday.\n"
-    );
-    expect(changed?.additionalContext ?? "").not.toContain('outcome="breaker"');
-    expect(changed?.block).toBe(true);
-    expect(changed?.reason).not.toContain(SECOND);
-    expect(g.calls.filter(isCharter)).toHaveLength(charters + 1);
-    expect(g.entries.map((e) => [e.outcome, e.decision])).toEqual(
-      Array(3).fill(["verdict", "revise"])
-    );
-  });
-  test("after two charter refusals of a re-upload whose stored version holds every ask, the same document adding a new ask is reviewed", async () => {
-    enterRow();
-    // Each refusal counts the upload key alone, never `#window`, which the next upload still carries.
-    const { g, upload } = charterRefusingDocuments();
-    await upload("a", "brief.md", BRIEF);
-    expect((await upload("b", "brief.md", BRIEF))?.reason?.trimEnd().endsWith(SECOND)).toBe(true);
-    expect(g.calls.filter(isRules)).toHaveLength(0);
-    const charters = g.calls.filter(isCharter).length;
-    const added = await upload(
-      "c",
-      "brief.md",
-      `${BRIEF}\n:::ask{#gamma}\nShould I change the gamma cache path?\n:::\n`
-    );
-    expect(added?.additionalContext ?? "").not.toContain('outcome="breaker"');
-    expect(added?.block).toBe(true);
-    expect(added?.reason).not.toContain(SECOND);
-    expect(g.calls.filter(isCharter)).toHaveLength(charters + 1);
-    const rules = g.calls.filter(isRules);
-    expect(rules).toHaveLength(1);
-    expect(rules[0]?.user).toContain('id="gamma"');
-    expect(rules[0]?.user).not.toContain('id="window"');
-    expect(g.entries.map((e) => [e.outcome, e.decision])).toEqual(
-      Array(3).fill(["verdict", "revise"])
-    );
-  });
-  test("an upload whose rules check judged only part of its asks counts its charter refusals on the judged ask, so sent unchanged a third time it goes out on the breaker as warned", async () => {
-    enterRow();
-    // The read of the stored version fails: `#window` may be stored, so only the opener with no id
-    // is judged, and the charter's refusals count on it.
-    const { g, upload } = charterRefusingDocuments(false);
-    const content = `${BRIEF}\n:::ask{}\nWhich region?\n:::\n`;
-    const first = await upload("a", "brief.md", content);
-    expect(first?.block).toBe(true);
-    expect(first?.reason).not.toContain(SECOND);
-    const second = await upload("b", "brief.md", content);
-    expect(second?.block).toBe(true);
-    expect(second?.reason?.trimEnd().endsWith(SECOND)).toBe(true);
-    const asked = g.calls.length;
-    const third = await upload("c", "brief.md", content);
-    expect(third?.block).toBeUndefined();
-    expect(third?.additionalContext).toContain('outcome="breaker"');
-    expect(g.calls).toHaveLength(asked);
-    expect(g.calls.filter(isRules)).toHaveLength(2);
-    expect(g.entries.map((e) => [e.outcome, e.decision, e.ruleAsksPartial])).toEqual([
-      ["verdict", "revise", true],
-      ["verdict", "revise", true],
+    // Each upload's one model call was its rules call: an upload gets no charter call.
+    expect(g.calls.filter(isCharter)).toHaveLength(0);
+    expect(g.entries.map((e) => [e.outcome, e.decision, e.rule])).toEqual([
+      ["verdict", "revise", "no_change"],
+      ["verdict", "revise", "no_change"],
       ["breaker", "allow", undefined],
     ]);
   });
