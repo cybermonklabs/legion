@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # LINUX-2471 re-handover rows (scratch, not product code), inside a legion-remote-test Job whose
-# checkout (the current directory) is b4efb051 plus this directory. Builds `legion` from the
-# checkout's packages/daemon, which must be b4efb051's tree, fetches the two pinned Claude Code
-# builds, and for each pin runs the rows without the bridge (rehand_native.py) and the bridge rows
-# (rehand_bridge.py). Everything lands under /work/rehand/results, the --artifacts directory.
+# checkout (the current directory) is an integration head plus this directory. Builds `legion`
+# from the checkout's packages/daemon, which must be the tree REHAND_DAEMON_TREE names (default:
+# b4efb051's), fetches the two pinned Claude Code builds, and for each pin runs the rows without
+# the bridge (rehand_native.py) and the bridge rows (rehand_bridge.py). Everything lands under
+# /work/rehand/results, the --artifacts directory.
 set -u
 S=$(cd "$(dirname "$0")" && pwd)
 W="$RUNNER_TEMP/rehand"; T="$W/tools"; R=/work/rehand/results
@@ -11,7 +12,8 @@ mkdir -p "$T" "$W/tmp" "$R"
 export TMPDIR="$W/tmp"
 head=$(git rev-parse HEAD); tree=$(git rev-parse HEAD:packages/daemon)
 echo "rehand head $head packages/daemon tree $tree"
-[ "$tree" = 6fe3a2269c5b4c50c828fd98acc29e1d066e233d ] || { echo "rehand: packages/daemon is not b4efb051's tree"; exit 3; }
+want=${REHAND_DAEMON_TREE:-6fe3a2269c5b4c50c828fd98acc29e1d066e233d}
+[ "$tree" = "$want" ] || { echo "rehand: packages/daemon is not the tree $want"; exit 3; }
 GOFLAGS=-p=2 GOMEMLIMIT=900MiB go -C packages/daemon build -buildvcs=false -o "$T/legion" ./cmd/legion || { echo "rehand build failed"; exit 3; }
 python3 "$S/fetch-claude.py" "$T" || { echo "rehand Claude Code fetch failed"; exit 3; }
 cp "$S/tap.py" "$S/hook.py" "$T/" && chmod 755 "$T/tap.py" "$T/hook.py"
