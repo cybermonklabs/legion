@@ -1,0 +1,94 @@
+name: scratch INFRA-7414 E2b controls
+
+# A scratch branch's own check, deleted with the branch. Pull requests run no Dispatch API test
+# that needs a database, so this runs E2b's tests (.github/scratch-e2b-tests.txt) for the head:
+# INFRA-7414/e2b-controls is E2b's head as it is, and each of -1, -2 and -3 adds one commit of
+# scratch controls, each of which must make a named test fail.
+
+on:
+  push:
+    branches:
+      - 'INFRA-7414/e2b-controls'
+      - 'INFRA-7414/e2b-controls-1'
+      - 'INFRA-7414/e2b-controls-2'
+      - 'INFRA-7414/e2b-controls-3'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Run E2b's tests
+        working-directory: packages/envoy
+        run: |
+          command -v jq >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q jq; }
+          names=../../.github/scratch-e2b-tests.txt
+          pattern="^($(paste -sd'|' "$names"))\$"
+          status=0
+          go test -json -vet=off -count=1 -timeout 80m -run "$pattern" ./internal/dispatch/api/ > "$RUNNER_TEMP/tests.jsonl" 2> "$RUNNER_TEMP/stderr.log" || status=$?
+          echo "go test exit status: $status"
+          echo "===== stderr"
+          cat "$RUNNER_TEMP/stderr.log"
+          echo "===== build and package output"
+          jq -j 'select(.Action == "build-output" or (.Test == null and .Action == "output")) | .Output' "$RUNNER_TEMP/tests.jsonl"
+          echo "===== results"
+          jq -r 'select(.Test != null and (.Action == "pass" or .Action == "fail" or .Action == "skip")) | "RESULT \(.Action) \(.Test)"' "$RUNNER_TEMP/tests.jsonl" | sort
+          # A named test that reported no result was not run: say so rather than count it as passed.
+          while read -r name; do
+            [ -n "$name" ] || continue
+            if ! jq -e --arg t "$name" 'select(.Test == $t and (.Action == "pass" or .Action == "fail" or .Action == "skip"))' "$RUNNER_TEMP/tests.jsonl" > /dev/null; then
+              echo "RESULT unknown $name (no result reported)"
+            fi
+          done < "$names"
+          for name in $(jq -r 'select(.Test != null and .Action == "fail") | .Test' "$RUNNER_TEMP/tests.jsonl" | sort -u); do
+            echo "===== FAILED $name"
+            jq -j --arg t "$name" 'select(.Test == $t and .Action == "output") | .Output' "$RUNNER_TEMP/tests.jsonl"
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: tests
+          path: |
+            ${{ runner.temp }}/tests.jsonl
+            ${{ runner.temp }}/stderr.log
+          if-no-files-found: ignore
