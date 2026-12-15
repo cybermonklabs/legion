@@ -95,7 +95,7 @@ func mergedBeforeItsRunToVerifying(t *testing.T, base string) (*doneByChecksRig,
 
 	r.walkToReviewing(stepRecordsHead)
 	r.recordCheck(doneByChecksBeforeCheck, "pass", stepRecordsHead)
-	r.walkReview(doneByChecksPull, stepRecordsHead)
+	r.walkReviewMerged(stepRecordsHead)
 	entered := time.Now()
 	r.walk("the architect's sign-off", func() {
 		if into := r.signOff(key); into != phase.Verifying {
