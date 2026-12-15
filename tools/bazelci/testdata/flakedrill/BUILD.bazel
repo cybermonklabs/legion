@@ -4,8 +4,10 @@ load("//bazel/go:defs.bzl", "all_files")
 all_files()
 
 # The drill of the flaky-test record (docs/testing/the-flaky-test-record.md). Both targets are
-# manual, so no wildcard pattern selects them: only ci.yaml's flake-drill dispatch runs them, by name,
-# with --flaky_test_attempts=2 (.github/ci/configurations.json, configuration flake-drill).
+# manual, so no wildcard pattern selects them: only ci.yaml's flake-drill dispatch runs them, by
+# name (.github/ci/configurations.json, configuration flake-drill), and then the evidence attempt
+# over the one that failed. They are not tagged external: their first invocation reads and writes
+# the cache like a merge group's, so the drill shows that no pass of the evidence attempt is served.
 
 # Fails on an attempt that finds no marker in $FLAKE_DRILL_MARKER_DIR, after leaving one there, and
 # passes on the attempt after it: a flaky test whose two attempts have one input key. Like every

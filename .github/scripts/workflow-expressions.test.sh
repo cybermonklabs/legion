@@ -369,8 +369,12 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         none = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
                                   inputs={"flake-drill": "none"}, select_outputs=all_false)
         self.assertEqual(none["steps"]["scope"]["outputs"], empty_scope)
-        # Refused: on main, and beside every-job, two-builds-previous or formal-models-deep.
+        # Refused: on main, on a train or staging branch, whose concurrency group it would share,
+        # on a tag, and beside every-job, two-builds-previous or formal-models-deep.
         for ref, inputs in (("refs/heads/main", {"flake-drill": "run", "migration-base": NAMED_BASE}),
+                            ("refs/heads/force-march/gM144", {"flake-drill": "run"}),
+                            ("refs/heads/automation/merge-bot/a/1", {"flake-drill": "break"}),
+                            ("refs/tags/drill", {"flake-drill": "run"}),
                             ("refs/heads/feature", {"flake-drill": "run", "every-job": True}),
                             ("refs/heads/feature", {"flake-drill": "break", "two-builds-previous": OLD_SHA}),
                             ("refs/heads/feature", {"flake-drill": "run", "formal-models-deep": True})):

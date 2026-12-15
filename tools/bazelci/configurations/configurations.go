@@ -27,9 +27,10 @@ type File struct {
 }
 
 // EvidenceAttempt is the flaky-test record's evidence attempt (docs/testing/the-flaky-test-record.md):
-// the flags the planner adds to each Bazel test group of a merge-group run, of the merge bot's
-// staging dispatch and of a dispatch of a branch under one of Branches, where a group sets no
-// --flaky_test_attempts of its own. A pass on the later attempt changes no verdict.
+// the flags of the second invocation in which bazel-shards runs the tests a Bazel test group failed,
+// in a merge-group run, the merge bot's staging dispatch, a dispatch of a branch under one of
+// Branches and the flake drill's dispatch, where a group sets no --flaky_test_attempts of its own.
+// The flags keep that invocation's results out of every cache, and its passes change no verdict.
 type EvidenceAttempt struct {
 	About string   `json:"about,omitempty"`
 	Flags []string `json:"flags"`
@@ -44,6 +45,13 @@ func (e EvidenceAttempt) validate() error {
 	for _, flag := range e.Flags {
 		if !strings.HasPrefix(flag, "--") || strings.Contains(flag, "${{") || strings.ContainsAny(flag, " \t\r\n") {
 			return fmt.Errorf("evidence_attempt: nonliteral flag %q", flag)
+		}
+	}
+	// A pass of the second invocation reaching a cache would serve a later run a pass of a test
+	// that failed at its key.
+	for _, required := range []string{"--nocache_test_results", "--noremote_upload_local_results"} {
+		if !slices.Contains(e.Flags, required) {
+			return fmt.Errorf("evidence_attempt: flags must hold %s, so no result of the second invocation reaches a cache", required)
 		}
 	}
 	for _, branch := range e.Branches {

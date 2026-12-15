@@ -76,7 +76,7 @@ func TestTheFlakeDrillRunsAloneAndInItsOwnDispatchOnly(t *testing.T) {
 	}
 }
 
-func TestTheEvidenceAttemptReachesGroupsTrainsAndStagingAlone(t *testing.T) {
+func TestTheEvidenceAttemptReachesGroupsTrainsStagingAndTheDrillAlone(t *testing.T) {
 	branches := []string{"force-march/", "automation/merge-bot/"}
 	for _, tc := range []struct {
 		name, event, payload string
@@ -89,6 +89,8 @@ func TestTheEvidenceAttemptReachesGroupsTrainsAndStagingAlone(t *testing.T) {
 		{"scratch dispatch", "workflow_dispatch", `{"ref":"refs/heads/scratch/force-march/x","inputs":{}}`, false},
 		{"a branch the prefix only starts", "workflow_dispatch", `{"ref":"refs/heads/force-marching/x","inputs":{}}`, false},
 		{"a tag", "workflow_dispatch", `{"ref":"refs/tags/force-march/x","inputs":{}}`, false},
+		{"the drill", "workflow_dispatch", `{"ref":"refs/heads/scratch/drill","inputs":{"flake-drill":"break"}}`, true},
+		{"a dispatch with no drill", "workflow_dispatch", `{"ref":"refs/heads/scratch/drill","inputs":{"flake-drill":"none"}}`, false},
 		{"pull request", "pull_request", `{`, false},
 		{"daily run", "schedule", `{`, false},
 	} {
@@ -107,17 +109,23 @@ func TestTheEvidenceAttemptReachesGroupsTrainsAndStagingAlone(t *testing.T) {
 	own.Name, own.Flags = "own", []string{"--flaky_test_attempts=3"}
 	own.PatternSets = []configurations.PatternSet{{From: "owner/unit", Patterns: []string{"//o/..."}}}
 	catalog.Configurations = append(catalog.Configurations, build, own)
-	p, err := plan(catalog, planOptions{head: testHead, base: testBase, event: "merge_group", mode: "head", evidence: []string{"--flaky_test_attempts=2"}},
+	evidence := []string{"--nocache_test_results", "--noremote_upload_local_results"}
+	p, err := plan(catalog, planOptions{head: testHead, base: testBase, event: "merge_group", mode: "head", evidence: evidence},
 		dependencies{query: func(string) ([]target, error) { return []target{{Label: "//p:a_test"}}, nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	flags := map[string][]string{}
+	groups := map[string]group{}
 	for _, e := range p.Entries {
-		flags[e.Groups[0].Configuration] = e.Groups[0].Flags
+		groups[e.Groups[0].Configuration] = e.Groups[0]
 	}
-	if !slices.Contains(flags["example"], "--flaky_test_attempts=2") || slices.ContainsFunc(flags["built"], func(f string) bool { return strings.HasPrefix(f, "--flaky_test_attempts") }) ||
-		!slices.Equal(flags["own"], []string{"--flaky_test_attempts=3"}) {
-		t.Errorf("flags %v: want the evidence attempt on the test group, none on the build group, and the group's own attempts kept", flags)
+	// The first invocation keeps the group's own flags, so its results are cached as before.
+	if g := groups["example"]; !slices.Equal(g.Evidence, evidence) || slices.ContainsFunc(g.Flags, func(f string) bool {
+		return slices.Contains(evidence, f) || strings.HasPrefix(f, "--flaky_test_attempts")
+	}) {
+		t.Errorf("test group %+v: want the evidence flags for its second invocation alone", g)
+	}
+	if len(groups["built"].Evidence) != 0 || len(groups["own"].Evidence) != 0 || !slices.Equal(groups["own"].Flags, []string{"--flaky_test_attempts=3"}) {
+		t.Errorf("build group %+v, own-attempts group %+v: want no evidence attempt for either, and the group's own attempts kept", groups["built"], groups["own"])
 	}
 }

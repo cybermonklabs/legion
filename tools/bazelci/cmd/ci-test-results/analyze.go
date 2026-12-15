@@ -91,11 +91,13 @@ type rehearsal struct {
 
 // witness is one result with its whole identity.
 type witness struct {
-	Run                int64    `json:"run"`
-	RunAttempt         int      `json:"run_attempt"`
-	RunEvent           string   `json:"run_event"`
-	HeadBranch         string   `json:"head_branch"`
-	HeadSHA            string   `json:"head_sha"`
+	Run        int64  `json:"run"`
+	RunAttempt int    `json:"run_attempt"`
+	RunEvent   string `json:"run_event"`
+	HeadBranch string `json:"head_branch"`
+	HeadSHA    string `json:"head_sha"`
+	// TestedCommit is the commit the invocation tested: the head, or a pull request's merge commit.
+	TestedCommit       string   `json:"tested_commit"`
 	MainCommit         string   `json:"main_commit,omitempty"`
 	Artifact           int64    `json:"artifact"`
 	ArtifactName       string   `json:"artifact_name"`
@@ -248,7 +250,7 @@ type observation struct {
 }
 
 func (o observation) witness(mainCommit string) witness {
-	return witness{Run: o.run.ID, RunAttempt: o.inv.RunAttempt, RunEvent: o.run.Event, HeadBranch: o.run.HeadBranch, HeadSHA: o.run.HeadSHA,
+	return witness{Run: o.run.ID, RunAttempt: o.inv.RunAttempt, RunEvent: o.run.Event, HeadBranch: o.run.HeadBranch, HeadSHA: o.run.HeadSHA, TestedCommit: o.inv.Commit,
 		MainCommit: mainCommit, Artifact: o.inv.Artifact, ArtifactName: o.inv.ArtifactName, ArtifactSHA256: o.inv.ArtifactSHA256,
 		Directory: o.inv.Directory, Invocation: o.inv.UUID, Configs: o.inv.Configs, InvocationExecuted: o.inv.Executed,
 		InvocationFailed: o.inv.Failed, Row: *o.row}
@@ -341,7 +343,8 @@ func analyze(files []*rowsFile, o analyzeOptions) (*evidence, error) {
 				if !r.Executed() {
 					continue
 				}
-				if keyed && r.Passed() {
+				// A cut invocation gives no witness, a pass as little as a failure.
+				if keyed && r.Passed() && obs.inv.Whole {
 					passes[join(tk)] = append(passes[join(tk)], obs)
 				}
 				if r.Failed() {
@@ -388,22 +391,8 @@ func analyze(files []*rowsFile, o analyzeOptions) (*evidence, error) {
 	}
 	for tk, failed := range confirmed {
 		first := failed[0]
-		pool := passes[join(tk)]
-		passed := pool[0]
-		for _, p := range pool {
-			sameRun := p.run.ID == first.run.ID
-			if sameRun && passed.run.ID != first.run.ID || sameRun == (passed.run.ID == first.run.ID) && p.row.Start.After(passed.row.Start) {
-				passed = p
-			}
-		}
-		keys := bound[tk]
-		keyRow := keys[0]
-		for _, k := range keys {
-			sameRun := k.run.ID == first.run.ID
-			if sameRun && keyRow.run.ID != first.run.ID || sameRun == (keyRow.run.ID == first.run.ID) && k.row.Start.After(keyRow.row.Start) {
-				keyRow = k
-			}
-		}
+		passed := preferred(passes[join(tk)], first.run.ID)
+		keyRow := preferred(bound[tk], first.run.ID)
 		main := mainCommit(keyRow.run)
 		e := entry{Target: tk.target, InputKey: tk.key, MainCommit: main, KeyRow: keyRow.witness(main),
 			Failed: first.witness(mainCommit(first.run)), Passed: passed.witness(mainCommit(passed.run))}
@@ -434,6 +423,19 @@ func analyze(files []*rowsFile, o analyzeOptions) (*evidence, error) {
 		return cmp.Or(cmp.Compare(a.Run, b.Run), cmp.Compare(a.Artifact, b.Artifact), cmp.Compare(a.Reason, b.Reason))
 	})
 	return ev, nil
+}
+
+// preferred is the witness of pool a confirmation names: one of run, the failure's run, where pool
+// holds one, and of those the latest start, the earliest listed on a tie.
+func preferred(pool []observation, run int64) observation {
+	best := pool[0]
+	for _, o := range pool[1:] {
+		sameRun, bestSameRun := o.run.ID == run, best.run.ID == run
+		if sameRun && !bestSameRun || sameRun == bestSameRun && o.row.Start.After(best.row.Start) {
+			best = o
+		}
+	}
+	return best
 }
 
 // previousRows reads, for each day of the window that no file of have overlaps, the newest rows

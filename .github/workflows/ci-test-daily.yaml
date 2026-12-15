@@ -69,11 +69,18 @@ jobs:
         timeout-minutes: 4
         run: GOWORK=off go -C tools build -o "$RUNNER_TEMP/ci-test-results" ./bazelci/cmd/ci-test-results
 
+      # Read once, so that collect and analyze take one end even when the reading crosses 00:00Z.
+      - name: Fix the end of the days to read
+        id: end
+        env:
+          THROUGH: ${{ inputs.through }}
+        run: echo "through=${THROUGH:-$(date -u +%Y-%m-%dT00:00:00Z)}" >> "$GITHUB_OUTPUT"
+
       - name: Read the days' test results
         timeout-minutes: 320
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          THROUGH: ${{ inputs.through }}
+          THROUGH: ${{ steps.end.outputs.through }}
           DAYS: ${{ inputs.days || '1' }}
         run: |
           mkdir -p "$RUNNER_TEMP/rows"
@@ -92,7 +99,7 @@ jobs:
         timeout-minutes: 20
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          THROUGH: ${{ inputs.through }}
+          THROUGH: ${{ steps.end.outputs.through }}
           FAILURE_HOURS: ${{ inputs.failure-hours || '24' }}
         run: |
           mkdir -p "$RUNNER_TEMP/evidence"

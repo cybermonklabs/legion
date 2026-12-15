@@ -10,9 +10,11 @@
 // every candidate gives the same execlog.(*Log).InputKey; otherwise it holds KeyUnknown and says
 // why. A result the local action cache served logs no spawn, so its row holds no key.
 //
-// Every reader of a run's test results calls Read: the daily flaky-test reading
-// (tools/bazelci/cmd/ci-test-results) and the failed-target file of a staging run alike, so the
-// key a failure is recorded with and the key the record confirms come from one function.
+// The daily flaky-test reading (tools/bazelci/cmd/ci-test-results) reads every run's results with
+// Read. A producer of the failed-target keys the merge bot holds against the record must call Read
+// too, so that the key a failure is recorded with and the key the record confirms come from one
+// function; none exists yet. The native verdict (tools/bazelci/cmd/bazel-cache) reads results its
+// own way and needs no key.
 package results
 
 import (
@@ -89,9 +91,9 @@ type Invocation struct {
 	Configs []string `json:"configs"`
 	// Whole says the build events end with BuildFinished and the event Bazel marks as its last.
 	Whole bool `json:"whole"`
-	// Executed counts the test actions Bazel ran (each attempt one), and Failed those of them
-	// that did not pass, for the rule that an invocation where most executed actions failed holds
-	// no witness of a flaky test.
+	// Executed counts the test actions Bazel ran (each attempt one) that passed, failed or timed
+	// out, and Failed those that failed or timed out, for the rule that an invocation where most
+	// executed actions failed holds no witness of a flaky test.
 	Executed int   `json:"executed"`
 	Failed   int   `json:"failed"`
 	Rows     []Row `json:"rows"`
@@ -141,9 +143,10 @@ func FromStreams(s *bep.Stream, log *execlog.Log) *Invocation {
 		if row.Source != SourceLocalCache {
 			row.Key, row.KeyReason, row.Candidates = keys.key(spawns[r.ID.Label], r.ID, row.OutputDirectory)
 		}
-		if row.Executed() {
+		// An aborted result, of no status, ran no whole test action.
+		if row.Executed() && (row.Passed() || row.Failed()) {
 			inv.Executed++
-			if !row.Passed() {
+			if row.Failed() {
 				inv.Failed++
 			}
 		}

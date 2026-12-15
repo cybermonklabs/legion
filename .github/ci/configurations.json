@@ -1,8 +1,8 @@
 {
   "about": "Configured target populations and their unchanged dedicated source executors. Patterns are authoritative here; matrix coordinates retain source leg identity.",
   "evidence_attempt": {
-    "about": "The flaky-test record's evidence attempt (docs/testing/the-flaky-test-record.md): each Bazel test group of a merge-group run, of the merge bot's staging dispatch (merge-bot-staging true) and of a dispatch of a branch below takes these flags, unless it sets --flaky_test_attempts itself. A failed test runs once more, and a pass at the same input key shows it flaky; the native verdict still fails the run.",
-    "flags": ["--flaky_test_attempts=2"],
+    "about": "The flaky-test record's evidence attempt (docs/testing/the-flaky-test-record.md): after a Bazel test group of a merge-group run, of the merge bot's staging dispatch (merge-bot-staging true), of a dispatch of a branch below or of the flake drill's dispatch fails tests, bazel-shards runs those tests once more in a second invocation with these flags, unless the group sets --flaky_test_attempts itself. They keep the second invocation's results out of every cache, so its passes are evidence alone: a pass at the failure's input key shows the test flaky, the native verdict of the first invocation still fails the run, and no later run is served the pass.",
+    "flags": ["--nocache_test_results", "--noremote_upload_local_results"],
     "branches": ["force-march/", "automation/merge-bot/"]
   },
   "configurations": [
@@ -1604,8 +1604,6 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--flaky_test_attempts=2",
-        "--nocache_test_results",
         "--strategy=TestRunner=local",
         "--test_env=FLAKE_DRILL_MARKER_DIR=/tmp/legion-flake-drill",
         "--test_env=FLAKE_DRILL_BREAK"

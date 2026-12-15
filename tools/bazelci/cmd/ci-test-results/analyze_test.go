@@ -175,6 +175,26 @@ func TestAFailAtAKeyNoRunOnMainShowsIsNoEntryAndNoFailureOnMain(t *testing.T) {
 	}
 }
 
+func TestAPassOfACutInvocationIsNoWitness(t *testing.T) {
+	t.Parallel()
+	cut := relabel(shape(t, "cold"), "//:fail_test", failKey, "")
+	cut.Whole = false
+	files := func(pass results.Invocation) *rowsFile {
+		return window(
+			fakeRun{id: 1, onMain: true, hoursBefore: 30, invocations: []results.Invocation{shape(t, "failure")}},
+			fakeRun{id: 2, onMain: true, hoursBefore: 3, invocations: []results.Invocation{pass}},
+			fakeRun{id: 3, hoursBefore: 2, invocations: []results.Invocation{shape(t, "failure")}},
+		)
+	}
+	if ev := run(t, files(cut)); len(ev.Entries) != 0 {
+		t.Errorf("entries %+v, want none: the only pass is of an invocation cut before BuildFinished", ev.Entries)
+	}
+	// The control: the same pass, of a whole invocation, is a witness.
+	if ev := run(t, files(relabel(shape(t, "cold"), "//:fail_test", failKey, ""))); len(ev.Entries) != 1 {
+		t.Errorf("entries %+v, want the confirmation the whole invocation's pass makes", ev.Entries)
+	}
+}
+
 func TestACacheServedPassIsNoWitness(t *testing.T) {
 	t.Parallel()
 	served := relabel(shape(t, "remote-hit"), "//:fail_test", failKey, "")

@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/results"
 )
 
-func TestTheRecordProjectsTheEvidence(t *testing.T) {
+func TestTheRecordPublishesFailuresOnMainAndPermitsNoRetry(t *testing.T) {
 	t.Parallel()
 	ev := run(t, window(
 		fakeRun{id: 1, onMain: true, hoursBefore: 100, invocations: []results.Invocation{relabel(shape(t, "remote-hit"), "//:flaky_test", flakyKey, "")}},
@@ -23,8 +23,10 @@ func TestTheRecordProjectsTheEvidence(t *testing.T) {
 		fakeRun{id: 3, hoursBefore: 50, invocations: []results.Invocation{relabel(shape(t, "cold"), "//:flaky_test", flakyKey, "")}},
 		fakeRun{id: 4, onMain: true, hoursBefore: 10, invocations: []results.Invocation{shape(t, "failure")}},
 	))
-	published := windowEnd.Add(3 * time.Hour)
-	r := project(ev, recordSource{Artifact: 90, CreatedAt: published, Run: 91, Attempt: 2}, nil)
+	if len(ev.Entries) != 1 {
+		t.Fatalf("evidence entries %+v, want the confirmation of //:flaky_test", ev.Entries)
+	}
+	r := project(ev, recordSource{Artifact: 90, CreatedAt: windowEnd.Add(3 * time.Hour), Run: 91, Attempt: 2})
 	raw, err := json.Marshal(r)
 	if err != nil {
 		t.Fatal(err)
@@ -33,32 +35,16 @@ func TestTheRecordProjectsTheEvidence(t *testing.T) {
 	if err := json.Unmarshal(raw, &generic); err != nil {
 		t.Fatal(err)
 	}
-	if string(generic["confirmed_cases"]) != "[]" || string(generic["version"]) != "1" {
-		t.Errorf("confirmed_cases %s and version %s, want [] and 1", generic["confirmed_cases"], generic["version"])
-	}
-	if len(r.ConfirmedFlaky) != 1 {
-		t.Fatalf("confirmed_flaky %+v, want one row", r.ConfirmedFlaky)
-	}
-	row := r.ConfirmedFlaky[0]
-	if row.Target != "//:flaky_test" || row.InputKey != flakyKey || row.MainCommit != mainSHA || !slices.Equal(row.ExcludedRuns, []int64{1, 2, 3}) ||
-		row.Confirmation != (recordConfirmation{At: published, Run: 91, Attempt: 2}) || row.Failed != (recordWitness{2, 1}) || row.Passed != (recordWitness{3, 1}) {
-		t.Errorf("row %+v", row)
+	// A confirmation the evidence holds permits no retry: no owner is named for it.
+	if string(generic["confirmed_flaky"]) != "[]" || string(generic["confirmed_cases"]) != "[]" || string(generic["version"]) != "1" {
+		t.Errorf("confirmed_flaky %s, confirmed_cases %s and version %s, want [], [] and 1", generic["confirmed_flaky"], generic["confirmed_cases"], generic["version"])
 	}
 	want := []recordFailure{{Target: "//:fail_test", InputKey: failKey, SinceRun: 4}, {Target: "//:flaky_test", InputKey: flakyKey, SinceRun: 2}}
 	if !slices.Equal(r.FailingOnMain, want) {
 		t.Errorf("failing_on_main %+v, want %+v", r.FailingOnMain, want)
 	}
-	if !r.Complete || !r.ReadThrough.Equal(windowEnd) || !r.ReadFrom.Before(r.ReadThrough) {
-		t.Errorf("complete %v, read %s..%s", r.Complete, r.ReadFrom, r.ReadThrough)
-	}
-
-	// A row the earlier record held keeps its confirmation, and the runs that confirmation excluded.
-	earlier := mainRecord{ConfirmedFlaky: []flakyTarget{{Target: "//:flaky_test", InputKey: flakyKey, ExcludedRuns: []int64{5, 6},
-		Confirmation: recordConfirmation{At: published.Add(-24 * time.Hour), Run: 80, Attempt: 1}}, {Target: "//:gone_test", InputKey: otherKey,
-		Confirmation: recordConfirmation{At: published.Add(-24 * time.Hour), Run: 80, Attempt: 1}}}}
-	kept := project(ev, recordSource{Artifact: 90, CreatedAt: published, Run: 91, Attempt: 2}, &earlier)
-	if len(kept.ConfirmedFlaky) != 1 || kept.ConfirmedFlaky[0].Confirmation.Run != 80 || !slices.Equal(kept.ConfirmedFlaky[0].ExcludedRuns, []int64{1, 2, 3, 5, 6}) {
-		t.Errorf("with an earlier record: %+v, want run 80's confirmation and runs 1, 2, 3, 5 and 6 excluded, and no row the evidence no longer holds", kept.ConfirmedFlaky)
+	if !r.Complete || !r.ReadThrough.Equal(windowEnd) || !r.ReadFrom.Before(r.ReadThrough) || r.Evidence.Artifact != 90 {
+		t.Errorf("complete %v, read %s..%s, evidence %+v", r.Complete, r.ReadFrom, r.ReadThrough, r.Evidence)
 	}
 }
 
@@ -89,12 +75,12 @@ func (f *fakeGitHub) publish(t *testing.T, run, artifact int64, workflow, branch
 		"created_at": created.Format(time.RFC3339), "workflow_run": map[string]any{"id": run, "head_branch": branch, "repository_id": 1, "head_repository_id": 1}})
 }
 
-func TestTheNewestPublicationIsTheHighestCutoffAndTiesGoToTheHigherArtifact(t *testing.T) {
+func TestTheNewestEvidenceIsTheHighestPublishableCutoffAndTiesGoToTheHigherArtifact(t *testing.T) {
 	t.Parallel()
 	f := newFakeGitHub()
 	day := func(n int) time.Time { return windowEnd.Add(time.Duration(n) * 24 * time.Hour) }
 	evidenceAt := func(through time.Time) evidence {
-		return evidence{Version: 1, Repository: "o/r", ReadFrom: through.Add(-time.Hour), ReadThrough: through}
+		return evidence{Version: 1, Repository: "o/r", ReadFrom: through.Add(-7 * 24 * time.Hour), ReadThrough: through, FailuresFrom: through.Add(-24 * time.Hour)}
 	}
 	f.publish(t, 1, 11, dailyWorkflow, "main", "success", evidenceArtifact, evidenceMember, day(0).Add(time.Hour), evidenceAt(day(0)))
 	// Two publications of one cutoff: the higher artifact id wins.
@@ -105,8 +91,20 @@ func TestTheNewestPublicationIsTheHighestCutoffAndTiesGoToTheHigherArtifact(t *t
 	// Another branch's and another workflow's uploads are no publication.
 	f.publish(t, 5, 41, dailyWorkflow, "scratch", "success", evidenceArtifact, evidenceMember, day(2).Add(time.Hour), evidenceAt(day(2)))
 	f.publish(t, 6, 51, ".github/workflows/other.yaml", "main", "success", evidenceArtifact, evidenceMember, day(2).Add(time.Hour), evidenceAt(day(2)))
+	// Evidence a record cannot be made from is passed over: a diagnosis's wider failure window, a
+	// rehearsal's, a control's, and a run's that failed.
+	diagnosis := evidenceAt(day(2))
+	diagnosis.FailuresFrom = diagnosis.ReadFrom
+	f.publish(t, 7, 71, dailyWorkflow, "main", "success", evidenceArtifact, evidenceMember, day(2).Add(time.Hour), diagnosis)
+	rehearsed := evidenceAt(day(2))
+	rehearsed.Rehearsal = &rehearsal{AssumedOnMain: []string{mainSHA}}
+	f.publish(t, 8, 72, dailyWorkflow, "main", "success", evidenceArtifact, evidenceMember, day(2).Add(time.Hour), rehearsed)
+	control := evidenceAt(day(2))
+	control.Control = "target-only-join"
+	f.publish(t, 9, 73, dailyWorkflow, "main", "success", evidenceArtifact, evidenceMember, day(2).Add(time.Hour), control)
+	f.publish(t, 10, 74, dailyWorkflow, "main", "failure", evidenceArtifact, evidenceMember, day(2).Add(time.Hour), evidenceAt(day(2)))
 	client := f.serve(t)
-	found, err := newestPublication[evidence](context.Background(), client, t.TempDir(), evidenceArtifact, dailyWorkflow, evidenceMember, func(e *evidence) time.Time { return e.ReadThrough })
+	found, err := newestEvidence(context.Background(), client, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,8 +112,8 @@ func TestTheNewestPublicationIsTheHighestCutoffAndTiesGoToTheHigherArtifact(t *t
 		t.Errorf("selected artifact %d of run %d, want artifact 22 of run 3", found.artifact.ID, found.producer.ID)
 	}
 	// An artifact whose cutoff is after its upload is refused.
-	f.publish(t, 7, 61, dailyWorkflow, "main", "success", evidenceArtifact, evidenceMember, day(3), evidenceAt(day(4)))
-	if _, err := newestPublication[evidence](context.Background(), client, t.TempDir(), evidenceArtifact, dailyWorkflow, evidenceMember, func(e *evidence) time.Time { return e.ReadThrough }); err == nil || !strings.Contains(err.Error(), "not before its upload") {
+	f.publish(t, 11, 81, dailyWorkflow, "main", "success", evidenceArtifact, evidenceMember, day(3), evidenceAt(day(4)))
+	if _, err := newestEvidence(context.Background(), client, t.TempDir()); err == nil || !strings.Contains(err.Error(), "not before its upload") {
 		t.Errorf("a cutoff after its upload: error %v", err)
 	}
 }

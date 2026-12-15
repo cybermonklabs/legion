@@ -250,6 +250,10 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 				reset = true
 			}
 		}
+		if err := os.RemoveAll(filepath.Join(dir, "evidence")); err != nil {
+			fmt.Fprintln(stderr, err)
+			reset = true
+		}
 		if reset {
 			incomplete = true
 			continue
@@ -271,6 +275,11 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		}
 		failed = failed || state == 1
 		incomplete = incomplete || state == statusIncomplete
+		if state == 1 && len(g.Evidence) > 0 {
+			if err := evidenceAttempt(g, *selection.root, dir, *bazel, identity, commandEnvironment(p), stdout, stderr); err != nil {
+				fmt.Fprintln(stderr, err)
+			}
+		}
 	}
 	if failed {
 		return 1

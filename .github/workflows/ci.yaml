@@ -170,8 +170,9 @@ jobs:
             exit 1
           fi
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${FLAKE_DRILL:-none}" != none ] && f=true || f=
-          if [ -n "$f" ] && [[ $IS_MAIN == true || $EVERY_JOB == true || -n $t || -n $d ]]; then
-            echo "::error::flake-drill runs the drill alone: dispatch a branch (one at main's head tests main's tree), not main, without every-job, two-builds-previous or formal-models-deep" >&2
+          # A train or staging branch shares its concurrency group with the run that lands it.
+          if [ -n "$f" ] && [[ $IS_MAIN == true || $EVERY_JOB == true || -n $t || -n $d || $GITHUB_REF != refs/heads/* || $GITHUB_REF == refs/heads/force-march/* || $GITHUB_REF == refs/heads/automation/merge-bot/* ]]; then
+            echo "::error::flake-drill runs the drill alone: dispatch a branch outside main, force-march/ and automation/merge-bot/ (one at main's head tests main's tree), without every-job, two-builds-previous or formal-models-deep" >&2
             exit 1
           fi
           # The base step needs the commit main pointed at before the push a dispatch of main tests.

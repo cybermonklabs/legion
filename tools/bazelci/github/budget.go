@@ -28,6 +28,10 @@ type budget struct {
 	reset            time.Time
 	floor            func(limit int) int
 	waitUntil        time.Time
+	// calls counts the answers that carried the rate headers, and waited the time spent waiting
+	// for a reset.
+	calls  int
+	waited time.Duration
 }
 
 // transport records the rate headers of every answer next carries.
@@ -54,6 +58,7 @@ func (b *budget) record(h http.Header) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.known, b.limit, b.remaining = true, limit, remaining
+	b.calls++
 	if reset, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil {
 		b.reset = time.Unix(reset, 0)
 	}
@@ -81,6 +86,7 @@ func (b *budget) check(ctx context.Context) error {
 			return err
 		}
 		timer := time.NewTimer(time.Until(reset) + time.Second)
+		start := time.Now()
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -88,6 +94,7 @@ func (b *budget) check(ctx context.Context) error {
 		case <-timer.C:
 		}
 		b.mu.Lock()
+		b.waited += time.Since(start)
 		if !b.reset.After(reset) {
 			b.known = false
 		}
@@ -103,18 +110,18 @@ func (c *Client) KeepBudget(floor func(limit int) int) {
 	c.budget.floor = floor
 }
 
+// Spent is the API calls the client's answers counted against the budget, and the time its
+// requests waited for the budget's reset, summed over concurrent requests.
+func (c *Client) Spent() (calls int, waited time.Duration) {
+	c.budget.mu.Lock()
+	defer c.budget.mu.Unlock()
+	return c.budget.calls, c.budget.waited
+}
+
 // WaitForBudget makes a request under the floor wait for the budget's reset, where the reset comes
 // before until, rather than fail.
 func (c *Client) WaitForBudget(until time.Time) {
 	c.budget.mu.Lock()
 	defer c.budget.mu.Unlock()
 	c.budget.waitUntil = until
-}
-
-// Budget is the newest hourly limit and calls left an answer carried; known is false before any
-// answer carried them.
-func (c *Client) Budget() (remaining, limit int, known bool) {
-	c.budget.mu.Lock()
-	defer c.budget.mu.Unlock()
-	return c.budget.remaining, c.budget.limit, c.budget.known
 }

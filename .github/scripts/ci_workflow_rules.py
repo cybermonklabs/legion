@@ -141,8 +141,8 @@ def called_workflows(document: dict) -> dict:
 def called_job_owners(callers: list, name: str) -> list:
     """The ci.yaml jobs among `callers` that run job `name` of the workflow they call. A file one
     job calls runs every job of it under that one. A file several call (ci-job-test.yaml, which
-    `test` and `tooling-checks` call with their own ids as `job:`) runs a job named for one of
-    them under that one alone, and any other job under every caller."""
+    `test`, `tooling-checks` and `flake-drill` call with their own ids as `job:`) runs a job named
+    for one of them under that one alone, and any other job under every caller."""
     return [name] if len(callers) > 1 and name in callers else list(callers)
 
 

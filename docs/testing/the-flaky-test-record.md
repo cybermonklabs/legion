@@ -1,7 +1,8 @@
 # The flaky-test record
 
-The flaky-test record is a public file that says, for `main`, which tests failed and passed with the same inputs, and which tests failed at `main`'s inputs.
-The merge bot reads it: a retry of a failed test is admitted only where the record confirms that test flaky at the failure's own input key, and the bot's goal check holds each failure a landing adds against the record's failures on `main`.
+The flaky-test record is a public file that says, for `main`, which tests failed at `main`'s inputs, and its evidence says which tests failed and passed with the same inputs.
+The merge bot's goal check holds each failure a landing adds against the record's failures on `main`.
+The record permits no retry yet: a confirmation permits one only once a record names its owner and its issue, and no part of the record does so yet.
 
 ## The input key
 
@@ -11,23 +12,31 @@ It matches a result to its spawns by the label, the output directory the build e
 The attempts of one shard share their inputs, so all of them are candidates, and a row holds a key only when every candidate gives the same one.
 A result with no candidate, or whose candidates disagree, holds the key `unknown` and the reason.
 A result Bazel's local action cache served logs no spawn and holds no key.
-Every reader of test results calls this one function, so a failure and the record that confirms it carry keys of one encoding.
+The daily reading calls this one function; a producer of the failed-target keys the merge bot holds against the record must call it too, so that a failure and the record carry keys of one encoding.
+No such producer exists yet.
+The native verdict (`tools/bazelci/cmd/bazel-cache`) reads test results its own way, and needs no key.
 
 ## The evidence attempt
 
-`.github/ci/configurations.json` names, in `evidence_attempt`, the flag `--flaky_test_attempts=2`, and the planner (`tools/bazelci/cmd/bazel-shards`) adds it to each Bazel test group of these runs alone:
+`.github/ci/configurations.json` names, in `evidence_attempt`, the flags `--nocache_test_results` and `--noremote_upload_local_results`.
+The planner (`tools/bazelci/cmd/bazel-shards`) gives them to each Bazel test group of these runs alone:
 
 - a merge-group run;
 
 - a dispatch of a branch under `force-march/` (the merge train) or `automation/merge-bot/` (the merge bot's staging);
 
-- a dispatch whose `merge-bot-staging` input is true.
+- a dispatch whose `merge-bot-staging` input is true, once `ci.yaml` declares that input;
 
-A test that fails runs once more.
-Both attempts run one spawn, so they have one key, and a pass on the second attempt shows the test flaky at that key.
-The native verdict does not change: a failed attempt fails the target and the run, whatever the next attempt does.
+- the flake drill's dispatch (below).
+
+After such a group's invocation fails tests, `bazel-shards run` runs those test targets once more, in a second invocation with the group's own flags and those two (`tools/bazelci/cmd/bazel-shards/evidence.go`).
+The flags change no argument, environment or input of a test's spawn, so the second invocation's spawns have the first invocation's keys, and a pass there at a failure's key shows the test flaky at that key.
+They keep every result of the second invocation out of every cache: no later run is served a pass of a test that failed at its key.
+The first invocation's results are cached as in any other run; Bazel uploads no failed action.
+The native verdict is the first invocation's: a failed test fails the group and the run, whatever the second invocation does.
+The second invocation writes into the leg's `evidence/` directory, which the leg's `bazel-bep-*` artifact holds; before it starts, the first invocation's test logs of each test it runs again are kept in the leg's `testlogs/`.
 A pull request's run and the daily run take no evidence attempt.
-A test that times out takes its time limit twice.
+The attempt lengthens a failing group by the time its failed tests take once more.
 
 ## The daily reading
 
@@ -35,19 +44,22 @@ A test that times out takes its time limit twice.
 
 `ci-test-results collect` lists that day's runs of `ci.yaml` and reads, from their `bazel-bep-*` artifacts:
 
-- every artifact of each run whose head commit is on `main`, or whose head commit's tree is the tree of a commit on `main` (a train or staging run whose tested tree landed);
+- every artifact of each run whose head commit is on `main`, or whose tested tree is the tree of a commit on `main` (a train or staging run whose tested tree landed);
 
 - of every other run that did not succeed, the artifacts of each job that failed.
 
+A run of a pull request tests the merge of its head into `main`, which GitHub checks out, not its head: collect holds such a run's invocations to that merge commit, whose first parent is a commit of `main` and whose second is the run's head, and the merge commit's tree is the tree the run tested.
 It reads no run of a fork.
+An artifact's invocation is a directory that holds `bep.json`, `invocation.json` or a `targets.txt` that requests a target; one without build events, as when the test process ended before Bazel wrote them, is unread.
 It makes no request while the hourly API budget, which every run of the repository shares, is under the smaller of 5,000 calls and half its limit: it waits for the budget's reset instead.
 It names each artifact it could not read, and the day's rows are then incomplete.
+The rows say what the reading spent (`cost`): its API calls, its time waiting for the budget, and the bytes and time of its downloads and reads.
 The artifact `ci-test-rows` keeps the day's rows for 30 days.
 
 `ci-test-results analyze` joins that day's rows with the six days before, from the earlier runs' `ci-test-rows` artifacts, and writes the artifact `main-confirmed` (`main-confirmed.json`).
 A key is `main`'s key where a row of the target, executed or served by a remote or disk cache, holds it in a run on `main`.
 A failure is a `FAILED` or `TIMEOUT` of a whole test action that its invocation executed.
-A failure is no witness when its key is unknown, when its invocation's build events stop before `BuildFinished`, or when its invocation executed at least 10 test actions and more than 80% of them did not pass.
+A failure is no witness when its key is unknown, when its invocation's build events stop before `BuildFinished`, or when its invocation executed at least 10 test actions and more than 80% of them did not pass; nor is a pass of an invocation cut before `BuildFinished`.
 An entry is a target and a key where:
 
 - the key is `main`'s key;
@@ -79,10 +91,10 @@ gh workflow run ci-test-daily.yaml --ref <branch> -f through=2026-12-15T00:00:00
 
 `.github/workflows/ci-main-record.yaml` runs after each successful daily reading, and on a dispatch of `main`.
 It publishes the artifact `main-record`, which holds `main-record.json` alone: version 1 of the record, projected from the `main-confirmed` artifact of the daily reading on `main` with the highest `read_through`, an equal cutoff going to the higher artifact id.
+It passes over evidence a record cannot be made from: a rehearsal's or a control's (below), one whose failure window is not the last 24 hours, and one of a run that did not succeed.
 
-- `confirmed_flaky` holds one row for each target and key the evidence confirms: its `main` commit, its failed and passed witnesses' runs and run attempts, and `excluded_runs`, both witness runs and the run of the row that shows the key on `main`.
-  Its `confirmation` is the evidence's publication: the `main-confirmed` artifact's `created_at`, and the run and attempt that published it.
-  A row the previous record held at the same target and key keeps that record's confirmation and the runs it excluded.
+- `confirmed_flaky` is empty: a row there permits a retry, and a confirmation permits one only once a record names its owner and its issue.
+  The confirmations are in `main-confirmed.json`, which is published on `main` too.
 
 - `confirmed_cases` is empty: no browser case is confirmed, so no case retry is admitted.
 
@@ -90,16 +102,15 @@ It publishes the artifact `main-record`, which holds `main-record.json` alone: v
 
 - `complete` is the evidence's.
 
-The record names no owner and no issue.
-A rehearsal's or a control's evidence (below), and evidence whose failure window is not the last 24 hours, is never published.
-
 ## The drill
 
 `tools/bazelci/testdata/flakedrill` holds two `manual` test targets, which no wildcard pattern selects.
 `flaky_test` fails on an attempt that finds no marker, after leaving one, and passes on the next.
 `broken_test` passes, unless `FLAKE_DRILL_BREAK` is 1: then it fails on every attempt.
-The `ci.yaml` dispatch input `flake-drill` runs these two targets alone, through the same `bazel-test` action as every other leg, with `--flaky_test_attempts=2` and no cached result: `run` runs both, and `break` sets `FLAKE_DRILL_BREAK` to 1.
-It refuses a dispatch of `main`; a branch at `main`'s head tests `main`'s tree, so its keys are `main`'s keys.
+The `ci.yaml` dispatch input `flake-drill` runs these two targets and the drill job's own step check alone, through the same `bazel-test` action as every other leg and the same evidence attempt as a merge group: `run` runs them, and `break` sets `FLAKE_DRILL_BREAK` to 1.
+Its first invocation reads and writes the cache like any other, so the drill also shows that the evidence attempt's pass is never served: a second drill at the same commit runs `flaky_test` again, and it fails again.
+The drill runs on a branch alone: not on `main`, a `force-march/` or `automation/merge-bot/` branch, whose concurrency group it would share, or a tag; a branch at `main`'s head tests `main`'s tree, so its keys are `main`'s keys.
+`main-bypass-check.sh` counts no run dispatched with it.
 
 ```sh
 git push origin origin/main:refs/heads/scratch/flake-drill

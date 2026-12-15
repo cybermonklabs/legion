@@ -34,7 +34,8 @@
 #      4. on a branch under force-march/,
 #      5. concluded success,
 #      6. has a check run named ci-ok (dispatch) in its own check suite that concluded success,
-#      7. was dispatched with two-builds-previous empty and formal-models-deep false,
+#      7. was dispatched with two-builds-previous empty, formal-models-deep false and flake-drill
+#         none,
 #      8. names a migration-base that its head's first-parent history holds K >= 1 commits
 #         below the head, those K commits being the group's merges,
 #      9. and main's last K commits, the push's head first, name the trees of those K merges in
@@ -52,9 +53,10 @@
 #     other job against what the run selected. Read from the run's own check suite, a ci-ok
 #     another run posted at the same commit answers nothing here; any attempt's passing ci-ok is
 #     enough, as for rule 2, once 5 holds of the run's last attempt.
-#   * 7: two-builds-previous runs the two-build job alone and formal-models-deep runs
-#     formal-models alone. release-envoy-listener.yaml dispatches the first at each release tag,
-#     and a writer can dispatch either on any branch. The run's changes job keeps its inputs in
+#   * 7: two-builds-previous runs the two-build job alone, formal-models-deep runs
+#     formal-models alone and flake-drill runs the flake drill alone.
+#     release-envoy-listener.yaml dispatches the first at each release tag, and a writer can
+#     dispatch any of them on any branch ci.yaml lets it. The run's changes job keeps its inputs in
 #     its event-fields artifact, which is where the workflow reads them.
 #   * 8 to 10: the group run compared migrations, the move registry and the clone baseline with
 #     its migration-base, not with this push's `before`. These parts make that base the content
@@ -276,6 +278,8 @@ def group_run_miss($tree; $before; $main):
       "was dispatched with two-builds-previous \($in["two-builds-previous"]), which runs the two-build job alone"
     elif (($in["formal-models-deep"] // false) | tostring) != "false" then
       "was dispatched with formal-models-deep \($in["formal-models-deep"]), which runs formal-models alone"
+    elif ($in["flake-drill"] // "none") != "none" then
+      "was dispatched with flake-drill \($in["flake-drill"]), which runs the flake drill alone"
     elif $base == "" then "was dispatched with no migration-base, the commit its group was built on"
     elif ($k // 0) < 1 then
       "names migration-base \($base), which its head's first-parent history does not hold below the head"

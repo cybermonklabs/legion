@@ -1,20 +1,20 @@
 package main
 
 // main-record publishes the flaky-test record the merge bot reads: main-record.json, version 1,
-// the projection of the newest main-confirmed.json of the daily reading on main.
+// the projection of the newest publishable main-confirmed.json of the daily reading on main.
 //
 // The bot's reader takes the publication of .github/workflows/ci-main-record.yaml on main with the
 // highest read_through, an equal read_through going to the higher artifact id, and admits nothing
 // from a record that is not complete. This program selects its evidence the same way, from the
 // main-confirmed artifacts of .github/workflows/ci-test-daily.yaml on main, and publishes:
-//   - confirmed_flaky: one row for each target and key the evidence confirms, with its witnesses'
-//     runs and attempts, and excluded_runs holding both witness runs and the key row's run. Its
-//     confirmation is the publication of the evidence: the evidence artifact's created_at, and its
-//     producer's run and attempt; a row the previous record held at the same target and key keeps
-//     that record's earlier confirmation, so repeated publication keeps one identity.
+//   - confirmed_flaky: empty. A row there permits a retry, and a confirmation permits one only once
+//     a private record names its owner and its issue, which no part of this program keeps yet. The
+//     confirmations themselves are in the published main-confirmed.json.
 //   - confirmed_cases: empty. No browser case is confirmed yet, so no case retry is admitted.
 //   - failing_on_main: the evidence's failures at main's key, each with its earliest run.
-// A rehearsal's or a control's evidence is refused: only a dry run, from a local file, takes it.
+// Evidence a record cannot be made from (a rehearsal's, a control's, one whose failures window is
+// not the last 24 hours, one of a run that did not succeed) is passed over: only a dry run, from a
+// local file, takes it.
 
 import (
 	"cmp"
@@ -25,7 +25,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	gh "github.com/sjawhar/legion/tools/bazelci/github"
@@ -34,42 +33,21 @@ import (
 // The publisher's own workflow and artifact.
 const (
 	recordWorkflow = ".github/workflows/ci-main-record.yaml"
-	recordArtifact = "main-record"
 	recordMember   = "main-record.json"
 )
 
 type mainRecord struct {
-	Version        int             `json:"version"`
-	Repository     string          `json:"repository"`
-	ReadFrom       time.Time       `json:"read_from"`
-	ReadThrough    time.Time       `json:"read_through"`
-	Complete       bool            `json:"complete"`
-	ConfirmedFlaky []flakyTarget   `json:"confirmed_flaky"`
+	Version     int       `json:"version"`
+	Repository  string    `json:"repository"`
+	ReadFrom    time.Time `json:"read_from"`
+	ReadThrough time.Time `json:"read_through"`
+	Complete    bool      `json:"complete"`
+	// ConfirmedFlaky and ConfirmedCases stay empty: see the file's comment.
+	ConfirmedFlaky []struct{}      `json:"confirmed_flaky"`
 	ConfirmedCases []struct{}      `json:"confirmed_cases"`
 	FailingOnMain  []recordFailure `json:"failing_on_main"`
 	// Evidence names the main-confirmed artifact the record projects.
 	Evidence recordSource `json:"evidence"`
-}
-
-type recordWitness struct {
-	Run     int64 `json:"run"`
-	Attempt int   `json:"attempt"`
-}
-
-type recordConfirmation struct {
-	At      time.Time `json:"at"`
-	Run     int64     `json:"run"`
-	Attempt int       `json:"attempt"`
-}
-
-type flakyTarget struct {
-	Target       string             `json:"target"`
-	InputKey     string             `json:"input_key"`
-	MainCommit   string             `json:"main_commit"`
-	ExcludedRuns []int64            `json:"excluded_runs"`
-	Confirmation recordConfirmation `json:"confirmation"`
-	Failed       recordWitness      `json:"failed"`
-	Passed       recordWitness      `json:"passed"`
 }
 
 type recordFailure struct {
@@ -107,8 +85,6 @@ func mainRecordCommand(ctx context.Context, args []string) (int, error) {
 	}
 	var ev evidence
 	var src recordSource
-	var previous *mainRecord
-	var notes []string
 	if *evidenceFile != "" {
 		at, err := time.Parse(time.RFC3339, *createdAt)
 		if err != nil || *run <= 0 || *attempt < 1 {
@@ -132,30 +108,12 @@ func mainRecordCommand(ctx context.Context, args []string) (int, error) {
 			return 1, err
 		}
 		defer os.RemoveAll(scratch)
-		var found publication[evidence]
-		if found, err = newestPublication[evidence](ctx, client, scratch, evidenceArtifact, dailyWorkflow, evidenceMember, func(e *evidence) time.Time { return e.ReadThrough }); err != nil {
+		found, err := newestEvidence(ctx, client, scratch)
+		if err != nil {
 			return 1, err
 		}
-		if found.producer.Status != "completed" || found.producer.Conclusion != "success" {
-			return 1, fmt.Errorf("the newest evidence, artifact %d, comes from run %d, which did not succeed (%s %s)", found.artifact.ID, found.producer.ID, found.producer.Status, found.producer.Conclusion)
-		}
 		ev = *found.value
-		if ev.Rehearsal != nil || ev.Control != "" {
-			return 1, fmt.Errorf("the newest evidence, artifact %d, is a rehearsal's or a control's, which no record publishes", found.artifact.ID)
-		}
-		if w := ev.ReadThrough.Sub(ev.FailuresFrom); w != 24*time.Hour {
-			return 1, fmt.Errorf("the newest evidence, artifact %d, confirms from the failures of %s, a diagnosis: a record confirms from the last 24 hours' alone", found.artifact.ID, w)
-		}
 		src = recordSource{Artifact: found.artifact.ID, CreatedAt: found.artifact.CreatedAt, Run: found.producer.ID, Attempt: found.producer.RunAttempt}
-		last, err := newestPublication[mainRecord](ctx, client, scratch, recordArtifact, recordWorkflow, recordMember, func(r *mainRecord) time.Time { return r.ReadThrough })
-		switch {
-		case err != nil:
-			notes = append(notes, "Each confirmation is new: the previous record could not be read ("+err.Error()+").")
-		case last.producer.Conclusion != "success" || !last.value.Complete:
-			notes = append(notes, fmt.Sprintf("Each confirmation is new: the previous record, artifact %d, is not a complete record of a run that succeeded.", last.artifact.ID))
-		default:
-			previous = last.value
-		}
 	}
 	if ev.Version != evidenceVersion || ev.Repository != *repository {
 		return 1, fmt.Errorf("the evidence is version %d of %s, and the record projects version %d of %s", ev.Version, ev.Repository, evidenceVersion, *repository)
@@ -163,16 +121,14 @@ func mainRecordCommand(ctx context.Context, args []string) (int, error) {
 	if !ev.ReadThrough.After(ev.ReadFrom) || ev.ReadThrough.After(src.CreatedAt) {
 		return 1, fmt.Errorf("the evidence reads %s..%s and was published at %s: its cutoff must follow its start and precede its publication", ev.ReadFrom, ev.ReadThrough, src.CreatedAt)
 	}
-	record := project(&ev, src, previous)
+	record := project(&ev, src)
 	if err := writeJSON(filepath.Join(*out, recordMember), record); err != nil {
 		return 1, err
 	}
-	summary := fmt.Sprintf("## main-record\n\nFrom evidence artifact %d of run %d attempt %d (%s), reading %s to %s. Complete: %v. %d confirmed flaky, %d failing on main, no browser case.\n",
+	summary := fmt.Sprintf("## main-record\n\nFrom evidence artifact %d of run %d attempt %d (%s), reading %s to %s. Complete: %v. %d failing on main. "+
+		"The evidence confirms %d flaky targets at main's key; the record permits no retry until a confirmation names its owner.\n",
 		src.Artifact, src.Run, src.Attempt, src.CreatedAt.Format(time.RFC3339), ev.ReadFrom.Format(time.RFC3339), ev.ReadThrough.Format(time.RFC3339),
-		record.Complete, len(record.ConfirmedFlaky), len(record.FailingOnMain))
-	if len(notes) > 0 {
-		summary += "\n" + strings.Join(notes, "\n") + "\n"
-	}
+		record.Complete, len(record.FailingOnMain), len(ev.Entries))
 	if err := writePrivate(filepath.Join(*out, "summary.md"), []byte(summary)); err != nil {
 		return 1, err
 	}
@@ -180,57 +136,52 @@ func mainRecordCommand(ctx context.Context, args []string) (int, error) {
 	return 0, nil
 }
 
-// project is the record of the evidence src published. A row previous held at the same target and
-// key keeps previous's confirmation.
-func project(ev *evidence, src recordSource, previous *mainRecord) mainRecord {
+// project is the record of the evidence src published.
+func project(ev *evidence, src recordSource) mainRecord {
 	r := mainRecord{Version: 1, Repository: ev.Repository, ReadFrom: ev.ReadFrom, ReadThrough: ev.ReadThrough, Complete: ev.Complete,
-		ConfirmedFlaky: []flakyTarget{}, ConfirmedCases: []struct{}{}, FailingOnMain: []recordFailure{}, Evidence: src}
-	earlier := map[targetKey]flakyTarget{}
-	if previous != nil {
-		for _, row := range previous.ConfirmedFlaky {
-			earlier[targetKey{row.Target, row.InputKey}] = row
-		}
-	}
-	for _, e := range ev.Entries {
-		row := flakyTarget{Target: e.Target, InputKey: e.InputKey, MainCommit: e.MainCommit, ExcludedRuns: slices.Clone(e.ExcludedRuns),
-			Confirmation: recordConfirmation{At: src.CreatedAt, Run: src.Run, Attempt: src.Attempt},
-			Failed:       recordWitness{Run: e.Failed.Run, Attempt: e.Failed.RunAttempt}, Passed: recordWitness{Run: e.Passed.Run, Attempt: e.Passed.RunAttempt}}
-		// A confirmation kept from the earlier record keeps the runs it excluded too: they hold its
-		// witnesses.
-		if old, ok := earlier[targetKey{e.Target, e.InputKey}]; ok && old.Confirmation.At.Before(row.Confirmation.At) {
-			row.Confirmation = old.Confirmation
-			row.ExcludedRuns = slices.Compact(slices.Sorted(slices.Values(append(row.ExcludedRuns, old.ExcludedRuns...))))
-		}
-		r.ConfirmedFlaky = append(r.ConfirmedFlaky, row)
-	}
+		ConfirmedFlaky: []struct{}{}, ConfirmedCases: []struct{}{}, FailingOnMain: []recordFailure{}, Evidence: src}
 	for _, f := range ev.FailingOnMain {
 		r.FailingOnMain = append(r.FailingOnMain, recordFailure{Target: f.Target, InputKey: f.InputKey, SinceRun: f.SinceRun})
 	}
 	return r
 }
 
-// publication is one decoded artifact and the run that produced it.
-type publication[T any] struct {
+// publication is one decoded evidence artifact and the run that produced it.
+type publication struct {
 	artifact gh.Artifact
 	producer *gh.Run
-	value    *T
+	value    *evidence
 }
 
-// newestPublication selects, among the artifacts called name that workflow produced on main of
-// this repository, the one whose cutoff is highest, an equal cutoff going to the higher artifact
-// id: the selection the merge bot's reader makes. It reads newest first and stops at an artifact
-// made before the highest cutoff it read, which no later cutoff can come from. An artifact it
-// cannot read that could hold a higher cutoff fails the selection.
-func newestPublication[T any](ctx context.Context, client *gh.Client, scratch, name, workflow, member string, cutoff func(*T) time.Time) (publication[T], error) {
-	artifacts, err := client.NamedArtifacts(ctx, name)
+// publishable says why a record cannot be made from the evidence, or "".
+func publishable(producer *gh.Run, ev *evidence) string {
+	switch {
+	case producer.Status != "completed" || producer.Conclusion != "success":
+		return fmt.Sprintf("its run did not succeed (%s %s)", producer.Status, producer.Conclusion)
+	case ev.Rehearsal != nil || ev.Control != "":
+		return "it is a rehearsal's or a control's"
+	case ev.ReadThrough.Sub(ev.FailuresFrom) != 24*time.Hour:
+		return fmt.Sprintf("it confirms from the failures of %s, a diagnosis: a record confirms from the last 24 hours' alone", ev.ReadThrough.Sub(ev.FailuresFrom))
+	}
+	return ""
+}
+
+// newestEvidence selects, among the main-confirmed artifacts of the daily workflow on main of this
+// repository that a record can be made from, the one whose read_through is highest, an equal
+// cutoff going to the higher artifact id: the selection the merge bot's reader makes of records.
+// It reads newest first and stops at an artifact made before the highest cutoff it read, which no
+// later cutoff can come from. An artifact it cannot read that could hold a higher cutoff fails the
+// selection.
+func newestEvidence(ctx context.Context, client *gh.Client, scratch string) (publication, error) {
+	artifacts, err := client.NamedArtifacts(ctx, evidenceArtifact)
 	if err != nil {
-		return publication[T]{}, err
+		return publication{}, err
 	}
 	slices.SortFunc(artifacts, func(a, b gh.Artifact) int { return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.ID, a.ID)) })
-	var best publication[T]
+	var best publication
 	runs := map[int64]*gh.Run{}
 	for _, a := range artifacts {
-		if best.value != nil && a.CreatedAt.Before(cutoff(best.value)) {
+		if best.value != nil && a.CreatedAt.Before(best.value.ReadThrough) {
 			break
 		}
 		if a.WorkflowRun.HeadBranch != "main" || a.WorkflowRun.RepositoryID != a.WorkflowRun.HeadRepositoryID {
@@ -239,30 +190,33 @@ func newestPublication[T any](ctx context.Context, client *gh.Client, scratch, n
 		run, held := runs[a.WorkflowRun.ID]
 		if !held {
 			if run, err = client.Run(ctx, a.WorkflowRun.ID); err != nil {
-				return publication[T]{}, fmt.Errorf("the producer of %s artifact %d: %w", name, a.ID, err)
+				return publication{}, fmt.Errorf("the producer of %s artifact %d: %w", evidenceArtifact, a.ID, err)
 			}
 			runs[a.WorkflowRun.ID] = run
 		}
-		if run.Path != workflow || run.HeadBranch != "main" || run.Fork() {
+		if run.Path != dailyWorkflow || run.HeadBranch != "main" || run.Fork() {
 			continue
 		}
 		if a.Expired {
-			return publication[T]{}, fmt.Errorf("%s artifact %d, which could hold a later cutoff, is expired", name, a.ID)
+			return publication{}, fmt.Errorf("%s artifact %d, which could hold a later cutoff, is expired", evidenceArtifact, a.ID)
 		}
-		v := new(T)
-		if err := readArtifactJSON(ctx, client, scratch, a, member, v); err != nil {
-			return publication[T]{}, fmt.Errorf("%s artifact %d: %w", name, a.ID, err)
+		v := new(evidence)
+		if err := readArtifactJSON(ctx, client, scratch, a, evidenceMember, v); err != nil {
+			return publication{}, fmt.Errorf("%s artifact %d: %w", evidenceArtifact, a.ID, err)
 		}
-		c := cutoff(v)
-		if c.IsZero() || c.After(a.CreatedAt) {
-			return publication[T]{}, fmt.Errorf("%s artifact %d reads through %s, which is not before its upload at %s", name, a.ID, c, a.CreatedAt)
+		if v.ReadThrough.IsZero() || v.ReadThrough.After(a.CreatedAt) {
+			return publication{}, fmt.Errorf("%s artifact %d reads through %s, which is not before its upload at %s", evidenceArtifact, a.ID, v.ReadThrough, a.CreatedAt)
 		}
-		if best.value == nil || c.After(cutoff(best.value)) || c.Equal(cutoff(best.value)) && a.ID > best.artifact.ID {
-			best = publication[T]{artifact: a, producer: run, value: v}
+		if reason := publishable(run, v); reason != "" {
+			fmt.Printf("main-record: passing over %s artifact %d: %s\n", evidenceArtifact, a.ID, reason)
+			continue
+		}
+		if best.value == nil || v.ReadThrough.After(best.value.ReadThrough) || v.ReadThrough.Equal(best.value.ReadThrough) && a.ID > best.artifact.ID {
+			best = publication{artifact: a, producer: run, value: v}
 		}
 	}
 	if best.value == nil {
-		return publication[T]{}, errors.New("no " + name + " artifact of " + workflow + " on main")
+		return publication{}, errors.New("no " + evidenceArtifact + " artifact of " + dailyWorkflow + " on main that a record can be made from")
 	}
 	return best, nil
 }

@@ -97,6 +97,38 @@ func (c *Client) BranchCommits(ctx context.Context, branch string, since time.Ti
 	}
 }
 
+// GitCommit is one commit's tree and parents, as the git database gives them.
+type GitCommit struct {
+	SHA     string
+	Tree    string
+	Parents []string
+}
+
+// ReadCommit reads one commit's tree and parents.
+func (c *Client) ReadCommit(ctx context.Context, sha string) (*GitCommit, error) {
+	var raw struct {
+		SHA  string `json:"sha"`
+		Tree struct {
+			SHA string `json:"sha"`
+		} `json:"tree"`
+		Parents []struct {
+			SHA string `json:"sha"`
+		} `json:"parents"`
+	}
+	path := "/git/commits/" + url.PathEscape(sha)
+	if err := c.getJSON(ctx, path, &raw); err != nil {
+		return nil, err
+	}
+	if raw.SHA != sha || raw.Tree.SHA == "" {
+		return nil, fmt.Errorf("GET /repos/%s%s: commit %q with tree %q", c.repo, path, raw.SHA, raw.Tree.SHA)
+	}
+	commit := &GitCommit{SHA: raw.SHA, Tree: raw.Tree.SHA}
+	for _, p := range raw.Parents {
+		commit.Parents = append(commit.Parents, p.SHA)
+	}
+	return commit, nil
+}
+
 // NamedArtifacts lists every artifact of the repository with the name, of every run.
 func (c *Client) NamedArtifacts(ctx context.Context, name string) ([]Artifact, error) {
 	var all []Artifact

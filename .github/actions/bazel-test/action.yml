@@ -146,11 +146,14 @@ runs:
            execution: (if .testResult.cachedLocally then "reused-local"
                        elif .testResult.executionInfo.cachedRemotely then "reused-remote"
                        else "executed" end)}' "$OUT/bep.json" > "$OUT/test-results.jsonl"
+        # bazel-shards' evidence attempt already kept the first invocation's logs of each test it
+        # ran again, before the second invocation wrote its own over them: keep those.
         jq -r 'select(.id.testResult) | .testResult.testActionOutput[]? | select(.name == "test.log") | .uri' "$OUT/bep.json" |
           sed 's|^file://||' | while IFS= read -r log; do
             dir=$(dirname -- "$log")
             [ -d "$dir" ] || continue
             relative=${dir#*/testlogs/}
+            [ -e "$OUT/testlogs/$relative" ] && continue
             mkdir -p "$OUT/testlogs/$relative"
             cp -RL -- "$dir/." "$OUT/testlogs/$relative/"
           done
@@ -199,6 +202,9 @@ runs:
             package=${target%%:*}
             name=${target#*:}
             log=${uri#file://}
+            # The kept copy: an evidence attempt writes its own log over the first invocation's.
+            kept="$OUT/testlogs/${log#*/testlogs/}"
+            [ -f "$kept" ] && log=$kept
             if [ ! -f "$log" ]; then
               echo "::error::bazel-test: executed result $label ($run/$shard/$attempt) has no test.log at $log" >&2
               exit 1

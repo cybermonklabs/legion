@@ -10,6 +10,10 @@ package main
 // artifacts of each job that failed. A run of a fork is no part of it. Every artifact of the
 // population that cannot be read is named in the file's unread list with its reason, and the file
 // is complete only when that list is empty.
+//
+// An invocation tested its run's head commit, or, in a pull-request run, the merge commit of that
+// head into main that GitHub checks out; its tree decides whether a pull-request run tested a tree
+// of main.
 
 import (
 	"archive/zip"
@@ -20,6 +24,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"slices"
@@ -54,6 +59,7 @@ type rowsFile struct {
 	Unread      []unread         `json:"unread"`
 	Runs        []runFacts       `json:"runs"`
 	Invocations []invocationRows `json:"invocations"`
+	Cost        collectCost      `json:"cost"`
 }
 
 // unread names a source of the population that was not read, and why.
@@ -74,9 +80,13 @@ type runFacts struct {
 	HeadTree   string    `json:"head_tree"`
 	CreatedAt  time.Time `json:"created_at"`
 	Conclusion string    `json:"conclusion"`
+	// TestedCommit and TestedTree are, for a pull-request run, the merge commit GitHub tested
+	// and its tree, where its invocations name one (bindTested).
+	TestedCommit string `json:"tested_commit,omitempty"`
+	TestedTree   string `json:"tested_tree,omitempty"`
 	// MainCommit is the commit of main whose tree the run tested: its head commit (MainBy head),
-	// or the earliest listed commit of main with its head commit's tree (MainBy tree). Empty for
-	// a run whose tree main never held in the commits listed.
+	// or the earliest listed commit of main with the tree of its head or of its tested merge commit
+	// (MainBy tree). Empty for a run whose tree main never held in the commits listed.
 	MainCommit string `json:"main_commit,omitempty"`
 	MainBy     string `json:"main_by,omitempty"`
 	// Read is what of the run is in the population: whole, failed-jobs or none.
@@ -95,6 +105,8 @@ type invocationRows struct {
 	ArtifactSHA256 string `json:"artifact_sha256"`
 	// Directory is the invocation's directory inside the artifact, "" for its root.
 	Directory string `json:"directory"`
+	// Commit is the commit the invocation tested: the run's head, or its merge commit.
+	Commit string `json:"tested_commit"`
 	results.Invocation
 }
 
@@ -146,7 +158,9 @@ func collectCommand(ctx context.Context, args []string) (int, error) {
 	if err := writeJSON(*out, file); err != nil {
 		return 1, err
 	}
-	fmt.Printf("collect: %d runs, %d invocations, %d unread; complete %v\n", len(file.Runs), len(file.Invocations), len(file.Unread), file.Complete)
+	c := file.Cost
+	fmt.Printf("collect: %d runs, %d invocations, %d unread; complete %v. %.0f s: %d API calls, %.0f s waiting for the budget's reset, %d artifacts of %.0f MiB downloaded in %.0f s and read in %.0f s (each summed over %d workers)\n",
+		len(file.Runs), len(file.Invocations), len(file.Unread), file.Complete, c.Seconds, c.APICalls, c.WaitedSeconds, c.Artifacts, float64(c.DownloadedBytes)/(1<<20), c.DownloadSeconds, c.ReadSeconds, *workers)
 	return 0, nil
 }
 
@@ -164,7 +178,8 @@ func (r *runList) Set(value string) error {
 	return nil
 }
 
-// intervalEnd is the interval's end the flag names, or the start of today in UTC.
+// intervalEnd is the interval's end the flag names, or the start of today in UTC. An end after now
+// is refused: its rows would miss the runs still to come, and its cutoff would follow its upload.
 func intervalEnd(flag string, now time.Time) (time.Time, error) {
 	if flag == "" {
 		return now.UTC().Truncate(24 * time.Hour), nil
@@ -173,7 +188,37 @@ func intervalEnd(flag string, now time.Time) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, fmt.Errorf("--through: %w", err)
 	}
+	if t.After(now) {
+		return time.Time{}, fmt.Errorf("--through %s is after now", flag)
+	}
 	return t.UTC(), nil
+}
+
+// collectCost is what a reading spent, so that a slow one says where its time went. The download
+// and read times are summed over the workers that ran at once.
+type collectCost struct {
+	Seconds         float64 `json:"seconds"`
+	APICalls        int     `json:"api_calls"`
+	WaitedSeconds   float64 `json:"waited_seconds"`
+	Artifacts       int     `json:"artifacts"`
+	DownloadedBytes int64   `json:"downloaded_bytes"`
+	DownloadSeconds float64 `json:"download_seconds"`
+	ReadSeconds     float64 `json:"read_seconds"`
+}
+
+// meter sums the artifact costs the workers report.
+type meter struct {
+	mu   sync.Mutex
+	cost collectCost
+}
+
+func (m *meter) artifact(bytes int64, download, read time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cost.Artifacts++
+	m.cost.DownloadedBytes += bytes
+	m.cost.DownloadSeconds += download.Seconds()
+	m.cost.ReadSeconds += read.Seconds()
 }
 
 // artifactTask is one artifact to read, of one run.
@@ -187,14 +232,24 @@ type artifactTask struct {
 func collect(ctx context.Context, client *gh.Client, o collectOptions, now func() time.Time) *rowsFile {
 	file := &rowsFile{Version: rowsVersion, Repository: o.repository, From: o.from, Through: o.through, Explicit: o.runs,
 		Unread: []unread{}, Runs: []runFacts{}, Invocations: []invocationRows{}}
+	start := now()
+	spent := &meter{}
 	defer func() {
 		file.CollectedAt = now().UTC()
 		file.Complete = len(file.Unread) == 0
+		file.Cost = spent.cost
+		file.Cost.Seconds = file.CollectedAt.Sub(start).Seconds()
+		calls, waited := client.Spent()
+		file.Cost.APICalls, file.Cost.WaitedSeconds = calls, waited.Seconds()
 	}()
 	commits, err := client.BranchCommits(ctx, "main", o.from.Add(-mainHistory))
 	if err != nil {
 		file.Unread = append(file.Unread, unread{Reason: "main's commits: " + err.Error()})
 		return file
+	}
+	tested := &testedCommits{client: client, main: map[string]bool{}, done: map[string]testedAnswer{}}
+	for _, c := range commits {
+		tested.main[c.SHA] = true
 	}
 	var listed []gh.Run
 	if len(o.runs) > 0 {
@@ -279,7 +334,7 @@ func collect(ctx context.Context, client *gh.Client, o collectOptions, now func(
 	for range o.workers {
 		wg.Go(func() {
 			for t := range work {
-				invocations, missing := readArtifact(ctx, client, o.scratch, t.run, t.artifact)
+				invocations, missing := readArtifact(ctx, client, tested, spent, o.scratch, t.run, t.artifact)
 				mu.Lock()
 				file.Invocations = append(file.Invocations, invocations...)
 				file.Unread = append(file.Unread, missing...)
@@ -295,10 +350,97 @@ func collect(ctx context.Context, client *gh.Client, o collectOptions, now func(
 	slices.SortFunc(file.Invocations, func(a, b invocationRows) int {
 		return cmp.Or(cmp.Compare(a.Run, b.Run), cmp.Compare(a.Artifact, b.Artifact), cmp.Compare(a.Directory, b.Directory))
 	})
+	file.Unread = append(file.Unread, bindTested(ctx, file, tested, commits)...)
 	slices.SortFunc(file.Unread, func(a, b unread) int {
 		return cmp.Or(cmp.Compare(a.Run, b.Run), cmp.Compare(a.Artifact, b.Artifact), cmp.Compare(a.Reason, b.Reason))
 	})
 	return file
+}
+
+// bindTested sets, for each pull-request run whose invocations tested a merge commit, that commit
+// and its tree, and the commit of main that tree is, if any: GitHub runs a pull request's checks on
+// the merge of its head into its base, so that tree, not the head's, is the tree the run tested.
+// All invocations of one run share it, as all attempts of a run check out one commit; an
+// invocation that names another is dropped and unread.
+func bindTested(ctx context.Context, file *rowsFile, tested *testedCommits, commits []gh.Commit) []unread {
+	runs := map[int64]*runFacts{}
+	for i := range file.Runs {
+		runs[file.Runs[i].ID] = &file.Runs[i]
+	}
+	var missing []unread
+	kept := file.Invocations[:0]
+	for _, inv := range file.Invocations {
+		r := runs[inv.Run]
+		if inv.Commit != r.HeadSHA {
+			if r.TestedCommit == "" {
+				// check answers from its cache: readInvocation already bound this commit.
+				tree, err := tested.check(ctx, *r, inv.Commit)
+				if err != nil {
+					missing = append(missing, unread{Run: inv.Run, Artifact: inv.Artifact, Name: inv.ArtifactName, Reason: err.Error()})
+					continue
+				}
+				r.TestedCommit, r.TestedTree = inv.Commit, tree
+			} else if inv.Commit != r.TestedCommit {
+				missing = append(missing, unread{Run: inv.Run, Artifact: inv.Artifact, Name: inv.ArtifactName,
+					Reason: fmt.Sprintf("its invocation %q tested %s, and another invocation of the run tested %s", inv.Directory, inv.Commit, r.TestedCommit)})
+				continue
+			}
+		}
+		kept = append(kept, inv)
+	}
+	file.Invocations = kept
+	for i := range file.Runs {
+		if r := &file.Runs[i]; r.TestedCommit != "" && r.MainCommit == "" {
+			r.MainCommit, r.MainBy = onMain(commits, r.TestedCommit, r.TestedTree)
+		}
+	}
+	return missing
+}
+
+// testedCommits binds the commit an invocation says it tested to its run, and keeps each answer.
+type testedCommits struct {
+	client *gh.Client
+	// main holds the listed commits of main.
+	main map[string]bool
+	mu   sync.Mutex
+	done map[string]testedAnswer
+}
+
+type testedAnswer struct {
+	tree string
+	err  error
+}
+
+// check returns the tree of commit, which an invocation of run says it tested: the run's head
+// commit, or, for a pull_request run, the merge commit GitHub tested, whose first parent is a
+// listed commit of main and whose second parent is the run's head.
+func (t *testedCommits) check(ctx context.Context, run runFacts, commit string) (string, error) {
+	if commit == run.HeadSHA {
+		return run.HeadTree, nil
+	}
+	if run.Event != "pull_request" {
+		return "", fmt.Errorf("its invocation tested %s, and GitHub gives run %d of event %s at %s", commit, run.ID, run.Event, run.HeadSHA)
+	}
+	key := commit + " " + run.HeadSHA
+	t.mu.Lock()
+	a, ok := t.done[key]
+	t.mu.Unlock()
+	if ok {
+		return a.tree, a.err
+	}
+	c, err := t.client.ReadCommit(ctx, commit)
+	switch {
+	case err != nil:
+		a.err = fmt.Errorf("its invocation tested %s, which could not be read: %w", commit, err)
+	case len(c.Parents) != 2 || c.Parents[1] != run.HeadSHA || !t.main[c.Parents[0]]:
+		a.err = fmt.Errorf("its invocation tested %s, whose parents %v are not a listed commit of main and run %d's head %s", commit, c.Parents, run.ID, run.HeadSHA)
+	default:
+		a.tree = c.Tree
+	}
+	t.mu.Lock()
+	t.done[key] = a
+	t.mu.Unlock()
+	return a.tree, a.err
 }
 
 // onMain is the commit of main the run's head is, or whose tree its head holds, with how it was
@@ -328,8 +470,12 @@ type identity struct {
 }
 
 // readArtifact downloads one artifact and reads each invocation directory in it: a directory
-// holding bep.json, beside which it requires execution-log.binpb.zst and invocation.json.
-func readArtifact(ctx context.Context, client *gh.Client, scratch string, run runFacts, a gh.Artifact) ([]invocationRows, []unread) {
+// holding bep.json, invocation.json, or a targets.txt that requests a target, each written for an
+// invocation of Bazel (bazel-shards run). Such a directory needs all three native files; one
+// without build events, as when the test process ended before Bazel wrote them, is unread. A
+// directory with none of the three, such as an upload of diagnostics before Bazel started, holds
+// no invocation.
+func readArtifact(ctx context.Context, client *gh.Client, tested *testedCommits, spent *meter, scratch string, run runFacts, a gh.Artifact) ([]invocationRows, []unread) {
 	miss := func(reason string) []unread {
 		return []unread{{Run: run.ID, Artifact: a.ID, Name: a.Name, Reason: reason}}
 	}
@@ -340,34 +486,46 @@ func readArtifact(ctx context.Context, client *gh.Client, scratch string, run ru
 	name := f.Name()
 	f.Close()
 	defer os.Remove(name)
+	started := time.Now()
 	if err := client.Download(ctx, a, name); err != nil {
 		return nil, miss(err.Error())
 	}
-	digest, _, err := bep.FileDigest(name)
+	downloaded := time.Now()
+	digest, size, err := bep.FileDigest(name)
 	if err != nil {
 		return nil, miss(err.Error())
 	}
+	defer func() { spent.artifact(size, downloaded.Sub(started), time.Since(downloaded)) }()
 	z, err := zip.OpenReader(name)
 	if err != nil {
 		return nil, miss("its archive: " + err.Error())
 	}
 	defer z.Close()
 	members := map[string]*zip.File{}
-	var dirs []string
+	invocations := map[string]bool{}
 	for _, m := range z.File {
 		if members[m.Name] != nil {
 			return nil, miss(fmt.Sprintf("its archive holds %q twice", m.Name))
 		}
 		members[m.Name] = m
-		if path.Base(m.Name) == "bep.json" {
-			dir := path.Dir(m.Name)
-			if dir == "." {
-				dir = ""
+		dir := path.Dir(m.Name)
+		if dir == "." {
+			dir = ""
+		}
+		switch path.Base(m.Name) {
+		case "bep.json", "invocation.json":
+			invocations[dir] = true
+		case "targets.txt":
+			raw, err := readMember(m, 64<<20)
+			if err != nil {
+				return nil, miss(err.Error())
 			}
-			dirs = append(dirs, dir)
+			if strings.TrimSpace(string(raw)) != "" {
+				invocations[dir] = true
+			}
 		}
 	}
-	slices.Sort(dirs)
+	dirs := slices.Sorted(maps.Keys(invocations))
 	var out []invocationRows
 	var missing []unread
 	for _, dir := range dirs {
@@ -377,7 +535,7 @@ func readArtifact(ctx context.Context, client *gh.Client, scratch string, run ru
 			}
 			return members[dir+"/"+base]
 		}
-		inv, err := readInvocation(member("bep.json"), member("execution-log.binpb.zst"), member("invocation.json"), run)
+		inv, err := readInvocation(ctx, tested, member("bep.json"), member("execution-log.binpb.zst"), member("invocation.json"), run)
 		if err != nil {
 			where := "its invocation"
 			if dir != "" {
@@ -392,8 +550,12 @@ func readArtifact(ctx context.Context, client *gh.Client, scratch string, run ru
 	return out, missing
 }
 
-// readInvocation reads one invocation's three files from the archive.
-func readInvocation(events, compact, ident *zip.File, run runFacts) (*invocationRows, error) {
+// readInvocation reads one invocation's three files from the archive, and holds its identity to
+// the run GitHub gives: the run and an attempt of it, and the commit tested (testedCommits).
+func readInvocation(ctx context.Context, tested *testedCommits, events, compact, ident *zip.File, run runFacts) (*invocationRows, error) {
+	if events == nil {
+		return nil, errors.New("no bep.json: Bazel wrote no build events for it, so none of its results was read")
+	}
 	if compact == nil || ident == nil {
 		return nil, errors.New("bep.json without execution-log.binpb.zst and invocation.json beside it")
 	}
@@ -406,8 +568,11 @@ func readInvocation(events, compact, ident *zip.File, run runFacts) (*invocation
 		return nil, fmt.Errorf("invocation.json: %w", err)
 	}
 	attempt, err := strconv.Atoi(id.RunAttempt)
-	if id.RunID != strconv.FormatInt(run.ID, 10) || id.Head != run.HeadSHA || err != nil || attempt < 1 || attempt > run.Attempt {
-		return nil, fmt.Errorf("invocation.json names run %q attempt %q at %q, and GitHub gives run %d attempt %d at %s", id.RunID, id.RunAttempt, id.Head, run.ID, run.Attempt, run.HeadSHA)
+	if id.RunID != strconv.FormatInt(run.ID, 10) || err != nil || attempt < 1 || attempt > run.Attempt {
+		return nil, fmt.Errorf("invocation.json names run %q attempt %q, and GitHub gives run %d attempt %d", id.RunID, id.RunAttempt, run.ID, run.Attempt)
+	}
+	if _, err := tested.check(ctx, run, id.Head); err != nil {
+		return nil, err
 	}
 	e, err := events.Open()
 	if err != nil {
@@ -423,7 +588,7 @@ func readInvocation(events, compact, ident *zip.File, run runFacts) (*invocation
 	if err != nil {
 		return nil, err
 	}
-	return &invocationRows{Run: run.ID, RunAttempt: attempt, Invocation: *inv}, nil
+	return &invocationRows{Run: run.ID, RunAttempt: attempt, Commit: id.Head, Invocation: *inv}, nil
 }
 
 // readMember reads a small archive member whole, refusing one longer than limit.

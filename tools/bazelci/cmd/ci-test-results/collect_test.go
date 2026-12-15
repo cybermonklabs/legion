@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -29,12 +30,17 @@ type fakeGitHub struct {
 	jobs      map[int64][]map[string]any
 	artifacts map[int64][]map[string]any
 	archives  map[int64][]byte
-	remaining int
-	requests  []string
+	// gitCommits answers /git/commits/{sha}; tested, the commit a run's invocations name where it
+	// is not the run's head.
+	gitCommits map[string]map[string]any
+	tested     map[int64]string
+	remaining  int
+	requests   []string
 }
 
 func newFakeGitHub() *fakeGitHub {
-	return &fakeGitHub{runs: map[int64]map[string]any{}, jobs: map[int64][]map[string]any{}, artifacts: map[int64][]map[string]any{}, archives: map[int64][]byte{}, remaining: 14000}
+	return &fakeGitHub{runs: map[int64]map[string]any{}, jobs: map[int64][]map[string]any{}, artifacts: map[int64][]map[string]any{}, archives: map[int64][]byte{},
+		gitCommits: map[string]map[string]any{}, tested: map[int64]string{}, remaining: 14000}
 }
 
 func (f *fakeGitHub) serve(t *testing.T) *gh.Client {
@@ -97,6 +103,13 @@ func (f *fakeGitHub) serve(t *testing.T) *gh.Client {
 				}
 			}
 			answer(map[string]any{"total_count": len(all), "artifacts": all})
+		case len(parts) == 3 && parts[0] == "git" && parts[1] == "commits":
+			commit, ok := f.gitCommits[parts[2]]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			answer(commit)
 		case len(parts) == 4 && parts[1] == "artifacts" && parts[3] == "zip":
 			id, _ := strconv.ParseInt(parts[2], 10, 64)
 			archive, ok := f.archives[id]
@@ -124,40 +137,68 @@ func (f *fakeGitHub) run(id int64, event, branch, head, tree, status, conclusion
 		"repository": map[string]any{"id": 1, "full_name": "o/r"}, "head_repository": headRepo, "head_commit": map[string]any{"id": head, "tree_id": tree}}
 }
 
-// artifact adds an artifact to run whose archive holds the shape's two native files and an
-// invocation.json naming the run, at dir inside it.
+// gitCommit adds a commit to the git database the fake answers from.
+func (f *fakeGitHub) gitCommit(sha, tree string, parents ...string) {
+	var list []map[string]any
+	for _, p := range parents {
+		list = append(list, map[string]any{"sha": p})
+	}
+	f.gitCommits[sha] = map[string]any{"sha": sha, "tree": map[string]any{"sha": tree}, "parents": list}
+}
+
+// artifact adds an artifact to run whose archive holds, at dir inside it, the shape's two native
+// files, a targets.txt and an invocation.json naming the run and the commit it tested (f.tested,
+// or the run's head). With no shape it holds no native file: the upload of a test process that
+// ended before Bazel wrote its build events.
 func (f *fakeGitHub) artifact(t *testing.T, id, run int64, name, dir, shapeName string) {
 	t.Helper()
-	var buf bytes.Buffer
-	z := zip.NewWriter(&buf)
-	head := f.runs[run]["head_sha"].(string)
-	add := func(member string, content []byte) {
-		if dir != "" {
-			member = dir + "/" + member
-		}
-		w, err := z.Create(member)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.Write(content); err != nil {
-			t.Fatal(err)
-		}
+	commit := f.tested[run]
+	if commit == "" {
+		commit = f.runs[run]["head_sha"].(string)
+	}
+	members := map[string][]byte{
+		"invocation.json": fmt.Appendf(nil, `{"head":%q,"run_id":"%d","plan_run_attempt":"1","run_attempt":"1"}`, commit, run),
+		"targets.txt":     []byte("//:x\n"),
 	}
 	for _, file := range []string{"bep.json", "execution-log.binpb.zst"} {
+		if shapeName == "" {
+			break
+		}
 		content, err := os.ReadFile(filepath.Join("..", "..", "testdata", "bazel", shapeName, file))
 		if err != nil {
 			t.Fatal(err)
 		}
-		add(file, content)
+		members[file] = content
 	}
-	add("invocation.json", fmt.Appendf(nil, `{"head":%q,"run_id":"%d","plan_run_attempt":"1","run_attempt":"1"}`, head, run))
-	add("targets.txt", []byte("//:x\n"))
+	if dir != "" {
+		for member, content := range maps.Clone(members) {
+			delete(members, member)
+			members[dir+"/"+member] = content
+		}
+	}
+	f.store(t, id, run, name, members)
+}
+
+// store adds an artifact to run whose archive holds members.
+func (f *fakeGitHub) store(t *testing.T, id, run int64, name string, members map[string][]byte) {
+	t.Helper()
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	for _, member := range slices.Sorted(maps.Keys(members)) {
+		w, err := z.Create(member)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(members[member]); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := z.Close(); err != nil {
 		t.Fatal(err)
 	}
 	f.archives[id] = buf.Bytes()
 	f.artifacts[run] = append(f.artifacts[run], map[string]any{"id": id, "name": name, "size_in_bytes": buf.Len(), "expired": false,
-		"created_at": time.Now().UTC().Format(time.RFC3339), "workflow_run": map[string]any{"id": run, "head_sha": head, "head_branch": f.runs[run]["head_branch"], "repository_id": 1, "head_repository_id": 1}})
+		"created_at": time.Now().UTC().Format(time.RFC3339), "workflow_run": map[string]any{"id": run, "head_sha": f.runs[run]["head_sha"], "head_branch": f.runs[run]["head_branch"], "repository_id": 1, "head_repository_id": 1}})
 }
 
 func TestCollectReadsThePopulationAndNamesWhatItCouldNotRead(t *testing.T) {
@@ -173,8 +214,11 @@ func TestCollectReadsThePopulationAndNamesWhatItCouldNotRead(t *testing.T) {
 	// A train run whose tree landed on main: read whole.
 	f.run(102, "workflow_dispatch", "force-march/g1", strings.Repeat("c", 40), tree1, "completed", "success", at, false)
 	f.artifact(t, 1021, 102, "bazel-bep-daemon-go-race-1", "daemon-go-race", "cold")
-	// A failed pull-request run: only its failed jobs' artifacts.
+	// A failed pull-request run, which tested the merge of its head into main: only its failed
+	// jobs' artifacts.
 	f.run(103, "pull_request", "feature", strings.Repeat("d", 40), strings.Repeat("e", 40), "completed", "failure", at, false)
+	f.tested[103] = strings.Repeat("9", 40)
+	f.gitCommit(f.tested[103], strings.Repeat("8", 40), main1, strings.Repeat("d", 40))
 	f.jobs[103] = []map[string]any{{"id": 1, "name": "envoy-go / envoy-go-alone (1)", "conclusion": "failure"}, {"id": 2, "name": "lint / lint", "conclusion": "success"}}
 	f.artifact(t, 1031, 103, "bazel-bep-envoy-go-alone-1", "", "failure")
 	f.artifact(t, 1032, 103, "bazel-bep-lint-lint-1", "", "cold")
@@ -229,18 +273,95 @@ func TestCollectStopsUnderTheBudgetsFloorAndNamesEachSourceUnread(t *testing.T) 
 	}
 }
 
-func TestAnInvocationJSONOfAnotherRunIsUnread(t *testing.T) {
+func TestAPullRequestRunIsHeldToTheMergeCommitItTested(t *testing.T) {
 	t.Parallel()
 	f := newFakeGitHub()
 	at := windowEnd.Add(-5 * time.Hour)
-	f.commits = []map[string]any{}
-	f.run(103, "pull_request", "feature", strings.Repeat("d", 40), "", "completed", "failure", at, false)
-	f.jobs[103] = []map[string]any{{"id": 1, "name": "envoy-go / envoy-go-alone (1)", "conclusion": "failure"}}
-	f.artifact(t, 1031, 103, "bazel-bep-envoy-go-alone-1", "", "failure")
-	f.runs[103]["head_sha"] = strings.Repeat("9", 40)
+	main1, tree1 := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	main2, tree2 := strings.Repeat("c", 40), strings.Repeat("e", 40)
+	f.commits = []map[string]any{
+		{"sha": main2, "commit": map[string]any{"tree": map[string]any{"sha": tree2}}},
+		{"sha": main1, "commit": map[string]any{"tree": map[string]any{"sha": tree1}}},
+	}
+	failed := []map[string]any{{"id": 1, "name": "envoy-go / envoy-go-alone (1)", "conclusion": "failure"}}
+	pr := func(run int64, head, tested string, artifact int64) {
+		f.run(run, "pull_request", "feature", head, strings.Repeat("f", 40), "completed", "failure", at, false)
+		f.jobs[run] = failed
+		f.tested[run] = tested
+		f.artifact(t, artifact, run, "bazel-bep-envoy-go-alone-1", "", "failure")
+	}
+	// Read: the merge of the run's head into main1, as GitHub checks it out, whose tree landed as
+	// main2's.
+	head1, merge1 := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	f.gitCommit(merge1, tree2, main1, head1)
+	pr(101, head1, merge1, 1011)
+	// Unread: a commit whose second parent is another head.
+	head2, merge2 := strings.Repeat("3", 40), strings.Repeat("4", 40)
+	f.gitCommit(merge2, strings.Repeat("5", 40), main1, strings.Repeat("6", 40))
+	pr(102, head2, merge2, 1021)
+	// Unread: a merge of the head into a commit off main.
+	head3, merge3 := strings.Repeat("7", 40), strings.Repeat("8", 40)
+	f.gitCommit(merge3, strings.Repeat("5", 40), strings.Repeat("9", 40), head3)
+	pr(103, head3, merge3, 1031)
+	// Unread: a commit the git database does not hold.
+	pr(104, strings.Repeat("0", 40), strings.Repeat("d", 40), 1041)
+	// Unread: a run of another event names a commit that is not its head.
+	f.run(105, "workflow_dispatch", "force-march/g1", strings.Repeat("6", 40), "", "completed", "failure", at, false)
+	f.jobs[105] = failed
+	f.tested[105] = merge1
+	f.artifact(t, 1051, 105, "bazel-bep-envoy-go-alone-1", "", "failure")
 	client := f.serve(t)
-	file := collect(context.Background(), client, collectOptions{repository: "o/r", from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 1, scratch: t.TempDir()}, time.Now)
-	if len(file.Invocations) != 0 || len(file.Unread) != 1 || !strings.Contains(file.Unread[0].Reason, "invocation.json names run") {
-		t.Errorf("invocations %d, unread %+v; want the artifact unread for naming another head", len(file.Invocations), file.Unread)
+	file := collect(context.Background(), client, collectOptions{repository: "o/r", from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 2, scratch: t.TempDir()}, time.Now)
+
+	if len(file.Invocations) != 1 || file.Invocations[0].Artifact != 1011 || file.Invocations[0].Commit != merge1 {
+		t.Errorf("invocations %+v, want artifact 1011 alone, which tested %s", file.Invocations, merge1)
+	}
+	if r := file.Runs[0]; r.ID != 101 || r.TestedCommit != merge1 || r.TestedTree != tree2 || r.MainCommit != main2 || r.MainBy != "tree" {
+		t.Errorf("run 101 %+v: want it bound to %s, whose tree is main %s's", r, merge1, main2)
+	}
+	reasons := map[int64]string{}
+	for _, u := range file.Unread {
+		reasons[u.Artifact] = u.Reason
+	}
+	for artifact, want := range map[int64]string{1021: "are not a listed commit of main and run 102's head", 1031: "are not a listed commit of main and run 103's head",
+		1041: "could not be read", 1051: "GitHub gives run 105 of event workflow_dispatch"} {
+		if !strings.Contains(reasons[artifact], want) {
+			t.Errorf("artifact %d: unread for %q, want %q", artifact, reasons[artifact], want)
+		}
+	}
+	if len(file.Unread) != 4 || file.Complete {
+		t.Errorf("unread %+v, complete %v; want four unread and the reading incomplete", file.Unread, file.Complete)
+	}
+}
+
+func TestAnInvocationWithNoBuildEventsIsUnreadAndDiagnosticsAloneAreNoInvocation(t *testing.T) {
+	t.Parallel()
+	f := newFakeGitHub()
+	at := windowEnd.Add(-5 * time.Hour)
+	main1, tree1 := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	f.commits = []map[string]any{{"sha": main1, "commit": map[string]any{"tree": map[string]any{"sha": tree1}}}}
+	f.run(101, "schedule", "main", main1, tree1, "completed", "success", at, false)
+	// The control: an artifact with its native invocation is read.
+	f.artifact(t, 1011, 101, "bazel-bep-envoy-go-alone-1", "", "flaky")
+	// Its identity and requested targets, but no build events: the test process ended first.
+	f.artifact(t, 1012, 101, "bazel-bep-envoy-go-race-1", "envoy-go-race", "")
+	// Requested targets alone, with no identity and no build events.
+	f.store(t, 1013, 101, "bazel-bep-daemon-go-1", map[string][]byte{"daemon/targets.txt": []byte("//:d_test\n")})
+	// Diagnostics alone, and an empty request: no invocation, and nothing unread.
+	f.store(t, 1014, 101, "bazel-bep-pi-envoy-1", map[string][]byte{"setup.log": []byte("bazelisk download failed\n"), "x/targets.txt": []byte("\n")})
+	client := f.serve(t)
+	file := collect(context.Background(), client, collectOptions{repository: "o/r", from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 2, scratch: t.TempDir()}, time.Now)
+	if len(file.Invocations) != 1 || file.Invocations[0].Artifact != 1011 {
+		t.Errorf("invocations %+v, want the control's alone", file.Invocations)
+	}
+	var unreadArtifacts []int64
+	for _, u := range file.Unread {
+		if u.Run != 101 || !strings.Contains(u.Reason, "no bep.json") {
+			t.Errorf("unread %+v: want run 101 and no build events", u)
+		}
+		unreadArtifacts = append(unreadArtifacts, u.Artifact)
+	}
+	if !slices.Equal(unreadArtifacts, []int64{1012, 1013}) || file.Complete {
+		t.Errorf("unread artifacts %v, complete %v; want 1012 and 1013 unread and the reading incomplete", unreadArtifacts, file.Complete)
 	}
 }

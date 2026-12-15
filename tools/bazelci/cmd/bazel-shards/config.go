@@ -59,8 +59,9 @@ func eventScope(event, path string) (only string, deep bool, err error) {
 }
 
 // evidenceRun says the run takes the catalog's evidence attempt: a merge-group run, the merge bot's
-// staging dispatch (its merge-bot-staging input true), or a dispatch of a branch under one of
-// branches (the merge train's).
+// staging dispatch (its merge-bot-staging input true, which ci.yaml declares once the bot's staging
+// lands), a dispatch of a branch under one of branches (the merge train's), or the flake drill's
+// dispatch, which exercises the attempt as those runs take it.
 func evidenceRun(event, path string, branches []string) (bool, error) {
 	switch event {
 	case "merge_group":
@@ -81,6 +82,9 @@ func evidenceRun(event, path string, branches []string) (bool, error) {
 		return false, err
 	}
 	if value := payload.Inputs["merge-bot-staging"]; value == true || value == "true" {
+		return true, nil
+	}
+	if value := payload.Inputs["flake-drill"]; value == "run" || value == "break" {
 		return true, nil
 	}
 	branch, ok := strings.CutPrefix(payload.Ref, "refs/heads/")

@@ -35,7 +35,8 @@ name: CI job test
 #
 # The test job runs its complete native post-cutover suite, with no path or graph gates.
 # flake-drill runs the flaky-test record's drill (docs/testing/the-flaky-test-record.md): the two
-# manual targets of tools/bazelci/testdata/flakedrill, which only a flake-drill dispatch selects.
+# manual targets of tools/bazelci/testdata/flakedrill, which only a flake-drill dispatch selects,
+# and the job's own step check, and then the evidence attempt over the tests that failed.
 # tooling-checks remains modelled and runs the reached targets of its Bazel unit.
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
@@ -438,12 +439,13 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
 
-      # flaky_test leaves its marker here on its first attempt and passes on the next; the
-      # configuration runs the tests outside the sandbox (--strategy=TestRunner=local) to reach it.
+      # flaky_test leaves its marker here on its first invocation and passes in the evidence
+      # attempt; the configuration runs the tests outside the sandbox (--strategy=TestRunner=local)
+      # to reach it.
       - name: Empty the drill's marker directory
         run: rm -rf /tmp/legion-flake-drill && mkdir /tmp/legion-flake-drill
 
-      - name: Run the flake drill's two targets with Bazel
+      - name: Run the flake drill's targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}

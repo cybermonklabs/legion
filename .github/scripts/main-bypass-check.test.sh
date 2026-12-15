@@ -497,6 +497,8 @@ not_counted "$(gm77_run success "$passed_ci_ok" \
   "run 49311924628 on force-march/gM77 was dispatched with two-builds-previous 6c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d, which runs the two-build job alone"
 not_counted "$(gm77_run success "$passed_ci_ok" "$(jq -c '. + {"formal-models-deep": "true"}' <<<"$gm77_inputs")")" \
   "run 49311924628 on force-march/gM77 was dispatched with formal-models-deep true, which runs formal-models alone"
+not_counted "$(gm77_run success "$passed_ci_ok" "$(jq -c '. + {"flake-drill": "run"}' <<<"$gm77_inputs")")" \
+  "run 49311924628 on force-march/gM77 was dispatched with flake-drill run, which runs the flake drill alone"
 
 echo "case: a group run dispatched with no migration-base does not count"
 # The inputs of the control run 49133633678 on force-march/i8778-control-h3-0762f1d3, one of the

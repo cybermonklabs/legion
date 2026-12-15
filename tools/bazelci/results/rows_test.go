@@ -195,20 +195,19 @@ func TestAResultWithNoSingleKeyIsUnknownWithItsReason(t *testing.T) {
 func TestTestDirectoryReadsShardAndRun(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		out        string
+		out, dir   string
 		run, shard int32
 		ok         bool
 	}{
-		{"bazel-out/k8-fastbuild/testlogs/pkg/x_test/test.outputs", 1, 1, true},
-		{"bazel-out/k8-fastbuild/testlogs/pkg/x_test/shard_2_of_3/test.outputs", 1, 2, true},
-		{"bazel-out/k8-opt/testlogs/pkg/x_test/run_3_of_4/test.outputs", 3, 1, true},
-		{"bazel-out/aarch64-fastbuild/testlogs/pkg/x_test/shard_2_of_3_run_3_of_4/test.outputs", 3, 2, true},
-		{"bazel-out/k8-fastbuild/testlogs/pkg/x_test/test.xml", 0, 0, false},
+		{"bazel-out/k8-fastbuild/testlogs/pkg/x_test/test.outputs", "k8-fastbuild", 1, 1, true},
+		{"bazel-out/k8-fastbuild/testlogs/pkg/x_test/shard_2_of_3/test.outputs", "k8-fastbuild", 1, 2, true},
+		{"bazel-out/k8-opt/testlogs/pkg/x_test/run_3_of_4/test.outputs", "k8-opt", 3, 1, true},
+		{"bazel-out/aarch64-fastbuild/testlogs/pkg/x_test/shard_2_of_3_run_3_of_4/test.outputs", "aarch64-fastbuild", 3, 2, true},
+		{"bazel-out/k8-fastbuild/testlogs/pkg/x_test/test.xml", "", 0, 0, false},
 	} {
 		dir, run, shard, ok := results.TestDirectory(&execlog.Spawn{Outputs: []string{c.out}})
-		want := strings.Split(strings.TrimPrefix(c.out, "bazel-out/"), "/")[0]
-		if ok != c.ok || ok && (dir != want || run != c.run || shard != c.shard) {
-			t.Errorf("%s: %q run %d shard %d ok %v, want %q run %d shard %d ok %v", c.out, dir, run, shard, ok, want, c.run, c.shard, c.ok)
+		if ok != c.ok || dir != c.dir || run != c.run || shard != c.shard {
+			t.Errorf("%s: %q run %d shard %d ok %v, want %q run %d shard %d ok %v", c.out, dir, run, shard, ok, c.dir, c.run, c.shard, c.ok)
 		}
 	}
 }

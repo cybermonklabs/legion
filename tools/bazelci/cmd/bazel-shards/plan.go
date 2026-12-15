@@ -93,10 +93,13 @@ type group struct {
 	StartupFlags  []string `json:"startup_flags"`
 	Flags         []string `json:"flags"`
 	RunUnder      string   `json:"run_under,omitempty"`
-	LabelsFile    string   `json:"labels_file"`
-	LabelsSHA256  string   `json:"labels_sha256"`
-	Count         int      `json:"count"`
-	Labels        []string `json:"-"`
+	// Evidence are the flags of the evidence attempt (evidence.go), where the run takes it: a
+	// second invocation over the tests the group's invocation failed, which stores no result.
+	Evidence     []string `json:"evidence,omitempty"`
+	LabelsFile   string   `json:"labels_file"`
+	LabelsSHA256 string   `json:"labels_sha256"`
+	Count        int      `json:"count"`
+	Labels       []string `json:"-"`
 }
 
 type dependencies struct {
@@ -337,10 +340,11 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 		if opts.quality && c.Command == "test" {
 			flags = append(flags, "--config=quality")
 		}
-		// The evidence attempt: a failed test runs again, and its passing attempt shows it flaky
-		// at one input key; the native verdict still fails it.
+		// The evidence attempt runs a failed test once more in a second invocation (evidence.go).
+		// A group that retries its tests itself keeps its own attempts.
+		var evidence []string
 		if c.Execution == "bazel" && c.Command == "test" && !slices.ContainsFunc(flags, func(flag string) bool { return strings.HasPrefix(flag, "--flaky_test_attempts") }) {
-			flags = append(flags, opts.evidence...)
+			evidence = opts.evidence
 		}
 		if opts.noBase {
 			for i, flag := range flags {
@@ -379,7 +383,7 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 			}
 			selected := len(mine) > 0
 			e := entry{Entry: c.Name + "-" + strconv.Itoa(i+1), Caller: caller, Unit: unit, Leg: i + 1, Architecture: c.Architecture, Workflow: c.Executor.Workflow, Job: c.Executor.Job, Matrix: matrix, DeadlineMinutes: c.Executor.DeadlineMinutes, Selected: selected,
-				Groups: []group{{Configuration: c.Name, Execution: c.Execution, Command: c.Command, StartupFlags: nonNil(c.StartupFlags), Flags: flags, RunUnder: c.RunUnder, Labels: nonNil(mine), Count: len(mine)}}}
+				Groups: []group{{Configuration: c.Name, Execution: c.Execution, Command: c.Command, StartupFlags: nonNil(c.StartupFlags), Flags: flags, RunUnder: c.RunUnder, Evidence: evidence, Labels: nonNil(mine), Count: len(mine)}}}
 			p.Entries = append(p.Entries, e)
 			if selected {
 				if units[caller] == nil {
