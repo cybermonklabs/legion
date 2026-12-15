@@ -64,7 +64,7 @@ Every spec and the stubbed layer's file server read the same dist through `webDi
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
-loopback database: `e2e/seed.ts` empties it before every row by default (the paragraph of the
+loopback database: `e2e/reset.ts` empties it before every row by default (the paragraph of the
 reset, below, names the one file that empties it once for its rows) and never selects a shared
 default, and the dev sign-in flag refuses a non-loopback host. psql runs without
 `PGHOSTADDR` (`e2e/psql.ts`), which would otherwise send it somewhere the server
@@ -122,7 +122,7 @@ DISPATCH_E2E_EMBEDDER=fake bun run e2e -- --project=chromium --project=iphone se
 The package script `bun run e2e:embedder` builds `@legion/contracts` and the SPA, and then runs `bun run e2e:embedder:run`.
 `e2e:embedder:run` sets `DISPATCH_E2E_EMBEDDER=fake` and runs the `search-tiers` rows in the `chromium` project.
 
-The reset before each row (`resetDatabase`, `e2e/seed.ts`) accounts for every table of the
+The reset before each row (`resetDatabase`, `e2e/reset.ts`) accounts for every table of the
 schema in one of four groups: the tables its list names and every table whose foreign key
 reaches one of those, directly or through another such table; the store's tables it deletes a
 scenario's rows from; the rows it writes back; and the tables it keeps, each with its reason
@@ -274,7 +274,7 @@ Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack
 per worker before the first row. A stack is a whole harness of its own — a
 Dispatch server, the three fakes, the plain-HTTP proxy, a file-store bucket and
-ports the OS chose — and a Postgres of its own, because `e2e/seed.ts` empties
+ports the OS chose — and a Postgres of its own, because `e2e/reset.ts` empties
 its stack's database before every row by default. A worker finds its stack by
 `TEST_PARALLEL_INDEX`, which Playwright gives it and a restarted worker keeps;
 `e2e/harness-ports.ts` resolves it against the `DISPATCH_E2E_STACKS` manifest
@@ -414,7 +414,7 @@ That id appears on the matching `/_proxy/requests` entry.
 The proxy sets this test-only header after the upstream answers; neither a proxy-owned response nor an unreachable upstream gets one.
 A row stops, kills and starts one process through its stack's control: `stopProcess`, `killProcess`, `startProcess` and `restoreProcesses` (`e2e/process-control.ts`) call the control server the harness pool runs beside each stack (`e2e/harness-pool.ts`).
 While a process is stopped, the proxy sends every request and websocket meant for it to the one still serving, as a load balancer does for a pod that has gone.
-`startProcess` can start a process on another web dist, and the reset before each row (`resetDatabase`, `e2e/seed.ts`) restores both processes with the builds the run gave them, so a row that failed leaves the next row the run's own pair.
+`startProcess` can start a process on another web dist, and the reset before each row (`resetDatabase`, `e2e/reset.ts`) restores both processes with the builds the run gave them, so a row that failed leaves the next row the run's own pair.
 `stopProcess` sends SIGTERM and lets in-flight answers drain; `killProcess` uses `POST /kill/{a|b}`, marks the exit as expected, sends SIGKILL to that exact process group and waits for its exit without draining.
 Both tell the proxy to route around the process before signaling it, and both leave its kept socket available for `startProcess` or the next reset's restore.
 `e2e/define-lost-answer.multiprocess.e2e.ts` pins the browser to A with `dispatch-e2e-process`, holds the committed Define's answer in a `request_keys` update trigger, proves the row committed without answering, kills A, drops the trigger and requires B to return that definition without another model call (check df2038f1, case g).
@@ -1895,7 +1895,7 @@ rows reach it.
 
 `fullyParallel`:
 Every row is independent: it empties its stack's database and fake listeners itself
-(e2e/seed.ts), and a worker never runs two rows at once, so rows of one file may run in
+(e2e/reset.ts), and a worker never runs two rows at once, so rows of one file may run in
 different stacks. A file whose rows must run in order says so itself, with
 `test.describe.configure({ mode: "serial" })` and the reason.
 

@@ -71,17 +71,20 @@ func TestBrowserCommandPrintsTheServicesIdentitiesOfItsMaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var want, stdout, stderr bytes.Buffer
+	var want, stderr bytes.Buffer
 	if code := run([]string{"services", "--images-json", string(imagesJSON), "--settings-json", string(settingsJSON)}, &want, &stderr); code != 0 {
 		t.Fatalf("services: exit %d, stderr %q", code, &stderr)
 	}
-	code := run([]string{"browser", "references"}, &stdout, &stderr)
-	if code != 0 || stdout.String() != want.String() || stderr.Len() != 0 {
-		t.Errorf("exit %d, stdout %q, stderr %q; want services' stdout %q", code, &stdout, &stderr, &want)
-	}
-	if read.Lane != "references" || read.Image != "example/browser@sha256:aaaa" || read.ContainerOptions != "--user 1001" ||
-		read.Root != "." || read.PostgreSQLBin != runtimeinputs.PostgreSQLServerBinaries {
-		t.Errorf("BrowserService read %+v", read)
+	for _, lane := range []string{"full", "pull-request"} {
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"browser", lane}, &stdout, &stderr)
+		if code != 0 || stdout.String() != want.String() || stderr.Len() != 0 {
+			t.Errorf("lane %s: exit %d, stdout %q, stderr %q; want services' stdout %q", lane, code, &stdout, &stderr, &want)
+		}
+		if read.Lane != lane || read.Image != "example/browser@sha256:aaaa" || read.ContainerOptions != "--user 1001" ||
+			read.Root != "." || read.PostgreSQLBin != runtimeinputs.PostgreSQLServerBinaries {
+			t.Errorf("lane %s: BrowserService read %+v", lane, read)
+		}
 	}
 }
 
@@ -136,14 +139,22 @@ func TestRunnerCommandAssignments(t *testing.T) {
 func TestCommandUsageErrors(t *testing.T) {
 	for _, args := range [][]string{
 		nil, {"other"}, {"runner", "services"}, {"services", "extra"}, {"services", "--unknown"}, {"services", "--services-json"},
-		{"browser"}, {"browser", "nightly"}, {"browser", "full", "references"}, {"references"}, {"runner", "full"},
-		{"browser", "full", "--images-json", "{}"}, {"--services-json={}", "browser", "full"}, {"browser", "references", "--settings-json", "{}"},
+		{"browser"}, {"browser", "nightly"}, {"browser", "references"}, {"browser", "full", "references"}, {"references"}, {"runner", "full"},
+		{"browser", "full", "--images-json", "{}"}, {"--services-json={}", "browser", "full"}, {"browser", "pull-request", "--settings-json", "{}"},
 	} {
 		var stdout, stderr bytes.Buffer
 		code := run(args, &stdout, &stderr)
 		if code != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
 			t.Errorf("args %q: exit %d, stdout %q, stderr %q", args, code, &stdout, &stderr)
 		}
+	}
+}
+
+func TestBrowserCommandRejectsObsoleteLane(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"browser", "references"}, &stdout, &stderr)
+	if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "browser <lane> (full or pull-request)") {
+		t.Errorf("exit %d, stdout %q, stderr %q; want usage error naming supported lanes", code, &stdout, &stderr)
 	}
 }
 
@@ -252,7 +263,7 @@ func TestBrowserCommandReadsItsEnvironment(t *testing.T) {
 		unset      []string
 	}{
 		{"pull-request", "BROWSER_IMAGE is not set", []string{"BROWSER_IMAGE"}},
-		{"references", "BROWSER_CONTAINER_OPTIONS is not set", []string{"BROWSER_CONTAINER_OPTIONS"}},
+		{"pull-request", "BROWSER_CONTAINER_OPTIONS is not set", []string{"BROWSER_CONTAINER_OPTIONS"}},
 		// Every variable is set; the empty working directory holds none of the prepared contracts.
 		{"full", "browser runtime input is missing or empty: packages/contracts/dist", nil},
 	} {

@@ -2267,6 +2267,9 @@ DIRECT_GROUP = re.compile(r"Run (?:exec )?(?:bash )?([^\s]+\.test\.sh)(?:\s|$)")
 DIRECT_EXIT = re.compile(r"##\[error\]Process completed with exit code ([+-]?\d+)\.?")
 SKIP_HARNESS = f"{MODULE_DIR}/scripts/database-skips.test.sh"
 FORCED_HARNESS = f"{MODULE_DIR}/scripts/forced-order.test.sh"
+INVENTORY_HARNESS = ".github/scripts/ci-bazel-jobs.test.sh"
+# The lint-fast step "Check ignored directories contain no tracked files" runs this case.
+INVENTORY_LINT_FAST_CASE = "ignored-directories-untracked"
 CALLOUT_PROOF = "scripts/callout-check.sh"
 # The two scripts whose own go test printed go_test_exit= (database-skips.sh also database_skips=)
 # in its step before the Bazel cutover, each proof named by its script.
@@ -2784,6 +2787,11 @@ def compare_harness_cases(base_runs: list[int], head_runs: list[int], cache: Kep
             verdicts.fail(f"base run {base}: {TEST_JOB} is {cache.jobs[base].get(TEST_JOB, {}).get('conclusion', 'absent')}")
         reports, unread = kept_shell_reports(base, cache, verdicts, scratch)
         base_unread = base_unread or unread
+        if INVENTORY_HARNESS in reports:
+            cases = {case for report in reports[INVENTORY_HARNESS]
+                     for path, case, _, _ in report.cases if path == INVENTORY_HARNESS}
+            if INVENTORY_LINT_FAST_CASE not in cases or not cases - {"", INVENTORY_LINT_FAST_CASE}:
+                verdicts.fail(f"base run {base}: harness {INVENTORY_HARNESS} has no full inventory report")
         for harness, logs in reports.items():
             base_shells[harness].extend((base, report) for report in logs)
     for head in head_runs:
@@ -2797,7 +2805,19 @@ def compare_harness_cases(base_runs: list[int], head_runs: list[int], cache: Kep
                 if not base_unread:
                     verdicts.fail(f"base runs: no job ran harness {harness}")
                 continue
-            for report in head_shells[harness]:
+            reports = head_shells[harness]
+            if harness == INVENTORY_HARNESS:
+                # Its cases run in two jobs. Compare their union, but let a failure in either
+                # report, or in any repeated case, keep its failure.
+                combined = KeptLog(harnesses={harness: all(r.harnesses[harness] for r in reports)})
+                for report in reports:
+                    if harness in report.unread:
+                        combined.unread[harness] = report.unread[harness]
+                    for key, result in report.cases.items():
+                        if key[0] == harness and (key not in combined.cases or result != "pass"):
+                            combined.cases[key] = result
+                reports = [combined]
+            for report in reports:
                 if not report.harnesses[harness]:
                     why = report.unread.get(harness)
                     verdicts.fail(f"head run {head}: harness {harness}{f': {why}' if why else ' did not pass'}")

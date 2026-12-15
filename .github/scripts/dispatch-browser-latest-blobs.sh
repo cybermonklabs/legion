@@ -24,9 +24,7 @@
 # Every artifact name starts with that id, and the download step's pattern is `<job>-blob-*`, so
 # a caller's merge job reads only its own blobs. The `-blob-` is what keeps apart two ids that
 # share a prefix: dispatch-browser's pattern, `dispatch-browser-blob-*`, does not match
-# `dispatch-browser-pr-blob-shard-1-1`, and dispatch-browser-pr's own pattern matches none of its
-# reference rows' `dispatch-browser-pr-references-blob-shard-1-1`, whose merge job passes
-# `dispatch-browser-pr-references` as <job> and so downloads and selects those alone.
+# `dispatch-browser-pr-blob-shard-1-1`.
 #
 # That directory comes in one of two layouts, and which one is the run's, not this job's: it is
 # how many artifacts the download's pattern matches that decides it, and a run's artifact list
