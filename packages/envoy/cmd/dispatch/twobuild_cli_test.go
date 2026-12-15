@@ -49,9 +49,16 @@ var twoBuildCLI struct {
 	err  error
 }
 
+// currentCLI is this tree's `dispatch` command: the bundle the target declares
+// (currentCLIVariable), or else the one build-dispatch-cli.sh bundles once from the checkout.
 func (b *twoBuilds) currentCLI(t *testing.T) cliBuild {
 	t.Helper()
 	checkout := b.executable.input.Directory
+	builder, directory := "build-dispatch-cli.sh", checkout
+	if path, declared := declaredCurrentFile(t, currentCLIVariable); declared {
+		twoBuildCLI.Do(func() { twoBuildCLI.path = path })
+		builder, directory = bazelBuilder, filepath.Dir(path)
+	}
 	twoBuildCLI.Do(func() {
 		// testtmp can end the row; a completed Once must still leave later rows an error.
 		twoBuildCLI.err = errors.New("the current CLI build did not finish")
@@ -78,9 +85,9 @@ func (b *twoBuilds) currentCLI(t *testing.T) cliBuild {
 	if twoBuildCLI.err != nil {
 		t.Fatal(twoBuildCLI.err)
 	}
-	keepTwoBuildCurrentBuild(t, "dispatch.js", twoBuildCLI.path, "build-dispatch-cli.sh", checkout, b.executable.input.CheckoutCommit)
+	keepTwoBuildCurrentBuild(t, "dispatch.js", twoBuildCLI.path, builder, directory, b.executable.input.CheckoutCommit)
 	// The bundle is no control, whichever server this pair runs: its input takes the server's
-	// checkout and commit, never the server's Control.
+	// source and commit, never the server's Control.
 	input := twoBuildInput{Directory: checkout, CheckoutCommit: b.executable.input.CheckoutCommit}
 	return cliBuild{name: "current build's CLI", argv: []string{"bun", twoBuildCLI.path}, input: input}
 }

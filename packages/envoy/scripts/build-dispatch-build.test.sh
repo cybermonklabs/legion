@@ -22,10 +22,13 @@
 #     when the explicit receipt path's parent is a file, not a directory;
 #   - a --web-only build, and a --web-only run on a directory that holds a full build, list only
 #     the digests of web/index.html and its entry chunk;
+#   - a full build from --repo builds a commit of that repository alone, outside this checkout's
+#     history and without its floor tag, and lists every part; without --repo the same commit is
+#     refused as no commit of this checkout;
 #   - a run on a directory whose web/index.html names no entry chunk, or two, fails naming that
 #     page: it prints no receipt line and writes no receipt file;
-#   - a --receipt with no value, and --receipt '', exit 2 with the usage before any work: they
-#     print no receipt and create no file.
+#   - a --receipt with no value, --receipt '', and --repo with --resolve, exit 2 with the usage
+#     before any work: they print no receipt and create no file.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -313,6 +316,32 @@ snapshot_written web-held "$out" "$work/outputs-web-held/build-dispatch-build-re
 printf 'PASS: a web-only request on a held full build snapshots exactly the immediate JavaScript files with unchanged bytes\n'
 printf 'PASS: a --web-only run on a directory that holds a full build lists only the digests of web/index.html and its entry chunk\n'
 
+# --- A full build from --repo reads the commit from that repository alone, which need not hold
+# the floor release nor share this checkout's history: a pinned commit fetched alone into a
+# scratch repository (dispatch_release_build). Without --repo, the same commit is refused as no
+# commit of this checkout. --repo with --resolve is a usage error. ---
+readonly other="$work/other.git"
+git clone -q --bare "$fx" "$other"
+git -C "$other" tag -d legion-envoy-v30.11.0 >/dev/null
+git clone -q "$other" "$work/other-work"
+git -C "$work/other-work" -c user.name=fixture -c user.email=fixture@example.invalid \
+  commit -q --allow-empty -m "a commit this checkout lacks"
+git -C "$work/other-work" push -q origin HEAD:refs/heads/pinned
+other_sha="$(git -C "$work/other-work" rev-parse HEAD)"
+readonly other_sha
+mkdir "$work/outputs-repo-built"
+run repo-built - --commit "$other_sha" --repo "$other" --out "$work/repo-out" \
+  --receipt "$work/outputs-repo-built/build-dispatch-build-receipt"
+[[ "$status" -eq 0 && "$(<"$work/repo-out/COMMIT")" == "$other_sha" ]] ||
+  fail "the full build from --repo exited $status, or wrote no COMMIT $other_sha" repo-built
+want "$work/want-repo-built" "$work/repo-out" "built $other_sha ($other_sha) in $work/repo-out" "${full_parts[@]}"
+receipt_written repo-built "$work/want-repo-built" "$work/outputs-repo-built/build-dispatch-build-receipt"
+printf 'PASS: a full build from --repo builds a commit outside this checkout without its floor tag, and lists every part\n'
+run repo-unnamed - --commit "$other_sha" --out "$work/repo-unnamed-out"
+[[ "$status" -eq 1 ]] && grep -q "^build-dispatch-build: $other_sha is not a commit of " "$work/repo-unnamed.err" ||
+  fail "the same commit without --repo exited $status without naming it as no commit of this checkout" repo-unnamed
+printf 'PASS: without --repo, a commit outside this checkout is refused\n'
+
 # --- A web/index.html that does not name exactly one entry chunk fails the run. ---
 # page_refused <name> <page>: a run on $work/<name>, a copy of the full build whose web/index.html
 # holds <page>, fails naming that file, prints no line of a receipt and writes no receipt file.
@@ -350,3 +379,6 @@ printf 'PASS: a --receipt with no value exits 2 with the usage, printing no rece
 run receipt-empty - --commit HEAD --out "$work/usage-out" --receipt ''
 usage_refused receipt-empty "--receipt ''"
 printf "PASS: --receipt '' exits 2 with the usage, printing no receipt and creating no file\n"
+run repo-resolve - --commit "$other_sha" --repo "$other" --resolve
+usage_refused repo-resolve "--repo with --resolve"
+printf 'PASS: --repo with --resolve exits 2 with the usage: a commit outside this checkout has no history to resolve against\n'
