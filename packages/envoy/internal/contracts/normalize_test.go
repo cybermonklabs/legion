@@ -4187,11 +4187,11 @@ func TestGithubPayloadCarriesTheMergeWindowsFields(t *testing.T) {
 
 // GitHub's pull_request `dequeued` names why the pull request left the merge queue in a top-level
 // reason. The fixture has the shape of a delivery apache/kafka-merge-queue-sandbox recorded
-// (webhook-payloads/pull_request_dequeued.json at 7ca3a755), whose names are example ones here:
-// GitHub sends `dequeued` with the reason MERGE beside the merged close. The envelope on the pull
-// request's topic carries the reason as GitHub wrote it, capped as every envelope text is, and so
-// does one of auto_merge_disabled, one of the auto-merge actions GitHub also sends a reason with; a
-// payload with no reason carries no key, not an empty one a reader would take for a reason.
+// (webhook-payloads/pull_request_dequeued.json at 7ca3a755), whose names are example ones here;
+// TestGithubEnvelopeGoldens holds its whole envelope, reason MERGE included. Here the envelope's
+// reason is capped as every envelope text is, one of auto_merge_disabled, one of the auto-merge
+// actions GitHub also sends a reason with, carries it too, and a payload whose reason is absent,
+// null, empty or no string carries no key, not one a reader would take for a reason.
 func TestAPullRequestThatLeftTheMergeQueueCarriesGitHubsReason(t *testing.T) {
 	t.Parallel()
 	reasonOf := func(t *testing.T, body map[string]any) (string, bool) {
@@ -4206,9 +4206,6 @@ func TestAPullRequestThatLeftTheMergeQueueCarriesGitHubsReason(t *testing.T) {
 		}
 		reason, ok := p["reason"]
 		return reason, ok
-	}
-	if reason, _ := reasonOf(t, githubFixture(t, "pull-request-dequeued")); reason != "MERGE" {
-		t.Errorf("the recorded dequeued's reason = %q, want MERGE", reason)
 	}
 	long := strings.Repeat("界", maxEnvelopeTextRunes+1)
 	body := githubFixture(t, "pull-request-dequeued")
@@ -4226,6 +4223,8 @@ func TestAPullRequestThatLeftTheMergeQueueCarriesGitHubsReason(t *testing.T) {
 		"no reason":    func(body map[string]any) { delete(body, "reason") },
 		"a null one":   func(body map[string]any) { body["reason"] = nil },
 		"an empty one": func(body map[string]any) { body["reason"] = "" },
+		"a number":     func(body map[string]any) { body["reason"] = float64(42) },
+		"an object":    func(body map[string]any) { body["reason"] = map[string]any{"code": "MERGE"} },
 	} {
 		body := githubFixture(t, "pull-request-dequeued")
 		change(body)

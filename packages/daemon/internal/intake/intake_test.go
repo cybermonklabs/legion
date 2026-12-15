@@ -681,10 +681,9 @@ func TestASynchronizeFromAListenerWithoutBeforeNamesNoMove(t *testing.T) {
 // GitHub sends the pull_request action `dequeued` when a pull request leaves the merge queue, and
 // the listener publishes it with the keys it writes for every pull_request action (Envoy's
 // normalizer, packages/envoy/internal/contracts/normalize.go) and GitHub's reason for the removal,
-// which the fact leaves out (TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer decodes the
-// dequeued golden, which carries one). On an issue's branch the event is the pull request and the
-// head it left the queue at. One with no head names no head, so it is no fact, as a synchronize
-// with none is no fact.
+// which the fact leaves out. On an issue's branch the event is the pull request and the head it
+// left the queue at. One with no head names no head, so it is no fact, as a synchronize with none
+// is no fact.
 // One on a branch that is no issue's is no fact either, as every pull request event there is
 // (decodePullRequest), so it is acknowledged without a transaction.
 func TestDecodeADequeuedPullRequest(t *testing.T) {
@@ -697,7 +696,7 @@ func TestDecodeADequeuedPullRequest(t *testing.T) {
 			"author": "author", "url": "https://github.com/sjawhar/legion/pull/42", "head_sha": head, "before": "",
 			"sender": "github-merge-queue[bot]", "head_ref": branch, "head_repo": "sjawhar/legion", "base_ref": "main",
 			"merged": "false", "merge_commit_sha": "", "merged_by": "", "updated_at": "2026-09-23T00:00:00Z",
-			"body": "Dispatch: LEGION-208",
+			"body": "Dispatch: LEGION-208", "reason": "MANUAL",
 		})
 		if err != nil {
 			t.Fatalf("marshal the dequeued payload: %v", err)

@@ -99,7 +99,8 @@ const TOPIC_GUIDE =
   "Default PR subscription: " +
   "github.<owner>.<repo>.pr.<n>.> (it receives the quiet PR family): pr.<n> (lifecycle: " +
   "opened/synchronize/closed/dequeued; closed carries merged, merge_commit_sha, merged_by, head_sha; " +
-  "dequeued carries reason, GitHub's word for why the PR left the merge queue), " +
+  "dequeued carries reason, GitHub's word for why the PR left the merge queue, and auto_merge_enabled " +
+  "and auto_merge_disabled carry GitHub's reason too), " +
   "pr.<n>.comment, pr.<n>.review, pr.<n>.mention, pr.<n>.checks (one settlement event per commit whose checks settle, the head or not, naming its sha: " +
   "passed/failed/cancelled/skipped check runs with failing names and URLs, check_runs, each check's latest run as " +
   "{name, id, conclusion} with conclusion GitHub's own word for that run where one is recorded (for example " +
