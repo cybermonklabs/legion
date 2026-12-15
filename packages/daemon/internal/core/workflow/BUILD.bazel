@@ -9,6 +9,7 @@ go_library(
         "held.go",
         "merger.go",
         "review.go",
+        "settle.go",
         "step.go",
         "techread.go",
         "tree.go",
@@ -27,6 +28,7 @@ go_library(
 go_test(
     name = "workflow_test",
     srcs = [
+        "await_agent_handoff_test.go",
         "await_agent_opens_test.go",
         "await_agent_return_opens_test.go",
         "busy_entry_told_record_test.go",
@@ -37,6 +39,7 @@ go_test(
         "step_held_test.go",
         "step_merger_test.go",
         "step_review_test.go",
+        "step_settle_test.go",
         "step_techread_test.go",
         "step_test.go",
         "step_tree_test.go",
