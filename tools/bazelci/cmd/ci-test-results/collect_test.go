@@ -638,3 +638,52 @@ func TestAReadingContinuesTheNewestReadingOnMainAndReadsNoOther(t *testing.T) {
 		t.Errorf("requests %v: want no read of the older reading", f.requests)
 	}
 }
+
+func TestAFailedJobReadsOnlyTheArtifactsItCanHaveUploaded(t *testing.T) {
+	t.Parallel()
+	f := newFakeGitHub()
+	at := windowEnd.Add(-5 * time.Hour)
+	f.commits = []map[string]any{}
+	stamp := func(minutes int) string {
+		return at.Add(time.Duration(minutes) * time.Minute).UTC().Format(time.RFC3339)
+	}
+	created := func(run int64, minutes int) {
+		f.artifacts[run][len(f.artifacts[run])-1]["created_at"] = stamp(minutes)
+	}
+	// Run 120: dispatch-browser's chromium job failed from minute 0 to 10; the other jobs of its
+	// caller, and of the longer caller dispatch-browser-pr, ran at other times.
+	f.run(120, "workflow_dispatch", "scratch", strings.Repeat("d", 40), "", "completed", "failure", at, false)
+	f.jobs[120] = []map[string]any{
+		{"id": 1, "name": "dispatch-browser / alone (chromium-alone)", "conclusion": "failure", "started_at": stamp(0), "completed_at": stamp(10)},
+		{"id": 2, "name": "dispatch-browser-pr / pr-shard (3)", "conclusion": "success", "started_at": stamp(20), "completed_at": stamp(30)},
+		{"id": 3, "name": "dispatch-browser / alone (firefox-alone)", "conclusion": "success", "started_at": stamp(40), "completed_at": stamp(50)},
+	}
+	f.artifact(t, 1201, 120, "bazel-bep-dispatch-browser-alone-1", "", "failure")
+	created(120, 9)
+	f.artifact(t, 1202, 120, "bazel-bep-dispatch-browser-pr-shard-3", "", "cold")
+	created(120, 25)
+	f.artifact(t, 1203, 120, "bazel-bep-dispatch-browser-alone-3", "", "cold")
+	created(120, 45)
+	// Uploaded while the failed job ran, by a job of the longer caller: read, since the name
+	// cannot say whose it is.
+	f.artifact(t, 1204, 120, "bazel-bep-dispatch-browser-pr-shard-1", "", "cold")
+	created(120, 5)
+	// Run 121's failed job has no recorded time: its prefix alone picks its artifacts.
+	f.run(121, "workflow_dispatch", "scratch", strings.Repeat("d", 40), "", "completed", "failure", at, false)
+	f.jobs[121] = []map[string]any{{"id": 1, "name": "envoy-go / envoy-go-alone (1)", "conclusion": "failure"}}
+	f.artifact(t, 1211, 121, "bazel-bep-envoy-go-alone-1", "", "failure")
+	created(121, 300)
+	client := f.serve(t)
+	file := collected(t, client, collectOptions{from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 1})
+	var read []int64
+	for _, inv := range file.Invocations {
+		read = append(read, inv.Artifact)
+	}
+	slices.Sort(read)
+	if want := []int64{1201, 1204, 1211}; !slices.Equal(slices.Compact(read), want) {
+		t.Errorf("artifacts read %v, want %v: the failed job's own, the longer caller's from its time, and the untimed job's", read, want)
+	}
+	if slices.Contains(f.requests, "/repos/o/r/actions/artifacts/1202/zip") || slices.Contains(f.requests, "/repos/o/r/actions/artifacts/1203/zip") {
+		t.Errorf("requests %v: want no download of an artifact created outside the failed job", f.requests)
+	}
+}

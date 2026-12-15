@@ -441,7 +441,7 @@ func readRun(ctx context.Context, client *gh.Client, tested *testedCommits, spen
 		}
 		r.unread = append(r.unread, unread{Run: run.ID, Reason: source + ": " + err.Error()})
 	}
-	var prefixes []string
+	var failedJobs []failedJob
 	switch {
 	case len(o.runs) > 0 || r.facts.MainCommit != "":
 		r.facts.Read = "whole"
@@ -455,10 +455,10 @@ func readRun(ctx context.Context, client *gh.Client, tested *testedCommits, spen
 			if j.Conclusion == "failure" || j.Conclusion == "timed_out" {
 				r.facts.FailedJobs = append(r.facts.FailedJobs, j.Name)
 				caller, _, _ := strings.Cut(j.Name, " / ")
-				prefixes = append(prefixes, "bazel-bep-"+caller+"-")
+				failedJobs = append(failedJobs, failedJob{prefix: "bazel-bep-" + caller + "-", started: j.StartedAt, completed: j.CompletedAt})
 			}
 		}
-		if len(prefixes) > 0 {
+		if len(failedJobs) > 0 {
 			r.facts.Read = "failed-jobs"
 		}
 	}
@@ -489,9 +489,7 @@ func readRun(ctx context.Context, client *gh.Client, tested *testedCommits, spen
 		if !strings.HasPrefix(a.Name, "bazel-bep-") {
 			continue
 		}
-		// A failed job's caller prefix can also start a longer caller's names
-		// (envoy-go-race- and envoy-go-race-api-): that reads more, never less.
-		if r.facts.Read == "failed-jobs" && !slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(a.Name, p) }) {
+		if r.facts.Read == "failed-jobs" && !slices.ContainsFunc(failedJobs, func(j failedJob) bool { return j.uploaded(a) }) {
 			continue
 		}
 		if a.Expired {
@@ -510,6 +508,33 @@ func readRun(ctx context.Context, client *gh.Client, tested *testedCommits, spen
 		r.unreadable = append(r.unreadable, read.unreadable...)
 	}
 	return r
+}
+
+// failedJob is a failed job of a run read for its failed jobs, and what picks its artifacts.
+type failedJob struct {
+	prefix             string
+	started, completed time.Time
+}
+
+// artifactSlack bounds how far an artifact's creation time can fall outside the job that uploaded
+// it, for the seconds GitHub's timestamps round to.
+const artifactSlack = time.Minute
+
+// uploaded says the job can have uploaded the artifact: a bazel-bep artifact is named for the
+// caller of the job that uploads it (bazel-bep-<caller>-<unit>-<leg>), and is created while that
+// job runs. A job's name gives its caller but not its units, and a caller's prefix can also start
+// another caller's names (dispatch-browser- and dispatch-browser-pr-), so the prefix alone reads
+// every unit and leg of the caller and of each longer caller; the job's own time keeps the
+// artifacts it can have uploaded. Both rules read more, never less: a job with no recorded time
+// keeps every artifact its prefix names.
+func (j failedJob) uploaded(a gh.Artifact) bool {
+	if !strings.HasPrefix(a.Name, j.prefix) {
+		return false
+	}
+	if j.started.IsZero() || j.completed.IsZero() || a.CreatedAt.IsZero() {
+		return true
+	}
+	return !a.CreatedAt.Before(j.started.Add(-artifactSlack)) && !a.CreatedAt.After(j.completed.Add(artifactSlack))
 }
 
 // leftOver says an error leaves its run to the next reading, which reads it again: the API budget

@@ -41,13 +41,19 @@ The attempt lengthens a failing group by the time its failed tests take once mor
 
 ## The daily reading
 
-`.github/workflows/ci-test-daily.yaml` runs at 06:17 UTC with its own read-only `GITHUB_TOKEN`, and reads up to the start of that hour.
+`.github/workflows/ci-test-daily.yaml` runs at 06:17 and 18:17 UTC with its own read-only `GITHUB_TOKEN`, and reads up to the start of that hour.
+Two readings a day keep each one's API calls under 80% of the headroom above the budget's floor: one reading of the whole of 2026-12-14 took 9,232 calls of 10,000.
 
 Each reading continues the last one on `main` (`collect --continue`): it lists the runs of `ci.yaml` created since that reading's end, and the runs it left pending, and reads, from their `bazel-bep-*` artifacts:
 
 - every artifact of each run whose head commit is on `main`, or whose tested tree is the tree of a commit on `main` (a train or staging run whose tested tree landed);
 
-- of every other run that did not succeed, the artifacts of each job that failed.
+- of every other run that did not succeed, the artifacts each failed job can have uploaded.
+
+A `bazel-bep-*` artifact is named for its job's caller, unit and leg, and a job's name gives only its caller, whose prefix can also start another caller's names (`dispatch-browser-` and `dispatch-browser-pr-`).
+So a failed job's artifacts are those its caller's prefix names that were created while the job ran, give or take a minute; a job with no recorded time keeps every artifact its prefix names.
+Both rules read more, never less.
+A failed job with no artifact ran no Bazel test invocation, such as `ci-ok` or a lint, and holds no result to read.
 
 A run of a pull request tests the merge of its head into its base, which GitHub checks out, not its head: collect learns that merge commit from the commit the run's reusable workflows were called at, holds the run's invocations to it, and reads its tree alone to say whether the run tested a tree of `main` and so is read whole.
 A pull-request run whose jobs all passed is read not at all, which spares one call for each, and contributes no witness either way.
