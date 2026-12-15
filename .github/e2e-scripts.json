@@ -852,6 +852,10 @@
       "needs": "the remote-test builds-Job route, the published canonical support-release tag (--support-ref) with its recorded image and archive digests and entry stamp, the rollback-promise inventory bound to the head under test (--pairings or LATE_COMPLETION_PAIRINGS), the pinned Oh My Pi (LEGION_OMP_PATH) and, for --claude, Claude Code (LEGION_TEST_CLAUDE), a PostgreSQL 18 with pgvector and pg_textsearch whose login creates databases (LEGION_TEST_PG_DSN), a writable TMPDIR, tmux, psql, Go, Bun with the checkout's node_modules, jj, git, jq, awk, tar and python3"
     },
     {
+      "script": "upgrade-row.sh",
+      "needs": "a legion-remote-test.sh Job of the build farm at two refs (the head and an old daemon's commit), with the claude-envoy 7.3.0 package and the tmux source as inputs, go, bun, tmux and the worker image's pinned Claude Code; it runs real Claude Code against a model stand-in and starts its own NATS, listener, Dispatch and daemons"
+    },
+    {
       "script": "clean-session-stop-tmux.sh",
       "needs": "a Legion pod: tmux, its own model route for both harnesses (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL_KEY_FILE, LEGION_E2E_MODEL_ID and LEGION_E2E_CLAUDE_MODEL), the worker image's Oh My Pi and Claude Code pin, and a loopback PostgreSQL (CLEAN_SESSION_STOP_PG_DSN); it starts its own NATS, listener and legion daemon"
     },
