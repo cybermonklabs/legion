@@ -240,11 +240,6 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, from
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
 		return err
 	}
-	if waits && e.cfg.Pods != nil {
-		if err := e.cfg.Pods.CancelPodBackstops(ctx, tx, issue.Key); err != nil {
-			return err
-		}
-	}
 	// Nothing asks again during the wait (no merge forward stands in awaiting_children, which is on
 	// no task's line, classify.MergeForwardStands), and the return asks for none: a conflict still
 	// there fails the tester's merge with the base, and the implementer merges forward once GitHub

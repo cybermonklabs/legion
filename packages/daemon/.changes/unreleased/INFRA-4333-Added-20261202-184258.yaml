@@ -2,10 +2,8 @@ kind: Added
 body: |-
     The project's controller is told, as a `pod-wait-held` notice, of a start that waits because the
     issue's pod was built before the deployment defined its role, where nothing ends that wait:
-    once for each wait where no claim records the pod and the deployment's idle release is off or the
-    decline of the pod on record holds the pod against that release. After a project's pause ends, a
-    standing pod hold that only roles the pod was built without still need reads as unused so the
-    unowned release or update round can take the pod after reading every head of its disk.
+    when no claim owns the pod and a recorded decline holds it against unowned-pod release, the
+    notice says what the decline found and what ends the wait.
 time: 2026-12-02T18:42:58Z
 custom:
     Issue: INFRA-4333

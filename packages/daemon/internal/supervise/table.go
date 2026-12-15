@@ -164,6 +164,7 @@ type PromptAcked struct {
 	Generation   uint64
 	DeliveryID   string
 	CarriedStart bool
+	send         *sending
 }
 
 // PromptRefused is a send's prompt refused, or lost to the transport, posted by the send's own
@@ -173,6 +174,7 @@ type PromptRefused struct {
 	Generation uint64
 	DeliveryID string
 	Err        error
+	send       *sending
 }
 
 // TimerKind names the waits a machine times.
@@ -631,7 +633,7 @@ type RequestReady struct {
 // Pause is the project pause this suspension stops the claim for (store.Pause.ID, decision 4 of
 // dispatch://INFRA-3759's plan), 0 for a suspension of no pause. It is set by the daemon's
 // `pause_stop` row and by the gate's own stop of a launch it held (pauseStopDue), only with By
-// SuspendedByReleased — any other source with a pause, or a negative id, is refused
+// SuspendedByDaemon — any other source with a pause, or a negative id, is refused
 // (suspendRequest). A suspension that carries one ends in the pause's stop transaction rather than
 // the plain claim write (Deps.PauseStopped, suspendedFor), and a hold of one is the pause's: kept
 // across a start while its pause is open (StartedBy), and dropped at the start of the claim's next
@@ -2313,6 +2315,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		// (Delivery.Carried, takeBackConfirmation).
 		cleared, handshakeMoved = m.takeBackConfirmation(p)
 		untold = m.untellBy(p.ID)
+		m.disownTurn()
 	}
 	// The split: the outcome the send's error carries, as the one rule of the refusal paths reads
 	// it, and the line that names it.
@@ -2395,7 +2398,9 @@ func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal) (boo
 		m.log.Warn("supervise: a replayed refusal names the prompt a foreign turn confirmed; the task goes back unread",
 			"delivery", r.DeliveryID, "outcome", string(r.Outcome), "error", r.Error)
 		m.answered(r.DeliveryID)
-		return true, m.takeBackPending(ctx, taskUnread)
+		err := m.takeBackPending(ctx, taskUnread)
+		m.disownTurn()
+		return true, err
 	case m.waitedOutOf(r.DeliveryID):
 		return true, m.waitedOutAnswer(ctx, r.DeliveryID, taskUnread, m.agentRefusalOutcome(ctx, r.Outcome), "refused: "+r.Error)
 	case m.answersAnEarlierSend(r):
@@ -3193,6 +3198,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	// ended in an error keeps the task owed, and a send of it still in flight is still the only
 	// word on that send.
 	m.ranTask = m.claim.Pending.ID
+	m.raiseBranchStart(ctx)
 	again := m.claim.EndedWork.SentAgain == m.ranTask
 	if again {
 		m.claim.EndedWork.SentAgain = ""
@@ -3298,7 +3304,9 @@ func (m *Machine) waitedOutAnswer(ctx context.Context, id string, read bool, o r
 	if !p.ConfirmedAt.IsZero() && !m.sendUnanswered() {
 		m.log.Warn("supervise: a prompt whose wait for its turn ran out was answered with no turn, so the turn taken for it was another's; the task goes back to waiting",
 			"delivery", id, "pending", p.ID, "outcome", string(o), "why", why)
-		if err := m.takeBackPending(ctx, read); err != nil {
+		err := m.takeBackPending(ctx, read)
+		m.disownTurn()
+		if err != nil {
 			return err
 		}
 		if m.claim.State == StateIdle {

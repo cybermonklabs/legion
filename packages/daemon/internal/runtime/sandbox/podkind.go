@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -530,7 +531,7 @@ func (r *Runtime) rolesDirLauncher(k podKind, l launch, resolved []corev1.EnvVar
 			[]string{"--stop-grace", r.terminationGrace.String()}, r.sessionProxyFlags()),
 		Env:             resolved,
 		WorkingDir:      l.workspace,
-		VolumeMounts:    homeMountsView(slices.Concat(shared, own, extra, r.podTokenMounts(), providersMounts, r.pod.VolumeMounts)),
+		VolumeMounts:    homeMountsView(slices.Concat(shared, own, extra, r.podTokenMounts(k), providersMounts, r.pod.VolumeMounts)),
 		Resources:       k.resources(r),
 		SecurityContext: restrictedContainer(),
 	}
@@ -690,10 +691,11 @@ func roleHomesVolumes() []corev1.Volume {
 // is told and starts in, internal/launcher's roleWorkspace), the issue key it stamps into its
 // commits where the project names its repository (LEGION_ISSUE_TRAILER, left out of an agent that
 // stamps none), and, to a reviewer the daemon gives a recorded head, that head and the pull
-// request's base tip (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv); then where its gh reads
-// its credentials, and uv's directories on the issue's volume.
+// request's base tip (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv), and to a launch whose
+// issue a todo brought back from backlog, the restore of its saved work (shimwire.RestoreSavedWorkEnv);
+// then where its gh reads its credentials, and uv's directories on the issue's volume.
 func (issuePod) agentEnv(l launch) []corev1.EnvVar {
-	var trailer, review []corev1.EnvVar
+	var trailer, review, restore []corev1.EnvVar
 	if l.spec.IssueTrailer != "" {
 		trailer = []corev1.EnvVar{{Name: "LEGION_ISSUE_TRAILER", Value: l.spec.IssueTrailer}}
 	}
@@ -703,6 +705,9 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 			{Name: workspace.ReviewBaseEnv, Value: l.spec.ReviewBase},
 		}
 	}
+	if l.spec.RestoreSavedWork {
+		restore = []corev1.EnvVar{{Name: shimwire.RestoreSavedWorkEnv, Value: "1"}}
+	}
 	return slices.Concat(
 		[]corev1.EnvVar{
 			{Name: "LEGION_TREE", Value: l.spec.Tree},
@@ -711,6 +716,7 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 		trailer,
 		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.workspace}},
 		review,
+		restore,
 		ghAgentEnv(l),
 		[]corev1.EnvVar{
 			{Name: "UV_PYTHON_INSTALL_DIR", Value: uvPythonDir(l.spec.Issue)},
@@ -900,7 +906,7 @@ func (k controllerPod) launcherContainer(r *Runtime, l launch, resolved []corev1
 		Command:         slices.Concat(command, []string{"--stop-grace", r.terminationGrace.String()}, r.sessionProxyFlags()),
 		Env:             resolved,
 		WorkingDir:      l.workspace,
-		VolumeMounts:    slices.Concat(mounts, providersMounts, agentSecretsMounts(r.agentSecrets, role), r.pod.VolumeMounts),
+		VolumeMounts:    slices.Concat(mounts, providersMounts, agentSecretsMounts(r.agentSecrets, role, r.exchangeIn(k)), r.pod.VolumeMounts),
 		Resources:       k.resources(r),
 		SecurityContext: restrictedContainer(),
 	}

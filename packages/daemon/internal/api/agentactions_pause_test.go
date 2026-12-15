@@ -20,7 +20,7 @@ import (
 // issuePodUpdate's refusedForPause): the retry reaches the agent, and the pod update is answered
 // 404 NO_POD by this daemon, which runs no pod update rounds.
 func TestWhilePausedTheAgentDoorRefusesRetryAndStillStops(t *testing.T) {
-	h := newPauseHarness(t, pauseCapable())
+	h := newPauseHarness(t)
 	grant := h.controllerSession()
 	// The tester its stop retired, which its retry would start.
 	tester, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleTester)

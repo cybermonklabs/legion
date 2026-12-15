@@ -19,7 +19,7 @@ func suspendedBy(h *harness, by SuspendSource) {
 // Every suspension records who asked for it, and the store keeps it while the claim is suspended:
 // the rule reads it after a restart as before one. A resume clears it.
 func TestASuspensionRecordsItsSource(t *testing.T) {
-	for _, by := range []SuspendSource{SuspendedByDaemon, SuspendedByReleased} {
+	for _, by := range []SuspendSource{SuspendedByDaemon} {
 		t.Run(string(by), func(t *testing.T) {
 			h := newHarness(t)
 			suspendedBy(h, by)
@@ -52,11 +52,11 @@ func TestASuspensionRecordsItsSource(t *testing.T) {
 // is stopped: the source is what decides whether the daemon may resume the claim and what becomes
 // of its phase's task.
 func TestASuspensionNamingNoSourceIsRefused(t *testing.T) {
-	for _, by := range []SuspendSource{"", SuspendedByExit, "someone"} {
+	for _, by := range []SuspendSource{"", SuspendedByExit, "released", "operator", "controller", "someone"} {
 		t.Run(string(by), func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateIdle)
-			if err := h.handle(RequestSuspend{Claim: testToken, By: by}); err == nil || !strings.Contains(err.Error(), "not daemon or released") {
+			if err := h.handle(RequestSuspend{Claim: testToken, By: by}); err == nil || !strings.Contains(err.Error(), "not the daemon") {
 				t.Fatalf("suspend naming %q returned %v, want it refused", by, err)
 			}
 			h.wantState(StateIdle)
@@ -94,10 +94,7 @@ func TestAResumeAStopAndAForgetNamingNoAskerAreRefused(t *testing.T) {
 	}
 }
 
-// The rule resumes every suspension the machine records: the daemon's, a root's own exit, and one
-// suspended before migration 0038 recorded its source (unknown, or none), as main resumed those on
-// the same triggers. (The boot's resume by rule, the one trigger main did not have, filters for
-// daemon and exit itself, leaving a released claim to its role's wake: workflow's booted.)
+// The rule resumes the daemon's suspension and legacy unknown or empty sources.
 func TestTheRuleResumesEverySuspension(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

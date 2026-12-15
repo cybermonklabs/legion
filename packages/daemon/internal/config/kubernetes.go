@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"gopkg.in/yaml.v3"
@@ -123,29 +122,17 @@ type Kubernetes struct {
 	// size is no part of the shape the daemon compares a running pod with (sandbox's
 	// podShapeRecord), so setting the key opens no update round.
 	TestPostgresDisk string
-	// IdleRelease is `runtime.kubernetes.idle_release`, settled: how long an issue pod with no
-	// turn in progress and no turn due is kept before the daemon releases it, and how long after
-	// a release the backstop wakes the phase worker of the pod whose phase is open and that gets
-	// a backstop by the backstop's rule: it owes that phase, or it is of one of the two kinds
-	// dispatch://INFRA-2746 R1 excepts (internal/daemon's getsBackstop). For an issue the daemon
-	// records as waiting on another issue (record.Issue.ReleasedForWaitAt), the backstop wakes
-	// the pod only workflow.WaitSilenceBound, 24 hours, after it was armed
-	// (pod_wake_backstops.armed_at; workflow's backstopWaits, internal/daemon's
-	// fireDueBackstops), in place of `backstop_minutes`, until the issue takes an admission slot
-	// again. Both defaults apply when the file sets no block, so release is on for every
-	// Kubernetes deployment; `idle_minutes: 0` turns it off.
-	IdleRelease IdleReleaseConfig
 	// MemoryGuard is `runtime.kubernetes.memory_guard`, settled: what the memory guard in each
 	// issue pod's launcher process, and in the launcher of the project controller's pod, runs by.
 	// Every default applies when the file sets no block, so the guard is on for every Kubernetes
-	// deployment, as idle release is; a kind's `enabled: false` turns it off for that kind's pods,
+	// deployment; a kind's `enabled: false` turns it off for that kind's pods,
 	// whose launchers are then handed no settings at all (sandbox.Options.MemoryGuard nil for an
 	// issue pod, sandbox.Options.ControllerMemoryGuard nil for the controller's).
 	MemoryGuard MemoryGuardConfig
 	// VolumeTrim is `runtime.kubernetes.volume_trim`, settled: what the cache trimmer in each
 	// issue pod's launcher process runs by, deleting the oldest entries of the four cache roots
 	// when the volume reaches a size mark. Every default applies when the file sets no block, so
-	// the trimmer is on for every Kubernetes deployment, as idle release is; `enabled: false`
+	// the trimmer is on for every Kubernetes deployment; `enabled: false`
 	// turns it off, and the pod's launcher is then handed no settings at all
 	// (sandbox.Options.VolumeTrim nil), on which its trimmer reads and deletes nothing.
 	VolumeTrim VolumeTrimConfig
@@ -188,45 +175,6 @@ var defaultRepositoryCache = RepositoryCacheConfig{
 
 // DefaultRepositoryCache is the repository cache's settled configuration when the file sets none.
 func DefaultRepositoryCache() RepositoryCacheConfig { return defaultRepositoryCache }
-
-// IdleReleaseConfig is `runtime.kubernetes.idle_release`: the idle period an issue pod must pass
-// with no turn in progress and no turn due before the daemon suspends each live claim with the
-// source `released` and deletes the pod, its disk and its Sandbox (IdleMinutes), and how long
-// after that release the backstop wakes (BackstopMinutes) the phase worker of the pod whose phase
-// is open and that gets a backstop by the backstop's rule: it owes that phase, or it is of one of
-// the two kinds dispatch://INFRA-2746 R1 excepts (internal/daemon's getsBackstop). The backstop
-// stands in for a wait that raises no event of its own. For an issue the daemon records as waiting
-// on another issue (record.Issue.ReleasedForWaitAt), the backstop wakes the pod only
-// workflow.WaitSilenceBound, 24 hours, after it was armed (pod_wake_backstops.armed_at;
-// workflow's backstopWaits, internal/daemon's fireDueBackstops), in place of BackstopMinutes,
-// until the issue takes an admission slot again. A release saves nothing of the workspace: the
-// workspace check holds a pod whose workspace holds work that no branch or tag on origin holds.
-// IdleMinutes zero turns release off, and the deployment's pods then live from an issue's first
-// role start to its close.
-type IdleReleaseConfig struct {
-	IdleMinutes     int
-	BackstopMinutes int
-}
-
-// Releases is whether the deployment releases idle pods at all: false while idle_minutes is 0.
-func (c IdleReleaseConfig) Releases() bool { return c.IdleMinutes > 0 }
-
-// Idle is the idle period as a duration, zero while release is off.
-func (c IdleReleaseConfig) Idle() time.Duration { return time.Duration(c.IdleMinutes) * time.Minute }
-
-// Backstop is the wait between a release and the backstop wake of a phase worker whose phase is
-// open.
-func (c IdleReleaseConfig) Backstop() time.Duration {
-	return time.Duration(c.BackstopMinutes) * time.Minute
-}
-
-// defaultIdleRelease is the release when the file sets none of it: a pod quiet for ten minutes is
-// released, and the backstop wakes an open phase's worker an hour after that. Every deployment on
-// a cluster that charges for a pod's requests pays for an idle pod, so the defaults are on.
-var defaultIdleRelease = IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 60}
-
-// DefaultIdleRelease is the idle release's settled configuration when the file sets none.
-func DefaultIdleRelease() IdleReleaseConfig { return defaultIdleRelease }
 
 // MemoryGuardConfig is `runtime.kubernetes.memory_guard`: the memory guard's settings, by the
 // kind of pod a launcher's guard runs in. IssuePods is every issue pod's; ControllerPod is the
@@ -325,7 +273,7 @@ type VolumeTrimConfig struct {
 // defaultVolumeTrim is the trimmer when the file sets none of it: a sweep at 85% of the issue
 // volume down to 70%, deleting nothing modified inside the last quarter hour, looking every
 // minute. Every deployment's issue volume is a fixed size whose caches grow with the issue's
-// work, so the defaults are on, as idle release's are (defaultIdleRelease).
+// work, so the defaults are on.
 var defaultVolumeTrim = VolumeTrimConfig{Enabled: true, HighPercent: 85, LowPercent: 70, MinAgeMinutes: 15, IntervalSeconds: 60}
 
 // DefaultVolumeTrim is the cache trimmer's settled configuration when the file sets none.
@@ -397,7 +345,7 @@ type MicroVMConfig struct {
 	StorageClass string
 	// KeepVolume is `microvm.keep_volume`: when true, each microVM issue pod's workspace volume is
 	// a claim that the issue's Sandbox owns. The claim stays through the pod's ends and the
-	// issue's idle releases, and Kubernetes deletes it with the Sandbox. False when the file sets
+	// release of a pod no claim of the issue uses, and Kubernetes deletes it with the Sandbox. False when the file sets
 	// none. It applies to a microVM issue pod alone: a gVisor pod and the controller's pod ignore it.
 	KeepVolume bool
 	// Metadata is the metadata endpoint a microVM pod's launcher serves on the pod itself; nil
@@ -532,8 +480,9 @@ var imageDigestRef = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
 // the broker; and that pod token's lifetime. The audience defaults to Cipher's own
 // (`cipher`) and the lifetime to 3600 s, the most the cluster's admission policy admits for a
 // Legion worker token; the API server issues none under 600. ExchangeAudience is the audience of a
-// second projected token every enrolled pod carries, the identity the broker's exchange trades for
-// a broker token (`BROKER_EXCHANGE_K8S_AUDIENCE`); empty, no pod carries one.
+// second projected token every enrolled pod carries, or under Config.ControllerOnlyExchange only
+// the daemon-launched controller's pod, the identity the broker's exchange trades for a broker
+// token (`BROKER_EXCHANGE_K8S_AUDIENCE`); empty, no pod carries one.
 type AgentSecretsConfig struct {
 	URL                string
 	TokenFile          string
@@ -919,9 +868,6 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	if block.RepositoryCache, err = readRepositoryCache(fields["repository_cache"], block.Pod); err != nil {
 		return nil, err
 	}
-	if block.IdleRelease, err = readIdleRelease(fields["idle_release"]); err != nil {
-		return nil, err
-	}
 	if block.MemoryGuard, err = readMemoryGuard(fields["memory_guard"]); err != nil {
 		return nil, err
 	}
@@ -1126,55 +1072,25 @@ func readCacheBucket(fields map[string]*yaml.Node, key string, pod PodConfig) (b
 	return bucket, account, nil
 }
 
-// readIdleRelease reads `runtime.kubernetes.idle_release`, settled: each member the file sets and
-// the default (DefaultIdleRelease) for each it leaves out, so release is on wherever the file
-// says nothing. `idle_minutes: 0` is the one zero the block accepts — it turns release off, and
-// the deployment's pods then live from an issue's first role start to its close — while a
-// negative minute count, a zero backstop and a backstop below the idle period are refused naming
-// the key: a backstop shorter than the idle period would wake a pod the daemon has only just
-// released. Each is bounded at the timer bound in whole minutes (maxTimerMinutes, about 24
-// days), as every duration key of the file is: a number of minutes beyond that is no wait the
-// daemon could serve, and multiplied into a time.Duration (IdleReleaseConfig.Idle, Backstop) it
-// wraps negative, which is an idle period every pod has already passed and a backstop every
-// released worker is already due.
-func readIdleRelease(value *yaml.Node) (IdleReleaseConfig, error) {
-	const key = kubernetesKey + ".idle_release"
-	settled := defaultIdleRelease
-	if value == nil || value.Tag == "!!null" {
-		return settled, nil
-	}
-	if value.Kind != yaml.MappingNode {
-		return IdleReleaseConfig{}, fmt.Errorf("%s must be a mapping", key)
-	}
-	fields, err := describedMembers(value, key, kubernetesKey+".idle_release")
-	if err != nil {
-		return IdleReleaseConfig{}, err
-	}
-	idle, err := readInt(fields["idle_minutes"], key+".idle_minutes")
-	if err != nil {
-		return IdleReleaseConfig{}, err
-	}
-	if idle != nil {
-		if *idle < 0 {
-			return IdleReleaseConfig{}, fmt.Errorf("%s.idle_minutes must be a positive number of minutes, or 0 to release no pod", key)
+// retiredKubernetesKeys are the members of runtime.kubernetes that no longer exist and that a file
+// may carry all the same, mapped to why setting one changes nothing, as warnedKeys are at the top
+// level: a deployment written for an earlier release still sets them, and a refusal of its boot over
+// a member nothing reads would close no hole.
+var retiredKubernetesKeys = map[string]string{
+	"idle_release": "no pod is released for idle time, so an admitted issue keeps its pod until a person or the controller changes the issue's status; remove idle_release from runtime.kubernetes",
+}
+
+// retiredKubernetesWarnings is the warning of each retired member the Kubernetes block value names
+// (retiredKubernetesKeys), in file order, whatever value follows it.
+func retiredKubernetesWarnings(value *yaml.Node) []string {
+	var warnings []string
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		name := value.Content[i].Value
+		if reason, retired := retiredKubernetesKeys[name]; retired {
+			warnings = append(warnings, fmt.Sprintf("setting %s.%s changes nothing: %s", kubernetesKey, name, reason))
 		}
-		if *idle > maxTimerMinutes {
-			return IdleReleaseConfig{}, fmt.Errorf("%s.idle_minutes must be at most %d", key, maxTimerMinutes)
-		}
-		settled.IdleMinutes = *idle
 	}
-	backstop, err := readPositiveInteger(fields["backstop_minutes"], key+".backstop_minutes", maxTimerMinutes)
-	if err != nil {
-		return IdleReleaseConfig{}, err
-	}
-	if backstop != nil {
-		settled.BackstopMinutes = *backstop
-	}
-	if settled.BackstopMinutes < settled.IdleMinutes {
-		return IdleReleaseConfig{}, fmt.Errorf("%s.backstop_minutes (%d) is below %s.idle_minutes (%d): a backstop that short would wake a pod the daemon has only just released",
-			key, settled.BackstopMinutes, key, settled.IdleMinutes)
-	}
-	return settled, nil
+	return warnings
 }
 
 const (
@@ -2738,9 +2654,11 @@ func readReservation(fields map[string]*yaml.Node, field string) (Reservation, e
 // checkKubernetesKeys refuses a file whose keys outside the block leave a pod unable to run, or
 // set something no pod uses. Every URL a pod dials must be one it can reach, so none of them may
 // fall back to a loopback default; the host's Oh My Pi has no counterpart in a pod. The Envoy
-// bearer's file is required unless the block's agent_secrets sets exchange_audience: then every
-// enrolled pod carries an identity its sessions trade for broker tokens of their own, and the
-// daemon presents its own broker token to the listener (ListenerPresentsBrokerToken).
+// bearer's file is required here unless the block's agent_secrets sets exchange_audience: then
+// each pod the exchange reaches carries an identity its sessions trade for broker tokens of their
+// own, and the daemon presents its own broker token to the listener (ListenerPresentsBrokerToken).
+// Under controller_only_exchange without dispatch_token_broker, resolveControllerOnlyExchange
+// still requires the file, since only the controller's pod carries that identity.
 func checkKubernetesKeys(file fileConfig) error {
 	secrets := file.Kubernetes.AgentSecrets
 	exchange := secrets != nil && secrets.ExchangeAudience != ""

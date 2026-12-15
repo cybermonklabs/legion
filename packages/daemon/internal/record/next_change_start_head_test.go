@@ -47,7 +47,7 @@ func TestAFilledNextChangeStartHeadStandsThroughAWriteOfAnEarlierCopy(t *testing
 		t.Fatalf("premise: the later write of the earlier copy left the title %q, want %q", got.Title, earlier.Title)
 	}
 	if got.NextChangeStart.Head != filledHead || got.NextChangeStart.Number != 41 || got.NextChangeStart.Base != "main" {
-		t.Fatalf("after a PutIssue of a copy read before the fill the start merge = %+v, want #41 onto main at the filled head %s",
+		t.Fatalf("after a PutStanding of a copy read before the fill the start merge = %+v, want #41 onto main at the filled head %s",
 			got.NextChangeStart, filledHead)
 	}
 }

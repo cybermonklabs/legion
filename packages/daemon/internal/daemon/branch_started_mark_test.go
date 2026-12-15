@@ -19,14 +19,14 @@ var (
 		StartAt: supervise.StartAt{StartAt: runtime.StartAt{Bookmark: "legion/LEGION-208", Base: "main"}}}
 )
 
-// The supervisor's two hooks of the issue's mark that a generation's start of the working copy at
-// the branch was sent (supervise's Deps.BranchStarted and Deps.MarkBranchStarted) read and raise
-// issues.branch_started_generation. The write raises the mark to the task's generation, is durable
-// once it answers nil and answers an error where it cannot commit, and never lowers the mark, so a
-// late write of an earlier generation leaves the newer one. The read answers true for a task of a
-// generation at or below the mark and false above it, so the send carries the start only for a
-// generation whose start was not sent yet. A claim of the controller, and one of no issue, read no
-// mark and write none.
+// The supervisor's two hooks of the issue's mark that a role read a generation's start of the
+// working copy at the branch (supervise's Deps.BranchStarted and Deps.MarkBranchStarted) read and
+// raise issues.branch_started_generation. The write raises the mark to the task's generation, is
+// durable once it answers nil and answers an error where it cannot commit, and never lowers the
+// mark, so a late write of an earlier generation leaves the newer one. The read answers true for a
+// task of a generation at or below the mark and false above it, so the send carries the start only
+// for a generation whose start no role has read yet. A claim of the controller, and one of no
+// issue, read no mark and write none.
 func TestTheBranchStartHooksReadAndRaiseTheIssuesMark(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

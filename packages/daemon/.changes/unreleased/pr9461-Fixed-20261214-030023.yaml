@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A phase task is no longer prompted again after an earlier prompt''s result confirmed it while the new send was still reading the issue''s mark: the send checks once more just before it writes the prompt, and logs `supervise: an answer of the task reached its send before the prompt was written; the prompt is not sent`. A turn''s `supervise: a turn ended` line names no delivery once a busy answer, a refusal or a prompt that ran no turn took back the task the turn''s start confirmed. Each rule that gives a ready phase worker no task now logs `workflow: a ready phase worker is given no phase task` with that rule as its `reason`; `this session completed the assignment` is a resumed worker its plugin reminds of the owed phase.'
+time: 2026-12-14T03:00:23.705863578Z
+custom:
+    Issue: pr9461

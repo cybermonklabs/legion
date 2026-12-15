@@ -840,9 +840,9 @@ type Issue struct {
 	Phase      phase.Phase `json:"phase"`
 	// StepRole is the role that works the issue's running step where the issue stands at step or
 	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment or of
-	// the issue's plan, which no
-	// phase names, so the phase alone does not say who works the issue. Absent at every other
-	// phase, whose role is Legion's own step's there (PhaseEntryRole names it).
+	// the issue's plan, which no phase names, so the phase alone does not say who works the issue.
+	// Absent at every other phase, whose role is Legion's own step's there: each running task's
+	// TaskView.PhaseEntryRole names it.
 	StepRole string `json:"stepRole,omitempty"`
 	// Status is the status the daemon means the issue to have and writes to Dispatch
 	// (record.Issue.Status). It is not the status Dispatch shows: that is
@@ -922,6 +922,15 @@ type Issue struct {
 	// that lingers, and a reader of the two cannot tell which. The controller's texts turn on
 	// that difference.
 	LingerUntil *time.Time `json:"lingerUntil,omitempty"`
+	// Backlog is the pause a person's or the project controller's move to backlog made of the
+	// issue (record.Issue.Backlog), absent where none stands. Its pausedAt is the move. Its savedAt
+	// is when every working copy's unpushed work was on origin, its agents stopped and its pod and
+	// slot given back; absent while the save has still to succeed, during which its agents run,
+	// and saveFailure says why its work is not yet safe on origin. The issue keeps its slot until
+	// the close of its pod finds nothing unsaved. A todo ends the pause at once on the slot it
+	// still holds, or once admission gives it one. Absent from every issue of the body the
+	// route serves a caller below backlogPauseContract (shapeIssue, withoutBacklog).
+	Backlog *BacklogView `json:"backlog,omitempty"`
 	// Ancestry is the keys of a labelled root's Dispatch parent chain, from its parent upward
 	// (record.Issue.Ancestry), and is absent for every issue the record holds none for — a root
 	// that ran as a tree of its own, and every member of a tree. It is what a root held under an
@@ -1046,13 +1055,12 @@ type Issue struct {
 	PhaseEntry int64 `json:"phaseEntry,omitempty"`
 	GivenEntry int64 `json:"givenEntry,omitempty"`
 	// PhaseEntryRole is the role PhaseEntry and GivenEntry are of (contract 20261214073354), where
-	// that pair is no task's: on an issue with no plan rows, the role of its one running step's open
-	// run, else of that step (record.Issue.RunWorkerAt), and the architect at admitted, where no step
-	// runs. On an issue whose plan serves its Tasks, each running task carries its own pair and role
-	// (TaskView.PhaseEntry), since several tasks of one issue stand at several steps; wherever a step
-	// runs at the issue's phase this is absent there, and the pair is the first running step's, kept
-	// for a caller that reads one worker per issue. Absent too for a phase no role works and for a
-	// caller below that contract. Where present, either number is absent where it is 0.
+	// that pair is no task's: the architect at admitted, where no step runs. On an issue whose plan
+	// serves its Tasks, each running task carries its own pair and role (TaskView.PhaseEntry), since
+	// several tasks of one issue stand at several steps; wherever a step runs at the issue's phase
+	// this is absent there, and the pair is the first running step's, kept for a caller that reads
+	// one worker per issue. Absent too for a phase no role works and for a caller below that
+	// contract. Where present, either number is absent where it is 0.
 	PhaseEntryRole claim.Role `json:"phaseEntryRole,omitempty"`
 	// EntryQueuedAt is when a task of an entry was first queued to a claim, and EntryConfirmedAt
 	// is when a turn of that claim's worker first confirmed one (the turn the task's prompt
@@ -1405,6 +1413,29 @@ func ClaimLeftViewOf(left *record.ClaimLeft) *ClaimLeftView {
 		return nil
 	}
 	return &ClaimLeftView{Holder: left.Holder, Reason: left.Reason, At: left.At.UTC()}
+}
+
+// BacklogView is an issue's pause by a move to backlog as the state shows it (Issue.Backlog,
+// record.BacklogPause): PausedAt, the move; SavedAt, when its save succeeded, absent before; and
+// SaveFailure, why its work is not yet safe on origin — the last save failed, or its pod holds
+// work made after the save — absent before either and once the pod is gone.
+type BacklogView struct {
+	PausedAt    time.Time  `json:"pausedAt"`
+	SavedAt     *time.Time `json:"savedAt,omitempty"`
+	SaveFailure string     `json:"saveFailure,omitempty"`
+}
+
+// BacklogViewOf is pause as the state shows it, its times in UTC; nil for no pause.
+func BacklogViewOf(pause *record.BacklogPause) *BacklogView {
+	if pause == nil {
+		return nil
+	}
+	view := &BacklogView{PausedAt: pause.At.UTC(), SaveFailure: pause.SaveFailure}
+	if pause.SavedAt != nil {
+		saved := pause.SavedAt.UTC()
+		view.SavedAt = &saved
+	}
+	return view
 }
 
 // AssignmentView is one experiment's answer for an issue as the state shows it

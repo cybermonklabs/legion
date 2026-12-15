@@ -312,8 +312,8 @@ func TestAPausesOwnStopEndsTheLiveClaimWhoseGateHeldRelaunchARunningReportDroppe
 	stopped := func(t *testing.T, h *harness, stops *stopTransaction, starts int) {
 		t.Helper()
 		h.wantState(StateSuspended)
-		if by := h.claim().SuspendedBy; by != SuspendedByReleased {
-			t.Fatalf("the claim is suspended by %q, want released", by)
+		if by := h.claim().SuspendedBy; by != SuspendedByDaemon {
+			t.Fatalf("the claim is suspended by %q, want the daemon's suspension", by)
 		}
 		stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: false}, landed: true})
 		h.advance(testProbe)

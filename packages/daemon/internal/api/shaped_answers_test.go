@@ -1288,17 +1288,21 @@ func TestTheServedContractsOfACallerBelowTheFloor(t *testing.T) {
 	}
 }
 
-// Every answer of the table has a row in shapeAnswer: a shape change that lands with no row of
-// its own is an answer this names and that does not, which is a programming error rather than a
-// body served unshaped.
+// Every answer of the table that a route still writes has a row in shapeAnswer: a shape change
+// that lands with no row of its own is an answer this names and that does not, which is a
+// programming error rather than a body served unshaped. A retired answer (answerRetired) is
+// written by no route, so no row of shapeAnswer is owed it.
 //
-// Each row is handed a body its own route could write, because the eight rows that shape a body
-// of their own shape a State, an Issue, the release records, a refusal, the two registrations,
-// the agent actions' answer and the owed answer, and panic on anything else: a row handed the
-// wrong type would fail here as an answer with no row does, and never serve that body unshaped.
+// Each row is handed a body its own route could write, because the seven rows that shape a body
+// of their own shape a State, an Issue, a refusal, the two registrations, the agent actions'
+// answer and the owed answer, and panic on anything else: a row handed the wrong type would fail
+// here as an answer with no row does, and never serve that body unshaped.
 func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	state := populatedState(t)
 	for _, answer := range Answers() {
+		if answerRetired(answer) {
+			continue
+		}
 		t.Run(string(answer.ID), func(t *testing.T) {
 			defer func() {
 				if recovered := recover(); recovered != nil {
@@ -1327,26 +1331,12 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				if shaped.MemoryGroup != "" {
 					t.Error("the record served at the floor carries its tree's memory group, which the reader before memoryContract refuses")
 				}
-			case AnswerReleaseRecords:
-				records := ReleaseRecordsResponse{Releases: []ReleaseRecord{}, Holds: []HoldRecord{},
-					Resumes: []ResumeRecord{{ID: 203, Issue: "LEGION-210", Kind: "pause", Pause: 7}}}
-				body, _ := shapeAnswer(AnswerReleaseRecords, records, ServingFloor, ServingFloor)
-				shaped, isRecords := body.(ReleaseRecordsResponse)
-				if !isRecords {
-					t.Fatalf("the release records were shaped to %T, want a ReleaseRecordsResponse", body)
-				}
-				if len(shaped.Resumes) != 1 || shaped.Resumes[0].Pause != 0 {
-					t.Errorf("the release records served at the floor carry a resume's `pause`, which pauseContract added: %+v", shaped.Resumes)
-				}
-				if records.Resumes[0].Pause != 7 {
-					t.Error("the shaping wrote the resume of the body the route built: the resumes are copied before one is written")
-				}
 			case AnswerRefusal:
 				failure := Failure{Code: "GRANT_NOT_FOUND", Error: "no grant for this command"}
 				if shaped, _ := shapeAnswer(AnswerRefusal, failure, ServingFloor, ServingFloor); shaped != any(failure) {
 					t.Errorf("a plain refusal was shaped to %v, want the body it was given", shaped)
 				}
-				refused := PauseFailure{Failure: Failure{Code: projectPaused, Error: "the project is paused"}, Setting: "runtime: tmux"}
+				refused := PauseFailure{Failure: Failure{Code: projectPaused, Error: "the project is paused"}, Pause: &PauseView{ID: 7}}
 				if shaped, _ := shapeAnswer(AnswerRefusal, refused, ServingFloor, ServingFloor); shaped != any(refused.Failure) {
 					t.Errorf("a PauseFailure was shaped to %+v at the floor, want its Failure alone", shaped)
 				}
@@ -1420,11 +1410,11 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	}
 }
 
-// The eight rows that shape a body of their own panic on a body of another type, as a row that
+// The seven rows that shape a body of their own panic on a body of another type, as a row that
 // does not exist panics: a route that wrote a State under AnswerIssueRecord would otherwise
 // have it served unshaped and in silence.
 func TestShapeAnswerPanicsOnABodyItsRowCannotShape(t *testing.T) {
-	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction, AnswerOwed} {
+	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction, AnswerOwed} {
 		t.Run(string(id), func(t *testing.T) {
 			defer func() {
 				if recover() == nil {

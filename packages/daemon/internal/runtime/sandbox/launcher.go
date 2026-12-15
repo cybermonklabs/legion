@@ -325,7 +325,7 @@ var _ runtime.PodWorkspaceReader = (*Runtime)(nil)
 // with no connected, ready launcher, a connection that closes before the answer and a launcher
 // that refuses are each an ordinary error, which the caller reads as a read that could not be
 // made, never as no work.
-func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	pod, read := r.IssuePod(issue)
 	switch {
 	case !read:
@@ -333,19 +333,19 @@ func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads b
 	case pod == "":
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace: the runtime holds no pod of the issue", issue)
 	}
-	return r.launcherWorkspaceWork(ctx, issue, pod, allHeads, mergedHeads)
+	return r.launcherWorkspaceWork(ctx, issue, pod, mergedHeads)
 }
 
 // launcherWorkspaceWork is PodWorkspaceWork's read of pod, the issue's pod the caller chose: every
 // answer, an error's included, names pod. It reads through the pod's reading launcher
 // (launchers.podLaunchers, launcherRead), and a pod with none is noLauncherRead's answer for it,
 // with no evidence of a shim and no shim left unasked.
-func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session == nil {
 		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)
 	}
-	return r.launcherRead(ctx, issue, pod, session, allHeads, mergedHeads)
+	return r.launcherRead(ctx, issue, pod, session, mergedHeads)
 }
 
 // noLauncherRead is the answer for issue's pod pod where no launcher of the pod reads a workspace
@@ -388,13 +388,13 @@ func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, una
 
 // launcherRead sends the read of issue's workspace to session, the reading launcher of pod
 // (launchers.podLaunchers), in a frame that carries mergedHeads (shimwire.WorkspaceWork.MergedHeads),
-// which the launcher's read leaves out with their ancestors, and allHeads, the scope. A frame the
+// which the launcher's read leaves out with their ancestors. A frame the
 // wire refuses, more heads than shimwire.MaxWorkspaceWorkMergedHeads or a head that is not a commit
 // id among them, is the read's error and is not sent. Every answer, an error's included, names pod.
-func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *launcherSession, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *launcherSession, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	none := runtime.WorkspaceWork{PodUID: pod}
 	id := rand.Text()
-	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(r.slowCommandTimeout.Milliseconds()), AllHeads: allHeads, MergedHeads: mergedHeads}
+	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(r.slowCommandTimeout.Milliseconds()), MergedHeads: mergedHeads}
 	if err := frame.Validate(); err != nil {
 		return none, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
@@ -414,9 +414,6 @@ func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *
 		return none, fmt.Errorf("read %s's workspace through launcher %s: %w", issue, session.token, err)
 	case refused != "":
 		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher refused: %s", issue, session.token, refused)
-	}
-	if allHeads && !result.AllHeads {
-		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher did not make the all-head read a disk a pause holds needs: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
 	}
 	work.PodUID = pod
 	return work, nil

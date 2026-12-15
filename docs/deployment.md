@@ -1089,10 +1089,10 @@ A dated model id, such as `claude-sonnet-4-5-20250929`, holds such a run (its ei
 A step of such a role runs at the phase `step`, at the place the task's steps give it.
 It writes no handoff record: it reports its step with `handoff_complete`, the verdict `pass` or `fail` and the commit its workspace stands on, and a fail may name `return_to`, the place of an earlier step of its task.
 Such a role is a phase worker, and a hook's `roles` takes it as it takes Legion's.
-An issue pod built before such a role was defined runs it once the pod's update round or its release replaces the pod.
+An issue pod built before such a role was defined runs it once the pod's update round, or the release of a pod no claim owns, replaces the pod.
 Until then a start of the role waits on its row, and a launch the supervisor makes itself, such as an operator's spawn, a resume or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
 Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the project's controller is told once.
-Where no claim records the pod, no round opens, and the project's controller is told once when the idle release is off, or when the decline of the pod on record holds it against the idle release ([Kubernetes](kubernetes.md)).
+Where no claim records the pod, no round opens, and the release of a pod no claim owns replaces the pod after its quiet period; the project's controller is told once where the decline of the pod on record holds it against that release ([Releasing a pod nothing uses](kubernetes.md#releasing-a-pod-nothing-uses)).
 
 ## Phase workers on Claude Code
 
@@ -2327,6 +2327,14 @@ The instance lock of `legion start` is still a file on each machine, claim recor
    for the look its own `wake_at` asked for among them) is left to wake. From then on a resume
    over a locator of the other runtime is refused, and a tmux daemon pointed at a store a
    Kubernetes daemon still drives waits at least 90 seconds for that daemon's hold and then stops, with or without `take_over`.
+
+## Starting a project paused
+
+`start_paused: true`, a top-level key of `legion.yaml` (default `false`), makes the daemon open a pause by the operator at its boot, before its first admission pass and before it restores or launches any claim, where no pause is open.
+A daemon on an empty database then admits nothing and starts nothing until `legion project resume --operator-token-file <file>`.
+It is how a project moves to a new release paused: set the key, start the new release, read `legion state`, and resume.
+A pause holds on every runtime, tmux included: it stops each session but the controller's with its conversation kept, and the resume starts each one it stopped whose issue is still in the workflow, never one in backlog.
+A deployment that leaves the key set pauses again at each boot, so take it out once the project runs.
 
 ## Rotating broker-held App keys
 

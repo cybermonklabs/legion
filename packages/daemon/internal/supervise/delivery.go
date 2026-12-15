@@ -72,10 +72,8 @@ type RetroRun uint64
 // architect (record.SuperviseRequest.RetroWake): the wake a finding of a retro after a close brings
 // that architect back for. The task names no phase, no run, no entry, no look and no retro run, so
 // the id is the one record of what it is, as the relaunch's prefix is (relaunchTaskPrefix), and the
-// delivery keeps that id for as long as it waits. Two readers ask it: the send, which drops the task
-// once its tree takes such a wake no more (sendPending, Deps.RetroWakeHolds), and the workflow's end
-// of a tree's last retro after a close, which leaves an architect holding one to its idle release
-// rather than suspend it (Delivery.RetroWake).
+// delivery keeps that id for as long as it waits. The send drops the task once its tree takes
+// such a wake no more (sendPending, Deps.RetroWakeHolds).
 const retroWakeTaskPrefix = "retro-wake:"
 
 // RetroWakeTaskID is the delivery id of the task of a retro's wake whose start row minted id: the
@@ -387,9 +385,9 @@ type Delivery struct {
 	// (workingCopyLine), and changes no working copy itself. The issue's mark of
 	// the generation's start decides which task carries it (Deps.BranchStarted,
 	// Deps.MarkBranchStarted): a send reads the mark before the prompt and carries nothing where
-	// a turn of another task of the generation that carried it already began, and the mark is
-	// raised once a turn of this task, whose acknowledged prompt carried it, begins
-	// (raiseBranchStart). The zero value is a task that starts nothing: every other task. It is the
+	// a turn of another task of the generation that carried it already ran, and the mark is raised
+	// once nothing can take back that a turn of this task, whose acknowledged prompt carried it,
+	// ran (raiseBranchStart). The zero value is a task that starts nothing: every other task. It is the
 	// delivery's own column (pending_task_deliveries.start_at), so a restart between the queue and
 	// the send still carries the command.
 	StartAt StartAt
@@ -399,8 +397,8 @@ type Delivery struct {
 // (Delivery.StartAt): the branch and its base (runtime.StartAt). A Bookmark of "" is no start.
 // Carried is whether a prompt of this task that carried the start command was acknowledged
 // (keepCarried). Every later send of the task carries the command again, though the issue's mark
-// may stand by then: a turn of the task that began and ended in a provider's error, or a
-// confirmation a let-go took back, may have left the command unread.
+// may stand by then, raised by a turn of another role's task of the generation: no turn of this
+// task is known to have run cleanly.
 type StartAt struct {
 	runtime.StartAt
 	Carried bool `json:"carried,omitempty"`
@@ -1780,9 +1778,8 @@ func (m *Machine) rewritePending(ctx context.Context, task string, kept, news []
 // the relaunched process, whose shim holds no record, so that send is a real prompt.
 //
 // The retro's task ends with the owner's part, as a step's start does (workflow's retroTask), and
-// it waits as a step's start waits: for the ready of the process its start brings back (an
-// implementer an idle release suspended is resumed), or behind a turn of another task. A version
-// taken meanwhile reaches that task here and nowhere else. It names no phase, and the run whose
+// waits for the process its start brings back or behind a turn of another task. A version taken
+// meanwhile reaches that task here and nowhere else. It names no phase, and the run whose
 // plan Deps.TaskText reads for it is the retro's own (Delivery.RetroRun). Every other delivery
 // that names no phase or no run is no worker's start and is answered as it is: an operator's own,
 // and the daemon's own delivery of a relaunch's record (Delivery.Relaunch), which queueRelaunch
@@ -2453,9 +2450,14 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // (runtime.OutcomeBranchStartMarkUnavailable), and the next send reads again. The send raises no
 // mark: Oh My Pi can acknowledge a prompt and then run no turn of it, and a task retired or
 // replaced before any turn of it ran would leave a mark standing that no role read, so the mark is
-// raised where a turn of a task whose acknowledged prompt carried the command begins
-// (raiseBranchStart). A task whose acknowledged prompt carried the command carries it at every
-// later send (StartAt.Carried) and reads no mark.
+// raised only once nothing can take back that a turn of the carrying task ran (raiseBranchStart). A
+// task whose acknowledged prompt carried the command carries it at every later send
+// (StartAt.Carried) and reads no mark.
+//
+// The issue's mark is read outside the lock before the prompt is written. An answer of an earlier
+// send can make this send moot while the read is in flight (sending.resulted). The send checks
+// again before writing its prompt (answeredBeforePrompt); its unsent outcome is fenced out even
+// if a rebuild has forgotten the send (fenceOutcome).
 //
 // The news of the approved design this prompt carries is the pending delivery's own (d.News, as
 // sendPending's render and currentWorkingCopy left it). The id carries every rendering of the task
@@ -2504,14 +2506,17 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 				prompt = workingCopyLine(d, true) + prompt
 			}
 		}
+		if err == nil && m.answeredBeforePrompt(send) {
+			err = errSendAnswered
+		}
 		if err == nil {
 			sending, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)
 			err = conn.Prompt(sending, d.ID, prompt)
 			cancel()
 		}
-		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, CarriedStart: starts}
+		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, CarriedStart: starts, send: send}
 		if err != nil {
-			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Err: err}
+			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Err: err, send: send}
 		}
 		if err := m.Handle(working, ev); err != nil {
 			m.log.Error("supervise: prompt outcome", "delivery", d.ID, "error", err)
@@ -2522,6 +2527,24 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		m.mu.Unlock()
 	}()
 	return nil
+}
+
+// errSendAnswered is the outcome of a send whose prompt was not written because an answer of the
+// task reached the send first (answeredBeforePrompt).
+var errSendAnswered = errors.New("an answer of the task reached the send before its prompt was written, so the prompt was not sent")
+
+// answeredBeforePrompt is whether an answer of the task has made send moot (sending.resulted),
+// read under the machine's lock, which every answer is decided under, just before the send's
+// prompt is written (startSend). An answer decided after this read does not stop the prompt.
+func (m *Machine) answeredBeforePrompt(send *sending) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !send.resulted {
+		return false
+	}
+	m.log.Info("supervise: an answer of the task reached its send before the prompt was written; the prompt is not sent",
+		"delivery", send.id)
+	return true
 }
 
 // currentWorkingCopy writes a phase worker's held task back to the working copy the process it
@@ -2594,23 +2617,32 @@ func (m *Machine) branchStarted(ctx context.Context, c Claim, d Delivery) (bool,
 }
 
 // raiseBranchStart raises the issue's mark to the pending task's generation
-// (Deps.MarkBranchStarted) where a turn of the task began and an acknowledged prompt of it carried
-// the command that starts the working copy at the branch, whichever of the two came second
-// (confirmCarrying, keepCarried): from then on the role has read the command. It runs in the
+// (Deps.MarkBranchStarted) where an acknowledged prompt of the task carried the command that starts
+// the working copy at the branch and a turn of the task ran that nothing can take back: from then
+// on the role has read the command. A confirmation a turn's start made is in doubt while the send
+// is unanswered, a prompt of the task waits on its result, or a restart's question stands behind
+// it (confirmationInDoubt, confirmingByQuestion): the turn may be another input's, Oh My Pi can
+// still answer the prompt busy, and that answer takes the confirmation back, so a mark raised on
+// it would stand with no role having read the command. So in practice the prompt's own clean
+// result raises it (promptResulted), and so does that result's confirmation of a task no turn was
+// matched to, before its claim write (confirmCarrying), since the turn ran whether or not the row
+// says so, and a turn's start that names the pending delivery with nothing outstanding; the
+// acknowledgement raises it where such a result or start came first (keepCarried). It runs in the
 // decision, under the claim-write bound (bounded), as the claim's own writes do. A failure fails
-// nothing, since the turn runs: it is logged with the store's words, and a later task of the
-// generation, which reads no mark, carries the command again, which moves nothing in a working
-// copy already at the branch (workspace.StartAtBranch). Nil writes no mark.
+// nothing: it is logged with the store's words, and a later task of the generation, which reads
+// no mark, carries the command again, which moves nothing in a working copy already at the branch
+// (workspace.StartAtBranch). Nil writes no mark.
 func (m *Machine) raiseBranchStart(ctx context.Context) {
 	p := m.claim.Pending
-	if m.deps.MarkBranchStarted == nil || p == nil || !p.StartAt.Carried || p.ConfirmedAt.IsZero() {
+	if m.deps.MarkBranchStarted == nil || p == nil || !p.StartAt.Carried || p.ConfirmedAt.IsZero() ||
+		m.confirmationInDoubt() || m.confirmingByQuestion {
 		return
 	}
 	c, d := m.current(), *p
 	writing, cancel := m.bounded(ctx)
 	defer cancel()
 	if err := m.deps.MarkBranchStarted(writing, c, d); err != nil {
-		m.log.Warn("supervise: the daemon's store did not take the issue's mark of its start at the branch when the turn began; a later task of the generation carries the start command again",
+		m.log.Warn("supervise: the daemon's store did not take the issue's mark of its start at the branch; a later task of the generation carries the start command again",
 			"delivery", d.ID, "issue", c.Issue, "generation", d.Generation, "branch", d.StartAt.Bookmark, "error", err)
 	}
 }
@@ -2696,11 +2728,11 @@ func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 		m.log.Info("supervise: a turn took the prompt that told the agent what its relaunch ended",
 			"delivery", p.ID, "cause", e.Cause, "ended", e.Generation)
 	}
+	m.raiseBranchStart(ctx)
 	method := m.pendingWriteMethod()
 	if err := m.saved(m.claimWriteFailed(method, m.putClaimAndPending(ctx))); err != nil {
 		return err
 	}
-	m.raiseBranchStart(ctx)
 	if m.deps.TaskConfirmed != nil {
 		m.deps.TaskConfirmed(m.current())
 	}
@@ -2807,7 +2839,9 @@ func (m *Machine) turnAnswers() (news []byte, basis turnBasis) {
 // wherever the confirmation stands in memory, its write landed or owed; a write the rule refuses
 // builds the machine again over the row, which holds no confirmation.
 func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
+	m.confirmingByQuestion = true
 	err := m.confirmCarrying(ctx, news)
+	m.confirmingByQuestion = false
 	if m.refusal == nil {
 		m.doubtConfirmation(m.claim.Pending.ID, doubtEventQuestion)
 	}
@@ -2849,12 +2883,8 @@ func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
 // that leaves the work owed (providerErrored). The send's outcome and the prompt's result say which
 // turn it was, as they do for a prompt acknowledged first.
 //
-// A daemon suspension ends the claim's phase, so a task queued for a phase is the finished phase's
-// and goes with it; the next resume is handed its new phase's task, never that one. A released
-// claim's is different — the daemon released an idle pod, not the phase, and the role's next wake
-// resumes this session in that phase with the task it kept. SuspendSource.RetiresPhaseTask is the
-// one statement of which sources end the phase. A task of no phase is likewise not the workflow's
-// to end.
+// A suspension retires a task queued for a phase; the next resume is handed its new task.
+// A task of no phase is not the workflow's to end.
 //
 // A third thing holds the same way, and a death that fails the claim reaches it too: a suspended
 // or failed claim holds no unconfirmed task of a production check look that ended. RetireLookTask
@@ -2931,7 +2961,9 @@ func (m *Machine) sendUnproven() bool {
 // stays outstanding, since its turn at the pin is still the session's next. Whatever stays
 // outstanding is what the take-back reads (takeBackPending).
 func (m *Machine) promptFailed(ctx context.Context, o runtime.Outcome, read bool) error {
-	if err := m.takeBackPending(ctx, read); err != nil {
+	err := m.takeBackPending(ctx, read)
+	m.disownTurn()
+	if err != nil {
 		return err
 	}
 	return m.chargePrompt(ctx, o)

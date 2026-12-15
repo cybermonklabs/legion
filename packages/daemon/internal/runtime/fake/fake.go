@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var (
@@ -56,8 +57,6 @@ type Call struct {
 	PodUID string
 	// Token is WorkspaceWork's claim.
 	Token claim.Token
-	// AllHeads is the scope requested of the pod's launcher.
-	AllHeads bool
 	// MergedHeads are the merged heads WorkspaceWork's and PodWorkspaceWork's read was sent, which
 	// the read leaves out with their ancestors: what the daemon read from the issue's record.
 	MergedHeads []string
@@ -134,6 +133,7 @@ type Runtime struct {
 	keptVolumes  map[string]time.Time
 	sessions     map[claim.Token]string
 	work         map[string]runtime.WorkspaceWork
+	saved        map[string][]shimwire.SavedRef
 	holdReplace  func()
 	replaceNoPod bool
 	holdIssue    func()
@@ -195,6 +195,7 @@ func NewRuntime() *Runtime {
 		keptVolumes: map[string]time.Time{},
 		sessions:    map[claim.Token]string{},
 		work:        map[string]runtime.WorkspaceWork{},
+		saved:       map[string][]shimwire.SavedRef{},
 		replaced:    map[string]string{},
 		// suspendedOver, took and roundTook start empty: no replacement has landed on any pod.
 		suspendedOver: map[string]bool{},
@@ -434,11 +435,11 @@ func (r *Runtime) reading() {
 // holds at the call (ScriptIssuePod, followed through the replacements the fake made), as the
 // Sandbox runtime names the pod its launcher read, error or not. An issue no ScriptIssuePod named
 // names no pod.
-func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.reading()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue, AllHeads: allHeads, MergedHeads: slices.Clone(mergedHeads)})
+	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue, MergedHeads: slices.Clone(mergedHeads)})
 	pod := ""
 	if scripted, ok := r.issuePods[issue]; ok && scripted != "" {
 		if now, live := r.podNow(scripted); live {
@@ -458,6 +459,39 @@ func (r *Runtime) workspaceWork(issue string) (runtime.WorkspaceWork, error) {
 	work := r.work[issue]
 	work.Commits = append([]string(nil), work.Commits...)
 	return work, nil
+}
+
+// ScriptSavedWork makes every later SaveWorkspaceWork of issue answer copies, the refs a role's
+// shim pushed. An issue no call named saves nothing, as a workspace with nothing unsaved does.
+func (r *Runtime) ScriptSavedWork(issue string, copies []shimwire.SavedRef) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.saved[issue] = slices.Clone(copies)
+}
+
+// FailSaveWorkspaceWork makes every later SaveWorkspaceWork of issue return err, as the Sandbox
+// runtime answers a save the shim refused or could not be asked. nil clears it.
+func (r *Runtime) FailSaveWorkspaceWork(issue string, err error) {
+	r.fail("SaveWorkspaceWork:"+issue, err)
+}
+
+// SaveWorkspaceWork records its call, the claim it saves through and the merged heads it was sent
+// among it, and answers what FailSaveWorkspaceWork set for the issue, else what ScriptSavedWork set,
+// naming the pod the issue's Sandbox holds at the call as PodWorkspaceWork does.
+func (r *Runtime) SaveWorkspaceWork(_ context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.SavedWork, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, Call{Method: "SaveWorkspaceWork", Issue: issue, Token: token, MergedHeads: slices.Clone(mergedHeads)})
+	if err := r.failures["SaveWorkspaceWork:"+issue]; err != nil {
+		return runtime.SavedWork{}, err
+	}
+	saved := runtime.SavedWork{Copies: slices.Clone(r.saved[issue])}
+	if scripted, ok := r.issuePods[issue]; ok && scripted != "" {
+		if now, live := r.podNow(scripted); live {
+			saved.PodUID = now
+		}
+	}
+	return saved, nil
 }
 
 // HoldResume makes every later Resume run hold before it answers, which is where the Sandbox

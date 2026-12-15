@@ -223,10 +223,8 @@ type upgradeShape struct {
 //     matches neither statement, so the claim stands at given_entry 0 under a row at entry 1 and
 //     the sweep sends that entry's work. Its completion is accepted besides, where the release
 //     before this one refused it for an assignment it was never given.
-//  4. A claim the idle release suspended (supervise.SuspendedByReleased) that was never given its
-//     entry is behind like any other: no wake is armed for work it was never given, so the sweep
-//     sends that entry's work, and the start it writes is the one the outbox resumes the released
-//     pod with (the StateSuspended arm of the outbox's start).
+//  4. A claim the daemon suspended that was never given its entry is behind like any other:
+//     the sweep sends that entry's work, and its start resumes the suspended claim.
 //  5. A role the daemon holds no claim row of was given nothing at all, and is sent that entry's
 //     work.
 //  6. A role whose start row was still owed at the upgrade — a supervise start marked needsSlot,
@@ -310,8 +308,8 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 			wantGiven: 1},
 		{key: "UPGRADE-803", title: "the claim never given it", assignment: "a-803-entered-again",
 			claimed: true, serving: "a-803-handed-out", state: supervise.StateReady, session: "ses-803", wantResume: true},
-		{key: "UPGRADE-805", title: "the claim an idle release suspended", assignment: "a-805",
-			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased, session: "ses-805", wantResume: true},
+		{key: "UPGRADE-805", title: "the claim the daemon suspended", assignment: "a-805",
+			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon, session: "ses-805", wantResume: true},
 		{key: "UPGRADE-806", title: "the role with no claim row", assignment: "a-806", wantResume: true},
 		{key: "UPGRADE-807", title: "the role whose start was still owed", assignment: "a-807",
 			claimed: true, state: supervise.StateReady, session: "ses-807",
@@ -604,11 +602,10 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 		t.Fatalf("sweeps applied = %d, want the %d the ticker applied: a later sweep must be read as writing nothing more, and one owed nothing takes no fact", n, sweeps)
 	}
 
-	// The idle release's suspension, read back as the rule that decides it reads it: it is resumed
-	// by the start the sweep wrote (the StateSuspended arm of the outbox's start case).
+	// The daemon's suspension is resumed by the start the sweep wrote.
 	held := claimsByToken(t, st)
-	if c := held[tokens["UPGRADE-805"]]; !c.Released() {
-		t.Fatalf("the claim of UPGRADE-805 = state %q suspended by %q, want the idle release's suspension: the start the sweep wrote resumes its pod",
+	if c := held[tokens["UPGRADE-805"]]; c.SuspendedBy != supervise.SuspendedByDaemon || !c.RuleMayResume() {
+		t.Fatalf("the claim of UPGRADE-805 = state %q suspended by %q, want the daemon's suspension: the start the sweep wrote resumes it",
 			c.State, c.SuspendedBy)
 	}
 

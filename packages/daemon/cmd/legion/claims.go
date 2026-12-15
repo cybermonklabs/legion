@@ -336,10 +336,7 @@ func issuesOrNone(name string, issues []string) string {
 // call its record holds open (openCallWord), and last the sentence its latest launch try was
 // refused with because the shared public leak check could not be installed in its pod, quoted so
 // the line stays one line per claim (`-` for a claim no leak check refused). This listing is
-// where the controller's cause is read, since its claim is on no claim view of the state. A
-// claim whose idle pod the daemon released prints `suspended:released` for its state
-// (claimStateWord): it is not a suspension anyone is waiting to lift — its next delivery resumes
-// its agent in a pod of its own — so an operator reading the list must not read it as one.
+// where the controller's cause is read, since its claim is on no claim view of the state.
 func writeClaimLine(w io.Writer, c api.OperatorClaim) {
 	fmt.Fprintf(w, "%s %s %s %s %s %d %d %s %s %s %s\n", c.Token, c.Role, c.Issue, claimStateWord(c), orNone(claimCauseWord(c)),
 		c.Generation, c.PluginContract,
@@ -374,13 +371,8 @@ func openCallWord(step *api.StepView) string {
 	return fmt.Sprintf("%s %s since %s", step.Tool, step.CallID, step.StartedAt.UTC().Format(time.RFC3339))
 }
 
-// claimStateWord is the claim's state as the line prints it: `suspended:released` for a claim whose
-// agent the idle release suspended, and the state itself for every other claim, whose suspendedBy
-// the operator reads with --json.
+// claimStateWord is the claim's state as the line prints it.
 func claimStateWord(c api.OperatorClaim) string {
-	if c.State == string(supervise.StateSuspended) && supervise.SuspendSource(c.SuspendedBy) == supervise.SuspendedByReleased {
-		return c.State + ":" + c.SuspendedBy
-	}
 	return c.State
 }
 

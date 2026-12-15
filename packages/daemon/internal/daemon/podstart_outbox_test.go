@@ -17,14 +17,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // podStopBound is how much real time a stop of a claim waiting at its pod's gate may take, from
@@ -224,26 +222,6 @@ func testerSuspendRow(t *testing.T, _ *podStopRig) record.OutboxRow {
 		Generation: 1, Reason: "the tree was parked"}, time.Now())
 }
 
-// testerReleaseRow is the tester's role stop of the idle release of the pod, marked with its rows
-// as the idle tick marks it (idleReleaseRows): the tester's role stop is its boundary.
-func testerReleaseRow(t *testing.T, r *podStopRig) record.OutboxRow {
-	t.Helper()
-	marked, err := r.st.ReleaseIdleIssue(context.Background(), "legion", pauseIssue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{
-			{Token: mustClaimToken(t, pauseIssue, claim.RoleTester), Role: claim.RoleTester},
-		}}, time.Now())
-	}, nil)
-	if err != nil || !marked {
-		t.Fatalf("mark the release of %s = %t, %v", pauseIssue, marked, err)
-	}
-	row := record.OutboxRow{Kind: record.OutboxKindSupervise}
-	if err := r.pool.QueryRow(context.Background(), `select id, issue, payload from outbox where kind = 'supervise'
-		and payload->>'op' = 'release'`).Scan(&row.ID, &row.Issue, &row.Payload); err != nil {
-		t.Fatalf("read the release's role stop: %v", err)
-	}
-	return row
-}
-
 // testerPauseStopRow is pause's stop row of the tester, as the pause service writes it.
 func testerPauseStopRow(t *testing.T, pause int64) record.OutboxRow {
 	return mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue, Role: claim.RoleTester,
@@ -274,7 +252,6 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		by    supervise.SuspendSource
 	}{
 		{name: "the outbox's suspend row", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon, row: testerSuspendRow},
-		{name: "the outbox's release row", state: supervise.StateSuspended, by: supervise.SuspendedByReleased, row: testerReleaseRow},
 		{name: "the outbox's issue_close row", state: supervise.StateRetired,
 			row: func(t *testing.T, _ *podStopRig) record.OutboxRow {
 				return mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "issue_close", Tree: pauseIssue, Role: claim.RoleTester,
@@ -317,7 +294,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		if err := runsPromptly(t, runner, "the pause's stop", testerPauseStopRow(t, held.ID)); err != nil {
 			t.Fatalf("the pause's stop: %v", err)
 		}
-		pair.wantStopped(t, rt, logs, supervise.StateSuspended, supervise.SuspendedByReleased)
+		pair.wantStopped(t, rt, logs, supervise.StateSuspended, supervise.SuspendedByDaemon)
 		if got := p.stops(held.ID, claim.RoleTester); len(got) != 1 || got[0] != (pauseStopRecord{end: store.PauseStopStopped, owed: true}) {
 			t.Fatalf("the tester's stops = %+v, want one stopped and owed the launch it waited for", got)
 		}

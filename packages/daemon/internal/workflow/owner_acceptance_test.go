@@ -31,7 +31,6 @@ func owedIdleSince() time.Time { return stepClock.Add(-time.Hour) }
 func engineAt(now time.Time) *Engine {
 	engine := stepEngine(nil)
 	engine.cfg.Clock = func() time.Time { return now }
-	engine.cfg.WorkerSilence = owedBound
 	return engine
 }
 

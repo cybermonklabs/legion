@@ -40,13 +40,13 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	}
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Accepting)
 
-	r.releaseIdlePod(implementer)
+	r.suspendIdleWorker(implementer)
 
 	if into := r.signOff(r.key); into != phase.Merging {
 		t.Fatalf("the owner's sign-off of %s moved it into %s, want merging", r.key, into)
 	}
 
-	// The merger takes its phase task while the implementer waits for ready after release.
+	// The merger takes its phase task while the implementer waits for ready after its suspension.
 	// Reattach the implementer only then, so the retro runs beside the merger's turn.
 	merger := r.worker(claim.RoleMerger)
 	takeText(merger)

@@ -268,7 +268,7 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 		want []string
 	}{
 		{
-			name: "an idle release of an idle claim",
+			name: "the workflow's suspension of an idle claim",
 			end: func(t *testing.T, h *harness, _ *[]string) {
 				h.reach(StateIdle)
 				loc := h.locator()
@@ -282,10 +282,10 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 					}
 					record(s)
 				}
-				h.must(RequestSuspend{Claim: h.token, Reason: "the idle pod was released", By: SuspendedByReleased})
+				h.must(RequestSuspend{Claim: h.token, Reason: "the issue left the workflow", By: SuspendedByDaemon})
 				h.wantState(StateSuspended)
-				if by := h.claim().SuspendedBy; by != SuspendedByReleased {
-					t.Fatalf("the claim is suspended by %q, want %q", by, SuspendedByReleased)
+				if by := h.claim().SuspendedBy; by != SuspendedByDaemon {
+					t.Fatalf("the claim is suspended by %q, want %q", by, SuspendedByDaemon)
 				}
 				if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
 					t.Fatalf("the runtime was asked to stop %+v, want the claim's process %+v", suspend.Locator, loc)
@@ -315,10 +315,10 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 			want: []string{session},
 		},
 		{
-			name: "an idle release of a working claim, at its turn's end",
+			name: "a daemon's suspension of a working claim, at its turn's end",
 			end: func(t *testing.T, h *harness, stopped *[]string) {
 				h.reach(StateWorking)
-				held(t, h, SuspendedByReleased)
+				held(t, h, SuspendedByDaemon)
 				if len(*stopped) != 0 {
 					t.Fatalf("the clean stop was recorded (%v) while the suspension waits for the turn, want none yet: the process still runs", *stopped)
 				}
@@ -360,10 +360,10 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 			want: []string{session},
 		},
 		{
-			name: "a death while an idle release is held",
+			name: "a death while a daemon's suspension is held",
 			end: func(t *testing.T, h *harness, _ *[]string) {
 				h.reach(StateWorking)
-				held(t, h, SuspendedByReleased)
+				held(t, h, SuspendedByDaemon)
 				h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 				h.must(StreamClosed{Claim: h.token})
 				h.wantState(StateSuspended)
@@ -374,12 +374,12 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 			name: "a suspension of a claim already suspended",
 			end: func(t *testing.T, h *harness, stopped *[]string) {
 				h.reach(StateIdle)
-				h.must(RequestSuspend{Claim: h.token, Reason: "the idle pod was released", By: SuspendedByReleased})
+				h.must(RequestSuspend{Claim: h.token, Reason: "the issue left the workflow", By: SuspendedByDaemon})
 				h.wantState(StateSuspended)
 				if !slices.Equal(*stopped, []string{session}) {
-					t.Fatalf("the release recorded clean stops %v, want %v", *stopped, []string{session})
+					t.Fatalf("the first suspension recorded clean stops %v, want %v", *stopped, []string{session})
 				}
-				// The release's own stop is the row before; this row is the suspension after it.
+				// The first suspension's own stop is the row before; this row is the suspension after it.
 				*stopped = nil
 				h.must(RequestSuspend{Claim: h.token, Reason: "the daemon suspends it", By: SuspendedByDaemon})
 				if by := h.claim().SuspendedBy; by != SuspendedByDaemon {
@@ -388,13 +388,13 @@ func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 			},
 		},
 		{
-			name: "an idle release of an idle claim whose stop the runtime refuses",
+			name: "a daemon's suspension of an idle claim whose stop the runtime refuses",
 			end: func(t *testing.T, h *harness, _ *[]string) {
 				h.reach(StateIdle)
 				loc := h.locator()
 				h.rt.FailSuspend(refused)
-				if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the idle pod was released", By: SuspendedByReleased}); !errors.Is(err, refused) {
-					t.Fatalf("the release whose stop the runtime refused = %v, want that refusal", err)
+				if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the issue left the workflow", By: SuspendedByDaemon}); !errors.Is(err, refused) {
+					t.Fatalf("the suspension whose stop the runtime refused = %v, want that refusal", err)
 				}
 				h.wantState(StateIdle)
 				if c := h.claim(); c.Locator == nil || *c.Locator != loc {

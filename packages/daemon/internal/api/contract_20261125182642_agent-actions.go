@@ -160,8 +160,8 @@ var agentActionStates = valuesFrom(agentActionsContract,
 // suspension-removed entry took both sources, and a reader of every contract since this one
 // admits them.
 var suspendSources = valuesFrom(agentActionsContract,
-	supervise.SuspendedByUnknown, "operator", "controller",
-	supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByReleased)
+	supervise.SuspendedByUnknown, supervise.SuspendSource("operator"), supervise.SuspendSource("controller"),
+	supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendSource("released"))
 
 const AnswerAgentAction AnswerID = "agent-action"
 

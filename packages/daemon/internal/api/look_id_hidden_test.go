@@ -164,7 +164,6 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 		Record:            record.NewStore(),
 		Releaser:          h.runtime,
 		Trees:             h.store,
-		ReleaseRecords:    h.store,
 		ClaimActivity:     h.store,
 		Handlers:          []intake.Handler{engine},
 		Dispatch:          h.handoffs,
@@ -391,22 +390,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 				})
 			},
 		},
-		"POST /legion/v1/claims/release-records": {
-			search: func(t *testing.T) {
-				rec := readOnlySent.h.request(http.MethodPost, "/legion/v1/claims/release-records", ReleaseRecordsRequest{
-					ClaimToken: readOnlySent.token, Secret: readOnlySent.secret, Since: readOnlySent.openedAt.Add(-time.Hour).Format(time.RFC3339),
-				}, nil)
-				if rec.Code != http.StatusOK {
-					t.Fatalf("claims/release-records = %d, want 200: %s", rec.Code, rec.Body)
-				}
-				assertBodyHidesLookID(t, "after send 200", rec)
-				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
-					return f.h.request(http.MethodPost, "/legion/v1/claims/release-records", ReleaseRecordsRequest{
-						ClaimToken: f.token, Secret: "wrong-secret", Since: f.openedAt.Format(time.RFC3339),
-					}, nil)
-				})
-			},
-		},
 		"POST /legion/v1/claims/wait": {
 			search: func(t *testing.T) {
 				// A declaration answers the wait on the claim's stored run with the id of the delivery
@@ -616,6 +599,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/claims/exit":                     {notRead: "records a claim's own exit report and answers 204 with no body"},
 		"POST /legion/v1/claims/turn-outcome":             {notRead: "records a turn-outcome report and returns only the claim's refused run and whether the report failed the claim"},
 		"POST /legion/v1/claims/activity":                 {notRead: "records a claim's background activity heartbeat and answers 204 with no body"},
+		"POST /legion/v1/claims/release-records":          {notRead: "removed route that always refuses with a static message"},
 		"POST /legion/v1/grants":                          {notRead: "mints a short-lived credential grant and returns only its grantId and expiry"},
 		"POST /legion/v1/controller/secret":               {notRead: "serves a controller startup secret from the daemon's secrets store, reading no claim or check"},
 		"POST /legion/v1/controller/notice":               {notRead: "serves a published controller notice, reading no claim or check"},

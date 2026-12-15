@@ -327,10 +327,10 @@ func TestARelaunchRecordsASuspension(t *testing.T) {
 		h.reportActivity("async-job")
 		released, at := h.generation(), h.clock.Now()
 
-		h.must(RequestSuspend{Claim: h.token, Reason: "the issue's pod is released", By: SuspendedByReleased})
+		h.must(RequestSuspend{Claim: h.token, Reason: "the issue left the workflow", By: SuspendedByDaemon})
 
 		h.wantState(StateSuspended)
-		cause := endSuspended(SuspendedByReleased)
+		cause := endSuspended(SuspendedByDaemon)
 		h.wantEnded(EndedWork{At: at, Cause: cause, Generation: released,
 			Background: true, Kinds: []string{"async-job"}, Reported: true})
 		h.wantEndedLine(cause)
@@ -796,7 +796,7 @@ func TestARelaunchRecordsNothingWhenNothingRan(t *testing.T) {
 		h.reach(StateIdle)
 		h.reportActivity()
 
-		h.must(RequestSuspend{Claim: h.token, Reason: "the issue's pod is released", By: SuspendedByReleased})
+		h.must(RequestSuspend{Claim: h.token, Reason: "the issue left the workflow", By: SuspendedByDaemon})
 
 		h.wantState(StateSuspended)
 		h.wantNoEnded()

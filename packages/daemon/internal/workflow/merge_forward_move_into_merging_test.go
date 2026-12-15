@@ -25,12 +25,12 @@ import (
 // mergerClaimAt records LEGION-208's merger claim at launch (claims.generation) in state, as the
 // claim store holds it, under the token the daemon addresses the merger by (addressRoles): the
 // issue's project token (wakeProjectToken), then the issue and the role (wakeToken). A suspended
-// claim is a released one (supervise.SuspendedByReleased), which a message wakes.
+// claim is the daemon's suspension (supervise.SuspendedByDaemon).
 func mergerClaimAt(t *testing.T, pool *pgxpool.Pool, launch uint64, state supervise.ClaimState) {
 	t.Helper()
 	var by supervise.SuspendSource
 	if state == supervise.StateSuspended {
-		by = supervise.SuspendedByReleased
+		by = supervise.SuspendedByDaemon
 	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
@@ -207,8 +207,8 @@ func TestAMergersAskWhoseRowEndedOutsideMergingIsToldOnceAtTheMoveBack(t *testin
 // The move into merging tells each launch of the merger the ask it owes once, with the launch the
 // claim store holds at the move. A launch whose ready came while no role owed the merge is told at
 // the move; a launch whose ready comes after the move finds the move's row queued and leaves the
-// ask to it, and so does a released merger, which the row wakes. A row still queued across the
-// move that then ends undelivered sends the ask to the launch at its end. A claim that failed or
+// ask to it. A row still queued across the move that then ends undelivered sends the ask to the
+// launch at its end. A claim that failed or
 // retired, and a merger the daemon holds no claim of, are told nothing at the move: the ready of
 // their next launch asks.
 func TestTheMoveIntoMergingTellsEachLaunchOfTheMergerOnce(t *testing.T) {

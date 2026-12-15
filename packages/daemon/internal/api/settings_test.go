@@ -87,6 +87,7 @@ var settingsEmitted = map[string]string{
 	"Config.NatsURLs":                                "nats_urls",
 	"Config.DispatchURL":                             "dispatch_url",
 	"Config.DispatchTokenBroker":                     "dispatch_token_broker (absent while false)",
+	"Config.StartPaused":                             "start_paused (absent while false)",
 	"Config.Projects":                                "projects",
 	"Config.Gates":                                   "gates",
 	"Config.GitHubApps":                              "github_apps",
@@ -128,9 +129,6 @@ var settingsEmitted = map[string]string{
 	"Kubernetes.TestPostgres":                        "runtime.kubernetes.test_postgres",
 	"Kubernetes.TestPostgresDisk":                    "runtime.kubernetes.test_postgres_disk (absent while the file sets none)",
 	"Kubernetes.RepositoryCache":                     "runtime.kubernetes.repository_cache",
-	"Kubernetes.IdleRelease":                         "runtime.kubernetes.idle_release",
-	"IdleReleaseConfig.IdleMinutes":                  "runtime.kubernetes.idle_release.idle_minutes",
-	"IdleReleaseConfig.BackstopMinutes":              "runtime.kubernetes.idle_release.backstop_minutes",
 	"Kubernetes.Sandbox":                             "runtime.kubernetes.sandbox",
 	"SandboxConfig.Type":                             "runtime.kubernetes.sandbox.type",
 	"SandboxConfig.CanaryIssues":                     "runtime.kubernetes.sandbox.canary_issues",
@@ -275,6 +273,7 @@ var settingsExcluded = map[string]string{
 	"Config.GitHubSessionRESTBudget":     "not shown: github_session_rest_budget reaches each role through its runtime-owned LEGION_GH_SESSION_REST_BUDGET, not the state API; no plugin reads this setting from GET /legion/v1/state",
 	"GitHubApps.OneAppForBothRoles":      "not shown: github_apps.one_app_for_both_roles, a test deployment's setting that only the daemon's boot reads (its logins read) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 	"Config.ControllerP0":                "not shown: controller_p0, which only the daemon's controller publication to Dispatch reads (publishProjectController) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
+	"Config.ControllerOnlyExchange":      "not shown: controller_only_exchange is read by the daemon's runtime configuration and its supervisor's pod-session registration (supervise.Deps.ControllerOnlyExchange); the controller reads its launch environment, not this API setting",
 	"Config.GitOrigin":                   "not shown: git_base_url and git_ca_file, the deployment's own git host and the path of its CA bundle, which every process takes from its launch environment and its clone's git config (workspace.GitBaseURLVariable, workspace.GitOriginCASecret), named by a route that authenticates nobody (GET /legion/v1/state) if shown; no pod or plugin reads them from that route",
 
 	// The cache's bucket and the account holding its grant, which no pod but a cache pod reads.
@@ -432,14 +431,11 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	kubernetesKeys := keysOf(t, runtimeKeys["kubernetes"])
 	assertKeys(t, "settings.runtime.kubernetes", kubernetesKeys, []string{
 		"namespace", "image", "storage_class", "issue_volume", "scheduling", "resources", "session_store",
-		"agent_secrets", "plugins", "setup", "test_postgres", "test_postgres_disk", "repository_cache", "idle_release",
+		"agent_secrets", "plugins", "setup", "test_postgres", "test_postgres_disk", "repository_cache",
 		"memory_guard", "volume_trim", "sandbox",
 	})
 	assertKeys(t, "settings.runtime.kubernetes.volume_trim", keysOf(t, kubernetesKeys["volume_trim"]), []string{
 		"enabled", "high_percent", "low_percent", "min_age_minutes", "interval_seconds",
-	})
-	assertKeys(t, "settings.runtime.kubernetes.idle_release", keysOf(t, kubernetesKeys["idle_release"]), []string{
-		"idle_minutes", "backstop_minutes",
 	})
 	memoryGuardKeys := keysOf(t, kubernetesKeys["memory_guard"])
 	assertKeys(t, "settings.runtime.kubernetes.memory_guard", memoryGuardKeys, []string{"issue_pods", "controller_pod"})
@@ -1344,6 +1340,32 @@ func TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn(t *testing.T) {
 			raw, present := keysOf(t, encoded)["dispatch_token_broker"]
 			if got := string(raw); present != (tc.want != "") || got != tc.want {
 				t.Fatalf("settings.dispatch_token_broker = %q (present %t), want %q", got, present, tc.want)
+			}
+		})
+	}
+}
+
+// start_paused reaches the settings as `true` where the file turns it on, so a reader of the
+// settings sees that the daemon opened its pause at boot, and is absent where it is off, so a
+// deployment that never set it reads byte for byte as before the key existed.
+func TestSettingsOfNamesStartPausedOnlyWhereItIsOn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		on   bool
+		want string
+	}{
+		"on":  {true, "true"},
+		"off": {false, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := settingsFixtureConfig(t)
+			cfg.StartPaused = tc.on
+			encoded, err := json.Marshal(SettingsOf(cfg))
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, present := keysOf(t, encoded)["start_paused"]
+			if got := string(raw); present != (tc.want != "") || got != tc.want {
+				t.Fatalf("settings.start_paused = %q (present %t), want %q", got, present, tc.want)
 			}
 		})
 	}

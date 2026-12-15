@@ -24,7 +24,7 @@ import (
 func TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, actor, status string }{
-		{name: "a person's backlog", status: "backlog"},
+		{name: "a person's icebox", status: "icebox"},
 		{name: "an outside session's in_progress", actor: "ses-outsider", status: "in_progress"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

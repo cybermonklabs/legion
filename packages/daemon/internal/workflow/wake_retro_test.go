@@ -20,7 +20,7 @@ import (
 // marked as that wake (record.SuperviseRequest.RetroWake), of the wake's kind, naming no phase and
 // no run, whose task names the topic the message was published to. Once no retro of the tree is
 // open the same message wakes nothing, as before (s19: TestAWakeDoesNothingOnceTheDaemonTookTheClaimOver
-// and TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow). A root a person moved to backlog, which
+// and TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow). A root a person moved to icebox, which
 // leaves the workflow and lingers as a close does but does not close, is woken the same way, and
 // the wake's task does not say that its tree closed.
 func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *testing.T) {
@@ -31,12 +31,12 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 		// a child closed before its first phase owes none, and its tree has no retro open.
 		started bool
 		// rootTo is the status a person moves the root to once the child closed: done, which closes
-		// the tree, or backlog, which stops it with no close.
+		// the tree, or icebox, which stops it with no close.
 		rootTo string
 	}{
 		{name: "a retro after a close of the tree is open", started: true, rootTo: "done"},
 		{name: "no retro of the tree is open", rootTo: "done"},
-		{name: "a retro after a close of the tree is open, the root moved to backlog and not closed", started: true, rootTo: "backlog"},
+		{name: "a retro after a close of the tree is open, the root moved to icebox and not closed", started: true, rootTo: "icebox"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -171,17 +170,10 @@ func TestARetiredKeyedClaimsCompletionAndOwedReadTheStepEntry(t *testing.T) {
 		role  claim.Role
 		entry int64
 	}{{claim.RoleTester, 4}, {claim.RoleReviewer, 2}} {
-		idle := pods.IdleClaim{Role: tc.role}
-		idle.ReadServing(c, position.issue.Generation, position.phase)
-		if idle.ServingGeneration != 1 || idle.ServingEntry != tc.entry {
-			t.Errorf("the %s's idle/backstop read serves run %d entry %d, want run 1 entry %d",
-				tc.role, idle.ServingGeneration, idle.ServingEntry, tc.entry)
+		generation, entry := c.ServingAt(position.issue.Generation, position.phase, tc.role)
+		if generation != 1 || entry != tc.entry {
+			t.Errorf("the %s's serving read gives run %d entry %d, want run 1 entry %d",
+				tc.role, generation, entry, tc.entry)
 		}
-	}
-	idle := pods.IdleClaim{Role: c.Role, WorkTask: run.Ref.Task().String(), WorkRole: run.Role}
-	idle.ReadServing(c, position.issue.Generation, position.phase)
-	if idle.ServingGeneration != 1 || idle.ServingEntry != 2 {
-		t.Errorf("the tester claim's reviewer idle/backstop read serves generation %d entry %d, want generation 1 entry 2",
-			idle.ServingGeneration, idle.ServingEntry)
 	}
 }

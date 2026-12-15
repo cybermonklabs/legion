@@ -2094,14 +2094,8 @@ type IssueWorkspaceCheck struct {
 	Launcher   bool         `json:"launcher,omitempty"`
 	Close      bool         `json:"close,omitempty"`
 	PodUID     string       `json:"podUid,omitempty"`
-	// AllHeads, on a launcher's row of the release of a pod a pause holds (pods.IdleView.PauseHeld,
-	// internal/daemon's unownedReleaseRows), asks the launcher for its all-heads read
-	// (workspace.ReadAllWork) rather than the ordinary one, and takes the read as made only where
-	// the launcher's reply affirms that scope (shimwire.WorkspaceWorkResult.AllHeads): a launcher
-	// that cannot make it keeps the pod and its hold. A release before this field refuses a row
-	// that carries it (DisallowUnknownFields), so a rollback waits for such rows to run
-	// (docs/kubernetes.md, "Rolling back the release that reads every head of a held pod").
-	AllHeads bool `json:"allHeads,omitempty"`
+	// Save asks a live role's shim to push each working copy's unsaved work before backlog.
+	Save bool `json:"save,omitempty"`
 }
 
 // LeftPodClose is whether the check is the first act of a left pod's close (CloseRoles, or Close
@@ -4089,8 +4083,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("issue suspension requires its tree and both workflow generations")
 		}
 	case IssueWorkspaceCheck:
-		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 || (value.Role == "") != value.Launcher {
-			return fmt.Errorf("a release's workspace check requires its tree, both workflow generations and the role whose shim reads the workspace, and names no role where the pod's launcher reads it")
+		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 || (value.Role == "") != (value.Launcher || value.Save) {
+			return fmt.Errorf("a release's workspace check requires its tree, both workflow generations and the role whose shim reads the workspace, and names no role where the pod's launcher reads it or where it is a backlog's save")
+		}
+		if value.Save && (value.Launcher || value.LeftPodClose()) {
+			return fmt.Errorf("a backlog's save is read by a live role's shim alone, and is no release's or close's check")
 		}
 		if value.Launcher && len(value.CloseRoles) > 0 {
 			return fmt.Errorf("a workspace check the pod's launcher reads stops no role, so it names no close roles")
@@ -4967,7 +4964,12 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
 	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
+	BacklogSaveFailedNotice,
 }
+
+// BacklogSaveFailedNotice tells the owner of an issue a move to backlog paused that its work could
+// not be saved to origin, so its pod and its slot stay (workflow's backlogSaveFailed).
+const BacklogSaveFailedNotice NoticeKind = "backlog-save-failed"
 
 // PRMergedIntoBaseNotice is the architect's notice of a merge into a non-default branch
 // recorded as the head of another issue's pull request in the same project and repository

@@ -41,7 +41,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -204,24 +203,13 @@ type workflowRuntime struct {
 	// each moment it delivers and at no other, in place of both its timers. nil, in production, is
 	// the timers.
 	controllerTicks <-chan time.Time
-	// idlePeriod is how long an issue pod must have had no turn in progress and no turn due
-	// before the daemon releases it (runtime.kubernetes.idle_release.idle_minutes); zero turns
-	// release off, as `idle_minutes: 0` and every runtime but Kubernetes do. idleStore is the
-	// daemon's store, which holds the idle view and the release's mark, and idleRuntime the
-	// runtime the pass asks about the pod itself — its image, its Sandbox (issuePods); both nil
-	// when release is off. idleTick is the tick's period, zero being idleTickInterval; a test
-	// shortens it.
-	idlePeriod  time.Duration
+	// idleStore is the daemon's store, which holds the pod pass's view and its release's mark, and
+	// idleRuntime the runtime the pass asks about the pod itself, its Sandbox (issuePods); both nil
+	// on a runtime that runs no pod per issue, where the pass does not run (attachPodPass).
+	// idleTick is the pass's period, zero being idleTickInterval; a test shortens it.
 	idleStore   *store.Store
 	idleRuntime issuePods
 	idleTick    time.Duration
-	// idleRepositoryDrifted is whether the issue's pod was built from a repository its record no
-	// longer holds (supervision.podRepositoryDrifted), the idle rule's repository hold. It is a
-	// function and not the runtime for the reason plan.recordedRepository is one: the
-	// answer is a reading of the runtime against the workflow's own record, and the pass wants
-	// the reading. Nil where release is off and in a test that builds the runtime by hand, which
-	// reads as no drift.
-	idleRepositoryDrifted func(ctx context.Context, issue string) bool
 	// now is the daemon's one clock (overrides.clock, the machines' clock, the wall clock in
 	// production), which the engine stamps its deadlines with (workflow.Config.Clock) and the
 	// idle, wake and stuck passes read their now from, so a test clock moves all of them
@@ -1642,7 +1630,7 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{
 		Project: cfg.Project, Steps: cfg.Gates.Steps(), ReviewRoundCap: cfg.ReviewRoundCap,
-		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
+		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound,
 		ProductionCheckRole: project.ProductionCheck,
 		DefaultSteps:        project.RunsByDefault(),
 		Deployment:          cfg.Deployment(),
@@ -2957,7 +2945,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		// daemon's machines within one sweep.
 		w.outbox.refreshPause = w.pauses.service.Refresh
 	}
-	w.attachIdleRelease(supervision)
+	w.attachPodPass(supervision)
 	w.workspaceHeld = workspaceHeldBy(supervision.supervisor.deps.Runtime, w.stateDir)
 }
 
@@ -3029,50 +3017,15 @@ func workspaceDir(stateDir string, repo ghrepo.Repository, issue string) (string
 	return location.Dir, err
 }
 
-// idleRelease is the deployment's idle release, and whether the deployment releases pods at all:
-// `runtime: kubernetes` with a non-zero idle_minutes. The idle tick (attachIdleRelease) and the
-// backstop a pause's stop arms (releaseBackstop) both read it.
-func idleRelease(cfg config.Config) (config.IdleReleaseConfig, bool) {
-	k := cfg.Runtime.Kubernetes
-	if cfg.Runtime.Name != "kubernetes" || k == nil || !k.IdleRelease.Releases() {
-		return config.IdleReleaseConfig{}, false
-	}
-	return k.IdleRelease, true
-}
-
-// attachIdleRelease wires the idle tick, and leaves it off unless the deployment releases pods
-// (idleRelease), over a runtime that can say whether an issue's pod runs the image the
-// configuration names and whether it still holds the issue's Sandbox (issuePods).
-//
-// The repository reading the rule's repository hold rests on is supervision's
-// (podRepositoryDrifted), which reads the pod through the runtime and the record through the
-// plan's own reader (plan.recordedRepository), set before supervision was built, so the hold is
-// never left reading an issue whose record nothing can answer for.
-//
-// The idle view's record half — what the record holds of each claim's role, which the reminder
-// hold asks of a claim that works the open phase (record.PhaseOwed) — is the workflow's record
-// read in the view's own transaction (record.FillIdleClaims), handed to the store here since the
-// store cannot import record (store.IdleRecords). The issue it reads is the one the view read,
-// with its running steps (record.IssueStanding of its pods.StepStanding), so no read is added.
-func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
-	release, ok := idleRelease(supervision.cfg)
-	if !ok {
-		return
-	}
+// attachPodPass wires the pod pass (tickIdle) over a runtime that runs a pod per issue and can say
+// whether it still holds the issue's Sandbox (issuePods). On any other runtime there is no pod to
+// release or close, and the pass stays off.
+func (w *workflowRuntime) attachPodPass(supervision *supervision) {
 	podRuntime, ok := supervision.supervisor.deps.Runtime.(issuePods)
 	if !ok {
-		w.log.Warn("idle release: the runtime reads no issue pod, so no pod is released")
 		return
 	}
-	w.idlePeriod, w.idleStore, w.idleRuntime = release.Idle(), supervision.supervisor.store, podRuntime
-	w.idleStore.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
-		return record.FillIdleClaims(ctx, w.records, tx, issue, generation, standing, claims)
-	})
-	w.idleRepositoryDrifted = supervision.podRepositoryDrifted
-	w.outbox.backstop = releaseBackstop(supervision.cfg)
-	// The idle rule for a pod with no live claim runs, so it ends a start's wait for a pod built
-	// before the start's role (outbox.idleReleases).
-	w.outbox.idleReleases = true
+	w.idleStore, w.idleRuntime = supervision.supervisor.store, podRuntime
 }
 
 // replayTerminal applies the ready or failure fact of every stored claim in either state that no
@@ -3223,24 +3176,6 @@ func (w *workflowRuntime) repairOwnersAcceptances(ctx context.Context, bootID in
 	return nil
 }
 
-// repairCutoverMergers applies the boot's one-time repair of the mergers the `awaiting_merge`
-// cutover left stopped (intake.CutoverMergerRepair, workflow's cutoverMergerRepair), under the
-// one event id the project keeps for it, so processed_events records that it ran and a later
-// boot's apply is a duplicate that repairs nothing. run applies
-// it after the listing's reconcile and the roots' catch-up and before the consumers start, so no
-// wake of the boot comes before it. A duplicate runs no handler, and the boot still writes its one
-// record of the repair, so this logs it: the repair owed a start to no merger.
-func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
-	result, err := intake.ApplyFact(ctx, w.pool, "daemon", "cutover-merger-repair:"+w.dispatchProject, intake.CutoverMergerRepair{}, w.handlers...)
-	if err != nil {
-		return fmt.Errorf("apply the cutover merger repair of %s: %w", w.dispatchProject, err)
-	}
-	if result.Duplicate {
-		w.log.Info("cutover merger repair: owed a start to 0 mergers; the repair ran at an earlier boot", "count", 0, "issues", []string{})
-	}
-	return nil
-}
-
 // openUncountedRuns gives each run no start of this release counted, which an issue of the
 // project stands in at the boot, an open row in step_starts (workflow's OpenUncountedRuns), in one
 // transaction of its own under the lock every fact applies under. run runs it before the listing's
@@ -3350,11 +3285,8 @@ func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState
 }
 
 // claimDurableState is the daemon's one durable-state callback, because a supervisor keeps one
-// (supervisor.OnDurableState): a claim's ready and its failure are workflow facts (terminal), and
-// the same transitions measure a released pod's resume — its replacement pod is up at the first
-// ready, and the woken role took its work at the first turn (podResume).
+// (supervisor.OnDurableState): a claim's ready and its failure are workflow facts (terminal).
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
-	w.podResume(c, state)
 	if state == supervise.StateReady || state == supervise.StateFailed {
 		w.terminal(c, state)
 	}
@@ -3542,10 +3474,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		w.tickIdle(store.ForConcurrentWorker(running))
-		return nil
-	})
-	group.Go(func() error {
-		w.tickWakes(store.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
@@ -4004,11 +3932,11 @@ func (w *workflowRuntime) sessionStoreFault(c supervise.Claim, detail string) {
 		intake.SessionStoreFault{Issue: c.Issue, Role: c.Role, Detail: detail}, "apply a session store fault", false)
 }
 
-// branchStarted reads whether the issue's mark that a task of its generation was sent carrying the
-// start of the working copy at its branch stands at d's generation (supervise's Deps.BranchStarted,
-// record.Issue.BranchStartedGeneration): the send of a task of a next change written before that
-// send reads it, and carries no start where it stands, since another task of the generation
-// carried it and a worker may have worked in the working copy since. It reads in its own
+// branchStarted reads whether the issue's mark that a turn began of a task of its generation whose
+// acknowledged prompt carried the start of the working copy at its branch stands at d's generation
+// (supervise's Deps.BranchStarted, record.Issue.BranchStartedGeneration): the send of a task of a
+// next change written before that turn reads it, and carries no start where it stands, since
+// another role read the start and may have worked in the working copy since. It reads in its own
 // transaction under ctx, the machine's claim-write bound.
 // A claim of the controller, which works no checkout, and one of no issue read no mark and answer
 // false; so does an issue with no record.

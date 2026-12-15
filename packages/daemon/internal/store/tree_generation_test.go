@@ -154,8 +154,8 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 	// The member's idle release as ReleaseIdleIssue marks it, its rows 5 to 10, and the claim its
 	// stops suspended.
 	if _, err := st.Pool().Exec(ctx, `insert into issue_releases
-		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
-		values ('acme', $1, 1, 5, 6, 10, 0, 'architect', '{}', now())`, runMember); err != nil {
+		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, marked_at)
+		values ('acme', $1, 1, 5, 6, 10, 0, 'architect', now())`, runMember); err != nil {
 		t.Fatalf("mark the release of %s: %v", runMember, err)
 	}
 	putRunClaim(t, st, runMember, supervise.SuspendedByDaemon)

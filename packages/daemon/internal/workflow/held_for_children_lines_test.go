@@ -207,7 +207,7 @@ const heldChildParent = "LEGION-209"
 // its review passes while LEGION-210 is in the workflow beneath it, so the pass holds it from
 // merging on the line of the retro beside the merge, and from retro where oldLine marks its run as
 // one whose row of run_retros holds retro_beside_merge false. It is where the writes of a held
-// parent that is a child run: a person's todo, which re-enters it, and a person's backlog or done,
+// parent that is a child run: a person's todo, which re-enters it, and a person's icebox or done,
 // which is its leave.
 func heldChildOn(t *testing.T, oldLine bool) *retroRig {
 	t.Helper()
@@ -729,7 +729,7 @@ func heldParentReaders() []heldParentReader {
 				return fmt.Sprintf("stopped step %q, plan holds %t, stop refused %v", role, planHold(s), stopRefusal(s)), err
 			})
 		}},
-		{"record/store.go PutIssue's observed_step_role: the role of the step the held parent stands at, as a write of it as it stands records it (WriteIssue)", func(t *testing.T, h heldParent) any {
+		{"record/store.go PutStanding's observed_step_role: the role of the step the held parent stands at, as a write of it as it stands records it (WriteIssue)", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
 				if err := h.r.engine.WriteIssue(ctx, tx, issue); err != nil {
 					return nil, err
@@ -969,9 +969,9 @@ func heldParentReaders() []heldParentReader {
 		{"workflow dispatchIssue and releaseHeldRoot: a person's todo on the held root", func(t *testing.T, h heldParent) any {
 			return h.r.written(t, key, h.r.applying(h.r.moved(t, key, "todo", "")))
 		}},
-		{"workflow dispatchIssue, leave and beginLinger: a person's backlog and done on the held root", func(t *testing.T, h heldParent) any {
+		{"workflow dispatchIssue, leave and beginLinger: a person's icebox and done on the held root", func(t *testing.T, h heldParent) any {
 			var answers []string
-			for _, status := range []string{"backlog", "done"} {
+			for _, status := range []string{"icebox", "done"} {
 				answers = append(answers, status+": "+h.r.written(t, key, h.r.applying(h.r.moved(t, key, status, ""))))
 			}
 			return answers
@@ -980,10 +980,10 @@ func heldParentReaders() []heldParentReader {
 			c := heldChildOn(t, h.onOldLine())
 			return c.written(t, heldChildParent, c.applying(c.moved(t, heldChildParent, "todo", "")))
 		}},
-		{"workflow dispatchIssue and leave: a person's backlog and done on a held parent that is a child (heldChildOn)", func(t *testing.T, h heldParent) any {
+		{"workflow dispatchIssue and leave: a person's icebox and done on a held parent that is a child (heldChildOn)", func(t *testing.T, h heldParent) any {
 			c := heldChildOn(t, h.onOldLine())
 			var answers []string
-			for _, status := range []string{"backlog", "done"} {
+			for _, status := range []string{"icebox", "done"} {
 				answers = append(answers, status+": "+c.written(t, heldChildParent, c.applying(c.moved(t, heldChildParent, status, ""))))
 			}
 			return answers

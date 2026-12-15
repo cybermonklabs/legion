@@ -30,14 +30,13 @@ import (
 // claim, its planner's, the role that worked the child's first phase. With parked false the child
 // stands at implementing and its planner is idle in the child's pod, holding a process, as a
 // planner stays once it has handed its phase on. With parked true the child stands where a park
-// leaves it, at phase done with the status backlog, and its planner is suspended by the daemon
+// leaves it, at phase done with the status icebox, and its planner is suspended by the daemon
 // with no process, as the park's own stop left it.
 //
 // Either way the pod has been quiet for half an hour, its session reported no background work
-// after that, the Envoy listener reports itself ready and the runtime holds the issue's Sandbox,
-// so nothing outside the issue's own standing keeps the pod. The rig's issue and token are the
-// child's and its planner's, which is what idleRig's own readers (drain, queuedBy, rows, records)
-// read.
+// after that and the runtime holds the issue's Sandbox, so nothing outside the issue's own
+// standing keeps the pod. The rig's issue and token are the child's and its planner's, which is
+// what idleRig's own readers (drain, queuedBy, rows, records) read.
 func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 	t.Helper()
 	ctx := context.Background()
@@ -51,13 +50,13 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 		Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "child", Phase: phase.Implementing, Generation: 1,
 		Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
 	if parked {
-		child.Phase, child.Status, child.DispatchStatus = phase.Done, "backlog", "backlog"
+		child.Phase, child.Status, child.DispatchStatus = phase.Done, "icebox", "icebox"
 	}
 	putOutboxIssue(t, pool, records, root)
 	putOutboxIssue(t, pool, records, child)
 	st := outboxTreeStore(t, pool, root.Key)
 
-	rt := &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}
+	rt := &releaseRuntime{Runtime: fake.NewRuntime()}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract, sup.deps.PluginFloor = rt, st, api.DaemonAPIVersion(), api.PluginFloor()
 	// The planner's machine reads its clock from here, so a test can stamp a turn at a moment of its
@@ -92,20 +91,13 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 	if !ok {
 		t.Fatalf("no machine for %s", token)
 	}
-	// The idle rule decides no pod unless the Envoy listener has reported itself ready inside its
-	// freshness window (workflowRuntime.listenerLive); a rig stands for a deployment whose
-	// listener reports.
-	if _, err := pool.Exec(ctx, `insert into listener_reports (project, ready_at) values ($1, $2)
-		on conflict (project) do update set ready_at = excluded.ready_at`, "legion", time.Now().UTC()); err != nil {
-		t.Fatalf("seed the listener's report: %v", err)
-	}
 	runner := &outbox{
 		pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st,
 		notices: &outboxPublisher{}, dispatch: &roleHoldersDispatch{}, log: quietLogger(),
 		now: func() time.Time { return time.Now().Add(time.Minute) },
 	}
 	w := &workflowRuntime{pool: pool, projectID: "legion", dispatchProject: "LEGION", log: quietLogger(),
-		idleStore: st, idleRuntime: rt, idlePeriod: 10 * time.Minute}
+		idleStore: st, idleRuntime: rt}
 	rig := &idleRig{pool: pool, st: st, issues: records, runner: runner, sup: sup, rt: rt, w: w,
 		issue: child, token: token, machine: machine}
 	quietPod(t, rig)
@@ -128,8 +120,8 @@ func quietPod(t *testing.T, rig *idleRig) {
 	}
 }
 
-// parkChild parks the rig's child as the workflow parks a child moved to backlog (the workflow's
-// leave): the record stands at phase done with the status backlog, and the outbox holds the park's
+// parkChild parks the rig's child as the workflow parks a child moved to icebox (the workflow's
+// leave): the record stands at phase done with the status icebox, and the outbox holds the park's
 // stop — a `suspend` of every role a child can hold, at the child's generation, and the
 // issue_suspend that deletes the child's Sandbox once every role has stopped. The departure's two
 // other rows, the release of the issue's Dispatch claim and the notice to the architect above,
@@ -138,11 +130,11 @@ func parkChild(t *testing.T, rig *idleRig) {
 	t.Helper()
 	ctx := context.Background()
 	parked := rig.issue
-	parked.Phase, parked.Status, parked.DispatchStatus = phase.Done, "backlog", "backlog"
+	parked.Phase, parked.Status, parked.DispatchStatus = phase.Done, "icebox", "icebox"
 	payloads := make([]record.OutboxPayload, 0, len(claim.Roles)+1)
 	for _, role := range claim.Roles {
 		payloads = append(payloads, record.SuperviseRequest{Op: "suspend", Tree: parked.Tree, Role: role,
-			Generation: parked.Generation, Reason: parked.Key + " is backlog"})
+			Generation: parked.Generation, Reason: parked.Key + " is icebox"})
 	}
 	payloads = append(payloads, record.IssueSuspend{Tree: parked.Tree, Generation: parked.Generation, TreeGeneration: 1})
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -203,12 +195,10 @@ func leftPodGone(rig *idleRig) {
 	rig.rt.sandboxGone = true
 }
 
-// idlePasses runs the tick's two passes once, in the tick's order (tickIdle): the pass over the
-// pods no claim owns, then the idle release.
+// idlePasses runs the pod pass once (tickIdle): the close of each left pod, then the release of
+// each pod no claim owns.
 func idlePasses(rig *idleRig) {
-	ctx := context.Background()
-	rig.w.releaseUnownedPods(ctx)
-	rig.w.releaseIdlePods(ctx)
+	rig.w.releaseUnownedPods(context.Background())
 }
 
 // holdsOf is every hold record of the rig's project under reason.
@@ -260,9 +250,7 @@ func queuedLeftPodCheck(t *testing.T, rig *idleRig) (record.OutboxRow, record.Is
 // it again. A role that runs there after that park runs in a pod built again for it — an
 // operator's task to the suspended claim, an operator's retry and the controller's fresh session
 // each start a claim without reading its issue's standing — and once its turn ends it stands
-// idle. A deployment's parked child stood so: phase done, status backlog, its one claim, the
-// planner, idle, and its pod running, every idle pass holding that pod as tree_not_live, a close's
-// to stop, with no close left to stop it.
+// idle. A deployment's child stood outside the workflow with its planner idle and its pod running.
 //
 // The test parks a finished child whose planner is idle in its running pod, runs the park's stop,
 // and reads what it did: the planner suspended and the Sandbox deleted. RequestResume then brings
@@ -292,8 +280,8 @@ func TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive(t *testing.
 	if left := rig.rows(t); len(left) != 0 {
 		t.Fatalf("rows of the parked child = %v, want none: the park's stop has finished and nothing else is queued", left)
 	}
-	if record.InWorkflow(rig.issue) || rig.issue.Phase != phase.Done || rig.issue.Status != "backlog" {
-		t.Fatalf("the child = %s at %s, want it parked: phase done, status backlog", rig.issue.Phase, rig.issue.Status)
+	if record.InWorkflow(rig.issue) || rig.issue.Phase != phase.Done || rig.issue.Status != "icebox" {
+		t.Fatalf("the child = %s at %s, want it parked: phase done, status icebox", rig.issue.Phase, rig.issue.Status)
 	}
 
 	idlePasses(rig)
@@ -428,9 +416,9 @@ func TestAPodClosedBetweenThePassReadsIsNotClosedAgain(t *testing.T) {
 }
 
 // The close of a left pod with a live role deletes a disk that role worked on, so it reads that
-// disk first, as the idle release does (workflow.LeftPodClose). The test stands the parked child
-// whose planner RequestResume brought back, live and idle, in a pod built again, with one commit
-// origin does not hold in its workspace. The passes queue the close's workspace check
+// disk first, through that role (workflow.LeftPodClose). The test stands the parked child whose
+// planner RequestResume brought back, live and idle, in a pod built again, with one commit origin
+// does not hold in its workspace. The passes queue the close's workspace check
 // alone, which reads the workspace through the planner, finds the commit and declines: the
 // planner stays live in its pod, no stop and no Sandbox suspension is queued or run, the pod is
 // held as unpushed_work, and the planner is told once which commit keeps it. The passes after the
@@ -482,6 +470,9 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 	messages := roleMessages(publisher, string(rig.token))
 	if len(messages) != 1 || !strings.Contains(messages[0], idleRigUnpushed.Commits[0]) {
 		t.Fatalf("messages to %s = %q, want one naming the commit %s", rig.token, messages, idleRigUnpushed.Commits[0])
+	}
+	if !strings.Contains(messages[0], "did not close") || strings.Contains(messages[0], "idle release") {
+		t.Fatalf("close decline message = %q, want the close named without an idle release", messages[0])
 	}
 
 	rows := rig.sequenceValue(t, "outbox")

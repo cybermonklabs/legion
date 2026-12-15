@@ -370,7 +370,7 @@ func TestPodUpdateLeavesTheTaskAWorkingClaimHolds(t *testing.T) {
 // ask is a message on the role's topic, a topic no live session holds is asked nothing, and the
 // round ends at its bound whether or not the role answers (dispatch://INFRA-2981 R1).
 func TestPodUpdateRecordsTheRoundOnASuspendedClaimAndRevivesNothing(t *testing.T) {
-	for _, by := range []SuspendSource{SuspendedByDaemon, SuspendedByDaemon} {
+	for _, by := range []SuspendSource{SuspendedByDaemon} {
 		t.Run(string(by), func(t *testing.T) {
 			h := updateHarness(t, PodUpdateContract)
 			h.reach(StateIdle)
@@ -576,19 +576,13 @@ func TestPodUpdatePublishUpdateAskWaitsForNoLock(t *testing.T) {
 	h.markAsked(testRound)
 }
 
-// An ask of the round to a suspended claim publishes nothing and marks nothing
-// (dispatch://INFRA-4109 R1): the outbox's row ends at UpdateAskSuspended before the publish.
-// Such a claim runs no process and no turn in the pod, so the ask would reach no session. A
-// publish to a role with no holder is not free either: the Envoy listener raises a role wake for
-// it, and that wake would bring back a pod the daemon released. Every source is such a
-// suspension: the daemon's, a root's exit, an idle release, and one older than its source. A
-// root's exit and a source-less suspension reach no claim through RequestSuspend, so the store
-// holds them and a restart restores them, as a boot does.
+// An ask to a suspended claim publishes and marks nothing: no process can receive it.
+// Exit and unknown sources are restored from the store rather than requested directly.
 func TestPublishUpdateAskPublishesNothingToAClaimTheDaemonSuspended(t *testing.T) {
 	suspend := func(h *harness, by SuspendSource) {
 		h.t.Helper()
 		switch by {
-		case SuspendedByDaemon, SuspendedByReleased:
+		case SuspendedByDaemon:
 			h.must(RequestSuspend{Claim: h.token, By: by})
 		default:
 			h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
@@ -603,7 +597,7 @@ func TestPublishUpdateAskPublishesNothingToAClaimTheDaemonSuspended(t *testing.T
 			h.t.Fatalf("the claim is %s, suspended by %q, want it suspended by %q", c.State, c.SuspendedBy, by)
 		}
 	}
-	for _, by := range []SuspendSource{SuspendedByDaemon, SuspendedByExit, SuspendedByReleased, SuspendedByUnknown} {
+	for _, by := range []SuspendSource{SuspendedByDaemon, SuspendedByExit, SuspendedByUnknown} {
 		t.Run(string(by), func(t *testing.T) {
 			h := updateHarness(t, PodUpdateContract)
 			h.reach(StateIdle)
@@ -1297,6 +1291,38 @@ func TestPodUpdateACurrentRegistrationEndsThePluginRound(t *testing.T) {
 		t.Errorf("the task after the registration = %q, want the one the round held back", released.Message)
 	}
 	h.wantCalls("Resume", 0)
+}
+
+// A restart can leave an open plugin round and an acknowledged, unconfirmed task.
+// Re-registration ends the round; the restart's question may find the agent in a turn.
+func TestReregistrationEndingAPluginRoundCanRecordAStreamingAgentWorking(t *testing.T) {
+	restored := queuedClaim()
+	restored.State, restored.Generation = StateReady, 3
+	restored.Session, restored.SessionFile = session, sessionFile
+	restored.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "4242:77",
+		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
+	restored.UpdateRound = PluginRoundPrefix + "24"
+	restored.Pending = &Delivery{ID: "outbox:47", Task: "continue the work",
+		QueuedAt: epoch, DeliveredAt: epoch, Prompted: true}
+	h := newBareHarness(t)
+	if err := h.store.PutClaim(h.ctx, restored); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
+		t.Fatal(err)
+	}
+	h.conns.Register(testToken, h.conn)
+	h.conn.SetStreaming(true)
+	h.start(restored)
+
+	h.must(RequestRegister{Claim: testToken, Generation: 3, Session: session,
+		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+
+	h.wantState(StateWorking)
+	if p := h.pending(); p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending delivery %+v, want confirmation by the streaming agent", p)
+	}
+	h.wantPrompts(0)
 }
 
 // A claim an earlier daemon left in a plugin update round leaves that round at the end this

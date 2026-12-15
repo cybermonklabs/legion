@@ -27,8 +27,9 @@ type IssueClose struct {
 
 // IssueSuspension decides whether a workflow close may suspend its issue's Sandbox now, in one
 // short transaction under the shared serializer: false, finishing the close without acting, once
-// the run it closed is over (the root no longer lingers at its generation, and the issue is no
-// child that left the workflow done), a start that will start the issue was written, or the tree's
+// the run it closed is over (the root no longer lingers at its generation, the issue is no child
+// that left the workflow done, and no move to backlog paused it with its work saved), a start that
+// will start the issue was written, or the tree's
 // cleanup is reserved, which deletes the Sandbox this close would; a wait while one of the close's
 // role stops (a suspend, an issue close, or a role stop of an idle release) is unfinished or a
 // stored claim of the issue may still hold a process. The close deletes the issue's Sandbox once
@@ -70,10 +71,11 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		}
 		var issueGeneration, rootGeneration int64
 		var issuePhase, status string
-		var lingering bool
-		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, root.tree_generation, root.linger_until is not null
+		var lingering, saved bool
+		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, root.tree_generation, root.linger_until is not null,
+				i.backlog_saved_at is not null
 			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
-			close.Issue, close.Tree).Scan(&issueGeneration, &issuePhase, &status, &rootGeneration, &lingering)
+			close.Issue, close.Tree).Scan(&issueGeneration, &issuePhase, &status, &rootGeneration, &lingering, &saved)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -81,7 +83,8 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 			return err
 		}
 		leftDone := close.Issue != close.Tree && phase.Phase(issuePhase) == phase.Done && outOfWorkflow(status)
-		if uint64(issueGeneration) != close.IssueGeneration || uint64(rootGeneration) != close.TreeGeneration || !(lingering || leftDone) {
+		paused := saved && outOfWorkflow(status)
+		if uint64(issueGeneration) != close.IssueGeneration || uint64(rootGeneration) != close.TreeGeneration || !(lingering || leftDone || paused) {
 			return nil
 		}
 		var restarted bool
@@ -118,6 +121,21 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		return false, fmt.Errorf("authorize issue suspension: %w", err)
 	}
 	return act, nil
+}
+
+// IssueStopsLanded is whether every role stop of close's issue has landed and no stored claim of
+// it may still hold a process (issueStopFences), read without deciding the close: what a paused
+// issue's close needs before the pod's launcher reads its workspace a last time, since an agent
+// that still runs may still write. A reserved cleanup answers false with no error; a stop that has
+// not landed is a wait error, as it is to the close itself.
+func (s *Store) IssueStopsLanded(ctx context.Context, project string, close IssueClose) (bool, error) {
+	var landed bool
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		landed, err = issueStopFences(ctx, tx, project, close.Issue, close.Tree, "suspension", close.Row, close.IssueGeneration)
+		return err
+	})
+	return landed, err
 }
 
 // issueStopFences are three checks a close's authorizer and a release's both make (a close's

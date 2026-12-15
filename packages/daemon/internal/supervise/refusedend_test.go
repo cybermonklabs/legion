@@ -328,3 +328,36 @@ func TestAnEndAskedInTheWindowUnderAStandingRefusalFailsWithIt(t *testing.T) {
 		})
 	}
 }
+
+// An asked stop passes the refused-write window and first repairs a pause stop owed in that window.
+func TestAPausesStopWaitsOutTheWindowAndAnAskedStopRepairsIt(t *testing.T) {
+	h, flag, stops := pauseHarness(t, queuedClaim())
+	h.reach(StateIdle)
+	refusedEnd(t, h, operatorStop, StateRetired)
+
+	flag.set(7)
+	before := len(stops.made())
+	if err := h.handleQuiet(pauseStop(h.token, 7)); !errors.Is(err, errWritesWait) {
+		t.Fatalf("the pause's stop in the window answered %v, want its write held back", err)
+	}
+	if made := stops.made()[before:]; len(made) != 0 {
+		t.Fatalf("the pause's stop in the window made writes %+v, want none", made)
+	}
+	h.wantRow(StateIdle, "the pause's stop in the window")
+	if owed := h.owedStopsNow(); len(owed) != 1 {
+		t.Fatalf("the machine owes %+v, want the pause stop", owed)
+	}
+
+	before = len(stops.made())
+	if err := h.handle(operatorStop); err != nil {
+		t.Fatalf("the operator's stop in the window answered %v", err)
+	}
+	repairs := stops.made()[before:]
+	if len(repairs) != 1 || !repairs[0].landed || repairs[0].claim.SuspendedBy != SuspendedByDaemon || repairs[0].stop.Pause != 7 {
+		t.Fatalf("the asked stop made pause writes %+v, want the owed stop repaired", repairs)
+	}
+	h.wantRow(StateRetired, "the asked stop after the pause repair")
+	if owed := h.owedStopsNow(); len(owed) != 0 {
+		t.Fatalf("the machine still owes %+v after the asked stop", owed)
+	}
+}

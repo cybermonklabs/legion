@@ -400,6 +400,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// Why the newest claim release that judged the issue's Dispatch holder left that claim,
 		// absent where the record holds none (api.Issue.ClaimLeft).
 		view.ClaimLeft = api.ClaimLeftViewOf(issue.ClaimLeft)
+		// The pause a move to backlog made, which says why a paused issue runs no agent and, while
+		// its save fails, why it keeps its slot (api.Issue.Backlog).
+		view.Backlog = api.BacklogViewOf(issue.Backlog)
 		// The phase, the tree, the slot, the claims, and what the root waits on from a person,
 		// which is present only while it is in awaiting_person.
 		entry.putListed(&view, claimViews)
@@ -468,8 +471,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// The pair is one task's where the plan serves its tasks: each task carries its own with its
 		// role (taskEntry), and this pair, the first task's, stays for a caller that reads one worker
 		// per issue, with no role (api.Issue.PhaseEntryRole) to name it by. The role is served where
-		// the pair is no task's: an issue with no plan rows, whose one step it is, and the architect
-		// where no step runs at the issue's phase.
+		// the pair is no task's: the architect at admitted, where no step runs. An issue with no plan
+		// rows runs no step: workflow's derivedStanding stands it at admitted.
 		issueRuns := runsByIssue[issue.Key]
 		for _, run := range issueRuns {
 			if run.Wait == nil || run.Wait.EndedAt != nil {

@@ -741,7 +741,8 @@ func GenerationDir(generation uint64) string { return "g" + strconv.FormatUint(g
 // for at the secrets broker, and nothing else: under it the client reads no bearer from any source
 // (packages/envoy-client's dispatch-config.ts, brokerRouteForced), and the role's worker shim
 // refuses a providers-Secret key that would hand it the shared one (shim.ReadProviderEnv). The
-// Sandbox runtime tells it, as 1, under dispatch_token_broker alone.
+// Sandbox runtime tells it, as 1, to every trading role under dispatch_token_broker and to
+// the controller alone under controller_only_exchange.
 const DispatchTokenBrokerVariable = "DISPATCH_TOKEN_BROKER"
 
 // SessionRefusal is why a launcher refused a start over the session it was asked to resume. It is
@@ -1002,19 +1003,19 @@ type WorkspaceWork struct {
 	ID        string `json:"id"`
 	Issue     string `json:"issue"`
 	TimeoutMs int    `json:"timeoutMs"`
-	// AllHeads asks for the read of a disk a project's pause holds unused (workspace.ReadAllWork,
-	// which says what it counts) in place of the ordinary one. Only a pod's launcher makes this
-	// read, and its result affirms it (WorkspaceWorkResult.AllHeads).
-	AllHeads bool `json:"allHeads,omitempty"`
-	// MergedHeads are the final heads of the issue's merged pull requests, which the read, the
-	// ordinary one and the all-head one alike, leaves out with their ancestors (workspace.ReadWork,
-	// workspace.ReadAllWork): a squash merge leaves a pull request's final head on no branch of
+	// MergedHeads are the final heads of the issue's merged pull requests, which the read
+	// leaves out with their ancestors (workspace.ReadWork): a squash merge leaves a pull request's final head on no branch of
 	// origin once GitHub deletes the branch, while the pod's clone keeps it visible, and a working
 	// copy left on it would otherwise read as work origin does not hold and keep the pod for ever.
 	// Each is a commit id, at most MaxWorkspaceWorkMergedHeads of them. A frame with none leaves
 	// the field off the wire, and a shim or launcher built before the field ignores it, as JSON
 	// decoding ignores a member it does not know.
 	MergedHeads []string `json:"mergedHeads,omitempty"`
+	// Save asks the role's shim to push each working copy's unsaved work to origin under the
+	// issue's saved refs before it answers (workspace.SaveWork), with the role's git credential:
+	// the save a move to backlog makes before the pod goes. A shim built before the field ignores
+	// it and answers a read, whose result does not affirm the save (WorkspaceWorkResult.Save).
+	Save bool `json:"save,omitempty"`
 }
 
 // MaxWorkspaceWorkMergedHeads is the most merged heads one WorkspaceWork carries. A hundred merged
@@ -1029,20 +1030,30 @@ const MaxWorkspaceWorkCommits = 20
 
 // WorkspaceWorkResult answers WorkspaceWork: the commit the working copy sits on (Head), whether
 // that commit holds a change (Changed), the first MaxWorkspaceWorkCommits work commits and how
-// many there are in all (Count). AllHeads says the read was the all-head read WorkspaceWork.AllHeads
-// asked for, and is set only on a read that succeeded; a launcher that predates the field answers
-// the ordinary read without it, and the daemon takes that answer to an all-head request as a read
-// that could not be made. It always fits one line, so it crosses the shim's lane with no
+// many there are in all (Count). It always fits one line, so it crosses the shim's lane with no
 // rpc_chunk sequence.
 type WorkspaceWorkResult struct {
-	ID       string   `json:"id"`
-	OK       bool     `json:"ok"`
-	Error    string   `json:"error,omitempty"`
-	Head     string   `json:"head,omitempty"`
-	Changed  bool     `json:"changed"`
-	Commits  []string `json:"commits,omitempty"`
-	Count    int      `json:"count"`
-	AllHeads bool     `json:"allHeads,omitempty"`
+	ID      string   `json:"id"`
+	OK      bool     `json:"ok"`
+	Error   string   `json:"error,omitempty"`
+	Head    string   `json:"head,omitempty"`
+	Changed bool     `json:"changed"`
+	Commits []string `json:"commits,omitempty"`
+	Count   int      `json:"count"`
+	// Save affirms that the shim made the save WorkspaceWork.Save asked for, and Saved is each ref
+	// it pushed, at the working-copy commit it holds; a copy with nothing unsaved has none.
+	Save  bool       `json:"save,omitempty"`
+	Saved []SavedRef `json:"saved,omitempty"`
+}
+
+// MaxWorkspaceSavedRefs is the most saved refs one WorkspaceWorkResult names: one for the issue's
+// own working copy and one for each task's.
+const MaxWorkspaceSavedRefs = 100
+
+// SavedRef is one working copy's saved work on origin (workspace.SavedCopy).
+type SavedRef struct {
+	Ref    string `json:"ref"`
+	Commit string `json:"commit"`
 }
 
 // LauncherRestored is the report an earlier launcher sends, unasked, once it has restored a
@@ -1344,9 +1355,8 @@ func (f Handoff) Validate() error {
 var issueKeyShape = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
 
 // Validate refuses a workspace read the shim would refuse. The daemon is its only sender. A merged
-// head is put into the read's jj revset and git command line (workspace.ReadWork,
-// workspace.ReadAllWork), so a frame carries only commit ids there (commitIDShape), and at most
-// MaxWorkspaceWorkMergedHeads of them.
+// head is put into the read's jj revset (workspace.ReadWork), so a frame carries only commit ids
+// there (commitIDShape), and at most MaxWorkspaceWorkMergedHeads of them.
 func (f WorkspaceWork) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1390,13 +1400,38 @@ func (f WorkspaceWorkResult) Validate() error {
 		return fmt.Errorf("%w: workspace-work-result lists %d commits, limit %d", ErrMalformedFrame, len(f.Commits), MaxWorkspaceWorkCommits)
 	case f.Count < len(f.Commits):
 		return fmt.Errorf("%w: workspace-work-result counts %d commits and lists %d", ErrMalformedFrame, f.Count, len(f.Commits))
+	case f.Save && !f.OK:
+		return fmt.Errorf("%w: workspace-work-result refuses and says it saved", ErrMalformedFrame)
+	case len(f.Saved) > 0 && !f.Save:
+		return fmt.Errorf("%w: workspace-work-result names saved refs and no save", ErrMalformedFrame)
+	case len(f.Saved) > MaxWorkspaceSavedRefs:
+		return fmt.Errorf("%w: workspace-work-result names %d saved refs, limit %d", ErrMalformedFrame, len(f.Saved), MaxWorkspaceSavedRefs)
 	}
 	for i, commit := range f.Commits {
 		if !commitIDShape.MatchString(commit) {
 			return fmt.Errorf("%w: workspace-work-result commit %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(commit))
 		}
 	}
+	for i, saved := range f.Saved {
+		if !savedRefOfItsIssue(saved.Ref) || !commitIDShape.MatchString(saved.Commit) {
+			return fmt.Errorf("%w: workspace-work-result saved ref %d, %q at %q, is not a working copy's saved ref at a commit id", ErrMalformedFrame, i, cutForError(saved.Ref), cutForError(saved.Commit))
+		}
+	}
 	return nil
+}
+
+// savedRefShape is refs/heads/legion-saved/<KEY>/<working copy's name> (workspace.SavedRef).
+var savedRefShape = regexp.MustCompile(`^refs/heads/legion-saved/([A-Z][A-Z0-9]*-[0-9]+)/([a-z0-9-]+(?:\.[a-z0-9][a-z0-9-]*)*)$`)
+
+// savedRefOfItsIssue is whether ref is a saved ref whose working copy is its issue's own or one of
+// its tasks': the name Location gives the key lower-cased, alone or before a dot.
+func savedRefOfItsIssue(ref string) bool {
+	parts := savedRefShape.FindStringSubmatch(ref)
+	if parts == nil {
+		return false
+	}
+	key := strings.ToLower(parts[1])
+	return parts[2] == key || strings.HasPrefix(parts[2], key+".")
 }
 
 // commitIDShape is a commit id as jj prints one for a git repository: 40 lowercase hexadecimal

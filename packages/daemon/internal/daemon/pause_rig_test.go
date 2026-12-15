@@ -4,11 +4,11 @@ package daemon
 // one daemon booted through run, on a database of its own, with the workflow newIdleWakeRig boots
 // (idle_rig_test.go) — a Dispatch stand-in that lists the rig's issues, NATS from internal/testnats
 // with the notification stream the boot's connect requires, the workflow's App tokens and a GitHub
-// stand-in — under `runtime: kubernetes` with the idle release on, the wake pacing at eight a
-// minute in bursts of one, and the daemon launching its own controller. Its runtime is the fake
-// one, grown the issue-pod calls the idle release makes (pauseRuntime), and one waveClock is every
-// clock the daemon reads: the machines', the workflow engine's, the idle and wake passes', the
-// stuck warning's and the state's (overrides.clock).
+// stand-in — under `runtime: kubernetes`, the wake pacing at eight a minute in bursts of one, and
+// the daemon launching its own controller. Its runtime is the fake one, grown the issue-pod calls
+// the pod pass makes (pauseRuntime), and one waveClock is every clock the daemon reads: the
+// machines', the workflow engine's, the pod pass's, the stuck warning's and the state's
+// (overrides.clock).
 //
 // The test reaches the machines and the workflow's handlers through the one seam run hands them
 // over (overrides.supervising): turns, readiness and a provider's refusal are the machines' own
@@ -54,21 +54,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The rig's idle release (`runtime.kubernetes.idle_release`) and its pacing. The idle period is
-// the one the checks advance the clock past; the backstop is longer than any test advances its
-// clock, so the only backstop that comes due is one a test arms itself (k1's F). The tick is how
-// often the daemon's idle and wake passes run on the wall clock, each reading the test clock.
+// The tick is how often the daemon's pod pass runs on the wall clock, each pass reading the test
+// clock.
 //
 // The outbox sweep is how often the daemon's outbox sweeps its lanes on the wall clock
 // (overrides.outboxSweep): the checks let a lease they put on a row lapse, or make a held row due,
 // behind the daemon, and the row runs at the next sweep, which at the daemon's own outboxLease is
 // up to 30 s of each such check; a second keeps a check to its own work.
 const (
-	pauseRigIdleMinutes     = 10
-	pauseRigBackstopMinutes = 120
-	pauseRigTick            = 100 * time.Millisecond
-	pauseRigPodUpdateGrace  = 15 * time.Minute
-	pauseRigOutboxSweep     = time.Second
+	pauseRigTick           = 100 * time.Millisecond
+	pauseRigPodUpdateGrace = 15 * time.Minute
+	pauseRigOutboxSweep    = time.Second
 )
 
 // The three lines of a pause the checks read (decision 23 of the plan): the pause service's line
@@ -84,14 +80,11 @@ const (
 const pauseRigReason = "the model provider is refusing every request"
 
 // pauseRuntime is the fake runtime with the moment of every launch on the test clock, as
-// waveRuntime has it (wake_wave_test.go), and the calls an issue pod's idle release makes of a
-// Kubernetes runtime, as releaseRuntime has them (idle_release_test.go): whether a pod runs the
-// configured image (always), whether the runtime still holds an issue's Sandbox, the read of a
-// pod's workspace (the embedded fake's WorkspaceWork), and the issue-level teardowns, a release's
-// (ReleaseIssue) and a close's (SuspendIssue), whose every deletion it records. The release's
-// executors ask for the release's teardown (runtime.IssueReleaser) and check nothing without it,
-// so a rig without ReleaseIssue would read no release and no check, whatever the pause held.
-// IssuePod and IssueKeepsVolume are the embedded fake's.
+// waveRuntime has it (wake_wave_test.go), and the calls the pod pass makes of a Kubernetes
+// runtime: whether the runtime still holds an issue's Sandbox, the read of a pod's workspace (the
+// embedded fake's WorkspaceWork), and the issue-level teardowns, a release's (ReleaseIssue) and a
+// close's (SuspendIssue), whose every deletion it records. IssuePod and IssueKeepsVolume are the
+// embedded fake's.
 type pauseRuntime struct {
 	*fake.Runtime
 	clock *waveClock
@@ -202,10 +195,9 @@ func TestThePauseRigCountsALaunchOnceTheRuntimeHoldsItsCall(t *testing.T) {
 // boots with the rate and the burst such a file loads to. Ten claims a stopped daemon left
 // mid-launch all launch at the boot, while the test clock stands at the boot's moment: each writes
 // a wake line that says it was not paced, waited nothing and names rate 0, and no launch waits for
-// a turn. The pause answers 200 and stops ten idle roles, and a wake of each is held as its start
-// row. The resume answers 200 and releases every row the store read held, and each held start
-// launches its role at once, unpaced, with the clock still at the boot's moment. A pacing of any
-// rate would let out its burst and hold every other launch until the clock moved.
+// a turn. The pause answers 200 and stops ten idle roles. The resume answers 200 and starts each
+// of them again at once, unpaced, with the clock still at the boot's moment. A pacing of any rate
+// would let out its burst and hold every other launch until the clock moved.
 func TestADaemonWithNoPacingSettingLetsEveryWakeOutAndHoldsAPause(t *testing.T) {
 	t.Parallel()
 	const roles = 10
@@ -272,33 +264,11 @@ func TestADaemonWithNoPacingSettingLetsEveryWakeOutAndHoldsAPause(t *testing.T) 
 	for _, token := range idle {
 		r.awaitState(token, supervise.StateSuspended, "the pause stops an idle role at once")
 	}
-	for i, token := range idle {
-		r.applyFact("listener", fmt.Sprintf("wake-%d", i), intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token),
-			At: r.clock.Now(), Report: fmt.Sprintf("report-%d", i)})
-	}
-	var held []record.PauseHeldRow
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		held, err = r.records.PauseHeldRows(ctx, tx, r.cfg.Project, r.clock.Now())
-		return err
-	}); err != nil {
-		t.Fatalf("read the rows the pause holds: %v", err)
-	}
-	for _, token := range idle {
-		if !slices.ContainsFunc(held, func(row record.PauseHeldRow) bool { return row.Claim == token }) {
-			t.Fatalf("the pause holds %+v, want a row of %s's held wake", held, token)
-		}
-	}
 
-	before, mark := len(r.rt.launches()), r.mark()
-	if resumed := r.resumeProject(); resumed.Released != len(held) {
-		t.Fatalf("the resume released %d held rows, want the %d the store read held", resumed.Released, len(held))
-	}
+	mark := r.mark()
+	r.resumeProject()
 	for _, token := range idle {
 		unpacedLaunch(token, 0, mark)
-	}
-	if launched := r.rt.launches()[before:]; len(launched) != len(idle) {
-		t.Fatalf("%d launches after the resume (%+v), want one for each of the %d held wakes", len(launched), launched, len(idle))
 	}
 	if strings.Contains(r.logs.String(), `"msg":"supervise: this launch waits for its turn in the wake pacing`) {
 		t.Fatal("a launch waited for its turn in the wake pacing, want none: this daemon paces nothing")
@@ -435,8 +405,6 @@ func (r *pauseRuntime) holdPod(issue string) {
 	defer r.mu.Unlock()
 	r.sandboxes[issue] = true
 }
-
-func (r *pauseRuntime) IssuePodImage(string) runtime.PodImage { return runtime.PodImageConfigured }
 
 func (r *pauseRuntime) IssueSandbox(issue string) (string, bool) {
 	r.mu.Lock()
@@ -646,7 +614,6 @@ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig 
 		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
 		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
 		RepositoryCache: config.DefaultRepositoryCache(),
-		IdleRelease:     config.IdleReleaseConfig{IdleMinutes: pauseRigIdleMinutes, BackstopMinutes: pauseRigBackstopMinutes},
 	}}
 	cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 8, 1
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
@@ -752,12 +719,12 @@ func (r *pauseDaemonRig) running(issue string, role claim.Role, state supervise.
 		BootTokenHash: supervise.HashBootToken(pauseRigBootToken(token))}
 }
 
-// released is role's claim of issue as an idle release left it: suspended `released`, its
+// stopped is role's claim of issue as the daemon's suspension leaves it: suspended `daemon`, its
 // session kept, serving generation 1.
-func (r *pauseDaemonRig) released(issue string, role claim.Role) supervise.Claim {
+func (r *pauseDaemonRig) stopped(issue string, role claim.Role) supervise.Claim {
 	token := r.token(issue, role)
 	return supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role, Generation: 1,
-		ServingGeneration: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+		ServingGeneration: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
 		Session: "ses-" + string(token), SessionFile: "/sessions/" + string(token) + ".jsonl", PluginContract: api.DaemonAPIVersion()}
 }
 
@@ -801,17 +768,6 @@ func (r *pauseDaemonRig) seed(root record.Issue, claims ...supervise.Claim) {
 	r.rt.holdPod(root.Key)
 }
 
-// reportListener stamps the Envoy listener's `listener_ready` report at the test clock's now, as
-// the listener publishes one every five minutes, so the idle release's gate (listenerLive) reads
-// a live listener however far a test moves the clock.
-func (r *pauseDaemonRig) reportListener() {
-	r.t.Helper()
-	if _, err := r.pool.Exec(r.ctx, `insert into listener_reports (project, ready_at) values ($1, $2)
-		on conflict (project) do update set ready_at = excluded.ready_at`, r.project, r.clock.Now().UTC()); err != nil {
-		r.t.Fatalf("stamp the listener's report: %v", err)
-	}
-}
-
 // boot runs the daemon over the rig until the test ends or restarts it, returning once it answers
 // /healthz and has handed the seam its supervisor.
 func (r *pauseDaemonRig) boot() {
@@ -819,7 +775,6 @@ func (r *pauseDaemonRig) boot() {
 	r.mu.Lock()
 	r.sup, r.apply = nil, nil
 	r.mu.Unlock()
-	r.reportListener()
 	logger := slog.New(slog.NewJSONHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.d = startDaemonLogging(r.t, r.cfg, r.o, logger)
 	r.eventually("run to hand the rig its supervisor", func() bool {
@@ -837,12 +792,12 @@ func (r *pauseDaemonRig) restart() {
 	r.boot()
 }
 
-// tail is the last n lines of the daemon's log but the idle and wake passes' own, which a tick
-// writes every pauseRigTick.
+// tail is the last n lines of the daemon's log but the pod pass's own, which a tick writes every
+// pauseRigTick.
 func (r *pauseDaemonRig) tail(n int) string {
 	var lines []string
 	for line := range strings.Lines(r.logs.String()) {
-		if strings.Contains(line, `"msg":"idle release:`) || strings.Contains(line, `"msg":"unowned release:`) {
+		if strings.Contains(line, `"msg":"unowned release:`) || strings.Contains(line, `"msg":"left pod close:`) {
 			continue
 		}
 		lines = append(lines, strings.TrimRight(line, "\n"))
@@ -964,29 +919,36 @@ func (r *pauseDaemonRig) resumeProject() api.ProjectResumeResponse {
 	return answer
 }
 
-// advance moves the test clock on by d, the listener reporting all the while, and waits until the
-// daemon's idle and wake passes have each run twice at the new moment.
+// advance moves the test clock on by d and waits until the daemon's pod pass has run twice at the
+// new moment.
 func (r *pauseDaemonRig) advance(d time.Duration) {
 	r.t.Helper()
 	r.clock.advance(d)
-	r.reportListener()
 	r.awaitPasses()
 }
 
-// awaitPasses waits until the daemon's idle pass has run twice wholly after the call, at the
-// clock's new moment. A pass writes one line for each pod it keeps (releaseIdlePod,
-// releaseUnownedPod) and one for the unowned pass as a whole (releaseUnownedPods), so each such
+// awaitPasses waits until the daemon's pod pass has run twice wholly after the call, at the
+// clock's new moment. A pass writes one line for each pod no claim owns it keeps
+// (releaseUnownedPod) and one for the unowned pass as a whole (releaseUnownedPods), so each such
 // line comes once a pass: the first of one after the call may belong to a pass that read the
-// clock before it moved, and its second and third to passes that began after it. The wake tick
-// runs beside the idle tick on a ticker of its own and writes nothing when nothing is due, so two
-// more of the tick's periods are slept for it to have read the clock's new moment too.
+// clock before it moved, and its second and third to passes that began after it. A pass with no
+// pod no claim owns decides nothing and writes no line, so while the store lists none
+// (store.Store.UnownedPods, the pass's own read) there is no pass of the new moment to wait for.
+// Two more of the tick's periods are slept for every other ticker of the daemon to have read the
+// clock's new moment too.
 func (r *pauseDaemonRig) awaitPasses() {
 	r.t.Helper()
 	since := r.mark()
-	r.eventually("two passes of the idle release at the clock's new moment", func() bool {
+	r.eventually("two passes of the pod pass at the clock's new moment", func() bool {
+		unowned, err := r.st.UnownedPods(r.ctx, r.cfg.Project, r.project, record.OutOfWorkflowStatuses)
+		if err != nil {
+			r.t.Fatalf("list the pods no claim owns: %v", err)
+		}
+		if len(unowned) == 0 {
+			return true
+		}
 		seen := map[string]int{}
-		for _, msg := range []string{"idle release: the pod is kept", "unowned release: the pod is kept",
-			"unowned release: decided every pod of the project no claim owns"} {
+		for _, msg := range []string{"unowned release: the pod is kept", "unowned release: decided every pod of the project no claim owns"} {
 			for _, line := range r.linesAfter(since, msg) {
 				key := msg + " " + fmt.Sprint(line["issue"])
 				seen[key]++
@@ -1266,17 +1228,6 @@ func (r *pauseDaemonRig) makeDue(kind record.OutboxKind, issues ...string) int {
 	return int(moved.RowsAffected())
 }
 
-// heldByPause is the pause outbox row id is marked with (outbox.held_by_pause), 0 for none, and -1
-// once the row has ended.
-func (r *pauseDaemonRig) heldByPause(id int64) int64 {
-	r.t.Helper()
-	var pause int64
-	if err := r.pool.QueryRow(r.ctx, `select coalesce((select coalesce(held_by_pause, 0) from outbox where id = $1), -1)`, id).Scan(&pause); err != nil {
-		r.t.Fatalf("read the pause outbox row %d is marked with: %v", id, err)
-	}
-	return pause
-}
-
 // later is the later of the test clock and the wall clock: the engine stamps the rows it queues
 // with the test clock, and the outbox judges a row due by the wall clock, so a read of what is
 // due at both moments reads it here.
@@ -1286,12 +1237,6 @@ func (r *pauseDaemonRig) later() time.Time {
 		return wall
 	}
 	return now
-}
-
-// openPodHold is whether a pause holds issue's pod now.
-func (r *pauseDaemonRig) openPodHold(issue string) bool {
-	r.t.Helper()
-	return r.count(`select count(*) from project_pause_pod_holds where issue = $1 and ended_at is null`, issue) > 0
 }
 
 // startRows is the supervise starts of issue's role the outbox still holds, each spelled

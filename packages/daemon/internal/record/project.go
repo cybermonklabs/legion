@@ -68,18 +68,19 @@ func OutOfWorkflow(status string) bool {
 
 // EndChildRule is how an architect ends a child, in the short form that the daemon's refusals
 // and notices carry (dispatch://INFRA-3178 R6). The daemon takes the owning architect's done,
-// backlog, icebox or triage on a child as it takes a person's move (workflow's
-// sessionStatusWrite). So the move is the architect's own status write in Dispatch, and no
-// operation of the legion tool makes it. Each thing the rule says stops a loss
-// that the move alone does not stop. A fold names its carrier, and the issues that wait on the
-// folded child wait on the carrier first, because done starts them. A running child's worker
-// pushes first, because done stops each worker that the close does not keep. The close keeps
+// icebox or triage on a child as it takes a person's move, and sets its backlog back, since only a
+// person or the project controller pauses work (workflow's sessionStatusWrite). So the move is the
+// architect's own status write in Dispatch, and no operation of the legion tool makes it. Each
+// thing the rule says stops a loss that the move alone does not stop. A fold names its carrier,
+// and the issues that wait on the folded child wait on the carrier first, because done starts
+// them. A running child's worker pushes first, because done stops each worker that the close does
+// not keep. The close keeps
 // the agent of a retro it starts or finds open (workflow's retro.go) and a merged child's
 // checking worker. The running turn and session of a kept agent continue, and a kept phase
 // turn gets the notice that its phase work stops (workflow's tellKeptTurns). An open pull request
 // leaves the merge queue and closes unless its work should land, because the daemon changes no
 // pull request.
-// Backlog and icebox are for a person's request or a restart, and finished work is done. A child
+// Icebox is for a person's request or a restart, and finished work is done. A child
 // already done takes no status, because a move out of done ends its production check. And a read
 // back after each move finds a move that the daemon set back.
 //
@@ -108,8 +109,9 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
 	"When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
 	"Do this before done, or at once after a done that you wrote first. " +
-	"Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-	"A restart is backlog, then rerun_child. " +
+	"Write icebox only when a person asked for that move, or as the first step of a restart. " +
+	"A restart is icebox, then rerun_child. " +
+	"Write no backlog: only a person or the project controller pauses work, and the daemon sets an architect's backlog back. " +
 	"Say why in a dispatch comment. " +
 	"Write no status on a child that is already done, because a move out of done ends an open production check. " +
 	"After each move, read the child back (dispatch read --issue <KEY>). " +
@@ -755,6 +757,13 @@ const (
 	// while the wait lasts the entry says what it waits on (Waits) and the promotion passes over
 	// it, as it passes over every candidate that waits on an issue.
 	LineWaitingOnIssue
+	// LineReturnedFromBacklog is an issue a move to backlog paused, whose save stopped its agents,
+	// and that a todo brought back (Issue.ReturnsFromBacklog). Its promotion ends the pause and
+	// starts each of its claims on its session where it stopped (admit's startMidPhaseMembers for
+	// that one member), on the row its pause still holds (LineEntry.Holds) or on one it grants.
+	// Its word on the wire is `returning`: it is work that came back, and a reader acts on it as
+	// on any such work.
+	LineReturnedFromBacklog
 )
 
 // String is the word the wire carries for this kind (api.WaitingLineView.Kind): `returning`,
@@ -765,7 +774,7 @@ const (
 // which is no word at all.
 func (k LineKind) String() string {
 	switch k {
-	case LineReturning:
+	case LineReturning, LineReturnedFromBacklog:
 		return "returning"
 	case LineAnswered:
 		return "answered"
@@ -822,13 +831,15 @@ type LineEntry struct {
 	// release for a wait. It is zero in the starting part.
 	Since time.Time
 	// Holds says the issue held a slot row when the line was built, which the grant reads
-	// (admit's slotFor): such a candidate is promoted without taking a second row. Three kinds
+	// (admit's slotFor): such a candidate is promoted without taking a second row. Four kinds
 	// of entry can hold one: an answered root (LineAnswered); a root that arrived from another
-	// tree with the row it held there (LineQueuedRoot), in whatever phase it carries; and a
-	// first phase at admitted (LineFirstPhase) of an issue the daemon has started — a tree's own
-	// root whose gate has opened, or a child a person set back to todo. This is the one list of
-	// them in the daemon's code: its other comments on a holder in the line point here, and the
-	// line carries the fact rather than making each reader read the slots again.
+	// tree with the row it held there (LineQueuedRoot), in whatever phase it carries; a first
+	// phase at admitted (LineFirstPhase) of an issue the daemon has started — a tree's own root
+	// whose gate has opened, or a child a person set back to todo; and a paused issue a todo
+	// brought back while its pause still held its row (LineReturnedFromBacklog,
+	// Issue.PauseHoldsSlot). This is the one list of them in the daemon's code: its other comments
+	// on a holder in the line point here, and the line carries the fact rather than making each
+	// reader read the slots again.
 	Holds bool
 	// Waits is what the issue waits on, by issue key, for an issue the daemon started and
 	// released for that wait (LineWaitingOnIssue, LineFacts.Waits), and empty for every other
@@ -1744,7 +1755,7 @@ const WaitingLineBand = "within its band of Dispatch's delivery rank, among the 
 // the reason the queued-root loop states at the skip it guards below.
 //
 // An issue holding a slot row is in the line where its promotion needs more than that row, the
-// three kinds LineEntry.Holds names, and each is promoted without taking a second slot: the
+// four kinds LineEntry.Holds names, and each is promoted without taking a second slot: the
 // entry says it holds one, and admit's slotFor reads that. A row does take an owed start out of
 // the line, because the row is what releases that start (SuperviseRequest.NeedsSlot)
 // and an issue holding one waits for nothing here, and it takes out a queued root the daemon
@@ -1811,9 +1822,9 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		id    int64
 	}
 	var returned []timed
-	// The issues this first loop puts in the line as LineWaitingOnIssue, which the branches
-	// below skip so that the line carries each issue once: an issue released for a wait stands
-	// at admitted as often as not, where the first-phase branch would reach it again.
+	// The issues this first loop puts in the line as LineWaitingOnIssue or LineReturnedFromBacklog,
+	// which the branches below skip so that the line carries each issue once: such an issue can
+	// stand at admitted, where the first-phase branch would reach it again.
 	releasedForWait := make(map[string]struct{})
 	for _, issue := range issues {
 		if issue.Answered() {
@@ -1840,8 +1851,10 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		// An issue that already holds a row waits for nothing here: the row is what releases
 		// the start it owes (SuperviseRequest.NeedsSlot), so its worker is given that task
 		// without the line, and a place in the line would only take a slot from an issue
-		// holding none.
-		if _, slotHolder := slotted[issue.Key]; slotHolder {
+		// holding none. A paused issue a todo brought back is the exception: its claims start
+		// again only at its promotion, on the row its pause still holds where it holds one.
+		_, slotHolder := slotted[issue.Key]
+		if slotHolder && !issue.ReturnsFromBacklog() {
 			hold(issue)
 			continue
 		}
@@ -1855,6 +1868,13 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		_, running := live[issue.Tree]
 		if !recorded || !facts.NeedsSlot(issue, root, running) {
 			hold(issue)
+			continue
+		}
+		// A paused issue a todo brought back comes back at the moment of its pause, on the row its
+		// pause still holds where the close of its pod has not given it back.
+		if issue.ReturnsFromBacklog() {
+			releasedForWait[issue.Key] = struct{}{}
+			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineReturnedFromBacklog, Holds: slotHolder}, at: issue.Backlog.At})
 			continue
 		}
 		// An issue the daemon has started that waits on another issue stands here as the waiting

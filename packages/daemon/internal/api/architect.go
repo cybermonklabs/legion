@@ -2546,23 +2546,46 @@ func (s *server) owns(ctx context.Context, grant credential.Grant, recorded reco
 // openStep is the run of the step task of issue stands in at generation, or of the issue's latest
 // open run where task is "" (record.Store.OpenStep), read in one read-only transaction: what a
 // request about accepting, sign_off and request_backward_move, names on its fact, so the workflow
-// refuses it where another run of that run's task stands under the fact lock. A failed read is
-// answered 500 RECORD_UNAVAILABLE.
+// refuses it where another run of that run's task stands under the fact lock. Where task is "" and
+// runs of two or more tasks are open at generation (record.Store.OpenRuns), the latest of them is
+// a guess at the task the request is of, and the fence would hold that task's run rather than the
+// run of the task the act moves, so the request is refused 409 TASK_REQUIRED, naming those tasks,
+// before any fact. A failed read is answered 500 RECORD_UNAVAILABLE.
 func (s *server) openStep(w http.ResponseWriter, r *http.Request, issue string, generation uint64, task string) (record.StepEntry, bool) {
-	entry, err := func() (record.StepEntry, error) {
+	var entry record.StepEntry
+	var tasks []string
+	err := func() error {
 		if s.pool == nil || s.records == nil {
-			return record.StepEntry{}, errors.New("record dependencies are unavailable")
+			return errors.New("record dependencies are unavailable")
 		}
-		var entry record.StepEntry
-		err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			if task == "" {
+				runs, err := s.records.OpenRuns(ctx, tx, []string{issue})
+				if err != nil {
+					return err
+				}
+				for _, run := range runs {
+					if run.Ref.Generation() == generation {
+						tasks = append(tasks, run.Ref.Task().String())
+					}
+				}
+				slices.Sort(tasks)
+				if tasks = slices.Compact(tasks); len(tasks) > 1 {
+					return nil
+				}
+			}
 			var err error
 			entry, err = s.records.OpenStep(ctx, tx, issue, generation, task)
 			return err
 		})
-		return entry, err
 	}()
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the step the issue stands in")
+		return record.StepEntry{}, false
+	}
+	if len(tasks) > 1 {
+		s.writeFailure(w, r, http.StatusConflict, "TASK_REQUIRED", fmt.Sprintf("tasks %s of %s each run a step: name the task with task.",
+			strings.Join(tasks, ", "), issue))
 		return record.StepEntry{}, false
 	}
 	return entry, true
@@ -2578,7 +2601,7 @@ func (s *server) openStep(w http.ResponseWriter, r *http.Request, issue string, 
 // would end the plugin. The reason names the child by a placeholder, because the route reads no
 // body.
 func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
-	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. Write backlog, icebox or done on the child in Dispatch "+
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. Write icebox or done on the child in Dispatch "+
 		"(dispatch issue-update --issue <KEY> --status <status>). Add --reason when the status is done. "+
 		"The daemon takes the move from the Dispatch event of that write. "+record.EndChildRule)
 }
@@ -2666,36 +2689,42 @@ func rerunUntaken(child record.Issue, reading dispatch.Issue) string {
 }
 
 // childRunning is why rerun_child refuses child, which the record holds in the workflow
-// (CHILD_RUNNING), told as what the architect does next. The restart of a running child is the
-// owning architect's backlog, then rerun_child, and the daemon takes that backlog from its
+// (CHILD_RUNNING), told as what the architect does next. A child a move to backlog paused
+// (record.Issue.Backlog) is a person's or the project controller's pause, which a todo ends where
+// the child stands, so the refusal says that and reads nothing. The restart of a running child is
+// the owning architect's icebox, then rerun_child, and the daemon takes that icebox from its
 // Dispatch event (workflow's sessionStatusWrite), which the event consumer can deliver late
 // (dispatch://INFRA-3178/spec R1). So the refusal reads the child from Dispatch once. Where
 // Dispatch already shows a status that takes the child out of the workflow (record.OutOfWorkflow),
 // the architect wrote its move and the daemon has not taken it yet, so the architect calls again
 // once read_record shows the child at phase done. That move can also be one the daemon sets back,
 // and then Dispatch stops showing it, so the reason also says which writes the daemon sets back
-// and that the architect then writes backlog first. Anywhere else the architect writes backlog
+// and that the architect then writes icebox first. Anywhere else the architect writes icebox
 // first. A read that fails gives that second reason: the refusal stands without the read, so it
 // never fails 502. A rerun the record takes reads the child too, once its judgements pass, for the
 // reading it writes at (rerunChild).
 func (s *server) childRunning(ctx context.Context, child record.Issue) string {
+	if child.Backlog != nil {
+		return fmt.Sprintf("%s is paused in backlog by a person or the project controller, in phase %s, so rerun_child cannot run it again. "+
+			"A todo from a person or the controller brings it back where it stands, with its work.", child.Key, child.Phase)
+	}
 	if s.dispatch != nil {
 		shown, err := s.dispatch.IssueRow(ctx, child.Key)
 		if err == nil && record.OutOfWorkflow(shown.Status) {
 			return fmt.Sprintf("Dispatch shows %s for %s, but the daemon has not taken that move yet. The record still shows %s in phase %s. "+
 				"Call rerun_child again when read_record shows %s at phase done. "+
 				"If dispatch read --issue %s no longer shows %s, the daemon set the move back. "+
-				"In that case, write backlog on %s first (dispatch issue-update --issue %s --status backlog). "+
-				"The daemon sets back a phase worker's write and a write by an architect that does not own %s. "+
+				"In that case, write icebox on %s first (dispatch issue-update --issue %s --status icebox). "+
+				"The daemon sets back a phase worker's write, a write by an architect that does not own %s and an architect's backlog. "+
 				"It also sets back a write of the status that Dispatch already showed.",
 				shown.Status, child.Key, child.Key, child.Phase, child.Key, child.Key, shown.Status, child.Key, child.Key, child.Key)
 		}
 		if err != nil {
-			s.log.Warn("api: rerun_child could not read the running child from Dispatch, so its refusal says to write backlog first", "issue", child.Key, "error", err)
+			s.log.Warn("api: rerun_child could not read the running child from Dispatch, so its refusal says to write icebox first", "issue", child.Key, "error", err)
 		}
 	}
-	return fmt.Sprintf("%s is in phase %s, so rerun_child cannot run it again now. The restart of a running child is backlog, then rerun_child. "+
-		"Write backlog on %s first (dispatch issue-update --issue %s --status backlog). Then call rerun_child again when read_record shows %s at phase done.",
+	return fmt.Sprintf("%s is in phase %s, so rerun_child cannot run it again now. The restart of a running child is icebox, then rerun_child. "+
+		"Write icebox on %s first (dispatch issue-update --issue %s --status icebox). Then call rerun_child again when read_record shows %s at phase done.",
 		child.Key, child.Phase, child.Key, child.Key, child.Key)
 }
 

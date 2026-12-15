@@ -50,6 +50,8 @@ type readyWorkerRig struct {
 	// engine is the workflow engine the ready's fact is applied through, which composes the task
 	// the phase holder is given again (resumeTaskOf).
 	engine *workflow.Engine
+	// logs is the engine's log, where a ready that queues no task names the rule that decided so.
+	logs *syncBuffer
 }
 
 // newReadyWorkerRig starts the tester of a testing issue and prompts it with the start's task.
@@ -95,9 +97,10 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	sup.deps.Store = st
 	sup.deps.ClaimActivity = st.ClaimActivity
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories}, quietLogger())
+	logs := &syncBuffer{}
+	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories}, jsonLogger(logs))
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
-	rig := &readyWorkerRig{t: t, pool: pool, st: st, sup: sup, rt: rt, issue: issue, engine: engine,
+	rig := &readyWorkerRig{t: t, pool: pool, st: st, sup: sup, rt: rt, issue: issue, engine: engine, logs: logs,
 		runner: &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
 			trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), handlers: []intake.Handler{engine},
 			// The outbox reads the clock to lease rows; a minute on runs every row the ready
@@ -224,6 +227,21 @@ func (r *readyWorkerRig) noCompletedPhase() {
 	}
 }
 
+// gaveNoTask fails unless the ready of the claim's current launch logged that it queued the worker
+// no task for reason (workflow.ReadyNoTaskLine).
+func (r *readyWorkerRig) gaveNoTask(reason string) {
+	r.t.Helper()
+	launch := r.claim().Generation
+	lines := linesOf(r.t, r.logs, workflow.ReadyNoTaskLine)
+	for _, line := range lines {
+		if line["reason"] == reason && line["launch"] == float64(launch) {
+			return
+		}
+	}
+	r.t.Fatalf("the ready of launch %d logged no line %q with reason %q; its lines of that message: %v",
+		launch, workflow.ReadyNoTaskLine, reason, lines)
+}
+
 // relaunched is how many times the runtime was asked to resume the claim's session, which every
 // come-back here does once: the process the come-back ended is replaced by one on the session the
 // claim keeps.
@@ -279,6 +297,9 @@ func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 			if got := len(rig.conn.Prompts()); got != prompts {
 				t.Fatalf("the same session received %d prompts, want %d without a repeated task", got, prompts)
 			}
+			// The worker waits for its plugin's resume reminder, and its ready says why it was
+			// given nothing.
+			rig.gaveNoTask(workflow.ReadyNoTaskCompleted)
 		})
 	}
 }
@@ -331,6 +352,7 @@ func TestAComeBackWithATaskStillPendingGivesNoSecondCopy(t *testing.T) {
 					t.Fatalf("prompt %d carried delivery %s, want every prompt to carry the one task the tester holds, %s", i+1, prompt.DeliveryID, delivered)
 				}
 			}
+			rig.gaveNoTask(workflow.ReadyNoTaskHoldsWork)
 		})
 	}
 }

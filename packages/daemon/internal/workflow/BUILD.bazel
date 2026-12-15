@@ -25,7 +25,6 @@ go_library(
         "close_wait.go",
         "closed_check_failed.go",
         "conflict_notice.go",
-        "cutover_merger_repair.go",
         "defects.go",
         "deferred_review.go",
         "design_news.go",
@@ -76,7 +75,6 @@ go_library(
         "wait.go",
         "wake.go",
     ],
-    embedsrcs = ["workspace-after-release.txt"],
     importpath = "github.com/sjawhar/legion/daemon/internal/workflow",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
@@ -155,7 +153,6 @@ go_test(
         "check_of_each_merge_test.go",
         "check_task_test.go",
         "check_test.go",
-        "check_wait_idle_test.go",
         "check_wait_linger_test.go",
         "check_wake_test.go",
         "checks_red_test.go",
@@ -239,10 +236,7 @@ go_test(
         "hold_test.go",
         "hook_firing_test.go",
         "hook_selection_test.go",
-        "idle_claims_test.go",
         "idle_noclaim_test.go",
-        "idle_phase_open_test.go",
-        "idle_task_agent_test.go",
         "idle_test.go",
         "issue_phase_computed_test.go",
         "issue_phase_test.go",
@@ -484,15 +478,9 @@ go_test(
         "view_task_test.go",
         "volume_test.go",
         "waiting_line_band_test.go",
-        "wake_backstop_test.go",
-        "wake_release_teardown_test.go",
-        "wake_release_test.go",
         "wake_retro_test.go",
         "wake_settlement_accepting_test.go",
-        "wake_settlement_head_test.go",
-        "wake_settlement_merging_test.go",
         "wake_settlement_skipped_test.go",
-        "wake_task_test.go",
         "wake_test.go",
         "who_approved_test.go",
         "worker_claim_test.go",
@@ -501,7 +489,6 @@ go_test(
         "working_copy_line_break_test.go",
         "working_copy_name_test.go",
         "working_copy_shell_test.go",
-        "workspace_after_release_test.go",
     ],
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -577,11 +564,3 @@ go_srcs(
     deps = [":workflow_test"],
 )
 
-# The data file the wake task embeds, which src/workspace-recreated.test.ts of //packages/pi-shared
-# holds the notice's words to.
-# keep
-filegroup(
-    name = "reads_pi_shared",
-    srcs = ["workspace-after-release.txt"],
-    visibility = ["//packages/pi-shared:__pkg__"],
-)

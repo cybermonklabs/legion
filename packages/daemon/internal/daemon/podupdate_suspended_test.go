@@ -2,7 +2,7 @@ package daemon
 
 // A claim the daemon suspended holds no pod update round (dispatch://INFRA-4109 R1, R3,
 // verification's c-suspended-asked). Such a claim, suspended by the daemon's own rule, by a
-// root's exit, by an idle release or by an unknown source (supervise's Claim.PassedOverByRound),
+// root's exit or by an unknown source (supervise's Claim.PassedOverByRound),
 // runs no process and no turn in the pod. So the round does not ask it, wait for it, wake it or
 // resume it. What it left unpushed is on the pod's disk, which the replacement reads first,
 // through a role whose process runs in the pod (R7 of #5285): the replacement
@@ -48,8 +48,7 @@ var errPassedOverRead = errors.New("the shim refused workspace-work: jj log: the
 var (
 	// passedOverWorkers are the two ready workers of R3's round, each with a process in the pod.
 	passedOverWorkers = []claim.Role{claim.RoleImplementer, claim.RoleTester}
-	// passedOverSuspended are its two claims the daemon suspended: the planner by the daemon's
-	// own rule and the reviewer by an idle release (replacedOverPassedOverClaims).
+	// passedOverSuspended are its two claims the daemon suspended (replacedOverPassedOverClaims).
 	passedOverSuspended = []claim.Role{claim.RolePlanner, claim.RoleReviewer}
 )
 
@@ -76,7 +75,7 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, script func(*podUp
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester),
 		suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon),
-		suspendedRole(claim.RoleReviewer, supervise.SuspendedByReleased),
+		suspendedRole(claim.RoleReviewer, supervise.SuspendedByDaemon),
 	)
 	script(rig)
 	clocks := rig.replacementClocks()
@@ -171,8 +170,8 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, script func(*podUp
 	return rig, line
 }
 
-// R3's first round: a claim suspended by the daemon's own rule and one an idle release
-// suspended, beside two ready workers, over a workspace whose read finds no work. The pod is
+// R3's first round: two claims suspended by the daemon's own rule, beside two ready workers, over
+// a workspace whose read finds no work. The pod is
 // replaced once both workers answered and no turn ran, long before the bound, and neither
 // suspended claim is asked, woken or resumed (replacedOverPassedOverClaims). The replacement's
 // line names both suspended roles as the claims it did not wait for, and a read that found no

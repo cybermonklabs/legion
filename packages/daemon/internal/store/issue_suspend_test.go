@@ -131,7 +131,7 @@ func cleanupStarted(t *testing.T, st *Store) bool {
 // roles). When the check closes first, its close queues an issue_suspend for the child, and the
 // retro's agent still holds the pod: the suspension reads no retro, only the claims of the issue,
 // so it waits on the agent's claim for as long as that claim may run, working or idle, and acts
-// once the idle pass released the agent or the retro's end retired its claim, as it acts on any
+// once the daemon suspends the agent or the retro's end retires its claim, as it acts on any
 // issue whose claims all stand stopped. The test seeds two stored states for the tester's claim:
 // retired (the row "the check closes first") or suspended by the daemon (the row "the checker
 // suspended by the daemon"). Neither holds the pod, and neither changes what the agent's claim
@@ -177,7 +177,7 @@ func TestAnIssueSuspensionWaitsForAnOpenRetroAfterItsCheckCloses(t *testing.T) {
 			}{
 				{name: "the retro's agent working", agent: supervise.Claim{State: supervise.StateWorking}, wantWait: true},
 				{name: "the retro's agent idle", agent: supervise.Claim{State: supervise.StateIdle}, wantWait: true},
-				{name: "the retro's agent released by the idle pass", agent: supervise.Claim{State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon}},
+				{name: "the retro's agent suspended by the daemon", agent: supervise.Claim{State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon}},
 				{name: "the retro's agent retired", agent: supervise.Claim{State: supervise.StateRetired}},
 			} {
 				t.Run(step.name, func(t *testing.T) {

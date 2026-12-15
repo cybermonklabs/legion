@@ -60,7 +60,6 @@ var frozenPluginRequests = map[string]reflect.Type{
 	"POST /legion/v1/claims/exit":             reflect.TypeFor[claim.ExitRequest](),
 	"POST /legion/v1/claims/turn-outcome":     reflect.TypeFor[claim.TurnOutcomeRequest](),
 	"POST /legion/v1/claims/activity":         reflect.TypeFor[claim.ActivityRequest](),
-	"POST /legion/v1/claims/release-records":  reflect.TypeFor[ReleaseRecordsRequest](),
 	"POST /legion/v1/grants":                  reflect.TypeFor[GrantRequest](),
 	"POST /legion/v1/handoff/complete":        reflect.TypeFor[HandoffCompleteRequest](),
 	"POST /legion/v1/issues/status":           reflect.TypeFor[IssueStatusRequest](),
@@ -130,9 +129,9 @@ var routesReadingNoBody = map[string]bool{
 	"POST /legion/v1/operator/claims/{token}/compact":       true,
 	"POST /legion/v1/operator/claims/{token}/release-names": true,
 	"POST /legion/v1/operator/claims/{token}/close":         true,
-	// The routes park_child, and the suspend and resume of one agent, called, which answer every
-	// call with their refusal (RemovedRoutes).
+	// Removed routes answer every call with their refusal (RemovedRoutes).
 	"POST /legion/v1/children/park":                   true,
+	"POST /legion/v1/claims/release-records":          true,
 	"POST /legion/v1/agents/suspend":                  true,
 	"POST /legion/v1/agents/resume":                   true,
 	"POST /legion/v1/operator/claims/{token}/suspend": true,

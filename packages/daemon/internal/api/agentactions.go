@@ -27,7 +27,7 @@ type AgentActionResponse struct {
 	// retryStart).
 	State string `json:"state"`
 	// SuspendedBy is who suspended the agent while its claim is suspended — daemon, exit,
-	// released or unknown (supervise.SuspendSource) — and absent otherwise.
+	// or unknown (supervise.SuspendSource) — and absent otherwise.
 	SuspendedBy string `json:"suspendedBy,omitempty"`
 	// SuspensionHeld is a suspension held for the agent's turn or ready, and SuspensionHeldBy who
 	// asked for it; both are absent when none is held.

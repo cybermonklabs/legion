@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -52,10 +51,6 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 		}},
 		{name: "SessionConflicts", run: func(ctx context.Context, s *Store) error {
 			_, err := s.SessionConflicts(ctx, "legion")
-			return err
-		}},
-		{name: "IssueReleaseStop", run: func(ctx context.Context, s *Store) error {
-			_, err := s.IssueReleaseStop(ctx, "legion", "LEGION-208", 1)
 			return err
 		}},
 		{name: "IssueReleaseCheck", run: func(ctx context.Context, s *Store) error {
@@ -107,20 +102,8 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, _, err := s.ClaimsPage(ctx, "legion", "", ClaimsPageLimit)
 			return err
 		}},
-		{name: "StuckPodResumes", run: func(ctx context.Context, s *Store) error {
-			_, err := s.StuckPodResumes(ctx, "legion", time.Now())
-			return err
-		}},
 		{name: "OpenPodHold", run: func(ctx context.Context, s *Store) error {
 			_, err := s.OpenPodHold(ctx, "legion", "LEGION-208")
-			return err
-		}},
-		{name: "PodReleaseRecords", run: func(ctx context.Context, s *Store) error {
-			_, err := s.PodReleaseRecords(ctx, "legion", time.Time{})
-			return err
-		}},
-		{name: "DuePodBackstops", run: func(ctx context.Context, s *Store) error {
-			_, err := s.DuePodBackstops(ctx, "legion", time.Now())
 			return err
 		}},
 	} {

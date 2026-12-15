@@ -7,9 +7,9 @@ import { withBound } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
 
 /**
- * What a live role's session reports of what it is doing (INFRA-945), so the daemon can decide
- * whether the session's pod may be released: work of the session's own still running in the
- * background, and the phase reminder's armed wake.
+ * What a live role's session reports of what it is doing, so the daemon can decide whether it may
+ * replace or close the session's pod: work of the session's own still running in the background,
+ * and the phase reminder's armed wake.
  *
  * The module builds a report, compares two of them, renders the request that carries one and
  * sends that request under one of its two bounds: `reportActivityWithin` for the report a turn-end
@@ -20,8 +20,9 @@ import type { ClaimCapability } from "./legion-phase-ops";
  * Neither host decides what the report says, or how long it waits for the daemon to take it, so
  * the two say the same thing about the same session.
  *
- * A claim with no report after its last turn is never released, so a host that reports nothing
- * holds its pod rather than losing it: every failure here is a report not sent.
+ * The daemon does not close a departed child's pod while a claim of it has no report after its
+ * last turn, so a host that reports nothing holds that pod rather than losing it: every failure
+ * here is a report not sent.
  */
 
 /** A backgrounded shell command, or anything else the host's async-job manager runs that is not a
@@ -164,8 +165,8 @@ export function sessionActivityRequest(input: {
  * failed report clears `lastActivity`, so the next 5 s reading (`SESSION_ACTIVITY_PERIOD_MS`)
  * sends it again, as a report between turns (`reportActivityBetweenTurns`). On Claude Code, which
  * reports only at `Stop` and when a timer clears the reminder wake, the claim stays unreported
- * until its next report, and for that time the idle release holds its pod (`IdleHoldUnreported`
- * in `packages/daemon/internal/workflow/idle.go`).
+ * until its next report, and for that time the daemon's pod rules hold its pod
+ * (`IdleHoldUnreported` in `packages/daemon/internal/workflow/idle.go`).
  */
 export const ACTIVITY_REPORT_BOUND_MS = 3_000;
 

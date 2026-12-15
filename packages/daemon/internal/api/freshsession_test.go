@@ -144,9 +144,8 @@ func readyImplementer(t *testing.T, h *harness) claim.Token {
 	return token
 }
 
-// suspendedImplementer is readyImplementer suspended by source: what the daemon's own suspend
-// leaves, and what the release of an idle issue pod leaves. A rule resumes either, so a start the
-// phase's restart queues can reach such a claim while this route works.
+// suspendedImplementer is readyImplementer under a suspension. A rule can resume a claim the
+// daemon suspended, so a start the phase's restart queues can reach it while this route works.
 func suspendedImplementer(t *testing.T, h *harness, by supervise.SuspendSource) claim.Token {
 	t.Helper()
 	token := readyImplementer(t, h)
@@ -263,8 +262,8 @@ func freshSessionCases() []freshSessionCase {
 // starts again with it, so the provider-errors notice can be sent a second time (internal/daemon's
 // providerErrorRunReached says to whom). A phase worker that comes back owing no task is started
 // through its issue's phase, which is what hands it that phase's task: without it a tester waiting
-// on CI, or a worker an idle release suspended, would come back in a new session with nothing to
-// do. A claim that still owes a task keeps it, and a root architect works no phase at all.
+// on CI would come back in a new session with nothing to do. A claim that still owes a task keeps
+// it, and a root architect works no phase at all.
 func TestAFreshSessionStartsEveryClaimThatIsNotInATurn(t *testing.T) {
 	for _, door := range freshSessionDoors() {
 		for _, tc := range freshSessionCases() {
@@ -503,10 +502,6 @@ func TestAFreshSessionStartsTheClaimWhenThePhaseRestartIsRefused(t *testing.T) {
 			start func(t *testing.T, h *harness) claim.Token
 		}{
 			{"a claim the daemon suspended", daemonSuspendedImplementer},
-			{"a claim an idle release suspended", func(t *testing.T, h *harness) claim.Token {
-				t.Helper()
-				return suspendedImplementer(t, h, supervise.SuspendedByReleased)
-			}},
 			{"a ready worker owing no task", readyImplementer},
 		} {
 			t.Run(door.name+": "+tc.name, func(t *testing.T) {
@@ -568,48 +563,46 @@ func (r *ruleResumingRestart) Apply(ctx context.Context, tx pgx.Tx, fact intake.
 
 // The resume runs before the phase's restart, so the start that restart queues finds the claim
 // already relaunched and does nothing. Run the other way round, the lane's rule resume reached
-// the suspended claim first — neither the daemon's suspension nor an idle release's holds
-// against a rule — and this route's own resume then met a launching claim, which the machine
-// refuses: the caller read a 409 for a claim that was relaunching.
+// the suspended claim first — the daemon's suspension does not hold against a rule — and this
+// route's own resume then met a launching claim, which the machine refuses: the caller read a 409
+// for a claim that was relaunching.
 func TestAFreshSessionOutrunsTheRuleResumeThePhaseFactWakes(t *testing.T) {
 	for _, door := range freshSessionDoors() {
-		for _, by := range []supervise.SuspendSource{supervise.SuspendedByDaemon, supervise.SuspendedByReleased} {
-			t.Run(door.name+": suspended by "+string(by), func(t *testing.T) {
-				facts := &ruleResumingRestart{}
-				h := freshSessionHarness(t, facts)
-				token := suspendedImplementer(t, h, by)
-				// The issue holds its admission slot, so the restart's start waits for none and the
-				// answer names no wait (TestAFreshSessionOfASuspendedWorkerWhoseTaskWaitsForASlotSaysItRuns).
-				slotOf(t, h, "LEGION-209")
-				m, _ := h.supervisor.Machine(token)
-				facts.resume = func() error {
-					return m.Handle(h.ctx, supervise.RequestRuleResume{Claim: token, Reason: "it owns its issue's phase"})
-				}
-				spawns := len(h.runtime.CallsOf("Spawn"))
+		t.Run(door.name, func(t *testing.T) {
+			facts := &ruleResumingRestart{}
+			h := freshSessionHarness(t, facts)
+			token := suspendedImplementer(t, h, supervise.SuspendedByDaemon)
+			// The issue holds its admission slot, so the restart's start waits for none and the
+			// answer names no wait (TestAFreshSessionOfASuspendedWorkerWhoseTaskWaitsForASlotSaysItRuns).
+			slotOf(t, h, "LEGION-209")
+			m, _ := h.supervisor.Machine(token)
+			facts.resume = func() error {
+				return m.Handle(h.ctx, supervise.RequestRuleResume{Claim: token, Reason: "it owns its issue's phase"})
+			}
+			spawns := len(h.runtime.CallsOf("Spawn"))
 
-				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
+			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
-				if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
-					t.Fatalf("the fresh session = %d, want 200 or 202; body %s", recorder.Code, recorder.Body)
-				}
-				if !facts.posted {
-					t.Fatal("the fresh session applied no fact, so no lane's resume raced it")
-				}
-				if facts.failed != nil {
-					t.Fatalf("the lane's resume under the fact: %v", facts.failed)
-				}
-				if note := freshSessionNote(t, recorder); note != "" {
-					t.Errorf("the answer says %q, want nothing: the phase was restarted", note)
-				}
-				after := h.stored(token)
-				if after.State != supervise.StateLaunching || after.Session != "" {
-					t.Errorf("the claim is %s recording session %q, want it launching in a new session", after.State, after.Session)
-				}
-				if got := len(h.runtime.CallsOf("Spawn")); got != spawns+1 {
-					t.Errorf("the fresh session made %d spawns, want one more than the %d before it: the lane's resume finds the claim launching", got, spawns)
-				}
-			})
-		}
+			if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
+				t.Fatalf("the fresh session = %d, want 200 or 202; body %s", recorder.Code, recorder.Body)
+			}
+			if !facts.posted {
+				t.Fatal("the fresh session applied no fact, so no lane's resume raced it")
+			}
+			if facts.failed != nil {
+				t.Fatalf("the lane's resume under the fact: %v", facts.failed)
+			}
+			if note := freshSessionNote(t, recorder); note != "" {
+				t.Errorf("the answer says %q, want nothing: the phase was restarted", note)
+			}
+			after := h.stored(token)
+			if after.State != supervise.StateLaunching || after.Session != "" {
+				t.Errorf("the claim is %s recording session %q, want it launching in a new session", after.State, after.Session)
+			}
+			if got := len(h.runtime.CallsOf("Spawn")); got != spawns+1 {
+				t.Errorf("the fresh session made %d spawns, want one more than the %d before it: the lane's resume finds the claim launching", got, spawns)
+			}
+		})
 	}
 }
 

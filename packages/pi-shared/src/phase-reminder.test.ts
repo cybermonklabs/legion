@@ -580,7 +580,7 @@ test("a failed read logs its cause once per claim per hour", async () => {
 // R1's last sentence: a timer whose check decides not to remind — the daemon answers that the
 // claim owes nothing, or the read fails — sends nothing and arms nothing, and it clears the wake
 // and asks the host to report that, since no turn starts whose settle would. A wake left live
-// past its due time holds the issue's pod from its idle release.
+// past its due time is a reason for the quiet the silence sweep reads.
 test("a check that decides not to remind clears the wake and asks for a report", async () => {
   const decisions: readonly (readonly [string, () => Promise<LegionOwed>])[] = [
     ["an answer that the claim owes nothing", async () => OWES_NOTHING],
@@ -995,7 +995,7 @@ test("a tester not moved out of its phase is still reminded when its turn ends w
 // phase fires after the daemon moved the issue out of that phase. Its check reads the answer of
 // the moment it fires, which is that the tester owes nothing: it sends nothing, arms nothing, and
 // clears the wake it was armed with, and it asks the host to report that. A wake left live past
-// its due time holds the issue's pod from its idle release.
+// its due time is a reason for the quiet the silence sweep reads.
 test("a reminder timer armed before the daemon moved the issue out of its phase fires after the move, sends no reminder and clears its wake", async () => {
   const daemon = standInDaemon({ owes: true, work: TESTING });
   const run = rig({ claim: () => tester, owed: daemon.owed });

@@ -99,7 +99,7 @@ func TestAnEndTheDaemonItselfMadeIsChargedTheDeathItAlwaysWas(t *testing.T) {
 		displaced bool
 		want      Budgets
 	}{
-		{name: "an issue close or idle release teardown", want: Budgets{LaunchFailures: 1, Deaths: 1}},
+		{name: "an issue close", want: Budgets{LaunchFailures: 1, Deaths: 1}},
 		{name: "a relaunch's replacement of the pod", displaced: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

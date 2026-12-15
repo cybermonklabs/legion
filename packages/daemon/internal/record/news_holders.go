@@ -224,24 +224,25 @@ func (c *NewsClaims) readRuns(ctx context.Context, tx pgx.Tx, records Store, iss
 }
 
 // HolderOf is the one answer to which claim holds agent's step of member now, and whether one does:
-// for the agent's step at accepting (a running step of member that runs as accepting and whose
-// news agent, newsAgent, is agent, as OwedNews names the agent of each step's news), the
-// architect that owns member (owningIssue: the owner walk from the member itself, as the
-// reviewer's approval notice that moved it there was routed and as sign_off accepts it, which ends
-// at its own architect while that claim holds its role, else at the nearest one above it whose
-// claim does, else at the tree root's), told on the record of agent, its accepting step's; for any
-// other step, the claim that works the role of the agent's step that takes work, read from the
-// member's stored runs (PhaseHolder). It reads the agent's own step, never the member's phase,
-// which names the least finished task of a plan of several, so the acceptance of one task is held
-// while another task works behind it. The daemon's reconcile hands an agent's news to it, a start
-// carries the news of the agents it holds, a send tells an agent only while the claim it is held
-// for is it, and the root architect's summary says how it is told.
+// for the agent's step at accepting (a running step of member that runs as accepting, that neither
+// the member's hold nor its own task's holds, and whose news agent, newsAgent, is agent, as OwedNews
+// names the agent of each step's news), the architect that owns member (owningIssue: the owner walk
+// from the member itself, as the reviewer's approval notice that moved it there was routed and as
+// sign_off accepts it, which ends at its own architect while that claim holds its role, else at the
+// nearest one above it whose claim does, else at the tree root's), told on the record of agent, its
+// accepting step's; for any other step, the claim that works the role of the agent's step that
+// takes work, read from the member's stored runs (PhaseHolder). It reads the agent's own step,
+// never the member's phase, which names the least finished task of a plan of several, so the
+// acceptance of one task is held while another task works behind it. The daemon's reconcile hands
+// an agent's news to it, a start carries the news of the agents it holds, a send tells an agent
+// only while the claim it is held for is it, and the root architect's summary says how it is told.
 //
 // An agent it names no holder of is held by no claim, in every one of those readers alike: an
-// agent that works no step that takes work, and a token that cannot be built, the owning
-// architect's among them. No news-only start is queued for such an agent, no start attaches its
-// news, a send drops it, and the summary says that the next start of its phase tells it, as it
-// says of a member whose holder has no claim. The walk is read in the caller's transaction, once.
+// agent that works no step that takes work, the agent of a held acceptance, and a token that cannot
+// be built, the owning architect's among them. No news-only start is queued for such an agent, no
+// start attaches its news, a send drops it, and the summary says that the next start of its phase
+// tells it, as it says of a member whose holder has no claim. The walk is read in the caller's
+// transaction, once.
 func (c *NewsClaims) HolderOf(ctx context.Context, tx pgx.Tx, records Store, member Issue, agent claim.Agent) (NewsHolder, bool, error) {
 	if c.project == "" {
 		return NewsHolder{}, false, nil
@@ -269,10 +270,12 @@ func (c *NewsClaims) HolderOf(ctx context.Context, tx pgx.Tx, records Store, mem
 }
 
 // acceptingStepOf is the running step of member at accepting whose news agent is agent (newsAgent
-// over member's open runs), and whether member runs one.
+// over member's open runs), and whether member runs one. A step that the member's hold or its own
+// task's holds is none, as such a step of a phase worker takes no work (TakesWork): no claim holds
+// it until the hold ends.
 func (c *NewsClaims) acceptingStepOf(ctx context.Context, tx pgx.Tx, records Store, member Issue, agent claim.Agent) (RunningStep, bool, error) {
 	steps := member.RunningAt(phase.Accepting)
-	if len(steps) == 0 {
+	if member.Hold != nil || len(steps) == 0 {
 		return RunningStep{}, false, nil
 	}
 	runs, err := c.readRuns(ctx, tx, records, member.Key)
@@ -280,6 +283,9 @@ func (c *NewsClaims) acceptingStepOf(ctx context.Context, tx pgx.Tx, records Sto
 		return RunningStep{}, false, err
 	}
 	for _, step := range steps {
+		if step.Held {
+			continue
+		}
 		if run, open := RunOfStep(runs, member.Key, step); newsAgent(step, run, open) == agent {
 			return step, true, nil
 		}

@@ -402,7 +402,7 @@ func TestARenameKeepsTheDeletedIssuesMerge(t *testing.T) {
 		name  string
 		write func(tx pgx.Tx, key string) error
 	}{
-		{"PutIssue", func(tx pgx.Tx, key string) error { return writeIssue(ctx, tx, records, recorded(key, to)) }},
+		{"PutStanding", func(tx pgx.Tx, key string) error { return writeIssue(ctx, tx, records, recorded(key, to)) }},
 		{"ClearGeneration", func(tx pgx.Tx, key string) error {
 			_, err := records.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing)
 			return err

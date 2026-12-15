@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -140,32 +139,6 @@ func (r *onItsWayRig) start(role claim.Role, shape func(*record.SuperviseRequest
 	return id, queued.UTC()
 }
 
-// released records the release of the holder's pod an hour before now, which suspended role
-// (store.Store.RecordPodRelease), so a wake of role taken after it pairs with it.
-func (r *onItsWayRig) released(role claim.Role) {
-	r.t.Helper()
-	_, _, err := r.st.RecordPodRelease(r.ctx, store.PodRelease{Project: "legion", Issue: onItsWayHolder, Generation: 1,
-		Roles: []string{string(role)}, At: r.before(time.Hour)})
-	r.must("the release of "+onItsWayHolder+"'s pod", err)
-}
-
-// woken takes a wake of the holder's role at at, as a role message's wake leaves it
-// (store.Store.TakePodWake), and answers its resume's id.
-func (r *onItsWayRig) woken(role claim.Role, at time.Time) int64 {
-	r.t.Helper()
-	taken, err := r.st.TakePodWake(r.ctx, "legion", onItsWayHolder, r.token("LEGION", onItsWayHolder, role), role, pods.WakeRoleMessage, at, 0)
-	r.must("the wake of "+onItsWayHolder+"'s "+string(role), err)
-	if !taken {
-		r.t.Fatalf("seed the wake of %s's %s: the store took none", onItsWayHolder, role)
-	}
-	var id int64
-	if err := r.st.Pool().QueryRow(r.ctx, `select id from pod_resumes where issue = $1 and role = $2 and first_turn_at is null
-		and closed_at is null`, onItsWayHolder, string(role)).Scan(&id); err != nil {
-		r.t.Fatalf("read the resume of %s's %s: %v", onItsWayHolder, role, err)
-	}
-	return id
-}
-
 // slot is the holder's slot as GET /legion/v1/state serves it, and the reading's counts, read
 // through seeding.served at the rig's now on its settings, with each claim's machine restored
 // with a clock and a runtime (composition.armed), since a claim restored not yet ready arms its
@@ -182,14 +155,12 @@ func (r *onItsWayRig) slot() (*api.SlotView, *record.SlotsReading) {
 // TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking seeds one slot holder per row with one
 // place the daemon keeps a start or a task of one of its roles on its way, and reads the holder's
 // slot and the reading's counts from the state route: each such holder is working, since the
-// moment that start or task was queued or that wake was taken. A start row is on its way whatever
+// moment that start or task was queued. A start row is on its way whatever
 // its lease, its due time or a pause (record.HolderClaim.StartQueuedAt), and a role with no claim
 // yet is read from its start alone. A claim not yet ready and a ready or idle claim holding a task
 // no turn took are dated by that task, and a claim not yet ready also by the moment its start
 // began, whose row is the architect retried or woken with no task (record.HolderClaimFacts,
-// record.HolderClaim.StartingSince). A released pod's wake is on its way until the woken role's
-// first turn (record.HolderClaim.WakeAt). The row after the wakes' is where a wake stands in the
-// record and is over: a role whose wake a stuck pass marked is idle since its last turn.
+// record.HolderClaim.StartingSince).
 //
 // The six rows after it are holders the reading must date by the move or the task itself. A
 // claim a retry or a paced wake moved into launching holding no task, and one a relaunch moved into
@@ -267,31 +238,6 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 				taskQueuedAt(queued)(c)
 			})
 			return "working", queued
-		}},
-		{name: "a released pod a wake is bringing back for its role", seed: func(r *onItsWayRig) (string, time.Time) {
-			r.claim(claim.RoleImplementer, supervise.StateSuspended, r.before(time.Hour), func(c *supervise.Claim) {
-				turnEndedAt(r.before(70 * time.Minute))(c)
-				c.SuspendedBy = supervise.SuspendedByReleased
-			})
-			r.released(claim.RoleImplementer)
-			wake := r.before(2 * time.Minute)
-			r.woken(claim.RoleImplementer, wake)
-			return "working", wake
-		}},
-		{name: "a woken role ready again in its pod before its first turn", seed: func(r *onItsWayRig) (string, time.Time) {
-			r.claim(claim.RoleImplementer, supervise.StateReady, time.Time{}, nil)
-			r.released(claim.RoleImplementer)
-			wake := r.before(3 * time.Minute)
-			r.woken(claim.RoleImplementer, wake)
-			return "working", wake
-		}},
-		{name: "a role whose wake a stuck pass marked is idle", seed: func(r *onItsWayRig) (string, time.Time) {
-			end := r.before(40 * time.Minute)
-			r.claim(claim.RoleImplementer, supervise.StateIdle, time.Time{}, turnEndedAt(end))
-			r.released(claim.RoleImplementer)
-			resume := r.woken(claim.RoleImplementer, r.before(20*time.Minute))
-			r.must("the stuck mark of the wake", r.st.MarkPodResumeStuck(r.ctx, resume))
-			return "idle", end
 		}},
 		// The workflow's retry of a failed root architect (supervise's retry): its revive admits the
 		// claim as it stands, failed (Store.AdmitClaim), and launchAfter writes it launching with no

@@ -57,8 +57,8 @@ func (r *correctionRig) childStatusWrite(seq int64, status, resolved string) {
 // the daemon changed the repository from acme/widgets and when, and says the work is on
 // acme/tools now; and the launch itself works acme/tools at release/v7.1.
 //
-// The child leaves the workflow by a backlog written in Dispatch, delivered as the event consumer
-// delivers a move with no session (intake.DispatchIssue): the owning architect's own backlog is
+// The child leaves the workflow by an icebox written in Dispatch, delivered as the event consumer
+// delivers a move with no session (intake.DispatchIssue): the owning architect's own icebox is
 // taken as that move is (workflow's owningArchitectsMove, dispatch://INFRA-3178). The rerun is the
 // route's own status write applied as the route applies it (childStatusWrite:
 // intake.ObservedIssue of the issue Dispatch answered, with intake.OwnStatusWrite of it as
@@ -87,13 +87,13 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 		t.Fatalf("record the child of %s: %v", correctionKey, err)
 	}
 
-	// The child leaves the workflow by a backlog in Dispatch while Dispatch still resolves it to
+	// The child leaves the workflow by an icebox in Dispatch while Dispatch still resolves it to
 	// acme/widgets.
-	applyFact(t, r.pool, "dispatch", "child-backlog-3", r.prepared(intake.DispatchIssue{Key: rerunChildKey, Seq: 3, Type: "issue.updated",
-		Status: "backlog", Title: rerunChildTitle, Parent: correctionKey, Rank: rerunChildRank, ResolvedRepo: "acme/widgets"}), r.engine, r.admission)
+	applyFact(t, r.pool, "dispatch", "child-icebox-3", r.prepared(intake.DispatchIssue{Key: rerunChildKey, Seq: 3, Type: "issue.updated",
+		Status: "icebox", Title: rerunChildTitle, Parent: correctionKey, Rank: rerunChildRank, ResolvedRepo: "acme/widgets"}), r.engine, r.admission)
 	out := recordOf(t, r.pool, r.records, rerunChildKey)
-	if out.Phase != phase.Done || out.Status != "backlog" || out.Generation != 1 || out.Repo != "acme/widgets" || out.RepoCorrection != nil {
-		t.Fatalf("the child out of the workflow = %#v, want it at generation 1, backlog, on acme/widgets and corrected in nothing", out)
+	if out.Phase != phase.Done || out.Status != "icebox" || out.Generation != 1 || out.Repo != "acme/widgets" || out.RepoCorrection != nil {
+		t.Fatalf("the child out of the workflow = %#v, want it at generation 1, icebox, on acme/widgets and corrected in nothing", out)
 	}
 
 	// Dispatch moves the child to acme/tools while it is out of the workflow, so the issue

@@ -21,8 +21,8 @@ import (
 // through everything before it whatever lands beside it.
 const doneByChecksVersion = 20261201223437
 
-// podReleasesIssueSuspendingVersion is the version of the migration that wrote the index the way
-// back of doneByChecksVersion leaves standing, since that migration carries no way back.
+// podReleasesIssueSuspendingVersion is the migration that adds the pod_releases index the way back
+// of doneByChecksVersion leaves in place, which the shape compared after that way back holds.
 const podReleasesIssueSuspendingVersion = 20261205224500
 
 // doneByChecksRelease names the release whose way back the migration's header carries, as a

@@ -112,7 +112,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "close_root",
     "rerun_child",
     "read_record",
-    "read_release_records",
     "handoff_complete",
     "ready_for_update",
     "declare_wait",
@@ -121,7 +120,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
   "phase-worker": [
     "request_backward_move",
     "read_record",
-    "read_release_records",
     "handoff_complete",
     "ready_for_update",
     "declare_wait",
@@ -599,7 +597,6 @@ function toolSchema(pi: PiApi): unknown {
     // every value once, so the two rosters are joined through a set.
     op: z.enum([...new Set([...OPERATIONS.architect, ...OPERATIONS.controller])]),
     issue: phaseOp.issue,
-    since: phaseOp.since,
     artifactId: z
       .string()
       .describe(
@@ -636,7 +633,7 @@ function toolSchema(pi: PiApi): unknown {
     task: z
       .string()
       .describe(
-        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off, retry_or_escalate and request_backward_move take it too, naming the task of the plan the call is of, needed only when two or more tasks stand at that act"
+        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off, retry_or_escalate and request_backward_move take it too, naming the task of the plan the call is of: retry_or_escalate needs it when two or more tasks are held, and sign_off and request_backward_move need it when two or more tasks of the issue each have a step that started and has not ended, or two or more tasks that are not stopped stand in accepting"
       )
       .optional(),
     to: phaseOp.to,
@@ -780,8 +777,10 @@ function giveUpSelection(
 
 /** The task of the issue's plan an owner's call names (entry 20261130093045, owner-acts-task),
  * `{}` where it names none: the daemon reads the one task at the act the call answers, and
- * answers TASK_REQUIRED where two or more tasks that are not stopped stand there. One named is
- * passed on as given; a blank one is refused before any grant. */
+ * answers TASK_REQUIRED where two or more tasks that are not stopped stand there. For sign_off
+ * and request_backward_move it also refuses a call naming none where two or more tasks each have
+ * a step that started and has not ended. One named is passed on as given; a blank one is refused
+ * before any grant. */
 function namedTask(
   parameters: Record<string, unknown>,
   operation: string
@@ -980,11 +979,10 @@ export function createLegionTool(deps: {
     name: "legion",
     label: "legion",
     // The shared sentence on read_record, since its name does not say that it reads the caller's
-    // own issue when the call names none; the shared sentence on read_release_records before
-    // handoff_complete's contract, since the records it answers are not read from its name;
-    // after that contract the shared sentences on request_backward_move (an architect's names
-    // the issue it returns from accepting) and report_defect, the architect's withdraw_defect, the
-    // shared sentence on read_build, then the architect's register_gate
+    // own issue when the call names none; after handoff_complete's contract the shared sentences
+    // on request_backward_move (an architect's names the issue it returns from accepting) and
+    // report_defect, the architect's withdraw_defect, the shared sentence on read_build, then the
+    // architect's register_gate
     // basis, its retry_or_escalate, its register_plan and stop_task, its sign_off and the
     // controller's operations. tools.test.ts holds two things of this text and no other word of
     // it: every phase worker is given this one description, which names the `verdict` field and
@@ -996,7 +994,7 @@ export function createLegionTool(deps: {
     // description to that file, so the copies change together.
     description: legionToolDescription({
       envoyPublish: "envoy_publish",
-      before: PHASE_OP_SENTENCES.readRecord + PHASE_OP_SENTENCES.readReleaseRecords,
+      before: PHASE_OP_SENTENCES.readRecord,
       after:
         PHASE_OP_SENTENCES.requestBackwardMove +
         PHASE_OP_SENTENCES.reportDefect +
@@ -1089,9 +1087,10 @@ export function createLegionTool(deps: {
         "of the issue that ended before Legion applied it: read the issue again (TASK_STALE_GENERATION). " +
         "sign_off (issue, task) is the architect's acceptance of a task of an issue in accepting, moving the task to its next step; where the " +
         "acceptance is the task's last step, it moves the task that no task needs to merging, starting the merger and the retro together, " +
-        "and any other task is done. task names the task where two or more tasks of the issue that are not stopped stand in accepting " +
-        "(TASK_REQUIRED where it names none, TASK_NOT_AT_PHASE for a task that does not stand there, and for a stopped task, named or " +
-        "standing there alone). The daemon refuses, changing nothing, a " +
+        "and any other task is done. task names the task the sign-off accepts; a sign-off that names none is refused TASK_REQUIRED, naming " +
+        "the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more tasks that are not " +
+        "stopped stand in accepting. TASK_NOT_AT_PHASE refuses a task that does not stand there, and a stopped task, named or standing " +
+        "there alone. The daemon refuses, changing nothing, a " +
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
         "issue or of accepting that ended before Legion applied it (SIGNOFF_STALE_GENERATION, SIGNOFF_STALE_ENTRY: read the issue and " +
         "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING) and one on an issue in awaiting_children " +
@@ -1107,7 +1106,7 @@ export function createLegionTool(deps: {
         "For issues beneath it still in the workflow, follow these steps. " +
         "Run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +
-        "The daemon takes the owning architect's done, backlog, icebox or triage on a child as it takes a person's move. " +
+        "The daemon takes the owning architect's done, icebox or triage on a child as it takes a person's move, and sets its backlog back. " +
         "End a child with your own status write in Dispatch. " +
         "Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
         "dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
@@ -1126,8 +1125,9 @@ export function createLegionTool(deps: {
         "Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
         "When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
         "Do this before done, or at once after a done that you wrote first. " +
-        "Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-        "A restart is backlog, then rerun_child. " +
+        "Write icebox only when a person asked for that move, or as the first step of a restart. " +
+        "A restart is icebox, then rerun_child. " +
+        "Write no backlog: only a person or the project controller pauses work, and the daemon sets an architect's backlog back. " +
         "Say why in a dispatch comment. " +
         "Write no status on a child that is already done, because a move out of done ends an open production check. " +
         "After each move, read the child back (dispatch read --issue <KEY>). " +
@@ -1181,9 +1181,11 @@ export function createLegionTool(deps: {
         "for one issue in one turn, leave the issue to the next wake and say so in your reply. The daemon refuses an issue of " +
         "another Dispatch project before any write (ISSUE_OF_ANOTHER_PROJECT). " +
         "Follow the controller's role and deployment instructions for moves to backlog or icebox. Cite the reason on the issue. " +
-        "To restart a root, set it to backlog. Use read_state on the root to check its architect and worker claims. " +
+        "backlog pauses an issue: Legion saves its unpushed work, stops its agents and, once its pod goes with nothing unsaved, " +
+        "gives back its slot, and a later todo brings it back where it stands, with the same agents and work. " +
+        "To restart a root, set it to icebox. Use read_state on the root to check its architect and worker claims. " +
         "Set it to todo only when all those claims are suspended, failed or retired. Read last_seq again before that write. " +
-        "If a claim has not stopped, or three ISSUE_CHANGED refusals prevent the todo write, comment within 10 minutes of the backlog write. " +
+        "If a claim has not stopped, or three ISSUE_CHANGED refusals prevent the todo write, comment within 10 minutes of the icebox write. " +
         "Start the comment with 'Parked by Legion while it waits on:' and name the reason the restart cannot finish. " +
         "End the turn and check again on the next wake. " +
         "The controller's replace_pod (issue) asks the daemon to replace the pod that runs the roles of an issue of its " +
@@ -1208,19 +1210,9 @@ export function createLegionTool(deps: {
         "that no claim records in time (POD_UPDATE_NOT_RECORDED), and answers 500 POD_UPDATE_FAILED where it cannot " +
         "read the claims back after the post: either round can still open, so read updateRound on the issue's claims " +
         "before you ask again. It refuses replace_pod while the project is paused (PROJECT_PAUSED, naming the pause that " +
-        "stands), and for a pod a pause holds that a claim of the issue still records, by its process in the pod or a " +
-        "launch that waits on the pod (POD_HELD_BY_PAUSE): a pause began after the daemon read the project as running, " +
-        "or, after the resume, more than a launch that waits for this pod's round still needs the pod, such as a role " +
-        "with a process in it; ask again at a later wake, and the hold ends once a role of the pod is ready. Where no " +
-        "claim records a pod, a pod the pause still holds and still needs is refused NO_POD. A held pod that nothing " +
-        "needs after the resume, or only launches that wait for its round, is not refused, and its round wakes no role: " +
-        "it replaces the pod only after the launcher reads every visible jj commit and every Git ref outside jj's own on " +
-        "its disk and finds nothing that origin lacks, and otherwise keeps the pod and ends; where a launch waits for " +
-        "that round, you get an update-stalled notice of the kept pod. A failed read can be retried after an hour. " +
-        "Where no reader can read the pod, you get a workspace-no-reader notice. Its own text gives your steps for that pod. " +
-        "The end of a later pause can also permit another round. " +
-        "The daemon also releases an unused held pod by itself after its idle period, and for a pod-owned disk only " +
-        "through the same read of it. " +
+        "stands), and where the project was paused after the daemon read it as running (POD_HELD_BY_PAUSE): no update " +
+        "round opens while the project is paused, so ask again after the resume. Where no reader can read the pod's " +
+        "workspace, you get a workspace-no-reader notice. Its own text gives your steps for that pod. " +
         "confirm_pod_release (issue, pod_uid, reason, confirmed_by, source) records a person's confirmation that the " +
         "workspace of the issue's exact pod may go. That confirmation lets the daemon delete a disk that no reader could read. " +
         "Run it only on a person's Done in Dispatch, on an ask that names that exact pod uid. " +
@@ -1316,10 +1308,10 @@ export function createLegionTool(deps: {
         "other role stops with its conversation kept, an idle one at once and one in a turn when that turn ends, and the " +
         "pause deletes no pod. Each task, notice and wake for a stopped role waits for the resume. The answer is the " +
         "pause: its id, since, by and reason. The daemon refuses a second pause (PROJECT_ALREADY_PAUSED, naming the " +
-        "pause that stands) and a pause its configuration cannot hold (PAUSE_UNAVAILABLE, naming the setting). " +
-        "resume ends the pause whoever made it, the operator's included. Each role the pause held something for then " +
-        "starts once, through the daemon's wake pacing where a rate is set, and at once where none is, and every " +
-        "other role it stopped stays stopped until its next wake. " +
+        "pause that stands). " +
+        "resume ends the pause whoever made it, the operator's included. It starts each role the pause stopped whose " +
+        "issue is still in the workflow and not in backlog, through the daemon's wake pacing where a rate is set, and at " +
+        "once where none is; a role of an issue in backlog stays stopped. " +
         "The answer is the pause with endedAt and endedBy, and released, how many held rows the resume let out. The " +
         "daemon refuses a resume of a project that is not paused (PROJECT_NOT_PAUSED, naming its last pause when it has one). While " +
         "the project is paused it refuses fresh_session, compact, retry and replace_pod (PROJECT_PAUSED, " +

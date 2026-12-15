@@ -79,7 +79,7 @@ body: |-
   does not name; a first run that named the wrong claim is undone by stopping that claim,
   forgetting its session while it still holds the name, moving the name, and retrying both);
   docs/kubernetes.md gives the steps whole. A name only an
-  abandoned session records is logged at Warn and suspends nothing. A hold the store does not
+  abandoned session records is logged at Warn and fails nothing. A hold the store does not
   answer at a relaunch is tried again at the probe interval, charging nothing. A refusal asked
   again at every sweep is logged at Warn once.
 time: 2026-11-16T15:28:23Z

@@ -21,13 +21,9 @@ import (
 // not come within its wait (stream's Conn.Prompt).
 var unansweredPrompt = fmt.Errorf("worker-stream: prompt: %w: %w", runtime.ErrPromptUnanswered, runtime.ErrNoAnswer)
 
-// The send of a next change's task is still reading the issue's mark of its start at the branch
-// when the compaction is taken, and the read fails: no prompt frame was written. The task is not
-// sent, so it stays owed and unconfirmed (refused): an unrelated turn under the compaction is not
-// taken for its own, since no prompt of it exists, and the idle release that follows keeps the
-// task as it keeps any owed task. Kept as a prompt the handoff held, the task would be confirmed
-// by that unrelated turn and retired at the release, never having run.
-func TestASendThatFailsBeforeItsPromptUnderTheHandoffStaysOwedThroughAnotherTurnAndAnIdleRelease(t *testing.T) {
+// A failed branch-mark read writes no prompt. An unrelated turn under compaction must not
+// confirm the phase task, which the daemon's subsequent suspension retires.
+func TestASendWhoseAdoptionRunsOutUnderTheHandoffStaysOwedUntilSuspension(t *testing.T) {
 	h := newHarness(t)
 	reading, read := make(chan struct{}, 1), make(chan struct{})
 	h.deps.BranchStarted = func(context.Context, Claim, Delivery) (bool, error) {
@@ -73,14 +69,14 @@ func TestASendThatFailsBeforeItsPromptUnderTheHandoffStaysOwedThroughAnotherTurn
 		t.Fatalf("compact: %v", err)
 	}
 	h.m.Wait()
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByReleased})
+	h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
 	h.wantState(StateSuspended)
 
-	if p := h.claim().Pending; p == nil || p.Task != "implement the next change" || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("after the idle release the claim holds %+v, want the task still owed and unconfirmed", p)
+	if p := h.claim().Pending; p != nil {
+		t.Fatalf("after the daemon's suspension the claim holds %+v, want the phase task retired", p)
 	}
-	if stored := h.store.load(h.token).Pending; stored == nil || stored.Task != "implement the next change" || !stored.ConfirmedAt.IsZero() {
-		t.Fatalf("after the idle release the store holds %+v, want the task still owed and unconfirmed", stored)
+	if stored := h.store.load(h.token).Pending; stored != nil {
+		t.Fatalf("after the daemon's suspension the store holds %+v, want the phase task retired", stored)
 	}
 	h.wantPrompts(0)
 }

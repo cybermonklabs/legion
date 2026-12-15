@@ -97,9 +97,9 @@ func forgotten(c supervise.Claim) supervise.Claim {
 	return c
 }
 
-// releasedByPause is c suspended as released, as a pause's stop and the idle release suspend a
-// claim: its session kept for the launch that resumes it.
-func releasedByPause(c supervise.Claim) supervise.Claim {
+// stoppedByPause is c suspended by the daemon, as a pause's stop suspends a claim: its session kept
+// for the launch that resumes it.
+func stoppedByPause(c supervise.Claim) supervise.Claim {
 	c.SuspendedBy = supervise.SuspendedByDaemon
 	return c
 }
@@ -193,11 +193,11 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 			{"AdmitClaim that launches the claim again over the session it kept", admit(holderClaim(supervise.StateLaunching, "ses-6")), ""},
 			{"AdmitClaim that launches the claim in a fresh session", admit(forgotten(holderClaim(supervise.StateLaunching, "ses-6"))), "ses-6"},
 			{"PutClaim of the fresh session's registration", put(holderClaim(supervise.StateRegistered, "ses-7")), ""},
-			{"PutClaimTx of a pause's stop, which keeps the session", putTx(releasedByPause(holderClaim(supervise.StateSuspended, "ses-7"))), ""},
+			{"PutClaimTx of a pause's stop, which keeps the session", putTx(stoppedByPause(holderClaim(supervise.StateSuspended, "ses-7"))), ""},
 			{"PutClaimTx of a fresh session", putTx(forgotten(holderClaim(supervise.StateSuspended, "ses-7"))), "ses-7"},
 			{"PutClaim of the registration after it", put(holderClaim(supervise.StateRegistered, "ses-8")), ""},
 			{"PutClaimAndDeliveryTx of a pause's stop with its task, which keeps the session",
-				deliveredTx(releasedByPause(holderClaim(supervise.StateSuspended, "ses-8")), task("delivery-3")), ""},
+				deliveredTx(stoppedByPause(holderClaim(supervise.StateSuspended, "ses-8")), task("delivery-3")), ""},
 			{"PutClaimAndDeliveryTx of a fresh session written with its task",
 				deliveredTx(forgotten(holderClaim(supervise.StateSuspended, "ses-8")), task("delivery-3")), "ses-8"},
 		} {

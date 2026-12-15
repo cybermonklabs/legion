@@ -460,21 +460,34 @@ func TestARegistrationKeepsTheKeyItsProcessFirstHelloNamed(t *testing.T) {
 // registration alone (ensureRegistered), so a machine with no registrar — the daemon's wiring with
 // runtime.kubernetes.agent_secrets.exchange_audience unset — pins no key, and a later hello of the
 // same process naming another key logs no Warn of a registration that does not exist (R9). With a
-// registrar the first hello's key is pinned and the later one logged, naming both keys.
+// registrar the first hello's key is pinned and the later one logged, naming both keys. Under
+// controller_only_exchange (Deps.ControllerOnlyExchange) only the controller's pod carries the
+// exchange identity, so an issue claim's machine registers nothing and records no registration,
+// as a machine with no registrar, while the controller's registers as every machine does without
+// the setting.
 func TestAHelloPinsItsKeyOnlyWhereTheMachineRegisters(t *testing.T) {
 	const (
 		pod    = "pod-uid-9"
 		first  = "first-hello-key-thumbprint-aaaaaaaaaaaaaaaa"
 		second = "second-hello-key-thumbprint-bbbbbbbbbbbbbbb"
 	)
-	for name, registrar := range map[string]Registrar{
-		"with no registrar": nil,
-		"with a registrar":  &keyRecorder{},
+	for name, tc := range map[string]struct {
+		of                        Claim
+		registrar                 *keyRecorder
+		controllerOnly, registers bool
+	}{
+		"with no registrar": {of: queuedClaim()},
+		"with a registrar":  {of: queuedClaim(), registrar: &keyRecorder{}, registers: true},
+		"an issue claim under controller_only_exchange": {of: queuedClaim(), registrar: &keyRecorder{}, controllerOnly: true},
+		"the controller under controller_only_exchange": {of: controllerClaim(), registrar: &keyRecorder{}, controllerOnly: true, registers: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t)
+			h := newHarnessOf(t, tc.of)
 			h.withSecrets()
-			h.deps.Registrar = registrar
+			if tc.registrar != nil {
+				h.deps.Registrar = tc.registrar
+			}
+			h.deps.ControllerOnlyExchange = tc.controllerOnly
 			h.start(h.store.load(h.token))
 			incarnation := runtime.SandboxIncarnation(pod, 1)
 			h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
@@ -495,12 +508,20 @@ func TestAHelloPinsItsKeyOnlyWhereTheMachineRegisters(t *testing.T) {
 			pinned := h.m.helloKey
 			h.m.mu.Unlock()
 			warned := h.logs.lines("level=WARN", second)
-			if registrar == nil {
+			var registered []string
+			if tc.registrar != nil {
+				registered = tc.registrar.registered()
+			}
+			recorded := h.store.load(h.token).PodSessionRegistered
+			if !tc.registers {
 				if pinned != (helloKey{}) {
-					t.Errorf("the machine with no registrar pinned %+v, want no key: no registration exists to keep one", pinned)
+					t.Errorf("the machine that registers nothing pinned %+v, want no key: no registration exists to keep one", pinned)
 				}
 				if len(warned) != 0 {
-					t.Errorf("the machine with no registrar logged a Warn naming the later hello's key %s, want none:\n%s", second, strings.Join(warned, "\n"))
+					t.Errorf("the machine that registers nothing logged a Warn naming the later hello's key %s, want none:\n%s", second, strings.Join(warned, "\n"))
+				}
+				if len(registered) != 0 || recorded != "" {
+					t.Errorf("the machine that registers nothing registered %q and recorded %q, want neither", registered, recorded)
 				}
 				return
 			}
@@ -509,6 +530,9 @@ func TestAHelloPinsItsKeyOnlyWhereTheMachineRegisters(t *testing.T) {
 			}
 			if len(warned) != 1 || !strings.Contains(warned[0], first) {
 				t.Errorf("the machine with a registrar logged %q, want one Warn naming both the first hello's key %s and the later one's %s", warned, first, second)
+			}
+			if !slices.Equal(registered, []string{first}) || recorded != incarnation {
+				t.Errorf("the machine with a registrar registered %q and recorded %q, want %s once and %s", registered, recorded, first, incarnation)
 			}
 		})
 	}

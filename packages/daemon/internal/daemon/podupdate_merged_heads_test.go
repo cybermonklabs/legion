@@ -188,62 +188,6 @@ func TestAFailedReadOfTheMergedHeadsReadsThePodAsUnread(t *testing.T) {
 	})
 }
 
-// An unused disk that a project's pause holds keeps its pod under the merged-heads kind as under
-// any kind that breaks the pod (roundKeeps, the read of every head): the round opens over a pod
-// below the workspace-merged-heads entry whose issue's record names a merged head, the pause stops
-// its one role and holds the pod, and once the pause has ended the round reads every head of the
-// disk through the pod's launcher, sent the merged head. A read that answers that head as work keeps
-// the pod, with no replacement and the post-pause keep's cause on the log, and a clean read lets
-// the round replace it by issue. The round is the one of
-// TestAPostPauseUpdateRoundReadsAnArchitectOnlyPodBeforeItReplacesIt, opened over the merged heads.
-func TestAPostPauseRoundKeepsAnUnusedDiskBelowTheMergedHeadsEntryWhoseReadFindsWork(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		work     runtime.WorkspaceWork
-		replaced int
-	}{
-		{name: "the read of every head answers the merged head as work", work: mergedHeadWork},
-		{name: "control: the disk is clean", work: roundClean, replaced: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPIWorkspaceMergedHeads() - 1)}},
-				readyWorker(claim.RoleArchitect))
-			recordMergeSnapshot(t, rig.pool, rig.records, podUpdateIssue, 7, snapshotHead)
-			rig.tick()
-			if c := rig.awaitRound(claim.RoleArchitect, podUpdateRound); c.UpdateReasons != mergedHeadsRound() {
-				t.Fatalf("the round records reasons %q, want %q", c.UpdateReasons, mergedHeadsRound())
-			}
-			pause := openLegionPause(t, rig.pool, rig.clock.Now())
-			holdLegionPod(t, rig.st, pause, podUpdateIssue, rig.clock.Now())
-			rig.suspendBy(claim.RoleArchitect, supervise.SuspendedByReleased)
-			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-			rig.clock.advance(2 * podUpdateGrace)
-			rig.tick()
-			endLegionPause(t, rig.pool, pause, rig.clock.Now())
-			rig.rt.ScriptWorkspaceWork(podUpdateIssue, tc.work)
-			rig.awaitSwept(claim.RoleArchitect, "the post-pause round to read its disk and end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-
-			calls := rig.rt.CallsOf("PodWorkspaceWork")
-			if len(calls) == 0 {
-				t.Fatal("the round ended without a read through the pod's launcher")
-			}
-			for _, call := range calls {
-				if !call.AllHeads || !slices.Equal(call.MergedHeads, []string{snapshotHead}) {
-					t.Fatalf("the round's launcher reads = %+v, want each an all-head read sent the merged head %s", calls, snapshotHead)
-				}
-			}
-			if got := len(rig.rt.CallsOf("ReplaceIssuePod")); got != tc.replaced {
-				t.Fatalf("replaced the issue pod %d times, want %d", got, tc.replaced)
-			}
-			if kept := strings.Contains(rig.logs.String(), "post_pause_round_keep"); kept != (tc.replaced == 0) {
-				t.Fatalf("the post-pause keep's cause is on the log %t, want %t: %s", kept, tc.replaced == 0, rig.logs.String())
-			}
-		})
-	}
-}
-
 // bootIssuePodDrift, the boot reading by the issue where no claim records a pod, gives a pod below
 // the workspace-merged-heads entry whose issue's record names a merged head the merged-heads kind:
 // a round an older daemon opened over drift that drains, and whose pod has drifted from nothing

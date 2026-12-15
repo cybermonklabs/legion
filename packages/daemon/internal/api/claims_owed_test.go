@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -415,14 +414,14 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
 	})
 
-	// A finished planner's pod was released and woken: the wake's task names no phase, and it
-	// waits on the claim unconfirmed while the issue is in implementing.
+	// A finished planner holds a task that names no phase: it waits on the claim unconfirmed while
+	// the issue is in implementing.
 	t.Run("pending task with no phase", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		planner := planned(t, h)
-		queueTask(t, h, planner.token, "outbox:wake", workflow.WakeTask(pods.WakeRoleMessage, "notifications.role.legion-legion-legion-208-planner", workflow.StoppedByRelease), 0, 1)
+		queueTask(t, h, planner.token, "outbox:no-phase", "Read the review of your plan.", 0, 1)
 		if pending := planner.claimNow(t).Pending; pending == nil || pending.Phase != "" || !pending.ConfirmedAt.IsZero() {
-			t.Fatalf("the planner holds %+v, want the wake's task of no phase, unconfirmed: the case's own premise", pending)
+			t.Fatalf("the planner holds %+v, want a task of no phase, unconfirmed: the case's own premise", pending)
 		}
 		planner.owesNothing(t)
 		refused(t, h.complete(completionOf(t, planner, "plan", "", 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
@@ -436,8 +435,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		seedIssueAt(t, h, "LEGION-208", phase.Testing)
 		seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
 		tester := untaskedClaim(t, h, "LEGION-208", claim.RoleTester)
-		holdingTask(t, h, tester, supervise.RequestDeliver{Task: workflow.WakeTask(pods.WakeRoleMessage, "notifications.role.legion-legion-legion-208-tester", workflow.StoppedByRelease),
-			ID: "outbox:wake", Generation: 1})
+		holdingTask(t, h, tester, supervise.RequestDeliver{Task: "Look at the flaky test.", ID: "outbox:no-phase", Generation: 1})
 		tester.owesNothing(t)
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NO_RUN")
 	})

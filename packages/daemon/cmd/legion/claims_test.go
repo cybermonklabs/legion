@@ -1291,26 +1291,14 @@ func TestClaimsForgetSessionRequiresTheRecordedSession(t *testing.T) {
 	d.wantNothingReached()
 }
 
-// INFRA-945 R6: the one line a claim prints as says when the claim's idle pod was released, so an
-// operator reading `legion claims list` does not read it as a suspension someone must lift. Every
-// other claim prints the state it is in, suspended by the daemon among them. None of the three is
-// in an update round, in a tool call or refused by the leak check, so each line ends in the round,
-// head, call and leak-check cause columns' `-`, and none carries a failure record — the failed one
-// is a claim served by a daemon older than that record — so each prints `-` for the cause beside
-// its state as well (TestTheClaimsListPrintsTheCause reads a line that carries one).
-func TestClaimLineNamesAReleasedClaimApartFromASuspendedAndAFailedOne(t *testing.T) {
+// A claim's line names its state, including suspended and failed claims.
+func TestClaimLineNamesSuspendedAndFailedClaims(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		claim api.OperatorClaim
 		want  string
 	}{
-		{
-			name: "released",
-			claim: api.OperatorClaim{Token: "legion-legion-legion-208-implementer", Role: "implementer", Issue: "LEGION-208",
-				State: "suspended", SuspendedBy: "released", Generation: 3, PluginContract: api.DaemonAPIVersion()},
-			want: "legion-legion-legion-208-implementer implementer LEGION-208 suspended:released - 3 " + thisBinarysContract + " - - - -\n",
-		},
 		{
 			name: "suspended by the daemon",
 			claim: api.OperatorClaim{Token: "legion-legion-legion-209-tester", Role: "tester", Issue: "LEGION-209",

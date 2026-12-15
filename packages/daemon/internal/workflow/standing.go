@@ -50,6 +50,10 @@ type Standing struct {
 	// the working copy the repair of a join that standingText tells is made in (joinToRepair), and
 	// the one a remedy names (WorkingCopyArg). String writes nothing of it.
 	where string
+	// reports is the step of a task whose earlier steps' reports lines names (reportsBefore), the
+	// zero priorReports where it names none, so a start's own report leaves out a deployment step's
+	// verdict and summary that lines already holds (deploymentReportInStanding).
+	reports priorReports
 }
 
 // String is the standing as one text, its working copy line, its lines, its pull requests and
@@ -747,7 +751,7 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 		lines += pullRequestBase(told.base)
 	}
 	lines += reportsBefore(rows, w, words, place.Position)
-	at.lines, at.owners = lines, ownersText(strings.TrimSpace(w.Text))
+	at.lines, at.owners, at.reports = lines, ownersText(strings.TrimSpace(w.Text)), priorReports{task: w.Task, place: place.Position}
 	return at, nil
 }
 
@@ -937,28 +941,60 @@ func startsFrom(needs []string) string {
 	return fmt.Sprintf(" This task starts from the joined work of tasks %s.", strings.Join(needs, ", "))
 }
 
-// reportsBefore is one ` Step <j> (<role>) reported: <word> version <v>.` for each step of w's
-// task before the step at place whose row holds a handoff record: the record that role's
-// completion of that step named, which `dispatch handoff-read --phase <word> --version <v>` reads.
-// Each step is named as its plan writes it, its word of words (plan.Words). The run of each step
-// keeps a row of its own, its role's row of its task's step at its place (record.StepRowOf, which
-// reads a role's row of no step, one that ran before the plan's rows, as its step's until the
-// step's own row stands), and each step before a running one completed in the run that led to it:
-// a step that runs again after a return writes its new record on its row before the step after it
-// starts. A step whose role writes no handoff record has no line: the owner's acceptance, the
-// architect's, and a step of a role the deployment defines, which runs as step and writes no
-// handoff record (phase.Handoff).
+// reportsBefore is one report line for each step of w's task before the step at place. A step of
+// Legion's own roles that runs as a phase ending with a handoff record (phase.Handoff) is
+// ` Step <j> (<step>) reported: <word> version <v>.`, the record its completion named, which
+// `dispatch handoff-read --phase <word> --version <v>` reads. A step of a role the deployment
+// defines runs as step and writes no record, so its line is its verdict and summary
+// (deploymentStepReport). Each step is named as its plan writes it, its word of words (plan.Words),
+// and its role is the one that works its place (record.PlaceRole). Its report is that role's row of
+// the task's step at its place (record.StepRowOf, which reads a role's row of no step, written
+// before the plan's rows, as the step's until the step's own row stands), so a later start reads
+// that step's report and not another step's or another task's newer report of the same role; each
+// step before a running one completed in the run that led to it, and a step that runs again after a
+// return writes its new report on its row before the step after it starts. A step with no report
+// yet has no line, and neither has the owner's acceptance, the architect's, which writes no report.
+// The standing that holds these lines records the step they are written for (Standing.reports), so
+// a start's own report leaves out what they already name (deploymentReportInStanding).
 func reportsBefore(rows []record.PhaseRow, w Walk, words []string, place int) string {
 	var text strings.Builder
 	for j := 1; j < place; j++ {
 		step := w.Steps[j-1]
 		role := record.PlaceRole(record.PlaceStep, step)
-		if _, _, writes := phase.Handoff(plan.RunsAs(step.Role)); !writes || role == claim.RoleArchitect {
+		if role == "" || role == claim.RoleArchitect {
 			continue
 		}
-		if row, _ := record.StepRowOf(rows, role, w.Task, j); row.HandoffRecord != "" {
+		row, _ := record.StepRowOf(rows, role, w.Task, j)
+		if claim.IsDeploymentRole(role) {
+			if row.Verdict != "" {
+				text.WriteString(deploymentStepReport(j, words[j-1], row.Verdict, row.Summary))
+			}
+		} else if _, _, writes := phase.Handoff(plan.RunsAs(step.Role)); writes && row.HandoffRecord != "" {
 			fmt.Fprintf(&text, " Step %d (%s) %s: %s version %d.", j, words[j-1], reportedLabel, handoffWord(role), row.HandoffVersion)
 		}
 	}
 	return text.String()
+}
+
+// priorReports is the step a standing names the earlier reports of (reportsBefore): the task and
+// the place of a step of a walk with plan rows. The zero priorReports names none, as the standing
+// of a walk with no plan rows, of a retro and of a merge does.
+type priorReports struct {
+	task  string
+	place int
+}
+
+// priorReportsOf is the priorReports of the standing a start of w's task composes where w stands
+// (standingText, Standing.reports), for a caller that writes the start's report before that
+// standing: a move's start, which a step that waits for its agent keeps for the start after the
+// wait.
+func priorReportsOf(w Walk) priorReports {
+	if !w.Stored {
+		return priorReports{}
+	}
+	place, ok := w.placeIn(w.placePhase())
+	if !ok || place.Kind != record.PlaceStep {
+		return priorReports{}
+	}
+	return priorReports{task: w.Task, place: place.Position}
 }

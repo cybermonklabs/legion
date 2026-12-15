@@ -33,7 +33,6 @@ func (r *idleWakeRig) defineChecker(issue idleRigIssue) {
 	}
 	r.cfg.Roles = append(r.cfg.Roles, config.Role{Name: podWaitRigRole, Type: "testing", PromptFile: prompt})
 	r.restart()
-	r.awaitListenerReady()
 }
 
 // roleToken is the claim token of role on the issue.

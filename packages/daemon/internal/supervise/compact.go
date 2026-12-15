@@ -81,15 +81,9 @@ var ErrCompactProcessGone = errors.New("the claim lost its process while its ses
 // compaction and the hold runs at that turn's end instead (compactEnded). Either way the task
 // the claim owes was not sent.
 //
-// What becomes of that task is the hold's own, and settle is what decides it. A release, whose
-// wake restarts this same agent in the same phase, keeps the task through the suspension, and it
-// goes when the agent runs again (SuspendSource.RetiresPhaseTask, settle). The daemon's own
-// suspension ends the
-// claim's phase, so settle retires the task queued for that phase with it and nothing sends
-// it; the claim's next phase brings a task of its own. A hold of the daemon's that a start
-// drops before it runs is neither: the claim runs on, and the turn this answer left it
-// working for ends as any other turn does and sends the task (StartedBy, dropHeld,
-// turnEnded).
+// A suspension retires a task queued for a phase; a task of no phase remains owed (settle).
+// A hold dropped by a start leaves the claim running, and the turn this answer left it working
+// for ends as any other turn does and sends the task (StartedBy, dropHeld, turnEnded).
 //
 // It is the end's answer rather than a failure of it, as ErrSuspendHeld is the answer of a
 // suspension the machine holds: nothing of the claim is left half written, and the caller is
@@ -131,11 +125,8 @@ type compacting struct {
 // three steps: the claim is taken under the lock (RequestCompact), Oh My Pi is asked with no lock
 // held, and the claim is given back under the lock (CompactEnded).
 //
-// While it runs the claim is working, which is the daemon's one record of a busy agent: the
-// ladder's re-send waits, a newer task waits, a second compaction and a fresh session are
-// refused, and the idle release does not take the pod — each because the site that decides it
-// already asks whether the claim is working, and none of them has learned a second word for busy
-// (compactStart).
+// While it runs the claim is working, which is the daemon's record of a busy agent: the ladder's
+// re-send and a newer task wait, and a second compaction and a fresh session are refused.
 //
 // Nil is a session shortened and the claim given back. A handoff Oh My Pi refused — one asked
 // for in a turn, a session with nothing to hand off, a model call that failed — carries its

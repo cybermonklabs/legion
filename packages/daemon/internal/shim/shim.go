@@ -201,6 +201,11 @@ type Config struct {
 	// `--stop-grace`; zero is DefaultStopGrace. Run keeps its wait for the warm-up (warmUpDrain)
 	// inside it.
 	StopGrace time.Duration
+	// RestoreBudget bounds how long a launch that asks for the restore spends making each saved
+	// task's working copy again before its agent starts (restoreAtLaunch); zero is
+	// DefaultRestoreBudget. A copy the budget does not reach is put back by its task's `legion
+	// working-copy`.
+	RestoreBudget time.Duration
 	// Clock is the time the shim waits on; nil is the real one.
 	Clock Clock
 }
@@ -252,6 +257,9 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	defer s.drainCommands()
 	defer s.stop()
 	go s.watch(ctx)
+	if err := s.restoreAtLaunch(); err != nil {
+		return 1, err
+	}
 	return s.run()
 }
 

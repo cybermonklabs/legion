@@ -421,7 +421,7 @@ func (p *deliveryRankProof) orderCase(setting string, rPriority, nPriority int, 
 	r.wait("both the returned issue and the new root waiting", func(s api.State) bool {
 		return slices.Contains(s.Admission.Waiting, returned.Key) && slices.Contains(s.Admission.Waiting, newRoot.Key)
 	})
-	r.free(holder, "backlog")
+	r.free(holder, "icebox")
 	if returnWins {
 		r.returnedWinner(returned)
 	} else {
@@ -440,7 +440,7 @@ func (p *deliveryRankProof) oldestReturn(setting string) {
 	holder := r.putHolder("Slot custodian")
 	r.sendBack(older)
 	r.sendBack(newer)
-	r.free(holder, "backlog")
+	r.free(holder, "icebox")
 	r.returnedWinner(older)
 }
 
@@ -581,7 +581,7 @@ func (p *deliveryRankProof) ownPlace(setting string) {
 	r.wait("both starts waiting", func(s api.State) bool {
 		return slices.Contains(s.Admission.Waiting, child.Key) && slices.Contains(s.Admission.Waiting, other.Key)
 	})
-	r.free(holder, "backlog")
+	r.free(holder, "icebox")
 	state := r.slot(other)
 	awaitDispatchStatus(r.t, r.baseURL, other.Key, "in_progress")
 	if !slices.Contains(state.Admission.Waiting, child.Key) {
@@ -604,7 +604,7 @@ func (p *deliveryRankProof) chain(setting string) {
 	r.wait("chain and independent root waiting", func(s api.State) bool {
 		return slices.Equal(blockedBy(s, d.Key), []string{b.Key}) && slices.Equal(blockedBy(s, b.Key), []string{c.Key}) && slices.Contains(s.Admission.Waiting, c.Key) && slices.Contains(s.Admission.Waiting, x.Key)
 	})
-	r.free(holder, "backlog")
+	r.free(holder, "icebox")
 	r.newWinner(c)
 	s := r.d.state()
 	if !slices.Equal(blockedBy(s, b.Key), []string{c.Key}) || !slices.Equal(blockedBy(s, d.Key), []string{b.Key}) {
@@ -632,6 +632,6 @@ func (p *deliveryRankProof) p0() {
 		return line != nil && line.Priority != nil && record.Priority(*line.Priority) == record.P0 && s.Issues[b.Key].Slot == nil
 	})
 	p.note("%s waitingLine: %+v", b.Key, s.Issues[b.Key].WaitingLine)
-	r.free(holder, "backlog")
+	r.free(holder, "icebox")
 	r.newWinner(b, q2.Key)
 }

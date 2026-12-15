@@ -40,8 +40,8 @@ package supervise
 // carries the hold the machine recorded (Machine.unlock, endPodPark), as it reads the end of a
 // load, so a path added later that drops or replaces the wake takes the start out by ending its
 // decision. The cut names its end in the line of a launch cut short, read from what the decision
-// left of the claim: a suspension of any source, the pause's and the idle release's among them, as
-// a suspension; a retirement — a close of the issue or of the tree, an operator's close — as a
+// left of the claim: a suspension, including a pause's stop, as a suspension; a retirement —
+// a close of the issue or of the tree, an operator's close — as a
 // retirement; a failure of the claim as an end of its process; and a claim still live — a park
 // that replaced this one, the pause's gate holding the launch at its grant, a relaunch, the
 // daemon's stop — as a failed launch. A start still waiting leaves the queue; one granted and not

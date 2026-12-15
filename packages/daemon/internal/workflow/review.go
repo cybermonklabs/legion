@@ -25,8 +25,8 @@ import (
 // phase decides on - rerun, wait, or fix - and not the daemon's to read the semantics of
 // (dispatch://INFRA-714/spec R1).
 //
-// It runs for every settlement fact, after the wake (wakeOnSettlement), and each settlement it
-// does not apply is named by one INFO line once the fact commits, since a pull request whose head
+// It runs for every settlement fact, and each settlement it does not apply is named by one INFO
+// line once the fact commits, since a pull request whose head
 // got no CI message otherwise leaves nothing to say whether the daemon dropped its settlement or
 // never heard it (dispatch://INFRA-4135 R6): one that no recorded pull request matches
 // (intake.NoRecordedPullRequestLine, which the consumer writes for nearly every such settlement
@@ -38,7 +38,7 @@ import (
 // begins with the settlement's identity (intake.SettlementIdentity), by which it is matched to
 // the listener's line that published the settlement, and is written once for each identity
 // (logDroppedSettlement).
-func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks, woken []claim.Token) (intake.Result, error) {
+func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
 		return intake.Result{}, err
@@ -100,14 +100,11 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, woken)
+	return intake.Result{}, e.tellChecks(ctx, tx, pr, told)
 }
 
-// settlementCandidate is the settlement fact as the apply step reads it, and the one place it is
-// built from the fact: checks applies it, and the wake (wakeOnSettlement) asks the apply step
-// whether it applies before it wakes anyone, so the two read one candidate and cannot drift. It is
-// the fact as delivered: a list of commit statuses the decoder could not read is no status here,
-// whatever the wake's task names in its place.
+// settlementCandidate is the settlement fact as the apply step reads it. A list of commit
+// statuses the decoder could not read is no status here.
 func settlementCandidate(fact intake.PullRequestChecks) classify.SettlementCandidate {
 	return classify.SettlementCandidate{Head: fact.HeadSHA, CheckRuns: fact.CheckRuns, Generation: fact.Generation, Snapshot: fact.Snapshot,
 		Failing: fact.Failing, Cancelled: fact.Cancelled, Concluded: fact.Concluded, Statuses: fact.Statuses}
@@ -358,8 +355,8 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	}
 	// A stopped task's reviewer row is no round and its conflict is decided by no one
 	// (TaskScope.stopped): the read above keeps the conflict on the record, and a later version
-	// that starts the task again asks GitHub's merge state anew, which decides it at the task's
-	// place (restartTask, readConflictAgain).
+	// that starts the task again tells it at the task's place, and asks GitHub's merge state anew
+	// where a read decides a conflict there (restartTask, readConflictAgain).
 	if s.stopped() {
 		return intake.Result{}, nil
 	}
@@ -538,16 +535,16 @@ func (v settledView) line() string {
 // that fails again leaves such a settlement: `gh run rerun --failed` runs the failed job again
 // with the jobs that depend on it, which skip again under new run ids; a full re-run gives each
 // skipped job a new run; and a review or an edit can land while the re-run runs. The worker that
-// re-ran the red check is woken by that settlement (wakeOnSettlement), even where its line, which
-// keeps the failed check's word, is told's already, so that tellChecks tells it to no role. So is
+// re-ran the red check is told by that settlement where its line is not told's, and where its line,
+// which keeps the failed check's word, is told's already, tellChecks tells it to no role. So is
 // a newer run GitHub skipped of a check told failed or cancelled: the check keeps that word, since
 // a skipped run says nothing of it (record.AttemptRun.RanNothing), and the run is a newer run of it.
 //
 // A settlement in which no run changed - a newer generation of the same runs, or one whose commit
 // statuses the decoder could not read - is never this, and neither is one whose only change is
 // newer runs that keep their word, with no skipped run among them: tellChecks tells none whose
-// line is told's already, and the wake (wakeOnSettlement) wakes on it. A head's first settlement,
-// where none stood before it (told.head "") or the one that stood is another head's, is never
+// line is told's already. A head's first settlement, where none stood before it (told.head "")
+// or the one that stood is another head's, is never
 // this; nor is one in which a skipped run replaces a run of a check told neither failed nor
 // cancelled, since that check's word changed, nor one that adds a run of a check new to the head
 // that is not skipped, nor one that changes a commit status beside its skipped runs.
@@ -723,8 +720,7 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // An event may add skipped checks or replace skipped runs without changing the head's verdict.
 // A title or body edit may also rerun pr-title, leaving a newer run that stays success. If these
 // are the only changes, telling the settlement would send roles a message that says nothing new
-// of the head's CI. Such a settlement wakes no released pod either
-// (wakeOnSettlement). It is still recorded (checks), so the next one told names those checks with
+// of the head's CI. It is still recorded (checks), so the next one told names those checks with
 // the rest. Each settlement is weighed against the one standing before it, whether that one was
 // told or not, as the line is. A skipped run that replaces a run told by another word changes
 // that check and is told, and so are a settlement that adds a run of a check new to the head that
@@ -736,27 +732,16 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // beside newer runs of the jobs that depend on it, which `gh run rerun --failed` runs again and
 // which skip again, and beside the skipped runs of a review or an edit that landed while it ran.
 // Such a settlement is told where its line is not told's, a skipped check new to the head among
-// its runs, and wakes the released worker that re-ran the red check either way
-// (wakeOnSettlement); where its line, which keeps the failed check's word, is told's already, no
-// role is told. A settlement whose only change is newer runs that keep their word, with no
-// skipped run among them, is not told either, its line being told's already, and it wakes the
-// released worker.
-//
-// A claim whose released pod this same settlement woke is told nothing: its wake task already
-// names the settlement (WakeTask with pods.WakeChecks), and a message about the same settlement
-// would reach it as a second wake of one release, described to the worker as something somebody
-// published to its role topic. woken is each such claim (wakeOnSettlement), none when the
-// settlement woke nobody. The recipients are resolved to claims first (addressRoles) and the woken
-// ones left out then, so a woken claim that also works another recipient role's step is told
-// nothing either, and every other claim — a live one, and one the wake did not reach — is told as
-// before.
+// its runs; where its line, which keeps the failed check's word, is told's already, no role is
+// told. A settlement whose only change is newer runs that keep their word, with no skipped run
+// among them, is not told either, its line being told's already.
 //
 // A holder this daemon cannot name is an error here, and with it the settlement's whole
 // transaction: the settlement moves no issue, so there is nothing kept by telling the rest, and
 // the next settlement of the head asks again.
 //
 // The settlement's reach and implementation worker share one read of the issue's plan.
-func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token) error {
+func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView) error {
 	now := settledViewOf(*pr)
 	settled := now.line()
 	if settled == "" || settled == told.line() || now.changesOnlySkippedRuns(told) {
@@ -872,9 +857,6 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	}
 	body := fmt.Sprintf("Pull request %s: %s. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code.", prName(pr.Repo, pr.Number), settled)
 	for _, to := range addressed {
-		if slices.Contains(woken, to.token) {
-			continue
-		}
 		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
 			return err
 		}
@@ -1963,7 +1945,7 @@ func toldFinding(r round) record.StuckTold {
 // just been applied to waits for GitHub's answer, a technical review is recorded at a confirmed
 // conflict, the fact moves the head of an active issue's open pull request, a CI settlement
 // names another head than the record holds, or a settlement of the recorded head owes a read
-// by settlementRedecidesConflict.
+// by readDecidesConflict.
 // It is the engine's own account of what the round is owed rather than a second reading of
 // the record beside it, and it runs on the commit, so the fact's transaction waits for no GitHub
 // call.
@@ -2090,7 +2072,7 @@ const (
 	causeMove
 	// causeHeadSettled is a CI settlement of the head the record stands at
 	// (intake.PullRequestChecks). It owes what causeOther owes, and the read
-	// settlementRedecidesConflict owes.
+	// readDecidesConflict owes.
 	causeHeadSettled
 )
 
@@ -2098,7 +2080,7 @@ const (
 // if any. A read is owed only when the issue exists and is in the workflow. It is owed when
 // the head or base moves, a CI settlement names a head the record does not hold, a new fact can
 // change whether a reviewed conflict needs a merge, a settlement of the recorded head owes one
-// (settlementRedecidesConflict), or a review needs an updated merge state to advance. cause is
+// (readDecidesConflict), or a review needs an updated merge state to advance. cause is
 // what the fact did to the pull request (mergeStateCause).
 func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, cause mergeStateCause) (bool, *record.Issue, error) {
 	if pr.State != record.PullRequestOpen {
@@ -2122,7 +2104,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	// reviewing an approval the round now ends on, and GitHub's answer for the head, given with its
 	// checks concluded, is the fact that ends it (mergeability, then settleRound).
 	if s.at() != phase.Reviewing {
-		return cause == causeHeadSettled && settlementRedecidesConflict(s, nil, *pr), issue, nil
+		return cause == causeHeadSettled && readDecidesConflict(s, nil, *pr), issue, nil
 	}
 	reviewer, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
 	if err != nil {
@@ -2131,7 +2113,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	if e.technicalReviewReadOwed(*issue, s.at(), reviewer, pr) {
 		return true, issue, nil
 	}
-	if cause == causeHeadSettled && settlementRedecidesConflict(s, &reviewer, *pr) {
+	if cause == causeHeadSettled && readDecidesConflict(s, &reviewer, *pr) {
 		return true, issue, nil
 	}
 	own := true
@@ -2149,6 +2131,13 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	return r.waitsOnMergeState || r.outcome == roundApproved, issue, nil
 }
 
+// readDecidesConflict says whether a merge-state read of pr would decide a conflict it holds for
+// the task standing s gives, with reviewer its reviewer's row (nil reads as no technical handoff):
+// the read's answer confirms or clears a conflict round, no ask of it is owed already, and the
+// decision at that standing reads the head's checks the read brings
+// (classify.ConflictReadsHeadChecks). Two places ask a read by it: a CI settlement of the
+// recorded head (mergeStateOwed) and a stopped task's restart (restartTask, readConflictAgain).
+//
 // A rollup read can remain in flight while the last CI settlement commits, then record running
 // checks after that settlement. Neither an unconfirmed conflict nor the recorded HeadChecks
 // can suppress the settlement's read without losing that event.
@@ -2156,7 +2145,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 // readMergeStates starts the owed read after the settlement commits. Its newer answer either
 // replaces the stale rollup or makes mergeability drop that older fact by StateReadAt. If the
 // older read was late enough to confirm the conflict, the newer read can confirm it too.
-func settlementRedecidesConflict(s TaskScope, reviewer *record.PhaseRow, pr record.PullRequest) bool {
+func readDecidesConflict(s TaskScope, reviewer *record.PhaseRow, pr record.PullRequest) bool {
 	at, hold := s.standing()
 	if !classify.ConflictRound(pr) && !classify.FirstConflictReadWaits(pr) {
 		return false

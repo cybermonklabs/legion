@@ -2,9 +2,8 @@ package daemon
 
 // A whole daemon over a pool of one connection (INFRA-3169): the state route reads its whole state
 // from inside a transaction it already holds, so it never asks the pool for a second connection
-// while holding its only one. On the deployment where this was measured all 32
-// connections sat `idle in transaction`, and a pool of one is that deployment in miniature: a
-// path that acquires twice waits for a connection its own transaction holds, for ever.
+// while holding its only one. On the deployment where this was measured all 32 connections sat
+// `idle in transaction`, and a pool of one is that deployment in miniature.
 //
 // The test bounds the operation it drives with a deadline of its own, so a daemon that goes back
 // to acquiring twice fails the test where it is measured instead of hanging the package's run
@@ -34,7 +33,7 @@ import (
 // package.
 func TestTheStateRouteAnswersWhenThePoolHasOneConnection(t *testing.T) {
 	t.Parallel()
-	cfg := oneConnectionDaemonOfAReleasedPod(t)
+	cfg := oneConnectionDaemonOfASuspendedWorker(t)
 	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 10*time.Second, time.Second))
@@ -57,14 +56,13 @@ func TestTheStateRouteAnswersWhenThePoolHasOneConnection(t *testing.T) {
 	}
 }
 
-// oneConnectionDaemonOfAReleasedPod is a configuration for a daemon with a database of its own
-// whose pool holds one connection (daemonDSN), already carrying an issue at work whose implementer
-// a release left released.
+// oneConnectionDaemonOfASuspendedWorker configures a daemon whose one-connection database
+// already carries an issue at work with a suspended implementer.
 //
 // The fixture is written over the test's own pool, before the one-connection DSN becomes the
 // daemon's: a seeding that shared that single connection would say nothing about the route this
 // file measures, and the daemon migrates the database on its boot either way.
-func oneConnectionDaemonOfAReleasedPod(t *testing.T) config.Config {
+func oneConnectionDaemonOfASuspendedWorker(t *testing.T) config.Config {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	cfg := testConfig(t)
@@ -73,15 +71,9 @@ func oneConnectionDaemonOfAReleasedPod(t *testing.T) config.Config {
 	putPreviousRun(t, cfg, previousRun{
 		issues: []record.Issue{runningRoot(issue, phase.Implementing)},
 		slots:  []string{issue},
-		claims: []supervise.Claim{releaseHeld(previousClaim(t, cfg, issue, issue, claim.RoleImplementer, supervise.StateSuspended))},
+		claims: []supervise.Claim{previousClaim(t, cfg, issue, issue, claim.RoleImplementer, supervise.StateSuspended)},
 	})
 	cfg.PostgresDSN = daemonDSN(t, pool, "legion-daemon-"+strings.ToLower(randomSuffix(t)))
 	return cfg
 }
 
-// releaseHeld is c as the idle rule's release of its pod leaves it: suspended, recorded as the
-// release's, which is what supervise.Claim.Released answers to.
-func releaseHeld(c supervise.Claim) supervise.Claim {
-	c.SuspendedBy = supervise.SuspendedByReleased
-	return c
-}

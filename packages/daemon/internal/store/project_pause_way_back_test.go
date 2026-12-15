@@ -46,8 +46,12 @@ func TestTheProjectPauseWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	queue("dispatch_message", `{"op": "pause_stop", "claim": "`+role+`"}`)
 	queue("dispatch_message", `{"op": "start", "pause": 1}`)
 
-	if _, err := store.Pool().Exec(ctx, wayBackOf(t, projectPauseVersion, projectPauseRelease)); err != nil {
-		t.Fatalf("run the way back: %v", err)
+	// A rollback runs the ways back newest first, and the newest makes again the pause's pod holds
+	// and the resume columns this asks after.
+	for _, block := range []string{wayBackOf(t, idleReleaseRemovedVersion, idleReleaseRemovedRelease), wayBackOf(t, projectPauseVersion, projectPauseRelease)} {
+		if _, err := store.Pool().Exec(ctx, block); err != nil {
+			t.Fatalf("run the way back: %v", err)
+		}
 	}
 	const queued = `select kind || ' ' || payload::text from outbox order by id`
 	if got, want := rowsAsText(t, store, queued), []string{

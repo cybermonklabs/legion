@@ -14,7 +14,7 @@ import "testing"
 // operator's resume starts the agent while the project is paused.
 func TestAResumeWhileThePauseStandsDoesNotStart(t *testing.T) {
 	c := wakeClaim(testToken, StateSuspended)
-	c.SuspendedBy = SuspendedByReleased
+	c.SuspendedBy = SuspendedByDaemon
 	h, flag, stops := pauseHarness(t, c, pacedDeps(wakeRate))
 	h.start(c)
 	flag.set(7)
@@ -24,7 +24,7 @@ func TestAResumeWhileThePauseStandsDoesNotStart(t *testing.T) {
 	h.wantStarts(h.token, 0)
 	h.advance(0)
 	h.wantStarts(h.token, 0)
-	if got := h.claim(); got.State != StateSuspended || got.SuspendedBy != SuspendedByReleased {
+	if got := h.claim(); got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon {
 		t.Fatalf("the claim is %s by %q, want it suspended as released, its agent stopped again for the pause", got.State, got.SuspendedBy)
 	}
 	stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: true}, landed: true})

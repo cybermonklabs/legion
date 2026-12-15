@@ -578,17 +578,18 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 		rig.refusedFirstLaunch(implementer)
 	case pausedNeverRun:
 		// The tester's order (dispatch://INFRA-4425/artifact/tester-pausestop-test-md): refused for
-		// P with no session, the implementer's retry meets a project's pause, whose gate stops it as
-		// released (supervise's pauseGate, pauseStopDue). The pause ends, and a resume by rule
-		// launches it again, which is refused for P again. A pause keeps the same pod, and no
-		// agent of the implementer ever ran, so its set stays empty.
+		// P with no session, the implementer's retry meets a project's pause, whose gate stops it,
+		// suspended by the daemon (supervise's pauseGate, pauseStopDue). The pause ends, and a
+		// resume by rule launches it again, which is refused for P again. A pause keeps the same
+		// pod, and no agent of the implementer ever ran, so its set stays empty.
 		refusals.refuse(implementer, podUpdatePod)
 		rig.refusedFirstLaunch(implementer)
 		pause.id.Store(7)
 		rig.retryLaunch()
-		testwait.Eventually(t, "the pause's gate to stop the implementer as released", func() bool {
+		testwait.Eventually(t, "the pause's gate to stop the implementer", func() bool {
 			rig.clock.fire(0)
-			return rig.claimOf(implementer).Released()
+			c := rig.claimOf(implementer)
+			return c.State == supervise.StateSuspended && c.SuspendedBy == supervise.SuspendedByDaemon
 		})
 		pause.id.Store(0)
 		if err := rig.machineOf(implementer).Handle(rig.ctx, supervise.RequestRuleResume{Claim: rig.tokens[implementer], Reason: "the pause ended"}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
@@ -1196,7 +1197,7 @@ func suspendedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 	// stoodAtTheRound is the source the implementer stands suspended by when the round over P
 	// opens: the release's, or the one that suspended it before the release, or the daemon's
 	// where nothing was released.
-	stoodAtTheRound := supervise.SuspendedByReleased
+	stoodAtTheRound := supervise.SuspendedByDaemon
 	if kind.keptVolume() {
 		rig.ownsKeptVolume(keptVolumeMadeAt)
 	}
@@ -1276,8 +1277,8 @@ func suspendedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 		}
 	case releasedLostSession:
 		rig.handle(implementer, supervise.RequestForgetSession{Claim: rig.tokens[implementer], Session: "ses_" + string(implementer), By: supervise.AskedByOperator})
-		if c := rig.claimOf(implementer); !c.Released() || c.Session != "" || c.UpdateRound != podUpdateRound || len(c.RegisteredPods.Pods) != 1 || c.RegisteredPods.Unknown {
-			t.Fatalf("the implementer is %s by %q with session %q in round %q and set %+v; want it released in the round, with no session and the set it registered P0 in",
+		if c := rig.claimOf(implementer); c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByDaemon || c.Session != "" || c.UpdateRound != podUpdateRound || len(c.RegisteredPods.Pods) != 1 || c.RegisteredPods.Unknown {
+			t.Fatalf("the implementer is %s by %q with session %q in round %q and set %+v; want it suspended by the daemon in the round, with no session and the set it registered P0 in",
 				c.State, c.SuspendedBy, c.Session, c.UpdateRound, c.RegisteredPods)
 		}
 	case wokenRefused, daemonSuspendedWokenKept:
@@ -1422,10 +1423,10 @@ func suspendedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 	return rig
 }
 
-// releases is the idle release of pod, the issue's pod, in which each of roles runs, as the
-// outbox's release rows make it once the release's check of the workspace every role of the issue
-// shares found nothing that origin does not hold: each role stop suspends its claim released
-// (supervise.SuspendedByReleased), which lets its process go. The teardown that takes pod is the
+// releases is the release of pod, the issue's pod, in which each of roles runs, as the release of
+// a pod no claim owns takes it once its check of the workspace every role of the issue shares found
+// nothing that origin does not hold: the daemon has suspended each role's claim
+// (supervise.SuspendedByDaemon), which lets its process go. The teardown that takes pod is the
 // runtime's, and no claim records pod after the stops.
 func (r *podUpdateRig) releases(pod string, roles ...claim.Role) {
 	r.t.Helper()
@@ -1433,7 +1434,7 @@ func (r *podUpdateRig) releases(pod string, roles ...claim.Role) {
 		if ran := podOf(r.claimOf(role).Locator); ran != pod {
 			r.t.Fatalf("the %s runs in pod %s, want it in pod %s, the pod the release takes", role, ran, pod)
 		}
-		r.suspendBy(role, supervise.SuspendedByReleased)
+		r.suspendBy(role, supervise.SuspendedByDaemon)
 	}
 }
 

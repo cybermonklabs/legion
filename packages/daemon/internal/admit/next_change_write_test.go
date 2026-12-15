@@ -480,7 +480,7 @@ func TestEveryOtherTodoOfAnIssueOnItsNextChangeActsAsOnMain(t *testing.T) {
 			}, want: reentered("3@4")},
 		{name: "hand-over", key: ncwChild, setup: func(r *ncwRig) int64 {
 			r.childOnChange()
-			apply(r.t, r.pool, r.admission, "root-backlog", rcMove(ncwRoot, "", "backlog", 2, true), r.admission.engine)
+			apply(r.t, r.pool, r.admission, "root-icebox", rcMove(ncwRoot, "", "icebox", 2, true), r.admission.engine)
 			apply(r.t, r.pool, r.admission, "root-done", rcMove(ncwRoot, "", record.DoneStatus, 3, true), r.admission.engine)
 			rcApply(r.t, r.pool, r.admission, "linger", intake.LingerExpired{Issue: ncwRoot, Generation: 1})
 			r.handOverWaits()
@@ -490,7 +490,7 @@ func TestEveryOtherTodoOfAnIssueOnItsNextChangeActsAsOnMain(t *testing.T) {
 		}, want: readmittedRoot(ncwChild, 10, suspendsOf(ncwChild, 2)...)},
 		{name: "person-handover", key: ncwRoot, setup: func(r *ncwRig) int64 {
 			r.rootOnChange()
-			apply(r.t, r.pool, r.admission, "root-backlog", rcMove(ncwRoot, "", "backlog", 2, true), r.admission.engine)
+			apply(r.t, r.pool, r.admission, "root-icebox", rcMove(ncwRoot, "", "icebox", 2, true), r.admission.engine)
 			if rows := r.nextChangeRows(ncwRoot); rows != 0 {
 				r.t.Fatalf("%s holds %d next change todo rows after its park, want none: the park drops its status writes", ncwRoot, rows)
 			}
@@ -696,25 +696,25 @@ func suspendsOf(key string, generation uint64) []string {
 	return rows
 }
 
-// childParked is what main gives a person's backlog of the child on its change at seq: the child
+// childParked is what main gives a person's icebox of the child on its change at seq: the child
 // leaves the workflow at its generation, its change still named, each claim of its run suspended
 // and released, and the architect above it told.
 func childParked(seq int64) changeMoveOutcome {
-	return changeMoveOutcome{generation: 2, nextChange: 2, changes: 1, phase: phase.Done, status: "backlog", shown: "backlog", seq: seq, tree: ncwRoot,
+	return changeMoveOutcome{generation: 2, nextChange: 2, changes: 1, phase: phase.Done, status: "icebox", shown: "icebox", seq: seq, tree: ncwRoot,
 		readmitted: "0@0", queued: append(suspendsOf(ncwChild, 2),
 			ncwChild+" claim_release",
 			ncwChild+" issue_suspend",
-			noticeRow(ncwChild, record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: ncwChild + " is backlog"}),
+			noticeRow(ncwChild, record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: ncwChild + " is icebox"}),
 		)}
 }
 
 // A boot listing of the promoted child whose newest status change, at or below the listing's
 // sequence, is someone else's, so its preparation names no write on the listed fact although the
-// store keeps an open identity of the change's own todo write: a person's todo, a person's backlog,
+// store keeps an open identity of the change's own todo write: a person's todo, a person's icebox,
 // and Dispatch at the promotion's in_progress because the change's own todo never landed (its
 // fence failed, and the identity stays open until the sweep). Each listing acts as on main, by
 // value: the person's todo re-enters the child at generation 3, which admission's pass promotes
-// into planning again; the backlog takes it out of the workflow; the in_progress is recorded as
+// into planning again; the icebox takes it out of the workflow; the in_progress is recorded as
 // what Dispatch shows, and nothing else moves. The identity stays open.
 func TestABootListingOfALaterTodoActsAsOnMain(t *testing.T) {
 	t.Parallel()
@@ -724,7 +724,7 @@ func TestABootListingOfALaterTodoActsAsOnMain(t *testing.T) {
 		want   changeMoveOutcome
 	}{
 		{name: "a person's todo", listed: listedChild("todo", 4, "B1", "", 0), want: reentered("3@4")},
-		{name: "a person's backlog", listed: listedChild("backlog", 4, "B1", "", 0), want: childParked(4)},
+		{name: "a person's icebox", listed: listedChild("icebox", 4, "B1", "", 0), want: childParked(4)},
 		{name: "the write never landed", listed: listedChild("in_progress", 2, "B1", "", 0), want: changeMoveOutcome{generation: 2, nextChange: 2, changes: 1,
 			phase: phase.Planning, status: "in_progress", shown: "in_progress", seq: 2, tree: ncwRoot, readmitted: "0@0", queued: []string{}}},
 	} {
@@ -748,14 +748,14 @@ func TestABootListingOfALaterTodoActsAsOnMain(t *testing.T) {
 }
 
 // The boot's listing of the promoted child was taken at sequence 2, where Dispatch showed the todo
-// of the change's own write, and a person moved the child to backlog at 3, after the listing, so
+// of the change's own write, and a person moved the child to icebox at 3, after the listing, so
 // its event is still to come. The listing's preparation reads the log up to the listing's sequence
 // alone (the daemon's listedWrite), so the fact names the write, as
 // TestTheBootListingNamesTheWriteOfItsNewestStatusChange in internal/daemon proves of the
-// preparation; read past the listing, the newest change was the person's backlog, which names no
+// preparation; read past the listing, the newest change was the person's icebox, which names no
 // write, and the listed todo re-entered the child. Through admission the listed todo moves nothing
 // and matches the identity at the write's sequence, 2, which is the listing's. The person's
-// backlog, when its event comes, then acts as on main: the child leaves the workflow, by value.
+// icebox, when its event comes, then acts as on main: the child leaves the workflow, by value.
 func TestABootListingBeforeAPersonsLaterMoveTakesTheMarkedWrite(t *testing.T) {
 	t.Parallel()
 	r := newNCWRig(t, true)
@@ -767,10 +767,10 @@ func TestABootListingBeforeAPersonsLaterMoveTakesTheMarkedWrite(t *testing.T) {
 
 	r.movedNothing(ncwChild, before, 2, 2, mark)
 	mark = r.lastRow()
-	backlog := childTodo(3, false)
-	backlog.Status = "backlog"
-	r.apply("dispatch", backlog)
+	icebox := childTodo(3, false)
+	icebox.Status = "icebox"
+	r.apply("dispatch", icebox)
 	if got := r.outcome(ncwChild, mark); !reflect.DeepEqual(got, childParked(3)) {
-		t.Fatalf("%s after the person's backlog = %+v\nwant main's %+v", ncwChild, got, childParked(3))
+		t.Fatalf("%s after the person's icebox = %+v\nwant main's %+v", ncwChild, got, childParked(3))
 	}
 }

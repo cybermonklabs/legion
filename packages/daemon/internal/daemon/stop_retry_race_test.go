@@ -201,7 +201,6 @@ func TestAStopRowStopsTheClaimARetryInFlightLaunches(t *testing.T) {
 		by   supervise.SuspendSource
 	}{
 		{name: "the outbox's suspend row", row: testerSuspendRow, by: supervise.SuspendedByDaemon},
-		{name: "the outbox's release row", row: testerReleaseRow, by: supervise.SuspendedByReleased},
 	} {
 		// The retry's launch parks at the pod's gate behind the load (supervise's askPod), so the
 		// stop takes it out of the gate.
@@ -240,7 +239,7 @@ func TestAStopRowStopsTheClaimARetryInFlightLaunches(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("the pause's stop: %v", err)
 		}
-		pair.wantNeverStarted(t, rt, supervise.StateSuspended, supervise.SuspendedByReleased)
+		pair.wantNeverStarted(t, rt, supervise.StateSuspended, supervise.SuspendedByDaemon)
 		if pod, paused := pair.testerLines(t, logs, waitsAtGateLine), pair.testerLines(t, logs, pauseHeldLine); pod != 0 || paused != 1 {
 			t.Fatalf("the tester's launch waited at the pod's gate %d times and at the pause's %d times, want 0 and 1; log:\n%s",
 				pod, paused, logs.String())

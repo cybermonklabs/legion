@@ -95,6 +95,10 @@ type Settings struct {
 	// its roles reach Dispatch, never with what: the credential is a broker trade, and no path of
 	// a file holding one rides here (`dispatch_token_transition_file` stays out).
 	DispatchTokenBroker bool `json:"dispatch_token_broker,omitempty"`
+	// StartPaused is `start_paused`, absent while it is false, so a deployment that never set it
+	// reads byte for byte as before the key existed. It says the daemon opens a pause at its boot;
+	// the pause itself is the state's `paused`.
+	StartPaused bool `json:"start_paused,omitempty"`
 	// Projects is `{}` while the file declares none.
 	Projects map[string]ProjectSettings `json:"projects"`
 	Gates    GatesSettings              `json:"gates"`
@@ -253,12 +257,6 @@ type KubernetesSettings struct {
 	// read it.
 	TestPostgresDisk string                  `json:"test_postgres_disk,omitempty"`
 	RepositoryCache  RepositoryCacheSettings `json:"repository_cache"`
-	// IdleRelease is the settled `runtime.kubernetes.idle_release`: how long an issue pod must
-	// have had no turn in progress and no turn due before the daemon releases it, and how long
-	// after a release the backstop wakes a phase worker whose phase is still open. Neither is a
-	// credential, and a role reads both to know whether its own pod may go away under it, so
-	// every pod may read them.
-	IdleRelease IdleReleaseSettings `json:"idle_release"`
 	// MemoryGuard is the settled `runtime.kubernetes.memory_guard`: whether each issue pod's
 	// launcher, and the launcher of the controller's pod, runs a memory guard, and the shares, wait
 	// and interval each runs by. None of it is a credential, and a role reads it to know when a
@@ -306,13 +304,6 @@ type MicroVMSettings struct {
 type MetadataSettings struct {
 	WorkloadPool     string `json:"workload_pool"`
 	IdentityProvider string `json:"identity_provider"`
-}
-
-// IdleReleaseSettings is the settled `runtime.kubernetes.idle_release`. Zero `idle_minutes` is
-// release switched off.
-type IdleReleaseSettings struct {
-	IdleMinutes     int `json:"idle_minutes"`
-	BackstopMinutes int `json:"backstop_minutes"`
 }
 
 // MemoryGuardSettings is the settled `runtime.kubernetes.memory_guard`, by the kind of pod a
@@ -636,6 +627,7 @@ func SettingsOf(cfg config.Config) Settings {
 		NatsURLs:                                make([]string, len(cfg.NatsURLs)),
 		DispatchURL:                             endpointOf(cfg.DispatchURL),
 		DispatchTokenBroker:                     cfg.DispatchTokenBroker,
+		StartPaused:                             cfg.StartPaused,
 		Projects:                                make(map[string]ProjectSettings, len(cfg.Projects)),
 		Gates:                                   GatesSettings{Design: append([]record.DesignStep{}, cfg.Gates.Steps()...)},
 		LingerHours:                             cfg.Linger.Hours(),
@@ -792,10 +784,6 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 			RefreshMinutes: block.RepositoryCache.RefreshMinutes,
 			RetainHours:    block.RepositoryCache.RetainHours,
 			Resources:      reservationSettingsOf(block.RepositoryCache.Resources),
-		},
-		IdleRelease: IdleReleaseSettings{
-			IdleMinutes:     block.IdleRelease.IdleMinutes,
-			BackstopMinutes: block.IdleRelease.BackstopMinutes,
 		},
 		Sandbox: SandboxSettings{
 			Type:         string(block.Sandbox.Type),

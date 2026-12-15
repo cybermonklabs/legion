@@ -107,6 +107,7 @@ var runtimeOwned = func() map[string]bool {
 		// Owned in every pod so a spec or operator pod env cannot point tests at another server.
 		launcher.TestPGVariable:          true,
 		runtime.SessionExclusiveVariable: true,
+		shimwire.RestoreSavedWorkEnv:     true,
 	}
 	// Keep the published Git environment names reserved even when a launch no longer emits them.
 	// The shared configuration and the optional recorded-object reader own their inputs.
@@ -157,9 +158,10 @@ var runtimeOwnedComposedOrExchange = func() map[string]bool {
 	return names
 }()
 
-// Kept out of runtimeOwned so deployments without dispatch_token_broker leave the variable to the
-// operator's pod env and launch specs. It is no handed address: a role started under another value
-// holds its credential for its life and is never relaunched for it.
+// Kept out of runtimeOwned so a deployment that sets neither dispatch_token_broker nor
+// controller_only_exchange leaves the variable to the operator's pod env and launch specs. It is
+// no handed address: a role started under another value holds its credential for its life and is
+// never relaunched for it.
 var brokerOwned = map[string]bool{shimwire.DispatchTokenBrokerVariable: true}
 
 var runtimeOwnedComposedExchangeOrBroker = func() map[string]bool {
@@ -180,8 +182,8 @@ var runtimeOwnedComposedExchangeOrBroker = func() map[string]bool {
 var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
 
 func (r *Runtime) specOwned() map[string]bool {
-	switch exchangeOf(r.agentSecrets, r.dispatch.Broker) {
-	case ExchangeAndBroker:
+	switch exchangeOf(r.agentSecrets, r.dispatch.Broker, r.controllerOnlyExchange) {
+	case ExchangeAndBroker, ControllerExchange:
 		return runtimeOwnedComposedExchangeOrBroker
 	case ExchangeIdentity:
 		return runtimeOwnedComposedOrExchange
@@ -303,10 +305,8 @@ type launch struct {
 	// secrets are the claim's launch credentials, each reaching the agent as a `<NAME>_FILE`
 	// pointer into its generation's private directory: the boot token, the spec's but the providers
 	// Secret's own (Options.ProvidersSecrets, which the runtime points at the providers mount
-	// whatever the spec carries), and the Dispatch bearer when Dispatch is configured with one
-	// (DispatchCredential.Bearer) — or, under dispatch_token_broker, the transition token for a
-	// launch that keeps a pod with no exchange identity (relaunch's dispatchCredential), and no
-	// Dispatch token at all for every other launch.
+	// whatever the spec carries), and any Dispatch token the launch carries, which prepare and
+	// relaunch's dispatchCredential decide.
 	secrets map[string]string
 	// prompt is the launch's composed system prompt (runtime.ComposePrompt), which reaches the agent
 	// as a file and never as an argv string: launcherCommand carries it in the start command's Files
@@ -450,11 +450,20 @@ func (l launch) enrolls(r *Runtime) bool {
 	return r.enrollsIn(nil, l.spec.Role)
 }
 
+// One selection drives projections, mounts, launch credentials and drift detection.
+func (r *Runtime) exchangeIn(kind podKind) bool {
+	if r.agentSecrets == nil || r.agentSecrets.ExchangeAudience == "" {
+		return false
+	}
+	_, controller := kind.(controllerPod)
+	return controller || !r.controllerOnlyExchange
+}
+
 // A nil pod means a new pod built from current config. A kept pod without the exchange token is
 // told no identity so broker clients keep their existing credential rather than failing on a
 // missing token file until the update round replaces the pod.
 func (r *Runtime) tradesIn(pod *corev1.PodSpec, role claim.Role) bool {
-	return r.enrollsIn(pod, role) && r.agentSecrets.ExchangeAudience != "" && (pod == nil || carriesExchangeIdentity(*pod, r.agentSecrets))
+	return r.enrollsIn(pod, role) && r.exchangeIn(podKindFor(role)) && (pod == nil || carriesExchangeIdentity(*pod, r.agentSecrets))
 }
 
 func (l launch) trades(r *Runtime) bool {
@@ -464,8 +473,12 @@ func (l launch) trades(r *Runtime) bool {
 	return r.tradesIn(nil, l.spec.Role)
 }
 
+func (r *Runtime) dispatchBrokered(role claim.Role) bool {
+	return (r.dispatch.Broker || r.controllerOnlyExchange) && r.exchangeIn(podKindFor(role))
+}
+
 func (l launch) brokersDispatch(r *Runtime) bool {
-	return r.dispatch.Broker && l.trades(r)
+	return r.dispatchBrokered(l.spec.Role) && l.trades(r)
 }
 
 // For a kept pod, files is the whole PI_CONFIG_FILES including operator entries; for a new pod, it
@@ -648,9 +661,9 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	for _, name := range r.providersSecrets {
 		delete(secrets, name)
 	}
-	// Under dispatch_token_broker no launch carries the bearer: relaunch supplies the transition
-	// token instead, only to a launch that keeps a pod without an exchange identity.
-	if r.dispatch.Bearer != "" {
+	// A brokered launch carries no shared bearer: relaunch supplies the transition token instead,
+	// only under dispatch_token_broker to a launch that keeps a pod without an exchange identity.
+	if r.dispatch.Bearer != "" && !r.dispatchBrokered(spec.Role) {
 		secrets[dispatchTokenKey] = r.dispatch.Bearer
 	}
 	l.secrets, l.prompt = secrets, prompt
@@ -970,7 +983,7 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 	volume := corev1.Volume{Name: issueVolume, VolumeSource: disk}
 	config := corev1.Volume{Name: configVolume, VolumeSource: memory}
 	return slices.Concat([]corev1.Volume{volume}, l.kind.initVolumes(r, l), []corev1.Volume{config}, roleVolumes,
-		l.kind.mainVolumes(r, l), r.agentSecretsVolumes(l.roles), workloadIdentityVolumes(l), r.sessionWriterVolumes(), providers, r.pod.Volumes)
+		l.kind.mainVolumes(r, l), r.agentSecretsVolumes(l.kind, l.roles), workloadIdentityVolumes(l), r.sessionWriterVolumes(), providers, r.pod.Volumes)
 }
 
 // The token volume is shared, since the admission policy permits one volume per audience. Every
@@ -978,7 +991,7 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 // service owns and the shared ones, such as the controller's Slack bot token. This builds the pod,
 // so it reads r.agentSecrets whole; what a generation is handed reads the enrollment and exchange
 // decisions instead, since the pod a launch keeps is never rebuilt.
-func (r *Runtime) agentSecretsVolumes(roles []claim.Role) []corev1.Volume {
+func (r *Runtime) agentSecretsVolumes(kind podKind, roles []claim.Role) []corev1.Volume {
 	broker := r.agentSecrets
 	if broker == nil {
 		return nil
@@ -992,7 +1005,7 @@ func (r *Runtime) agentSecretsVolumes(roles []claim.Role) []corev1.Volume {
 			EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: resource.NewQuantity(1<<20, resource.BinarySI)},
 		}})
 	}
-	if broker.ExchangeAudience != "" {
+	if r.exchangeIn(kind) {
 		volumes = append(volumes, corev1.Volume{Name: agentSecretsExchangeVolume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
 			DefaultMode: new(int32(0o440)),
 			Sources:     []corev1.VolumeProjection{{ServiceAccountToken: exchangeTokenProjection(broker)}},
@@ -1055,33 +1068,33 @@ func exchangeTokenProjection(broker *AgentSecrets) *corev1.ServiceAccountTokenPr
 	return &corev1.ServiceAccountTokenProjection{Audience: broker.ExchangeAudience, ExpirationSeconds: new(int64(exchangeTokenExpirySeconds)), Path: AgentSecretsExchangeFile}
 }
 
-func exchangeTokenMounts(broker *AgentSecrets) []corev1.VolumeMount {
-	if broker == nil || broker.ExchangeAudience == "" {
+func exchangeTokenMounts(carries bool) []corev1.VolumeMount {
+	if !carries {
 		return nil
 	}
 	return []corev1.VolumeMount{{Name: agentSecretsExchangeVolume, MountPath: AgentSecretsExchangeDir, ReadOnly: true}}
 }
 
-func agentSecretsMounts(broker *AgentSecrets, role claim.Role) []corev1.VolumeMount {
+func agentSecretsMounts(broker *AgentSecrets, role claim.Role, exchange bool) []corev1.VolumeMount {
 	if broker == nil {
 		return nil
 	}
 	return append([]corev1.VolumeMount{
 		{Name: agentSecretsTokenVolume, MountPath: AgentSecretsTokenDir, ReadOnly: true},
 		{Name: roleVolume(claim.SlotVolumeAgentSecretsKey, role), MountPath: AgentSecretsKeyDir},
-	}, exchangeTokenMounts(broker)...)
+	}, exchangeTokenMounts(exchange)...)
 }
 
 // The session writer token is under RolesDir, which no role's namespace shows. No init container
 // mounts any of these tokens.
-func (r *Runtime) podTokenMounts() []corev1.VolumeMount {
+func (r *Runtime) podTokenMounts(kind podKind) []corev1.VolumeMount {
 	var mounts []corev1.VolumeMount
 	if r.sessionWriterAudience() != "" {
 		mounts = append(mounts, corev1.VolumeMount{Name: sessionWriterTokenVolume, MountPath: SessionWriterDir, ReadOnly: true})
 	}
 	if r.agentSecrets != nil {
 		mounts = append(mounts, corev1.VolumeMount{Name: agentSecretsTokenVolume, MountPath: AgentSecretsTokenDir, ReadOnly: true})
-		mounts = append(mounts, exchangeTokenMounts(r.agentSecrets)...)
+		mounts = append(mounts, exchangeTokenMounts(r.exchangeIn(kind))...)
 	}
 	return mounts
 }
@@ -1454,9 +1467,8 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		add(machineIdentityVariable, kubernetesIdentity)
 		add(machineTokenFileVariable, AgentSecretsExchangeDir+"/"+AgentSecretsExchangeFile)
 	}
-	// Under dispatch_token_broker this role's Dispatch credential is the token its exchange
-	// identity trades for: its launch carries no Dispatch token, so it is told no
-	// DISPATCH_TOKEN_FILE either.
+	// A brokered launch's role holds the token its exchange identity trades for as its Dispatch
+	// credential: its launch carries no Dispatch token, so it is told no DISPATCH_TOKEN_FILE either.
 	if l.brokersDispatch(r) {
 		add(shimwire.DispatchTokenBrokerVariable, "1")
 	}

@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -300,11 +299,6 @@ func pluginsLine(cfg config.Config) string {
 // such line. Then one line per deployment capability the file alone leaves open, in the words
 // boot logs it with
 // (capabilities.Deployment.OpenFromConfiguration): a report, so the exit stays 0.
-// Then, when the file sets what turns the project's pause off (pause.Unavailable: runtime: tmux,
-// or an idle release of 0 minutes), one line `pause unavailable: <setting>`, and the exit stays 0:
-// such a daemon answers every pause PAUSE_UNAVAILABLE naming that setting, and this is where an
-// operator reads it before a pause is needed. It is a line rather than a capability row, which
-// every controller tick of every tmux daemon would report open.
 // Then, under either runtime, the intake handler limit's line, but only when
 // worker_rpc_timeout_seconds derived a limit above intake's ten-minute floor
 // (daemon.IntakeHandlerLimitLine): a check of a file that leaves the floor in place says nothing
@@ -376,9 +370,6 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	deployment := daemon.Deployment(cfg)
 	for _, gap := range deployment.OpenFromConfiguration() {
 		fmt.Fprintln(stdout, gap.OpenLine())
-	}
-	if setting, unavailable := pause.Unavailable(cfg); unavailable {
-		fmt.Fprintln(stdout, "pause unavailable: "+string(setting))
 	}
 	if line, derived := daemon.IntakeHandlerLimitLine(cfg); derived {
 		fmt.Fprintln(stdout, line)

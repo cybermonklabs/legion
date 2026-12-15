@@ -243,18 +243,18 @@ func (r *leftSessionClaimsLive) freshSessionReleasesTheLeftSession() {
 }
 
 // Step 2. A second root in planning whose architect session S3 claims it. S3's process ends, and
-// its registration with it, so Dispatch reads S3 gone. The person moves the root to backlog and
+// its registration with it, so Dispatch reads S3 gone. The person moves the root to icebox and
 // leaves it there, which takes it out of the workflow. Dispatch's events of the root then hold an
 // issue.released by the daemon's own session of S3's claim (released), `dispatch read` prints
 // `Claimed by: nobody` (claimed-by-nobody), the record names no claimLeft, since the release took
-// the claim (no-claim-left), and Dispatch still shows the root in backlog (left-in-backlog).
+// the claim (no-claim-left), and Dispatch still shows the root in icebox (left-in-icebox).
 func (r *leftSessionClaimsLive) moveReleasesTheTreesClaim() {
 	root := r.create(asSession, "Webhook retry budget", map[string]any{"labels": []string{"legion"}})
 	s3 := leftClaimsSession(root.Key, "s3")
 	r.rootInPlanning(root, s3)
 	r.claimAs(root.Key, s3)
 	r.endSession(s3)
-	r.movedToBacklog(root.Key)
+	r.movedToIcebox(root.Key)
 	released := r.releasedByTheDaemon("released", root.Key, s3)
 	r.note("read back: %s's %s", root.Key, describeClaimEvent(released))
 	r.wantClaimedByNobody("claimed-by-nobody", root.Key)
@@ -262,13 +262,13 @@ func (r *leftSessionClaimsLive) moveReleasesTheTreesClaim() {
 		r.fails("no-claim-left", "GET /legion/v1/issues/%s/record answered %s after the release took the claim, want a record naming no claimLeft", root.Key, read)
 	}
 	r.note("read back: GET /legion/v1/issues/%s/record names no claimLeft", root.Key)
-	if shown := r.issue(root.Key).Status; shown != "backlog" {
-		r.fails("left-in-backlog", "Dispatch shows %s %s after the release, want it left in backlog", root.Key, shown)
+	if shown := r.issue(root.Key).Status; shown != "icebox" {
+		r.fails("left-in-icebox", "Dispatch shows %s %s after the release, want it left in icebox", root.Key, shown)
 	}
-	r.note("read back: Dispatch shows %s in backlog, where the person left it", root.Key)
+	r.note("read back: Dispatch shows %s in icebox, where the person left it", root.Key)
 }
 
-// Step 3. The person claims a third root in planning, which then moves to backlog. The move's
+// Step 3. The person claims a third root in planning, which then moves to icebox. The move's
 // release leaves a person's claim, and GET /legion/v1/issues/<key>/record names claimLeft with
 // holder user:<id>, reason person and the executor's time (claim-left). Dispatch keeps the claim
 // once that release has run, with no issue.released, and `dispatch read` names the person
@@ -289,7 +289,7 @@ func (r *leftSessionClaimsLive) personsClaimStays() {
 	}
 	r.note("the person %s claimed %s through POST /api/v1/issues/%s/claim", leftClaimsPerson.ID, root.Key, root.Key)
 	before := time.Now()
-	r.movedToBacklog(root.Key)
+	r.movedToIcebox(root.Key)
 
 	var left map[string]any
 	var read string
@@ -526,18 +526,18 @@ func (r *leftSessionClaimsLive) controllerFreshSession(key string) {
 	}
 }
 
-// movedToBacklog is the person moving key to backlog at the dashboard, once the daemon's own
+// movedToIcebox is the person moving key to icebox at the dashboard, once the daemon's own
 // Dispatch writes for key have run, and the daemon recording key out of the workflow off that
 // move's event.
-func (r *leftSessionClaimsLive) movedToBacklog(key string) {
+func (r *leftSessionClaimsLive) movedToIcebox(key string) {
 	r.t.Helper()
 	r.dispatchRowsDone(key)
-	r.setStatus(key, "backlog")
+	r.setStatus(key, "icebox")
 	r.within("", "the daemon to record "+key+" out of the workflow", func() (string, bool) {
 		recorded := r.record(key)
 		return fmt.Sprintf("phase %s, status %s, Dispatch status %s", recorded.Phase, recorded.Status, recorded.DispatchStatus), record.Stopped(recorded)
 	})
-	r.note("the person moved %s to backlog, and the daemon records it out of the workflow", key)
+	r.note("the person moved %s to icebox, and the daemon records it out of the workflow", key)
 }
 
 // ---- what the steps read ------------------------------------------------------------------------
@@ -665,7 +665,9 @@ func (r *leftSessionClaimsLive) dispatchHolder(key string) *scratchActor {
 func (r *leftSessionClaimsLive) claimLeftServed(key string, contract int) (map[string]any, string, bool) {
 	t := r.t
 	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, r.d.base+"/legion/v1/issues/"+url.PathEscape(key)+"/record", nil)
+	replies, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(replies, http.MethodGet, r.d.base+"/legion/v1/issues/"+url.PathEscape(key)+"/record", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

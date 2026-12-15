@@ -1225,10 +1225,11 @@ func (OwedPass) namedIssue() (string, bool) { return "", false }
 // nothing; the resume's notice tells the controller of that capacity. Where the pass fails, the
 // next pass the rule runs promotes the line, and any other fact that writes nothing runs none.
 //
-// It carries nothing, as EntrySweep carries nothing: the pass reads the whole project. Its event
-// is keyed on the pause the resume ended (internal/daemon's applyResumePass), so a resume applies
-// its pass once.
-type ProjectResumed struct{}
+// Pause names the ended pause whose stopped claims the workflow may start. Its event is keyed on
+// that pause (internal/daemon's applyResumePass), so a resume applies its pass once.
+type ProjectResumed struct {
+	Pause int64
+}
 
 func (ProjectResumed) namedIssue() (string, bool) { return "", false }
 
@@ -2902,17 +2903,6 @@ type IssueLinks struct {
 
 func (DaemonBooted) namedIssue() (string, bool) { return "", false }
 
-// CutoverMergerRepair is the one-time boot repair of the mergers the `awaiting_merge` cutover
-// left stopped (dispatch://INFRA-3274/spec R2): an earlier build's idle release stopped the
-// merger's pod while its issue waited in `awaiting_merge`, which no role worked, so it armed no
-// backstop, and the migration that moved the issue to `merging` gave the merger no task. It is
-// never decoded from an event. The boot applies it once per Dispatch project, under a fixed
-// event id (`cutover-merger-repair:<project>`), before the consumers start, so processed_events
-// is its once-only record: a later boot's apply is a duplicate, and no handler runs.
-type CutoverMergerRepair struct{}
-
-func (CutoverMergerRepair) namedIssue() (string, bool) { return "", false }
-
 // OwnersAcceptanceRepair is the repair, at each boot after its DaemonBooted, of the owners'
 // acceptances that a release before this one left with no owner at work: an acceptance whose open
 // run that release started under the architect above the issue, and an owner whose claim failed at
@@ -3026,18 +3016,15 @@ func (f RetroBoundEnded) namedIssue() (string, bool) { return f.Issue, true }
 // ListenerWake is one report the Envoy listener publishes on notifications.legion.wake, the one
 // subject whose consumer every daemon runs: the listener alone sees a message published to a
 // role topic with no live holder, a message sent to the agent subject of a gone session, or a
-// message published on a topic a gone session follows, and each must bring a released pod back.
-// The listener does not know which daemon owns a session and must not learn: it reports the role
-// token or the session id it saw, every daemon reads the report, and each acts only on a released
-// claim of its own project.
+// message published on a topic a gone session follows. The listener does not know which daemon
+// owns a session and must not learn: it reports the role token or the session id it saw, every
+// daemon reads the report, and each acts only on a claim of its own project (the workflow's
+// listenerWake, which marks the claim for the message so its launch goes ahead in the pacing).
 //
-// Kind is ListenerWakeRole, ListenerWakeAgent, ListenerWakeFollowed or ListenerWakeReady. Role
-// is the claim token of the role topic a message was published to. Session is the session a
-// message was sent to or the session that follows Topic, the subject the message was published
-// on. At is the listener's own clock at the report, because the stream's store time is the NATS
-// server's.
-// A ListenerWakeReady report names neither a role nor a session: it is the positive liveness
-// signal R7's gate reads, published at the listener's start and every five minutes after it.
+// Kind is ListenerWakeRole, ListenerWakeAgent or ListenerWakeFollowed. Role is the claim token of
+// the role topic a message was published to. Session is the session a message was sent to or the
+// session that follows Topic, the subject the message was published on. At is the listener's own
+// clock at the report, because the stream's store time is the NATS server's.
 type ListenerWake struct {
 	Kind    string
 	Role    string
@@ -3056,22 +3043,7 @@ const (
 	ListenerWakeRole     = "role_message"
 	ListenerWakeAgent    = "agent_message"
 	ListenerWakeFollowed = "followed_topic"
-	ListenerWakeReady    = "listener_ready"
 )
-
-// PodBackstopDue is one armed backstop of a released pod coming due (the pod_wake_backstops row
-// at its due_at): the phase worker it names is woken whatever else did or did not happen since
-// the release. It is never decoded from an event — the daemon's own pass reads the due rows and
-// applies one fact per row, under the row's id, so a backstop that came due while the daemon was
-// down fires once after it starts.
-type PodBackstopDue struct {
-	ID    int64
-	Issue string
-	Claim claim.Token
-	Role  claim.Role
-}
-
-func (f PodBackstopDue) namedIssue() (string, bool) { return f.Issue, true }
 
 // WorkerSilent is one claim the daemon's minute sweep read as a silent phase worker: up and
 // between turns, in no update round, its last step older than Bound (config.Config.WorkerSilence),

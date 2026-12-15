@@ -222,6 +222,7 @@ go_test(
         anchored(TABLE_PINS),
     ],  # keep
     data = [
+        "//:bazel_pins",  # keep
         "//packages/daemon/internal/claudebridge:all_files",  # keep
         "//packages/daemon/internal/runtime:all_files",  # keep
         "//packages/daemon/internal/stream:all_files",  # keep
@@ -237,6 +238,7 @@ go_test(
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
@@ -253,6 +255,7 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",

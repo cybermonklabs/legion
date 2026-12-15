@@ -52,11 +52,10 @@ func checkerRunning(issue record.Issue) []record.RunningStep {
 // An issue whose running step is of a role the deployment defines stands at step, which no role
 // of Legion's works, so each path that brings a worker back to its work reads the role of the
 // running step with the issue (OpenStepsOf, Issue.Running): the ready of a claim
-// (readyWorkerTask), the boot's resume by rule (booted, through suspendedPhaseOwners), the silence
-// repair (workerSilent, through phaseWorkerRecord and unpromptedPhaseWorker) and the CI
-// settlement's wake of a released pod
-// (wakeOnSettlement) each give the checker its work. Held from step, the issue stands in held,
-// which no role works, so none of them gives the checker anything.
+// (readyWorkerTask), the boot's resume by rule (booted, through suspendedPhaseOwners) and the
+// silence repair (workerSilent, through phaseWorkerRecord and unpromptedPhaseWorker) each give the
+// checker its work. Held from step, the issue stands in held, which no role works, so none of them
+// gives the checker anything.
 func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {
@@ -127,23 +126,6 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 				if !held && (len(rows) != 1 || rows[0].op != "start" || rows[0].role != deploymentChecker || rows[0].task == "" || len(notices) != 1) {
 					t.Fatalf("after the silence of its checker, %s has supervise rows %+v and %d %s notices, want its one start carrying its task and the one notice",
 						silenceIssue, rows, len(notices), workerSilentNotice)
-				}
-			})
-
-			t.Run("the CI settlement's wake of a released pod", func(t *testing.T) {
-				rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
-					standAtStep(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-						Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: wakeIssueGeneration, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, held)
-				})
-				seedReleasedClaim(t, rig.pool, deploymentChecker, "session-checker")
-
-				rig.apply("settled", settlement("head1", "build"))
-				if !held {
-					oneWake(t, rig.pool, deploymentChecker, pods.WakeChecks, "head1", "build")
-					return
-				}
-				if starts, resumes := wakeStarts(t, rig.pool), wakeResumes(t, rig.pool); len(starts) != 0 || len(resumes) != 0 {
-					t.Fatalf("the settlement wrote starts %+v and resumes %v, want no wake", starts, resumes)
 				}
 			})
 		})

@@ -2484,7 +2484,8 @@ func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch b
 	if err != nil {
 		return launchRepository{}, err
 	}
-	read := launchRepository{Repo: repo, DefaultBranch: issue.DefaultBranch}
+	read := launchRepository{Repo: repo, DefaultBranch: issue.DefaultBranch,
+		RestoreSavedWork: issue.SavedWorkGeneration != 0 && issue.SavedWorkGeneration == issue.Generation}
 	if !launch {
 		return read, nil
 	}

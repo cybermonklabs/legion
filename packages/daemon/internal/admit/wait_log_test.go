@@ -209,11 +209,11 @@ func TestARootThatLeavesTheLineEndsItsWaitOnce(t *testing.T) {
 		t.Fatalf("the wait lines of %s waiting on %s = %v, want one naming %s: %s", root, first, got, first, logged.String())
 	}
 
-	dispatchEvent(t, pool, admission, "root-to-backlog", root, "backlog", first)
+	dispatchEvent(t, pool, admission, "root-to-icebox", root, "icebox", first)
 
 	assertWaiting(t, pool, nil)
 	if end := loggedAs(t, &logged, waitEndMessage); len(end) != 1 || !namesWait(end[0], root, first) {
-		t.Fatalf("the end lines after %s left the line for the backlog = %v, want one naming %s, what it waited on: %s", root, end, first, logged.String())
+		t.Fatalf("the end lines after %s left the line for icebox = %v, want one naming %s, what it waited on: %s", root, end, first, logged.String())
 	}
 
 	tick(t, pool, admission, "tick-after")

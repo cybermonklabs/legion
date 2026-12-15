@@ -828,14 +828,14 @@ func closedInItsRetro(t *testing.T, newsQueued bool) {
 // before. A merged issue closes on its checks once its production check closed in verifying, so
 // that close spares no checking role and writes the one IssueSuspend; one whose next change ended
 // before its retro owes that change's run its retro there, and the retro's end writes the
-// suspension at the tree's run, which a root's next change leaves. An issue parked in backlog,
-// icebox or triage and then closed gets its retro at the close, never at the park. A retro running
+// suspension at the tree's run, which a root's next change leaves. An issue parked in icebox or
+// triage and then closed gets its retro at the close, never at the park. A retro running
 // at the close keeps its turn and its step row; one whose start is queued and not delivered goes
 // out with no phase on the same step row. The owning architect's done on a child whose work merged
 // is set back, since its checks decide its close (D16), so a person closes such a child here.
 func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 	t.Parallel()
-	parks := []string{"backlog", "icebox", "triage"}
+	parks := []string{"icebox", "triage"}
 	type row struct {
 		name string
 		run  func(t *testing.T)
@@ -1098,7 +1098,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 			r.runTo(t, "LEGION-209", phase.Implementing)
-			r.person(t, "LEGION-209", "backlog")
+			r.person(t, "LEGION-209", "icebox")
 			r.person(t, "LEGION-209", "todo")
 			if child := issueRecord(t, r.pool, "LEGION-209"); child.Phase != phase.Admitted || child.Generation != 4 {
 				t.Fatalf("the child set back to todo = %+v, want run 2 (generation 4) at admitted", child)
@@ -1112,7 +1112,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 			r.runTodaysLineTo(t, "LEGION-209", phase.Retro)
-			r.person(t, "LEGION-209", "backlog")
+			r.person(t, "LEGION-209", "icebox")
 			r.person(t, "LEGION-209", "todo")
 			if child := issueRecord(t, r.pool, "LEGION-209"); child.Phase != phase.Admitted || child.Generation != 4 {
 				t.Fatalf("the child set back to todo = %+v, want run 2 (generation 4) at admitted", child)
@@ -2296,7 +2296,12 @@ func assertTreeCloses(t *testing.T, pool *pgxpool.Pool, mark int64, closing []st
 			t.Fatalf("a tree_close row = %+v, want it to name the tree LEGION-208 and its linger at generation 1", request)
 		}
 	}
-	lifecycle, reserved, err := releaseStore(t, pool).ReserveWorkflowTreeCleanup(t.Context(), wakeProjectToken(t), closes[0].Tree, closes[0].Linger)
+	st, err := store.Open(t.Context(), pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store over the test pool: %v", err)
+	}
+	defer st.Close()
+	lifecycle, reserved, err := st.ReserveWorkflowTreeCleanup(t.Context(), wakeProjectToken(t), closes[0].Tree, closes[0].Linger)
 	if err != nil || !reserved {
 		t.Fatalf("the reservation of the tree's cleanup for its tree_close row = %+v, reserved %t, %v; want it reserved", lifecycle, reserved, err)
 	}

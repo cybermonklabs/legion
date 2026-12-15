@@ -14,9 +14,7 @@ import (
 // NoTurnBound is how long work sent to a role may stand with no turn of that role taking it
 // before the daemon reads the role as not moving: a start queued for a root's architect is the
 // next move for this long (ArchitectRelaunchOf), the two stall arms that read a handshake count
-// to it (admit's architectTookNothing and its sibling), and a wake of a released pod whose woken
-// role has taken no first turn in it is warned of (internal/daemon's warnStuckResumes). It is the
-// one copy of that bound.
+// to it (admit's architectTookNothing and its sibling).
 const NoTurnBound = 10 * time.Minute
 
 // ArchitectAtWork says whether a root's own architect is the role at work where that root stands.

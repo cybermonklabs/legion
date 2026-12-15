@@ -58,11 +58,9 @@ type Config struct {
 	// Project is the project key, which is what the record's own tables hold: an issue's
 	// `project`, a production check's, the Dispatch mirror's.
 	Project string
-	// Pods is the daemon's record of the project's released pods, which the wakes read and write
+	// Pods is the daemon's project-scoped record of claim message marks and pod volume notices
 	// (Pods, wake.go). It holds the project as the claim-keyed tables spell it, derived from
-	// Project once where it is built (store.Store.PodRecordsOf), so this configuration carries
-	// one spelling of the project and a wake can file no row under another. Nil, as in every
-	// engine built without the pod tables, wakes nothing and records no listener report.
+	// Project once where it is built (store.Store.PodRecordsOf). Nil records no listener report.
 	Pods Pods
 	// IssueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
 	// (issuelock.Locks), which the API's sign_off and close_root hold from their read of Dispatch
@@ -76,12 +74,6 @@ type Config struct {
 	Steps          []record.DesignStep
 	ReviewRoundCap int
 	Linger         time.Duration
-	// WorkerSilence is the deployment's `worker_silence_minutes` (config.Config.WorkerSilence):
-	// the bound the fire of an owner's backstop judges the owner silent against, as the periodic
-	// pass judges it with the bound its fact carries (ownerBackstopFired, ownerSilent). Zero, as
-	// in an engine built without it, judges every owner whose report explains no wait silent at
-	// the fire.
-	WorkerSilence time.Duration
 	// ProductionCheckBound is how long a production check runs from its opening before its last
 	// look (config.Config.ProductionCheckBound, `production_check_hours`): the check's bound_at is
 	// its open plus this. Zero takes the shipped 14 days.
@@ -163,8 +155,9 @@ type Config struct {
 	// head, named by its repository and its number (PullRequestKey): a fact that leaves a review
 	// round waiting on GitHub's answer, which is what moves an approved issue on to its task's next
 	// step; a technical review recorded on a confirmed conflicting head; a CI settlement of the head
-	// that settlementRedecidesConflict owes a read for; or a head move of an issue still in the
-	// workflow. Nil asks for none, which is the API-only daemon and a test that drives the reads
+	// that readDecidesConflict owes a read for; a head move of an issue still in the workflow; or
+	// the restart of a stopped task whose place the read decides a conflict at (readConflictAgain).
+	// Nil asks for none, which is the API-only daemon and a test that drives the reads
 	// itself.
 	ReadMergeState func(pr PullRequestKey)
 	// ReadBaseMergeStates is asked, on the commit of a push to base of repo (basePush), to read
@@ -420,16 +413,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.BasePush:
 		return e.basePush(ctx, tx, fact)
 	case intake.PullRequestChecks:
-		// A settlement on the head of a released pod's pull request wakes that pod before the
-		// settlement is applied, so the woken role's task names the settlement this very
-		// transaction records (wakeOnSettlement).
-		// The claims it woke are told no role message of that settlement: their wake tasks already
-		// name it (tellChecks).
-		woken, err := e.wakeOnSettlement(ctx, tx, fact)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		return e.checks(ctx, tx, fact, woken)
+		return e.checks(ctx, tx, fact)
 	case intake.PullRequestMergeability:
 		return e.mergeability(ctx, tx, fact)
 	case intake.PullRequestReview:
@@ -509,8 +493,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.lingerExpired(ctx, tx, fact)
 	case intake.DaemonBooted:
 		return e.booted(ctx, tx, fact)
-	case intake.CutoverMergerRepair:
-		return e.cutoverMergerRepair(ctx, tx, fact)
+	case intake.ProjectResumed:
+		return e.projectResumed(ctx, tx, fact)
 	case intake.OwnersAcceptanceRepair:
 		return intake.Result{}, e.ownersAcceptanceRepair(ctx, tx)
 	case intake.CheckReport:
@@ -533,8 +517,12 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.waitNews(ctx, tx, fact)
 	case intake.WaitDue:
 		return e.waitDue(ctx, tx, fact)
-	case intake.PodBackstopDue:
-		return e.podBackstopDue(ctx, tx, fact)
+	case intake.BacklogSaved:
+		return e.backlogSaved(ctx, tx, fact)
+	case intake.BacklogSaveFailed:
+		return e.backlogSaveFailed(ctx, tx, fact)
+	case intake.BacklogReleased:
+		return e.backlogReleased(ctx, tx, fact)
 	case intake.VolumeNearFull:
 		return e.volumeNearFull(ctx, tx, fact)
 	case intake.WorkerSilent:
@@ -708,9 +696,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// what this mark is for. And the daemon's own sends of work the record already owes a phase
 	// worker are starts that mark nothing (startOrOwe's reassertion): every send of an owed
 	// entry — admission's sweep on every pass and each minute, its slot repair, readyWorkerTask,
-	// the boot's resume by rule, the cutover's one-time repair (cutoverMergerRepair) and the
-	// silence repair (sendOwedEntry) — and the phase's resume task the boot's resume, the
-	// cutover's repair and the silence repair send a claim level with its entry. The
+	// the boot's resume by rule and the silence repair (sendOwedEntry) — and the phase's resume
+	// task the boot's resume and the silence repair send a claim level with its entry. The
 	// movement is the fact that raised the entry, which the transition's phase write and its
 	// start mark below (Engine.transition, StartOrOwe), and not each delivery of it.
 	// An event that changed nothing of the issue but the priority Dispatch resolves it to — an
@@ -791,6 +778,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			}
 		}
 		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
+	}
+	if fact.Status == "todo" && issue.Backlog != nil {
+		return intake.Result{}, e.returnFromBacklog(ctx, tx, *issue)
 	}
 	// A todo written on a held root whose tree does not linger releases the hold
 	// (releaseHeldRoot). Its test is the complement of admission's own, by construction and not
@@ -1005,8 +995,8 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 // daemon re-asserts its own status through the outbox. A person's move and the daemon's own write
 // carry no session (intake.DispatchIssue.ActorSession): they are the workflow's to act on.
 //
-// One write of a session of the tree is not set back: the owning architect's done, backlog,
-// icebox or triage on a child of its tree (owningArchitectsMove). The architect decides that the
+// One write of a session of the tree is not set back: the owning architect's done, icebox or
+// triage on a child of its tree (owningArchitectsMove). The architect decides that the
 // work of a child is done, folded into another issue or no longer needed, and the child's status
 // in Dispatch is the one field that records that decision (dispatch://INFRA-3178). For that write
 // the function answers that it did not handle it, so dispatchIssue takes the move as it takes a
@@ -1066,6 +1056,9 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
 		return false, err
 	}
+	if agent && fact.Status == record.BacklogStatus {
+		return true, e.notice(ctx, tx, issue.Key, backlogRefused(issue, fact.ActorSession))
+	}
 	if agent {
 		return true, nil
 	}
@@ -1076,7 +1069,8 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 // owningArchitectsMove says whether fact, the write of a session that holds a claim in issue's
 // tree, is the owning architect's move of issue out of the workflow, which sessionStatusWrite does
 // not set back. Four conditions make it one:
-//   - The status is done, backlog, icebox or triage (record.OutOfWorkflow).
+//   - The status is done, icebox or triage (record.OutOfWorkflow). A backlog pauses the work,
+//     which only a person or the project controller does (backlogRefused).
 //   - The issue is not the tree root, which leaves the workflow only by the architect's sign-off
 //     or close_root.
 //   - A done is of a child whose current generation's work has not merged: a merged child closes
@@ -1087,7 +1081,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 //
 // A move that stands writes its own log line, which names the architect's issue.
 func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if !record.OutOfWorkflow(fact.Status) || claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !record.OutOfWorkflow(fact.Status) || fact.Status == record.BacklogStatus || claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false, nil
 	}
 	if fact.Status == record.DoneStatus {
@@ -4510,11 +4504,12 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// step names its role; the release of a held parent enters only the retro or the merge, and
 	// reads its role on its walk too (StartHeldRetro). Where the step's agent does a step of another
 	// task, the step waits for it (waitForAgent) and keeps this start whole: the report of the step
-	// that ended and the pull request, the move's reason, and its mark of a move back with the phase
-	// it left, which the start after the wait tells and raises in its turn. The gate's opening of a
-	// next change starts its first phase, whose task names each reason the change carries, whatever
-	// its kind (carriedByChange, D7), and a move back out of the retro or the merge names the
-	// defects it carries (withCarried).
+	// that ended (only the commit of a deployment step whose verdict and summary the standing names,
+	// which the start after the wait reads again: deploymentReportInStanding) and the pull request,
+	// the move's reason, and its mark of a move back with the phase it left, which the start after
+	// the wait tells and raises in its turn. The gate's opening of a next change starts its first
+	// phase, whose task names each reason the change carries, whatever its kind (carriedByChange,
+	// D7), and a move back out of the retro or the merge names the defects it carries (withCarried).
 	starting := w.endingRole(row.To)
 	changing, err := e.carriedByChange(ctx, tx, trigger, issue)
 	if err != nil {
@@ -4534,7 +4529,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		notice.Reason = strings.TrimSpace(notice.Reason + pulls)
 	}
 	if err := e.startMove(ctx, tx, s, pr, moveStart{into: row.To, role: starting, pull: pull,
-		start: record.WaitedStart{StartReport: startReport(issue, handoff),
+		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(w)),
 			StartReason: withChangeReasons(withCarried(reason, carried), changing), StepWaitFrom: from, StartMovedBack: movedBack},
 		notice: notice}); err != nil {
 		return err
@@ -4558,13 +4553,13 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 
 // moveStart is what a caller of startMove says of its move: into, the phase the move entered;
 // role, the role whose handoff startMove clears and whose worker start starts there with start,
-// what the start tells and raises (record.WaitedStart: the report of the step that ended with the
-// pull request, the move's reason, the phase the move left and whether it went back,
-// Walk.MovesBack), which a step that waits for its agent keeps whole for the start after the wait;
-// notice, the notice of the move, which Engine.notice sends after the news and which the zero
-// Notice leaves unsent; and skipsMergeForward, a move that leaves the record's merge forward as it
-// stands, where every other move applies the merge policy of the phase it entered
-// (mergeForwardOnEntry).
+// what the start tells and raises (record.WaitedStart: the report of the step that ended as
+// startReport writes it, with the pull request, the move's reason, the phase the move left and
+// whether it went back, Walk.MovesBack), which a step that waits for its agent keeps whole for the
+// start after the wait; notice, the notice of the move, which Engine.notice sends after the news
+// and which the zero Notice leaves unsent; and skipsMergeForward, a move that leaves the record's
+// merge forward as it stands, where every other move applies the merge policy of the phase it
+// entered (mergeForwardOnEntry).
 type moveStart struct {
 	into              phase.Phase
 	role              claim.Role

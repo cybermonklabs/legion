@@ -92,6 +92,7 @@ type Runtime struct {
 	dispatchURL                    string
 	dispatch                       DispatchCredential
 	listenerBroker                 bool
+	controllerOnlyExchange         bool
 	natsURLs                       []string
 	tools                          Tools
 	pod                            Pod
@@ -467,6 +468,14 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("ListenerBroker is set but AgentSecrets names no exchange audience: with no Envoy bearer a role reaches the listener only by trading its pod's exchange identity, which no pod carries without one")
 	case opts.ListenerBroker && slices.Contains(opts.LaunchSecrets, envoyTokenKey):
 		return refuse("ListenerBroker is set but LaunchSecrets names %s: a daemon that holds no Envoy bearer hands no launch one", envoyTokenKey)
+	case opts.ControllerOnlyExchange && (opts.AgentSecrets == nil || opts.AgentSecrets.ExchangeAudience == ""):
+		return refuse("ControllerOnlyExchange is set but AgentSecrets names no exchange audience: the setting gives that audience's identity to the controller's pod alone and names none of its own")
+	case opts.ControllerOnlyExchange && opts.Dispatch.Broker:
+		return refuse("ControllerOnlyExchange is set beside Dispatch.Broker: under the broker every pod carries the exchange identity and every role trades it already")
+	case opts.ControllerOnlyExchange && opts.Dispatch.Bearer == "":
+		return refuse("ControllerOnlyExchange is set with no Dispatch.Bearer: under the setting every launch but the controller's carries the shared bearer")
+	case opts.ControllerOnlyExchange && opts.ListenerBroker:
+		return refuse("ControllerOnlyExchange is set beside ListenerBroker: with no Envoy bearer every role reaches the listener by trading its pod's exchange identity, which no issue pod carries under the setting")
 	case poolSet:
 		return refuse("scheduling node selector sets %s=%q: Legion's pods share the cluster's general nodes, and the retired Legion pool's label would set them apart on nodes of their own",
 			poolKey, pool)
@@ -519,7 +528,7 @@ func configureProber(opts Options) (*Runtime, error) {
 	}
 	issueRoles := issueRolesOf(opts.RoleApps.Deployed)
 	if err := CheckPod(opts.Pod, issueRoles, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
-		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker)); err != nil {
+		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker, opts.ControllerOnlyExchange)); err != nil {
 		return refuse("%v", err)
 	}
 	for _, name := range opts.ProvidersSecrets {
@@ -558,7 +567,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		namespace: opts.Namespace, project: opts.Project, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
-		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
+		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, controllerOnlyExchange: opts.ControllerOnlyExchange, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
 		pod: opts.Pod, issueRoles: issueRoles, roleApps: opts.RoleApps,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
@@ -976,7 +985,7 @@ func terminal(p *corev1.Pod) bool {
 // image, the one this runtime launches every container with (r.image), and whether there is one.
 // A pod is built whole from one image, so one container's drift is the pod's: it was launched by
 // another release of the daemon, and its agents call this daemon as that release. An issue pod on
-// another image keeps working, however old, until its idle release (the image is drift that
+// another image keeps working, however old, until the pod is next made (the image is drift that
 // drains, runtime.DriftImage), and a launch into it keeps it (relaunch); a release whose daemon
 // can no longer serve such a pod raises the floor, and the round that the floor kind opens
 // replaces it (floorDrift). The controller's pod, which no round covers, is replaced by the next
@@ -1350,6 +1359,28 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 	return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, nil)
 }
 
+// SaveWorkspaceWork has the shim of token's process push the issue workspace's unsaved work to
+// origin (runtime.WorkspaceSaver), through the same rule as the read (runningClaimConn). The answer
+// names the pod the claim's process runs in.
+func (r *Runtime) SaveWorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.SavedWork, error) {
+	conn, held, err := r.runningClaimConn(ctx, issue, token)
+	if err != nil {
+		return runtime.SavedWork{}, err
+	}
+	saver, ok := conn.(interface {
+		SaveWorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (runtime.SavedWork, error)
+	})
+	if !ok {
+		return runtime.SavedWork{}, fmt.Errorf("save %s's workspace over %s: its connection asks no save", issue, token)
+	}
+	saved, err := saver.SaveWorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
+	if err != nil {
+		return runtime.SavedWork{}, fmt.Errorf("save %s's workspace over %s: %w", issue, token, err)
+	}
+	saved.PodUID = held.Locator.Sandbox.PodUID
+	return saved, nil
+}
+
 // podWorkspaceWork is WorkspaceWork's read of the issue workspace in pod, the pod that the claim
 // asked records, through a reader other than the shim of asked. Each reader is sent mergedHeads,
 // the heads the read through asked was sent, so each leaves out the same merged heads. shims is the
@@ -1379,7 +1410,7 @@ func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked
 	none := runtime.WorkspaceWork{PodUID: pod}
 	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session != nil {
-		return r.launcherRead(ctx, issue, pod, session, false, mergedHeads)
+		return r.launcherRead(ctx, issue, pod, session, mergedHeads)
 	}
 	var unasked []claim.Token
 	if len(shims) == 0 {
@@ -1523,8 +1554,8 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // Each Sandbox whose pod runs an image other than the runtime's (imageDrift), or as a
 // ServiceAccount other than the configured one (accountDrift), is warned of, named with both
 // images or both accounts, at the boot reconciliation and at every sweep until the pod is
-// replaced — an issue pod for the image at its idle release or by a round another drift or the
-// floor opens (an image alone opens none), and for the account by its update round; the
+// replaced — an issue pod for the image when the pod is next made or by a round another drift or
+// the floor opens (an image alone opens none), and for the account by its update round; the
 // controller's pod, which no round covers, by its next launch that installs no plugin (warnPodDrift,
 // roundCovers): a release whose daemon stops serving a route, or stops setting a variable, that
 // the previous image's agents call or read leaves such a pod's agents calling this daemon as the
@@ -1582,7 +1613,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 // (leakCheckDrift). Each kind of drift is one warning of its own, naming the Sandbox and the held
 // and current values, as ReconcileOrphans says, so a pod holding several is named once for each,
 // at every orphan sweep. Each warning says what ends that drift for the pod's kind (podKindOf): an
-// issue pod keeps its image and its leak check until its idle release, unless the floor rises
+// issue pod keeps its image and its leak check until the pod is next made, unless the floor rises
 // above it (floorDrift), and is replaced for its account by the update round that kind opens; the
 // controller's pod, which no round covers, is replaced by its next launch that installs no plugin.
 // A Sandbox whose labels name no kind (podKindOf) is held to no account, since there is none its
@@ -1599,7 +1630,7 @@ func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 	covered := err == nil && roundCovers(kind)
 	keeps := "its next launch that installs no plugin replaces the pod"
 	if covered {
-		keeps = "the pod keeps it until its idle release, unless the floor rises above the pod's contract"
+		keeps = "the pod keeps it until it is next made, unless the floor rises above the pod's contract"
 	}
 	if other, drifted := imageDrift(pod, r.image); drifted {
 		r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs image %s, the configured image is %s; its agents call this daemon as the older release, and %s", u.GetName(), other, r.image, keeps),

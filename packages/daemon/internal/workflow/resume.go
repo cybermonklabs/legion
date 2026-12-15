@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -35,20 +36,14 @@ import (
 // would start it: the phase's start ran before the restart, a re-admission's starts are queued
 // only when a tree is re-admitted, and the next start is the next phase's. This is the one trigger
 // main did not have, so it acts on no other source: a suspension recorded before the source
-// existed (unknown) may be a drain made before the upgrade, so it is left as it is. A released
-// claim is the one ByRule
-// source the boot leaves too: the daemon released its idle pod, which held no unpushed work, and
-// what brings the pod back is the next wake for its role, not a daemon restart, so a boot that
-// started it would raise a pod nothing asked for. Two other boot steps can start a released claim.
-// Admission's pass at the boot sends the work of an entry to a released claim that stands behind
-// the entry its run names (admit's owedEntryRoles), as each of its passes does. And the
-// cutover's repair (cutoverMergerRepair), a fact of its own that the boot applies once per project,
-// before its consumers start, owes a start to each merger the `awaiting_merge` cutover left
-// released with no wake to come.
+// existed (unknown) may be a drain made before the upgrade, so it is left as it is. Admission's
+// pass at the boot also sends the work of an entry to a suspended claim that stands behind the
+// entry its run names (admit's owedEntryRoles), as each of its passes does. A project's resume
+// starts the phase owners its pause stopped the same way (projectResumed).
 //
 // The claims it weighs are the suspended owners of the project's unfinished phases in running
-// trees (suspendedPhaseOwners), the read the cutover's repair picks its mergers from too, and it
-// starts each of them whose claim a ByRule source suspended. Each is given the start
+// trees (suspendedPhaseOwners), and it starts each of them whose claim a ByRule source suspended.
+// Each is given the start
 // admission gives a re-admitted tree's mid-phase child, built where every start of a phase worker
 // is built (Engine.started) and so written through the outbox's start like every other
 // (StartOrOwe), and what that start carries is decided by the entry the role's run names,
@@ -91,6 +86,51 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err := e.correctStatuses(ctx, tx, owners.issues, owners.running, "boot"); err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.startSuspendedOwners(ctx, tx, owners, "boot"); err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, nil
+}
+
+// projectResumed queues work only for phase owners the ended project pause stopped.
+func (e *Engine) projectResumed(ctx context.Context, tx pgx.Tx, fact intake.ProjectResumed) (intake.Result, error) {
+	if fact.Pause == 0 {
+		return intake.Result{}, nil
+	}
+	held, err := store.LockPauseTx(ctx, tx, fact.Pause)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if held.Project != e.cfg.Project || !held.Ended() {
+		return intake.Result{}, fmt.Errorf("pause %d is not an ended pause of %s", fact.Pause, e.cfg.Project)
+	}
+	stopped, err := store.PauseStoppedClaimsTx(ctx, tx, held, record.OutOfWorkflowStatuses)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if len(stopped) == 0 {
+		return intake.Result{}, nil
+	}
+	allowed := make(map[claim.Token]struct{}, len(stopped))
+	for _, token := range stopped {
+		allowed[token] = struct{}{}
+	}
+	owners, err := e.suspendedPhaseOwners(ctx, tx)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	owners.suspended = slices.DeleteFunc(owners.suspended, func(owner suspendedOwner) bool {
+		_, ok := allowed[owner.token]
+		return !ok
+	})
+	return intake.Result{}, e.startSuspendedOwners(ctx, tx, owners, "resume")
+}
+
+// startSuspendedOwners queues the start of each of owners' suspended claims that a source of the
+// daemon's own suspended (SuspendSource.ByRule) and that a start of its phase would wake
+// (StartFor), on the work of the entry it stands behind or else the phase's resume task
+// (startSuspendedOwner). by names the fact that starts them, the boot or the resume, in the lines.
+func (e *Engine) startSuspendedOwners(ctx context.Context, tx pgx.Tx, owners phaseOwners, by string) error {
 	for _, owner := range owners.suspended {
 		issue, held, at := owner.scope.issue, owner.run.Claim, owner.scope.at()
 		if !held.SuspendedBy.ByRule() || !StartFor(owner.run, owner.root, issue.Generation, at) {
@@ -98,21 +138,21 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 		}
 		entry, err := e.entryRunOn(ctx, tx, issue, owner.scope.walk, owner.role)
 		if err != nil {
-			return intake.Result{}, err
+			return err
 		}
 		behind, err := e.startSuspendedOwner(ctx, tx, owner, entry)
 		if err != nil {
-			return intake.Result{}, err
+			return err
 		}
 		if behind {
-			e.logOnCommit(ctx, "workflow: the boot starts a suspended claim behind the entry its run names on that entry's work",
+			e.logOnCommit(ctx, "workflow: the "+by+" starts a suspended claim behind the entry its run names on that entry's work",
 				"issue", issue.Key, "role", owner.role, "phase", at, "entry", entry.Entry.Entry, "suspendedBy", held.SuspendedBy)
 			continue
 		}
-		e.logOnCommit(ctx, "workflow: the boot starts a suspended claim that owns its issue's phase", "issue", issue.Key, "role", owner.role,
+		e.logOnCommit(ctx, "workflow: the "+by+" starts a suspended claim that owns its issue's phase", "issue", issue.Key, "role", owner.role,
 			"phase", at, "suspendedBy", held.SuspendedBy)
 	}
-	return intake.Result{}, nil
+	return nil
 }
 
 // AwaitBoot holds, until the fact of this process's boot, applied under source and eventID
@@ -257,13 +297,10 @@ type phaseOwners struct {
 }
 
 // suspendedPhaseOwners reads, for each issue of the project, the suspended owner of its phase
-// while that phase is unfinished and the issue's tree runs. The boot's resume by rule (booted) and
-// the cutover's repair of the mergers the `awaiting_merge` cutover left stopped
-// (cutoverMergerRepair) both read their owners here, and each narrows them by terms of its own,
-// booted to a claim a ByRule source suspended and the repair to a merger the idle release
-// suspended, so a change to how either picks a suspended owner reaches both. Admission's pass at
-// the boot reads its phase workers by a read of its own (admit's phaseWorkers) and sends only the
-// work of an entry a claim stands behind (owedEntryRoles). It writes nothing.
+// while that phase is unfinished and the issue's tree runs. The boot's resume by rule (booted)
+// narrows these owners to claims a ByRule source suspended. Admission's pass at the boot reads its
+// phase workers by a read of its own (admit's phaseWorkers) and sends only the work of an entry a
+// claim stands behind (owedEntryRoles). It writes nothing.
 //
 // The phase's owners are the workers of the issue's steps that take work (OpenStepsOf: each
 // running step that is not held and is no architect's) on an issue in the
@@ -419,16 +456,10 @@ func (e *Engine) suspendedRuns(ctx context.Context, tx pgx.Tx, issue record.Issu
 // (OwedEntry, which reads the owner's root for a tree close) is sent the work of that entry at that
 // entry (sendOwedEntry). A level claim's resume row names that entry for fencing;
 // its delivered task retains entry zero and does not change the entry handshake.
-// The boot's resume by rule (booted) and the
-// cutover's repair of a merger the `awaiting_merge` cutover left released (oweCutoverMerger) both
-// build their start here, so the two are built alike.
-//
-// Neither start raises an entry (Engine.enter is called on neither): the boot hands the role no
-// number the record does not already name. The ruleResume mark is what tells the outbox to
-// finish the row rather than retry a claim that spends its launch budget resuming
-// (record.SuperviseRequest.RuleResume). It names this door, the boot's start of a claim the
-// daemon itself suspended, by rule (booted) or by the idle release (cutoverMergerRepair), and not
-// the task's text, so both starts carry it.
+// The boot's resume by rule (booted) builds its starts here. Neither start raises an entry
+// (Engine.enter is called on neither): the boot hands the role no number the record does not
+// already name. The ruleResume mark tells the outbox to finish the row rather than retry a claim
+// that spends its launch budget resuming (record.SuperviseRequest.RuleResume).
 //
 // Both starts are re-assertions (startMarks.reasserts): the boot is the daemon coming back, no
 // fact of the issue, and the work each sends is work the record already owes the role, so neither

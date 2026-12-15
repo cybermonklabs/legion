@@ -1026,15 +1026,15 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			},
 		},
 		{
-			name: "R6 released suspension at turn end retires the ended look L1",
+			name: "R6 daemon suspension at turn end retires the ended look L1",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				questioned(h, fence, reqL1)
 				fence.end()
 				keptByTheReport(h, 0)
 
-				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByReleased))
-				wantRetired(h, reqL1.ID, "the release landed at the end of the turn the question confirmed")
+				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByDaemon))
+				wantRetired(h, reqL1.ID, "the daemon's suspension landed at the end of the turn the question confirmed")
 				wantServing(h, "after the retirement", look1)
 			},
 		},

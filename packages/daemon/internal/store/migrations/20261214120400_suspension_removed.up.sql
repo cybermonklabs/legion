@@ -4,9 +4,9 @@
 -- The operator and the project's controller no longer suspend one agent: to stop an issue's work,
 -- a person or the controller moves the issue to backlog. The daemon's own suspension and a root's
 -- exit are the sources left, so the check of claims.suspended_by narrows to them. It also leaves
--- out `released`, which 20261214120300_idle_release_removed takes out, so whichever of the two
--- runs last holds the final set. A claim that records one of the three sources becomes a
--- suspension of the daemon's own, which its phase's next start or task resumes. The pod hold
+-- out `released`, which the preceding 20261214120300_idle_release_removed takes out. A claim that
+-- records one of the three sources becomes a suspension of the daemon's own, which its phase's
+-- next start or task resumes. The pod hold
 -- streaks of the deleted hold `unowned_operator_suspended` are deleted. claims.stopped_at, which
 -- only the slots reading of a stranded claim read, and pod_releases_issue_suspending, the index
 -- only the stranded report's read of pod_resumes used, are dropped.

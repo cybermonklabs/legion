@@ -189,6 +189,7 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
+	`backlog_paused_at, backlog_saved_at, backlog_released_at, backlog_save_failure, backlog_saved_heads, saved_work_generation, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.RunningColumn("issues.key", "issues.generation") + `, ` + string(tasksStoppedColumn))
 
@@ -1053,6 +1054,10 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	var bindingPR *int
 	var bindingAt *time.Time
 	var bindingOwed *bool
+	var backlogAt, backlogSavedAt, backlogReleasedAt *time.Time
+	var backlogFailure string
+	var backlogHeads []string
+	var savedWorkGeneration int64
 	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &issue.OwnState, &generation, &issue.Status,
 		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &issue.LingerUntil, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
 		&issue.Repo, &issue.DefaultBranch, &issue.GitHubRepo, &repoBefore, &repoCorrectedAt, &repoChangePending, &repoChangeReason,
@@ -1068,7 +1073,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &running, &issue.TasksStopped); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &backlogAt, &backlogSavedAt, &backlogReleasedAt, &backlogFailure, &backlogHeads, &savedWorkGeneration, &heldSince, &running, &issue.TasksStopped); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -1120,6 +1125,8 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		utc := releasedForWaitAt.UTC()
 		issue.ReleasedForWaitAt = &utc
 	}
+	issue.Backlog = backlogPauseOf(backlogAt, backlogSavedAt, backlogReleasedAt, backlogFailure, backlogHeads)
+	issue.SavedWorkGeneration = uint64(savedWorkGeneration)
 	// The all-or-none check makes the tree's presence sufficient.
 	if bindingTree != nil {
 		issue.SlotBinding = &SlotBinding{Tree: *bindingTree, Generation: uint64(*bindingGeneration), Task: *bindingTask,
@@ -3159,11 +3166,9 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string,
 // state), whether it holds a task no turn has confirmed, when a report first found gone the process
 // it records (process_ended_at, read only while the claim records a locator at the generation the
 // end is of: HolderClaim.ProcessEndedAt) and when the launch it is owed was raised
-// (start_owed_since, HolderClaim.StartOwedSince), and what of its claim is on its way: the oldest
-// start that names the claim the outbox
-// holds, and the wake of a released pod coming back for it, both keyed by the claim so a second
-// claim of a role reads its own. For every claim a start names that the project holds no claims
-// row of, it reads the issue, the role and the oldest of those starts.
+// (start_owed_since, HolderClaim.StartOwedSince), and the oldest start the outbox holds that names
+// the claim, keyed by claim so a second claim of a role reads its own. For every claim a start
+// names that the project holds no claims row of, it reads the issue, the role and the oldest start.
 //
 // A task is read, its queued time and that the claim holds it, only from a pending_task_deliveries
 // row no turn has confirmed (confirmed_at null). A confirmed row stays until its turn ends, and an
@@ -3179,9 +3184,7 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string,
 // of one claim are read as one, the oldest, whatever role each names, so no claim is read twice. A
 // start is read whatever its lease, its due time or the pause that holds it, since each is on its
 // way (HolderClaim.StartQueuedAt). A row belongs to the project when its generated project key
-// matches the Dispatch key exactly. The wake is the claim's
-// one open resume (pod_resumes_one_open_per_claim: no first turn and no close) that no stuck pass
-// has marked (HolderClaim.WakeAt).
+// matches the Dispatch key exactly.
 //
 // Every time column is nullable and reads back as the zero time, a time the record does not
 // hold. The slots are read in the statement itself, so they are the ones the caller's transaction
@@ -3236,15 +3239,13 @@ func holderClaimsStatement(startsOf, heldOf, projectArg string) string {
 			from claims c
 			where c.project = $1 and ` + heldOf + `)
 		select h.token, h.issue, h.role, h.tree, h.state, h.suspended_by, h.last_turn_start, h.last_turn_end,
-			case when d.confirmed_at is null then d.queued_at end, h.starting_since, s.queued_at, r.at,
+			case when d.confirmed_at is null then d.queued_at end, h.starting_since, s.queued_at,
 			d.claim_token is not null and d.confirmed_at is null,
 			h.process_ended_at, h.start_owed_since
 		from held h left join pending_task_deliveries d on d.claim_token = h.token
 		left join starts s on s.token = h.token
-		left join pod_resumes r on r.project = $1 and r.issue = h.issue and r.claim = h.token
-			and r.first_turn_at is null and r.closed_at is null and not r.stuck
 		union all
-		select '', s.issue, s.role, '', '', '', null, null, null, null, s.queued_at, null, false, null, null
+		select '', s.issue, s.role, '', '', '', null, null, null, null, s.queued_at, false, null, null
 		from starts s
 		where not exists (select 1 from held h where h.token = s.token)`
 }
@@ -3261,20 +3262,20 @@ func holderClaims(ctx context.Context, tx pgx.Tx, statement string, args ...any)
 	claims := []HolderClaim{}
 	for rows.Next() {
 		var (
-			held                                                           HolderClaim
-			token, role, state, by                                         string
-			turnStart, turnEnd, queuedAt, startingSince, startQueued, wake *time.Time
-			processEnded, startOwed                                        *time.Time
+			held                                                     HolderClaim
+			token, role, state, by                                   string
+			turnStart, turnEnd, queuedAt, startingSince, startQueued *time.Time
+			processEnded, startOwed                                  *time.Time
 		)
 		if err := rows.Scan(&token, &held.Issue, &role, &held.Tree, &state, &by, &turnStart, &turnEnd, &queuedAt, &startingSince,
-			&startQueued, &wake, &held.Pending, &processEnded, &startOwed); err != nil {
+			&startQueued, &held.Pending, &processEnded, &startOwed); err != nil {
 			return nil, fmt.Errorf("read the claims of project %s for its slot holders: %w", project, err)
 		}
 		held.Token, held.Role = claim.Token(token), claim.Role(role)
 		held.State, held.SuspendedBy = supervise.ClaimState(state), supervise.SuspendSource(by)
 		held.LastTurnStart, held.LastTurnEnd = utcOrZero(turnStart), utcOrZero(turnEnd)
 		held.QueuedAt, held.StartingSince = utcOrZero(queuedAt), utcOrZero(startingSince)
-		held.StartQueuedAt, held.WakeAt = utcOrZero(startQueued), utcOrZero(wake)
+		held.StartQueuedAt = utcOrZero(startQueued)
 		held.ProcessEndedAt, held.StartOwedSince = utcOrZero(processEnded), utcOrZero(startOwed)
 		claims = append(claims, held)
 	}
@@ -5961,27 +5962,21 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 	return nil
 }
 
-// roleHoldingStates and roleHoldingSources are the claim rows whose session holds its role, as
-// pairs a statement reads together (claims.state, claims.suspended_by): each state and suspension
-// source, the empty source of a claim that is not suspended among them, that supervise.HoldsRole
-// answers true for. They are derived from that one rule over every state and source the supervise
-// package declares, which are every value the claims table's checks allow, so no statement spells
-// the rule again and a state or a source added there is read here with nothing added. So a claim
-// the idle release or a pause's stop suspended (supervise.SuspendedByReleased) holds its role, and
-// so does one launched again over the session it kept; a failed or a retired claim holds none, and
-// neither does one any other source suspended.
-var roleHoldingStates, roleHoldingSources = roleHoldingPairs()
+// roleHoldingStates are the claim states whose session holds its role: each state
+// supervise.HoldsRole answers true for, derived from that one rule over every state the supervise
+// package declares, which are every value the claims table's check allows, so no statement spells
+// the rule again and a state added there is read here with nothing added. A failed, retired or
+// suspended claim holds none.
+var roleHoldingStates = roleHoldingStatesOf()
 
-func roleHoldingPairs() (states, sources []string) {
-	bys := append([]supervise.SuspendSource{""}, supervise.SuspendSources()...)
+func roleHoldingStatesOf() []string {
+	var states []string
 	for _, state := range supervise.States() {
-		for _, by := range bys {
-			if supervise.HoldsRole(state, by) {
-				states, sources = append(states, string(state)), append(sources, string(by))
-			}
+		if supervise.HoldsRole(state) {
+			states = append(states, string(state))
 		}
 	}
-	return states, sources
+	return states
 }
 
 // RoleHolder is one role of an issue and the session that holds it.
@@ -5994,10 +5989,8 @@ type RoleHolder struct {
 }
 
 // RoleHolders is the session of each claim of issue that holds its role, one for each claim: a claim whose
-// state and suspension source hold it (supervise.HoldsRole, roleHoldingStates) and that records a
-// session it holds. It is what a role-holder publication sends. A claim the idle release suspended
-// is in it, so the release of an idle pod and the wake that brings it back leave Dispatch's set as
-// it was.
+// state holds it (supervise.HoldsRole, roleHoldingStates) and that records a session it holds. It
+// is what a role-holder publication sends.
 //
 // A claim holds its session when claim_sessions holds every name its record gives the session
 // (supervise.RecordedHolds: the id, the file's name, the id an Oh My Pi file name gives, and the
@@ -6018,8 +6011,8 @@ func (s *Postgres) RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]
 	}
 	rows, err := tx.Query(ctx, `select c.token, c.project, c.role, c.session, c.session_file from claims c
 		where c.issue = $1 and c.session <> ''
-			and (c.state, c.suspended_by) in (select * from unnest($2::text[], $3::text[]))
-		order by c.role`, issue, roleHoldingStates, roleHoldingSources)
+			and c.state = any($2)
+		order by c.role`, issue, roleHoldingStates)
 	if err != nil {
 		return nil, fmt.Errorf("read the role holders of %s: %w", issue, err)
 	}
@@ -6152,13 +6145,12 @@ func SessionHeld(ctx context.Context, tx pgx.Tx, project string, token claim.Tok
 // since (claims.updated_at, which every claim write sets), in key order. The boot publishes each
 // of them, for what a release that published nothing, or published another set, left: the ones
 // whose role is held because a daemon that starts over their sessions has not published them yet,
-// a claim the idle release suspended under a release that left it out of the set among them, and
-// the recent ones because that release ended claims and published none of those ends.
+// and the recent ones because that release ended claims and published none of those ends.
 func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since time.Time) ([]string, error) {
 	rows, err := tx.Query(ctx, `select distinct issue from claims
 		where starts_with(issue, $1 || '-')
-			and (updated_at >= $2 or (state, suspended_by) in (select * from unnest($3::text[], $4::text[])))
-		order by issue`, dispatchProject, since, roleHoldingStates, roleHoldingSources)
+			and (updated_at >= $2 or state = any($3))
+		order by issue`, dispatchProject, since, roleHoldingStates)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues of %s with a recent claim: %w", dispatchProject, err)
 	}

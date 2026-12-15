@@ -26,7 +26,7 @@ func rowsOf(t *testing.T, pool *pgxpool.Pool, key string) []effect {
 }
 
 // The daemon starts nothing a person stopped: C5 of dispatch://INFRA-3107. A member of a tree
-// parked to backlog, a root whose record says the Legion label is off and a member of a closed
+// parked to icebox, a root whose record says the Legion label is off and a member of a closed
 // tree no architect has released get no route out of where they stand — one admission pass writes
 // no Dispatch status for any of them, moves no record of them and makes a tree root of none of
 // them — and each stands in admission.held with the one word for why. A person's own act is what
@@ -48,9 +48,9 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 	admission := quiet(t, 2)
 	seedOpenTree(t, pool, liveTree)
 
-	// A tree a person parked to backlog, with the member the park left behind at admitted.
+	// A tree a person parked to icebox, with the member the park left behind at admitted.
 	parked := closedRoot(parkedTree, 1)
-	parked.Status, parked.DispatchStatus = "backlog", "backlog"
+	parked.Status, parked.DispatchStatus = "icebox", "icebox"
 	putIssue(t, pool, parked)
 	seedLifecycle(t, pool, parkedTree)
 	putIssue(t, pool, treeMember(parkedMember, parkedTree, parkedTree, "B", 1))
