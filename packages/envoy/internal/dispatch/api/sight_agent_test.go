@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -197,27 +198,74 @@ func TestAHistoryPageOfASessionHiddenWhileItWasAskedIsRefused(t *testing.T) {
 	}
 }
 
+// requestRead marks the context of the one request requestReads hands its commit.
+type requestRead struct{}
+
+// requestReads hands between only the statements run on a context that carries requestRead, so a
+// read another goroutine runs on the same tables, a background RecordedViewer among them, neither
+// sets the armed commit off nor waits for it. It keeps the person ($1) each such read of what a
+// caller sees (access.VisibleProjectsSQL) binds, in the order they started, and the count of them
+// as the commit ran (firedAt), so the test reads whose read the commit ended and what came after.
+type requestReads struct {
+	between *storetest.CommitBetweenReads
+	mu      sync.Mutex
+	persons []string
+	firedAt int
+}
+
+func (r *requestReads) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(requestRead{}) == nil {
+		return ctx
+	}
+	if strings.Contains(data.SQL, access.Marker+"VisibleProjectsSQL */") && len(data.Args) > 0 {
+		person := ""
+		if login, named := data.Args[0].(*string); named && login != nil {
+			person = *login
+		}
+		r.mu.Lock()
+		r.persons = append(r.persons, person)
+		r.mu.Unlock()
+	}
+	return r.between.TraceQueryStart(ctx, conn, data)
+}
+
+func (r *requestReads) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	r.between.TraceQueryEnd(ctx, conn, data)
+}
+
+// arm arms between with commit, noting how many reads of what a caller sees had started as it ran.
+func (r *requestReads) arm(commit func()) {
+	r.between.Arm(func() {
+		r.mu.Lock()
+		r.firedAt = len(r.persons)
+		r.mu.Unlock()
+		commit()
+	})
+}
+
 // TestAnAccessChangeHeardWhileTheHistoryPagesLastReadRunsIsRefused: while no project is private,
 // sightOutsider asks for the history of a session that acted in HIDDEN. HIDDEN turns private, and
-// the process hears of it, at the end of the read of what sightOutsider sees that follows the page
-// (storetest.CommitBetweenReads), after that read's snapshot, which still holds no private project.
-// The read spans an access change, so the route reads again, and the page does not go out: the
-// read is answered byte for byte as a read of a session nobody answers for.
+// the process hears of it, at the end of the route's read of what sightOutsider sees that follows
+// the page (storetest.CommitBetweenReads, handed that request's statements alone by requestReads),
+// after that read's snapshot, which still holds no private project. The read spans an access
+// change, so the route reads again, and the page does not go out: the read is answered byte for
+// byte as a read of a session nobody answers for.
 func TestAnAccessChangeHeardWhileTheHistoryPagesLastReadRunsIsRefused(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	between := storetest.NewCommitBetweenReads(access.Marker + "VisibleProjectsSQL */")
+	reads := &requestReads{between: storetest.NewCommitBetweenReads(access.Marker + "VisibleProjectsSQL */")}
 	memory := agentstream.NewMemory()
 	memory.SetHistory(sightHiddenAgent, "probe", agentstream.Frame(sightHistoryPage(sightHiddenAgent)))
 	var f *sightFixture
 	asked := 0
-	// The page's hook arms the commit, so the first read of what a caller sees to end after it is
-	// the route's read past the page. The commit runs on database, which is not traced, as the
-	// listener's handlers would hear it: the private watch moved first, then the server's hook.
+	// The page's hook arms the commit, so the request's next read of what a caller sees, the
+	// route's read past the page, ends with it. The commit runs on database, which is not traced,
+	// as the listener's handlers would hear it: the private watch moved first, then the server's
+	// hook.
 	source := &historyTestSource{Memory: memory, history: func(ctx context.Context, session, cursor string) (agentstream.Frame, error) {
 		if session == sightHiddenAgent {
 			asked++
-			between.Arm(func() {
+			reads.arm(func() {
 				background := context.Background()
 				tx, err := database.Pool.Begin(background)
 				if err == nil {
@@ -236,19 +284,28 @@ func TestAnAccessChangeHeardWhileTheHistoryPagesLastReadRunsIsRefused(t *testing
 		}
 		return memory.History(ctx, session, cursor)
 	}}
-	f = sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{store: database, tracer: between, agentStream: source}), nil)
+	f = sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{store: database, tracer: reads, agentStream: source}), nil)
 	seedSightAgents(t, f.rig.database)
-	history := func(session, login string) *httptest.ResponseRecorder {
-		return dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/agents/"+session+"/stream/history?before=probe", nil, login)
-	}
+	const target = "/api/v2/agents/" + sightHiddenAgent + "/stream/history?before=probe"
 
 	f.hiddenNoLonger(t)
-	hidden := history(sightHiddenAgent, sightOutsider)
-	if asked != 1 || !between.Fired() {
+	request := newDispatchRequest(t, http.MethodGet, target, nil, sightOutsider)
+	hidden := httptest.NewRecorder()
+	f.rig.handler.ServeHTTP(hidden, request.WithContext(context.WithValue(request.Context(), requestRead{}, true)))
+	if asked != 1 || !reads.between.Fired() {
 		t.Fatalf("the relay was asked for the page %d times and the change came %t (answered %d %s); want once and true, or nothing here is tested",
-			asked, between.Fired(), hidden.Code, hidden.Body.String())
+			asked, reads.between.Fired(), hidden.Code, hidden.Body.String())
 	}
-	silent := history(sightSeenAgent, sightOutsider)
+	reads.mu.Lock()
+	persons, firedAt := reads.persons, reads.firedAt
+	reads.mu.Unlock()
+	if firedAt < 1 || persons[firedAt-1] != sightOutsider {
+		t.Fatalf("the change came at the end of read %d of what a caller sees, of %q; want a read of %s's", firedAt, persons, sightOutsider)
+	}
+	if len(persons) == firedAt {
+		t.Errorf("the route read what %s sees %d times, the last ending with the change; want it read again past the change", sightOutsider, len(persons))
+	}
+	silent := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/agents/"+sightSeenAgent+"/stream/history?before=probe", nil, sightOutsider)
 	requireHistoryRefusal(t, silent, apicode.AgentHistoryNoAnswer)
 	if hidden.Code != silent.Code || hidden.Body.String() != silent.Body.String() {
 		t.Errorf("the history of HIDDEN's agent as %s, once HIDDEN turned private as the read past the page ran: %d %s, and of a session nobody answers for %d %s; want one answer",
