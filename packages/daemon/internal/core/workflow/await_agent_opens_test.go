@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-func TestAwaitAgentOpensBoundedStepObligation(t *testing.T) {
+func TestAwaitAgentOpensBoundedStartObligation(t *testing.T) {
 	const owner = "LEG-1/architect"
 	const reviewer = "LEG-7/reviewer"
 	line := []workflow.LineStep{
@@ -49,7 +49,7 @@ func TestAwaitAgentOpensBoundedStepObligation(t *testing.T) {
 		if effect.Kind == workflow.EffectAwaitAgent && effect.Owe.Task == "a" && effect.Owe.Claim == reviewer {
 			await = true
 		}
-		if effect.Kind == workflow.EffectOpen && effect.Open.Kind == workflow.ObligationStep {
+		if effect.Kind == workflow.EffectOpen && effect.Open.Kind == "start" {
 			opens = append(opens, effect.Open)
 		}
 	}
@@ -57,10 +57,10 @@ func TestAwaitAgentOpensBoundedStepObligation(t *testing.T) {
 		t.Fatalf("effects = %+v, want await_agent for task a and reviewer", effects)
 	}
 	if len(opens) != 1 {
-		t.Fatalf("step opens = %d, want one bounded obligation for task a's waiting start; effects = %+v", len(opens), effects)
+		t.Fatalf("start opens = %d, want one bounded obligation for task a's waiting start; effects = %+v", len(opens), effects)
 	}
 	open := opens[0]
 	if !strings.HasPrefix(open.Subject, "LEG-7/a/4/") || open.Owner != owner || (open.WorkLimit == "" && open.Until == 0) {
-		t.Fatalf("step open = %+v, want task a at review, owner %q, and a nonzero bound", open, owner)
+		t.Fatalf("start open = %+v, want task a at review, owner %q, and a nonzero bound", open, owner)
 	}
 }
