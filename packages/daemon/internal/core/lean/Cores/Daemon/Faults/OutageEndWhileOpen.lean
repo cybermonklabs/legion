@@ -33,6 +33,18 @@ theorem outage_end_while_open_breaks_outage_item_holds :
   revert this
   decide
 
+/-- The same `outage_end` is no effect the rules give: `other` is still in item 1 after it. -/
+theorem outage_end_while_open_breaks_effects_emitted : ¬ EffectsEmitted stepOutageEndWhileOpen := by
+  rintro ⟨-, -, -, -, hjust, -⟩
+  have h := hjust defaultLimits (stateAt stepOutageEndWhileOpen defaultLimits twoInItem 4) closeTask
+    earlyEnd (by decide)
+  unfold EffectJustified at h
+  rcases h with ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨-, -, -, -, hall⟩ | ⟨h, -⟩ |
+      ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩
+  all_goals first
+    | exact absurd h (by decide)
+    | (revert hall; decide)
+
 /-- The control: at `closeTask` the copy answers nothing and keeps item 1 open with `other` in it,
 where the fault answers `outage_end` of item 1. -/
 theorem outage_end_while_open_valid :
@@ -50,6 +62,10 @@ info: 'Daemon.Faults.outage_end_while_open_breaks_outage_item_holds' depends on 
  Quot.sound]
 -/
 #guard_msgs in #print axioms outage_end_while_open_breaks_outage_item_holds
+/--
+info: 'Daemon.Faults.outage_end_while_open_breaks_effects_emitted' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms outage_end_while_open_breaks_effects_emitted
 /--
 info: 'Daemon.Faults.outage_end_while_open_valid' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
