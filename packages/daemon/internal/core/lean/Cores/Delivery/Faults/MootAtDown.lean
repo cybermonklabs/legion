@@ -23,15 +23,24 @@ def stepF : StepFn := rewrite fun _ e r =>
 set_option maxRecDepth 100000 in
 theorem refutes : ¬ MootAtWithdrawing stepF := by
   intro h
-  have := h defaults (runOf stepF defaults default oneTask) downWorker (reach_runOf _ _ _ _ Reach.init)
-  revert this
-  decide +kernel
+  let s := runOf stepF defaults default oneTask
+  have hex : ∃ x ∈ (stepF defaults s downWorker).2, x.kind = EffectMoot := by
+    decide +kernel
+  obtain ⟨x, hx, hk⟩ := hex
+  have hm := (h defaults s downWorker (reach_runOf _ _ _ _ Reach.init) x hx hk).1
+  simp [MootAt, downWorker, EventDown, EventTaskWithdrawn, EventNoticeWithdrawn,
+    EventFacts, EventRendered] at hm
 
 set_option maxRecDepth 100000 in
 theorem valid :
     let r := step defaults (runOf step defaults default oneTask) downWorker
     r.1.owed.length = 1 ∧ ∀ x ∈ r.2, x.kind = EffectMoot → MootAt downWorker x.moot := by
-  decide +kernel
+  constructor
+  · decide +kernel
+  · intro x hx hk
+    have noMoot : ∀ x ∈ (step defaults (runOf step defaults default oneTask) downWorker).2,
+        x.kind ≠ EffectMoot := by decide +kernel
+    exact False.elim (noMoot x hx hk)
 
 /-- info: 'Delivery.Faults.MootAtDown.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes

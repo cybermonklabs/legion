@@ -722,7 +722,7 @@ theorem St.noticeWithdrawn_ext (w : Withdrawn) (hO : ∀ o ∈ st.s.owed, o ∈ 
       simp only [noticeWait, Bool.and_eq_true, beq_iff_eq] at hp
       refine ⟨by show ("moot" : String) ≠ "open"; decide,
         allowed_moot _ rfl ?_ ⟨o, hO o (by simpa using ho), rfl, rfl, rfl⟩, Or.inr (Or.inl ⟨rfl, rfl⟩)⟩
-      exact Or.inr (Or.inl ⟨hp.1, hk, ⟨n.to, by rw [hp.2, St.noticeOf_id _ hn]⟩, rfl⟩)
+      exact Or.inr (Or.inl ⟨hp.1, hk, ⟨n.to, by change o.subject = _; rw [hp.2, St.noticeOf_id _ hn]⟩, rfl⟩)
 
 theorem St.noticeShown_ext (ev : NoticeShown)
     (he : e.kind = EventNoticeShown ∧ ev = e.noticeShown) : Ext (Allowed O e) st (st.noticeShown ev) := by
@@ -738,17 +738,17 @@ theorem St.noticeShown_ext (ev : NoticeShown)
       let t := st.unneed n
       cases how : t.owedOf KindNotice (Core.deliveryNoticeSubject n.to n.id) with
       | none =>
-        simp only [← t, how]
-        refine (Ext.emit t _ (by decide) (allowed_carried _ rfl
+        simp only [show st.unneed n = t from rfl]
+        refine (Ext.emit t _ (by simp [noticeCarriedEffect, effect, EffectNoticeCarried, EffectOpen]) (allowed_carried _ rfl
           ⟨hk, St.noticeOf_id _ hn, rfl, rfl⟩)).trans (St.removeNotice_ext _ _)
       | some owed =>
         have hfind : t.s.owed.find? (noticeWait n) = some owed := by
-          simpa only [St.owedOf, noticeWait] using how
+          exact how
         have hkind : owed.kind = KindNotice := by
           have hp := List.find?_some hfind
           simp only [noticeWait, Bool.and_eq_true, beq_iff_eq] at hp
           exact hp.1
-        simp only [← t, how]
+        simp only [show st.unneed n = t from rfl]
         refine Ext.trans ?_ (St.removeNotice_ext _ _)
         let x := noticeCarriedEffect ⟨n.id, e.noticeShown.agent, e.noticeShown.launch, owed.subject, owed.episode⟩
         refine ⟨[{ x with id := t.s.lastEffect + 1 }], rfl, ?_, ?_, ?_, ?_⟩

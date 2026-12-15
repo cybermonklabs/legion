@@ -46,12 +46,15 @@ theorem mem_removeFirst_or_find {α : Type} (p : α → Bool) :
   | [], _, h => by simp at h
   | y :: ys, x, h => by
     simp only [List.mem_cons] at h
-    simp only [removeFirst, List.find?_cons]
-    split
-    · rcases h with rfl | h
+    cases hy : p y with
+    | true =>
+      simp only [removeFirst, List.find?_cons, hy, ↓reduceIte]
+      rcases h with rfl | h
       · exact Or.inr rfl
       · exact Or.inl h
-    · rcases h with rfl | h
+    | false =>
+      simp only [removeFirst, List.find?_cons, hy, Bool.false_eq_true, ↓reduceIte]
+      rcases h with rfl | h
       · exact Or.inl (List.mem_cons_self ..)
       · rcases mem_removeFirst_or_find p ys x h with h | h
         · exact Or.inl (List.mem_cons_of_mem _ h)
