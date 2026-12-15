@@ -528,11 +528,15 @@ func (b *bridge) turnRecords(p *turnStop) ([]JournalRecord, []string) {
 }
 
 // owedRecords is p's intent for each person's Send a restart left owed, its read having failed
-// (owedSends): a later read that finds it absent withdraws it, late (recoverAttempt).
+// (owedSends): a later read that finds it absent withdraws it, late (recoverAttempt). A Send
+// another stop's intent already targets stays that stop's, which p's answer neither applies nor
+// drops.
 func (b *bridge) owedRecords(p *turnStop) []JournalRecord {
 	var records []JournalRecord
 	for _, a := range b.owedSends() {
-		records = append(records, JournalRecord{Kind: JournalStopTarget, ID: a.ID, UUID: a.UUID, Message: b.attempts[a].handover.Message, Reason: stopReason(p)})
+		if s := b.attempts[a]; s.stopTarget == nil {
+			records = append(records, JournalRecord{Kind: JournalStopTarget, ID: a.ID, UUID: a.UUID, Message: s.handover.Message, Reason: stopReason(p)})
+		}
 	}
 	return records
 }
@@ -881,7 +885,8 @@ func (b *bridge) releaseStop(p *turnStop) {
 // is read again (readCardWithdrawal), and handed over only once a read shows no withdrawal; any
 // other line goes back into the queue in its order, before any delivery that came after it. A
 // crash before that record is durable leaves the withdrawal standing, so a restart withdraws those
-// lines late, with the withdrawal reply, and none runs twice.
+// lines late, with the withdrawal reply, and none runs twice. A target whose intent is another
+// stop's (holdIntents) keeps it, with no released record: that stop may have taken.
 func (b *bridge) giveBack(p *turnStop, lines []withheldLine, targets []JournalRecord, done func()) {
 	var records []JournalRecord
 	release := func(a JournalAttempt, message string) {
@@ -894,9 +899,11 @@ func (b *bridge) giveBack(p *turnStop, lines []withheldLine, targets []JournalRe
 		release(JournalAttempt{ID: l.send.id, UUID: l.send.uuid}, l.send.message)
 	}
 	for _, t := range targets {
-		release(JournalAttempt{ID: t.ID, UUID: t.UUID}, "")
+		if a := (JournalAttempt{ID: t.ID, UUID: t.UUID}); b.attempts[a] != nil && b.attempts[a].intentOf == p {
+			release(a, "")
+		}
 	}
-	b.record(&journalOp{records: records, unwritable: keepTrying, durable: func() {
+	put := func() {
 		done()
 		for _, l := range lines {
 			if l.read {
@@ -910,7 +917,12 @@ func (b *bridge) giveBack(p *turnStop, lines []withheldLine, targets []JournalRe
 			b.queue = slices.Insert(b.queue, at, l.d)
 		}
 		b.startQueued()
-	}})
+	}
+	if len(records) == 0 {
+		put()
+		return
+	}
+	b.record(&journalOp{records: records, unwritable: keepTrying, durable: put})
 }
 
 // settleOrWait settles p now, or, where what it withdraws waits for the native transcript's read

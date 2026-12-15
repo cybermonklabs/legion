@@ -159,8 +159,10 @@ const (
 	// JournalReleased undoes, for the attempt ID and UUID, what a stop that did not take recorded
 	// before it: with Message, the withdrawal of that Send, whose line goes back to the queue, and
 	// in every case the stop's intent for the attempt (JournalStopTarget). Reason is the stop's
-	// words. A bridge that knows no such record keeps the withdrawal and the intent, as after a
-	// crash before the record is durable. No record settles it, so every rewrite keeps it.
+	// words, which name its turn: it undoes only a withdrawal or an intent whose record carries the
+	// same words, so the intent of a stop that took stands. A bridge that knows no such record
+	// keeps the withdrawal and the intent, as after a crash before the record is durable. No record
+	// settles it, so every rewrite keeps it.
 	JournalReleased JournalKind = "released"
 	// JournalStopTarget is a frame a stop targeted: one the bridge had handed over that Claude Code
 	// held no final state of at the stop's interrupt, started or not. ID, UUID, Message (empty for
