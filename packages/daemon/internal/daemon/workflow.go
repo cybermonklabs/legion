@@ -1660,7 +1660,7 @@ func finalsFollow(err error) bool {
 
 // finalsWaitLine is the message of the log line of a write of a launch's final totals that was
 // still under way, or not yet begun, when a fact's bound ended its wait for it.
-const finalsWaitLine = "workflow: a fact goes on before a launch's final totals were kept, so a step it ends counts that launch's calls once they are"
+const finalsWaitLine = "workflow: a fact goes on before a launch's final totals were kept, so a step it ends may not know that launch's calls yet"
 
 // awaitKept waits for each of writes to end, or for ctx: a fact's one bound (readTotals). Where
 // ctx ends first it writes one line for each write still not ended, naming its

@@ -557,9 +557,8 @@ const keepFinalBound = 30 * time.Second
 // exited, whose frame the shim sends right after the refusal; and a write the stream read from a
 // connection that was gone or closed under the read, once the pump has taken every event that
 // connection sent (stream.Listener.Pass). The write takes no machine, so a machine that waits for
-// it in its own decision waits on the store alone. A step whose end came before the write landed
-// (its fact's bound passed, or the end was a launch's own start fact, which waits for no write)
-// kept a late count, which countLateFinal counts once the write commits.
+// it in its own decision waits on the store alone. Where the step end keeps a late count, a later
+// count pass uses the stored final totals once they commit; a daemon restart also recovers them.
 //
 // The frame can come before the claim write that records the launch's process, which adds the
 // launch's row with its profile: the shim says hello once its try's boot token is written, before
@@ -605,10 +604,8 @@ func (s *supervision) writeFinal(final stream.FinalTotals, key record.LaunchKey,
 }
 
 // countLateFinal counts, once read is kept as the final totals of the launch key, each step whose
-// end awaited them (supervision.finalKept), in a transaction of its own under the lock every fact
-// takes (intake.SerializeFacts) and bounded by keepFinalBound. A step's end runs under that lock
-// too, so it either read the final totals or kept its late count before this transaction reads
-// the counts. A failure is logged, and the step keeps not knowing its calls.
+// end kept a late count (supervision.finalKept), in a transaction under the fact lock, bounded by
+// keepFinalBound. If that transaction fails, a later count pass or boot retries from stored finals.
 //
 // It takes the pool's fact turn before it begins the transaction, as every fact does
 // (store.Pool.FactTurn, intake.ApplyFact). The transaction holds the fact lock until it commits,

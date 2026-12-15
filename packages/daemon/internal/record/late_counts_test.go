@@ -76,6 +76,7 @@ func TestALateCountIsFoundByTheLaunchItAwaits(t *testing.T) {
 		}
 		other := count("8c1f9a7e-7a1b-5c2d-9e3f-4a5b6c7d8e9f", 2)
 		other.Project = "OTHER"
+		other.Record.Agent = "legion-other-other-209-planner"
 		must(t, store.KeepLateCount(t.Context(), tx, other))
 		if _, err := tx.Exec(t.Context(), `update step_late_counts set kept_at = now() - make_interval(secs => $1) where id = $2`,
 			LateCountKept.Seconds()+1, other.Record.ID); err != nil {

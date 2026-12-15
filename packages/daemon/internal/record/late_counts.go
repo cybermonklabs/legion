@@ -12,10 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// LateCountKept is how long a late count (LateCount) waits for the final totals it lacks. The
-// daemon writes a launch's final totals within 30 s of its shim sending them, so a count still
-// waiting after this has lost them: the next count kept or counted drops it (DropStaleLateCounts),
-// and its record keeps saying that it does not know its calls.
+// LateCountKept is the minimum age at which a late count may be dropped. On a later count or keep,
+// the daemon checks stored final totals first, then drops and reports counts that still lack them.
+// Without a later count or keep, no age-based drop runs.
 const LateCountKept = 10 * time.Minute
 
 // LateCount is what the end of a run counted where a launch of its agent had ended with no final
@@ -74,9 +73,9 @@ func (s *Postgres) KeepLateCount(ctx context.Context, tx pgx.Tx, count LateCount
 	return nil
 }
 
-// DropStaleLateCounts drops each late count of project kept more than LateCountKept ago, whose
-// final totals no longer come, and answers them, so the caller says what it dropped. Several
-// projects' daemons share one database, so it reads and drops only its own project's rows.
+// DropStaleLateCounts removes and returns this project's counts past LateCountKept so the caller
+// can recover already-kept totals or report the totals still missing. The removal and recovery run
+// in the same transaction. Counts of other projects on the shared database are left alone.
 func (s *Postgres) DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error) {
 	rows, err := tx.Query(ctx, `delete from step_late_counts where project = $1 and kept_at < now() - make_interval(secs => $2) returning count`,
 		project, LateCountKept.Seconds())
@@ -126,11 +125,15 @@ func (s *Postgres) LateCountsAwaiting(ctx context.Context, tx pgx.Tx, key Launch
 	return counts, rows.Err()
 }
 
-// PendingLateCounts is every late count of project, locked for the rest of tx: the boot's pass
-// over the counts a stop between a final's write and its count left waiting (workflow's
-// CountStoredFinals).
+// PendingLateCounts is every late count of project with at least one awaited final already kept,
+// locked for the rest of tx. A boot or a later count pass can then finish a count whose earlier
+// count transaction did not commit, without scanning counts that have no new totals.
 func (s *Postgres) PendingLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error) {
-	rows, err := tx.Query(ctx, `select count from step_late_counts where project = $1 order by id for update`, project)
+	rows, err := tx.Query(ctx, `select pending.count from step_late_counts pending
+		where pending.project = $1 and exists (
+			select 1 from claim_launches launch where launch.claim = pending.agent
+			and launch.generation = any(pending.awaits) and launch.final is not null
+		) order by pending.id for update`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read the pending late counts of %s: %w", project, err)
 	}

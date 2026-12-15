@@ -325,6 +325,10 @@ func TestAnEndKeepsALateCountOnlyForMissingFinalTotals(t *testing.T) {
 		Type: "plan", Agent: "legion-legion-legion-208-planner", Generation: 1, SetModel: new(modelA), Result: new("passed")}
 	awaited := []launchSpan{{setModel: modelA, start: totals(1)}, {setModel: modelA, start: fromZero, end: totals(1)}}
 	awaits := []record.AwaitedEnd{{Span: 0, Generation: 2}}
+	outside := *totals(2)
+	outside.OutsideForm = 1
+	overflowed := *totals(2)
+	overflowed.Overflowed = true
 	known := write
 	known.Answers = &[]record.ModelCalls{}
 	for _, tc := range []struct {
@@ -340,6 +344,12 @@ func TestAnEndKeepsALateCountOnlyForMissingFinalTotals(t *testing.T) {
 		{name: "a launch with no start", write: write, spans: []launchSpan{{setModel: modelA}, awaited[1]}, awaits: awaits},
 		{name: "a launch still starting beside the awaited one", write: write,
 			spans: []launchSpan{awaited[0], {start: fromZero}}, awaits: awaits},
+		{name: "a known launch changed its outside-form count", write: write,
+			spans: []launchSpan{awaited[0], {start: fromZero, end: &outside}}, awaits: awaits},
+		{name: "a known launch overflowed", write: write,
+			spans: []launchSpan{awaited[0], {start: fromZero, end: &overflowed}}, awaits: awaits},
+		{name: "a known launch's calls decreased", write: write,
+			spans: []launchSpan{awaited[0], {start: totals(2), end: totals(1)}}, awaits: awaits},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			count, kept := lateCountOf("LEGION-208", tc.write, tc.spans, tc.awaits)
@@ -538,6 +548,7 @@ func TestALateCountKeepsItsOtherLaunchUntilItsFinalArrives(t *testing.T) {
 	for generation, callsN := range []uint64{2, 3} {
 		key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: uint64(generation + 2)}
 		final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, callsN))}
+		seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().KeepFinal(t.Context(), tx, key, final, "") })
 		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 			return engine.CountLateFinal(ctx, tx, key, final)
 		}); err != nil {
@@ -747,5 +758,73 @@ func TestAnUncountableLateFinalIsNotDroppedSilently(t *testing.T) {
 	}
 	if writes := stepWrites(t, pool, count.Issue); len(writes) != 0 {
 		t.Fatalf("the uncountable final wrote %+v, want no known answers", writes)
+	}
+}
+
+// A count pass also recovers another launch whose final committed but whose count transaction failed.
+func TestACountPassRecoversAnUnrelatedStoredFinal(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	count := lateCountFixture()
+	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
+	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
+	final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2))}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
+			return err
+		}
+		return record.NewStore().KeepFinal(t.Context(), tx, key, final, "")
+	})
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.CountLateFinal(ctx, tx, record.LaunchKey{Claim: "another-claim", Generation: 1}, final)
+	}); err != nil {
+		t.Fatalf("run an unrelated count pass: %v", err)
+	}
+	writes := stepWrites(t, pool, count.Issue)
+	want := answered(record.ModelCalls{Model: modelA, Calls: 2})
+	if len(writes) != 1 || writes[0].ID != count.Record.ID || !reflect.DeepEqual(writes[0].Answers, want) {
+		t.Fatalf("writes after the count pass = %+v, want one write of %v", writes, want)
+	}
+}
+
+// A step end that keeps a late count also reports and removes this project's stale counts.
+func TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	logged := &testlog.Buffer{}
+	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
+	engine.cfg.ReadTotals = func(context.Context, []claim.Token) (FactReads, FactPendingFinals) { return nil, nil }
+	stale := lateCountFixture()
+	stale.Spans, stale.Awaits = stale.Spans[:1], stale.Awaits[:1]
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if err := record.NewStore().KeepLateCount(t.Context(), tx, stale); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `update step_late_counts set kept_at = now() - make_interval(secs => $1)`, record.LateCountKept.Seconds()+1)
+		return err
+	})
+	start := record.StepStart{
+		Agent: stale.Record.Agent,
+		StartTotals: &record.StartTotals{Generation: 2, Live: true,
+			Read: &record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 1))}, FromZero: 3},
+	}
+	write := record.StepRecord{ID: "25f62afd-6a38-5b4e-b39c-d02c62e3eac4", Task: "default", Step: 2,
+		Kind: "step", Role: "planner", Agent: start.Agent, Generation: 1}
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.writeCounts(ctx, tx, stale.Issue, record.StepPlace{Task: "default", Kind: "step", Place: 2}, start, 3, &write)
+	}); err != nil {
+		t.Fatalf("write the step end: %v", err)
+	}
+	if !strings.Contains(logged.String(), stale.Record.ID) || !strings.Contains(logged.String(), LateCountDroppedLine) {
+		t.Fatalf("the end logged %s, want a warning for the earlier stale count", logged.String())
+	}
+	var old, current int
+	if err := pool.QueryRow(t.Context(), `select count(*) filter (where id = $1), count(*) filter (where id = $2) from step_late_counts`,
+		stale.Record.ID, write.ID).Scan(&old, &current); err != nil {
+		t.Fatal(err)
+	}
+	if old != 0 || current != 1 {
+		t.Fatalf("after the end, stale=%d current=%d; want 0 and 1", old, current)
 	}
 }

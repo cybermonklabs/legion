@@ -182,39 +182,20 @@ func keepingPointless(spans []launchSpan) bool {
 	return answers == nil
 }
 
-// CountLateFinal counts each run whose end awaited the launch key, whose final totals are now
-// kept. It reads every awaited launch's final totals from the store (applyCommittedFinals), never
-// from the frame in hand: the store keeps the first final totals of a launch, so a repeated frame
-// cannot replace them. A run still awaiting another launch keeps its count with this launch ended.
-// A run awaiting no other launch drops its count and writes its answers onto its record where they
-// can be counted; where they cannot, the drop says so (LateCountUncountableLine) rather than
-// leaving the record unexplained.
-//
-// The daemon calls it once those totals commit, in a transaction under the lock every fact takes
-// (internal/daemon's keepFinal), so a run's end either reads them or has kept its count before
-// this reads it. It first resolves each count past its bound (dropStaleLateCounts).
-func (e *Engine) CountLateFinal(ctx context.Context, tx pgx.Tx, key record.LaunchKey, _ record.LaunchRead) error {
+// CountLateFinal settles this project's pending counts from the final totals the store holds, after
+// a launch's final was kept. Each count pass also recovers any other count whose earlier count
+// transaction failed (CountStoredFinals), and first resolves stale counts (dropStaleLateCounts).
+// The frame's key and read identify the trigger, but the store holds the authoritative first final.
+func (e *Engine) CountLateFinal(ctx context.Context, tx pgx.Tx, _ record.LaunchKey, _ record.LaunchRead) error {
 	if err := e.dropStaleLateCounts(ctx, tx); err != nil {
 		return err
 	}
-	counts, err := e.store.LateCountsAwaiting(ctx, tx, key)
-	if err != nil {
-		return err
-	}
-	for _, count := range counts {
-		if err := e.settleCount(ctx, tx, count); err != nil {
-			return err
-		}
-	}
-	return nil
+	return e.CountStoredFinals(ctx, tx)
 }
 
-// CountStoredFinals settles each of project's pending late counts from the final totals the store
-// now holds (settleCount): a count whose awaited launches all have their final totals kept is
-// written, and one partly resolved keeps those ends. It is the boot's pass over the counts a stop
-// between a final's write and its count left waiting, which the triggered pass (CountLateFinal) and
-// the stale drop would otherwise reach only when a later final comes (internal/daemon's
-// recoverLateCounts).
+// CountStoredFinals settles each of the project's pending late counts that has at least one final
+// already in the store (settleCount): a count whose awaited launches all have their final totals
+// kept is written, and one partly resolved keeps those ends. It runs at boot and on each count pass.
 func (e *Engine) CountStoredFinals(ctx context.Context, tx pgx.Tx) error {
 	counts, err := e.store.PendingLateCounts(ctx, tx, e.cfg.Project)
 	if err != nil {
