@@ -136,18 +136,25 @@ func (s *Sweeper) newRun(ctx context.Context, opts Options) *sweepRun {
 
 // observe counts one request the sweep sent GitHub and keeps the App's budget its answer named.
 // An answer that names none leaves the budget unknown, and the floor nothing to judge, which the
-// sweep says once. The client calls it on the goroutine that sent the request, the sweep's own.
+// sweeper says at most once an hour (budgetUnknownSaid): GitHub may answer every call of an App's
+// JWT so, and a line every sweep would say the same 720 times a day. The client calls it on the
+// goroutine that sent the request, the sweep's own.
 func (r *sweepRun) observe(answer githubapp.RequestAnswer) {
 	r.report.AppCalls++
 	if answer.Rate.HasRemaining && answer.Rate.HasLimit {
 		r.report.AppRate = answer.Rate
 		return
 	}
-	if answer.Answer != 0 && !r.budgetUnknown {
-		r.budgetUnknown = true
-		r.s.Logger.Warn("webhook redelivery sweep got an answer that names no App budget; it cannot hold to the budget's floor until an answer does",
-			append(r.s.hookAttrs(), "status", answer.Answer, "path", answer.PathTemplate)...)
+	if answer.Answer == 0 || r.budgetUnknown {
+		return
 	}
+	r.budgetUnknown = true
+	now, said := r.s.now(), r.s.budgetUnknownSaid.Load()
+	if said != 0 && now.Sub(time.Unix(0, said)) < time.Hour || !r.s.budgetUnknownSaid.CompareAndSwap(said, now.UnixNano()) {
+		return
+	}
+	r.s.Logger.Warn("webhook redelivery sweep got an answer that names no App budget; it cannot hold to the budget's floor until an answer does",
+		append(r.s.hookAttrs(), "status", answer.Answer, "path", answer.PathTemplate)...)
 }
 
 func (r *sweepRun) maxRequests() int {

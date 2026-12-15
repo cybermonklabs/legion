@@ -179,18 +179,40 @@ func TestASweepLeavesAFifthOfTheAppsBudgetToItsOtherCalls(t *testing.T) {
 	}
 }
 
-// An answer that names no App budget leaves the floor nothing to judge, so the sweep says so once,
-// and goes on as one whose budget is unknown.
+// An answer that names no App budget leaves the floor nothing to judge, so the sweeper says so, and
+// goes on as one whose budget is unknown. It says so at most once an hour: GitHub may answer every
+// call of an App's JWT so, and a line every sweep would be 720 a day saying the same.
 func TestASweepSaysWhenGitHubNamesNoBudget(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
+	const msg = "webhook redelivery sweep got an answer that names no App budget; it cannot hold to the budget's floor until an answer does"
 	h.fail("guid-failed", http.StatusServiceUnavailable, time.Minute)
-	if got := outcome(h.sweep(redeliver.Options{}), "guid-failed"); got != redeliver.Redelivered {
+	sweeper := h.sweeper()
+	if got := outcome(runSweep(t, sweeper), "guid-failed"); got != redeliver.Redelivered {
 		t.Fatalf("outcome %q, want %q", got, redeliver.Redelivered)
 	}
-	if got := h.logs.count("webhook redelivery sweep got an answer that names no App budget; it cannot hold to the budget's floor until an answer does"); got != 1 {
+	if got := h.logs.count(msg); got != 1 {
 		t.Fatalf("the sweep whose two answers named no budget said so %d times, want once:\n%s", got, h.logs)
 	}
+	h.clock.Advance(redeliver.Interval)
+	runSweep(t, sweeper)
+	if got := h.logs.count(msg); got != 1 {
+		t.Fatalf("the sweeper said so %d times within the hour, want once:\n%s", got, h.logs)
+	}
+	h.clock.Advance(time.Hour)
+	runSweep(t, sweeper)
+	if got := h.logs.count(msg); got != 2 {
+		t.Fatalf("the sweeper said so %d times over an hour and more, want twice:\n%s", got, h.logs)
+	}
+}
+
+func runSweep(t *testing.T, sweeper *redeliver.Sweeper) redeliver.Report {
+	t.Helper()
+	report, err := sweeper.Sweep(t.Context(), redeliver.Options{})
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	return report
 }
 
 // An attempt that got no HTTP answer has no status code from 400 to 599, so GitHub's

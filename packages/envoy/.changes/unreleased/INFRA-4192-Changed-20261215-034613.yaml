@@ -18,7 +18,8 @@ body: |-
   it up after its own window. A sweep whose last answer from
   GitHub leaves less than a fifth of the App's budget (`X-RateLimit-Limit`) sends GitHub nothing
   more, and no sweep sends a request until GitHub's `X-RateLimit-Reset`, so the App's token mints
-  and installation lookups keep that fifth; an answer that names no budget is logged once. The
+  and installation lookups keep that fifth; an answer that names no budget is logged at most once
+  an hour for each hook. The
   pass line `webhook redelivery sweep`, and the line of a sweep that fails, carry
   `listing_requests`, `deliveries_in_window`, `app_calls`, `rate_resource`, `rate_limit`,
   `rate_remaining` and `budget_stop`; the pass line also carries `resumed`.
