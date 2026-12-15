@@ -2481,6 +2481,25 @@ Use `--compare <issue>` to check recorded direct links to another issue in the s
 `unknown` means the sources did not establish a wait, not that the issue is clear.
 The command does not infer indirect waits or verify production delivery.
 
+### Read a head's CI from Dispatch's copy
+
+From a worker's shell, run `legion ci-head` with the head's repository and its whole commit SHA.
+It runs `dispatch ci-head --json` once for that exact head, asks GitHub nothing and writes nothing.
+
+```sh
+legion ci-head --repo acme/widgets --sha 0123456789abcdef0123456789abcdef01234567
+```
+
+Its exit status is its answer:
+
+| Exit | Answer | The role |
+| --- | --- | --- |
+| 0 | Dispatch's copy holds the head, its evidence settled and complete, with no unresolved run. The lines after the first list each check run: its name, its conclusion, its check-run id and its App. | reads them in place of GitHub's check runs |
+| 3 | The copy does not hold the head, or `dispatch` gave no answer to read. | reads GitHub once |
+| 4 | The copy holds the head, but its evidence is partial, unresolved or unsettled, so it proves no pass. | waits for the next CI wake and reads nothing again |
+
+A usage error exits 2. The `legion-pr-state` skill reads any exit but 0 and 4 as a read of GitHub, so a worker image whose `legion` lacks the command reads GitHub as before.
+
 ## Take a tree out
 
 From an operator's shell, `legion issue status` sets a root's Dispatch status through the daemon, as

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The `legion-pr-state` skill runs `legion ci-head` for the exact head before any read of GitHub's
+  check runs where the CI settlement's list does not answer: exit 0 answers from Dispatch's copy,
+  exit 4 waits for the next CI wake with no read, and any other exit reads GitHub once. The step is
+  the first of `references/head-checks-from-github.md`.
+time: 2026-12-15T06:29:37Z
+custom:
+    Issue: INFRA-4192
