@@ -764,7 +764,7 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 // The head write reads no setting, so it runs with no settings saved (settings nil) as well.
 //
 // An `edited` envelope of a merged pull request first marks the attribution inputs of its
-// delivery row stale (ForgetAttributionInputs), so the backfill reads the edited text from
+// delivery rows stale, every spelling of its repository (ForgetAttributionInputs), so the backfill reads the edited text from
 // GitHub, as the head write reads it from the envelope; a failure of that write returns before
 // the head write and is handed back with it. Only a merge (action "closed", merged "true") does
 // anything else for the delivery timeline, and only by the settings; its author and

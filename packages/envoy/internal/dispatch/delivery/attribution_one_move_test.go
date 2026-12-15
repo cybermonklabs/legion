@@ -332,3 +332,65 @@ func TestAnIssueCreatedLaterCreditsAMergedPullRequestWithOneEvent(t *testing.T) 
 		t.Fatalf("after a pass that changes nothing %s carries %d attribution events, want 1", created, got)
 	}
 }
+
+// TestAnEditUnderAnotherSpellingIsNotRevertedByTheWalk: after a case-only rename, a pull request's
+// delivery row holds the old spelling of its repository and its head row the new one, which GitHub
+// sends. An `edited` envelope names the new spelling: it marks the stored inputs stale
+// (ForgetAttributionInputs) and its head write moves the head row to the issue the edited text
+// names, with its events. The delivery row is the head row's owner, being the pull request's only
+// one, so its stale mark must be set though its spelling is not the envelope's; else the walk
+// judges the old stored text and moves the head row back, with a second event pair. Whole passes
+// after the edit leave the head row at the edited issue, with the head write's events alone.
+func TestAnEditUnderAnotherSpellingIsNotRevertedByTheWalk(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	const number, renamed = 2361, "Acme/Gadgets"
+	pull := &firstSourcePull{
+		title: "feat: the work", body: "Dispatch: " + m.issues.bystander, branch: "topic", commits: []string{"Do the work"},
+	}
+	m.merge(number, pull)
+	m.credited(number, "the merge", m.issues.bystander)
+	if _, err := m.pool.Exec(m.ctx, `update pull_request_heads set repo = $2 where repo = 'acme/gadgets' and number = $1`,
+		number, renamed); err != nil {
+		t.Fatalf("store #%d's head row under the new spelling: %v", number, err)
+	}
+
+	// The edit, as the `edited` envelope's intake writes it: the stale mark under the envelope's
+	// spelling, then a complete head write of the edited text. GitHub answers from pull as it
+	// stands at each read (serveFirstSourcePull), so the backfill's re-read sees the edited text.
+	pull.body, pull.updated = "Dispatch: "+m.issues.own, "2026-11-28T13:30:00Z"
+	if err := ForgetAttributionInputs(m.ctx, m.pool, renamed, number); err != nil {
+		t.Fatalf("mark #%d's inputs stale under %s: %v", number, renamed, err)
+	}
+	edited := time.Now()
+	if err := UpsertPullRequestHead(m.ctx, m.pool, m.broker, PullRequestHead{
+		Repo: renamed, Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
+		State: "merged", IssueKey: &m.issues.own, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
+		AttributionReason: `the body's trailer "Dispatch: ` + m.issues.own + `"`, URL: firstSourceURL(number),
+		EventAt: &edited, CheckedAt: &edited,
+	}); err != nil {
+		t.Fatalf("write the edit's head row: %v", err)
+	}
+	head := func(step string) {
+		t.Helper()
+		if got := creditedTo(readHead(t, m.ctx, m.pool, renamed, number).IssueKey); got != m.issues.own {
+			t.Fatalf("after %s #%d's head row is credited to %q, want %s", step, number, got, m.issues.own)
+		}
+		if got := m.spelledIssue(number, "acme/gadgets"); got != m.issues.own {
+			t.Fatalf("after %s #%d's delivery row is credited to %q, want %s", step, number, got, m.issues.own)
+		}
+	}
+	head("the edit")
+	want := map[string]int{m.issues.bystander: 2, m.issues.own: 1}
+	if got := m.moves(); !sameCounts(got, want) {
+		t.Fatalf("after the edit the issues carry %v attribution events, want %v", got, want)
+	}
+
+	for pass := 1; pass <= 2; pass++ {
+		m.pass()
+		head(fmt.Sprintf("pass %d after the edit", pass))
+		if got := m.moves(); !sameCounts(got, want) {
+			t.Fatalf("after pass %d the issues carry %v attribution events, want %v: the walk moved the edit back", pass, got, want)
+		}
+	}
+}

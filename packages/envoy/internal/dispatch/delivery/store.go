@@ -413,7 +413,7 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 	return err
 }
 
-// ForgetAttributionInputs marks repo#number's delivery row's attribution inputs stale, so the
+// ForgetAttributionInputs marks repo#number's delivery rows' attribution inputs stale, so the
 // backfill reads them from GitHub again (ListUnreadAttributionPullRequests). GitHub lets a merged
 // pull request's title and body be edited, which changes what the inputs were read from, and
 // nothing else reads a merged row's inputs again: the batch judges the stored ones
@@ -432,11 +432,17 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 // and write after this, and no write but the backfill's ends the mark (UpsertPullRequest), so the
 // completed row is read once more; an unfetchable row is read again once a write makes it
 // fetchable.
+//
+// It marks every delivery row of the pull request, the repository compared without case, as
+// followedHeadJoin and ownerRowJoin compare it: the envelope names the repository as GitHub spells
+// it now, and the row whose stored inputs move the pull request (its owner row) can hold the
+// spelling of an earlier write. A row the mark missed would keep the text from before the edit as
+// read inputs, and the walk would move the head row back to the issue that text names.
 func ForgetAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int) error {
 	_, err := pool.Exec(ctx, `
 		update delivery_pull_requests
 		set attribution_inputs_stale = true, updated_at = greatest(clock_timestamp(), updated_at + interval '1 microsecond')
-		where repo = $1 and number = $2
+		where lower(repo) = lower($1) and number = $2
 	`, repo, number)
 	if err != nil {
 		return fmt.Errorf("forget the attribution inputs of %s#%d: %w", repo, number, err)
