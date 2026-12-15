@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -31,8 +32,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -122,9 +125,12 @@ import (
 //     to TreeCheckRuns, Read and DispatchRuns, which tag it. Bot.Tokens (cmd/dispatch/merge_bot.go)
 //     tags each of its two mints, and a row drives each. api/gate_results.go and api/results_ci.go,
 //     the merge bot's results read (api.GateReader.ResultsAt), run on the context mergebot.Bot
-//     tags merge_bot before it calls Results; the merge_bot_results row drives that read on a
-//     context it tags so, and its checks read stands for the acceptance carry's contents-token
-//     mint (GateReader.contentsToken) on the same context.
+//     tags merge_bot before it calls Results: Bot.issueResults, for each ready pull request of a
+//     window's judgement, and Bot.stagingReadyAtConclusion, for each member of a staging whose run
+//     ended. The merge_bot_issue_results and merge_bot_staging_readiness rows drive each of those
+//     two tags through Bot.Step, on a pull request of the results read's issue; the
+//     merge_bot_results row drives ResultsAt on a context it tags so, and its checks read stands
+//     for the acceptance carry's contents-token mint (GateReader.contentsToken) on the same context.
 //
 // Each CIResults.Read makes its calls on the one context its caller tags, so a call site of
 // ci_results.go or ReadArtifactFile that one of the two rows' reads stops before counts under that
@@ -332,6 +338,43 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	// Each merge_bot row but the first reads a repository no other row reads, so the client's
 	// repository cache holds none of it and the row's first read of it is a call the fake answers.
 	bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), nil)
+	// stepBot runs one Step of a merge bot built as main builds it, for repo in print mode or in
+	// stage mode, after a window judgement that admits pull request #3 at the head of the results
+	// read's issue, so the bot asks that issue's results. The rig serves no conflict worker, so
+	// the bot's worker refuses every request.
+	refusingWorker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "the census rig serves no conflict worker", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(refusingWorker.Close)
+	stepBot := func(t *testing.T, repo string, stage bool) {
+		t.Helper()
+		mode := mergebot.ModePrint
+		if stage {
+			mode = mergebot.ModeStage
+		}
+		stepBoot := boot
+		stepBoot.MergeBotModes = mergebot.Modes{repo: mode}
+		stepBoot.MergeBotGroupSizes = mergebot.GroupSizes{repo: 4}
+		stepped := newMergeBot(stepBoot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), conflicts.NewClient(refusingWorker.URL, nil))
+		var passAt time.Time
+		if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&passAt); err != nil {
+			t.Fatal(err)
+		}
+		const fingerprint = "census-window-input"
+		if _, err := database.Pool.Exec(t.Context(), `insert into merge_window_passes(repo,completed) values($1,$2)`, repo, fingerprint); err != nil {
+			t.Fatalf("record the window pass of %s: %v", repo, err)
+		}
+		head := fmt.Sprintf("%040d", 3)
+		pr := mergewindow.PullRequest{Number: 3, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "legion/work", BaseRef: "main",
+			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head, Proof: mergewindow.Readiness{Ready: true}}},
+			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
+			Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue.Key}}
+		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("c", 40),
+			PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt,
+			InputFingerprint: fingerprint, Admissions: []mergewindow.Admission{{Number: 3, Head: head, Kind: mergewindow.Free}}})
+		stepped.OnPass(t.Context(), repo)
+		stepped.Step(t.Context())
+	}
 
 	for _, row := range []struct {
 		name, caller, kind string
@@ -573,6 +616,30 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			_, _ = newMergeBot(flakyBoot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), nil).Flaky.
 				Confirmed(t.Context(), "acme/bot-flaky-record", "//:target", strings.Repeat("a", 64), 37, time.Now())
 		}},
+		{"merge_bot_issue_results", "the merge bot's results read of each ready pull request of a window's judgement (Bot.Step, issueResults)", mergebot.GitHubCaller, func(t *testing.T) {
+			stepBot(t, "acme/bot-issue-results", false)
+		}},
+		{"merge_bot_staging_readiness", "the merge bot's results read at a staging's conclusion (Bot.Step, stagingReadyAtConclusion)", mergebot.GitHubCaller, func(t *testing.T) {
+			id := uuid.MustParse(stagingID)
+			stagings := mergebotstore.New(database.Pool)
+			if ok, err := stagings.StartStaging(t.Context(), mergebot.Staging{Repo: stagingRepo, ID: id, Group: id, BaseSHA: strings.Repeat("c", 40),
+				Members: []mergebot.Member{{Number: 3, Head: fmt.Sprintf("%040d", 3)}}}); err != nil || !ok {
+				t.Fatalf("seed the staging: %t, %v", ok, err)
+			}
+			if ok, err := stagings.RecordStagingBuild(t.Context(), stagingRepo, id, stagingSHA, strings.Repeat("b", 40), []string{stagingSHA}); err != nil || !ok {
+				t.Fatalf("seed the staging's build: %t, %v", ok, err)
+			}
+			if _, err := database.Pool.Exec(t.Context(), `insert into merge_bot_staging_pushes (repo,staging,n,ref,reason,sent_at,run)
+				values ($1,$2,1,$3,'first',now(),$4)`, stagingRepo, stagingID, stagingRef, stagingRun); err != nil {
+				t.Fatalf("seed the staging's push: %v", err)
+			}
+			stepBot(t, stagingRepo, true)
+			var ended bool
+			if err := database.Pool.QueryRow(t.Context(), `select ended_at is not null from merge_bot_stagings where repo=$1 and id=$2`,
+				stagingRepo, stagingID).Scan(&ended); err != nil || !ended {
+				t.Fatalf("the step did not end the staging at its run's conclusion: ended %t, %v", ended, err)
+			}
+		}},
 		{"merge_bot_results", "the merge bot's results read (api.GateReader.ResultsAt)", mergebot.GitHubCaller, func(t *testing.T) {
 			reader := api.NewGateReader(appCtx.APIDeps(), nil)
 			ctx := githubrate.WithCaller(t.Context(), mergebot.GitHubCaller)
@@ -655,6 +722,16 @@ const (
 	ciResultsArtifact     = 7102001
 )
 
+// The staging the merge_bot_staging_readiness row seeds: one push to stagingRef, whose run
+// stagingRun ciResultsGitHub answers completed and red at stagingSHA.
+const (
+	stagingRepo = "acme/bot-staging"
+	stagingID   = "019404f0-0000-7000-8000-000000000098"
+	stagingRef  = "automation/merge-bot/" + stagingID + "/1"
+	stagingSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	stagingRun  = 99
+)
+
 // ciResultsSpecFiles is .dispatch/spec at ciResultsHead: one requirement and one program check of
 // the job go-checks, so a read of the scheduled run looks for go-checks' report.
 var ciResultsSpecFiles = map[string]string{"widgets.yaml": `---
@@ -686,7 +763,9 @@ failing_example:
 // files at ciResultsHead. Every other path of the repository is a 404, the push run's caller file
 // and the report's download among them, so the GitHub intake's read of the push run ends at the
 // caller's file (CIResults.readCaller) and the CI reconcile pass's read of the scheduled run at the
-// report's download (delivery.ReadArtifactFile). It records each path it is asked for.
+// report's download (delivery.ReadArtifactFile). It also answers stagingRepo's staging run (the
+// merge_bot_staging_readiness row): its listing, its first attempt and that attempt's jobs. It
+// records each path it is asked for.
 type ciResultsGitHub struct {
 	mux   *http.ServeMux
 	reset func() int64
@@ -766,13 +845,40 @@ func newCIResultsGitHub(reset func() int64) *ciResultsGitHub {
 		}
 		encode(w, map[string]string{"content": base64.StdEncoding.EncodeToString([]byte(content)), "encoding": "base64"})
 	})
+	staging := "/repos/" + stagingRepo
+	stagingAttempt := map[string]any{"id": stagingRun, "run_attempt": 1, "head_sha": stagingSHA, "head_branch": stagingRef, "event": "push",
+		"path": ".github/workflows/ci.yaml", "status": "completed", "conclusion": "failure", "created_at": created, "run_started_at": created, "updated_at": created}
+	g.mux.HandleFunc("GET "+staging+"/actions/workflows/ci.yaml/runs", func(w http.ResponseWriter, r *http.Request) {
+		listed := []any{}
+		if firstPage(r) {
+			listed = append(listed, stagingAttempt)
+		}
+		encode(w, map[string]any{"total_count": 1, "workflow_runs": listed})
+	})
+	g.mux.HandleFunc(fmt.Sprintf("GET %s/actions/runs/%d/attempts/1", staging, stagingRun), func(w http.ResponseWriter, _ *http.Request) {
+		encode(w, stagingAttempt)
+	})
+	g.mux.HandleFunc(fmt.Sprintf("GET %s/actions/runs/%d/attempts/1/jobs", staging, stagingRun), func(w http.ResponseWriter, r *http.Request) {
+		jobs := []any{}
+		if firstPage(r) {
+			jobs = append(jobs,
+				map[string]any{"name": "test-arm64 (1)", "check_run_url": "https://api.github.com/repos/" + stagingRepo + "/check-runs/501", "status": "completed",
+					"conclusion": "failure", "completed_at": created, "steps": []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}},
+				map[string]any{"name": mergebot.StagingCIOKCheck, "status": "completed", "conclusion": "failure",
+					"steps": []any{map[string]any{"name": "Check every job", "status": "completed", "conclusion": "failure"}}},
+				map[string]any{"name": mergebot.StagingPrivateNamesCheck, "status": "completed", "conclusion": "success"})
+		}
+		encode(w, map[string]any{"total_count": 3, "jobs": jobs})
+	})
 	return g
 }
 
-// serve answers r where an installation token asks for a path of ciResultsRepo, with the core
-// budget's headers the fake GitHub's other answers carry, and reports whether it answered.
+// serve answers r where an installation token asks for a path of ciResultsRepo or stagingRepo,
+// with the core budget's headers the fake GitHub's other answers carry, and reports whether it
+// answered.
 func (g *ciResultsGitHub) serve(w http.ResponseWriter, r *http.Request) bool {
-	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_") || !strings.HasPrefix(r.URL.Path, "/repos/"+ciResultsRepo+"/") {
+	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_") ||
+		!strings.HasPrefix(r.URL.Path, "/repos/"+ciResultsRepo+"/") && !strings.HasPrefix(r.URL.Path, "/repos/"+stagingRepo+"/") {
 		return false
 	}
 	g.mu.Lock()
