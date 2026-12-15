@@ -128,6 +128,7 @@ func r4NativeRunR4Family(t *testing.T, h *identifierRefusalsHarness) {
 			continue
 		}
 		t.Run(tc.Name, func(t *testing.T) {
+			identifierMemCase(t)
 			start := time.Now()
 			tc.Run(t, h)
 			h.Coverage.recordR4Case(tc.Name)
@@ -396,7 +397,9 @@ func r4NativeSendObserved(t *testing.T, s *identifierRoleStack, req identifierBu
 // mode, which runs no B and compares W's with h's.
 func r4NativeAssertCompareTriple(t *testing.T, caseID string, w, b *r4Observation, h r4Observation, wToBCfg, bToHCfg r4ComparisonConfig) {
 	t.Helper()
+	restore := identifierMarkCompare()
 	c := r4CompareWithHead(w, b, h, wToBCfg, bToHCfg)
+	restore()
 	c.log(t, caseID)
 	for _, failure := range c.failures(caseID) {
 		t.Error(failure)

@@ -6002,6 +6002,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 	// Registered before every cleanup that can fail, so it runs after them and the record holds
 	// the whole verdict.
 	t.Cleanup(func() { writeIdentifierShardRecord(t, inputs, inventorySHA256, rule, coverage) })
+	identifierMemTicker(t)
 	identifierInventoryStart(t, map[string]string{
 		"mode":                   inputs.Mode,
 		"warning_commit":         inputs.Warning.DispatchCommit,
@@ -6115,6 +6116,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 			for _, form := range reg.Forms {
 				spec := formSpecs[id][form]
 				t.Run(form, func(t *testing.T) {
+					identifierMemCase(t)
 					identifierInventoryNoWToB(t, "warning-build runs W alone; refusal-build compares its stored answer with the other builds'")
 					caseStart := time.Now()
 					target := entryStack
@@ -6289,6 +6291,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 					for _, form := range reg.Forms {
 						spec := formSpecs[id][form]
 						t.Run(form, func(t *testing.T) {
+							identifierMemCase(t)
 							h.markRefusalForm(id, form)
 							defer h.releaseWarningEffects(id, form)
 							if inputs.Mode == idRefModeProduction {
@@ -6543,6 +6546,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 			continue
 		}
 		t.Run(fam.Name, func(t *testing.T) {
+			identifierMemCase(t)
 			identifierInventoryPhase(t, "family")
 			fam.Run(t, h)
 			h.Coverage.recordFamily(fam.Name)
