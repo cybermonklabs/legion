@@ -79,6 +79,12 @@ type Options struct {
 	// may end, so the record of that step names the model whose answer the stream read ahead of
 	// the request. Nil waits for nothing.
 	AwaitStream func(ctx context.Context, token claim.Token)
+	// StreamPoint reads the notification stream's position (the daemon's streamAt), which the
+	// completion route's read of a task's open pull requests reads just before it lists GitHub: the
+	// point at which each opened it applies records its pull request
+	// (intake.PullRequestOpened.StreamAt). A failed read is a failed read of GitHub. Nil, a test's
+	// server, records at no known point.
+	StreamPoint func(ctx context.Context) (intake.StreamPoint, error)
 	// PodUpdateRounds answers what the daemon's last pod-update sweep decided, which the claim
 	// listing carries beside the claims (the daemon's podUpdateRoundsView). Nil answers the zero
 	// record, which says the daemon has not swept yet: a deployment that serves the route with no
@@ -422,6 +428,8 @@ type server struct {
 	supervisor  Supervisor
 	// awaitStream is Options.AwaitStream (apply).
 	awaitStream func(ctx context.Context, token claim.Token)
+	// streamPoint is Options.StreamPoint (implementationPullRequest).
+	streamPoint func(ctx context.Context) (intake.StreamPoint, error)
 	// podUpdateRounds is Options.PodUpdateRounds.
 	podUpdateRounds func() PodUpdateRounds
 	// requestPodUpdate is Options.RequestPodUpdate.
@@ -561,6 +569,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		callerPod:                opts.CallerPod,
 		supervisor:               opts.Supervisor,
 		awaitStream:              opts.AwaitStream,
+		streamPoint:              opts.StreamPoint,
 		podUpdateRounds:          opts.PodUpdateRounds,
 		requestPodUpdate:         opts.RequestPodUpdate,
 		bootTokens:               opts.BootTokens,

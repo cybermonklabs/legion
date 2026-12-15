@@ -315,6 +315,8 @@ var checkKinds = map[string]checkClass{
 	"route_roster.route_roster_id_check":                                              singleton,
 	"route_roster_session_projects.route_roster_session_projects_id_check":            singleton,
 	"search_coverage_filled.search_coverage_filled_id_check":                          singleton,
+	"search_items_bm25_counts.search_items_bm25_counts_elements":                      rowInvariant,
+	"search_items_bm25_fill.search_items_bm25_fill_singleton_check":                   singleton,
 	"search_items_fill.search_items_fill_singleton_check":                             singleton,
 	"search_items_queue.search_items_queue_kind_check":                                onlySQL("search item triggers write the queue; Go reads and drains it"),
 	"search_opened_hits.search_opened_hits_rank_check":                                numericInvariant,

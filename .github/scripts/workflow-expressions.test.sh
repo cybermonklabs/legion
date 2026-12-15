@@ -253,6 +253,7 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                          (f"ci-{OLD_SHA}", False))
 
     def test_the_base_step_runs_on_every_route_and_hands_on_migration_base(self):
+        staging_ref = "refs/heads/automation/merge-bot/0193b6c4-1111-7000-8000-000000000001/1"
         for event, kwargs, migration_base in (
             ("pull_request", {"pull_base": EVENT_BASE}, ""),
             ("merge_group", {"group_base": GROUP_AHEAD}, ""),
@@ -262,10 +263,20 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             ("workflow_dispatch", {"ref": "refs/heads/main", "inputs": {"migration-base": NAMED_BASE}}, NAMED_BASE),
             ("workflow_dispatch", {"ref": "refs/tags/v1", "inputs": {"two-builds-previous": OLD_SHA}}, ""),
             ("workflow_dispatch", {"ref": "refs/heads/feature", "inputs": {"job": "test-arm64"}}, ""),
+            ("workflow_dispatch", {"ref": staging_ref, "inputs": {"merge-bot-staging": True, "migration-base": NAMED_BASE}},
+             NAMED_BASE),
         ):
             ran, env = base_step_env(CI_DOC, event, **kwargs)
             self.assertTrue(ran, (event, kwargs))
-            self.assertEqual(env, {"MIGRATION_BASE": migration_base}, (event, kwargs))
+            self.assertEqual(set(env), {"MIGRATION_BASE", "MERGE_BOT_STAGING"}, (event, kwargs))
+            self.assertEqual(env["MIGRATION_BASE"], migration_base, (event, kwargs))
+            staged = (kwargs.get("inputs") or {}).get("merge-bot-staging") is True
+            self.assertEqual(str(env["MERGE_BOT_STAGING"]).lower() == "true", staged, (event, kwargs))
+        # #9216: a staging dispatch's migration-base must be an ancestor of the staged tree, as
+        # ci-leg.sh validate requires of every leg's checkout.
+        base_step = next(step for step in targets_steps(CI_DOC) if step.get("name") == BASE_STEP)
+        self.assertIn('[ "$MERGE_BOT_STAGING" = true ]', base_step["run"])
+        self.assertIn("edited-migrations-base.sh --require-ancestor", base_step["run"])
         # Selection, changelog and the legs read targets' base.txt. The report uses the same base
         # writer in pr-title, so no selection dependency delays it and neither job chooses a base.
         names = [step.get("name") for step in targets_steps(CI_DOC)]
@@ -293,8 +304,8 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
 
         # Real execution of edited-migrations-base.sh fed the exact env evaluated from ci.yaml's base step.
         no_mig_doc = mutate_ci((
-            "        env:\n          MIGRATION_BASE: ${{ inputs.migration-base }}\n        run: .github/scripts/edited-migrations-base.sh",
-            "        run: .github/scripts/edited-migrations-base.sh",
+            "        env:\n          MIGRATION_BASE: ${{ inputs.migration-base }}\n          MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}\n",
+            "        env:\n          MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}\n",
         ))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

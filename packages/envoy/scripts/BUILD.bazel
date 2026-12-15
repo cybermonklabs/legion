@@ -607,7 +607,7 @@ exports_files(
 # consumernames runs on one copy, an R1 cluster and R3, and internal/bus, the longest of them,
 # took 175 to 197 s in four-CPU build Jobs. The 10-minute package deadline fits the target's
 # 900-second bound when compilation and listing take at most five minutes; on an empty Go cache
-# the forced-order targets' builds, which run at once, ended at 334 s in such a Job, so Bazel can
+# the forced-order targets' builds ended at 334 s in such a Job, so Bazel can
 # end a hung run before Go prints its timeout dump.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
@@ -749,8 +749,8 @@ harness_test(
 # nats-server 2.10.29 writes a consumer's o.dat in place, with no temporary file and no rename, so
 # a read during that write can find the file empty or cut short. Every reader of the file in these
 # runs reads it again until it is whole (testnats.AwaitConsumerStored, forcedorder.StoredState and
-# hooktest's state), so this target runs beside the other forced-order targets, and a busy machine
-# only makes such a reader read again.
+# hooktest's state), so a busy machine only makes such a reader read again; the target is exclusive
+# as the other forced-order targets are.
 # keep
 harness_test(
     name = "forced_order_v2_10_29_test",
