@@ -634,18 +634,25 @@ var askSourceRows = map[string]projectPath{
 	"artifact": projectPathArtifact, "ask": projectPathAsk, "comment": projectPathComment, "message": projectPathMessage,
 }
 
-// askSourceHidden answers whether the source kind and id name is a row viewer does not see, its id
-// written short resolved as readQuestionMap resolves it; a prefix that names no source is the
-// map's to answer. Its error is one writeIDPrefixError writes.
-func (s *server) askSourceHidden(ctx context.Context, who model.Actor, human bool, kind, id string, viewer model.Viewer) (bool, error) {
+// askSourceSeen is the id of the source kind and id name, held to viewer: an id written short is
+// resolved among the rows viewer sees, as the prefix layer resolves a path's (resolveIDPrefixes),
+// and handed on whole, so readQuestionMap resolves no prefix of its own among every row, and a
+// prefix a hidden row shares names the row viewer sees and never the hidden one in a 409. It is ""
+// for a row viewer does not see and for a prefix no row it sees carries, each answered as a source
+// nobody holds (askSourceMissing). Its error is one writeIDPrefixError writes.
+func (s *server) askSourceSeen(ctx context.Context, who model.Actor, human bool, kind, id string, viewer model.Viewer) (string, error) {
 	if mentions.IsIDPrefix(id) {
-		whole, err := s.wholeID(ctx, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
+		whole, err := s.wholeID(ctx, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins, Sees: &viewer})
 		if err != nil || whole == "" {
-			return false, err
+			return "", err
 		}
 		id = whole
 	}
-	return s.askSourceRowHidden(ctx, askSourceRows[kind], id, viewer)
+	hidden, err := s.askSourceRowHidden(ctx, askSourceRows[kind], id, viewer)
+	if err != nil || hidden {
+		return "", err
+	}
+	return id, nil
 }
 
 // askSourceRowHidden answers whether the row of the kind path names with the id id is one viewer
@@ -711,15 +718,16 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		// is read, since the map refuses a deleted document by naming it; so does a source whose
 		// text belongs to a document the caller does not see.
 		var answer referenceQuestions
-		hidden := false
+		source, hidden := id, false
 		if held {
-			if hidden, err = s.askSourceHidden(r.Context(), who, human, kind, id, viewer); err != nil {
+			if source, err = s.askSourceSeen(r.Context(), who, human, kind, id, viewer); err != nil {
 				s.writeIDPrefixError(w, r, err)
 				return
 			}
+			hidden = source == ""
 		}
 		if !hidden {
-			if answer, ok = s.readQuestionMap(w, r, who, kind, id, human); !ok {
+			if answer, ok = s.readQuestionMap(w, r, who, kind, source, human); !ok {
 				return
 			}
 			if held && kind != "artifact" {
