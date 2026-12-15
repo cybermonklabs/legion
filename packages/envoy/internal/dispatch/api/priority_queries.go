@@ -910,24 +910,39 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 			Work:     model.PriorityWork{ByStatus: zeroPriorityStatusCounts()},
 		})
 	}
-	if viewer, held := viewerFrom(ctx); held {
-		makers := make([]*model.Actor, len(body.Priorities))
-		for index := range body.Priorities {
-			makers[index] = &body.Priorities[index].Priority.MadeBy
+	if counts {
+		var answer priorityReadAnswer
+		if err := s.deps.Store.Pool.QueryRow(ctx, read, arguments...).Scan(answer.targets()...); err != nil {
+			return displaymodel.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
 		}
-		if err := actorsSeenBy(ctx, s.deps.Store.Pool, viewer, makers); err != nil {
+		answer.fill(&body, at)
+	}
+	if viewer, held := viewerFrom(ctx); held {
+		if err := actorsSeenBy(ctx, s.deps.Store.Pool, viewer, priorityWriters(&body)); err != nil {
 			return displaymodel.Priorities{}, 0, err
 		}
 	}
-	if !counts {
-		return body, len(nodes), nil
-	}
-	var answer priorityReadAnswer
-	if err := s.deps.Store.Pool.QueryRow(ctx, read, arguments...).Scan(answer.targets()...); err != nil {
-		return displaymodel.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
-	}
-	answer.fill(&body, at)
 	return body, len(nodes), nil
+}
+
+// priorityWriters are the writers body names: each priority's maker, and each fault row's
+// claimer and mover, which actorsSeenBy holds to the caller in one read.
+func priorityWriters(body *displaymodel.Priorities) []*model.Actor {
+	writers := make([]*model.Actor, 0, len(body.Priorities))
+	for index := range body.Priorities {
+		writers = append(writers, &body.Priorities[index].Priority.MadeBy)
+	}
+	for _, rows := range [][]model.PriorityIssue{body.WorkUnderNoPriority.Issues, body.PriorityWorkParked.Issues} {
+		for index := range rows {
+			if rows[index].Claim != nil {
+				writers = append(writers, &rows[index].Claim.Actor)
+			}
+			if rows[index].MovedBy != nil {
+				writers = append(writers, rows[index].MovedBy)
+			}
+		}
+	}
+	return writers
 }
 
 // priorityProjectsSeen is the projects a priorities read counts the issues of, the request's

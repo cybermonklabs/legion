@@ -500,7 +500,17 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		return
 	}
 	s.publish(r.Context(), event)
-	answer := priorityAnswer(priorityFrom(node), wantsDisplayTrees(r))
+	// The write is made; its answer names its priority's maker as the list does (actorsSeenBy).
+	shown := priorityFrom(node)
+	viewer, err := s.callerViewer(r)
+	if err == nil {
+		err = actorsSeenBy(r.Context(), s.deps.Store.Pool, viewer, []*model.Actor{&shown.MadeBy})
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	answer := priorityAnswer(shown, wantsDisplayTrees(r))
 	if input.Description != nil {
 		s.storeDisplayTrees(r.Context(), id, *input.Description)
 	}
@@ -805,16 +815,26 @@ func issueKeysSeenBy(ctx context.Context, q store.Queryer, viewer model.Viewer, 
 	return seen, nil
 }
 
-// issueKeysHiddenFrom is which of keys name an issue the database holds of a project viewer does
-// not see (access.IssueProjectClause), in one statement. A key no issue holds is hidden from no
-// viewer, so a list a daemon wrote that names one keeps it for every caller alike.
+// issueKeysHiddenFrom is which of keys viewer may not read, in one statement: a key of an issue the
+// database holds in a project viewer does not see (access.IssueProjectClause), and a key no issue
+// holds whose project prefix, the text before its last `-` as an issue key reads it, names a
+// project the database holds and viewer does not see (access.ProjectClause), since the key names
+// that project. Any other key no issue holds, which a list a daemon wrote may name, is hidden from
+// no viewer and is kept for every caller alike. It is the one rule of the issue keys a Legion
+// daemon wrote: the board's cards (legionBoardCardsSeen) and the admission blocks
+// (admissionBlocksSeen).
 func issueKeysHiddenFrom(ctx context.Context, q store.Queryer, viewer model.Viewer, keys []string) (map[string]bool, error) {
 	hidden := map[string]bool{}
 	if len(keys) == 0 {
 		return hidden, nil
 	}
-	rows, err := q.Query(ctx, `select i.key from issues i where i.key = any($1::text[]) and not `+
-		access.IssueProjectClause("i.key", "$2"), keys, access.VisibilityArgument(viewer))
+	rows, err := q.Query(ctx, `
+		select distinct asked.key from unnest($1::text[]) as asked (key)
+		left join issues i on i.key = asked.key
+		where case when i.key is not null then not `+access.IssueProjectClause("asked.key", "$2")+`
+			else exists (select 1 from projects named
+				where named.key = substring(asked.key from '^(.*)-[^-]*$') and not `+access.ProjectClause("named.key", "$2")+`) end
+	`, keys, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read which issues are hidden from the caller: %w", err)
 	}
