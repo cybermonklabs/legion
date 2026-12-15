@@ -45,9 +45,11 @@ var activeStatuses = []string{"requested", "pending", "waiting", "queued", "in_p
 var queueBranch = strings.TrimPrefix(QueueRefPrefix, "refs/heads/")
 
 // runItem is one workflow run as GitHub's run listing and run read answer it, limited to what the
-// decision reads (mergegroupcancel.Run).
+// decision reads (mergegroupcancel.Run) and to the workflow file a hinted run is confirmed by
+// (hintRefusal).
 type runItem struct {
 	ID           int64     `json:"id"`
+	Path         string    `json:"path"`
 	HeadBranch   string    `json:"head_branch"`
 	HeadSHA      string    `json:"head_sha"`
 	Status       string    `json:"status"`
@@ -125,8 +127,15 @@ func (p *pass) runsPath(q runQuery, since, until time.Time, page int) string {
 // listRuns is every run of q created within the runs' lifetime, every page of it, read in creation
 // windows narrow enough for GitHub to serve whole.
 func (p *pass) listRuns(ctx context.Context, kind string, q runQuery) ([]mergegroupcancel.Run, error) {
-	now := p.clock.Now()
-	return p.listWindow(ctx, kind, q, now.Add(-runLifetime).Truncate(time.Second), now.Add(listSkew).Truncate(time.Second))
+	since, until := listedCreation(p.clock.Now())
+	return p.listWindow(ctx, kind, q, since, until)
+}
+
+// listedCreation is the creation window, whole seconds both ends included, of the runs a listing
+// starting at now reads: no unfinished run is older, and a run GitHub's clock stamped ahead of
+// this process's is in it.
+func listedCreation(now time.Time) (since, until time.Time) {
+	return now.Add(-runLifetime).Truncate(time.Second), now.Add(listSkew).Truncate(time.Second)
 }
 
 // listWindow is every run of q created in [since, until]: page after page while GitHub's Link names
@@ -212,20 +221,27 @@ func nextPage(header http.Header) (int, bool, error) {
 
 // readRun is run id as GitHub answers its read, and false where GitHub knows no such run (404).
 func (p *pass) readRun(ctx context.Context, id int64) (mergegroupcancel.Run, bool, error) {
-	body, status, _, err := p.get(ctx, "run_read", p.repoPath()+"/actions/runs/"+strconv.FormatInt(id, 10))
+	item, found, err := p.readRunItem(ctx, "run_read", id)
+	return item.run(), found, err
+}
+
+// readRunItem is readRun's read under the request kind of its caller, answered as GitHub wrote
+// the run.
+func (p *pass) readRunItem(ctx context.Context, kind string, id int64) (runItem, bool, error) {
+	body, status, _, err := p.get(ctx, kind, p.repoPath()+"/actions/runs/"+strconv.FormatInt(id, 10))
 	switch {
 	case err != nil:
-		return mergegroupcancel.Run{}, false, fmt.Errorf("read run %d: %w", id, err)
+		return runItem{}, false, fmt.Errorf("read run %d: %w", id, err)
 	case status == http.StatusNotFound:
-		return mergegroupcancel.Run{}, false, nil
+		return runItem{}, false, nil
 	case status != http.StatusOK:
-		return mergegroupcancel.Run{}, false, fmt.Errorf("read run %d: GitHub answered %d", id, status)
+		return runItem{}, false, fmt.Errorf("read run %d: GitHub answered %d", id, status)
 	}
 	var item runItem
 	if err := json.Unmarshal(body, &item); err != nil || item.ID != id {
-		return mergegroupcancel.Run{}, false, fmt.Errorf("read run %d: GitHub's answer names another run or does not decode", id)
+		return runItem{}, false, fmt.Errorf("read run %d: GitHub's answer names another run or does not decode", id)
 	}
-	return item.run(), true, nil
+	return item, true, nil
 }
 
 // readRef is branch's commit as GitHub's REST ref read answers it (GET

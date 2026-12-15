@@ -253,4 +253,180 @@ var startedRows = []traceCase{
 		r.requireVerdicts("guid-b", map[int64]string{1001: "cancel", 1002: "keep", 1003: "keep"})
 		r.requireOutcome(eventB, "guid-b", cancel.OutcomeCancelled)
 	}},
+	{"asking-from-hint-before-the-event", func(t *testing.T, r *rig) {
+		// The asking run's workflow_run deliveries, each of its actions and a redelivery, reach
+		// Dispatch before the checks_requested: one hint, read once by its ID, and no listing.
+		a, b := r.olderAndAsking(1501, 1502)
+		for i, want := range []bool{true, false, false} {
+			if inserted, woken := r.hint(b.ID, b, t0.Add(time.Duration(i-3)*time.Second)); inserted != want || woken != 0 {
+				t.Fatalf("hint %d of run %d: inserted %t, woke %d; want inserted %t, and no event woken before the event is recorded", i, b.ID, inserted, woken, want)
+			}
+		}
+		id := r.record(startedOf("guid-b", b))
+		r.drain(r.worker("a", r.db.Pool))
+		if lookups := r.lookups(); len(lookups) != 0 {
+			t.Fatalf("the asking run was listed by %v, want no listing: a hint named it", lookups)
+		}
+		if reads := r.runReads("a"); !slices.Equal(reads, []int64{b.ID}) {
+			t.Fatalf("runs read by ID %v, want the hinted run %d once", reads, b.ID)
+		}
+		if _, ok := logtest.LineWhere(r.lines(requestLine, "guid-b"), func(line map[string]any) bool { return line["call"] == "asking_hint" }); !ok {
+			t.Fatalf("no request line of the hinted run's read, call asking_hint:\n%s", r.logs.Lines(requestLine))
+		}
+		r.requirePosts(a.ID)
+		r.requireVerdicts("guid-b", map[int64]string{a.ID: "cancel", b.ID: "keep"})
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+		if found := r.found("guid-b"); found["asking_source"] != "hint" || found["run_id"] != float64(b.ID) || found["hints"] != float64(1) {
+			t.Fatalf("the found line %v, want run %d from its one hint", found, b.ID)
+		}
+	}},
+	{"hint-after-a-listing-wakes-the-event", func(t *testing.T, r *rig) {
+		// The asking run is not listed yet at the event's first pass, and its workflow_run comes 5 s
+		// later: the hint makes the event due at once, and the pass reads the run by its ID rather
+		// than list again at 15 s.
+		a, b := r.olderAndAsking(1601, 1602)
+		b.ListedFrom = t0.Add(time.Minute)
+		id := r.record(startedOf("guid-b", b))
+		w := r.worker("a", r.db.Pool)
+		if next := w.Pass(t.Context()); !next.Equal(t0.Add(15 * time.Second)) {
+			t.Fatalf("the first pass answered %s, want the next listing at 15s", next.Sub(t0))
+		}
+		r.clock.Set(t0.Add(5 * time.Second))
+		if inserted, woken := r.hint(b.ID, b, r.clock.Now()); !inserted || woken != 1 {
+			t.Fatalf("the hint of run %d: inserted %t, woke %d; want inserted, waking the waiting event", b.ID, inserted, woken)
+		}
+		r.drain(w)
+		if got := moments(r.lookups()); !slices.Equal(got, []time.Duration{0}) {
+			t.Fatalf("the asking run was listed at %v, want once, at 0s", got)
+		}
+		if got := moments(r.gh.of("cancel")); !slices.Equal(got, []time.Duration{5 * time.Second}) {
+			t.Fatalf("force-cancels at %v, want one at the hint, 5s", got)
+		}
+		r.requirePosts(a.ID)
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+		if found := r.found("guid-b"); found["asking_source"] != "hint" || found["run_id"] != float64(b.ID) {
+			t.Fatalf("the found line %v, want run %d from its hint", found, b.ID)
+		}
+	}},
+	{"hints-of-other-runs-are-refused", func(t *testing.T, r *rig) {
+		// Hints of b's branch and head that name a run GitHub knows none of, and runs GitHub answers
+		// as another branch's, another head's, another event's, another workflow's and one created
+		// before the listing's window, beside b's own: b alone is taken, with no listing.
+		a, b := r.olderAndAsking(1701, 1702)
+		refusals := map[int64]string{1700: "GitHub knows no such run"}
+		refuse := func(id int64, why string, change func(*fakeRun)) {
+			run := &fakeRun{ID: id, HeadBranch: b.HeadBranch, HeadSHA: b.HeadSHA, Status: "completed", CreatedAt: ago(6)}
+			change(run)
+			r.gh.add(run)
+			refusals[id] = why
+		}
+		refuse(1711, `on the branch "`+branchOf(7, 9)+`"`, func(run *fakeRun) { run.HeadBranch = branchOf(7, 9) })
+		refuse(1712, `at the head "`+sha(1799)+`"`, func(run *fakeRun) { run.HeadSHA = sha(1799) })
+		refuse(1713, `event is "workflow_dispatch"`, func(run *fakeRun) { run.Event = "workflow_dispatch" })
+		refuse(1714, `of the workflow ".github/workflows/other.yaml"`, func(run *fakeRun) { run.Path = ".github/workflows/other.yaml" })
+		refuse(1715, "outside the creation window", func(run *fakeRun) { run.CreatedAt = t0.Add(-36 * 24 * time.Hour) })
+		for _, id := range []int64{1700, b.ID, 1711, 1712, 1713, 1714, 1715} {
+			r.hint(id, b, t0.Add(-time.Second))
+		}
+		id := r.record(startedOf("guid-b", b))
+		r.drain(r.worker("a", r.db.Pool))
+		if lookups := r.lookups(); len(lookups) != 0 {
+			t.Fatalf("the asking run was listed by %v, want no listing: b's own hint named it", lookups)
+		}
+		if reads := r.runReads("a"); !slices.Equal(reads, []int64{1700, b.ID, 1711, 1712, 1713, 1714, 1715}) {
+			t.Fatalf("runs read by ID %v, want each hinted run once, in order", reads)
+		}
+		refused := r.lines(refusedLine, "guid-b")
+		for _, line := range refused {
+			run := int64(line["run_id"].(float64))
+			if why, _ := line["why"].(string); !strings.Contains(why, refusals[run]) || refusals[run] == "" {
+				t.Errorf("run %d's hint is refused because %q, want %q", run, why, refusals[run])
+			}
+		}
+		if len(refused) != len(refusals) {
+			t.Fatalf("%d hints refused, want %d: %v", len(refused), len(refusals), refused)
+		}
+		r.requirePosts(a.ID)
+		r.requireVerdicts("guid-b", map[int64]string{a.ID: "cancel", b.ID: "keep"})
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+		if found := r.found("guid-b"); found["asking_source"] != "hint" || found["run_id"] != float64(b.ID) || found["hints"] != float64(7) {
+			t.Fatalf("the found line %v, want run %d from the seven hints", found, b.ID)
+		}
+	}},
+	{"a-refused-hint-leaves-the-listing", func(t *testing.T, r *rig) {
+		// The one hint of b's branch and head names another group's run: the pass lists the asking
+		// run as it does with no hint.
+		a, b := r.olderAndAsking(1801, 1802)
+		other := groupRun(1811, 8, 3, 1811, ago(4))
+		r.gh.add(other)
+		r.hint(other.ID, b, t0.Add(-time.Second))
+		id := r.record(startedOf("guid-b", b))
+		r.drain(r.worker("a", r.db.Pool))
+		if lookups := r.lookups(); len(lookups) != 1 {
+			t.Fatalf("the asking run was listed by %v, want once", lookups)
+		}
+		if reads := r.runReads("a"); !slices.Equal(reads, []int64{other.ID}) {
+			t.Fatalf("runs read by ID %v, want the hinted run %d once", reads, other.ID)
+		}
+		if refused := r.lines(refusedLine, "guid-b"); len(refused) != 1 || refused[0]["run_id"] != float64(other.ID) {
+			t.Fatalf("refused hints %v, want run %d's", refused, other.ID)
+		}
+		r.requirePosts(a.ID)
+		r.requireVerdicts("guid-b", map[int64]string{a.ID: "cancel", b.ID: "keep", other.ID: "keep"})
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+		if found := r.found("guid-b"); found["asking_source"] != "listing" || found["run_id"] != float64(b.ID) || found["hints"] != float64(1) {
+			t.Fatalf("the found line %v, want run %d from the listing, beside one hint", found, b.ID)
+		}
+	}},
+	{"an-expired-hint-is-not-read", func(t *testing.T, r *rig) {
+		// A hint received before the retention reads as none: the pass lists the asking run. The
+		// worker's first pass, with no event open, makes its hourly purge, so the hint is still
+		// stored when the event's pass reads the hints.
+		a, b := r.olderAndAsking(1901, 1902)
+		w := r.worker("a", r.db.Pool)
+		if next := w.Pass(t.Context()); !next.IsZero() {
+			t.Fatalf("a pass with no event open answered %s, want none", next)
+		}
+		r.hint(b.ID, b, t0.Add(-cancel.Retention-time.Second))
+		id := r.record(startedOf("guid-b", b))
+		r.drain(w)
+		var stored int
+		if err := r.db.Pool.QueryRow(t.Context(), `select count(*) from merge_group_cancel_run_hints`).Scan(&stored); err != nil || stored != 1 {
+			t.Fatalf("%d hints stored (%v), want the expired one, which no purge has deleted yet", stored, err)
+		}
+		if reads := r.runReads("a"); len(reads) != 0 {
+			t.Fatalf("runs read by ID %v, want none: the hint has expired", reads)
+		}
+		if lookups := r.lookups(); len(lookups) != 1 {
+			t.Fatalf("the asking run was listed by %v, want once", lookups)
+		}
+		r.requirePosts(a.ID)
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+		if found := r.found("guid-b"); found["asking_source"] != "listing" || found["hints"] != float64(0) {
+			t.Fatalf("the found line %v, want the listing, with no hint", found)
+		}
+	}},
+	{"an-earlier-run-of-the-group-is-the-asking-run", func(t *testing.T, r *rig) {
+		// GitHub holds two unfinished merge_group runs of b's branch and head, and the hint names the
+		// later one. The listing of the unfinished runs names the earlier, which the listing of the
+		// branch and head would have taken as the asking run, so the later is kept, not cancelled.
+		a, b := r.olderAndAsking(2001, 2002)
+		later := &fakeRun{ID: 2003, HeadBranch: b.HeadBranch, HeadSHA: b.HeadSHA, Status: "in_progress", CreatedAt: ago(4)}
+		r.gh.add(later)
+		r.hint(later.ID, b, t0.Add(-time.Second))
+		id := r.record(startedOf("guid-b", b))
+		r.drain(r.worker("a", r.db.Pool))
+		if lookups := r.lookups(); len(lookups) != 0 {
+			t.Fatalf("the asking run was listed by %v, want no listing", lookups)
+		}
+		r.requirePosts(a.ID)
+		r.requireVerdicts("guid-b", map[int64]string{a.ID: "cancel", b.ID: "keep", later.ID: "keep"})
+		if why := r.why("guid-b", b.ID); why != "this is the asking run" {
+			t.Fatalf("run %d is kept because %q, want as the asking run", b.ID, why)
+		}
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+		if line := r.outcome("guid-b"); line["asking_run_id"] != float64(b.ID) {
+			t.Fatalf("the outcome line %v, want asking run %d", line, b.ID)
+		}
+	}},
 }

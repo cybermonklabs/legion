@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -67,4 +68,47 @@ func (in *Intake) recordMergeGroupCancel(ctx context.Context, envelope *contract
 			"head_sha", headSHA, "reason", payload["reason"], "delivery_guid", envelope.SourceEventID)
 	}
 	return nil
+}
+
+// recordMergeGroupRunHint records the run a workflow run envelope names as a hint of the asking
+// run of its group (cancel.RecordRunHint), where the run's event is merge_group on a merge queue
+// branch, of a repository and workflow file an entry of the cancel names (cancels). The listener
+// relays a merge group's runs, since they name no pull request (contracts.GithubEnvelopes). Any
+// NATS user granted GitHub's lane can publish such an envelope, so the hint only chooses which run
+// the worker reads by its ID before it uses it. Each action of the run, and each redelivery, names
+// the same run again, and records nothing new. It makes no GitHub request. A hint it could not
+// record is logged and costs nothing else: the worker lists the asking run as it does with no
+// hint, so the envelope is acknowledged as every workflow run's is.
+func (in *Intake) recordMergeGroupRunHint(ctx context.Context, envelope *contracts.Envelope, payload map[string]string) {
+	repo, branch, headSHA := payload["repo"], payload["head_branch"], payload["head_sha"]
+	if payload["event"] != "merge_group" || !strings.HasPrefix("refs/heads/"+branch, cancel.QueueRefPrefix) || headSHA == "" {
+		return
+	}
+	at := slices.IndexFunc(in.cancels, func(entry cancel.Entry) bool {
+		return strings.EqualFold(entry.Repo, repo) && payload["path"] == cancel.WorkflowPath(entry.Workflow)
+	})
+	if at < 0 {
+		return
+	}
+	entry := in.cancels[at]
+	runID, err := strconv.ParseInt(payload["run_id"], 10, 64)
+	if err != nil || runID <= 0 {
+		in.tuning.log.Warn("dispatch delivery: a merge_group workflow run names no run ID the merge-group cancel can read",
+			"repo", entry.Repo, "workflow", entry.Workflow, "run_id", payload["run_id"], "delivery_guid", envelope.SourceEventID)
+		return
+	}
+	hint := cancel.RunHint{Repo: entry.Repo, Workflow: entry.Workflow, HeadBranch: branch, HeadSHA: headSHA, RunID: runID}
+	inserted, woken, err := cancel.RecordRunHint(ctx, in.pool, hint, time.Now())
+	if err != nil {
+		in.tuning.log.Warn("dispatch delivery: a merge_group run hint was not recorded for the merge-group cancel; the cancel lists the asking run",
+			"repo", entry.Repo, "workflow", entry.Workflow, "run_id", runID, "delivery_guid", envelope.SourceEventID, "error", err)
+		return
+	}
+	record := "unchanged"
+	if inserted {
+		record = "inserted"
+	}
+	in.tuning.log.Info("dispatch delivery: recorded a merge_group run hint for the merge-group cancel",
+		"record", record, "events_woken", woken, "repo", entry.Repo, "workflow", entry.Workflow, "head_branch", branch,
+		"head_sha", headSHA, "run_id", runID, "action", payload["action"], "delivery_guid", envelope.SourceEventID)
 }

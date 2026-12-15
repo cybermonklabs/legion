@@ -41,7 +41,8 @@ const (
 // fakeRun is one run of the fake's workflow. An empty Event is merge_group. ReadStatus, where set,
 // is the status the run's read by ID answers while the listings still name Status, as GitHub's
 // listing can lag a run that has just been cancelled. ListedFrom, where set, is the fake moment
-// before which no listing names the run.
+// before which no listing names the run. Path, where set, is the workflow path GitHub answers in
+// place of the fake's workflow's.
 type fakeRun struct {
 	ID                  int64
 	Event               string
@@ -51,6 +52,7 @@ type fakeRun struct {
 	DisplayTitle, Actor string
 	ReadStatus          string
 	ListedFrom          time.Time
+	Path                string
 }
 
 func (run *fakeRun) event() string {
@@ -500,6 +502,9 @@ func (f *fakeGitHub) shape(template map[string]any, run *fakeRun, status string)
 	})
 	shaped["actor"].(map[string]any)["login"] = actor
 	shaped["head_commit"].(map[string]any)["id"] = run.HeadSHA
+	if run.Path != "" {
+		shaped["path"] = run.Path
+	}
 	return shaped
 }
 

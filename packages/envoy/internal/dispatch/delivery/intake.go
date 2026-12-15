@@ -206,7 +206,10 @@ func (in *Intake) Run(ctx context.Context) {
 // A merge group of a repository of the merge-group cancel's (cancels) is then recorded for the
 // cancel (recordMergeGroupCancel), under the envelope's dedupe key and delivery GUID, which is why
 // route takes the envelope and not its payload alone. That record is no delivery fact either, and
-// a record that fails is route's error, errMergeGroupNotRecorded, which deliver hands back.
+// a record that fails is route's error, errMergeGroupNotRecorded, which deliver hands back. A
+// workflow run of such a repository is offered to the cancel as a hint of its asking run
+// (recordMergeGroupRunHint), after the run's own handler; a hint that fails changes neither
+// answer, since the cancel lists the asking run where it has none.
 //
 // route handles the envelope as the GitHub delivery it carries, its SourceEventID
 // (withDeliveryID). Only the writes made through appliedOnce or claimEffect are written once for
@@ -264,6 +267,9 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	}
 	if kind == "merge_group" && len(in.cancels) != 0 {
 		err = in.recordMergeGroupCancel(ctx, envelope, payload)
+	}
+	if kind == "workflow" && len(in.cancels) != 0 {
+		in.recordMergeGroupRunHint(ctx, envelope, payload)
 	}
 	return handled, err
 }

@@ -40,6 +40,8 @@ const (
 	requestLine  = "dispatch: merge group cancel request"
 	scopeLine    = "dispatch: merge group cancel token scope"
 	waitsLine    = "dispatch: merge group cancel waits"
+	foundLine    = "dispatch: merge group cancel: found the asking run"
+	refusedLine  = "dispatch: merge group cancel: GitHub's read of a hinted run does not confirm it as the group's; the hint is not used"
 )
 
 // appKey is the cancel App's one key every rig signs with, generated once per test binary on
@@ -368,6 +370,30 @@ func (r *rig) olderAndAsking(older, asking int64) (*fakeRun, *fakeRun) {
 	a, b := groupRun(older, 7, 1, int(older), ago(10)), groupRun(asking, 7, 2, int(asking), ago(5))
 	r.gh.add(a, b)
 	return a, b
+}
+
+// hint records, received at at, the hint of run id for the branch and head of the group whose run
+// of is, as the intake records a workflow_run delivery's, and answers whether it was the run's
+// first and how many events it woke.
+func (r *rig) hint(id int64, of *fakeRun, at time.Time) (bool, int64) {
+	r.t.Helper()
+	inserted, woken, err := cancel.RecordRunHint(r.t.Context(), r.db.Pool, cancel.RunHint{
+		Repo: testRepo, Workflow: testWorkflow, HeadBranch: of.HeadBranch, HeadSHA: of.HeadSHA, RunID: id,
+	}, at)
+	if err != nil {
+		r.t.Fatalf("hint run %d: %v", id, err)
+	}
+	return inserted, woken
+}
+
+// found is guid's found line of its asking run, failing the row unless it has exactly one.
+func (r *rig) found(guid string) map[string]any {
+	r.t.Helper()
+	lines := r.lines(foundLine, guid)
+	if len(lines) != 1 {
+		r.t.Fatalf("the found lines of %s are %v, want one", guid, lines)
+	}
+	return lines[0]
 }
 
 // stopMidRequest runs a pass of w, the worker named name, whose process stops while the fake holds

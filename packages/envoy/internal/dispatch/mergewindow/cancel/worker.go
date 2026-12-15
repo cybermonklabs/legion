@@ -104,8 +104,8 @@ var errShutdown = errors.New("the process is stopping")
 // worker releases every event it left waiting (Run); a worker that stops with no release leaves
 // each to another worker once its claim and request deadline have passed.
 //
-// A checks_requested event finds its own merge_group run by its branch and head, a run the event's
-// later passes read no more once one pass has persisted it (Progress.Asking), lists the
+// A checks_requested event reuses its saved asking run. Otherwise it verifies
+// a workflow_run hint against GitHub or lists runs by branch and head. It lists the
 // unfinished merge-group runs and the unfinished replacement dispatches on queue branches, and
 // hands them to mergegroupcancel.DecideStarted; a destroyed event reads the removed branch and its
 // base twice, ten seconds apart, once the branch no longer names the destroyed head, lists the
@@ -258,8 +258,8 @@ func (w *Worker) listed(e Event) bool {
 	return slices.Contains(w.Entries, Entry{Repo: e.Repo, Workflow: e.Workflow})
 }
 
-// purgeRetained deletes the events and calls past Retention (Purge), at most once per purgeEvery
-// in this process.
+// purgeRetained deletes the events, calls and run hints past Retention (Purge), at most once per
+// purgeEvery in this process.
 func (w *Worker) purgeRetained(ctx context.Context, now time.Time) {
 	w.mu.Lock()
 	due := !now.Before(w.purgeAt)
@@ -270,12 +270,12 @@ func (w *Worker) purgeRetained(ctx context.Context, now time.Time) {
 	if !due {
 		return
 	}
-	events, calls, err := Purge(ctx, w.DB, now)
+	events, calls, hints, err := Purge(ctx, w.DB, now)
 	switch {
 	case err != nil && ctx.Err() == nil:
 		w.log().Error("dispatch: merge group cancel: purge the events and calls past their retention", "retention", Retention, "error", err)
-	case events > 0 || calls > 0:
-		w.log().Info("dispatch: merge group cancel: purged the events and calls past their retention", "retention", Retention, "events", events, "calls", calls)
+	case events > 0 || calls > 0 || hints > 0:
+		w.log().Info("dispatch: merge group cancel: purged the events and calls past their retention", "retention", Retention, "events", events, "calls", calls, "hints", hints)
 	}
 }
 

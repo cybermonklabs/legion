@@ -161,6 +161,65 @@ func RecordEvent(ctx context.Context, db DB, d Delivery, receivedAt time.Time) (
 	return recorded, nil
 }
 
+const (
+	insertRunHint = `
+		insert into merge_group_cancel_run_hints (repo, workflow, head_branch, head_sha, run_id, received_at)
+		values ($1, $2, $3, $4, $5, $6)
+		on conflict do nothing`
+	// wakeAskingEvents makes due at $5 each open checks_requested event of entry $1, $2 at head ref
+	// $3 and head $4 that falls due later and still needs its asking run.
+	wakeAskingEvents = `
+		update merge_group_cancel_events
+		set next_due_at = $5
+		where repo = $1 and workflow = $2 and action = '` + string(ChecksRequested) + `' and head_ref = $3 and head_sha = $4
+			and decided_at is null and asking_run_id is null and next_due_at > $5`
+)
+
+// RecordRunHint records h, received at receivedAt, in one transaction, and answers whether it is
+// the run's first hint and how many events it woke. A repeated hint of the run, as each action of
+// the run and each redelivery brings, changes nothing. A first hint makes each open
+// checks_requested event still looking for this run due at receivedAt if it was due later, and
+// notifies Channel with its repository at the commit, so a pass reads the run now rather than
+// lists again at the event's due time. A hint that comes before its event wakes nothing: the
+// event's first pass reads it.
+func RecordRunHint(ctx context.Context, db DB, h RunHint, receivedAt time.Time) (inserted bool, woken int64, err error) {
+	err = pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, insertRunHint, h.Repo, h.Workflow, h.HeadBranch, h.HeadSHA, h.RunID, receivedAt)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		if tag, err = tx.Exec(ctx, wakeAskingEvents, h.Repo, h.Workflow, "refs/heads/"+h.HeadBranch, h.HeadSHA, receivedAt); err != nil {
+			return err
+		}
+		inserted, woken = true, tag.RowsAffected()
+		if woken == 0 {
+			return nil
+		}
+		_, err = tx.Exec(ctx, `select pg_notify($1, $2)`, Channel, h.Repo)
+		return err
+	})
+	if err != nil {
+		return false, 0, fmt.Errorf("record the hint of run %d of %s (%s): %w", h.RunID, h.Repo, h.Workflow, err)
+	}
+	return inserted, woken, nil
+}
+
+// runHints answers the IDs of the runs hinted for repo's workflow at branch and headSHA and
+// received at or after since, lowest first.
+func runHints(ctx context.Context, db DB, repo, workflow, branch, headSHA string, since time.Time) ([]int64, error) {
+	rows, err := db.Query(ctx, `select run_id from merge_group_cancel_run_hints
+		where repo = $1 and workflow = $2 and head_branch = $3 and head_sha = $4 and received_at >= $5
+		order by run_id`, repo, workflow, branch, headSHA, since)
+	if err != nil {
+		return nil, fmt.Errorf("read the run hints of %s (%s) at %s %s: %w", repo, workflow, branch, headSHA, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("read the run hints of %s (%s) at %s %s: %w", repo, workflow, branch, headSHA, err)
+	}
+	return ids, nil
+}
+
 // NextDue answers the earliest time worker can claim an open event (Claim): the next_due_at of an
 // event no pass holds, or that worker left waiting under its hold (Wait), and, for an event another
 // worker's pass holds, the latest of its next_due_at, its claim's expiry and its request deadline.
@@ -352,11 +411,12 @@ func ownedWrite(what string, id int64, rows int64, err error) error {
 }
 
 // purge deletes, at $1 with $2 the retention's cutoff, every event last received before the
-// cutoff that has no active attempt, and every call row whose last attempt and answer are before
-// the cutoff, that is not attempting, and that no event left standing names. An event has an
-// active attempt while a pass holds it whose claim or request deadline has not passed, or while a
-// call row it names is attempting. The calls' delete reads the events as the statement found
-// them, so it leaves out the events the first delete takes.
+// cutoff that has no active attempt, every call row whose last attempt and answer are before the
+// cutoff, that is not attempting, and that no event left standing names, and every run hint
+// received before the cutoff. An event has an active attempt while a pass holds it whose claim or
+// request deadline has not passed, or while a call row it names is attempting. The calls' delete
+// reads the events as the statement found them, so it leaves out the events the first delete
+// takes.
 const purge = `
 	with purged as (
 		delete from merge_group_cancel_events e
@@ -371,18 +431,22 @@ const purge = `
 			and not exists (select 1 from merge_group_cancel_events e
 				where e.source_guid = c.delivery_guid and e.id not in (select id from purged))
 		returning 1
+	), hints as (
+		delete from merge_group_cancel_run_hints where received_at < $2
+		returning 1
 	)
-	select (select count(*) from purged), (select count(*) from calls)`
+	select (select count(*) from purged), (select count(*) from calls), (select count(*) from hints)`
 
 // Purge deletes, at now, every event Dispatch last received more than Retention before now that
 // has no active attempt (no pass holding it whose claim or request deadline has not passed, and
-// no call row of its delivery attempting), and every call row older than Retention by its last
-// attempt and answer that is not attempting and that no event left standing names, and answers
+// no call row of its delivery attempting), every call row older than Retention by its last attempt
+// and answer that is not attempting and that no event left standing names, and every run hint
+// received more than Retention before now, which no pass reads any more (runHints), and answers
 // how many of each it deleted. A replay after that reads the runs as they stand rather than
 // trusting an old event.
-func Purge(ctx context.Context, db DB, now time.Time) (events, calls int64, err error) {
-	if err := db.QueryRow(ctx, purge, now, now.Add(-Retention)).Scan(&events, &calls); err != nil {
-		return 0, 0, fmt.Errorf("purge the merge group cancel's records: %w", err)
+func Purge(ctx context.Context, db DB, now time.Time) (events, calls, hints int64, err error) {
+	if err := db.QueryRow(ctx, purge, now, now.Add(-Retention)).Scan(&events, &calls, &hints); err != nil {
+		return 0, 0, 0, fmt.Errorf("purge the merge group cancel's records: %w", err)
 	}
-	return events, calls, nil
+	return events, calls, hints, nil
 }

@@ -1,15 +1,12 @@
-// Package cancel is the merge-group cancel's durable record: the
-// merge-group events of the repositories DISPATCH_MERGE_GROUP_CANCELS lists, which the delivery
-// intake records before it acknowledges each message (RecordEvent), and the force-cancels the
-// cancel worker asks GitHub for (RecordAttempt, RecordAnswer). Its two tables are migration
-// 20261206044103's, merge_group_cancel_events and merge_group_cancel_calls, with the asking run's
-// columns migration 20261215035848 adds to the events, and no other package sends a statement to
-// either.
+// Package cancel stores merge-group events (RecordEvent), the workflow run
+// IDs to verify (RecordRunHint), and attempts to cancel obsolete runs
+// (RecordAttempt, RecordAnswer). Each event can retain the confirmed asking
+// run's ID and creation time across worker restarts.
 //
-// Every function but RecordEvent is one statement on the pool it is given, so a worker holds no
-// transaction and no connection across a GitHub request. Every time is an argument from the
-// caller's clock and no statement reads the database's now(), so a test's fake clock drives each
-// one.
+// Every function but RecordEvent and RecordRunHint is one statement on the pool it is given, so a
+// worker holds no transaction and no connection across a GitHub request. Every time is an argument
+// from the caller's clock and no statement reads the database's now(), so a test's fake clock
+// drives each one.
 //
 // An event is open until a pass decides it (Decide). A pass holds an open event under the owner
 // token its claim draws (Claim) until it decides the event or releases it (Release). The claim
@@ -141,6 +138,24 @@ type Delivery struct {
 	Reason string
 	// IssuedAt is when the listener made the envelope.
 	IssuedAt time.Time
+}
+
+// RunHint is one merge_group run of an entry's workflow as a workflow_run delivery names it, which
+// the delivery intake records (RecordRunHint). Any NATS user granted GitHub's lane can publish
+// such a delivery, so a hint only chooses which run a pass reads by its ID: the decision takes
+// nothing of it (pass.hintedAsking).
+type RunHint struct {
+	// Repo and Workflow are the entry's.
+	Repo, Workflow string
+	// HeadBranch is the run's queue branch, without refs/heads/, and HeadSHA its head commit.
+	HeadBranch, HeadSHA string
+	RunID               int64
+}
+
+// WorkflowPath is the path GitHub gives a run of an entry's workflow file (workflow_run.path),
+// the file whose runs the cancel lists.
+func WorkflowPath(workflow string) string {
+	return ".github/workflows/" + workflow
 }
 
 // Recorded is what RecordEvent did with a delivery.

@@ -128,6 +128,88 @@ func TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne(t *test
 	}
 }
 
+// A run's first hint makes due at its receipt each open checks_requested event of its entry, branch
+// and head that falls due later, with a notification on cancel.Channel naming its repository. It
+// leaves as they stand an event of that branch and head due earlier, a decided one, a destroyed
+// one, and one of another head. A repeated hint of the run changes nothing and notifies nothing.
+func TestARunHintWakesOnlyTheOpenAskingEventsOfItsBranchAndHead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := openPool(t)
+	notified := listen(t, pool)
+	branch := "gh-readonly-queue/main/pr-7-g"
+	for _, event := range []struct {
+		guid, head string
+		action     cancel.Action
+	}{
+		{"guid-waiting", "h", cancel.ChecksRequested}, {"guid-early", "h", cancel.ChecksRequested}, {"guid-decided", "h", cancel.ChecksRequested},
+		{"guid-destroyed", "h", cancel.Destroyed}, {"guid-other-head", "h2", cancel.ChecksRequested},
+	} {
+		d := delivery(event.guid)
+		d.HeadRef, d.HeadSHA, d.Action = "refs/heads/"+branch, event.head, event.action
+		record(t, pool, d, at(0))
+		notified()
+	}
+	// As passes whose listings named no asking run leave them: all but guid-early due at 100 s.
+	if _, err := pool.Exec(ctx, `update merge_group_cancel_events set next_due_at = $1 where source_guid <> 'guid-early'`, at(100)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `update merge_group_cancel_events set decided_at = $1, outcome = 'kept' where source_guid = 'guid-decided'`, at(1)); err != nil {
+		t.Fatal(err)
+	}
+	dueAt := func() map[string]time.Time {
+		t.Helper()
+		rows, err := pool.Query(ctx, `select source_guid, next_due_at from merge_group_cancel_events`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		got := map[string]time.Time{}
+		for rows.Next() {
+			var guid string
+			var next time.Time
+			if err := rows.Scan(&guid, &next); err != nil {
+				t.Fatal(err)
+			}
+			got[guid] = next.UTC()
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	hint := cancel.RunHint{Repo: testRepo, Workflow: testWorkflow, HeadBranch: branch, HeadSHA: "h", RunID: 77}
+
+	if inserted, woken, err := cancel.RecordRunHint(ctx, pool, hint, at(10)); err != nil || !inserted || woken != 1 {
+		t.Fatalf("the run's first hint: inserted %t, woke %d, %v; want inserted, waking guid-waiting alone", inserted, woken, err)
+	}
+	if notice := notified(); notice != testRepo {
+		t.Fatalf("the first hint notified %q, want %q", notice, testRepo)
+	}
+	want := map[string]time.Time{"guid-waiting": at(10), "guid-early": at(0), "guid-decided": at(100), "guid-destroyed": at(100), "guid-other-head": at(100)}
+	if got := dueAt(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the events are due at %v once the run's first hint is recorded at 10 s, want %v", got, want)
+	}
+
+	if _, err := pool.Exec(ctx, `update merge_group_cancel_events set next_due_at = $1 where source_guid = 'guid-waiting'`, at(100)); err != nil {
+		t.Fatal(err)
+	}
+	if inserted, woken, err := cancel.RecordRunHint(ctx, pool, hint, at(20)); err != nil || inserted || woken != 0 {
+		t.Fatalf("the run's hint again: inserted %t, woke %d, %v; want neither", inserted, woken, err)
+	}
+	want["guid-waiting"] = at(100)
+	if got := dueAt(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the events are due at %v once the run's hint is recorded again, want %v", got, want)
+	}
+	// A marker of another repository, whose notification comes first unless the repeated hint
+	// notified.
+	marker := delivery("guid-marker")
+	marker.Repo = "acme/gadgets"
+	record(t, pool, marker, at(1_000_000))
+	if notice := notified(); notice != "acme/gadgets" {
+		t.Fatalf("the next notification is %q, want the marker's: the repeated hint notifies nothing", notice)
+	}
+}
+
 // The due events are the open events whose next due time has come, held or not, in the order they
 // fell due; the next due time is the earliest time an open event can be claimed. A pass persists
 // when its event is next due and its reads, and a read the event holds already is kept.
@@ -217,10 +299,11 @@ func TestTheDueEventsAndTheNextDueTime(t *testing.T) {
 	}
 }
 
-// The purge deletes each event received more than 72 hours ago that has no active attempt, and
-// each call row older than that which is not attempting and which no event left standing names.
-// It keeps an event whose call is attempting, one a live claim holds, one received again since,
-// and the old call that event names, and a recent call no event names.
+// The purge deletes each event received more than 72 hours ago that has no active attempt, each
+// call row older than that which is not attempting and which no event left standing names, and
+// each run hint received more than 72 hours ago. It keeps an event whose call is attempting, one a
+// live claim holds, one received again since, the old call that event names, a recent call no
+// event names, and a recent hint.
 func TestPurgeKeepsACallARetainedEventNames(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
@@ -260,10 +343,16 @@ func TestPurgeKeepsACallARetainedEventNames(t *testing.T) {
 		t.Fatalf("claim guid-held: %+v, %t, %v", held, ok, err)
 	}
 	step("guid-active", ago(80*time.Hour), ago(80*time.Hour), 3, 0, "")
+	for run, receivedAt := range map[int64]time.Time{91: ago(73 * time.Hour), 92: ago(71 * time.Hour)} {
+		hint := cancel.RunHint{Repo: testRepo, Workflow: testWorkflow, HeadBranch: "gh-readonly-queue/main/pr-7-a", HeadSHA: "h", RunID: run}
+		if inserted, _, err := cancel.RecordRunHint(ctx, pool, hint, receivedAt); err != nil || !inserted {
+			t.Fatalf("hint run %d: %t, %v", run, inserted, err)
+		}
+	}
 
-	events, purgedCalls, err := cancel.Purge(ctx, pool, now)
-	if err != nil || events != 2 || purgedCalls != 1 {
-		t.Fatalf("the purge deleted %d events and %d calls (%v), want guid-old and guid-recent-call, and run 1", events, purgedCalls, err)
+	events, purgedCalls, hints, err := cancel.Purge(ctx, pool, now)
+	if err != nil || events != 2 || purgedCalls != 1 || hints != 1 {
+		t.Fatalf("the purge deleted %d events, %d calls and %d hints (%v), want guid-old and guid-recent-call, run 1, and run 91's hint", events, purgedCalls, hints, err)
 	}
 	rows, err := pool.Query(ctx, `select source_guid from merge_group_cancel_events order by source_guid`)
 	if err != nil {
@@ -283,7 +372,14 @@ func TestPurgeKeepsACallARetainedEventNames(t *testing.T) {
 	if want := []int64{2, 3, 4}; !slices.Equal(runs, want) {
 		t.Fatalf("the calls the purge kept = %v, want %v: run 2, which guid-reopened names, run 3, attempting, and run 4, recent", runs, want)
 	}
-	if events, purgedCalls, err := cancel.Purge(ctx, pool, now); err != nil || events != 0 || purgedCalls != 0 {
-		t.Fatalf("a second purge deleted %d events and %d calls (%v), want none", events, purgedCalls, err)
+	hinted, err := pool.Query(ctx, `select run_id from merge_group_cancel_run_hints`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := pgx.CollectRows(hinted, pgx.RowTo[int64]); err != nil || !slices.Equal(kept, []int64{92}) {
+		t.Fatalf("the hints the purge kept = %v (%v), want run 92's, received 71 hours ago", kept, err)
+	}
+	if events, purgedCalls, hints, err := cancel.Purge(ctx, pool, now); err != nil || events != 0 || purgedCalls != 0 || hints != 0 {
+		t.Fatalf("a second purge deleted %d events, %d calls and %d hints (%v), want none", events, purgedCalls, hints, err)
 	}
 }

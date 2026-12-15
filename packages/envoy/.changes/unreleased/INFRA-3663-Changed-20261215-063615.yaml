@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The merge-group cancel takes the asking run of a `checks_requested` event from the
+  `workflow_run` deliveries the delivery intake already receives, in place of listing the
+  workflow's runs every 15 seconds until the run appears. The intake records the run that each
+  merge_group run of a listed workflow names as a hint, and wakes an event that already waits.
+  The worker reads each hinted run by its ID and takes it only when GitHub's answer names the
+  entry's workflow file, the `merge_group` event, the group's branch and head, and a creation time
+  within the listing's window. Without a confirmed hint, it lists as before, through the same
+  three-minute bound. The worker logs `found the asking run` with `asking_source` `hint` or
+  `listing` for each asking run, and the request lines name the new `asking_hint` call. Migration
+  `20261215061628` adds `merge_group_cancel_run_hints`. The purge deletes hints older than
+  72 hours.
+time: 2026-12-15T06:36:15Z
+custom:
+  Issue: INFRA-3663

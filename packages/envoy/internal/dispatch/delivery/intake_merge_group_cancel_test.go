@@ -328,4 +328,81 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 			t.Fatalf("the cancel's events once the envelope was acknowledged = %+v, want its one event", rows)
 		}
 	})
+
+	t.Run("a merge group's run of an entry's workflow is one hint, which wakes its waiting event", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		logs := captureIntakeLogs(t)
+		in := &Intake{pool: pool, attributor: NewAttributor(), cancels: cancelTestEntries, heldDurable: heldDurable{tuning: tuningFor(t)}}
+		route := func(envelope *contracts.Envelope) {
+			t.Helper()
+			if handled, err := in.route(ctx, nil, envelope); handled || err != nil {
+				t.Fatalf("route %s = %t, %v; want not handled and no error", envelope.SourceEventID, handled, err)
+			}
+		}
+		group := mergeGroupFields("acme/widgets", "checks_requested", "h1")
+		branch := strings.TrimPrefix(group["head_ref"], "refs/heads/")
+		route(mergeGroupEnvelope(t, "guid-asked", group))
+		// As a pass whose listing named no asking run leaves the event.
+		waiting := time.Now().Add(time.Hour)
+		if _, err := pool.Exec(ctx, `update merge_group_cancel_events set next_due_at = $1`, waiting); err != nil {
+			t.Fatal(err)
+		}
+		runOf := func(id int64, path, event, branch string) map[string]any {
+			return map[string]any{"id": float64(id), "name": "CI", "path": path, "event": event, "head_branch": branch, "head_sha": "h1",
+				"status": "queued", "run_attempt": float64(1)}
+		}
+		const ci = ".github/workflows/ci.yaml"
+		before := time.Now().Truncate(time.Microsecond)
+		route(workflowRunEnvelope(t, "guid-requested", "Acme/Widgets", "requested", runOf(4101, ci, "merge_group", branch)))
+		after := time.Now()
+		if due := cancelEvents(t, ctx, pool)[0].due; due.Before(before) || due.After(after) {
+			t.Fatalf("the waiting event is due at %s once its run's hint was recorded, want at the hint's receipt, between %s and %s", due, before, after)
+		}
+		route(workflowRunEnvelope(t, "guid-in-progress", "acme/widgets", "in_progress", runOf(4101, ci, "merge_group", branch)))
+		route(workflowRunEnvelope(t, "guid-requested", "Acme/Widgets", "requested", runOf(4101, ci, "merge_group", branch)))
+		// Runs that name no asking run of the cancel's: another workflow's, a push's, one off the
+		// merge queue and another repository's.
+		route(workflowRunEnvelope(t, "guid-deploy", "acme/widgets", "requested", runOf(4102, ".github/workflows/deploy.yaml", "merge_group", branch)))
+		route(workflowRunEnvelope(t, "guid-push", "acme/widgets", "requested", runOf(4103, ci, "push", branch)))
+		route(workflowRunEnvelope(t, "guid-main", "acme/widgets", "requested", runOf(4104, ci, "merge_group", "main")))
+		route(workflowRunEnvelope(t, "guid-gadgets", "acme/gadgets", "requested", runOf(4105, ci, "merge_group", branch)))
+
+		var count int
+		var hints string
+		if err := pool.QueryRow(ctx, `select count(*), coalesce(string_agg(repo || ' ' || workflow || ' ' || head_branch || ' ' || head_sha || ' ' || run_id, ','), '')
+			from merge_group_cancel_run_hints`).Scan(&count, &hints); err != nil {
+			t.Fatal(err)
+		}
+		if want := "acme/widgets ci.yaml " + branch + " h1 4101"; count != 1 || hints != want {
+			t.Fatalf("the cancel's run hints = %d: %q, want the one hint %q", count, hints, want)
+		}
+		var recorded []string
+		for _, record := range logs() {
+			if record["msg"] == "dispatch delivery: recorded a merge_group run hint for the merge-group cancel" {
+				recorded = append(recorded, fmt.Sprint(record["delivery_guid"], " ", record["record"], " ", record["events_woken"]))
+			}
+		}
+		if got, want := strings.Join(recorded, ", "), "guid-requested inserted 1, guid-in-progress unchanged 0, guid-requested unchanged 0"; got != want {
+			t.Fatalf("the intake's hint lines = %q, want %q", got, want)
+		}
+	})
+}
+
+// workflowRunEnvelope is the one envelope the listener publishes of a workflow_run webhook of repo
+// whose delivery GUID is guid (contracts.GithubEnvelopes): run is the body's workflow_run, which
+// names no pull request, as a merge group's run does not.
+func workflowRunEnvelope(t *testing.T, guid, repo, action string, run map[string]any) *contracts.Envelope {
+	t.Helper()
+	owner, name, _ := strings.Cut(repo, "/")
+	run["pull_requests"] = []any{}
+	body := map[string]any{"action": action, "workflow_run": run,
+		"repository": map[string]any{"full_name": repo, "name": name, "owner": map[string]any{"login": owner}}}
+	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+		Event: "workflow_run", Delivery: guid, EventID: "event-" + guid, TraceID: "trace-" + guid, Body: body,
+	}, "@legion")
+	if len(envelopes) != 1 {
+		t.Fatalf("the workflow run of %s published %+v, want one envelope", guid, envelopes)
+	}
+	return &envelopes[0]
 }

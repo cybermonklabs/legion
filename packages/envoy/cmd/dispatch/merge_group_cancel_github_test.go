@@ -205,7 +205,7 @@ func (g *groupCancelGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 		}
 	}
-	status, answer := g.answer(req, app, body)
+	status, answer := g.answer(req, app, body, header)
 	g.mu.Lock()
 	g.requests[index].Status = status
 	g.mu.Unlock()
@@ -274,7 +274,7 @@ func (g *groupCancelGitHub) signer(bearer string) *groupCancelApp {
 
 // answer is the status and the JSON body the fake answers req with, app being the App whose JWT
 // it carried.
-func (g *groupCancelGitHub) answer(req groupCancelRequest, app *groupCancelApp, body []byte) (int, any) {
+func (g *groupCancelGitHub) answer(req groupCancelRequest, app *groupCancelApp, body []byte, header http.Header) (int, any) {
 	notFound := map[string]any{"message": "Not Found", "documentation_url": "https://docs.github.com/rest"}
 	switch req.Kind {
 	case "app", "installations", "sweep", "installation", "grant", "mint":
@@ -308,7 +308,7 @@ func (g *groupCancelGitHub) answer(req groupCancelRequest, app *groupCancelApp, 
 		}
 		return g.mint(req, app, body)
 	case "list":
-		return g.list(req)
+		return g.list(req, header)
 	case "run", "cancel":
 		g.mu.Lock()
 		found := slices.IndexFunc(g.runs, func(run groupCancelRun) bool { return run.ID == req.Run })
@@ -390,8 +390,8 @@ func (g *groupCancelGitHub) mint(req groupCancelRequest, app *groupCancelApp, bo
 
 // list answers a run listing as GitHub does: the runs of its event, and its status, branch and head
 // where it names them, created in its window, newest first, a page of its page size, and
-// total_count all of them.
-func (g *groupCancelGitHub) list(req groupCancelRequest) (int, any) {
+// total_count all of them. A non-final page names the next one in Link.
+func (g *groupCancelGitHub) list(req groupCancelRequest, header http.Header) (int, any) {
 	q := req.Query
 	since, until, ok := strings.Cut(q.Get("created"), "..")
 	from, fromErr := time.Parse(time.RFC3339, since)
@@ -418,6 +418,11 @@ func (g *groupCancelGitHub) list(req groupCancelRequest) (int, any) {
 		return cmp.Or(b.Created.Compare(a.Created), cmp.Compare(b.ID, a.ID))
 	})
 	start, end := min((page-1)*perPage, len(matched)), min(page*perPage, len(matched))
+	if end < len(matched) {
+		params := maps.Clone(q)
+		params.Set("page", strconv.Itoa(page+1))
+		header.Set("Link", fmt.Sprintf(`<%s?%s>; rel="next"`, req.Path, params.Encode()))
+	}
 	runs := make([]map[string]any, 0, end-start)
 	for _, run := range matched[start:end] {
 		runs = append(runs, run.shape())

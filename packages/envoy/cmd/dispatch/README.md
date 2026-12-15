@@ -1077,6 +1077,8 @@ An installation without Actions write mints no write token and is sent no force-
 
 The events come from the listener's `merge_group` publications (`notifications.github.<owner>.<repo>.merge_group`), so the App whose webhooks the listener receives needs Merge queues read and the `merge_group` event (Merge window, above).
 The cancel needs the listener build that publishes `reason` on a `destroyed` payload (`docs/site/src/content/docs/dispatch/envoy.md`): a payload without it reads as reason `absent`, which the keep rules judge, so a merged group's event costs the removal's reads where `merged` costs none.
+The hints of the asking runs come from the listener's `workflow_run` publications (`notifications.github.<owner>.<repo>.workflow.<file>.<action>`), which the delivery intake already takes: a merge group's run names no pull request, and the listener relays every run that names none (`contracts.GithubEnvelopes`).
+Without the `workflow_run` event the cancel lists each asking run as it does with no hint.
 
 The intake records each merge group event of a listed repository in `merge_group_cancel_events`, once for each workflow the list names for it, before it acknowledges the envelope (`cancel.RecordEvent`).
 It records only `checks_requested` and `destroyed` of a group whose `head_ref` is a `gh-readonly-queue/` branch, keyed by the envelope's dedupe key and the workflow, so a repeated delivery of one webhook adds no second event; a repeated delivery opens again an event decided `failed` or `handed_off`, and leaves any other as it stands.
@@ -1084,10 +1086,18 @@ A record that fails hands the envelope back 10 seconds on (`headWriteRedeliverAf
 Each force-cancel is a row of `merge_group_cancel_calls`, one a repository and run.
 Migration `20261206044103_merge_group_cancel` creates both tables.
 Migration `20261215035848_merge_group_cancel_asking_run` adds `asking_run_id` and `asking_created_at` to `merge_group_cancel_events`.
-A pass deletes, at most once an hour in each process (`purgeEvery`), each event last received more than 72 hours before (`cancel.Retention`, the span GitHub redelivers a webhook in) that no live claim holds and none of whose force-cancels is still `attempting`, and each call row no longer `attempting` whose last attempt and answer are past the same span and that no remaining event names (`cancel.Purge`).
+
+The intake also records the run of each workflow run envelope of a listed repository whose event is `merge_group` on a `gh-readonly-queue/` branch and whose `path` is the entry's workflow file as a hint in `merge_group_cancel_run_hints` (`cancel.RecordRunHint`), one row a run: each action of the run and each redelivery names the same run, and adds and changes nothing.
+A new hint wakes open `checks_requested` events for the same repository, workflow, branch and head that still need their run.
+It does not wake a worker that has already saved the run.
+Any NATS user granted GitHub's lane can publish a workflow run envelope, so a hint only chooses which run the worker reads by its ID; the decision takes no field of it.
+A hint that cannot be recorded is logged and the envelope acknowledged, since the worker lists the asking run where it has none.
+Migration `20261215061628_merge_group_cancel_run_hints` creates the table.
+
+A pass deletes, at most once an hour in each process (`purgeEvery`), each event last received more than 72 hours before (`cancel.Retention`, the span GitHub redelivers a webhook in) that no live claim holds and none of whose force-cancels is still `attempting`, each call row no longer `attempting` whose last attempt and answer are past the same span and that no remaining event names, and each hint received more than 72 hours before, which no pass reads any more (`cancel.Purge`).
 Only a pass purges, so while the list is unset the rows stay.
 
-The worker (`cancel.Worker`) is a woken loop with no lease: a pass at start, then one on each notification of `dispatch_merge_group_cancel` (`cancel.Channel`, which each record and each release notify) and at each due time a pass persisted, passes at least a second apart.
+The worker (`cancel.Worker`) is a woken loop with no lease: a pass at start, then one on each notification of `dispatch_merge_group_cancel` (`cancel.Channel`, which each record, each hint that wakes an event and each release notify) and at each due time a pass persisted, passes at least a second apart.
 A pass claims one due event at a time under a fresh owner token (`cancel.Claim`), with a claim and a request deadline 60 seconds on, which it renews every 20 seconds beside its work (`defaultClaimSpan`, `defaultRenewEvery`).
 Each later write of the pass names that token, and one whose token another pass has replaced since is refused (`cancel.ErrNotOwner`) and changes nothing.
 Each GitHub request ends by the earlier of the request deadline as last confirmed and the event's deadline, 5 minutes after its receipt (`eventBudget`), and a pass whose renewal another pass refused, or that came after its claim expired, starts no further request.
@@ -1106,10 +1116,17 @@ Each record of an attempt locks the event's row until the record ends, and a cla
 The takeover's mark therefore finds every committed attempt, including one that waited on its run's row.
 A record using the previous owner's token after takeover writes nothing.
 
-A `checks_requested` event finds the group's own run, the asking run, by its branch and head: at receipt, then 15 seconds after the start of each read that did not list it, at most 13 reads through three minutes (`askingEvery`, `askingBound`), after which the event is handed to CI's own act.
-When a pass waits or releases the event, it keeps the asking run's ID and creation time.
+A `checks_requested` event finds the group's own run, the asking run, by its branch and head.
+When a pass waits or releases the event, it saves the asking run's ID and creation time.
 The next worker reuses them instead of listing that run again.
 Reopening a decided event clears these fields along with its snapshots.
+Without a saved run, the worker reads the IDs from matching hints received in the last 72 hours.
+For each ID, `asking_hint` asks GitHub to confirm the workflow path, `merge_group` event, branch, head and creation window.
+Of the runs confirmed it takes the earliest created, as the listing does, and once the listing of the unfinished runs below names an earlier unfinished run of the same branch and head, it takes that run instead.
+Each hint GitHub's answer does not confirm is logged with why, and a hint whose read GitHub answers 404 is one of them; any other failed read fails the pass as every read does.
+With no hint confirmed it lists the runs of the branch and head: at receipt, then 15 seconds after the start of each read that did not list it, at most 13 reads through three minutes (`askingEvery`, `askingBound`), after which the event is handed to CI's own act.
+When the worker discovers a run, it logs the source (`hint` or `listing`) and how many hints it read.
+If it reuses a saved run, it does not count another discovery.
 With it, the pass lists the workflow's unfinished `merge_group` runs and its unfinished `workflow_dispatch` runs on queue branches, one listing for each of the five unfinished statuses, every page of ten runs (`runsPageSize`: a page of a hundred passes the client's 1 MiB answer limit), splitting a creation window whose first page counts more than GitHub's 1,000 results (`resultCap`); reads by ID each run a replacement's title names that the listings leave out; and hands them to `mergegroupcancel.DecideStarted`.
 A `destroyed` event of reason `merged` is kept with no request.
 Any other reads the removed branch alone every 5 seconds while it still names the destroyed head, and keeps the runs once 60 seconds from receipt have passed (`refEvery`, `refBound`); the first read whose branch no longer names that head, with the base read right after it, is the first snapshot, and the second, the branch and its base again, follows 10 seconds after it (`snapshotGap`).
@@ -1138,12 +1155,19 @@ The lines:
 | `dispatch delivery: the merge-group cancel ignores a merge group event of an action or a ref it does not act on` | INFO | `repo`, `action`, `head_ref`, `head_sha`, `delivery_guid` |
 | `dispatch delivery: a merge group event was not recorded for the merge-group cancel; handing the envelope back` | WARN | `subject`, `delivery_guid`, `delivery`, `deliveries_allowed`, `redeliver_after`, `error` |
 | `dispatch delivery: a merge group event could not be recorded for the merge-group cancel in the deliveries allowed; acknowledging the envelope, whose group the cancel does not act on` | ERROR | `subject`, `delivery_guid`, `deliveries`, `error` |
-| `dispatch: merge group cancel request` | INFO | one a GitHub HTTP attempt: `app_id`, `installation`, `auth` (`app_jwt` or `installation_token`), `call` (`token`, `asking_lookup`, `run_list`, `run_read`, `branch_ref`, `base_ref`, `compare` or `force_cancel`), `method`, `template`, `answer`, `rate_resource`, `rate_limit`, `rate_remaining`, `rate_used`, `rate_reset`, each `unknown` where the attempt carried none; never a token, query or body |
+| `dispatch delivery: recorded a merge_group run hint for the merge-group cancel` | INFO | `record` (`inserted` or `unchanged`), `events_woken`, `repo`, `workflow`, `head_branch`, `head_sha`, `run_id`, `action`, `delivery_guid` |
+| `dispatch delivery: a merge_group workflow run names no run ID the merge-group cancel can read` | WARN | `repo`, `workflow`, `run_id`, `delivery_guid` |
+| `dispatch delivery: a merge_group run hint was not recorded for the merge-group cancel; the cancel lists the asking run` | WARN | `repo`, `workflow`, `run_id`, `delivery_guid`, `error` |
+| `dispatch: merge group cancel request` | INFO | one a GitHub HTTP attempt: `app_id`, `installation`, `auth` (`app_jwt` or `installation_token`), `call` (`token`, `asking_hint`, `asking_lookup`, `run_list`, `run_read`, `branch_ref`, `base_ref`, `compare` or `force_cancel`), `method`, `template`, `answer`, `rate_resource`, `rate_limit`, `rate_remaining`, `rate_used`, `rate_reset`, each `unknown` where the attempt carried none; never a token, query or body |
 | `dispatch: merge group cancel token scope` | INFO | once a token: `token_repository`, `permissions`, `expires_at` |
 | `dispatch: merge group cancel decision` | INFO | one a judged run: `run_id`, `run_event`, `run_head_branch`, `run_head_sha`, `run_status`, `run_created_at`, `verdict` (`cancel` or `keep`), `why`, `unknown` |
 | `dispatch: merge group cancel force-cancel` | INFO | `run_id`, `status`, `accepted`, `error` |
 | `dispatch: merge group cancel outcome` | INFO | `outcome` (the four, or `stopped` for a pass that lost its claim), `why`, `answers`, `first_snapshot`, `second_snapshot`, `last_read` (each its `at`, `branch` (`gone`) and `base` (`unknown`), or `none`; a `last_read` is a read of the branch alone, so its `base` is `unknown`), and `asking_run_id` and `asking_run_created_at` once the asking run is found |
 | `dispatch: merge group cancel waits` | INFO | the event waits for its next due time, held under the pass's claim for its worker, or, where the process is stopping, released, due at once: `next_due_at`, `why`, `first_snapshot`, `second_snapshot`, `last_read` |
+| `dispatch: merge group cancel: found the asking run` | INFO | `asking_source` (`hint` or `listing`), `run_id`, `run_created_at`, `hints` (the hints the pass read) |
+| `dispatch: merge group cancel: GitHub's read of a hinted run does not confirm it as the group's; the hint is not used` | WARN | `run_id`, `why` |
+| `dispatch: merge group cancel: an unfinished merge_group run of the group's branch and head created before the hinted one is the asking run` | WARN | `run_id`, `hinted_run_id` |
+| `dispatch: merge group cancel: the run hints could not be read; the asking run is listed` | WARN | `error` |
 | `dispatch: merge group cancel: took the event over from a pass whose claim and request deadline had passed` | INFO | `previous_owner`, `unknown_attempts` |
 | `dispatch: merge group cancel: the earlier force-cancel's result is unknown; the run is read before it is asked again` | WARN | `run_id`, `attempted_at`, `attempt_owner` |
 | `dispatch: merge group cancel: the run's force-cancel is recorded as accepted already; no call is made` | INFO | `run_id`, `status`, `by_delivery_guid` |
@@ -1163,7 +1187,7 @@ The lines:
 | `dispatch: merge group cancel: the claim was lost; the pass makes no further request` | WARN | `error` |
 | `dispatch: merge group cancel: renew the claim` | WARN | `claim_expires_at`, `error` |
 | `dispatch: merge group cancel: another pass attempted the run since; its row stands` | WARN | `run_id`, `status` |
-| `dispatch: merge group cancel: purged the events and calls past their retention` | INFO | a whole pass's: `retention`, `events`, `calls` |
+| `dispatch: merge group cancel: purged the events and calls past their retention` | INFO | a whole pass's: `retention`, `events`, `calls`, `hints` |
 
 A statement that fails logs at ERROR with its `error`, each line's text after `dispatch: merge group cancel: `.
 A whole pass's: `claim a due event`, `leave an event due again waiting` (with `event_id`) and `read when the next event falls due`, each of which sets the next pass 5 seconds on (`storeRetry`), and `purge the events and calls past their retention` (with `retention`).
