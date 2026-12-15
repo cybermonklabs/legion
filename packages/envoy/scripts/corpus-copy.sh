@@ -26,17 +26,59 @@ done
 # psql is given a URL without its password, and the password in PGPASSWORD.
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$(dirname "$0")/lib/pg-url.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/pg-compression.sh
+. "$(dirname "$0")/lib/pg-compression.sh"
 
 # The container's fixed dev password, which the printed DATABASE_URL keeps: it is a literal of
 # this script, and a reader pastes that line to reach the copy.
 readonly admin_url="postgres://postgres:dispatch@127.0.0.1:${port}/postgres?sslmode=disable"
 readonly database_url="postgres://postgres:dispatch@127.0.0.1:${port}/${database}?sslmode=disable"
 
-if [[ "$(docker container inspect --format '{{.State.Running}}' "$container" 2>/dev/null)" == true ]] &&
-  [[ "$(pg_url_run "$admin_url" psql --quiet --tuples-only --no-align -c "select 1 from pg_database where datname = '${database}'" 2>/dev/null)" == 1 ]]; then
-  printf '%s already holds %s; remove it with docker rm -f -v %s to restore a newer dump\n' "$container" "$database" "$container" >&2
-  printf 'DATABASE_URL=%s\n' "$database_url"
-  exit 0
+wait_for_server() {
+  local _
+  for _ in $(seq 1 120); do
+    if pg_url_run "$admin_url" psql --quiet -c 'select 1' >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+if docker container inspect "$container" >/dev/null 2>&1; then
+  running="$(docker container inspect --format '{{.State.Running}}' "$container")"
+  if [ "$running" = true ]; then
+    # A running container's server may still be starting; its setting is read once it answers.
+    wait_for_server || true
+    # psql exits 1 where the server answered the read with an error, which the refusal prints, and
+    # 2 where it could not reach the server or lost it. Its error is kept apart from its answer, so
+    # a warning on a read that succeeds is not taken for the setting.
+    show_error="$(mktemp)"
+    show_status=0
+    compression="$(pg_url_run "$admin_url" psql --quiet --tuples-only --no-align -c 'show pg_textsearch.compress_segments' 2>"$show_error")" || show_status=$?
+    show_message="$(<"$show_error")"
+    rm -f "$show_error"
+    if ((show_status == 1)); then
+      printf '%s on port %s answered show pg_textsearch.compress_segments with an error; retain its data and create another corpus container with DISPATCH_CORPUS_CONTAINER and DISPATCH_CORPUS_PORT: %s\n' "$container" "$port" "$show_message" >&2
+      exit 1
+    fi
+    if ((show_status != 0)); then
+      printf '%s on port %s did not answer show pg_textsearch.compress_segments; start it again or create another corpus container with DISPATCH_CORPUS_CONTAINER and DISPATCH_CORPUS_PORT\n' "$container" "$port" >&2
+      exit 1
+    fi
+    if [ "$compression" != off ]; then
+      printf '%s runs with pg_textsearch.compress_segments %s, not off; retain its data and create another corpus container with DISPATCH_CORPUS_CONTAINER and DISPATCH_CORPUS_PORT\n' "$container" "$compression" >&2
+      exit 1
+    fi
+    if [[ "$(pg_url_run "$admin_url" psql --quiet --tuples-only --no-align -c "select 1 from pg_database where datname = '${database}'" 2>/dev/null)" == 1 ]]; then
+      printf '%s already holds %s; remove it with docker rm -f -v %s to restore a newer dump\n' "$container" "$database" "$container" >&2
+      printf 'DATABASE_URL=%s\n' "$database_url"
+      exit 0
+    fi
+  elif ! pg_container_compression_off "$container"; then
+    printf '%s was created without pg_textsearch.compress_segments=off; retain its data and create another corpus container with DISPATCH_CORPUS_CONTAINER and DISPATCH_CORPUS_PORT\n' "$container" >&2
+    exit 1
+  fi
 fi
 
 # Each dump is named for the UTC second it was taken (dispatch/dispatch_<time>.dump), so the
@@ -55,21 +97,14 @@ aws s3 cp --only-show-errors "s3://${bucket}/dispatch/${newest}" "$dump"
 if ! docker container inspect "$container" >/dev/null 2>&1; then
   # Two CPUs and 2 GiB, as every container on a shared devbox carries limits; the corpus lives on
   # the container's volume, outside that memory.
-  docker run -d --name "$container" --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -p "127.0.0.1:${port}:5432" ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215 -c pg_textsearch.compress_segments=off >/dev/null
+  docker run -d --name "$container" --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -p "127.0.0.1:${port}:5432" ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c pg_textsearch.compress_segments=off >/dev/null
 else
-  if [[ "$(docker container inspect --format '{{json .Config.Cmd}}' "$container")" != *"pg_textsearch.compress_segments=off"* ]]; then
-    printf '%s was created without pg_textsearch.compress_segments=off; retain its data and create another corpus container with DISPATCH_CORPUS_CONTAINER and DISPATCH_CORPUS_PORT\n' "$container" >&2
-    exit 1
-  fi
   docker start "$container" >/dev/null
 fi
-for _ in $(seq 1 120); do
-  if pg_url_run "$admin_url" psql --quiet -c 'select 1' >/dev/null 2>&1; then
-    break
-  fi
-  sleep 1
-done
-pg_url_run "$admin_url" psql --quiet -c 'select 1' >/dev/null
+if ! wait_for_server; then
+  printf '%s on port %s did not answer within 120 seconds\n' "$container" "$port" >&2
+  exit 1
+fi
 
 DISPATCH_ADMIN_URL="$admin_url" bash "$(dirname "$0")/restore-dispatch-dump.sh" "$dump" "$database" >/dev/null
 printf 'restored %s into %s; the downloaded dump is deleted\n' "$newest" "$container" >&2

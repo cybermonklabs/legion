@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -28,19 +27,17 @@ const CIHeadAskAgainAfter = time.Hour
 // CIBackfillCounts counts it as waiting (CIHeadCounts.Waiting).
 const CIHeadLateAfter = time.Hour
 
-// CIHead is one head of the copy, its key in every table of the copy: a repository under its
-// canonical name, lower-cased, and a head SHA as GitHub writes it. CIHeadOf makes one from any
-// name of the repository.
+// CIHead is one head of the copy, its key in every table of the copy: a repository's name,
+// lower-cased, and a head SHA as GitHub writes it. CIHeadOf makes one.
 type CIHead struct {
 	Repo    string
 	HeadSHA string
 }
 
-// CIHeadOf is the copy's key of sha in repo: repo resolved to its canonical name under renames
-// (refs.Renames.Canonical) and lower-cased, and sha as given, so a renamed repository's head has
-// one key whichever of its names repo is. The zero renames resolve no name.
-func CIHeadOf(renames refs.Renames, repo, sha string) CIHead {
-	return CIHead{Repo: strings.ToLower(renames.Canonical(repo)), HeadSHA: sha}
+// CIHeadOf is the copy's key of sha in repo: repo lower-cased, since GitHub compares owner and
+// repository names without case, and sha as given.
+func CIHeadOf(repo, sha string) CIHead {
+	return CIHead{Repo: strings.ToLower(repo), HeadSHA: sha}
 }
 
 // CopiedCheck is one check run of a head as the copy holds it: the contract's run, keyed in its

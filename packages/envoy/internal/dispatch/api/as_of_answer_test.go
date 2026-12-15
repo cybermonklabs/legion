@@ -327,8 +327,9 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 // trees under the cut fails each time and logs a warning; the read stores nothing and logs
 // nothing. A tree is keyed by its text alone, so the present read stores it.
 func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	t.Parallel()
+	logs, logger := serverLog()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{logger: logger})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASTR", "name": "Trees at a cut"}, "alice")
 	issue := asOfIssue(t, handler, map[string]any{"project": "ASTR", "title": "A thread read with its trees"})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "A comment whose **tree** no read stored."}, "alice")
@@ -339,15 +340,16 @@ func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 		t.Fatalf("forget the stored trees: %v", err)
 	}
 
-	logs := captureLogs(t)
+	// The read at the cut's lines are read from here on, as the writes before it stored trees.
+	mark := logs.Len()
 	target := "/api/v1/issues/" + issue.Key + "/comments"
 	answer := treesRequest(t, handler, withAsOf(t, target, cut), true)
 	if _, drawn := valueAt(t, answer, "0.body_tree"); !drawn {
 		t.Fatalf("GET %s as of the cut with Dispatch-Trees draws no tree: %s", target, answer.Body.String())
 	}
 	served.detached.Wait()
-	if strings.Contains(logs.String(), "store display trees failed") {
-		t.Errorf("the read at the cut tried to store its display trees:\n%s", logs.String())
+	if logged := logs.String()[mark:]; strings.Contains(logged, "store display trees failed") {
+		t.Errorf("the read at the cut tried to store its display trees:\n%s", logged)
 	}
 }
 

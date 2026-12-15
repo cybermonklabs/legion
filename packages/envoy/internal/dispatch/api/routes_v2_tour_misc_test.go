@@ -45,6 +45,12 @@ func miscTourSteps() []tourStep {
 			Setup: asAlice(url.Values{"limit": {"5"}}),
 		},
 		{
+			// The tour's recipient session by id and a role no session holds; the tour's listener
+			// lists no session, so the read answers no item.
+			Method: http.MethodGet, Pattern: "/agents/states", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"id": {tourRecipient}, "role": {"tour-role"}}),
+		},
+		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				from, to := window()
@@ -267,6 +273,22 @@ func miscTourSteps() []tourStep {
 			Method: http.MethodPost, Pattern: "/markdown-file-round-trips", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{Body: map[string]any{"file": []byte("1. one\n1. two\n")}, As: alice}
+			},
+		},
+		{
+			// The broker token of an account entry that names no person and no project, one of the
+			// two credentials the route answers, reads a page holding a merged head's repository.
+			Method: http.MethodGet, Pattern: "/covered-repositories", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				seedExec(t, tour.database, "a merged head of the tour", `
+					insert into pull_request_heads (repo, number, head_sha, state)
+					values ('acme/toured', 1, '0123456789abcdef0123456789abcdef01234567', 'merged')
+					on conflict do nothing
+				`)
+				caller := newBrokerCaller(t)
+				token := "a-tour-token-for-a-service-" + uuid.NewString()
+				tour.brokerTokens.Says(token, personlessAccountToken(caller.jkt))
+				return tourRequest{Query: url.Values{"limit": {"5"}}, As: tourCaller{Token: token, Broker: caller}}
 			},
 		},
 	}

@@ -9,7 +9,7 @@ import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { Server, Subprocess } from "bun";
 
-import type { DispatchProcess } from "../harness-processes";
+import { type DispatchProcess, responseAttributionHeader } from "../harness-processes";
 import type { ProxiedRequest, ProxiedSocket } from "../round-robin-proxy";
 import { eventually, rowLimit, runBounded } from "./bounded-subprocess";
 
@@ -31,6 +31,7 @@ const { WebSocket: WsClient } = require("ws") as {
 
 const proxyScript = fileURLToPath(new URL("../round-robin-proxy.ts", import.meta.url));
 const harnessPortsModule = fileURLToPath(new URL("../harness-ports.ts", import.meta.url));
+const harnessProcessesModule = fileURLToPath(new URL("../harness-processes.ts", import.meta.url));
 const runServer = fileURLToPath(new URL("../run-server.sh", import.meta.url));
 // run-server.sh runs the server from packages/envoy, without the trailing slash `pwd` drops.
 const envoyDirectory = fileURLToPath(new URL("../../../envoy", import.meta.url));
@@ -236,14 +237,37 @@ describe("round-robin proxy", () => {
     }
     expect(answers).toEqual(["a", "b", "a", "b"]);
     expect(await proxyRequests()).toEqual([
-      { method: "GET", path: "/who?n=1", upstream: "a" },
-      { method: "GET", path: "/who?n=1", upstream: "b" },
-      { method: "GET", path: "/who?n=1", upstream: "a" },
-      { method: "GET", path: "/who?n=1", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/who?n=1", upstream: "a" },
+      { id: expect.any(String), method: "GET", path: "/who?n=1", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/who?n=1", upstream: "a" },
+      { id: expect.any(String), method: "GET", path: "/who?n=1", upstream: "b" },
     ]);
     for (const seen of [...a.seen, ...b.seen]) {
       expect([seen.host, seen.origin]).toEqual([`127.0.0.1:${proxyPort}`, origin]);
     }
+  });
+
+  test("attributes each response to its answering upstream and one fresh request log entry", async () => {
+    const ids: string[] = [];
+    for (const upstream of ["a", "b", "a"] as const) {
+      const response = await get("/who", { "X-Dispatch-E2E-Process": upstream });
+      expect(await response.text()).toBe(upstream);
+      const attribution = JSON.parse(response.headers.get(responseAttributionHeader) ?? "null");
+      expect(attribution).toEqual({
+        id: expect.any(String),
+        origin: (upstream === "a" ? a : b).server.url.origin,
+        process: upstream,
+      });
+      expect((await proxyRequests()).at(-1)).toEqual({
+        id: attribution.id,
+        method: "GET",
+        path: "/who",
+        upstream,
+      });
+      ids.push(attribution.id);
+    }
+    expect(new Set(ids).size).toBe(ids.length);
+    expect((await get("/_proxy/requests")).headers.get(responseAttributionHeader)).toBeNull();
   });
 
   test("an answer the upstream gzipped reaches the caller whole", async () => {
@@ -367,7 +391,9 @@ describe("round-robin proxy", () => {
     expect((await get("/api/v1/_proxy/requests")).status).toBe(404);
     expect((await Bun.fetch(`${origin}/_proxy/requests`, { method: "DELETE" })).status).toBe(405);
     expect((await get("/_proxy/reset")).status).toBe(405);
-    expect(await proxyRequests()).toEqual([{ method: "GET", path: "/who", upstream: "a" }]);
+    expect(await proxyRequests()).toEqual([
+      { id: expect.any(String), method: "GET", path: "/who", upstream: "a" },
+    ]);
     expect([...a.seen, ...b.seen].map((seen) => seen.path)).toEqual(["/who"]);
 
     // The reset empties both logs and starts both alternations over at A: an unpinned socket took
@@ -473,11 +499,11 @@ describe("round-robin proxy", () => {
       "/unpinned",
     ]);
     expect(await proxyRequests()).toEqual([
-      { method: "GET", path: "/who", upstream: "b" },
-      { method: "GET", path: "/who", upstream: "b" },
-      { method: "GET", path: "/assets/index-1.js", upstream: "b" },
-      { method: "GET", path: "/api/v1/issues", upstream: "b" },
-      { method: "GET", path: "/unpinned", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/who", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/who", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/assets/index-1.js", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/api/v1/issues", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/unpinned", upstream: "b" },
     ]);
   });
 
@@ -505,8 +531,18 @@ describe("round-robin proxy", () => {
     expect([failed.status, await failed.text()]).toEqual([503, "hook on b"]);
     expect(a.seen).toEqual([]);
     expect(await proxyRequests()).toEqual([
-      { method: "POST", path: "/api/v1/live/_test/disconnect", upstream: "b" },
-      { method: "POST", path: "/api/v1/live/_test/disconnect", upstream: "b" },
+      {
+        id: expect.any(String),
+        method: "POST",
+        path: "/api/v1/live/_test/disconnect",
+        upstream: "b",
+      },
+      {
+        id: expect.any(String),
+        method: "POST",
+        path: "/api/v1/live/_test/disconnect",
+        upstream: "b",
+      },
     ]);
   });
 
@@ -640,6 +676,7 @@ describe("DISPATCH_E2E_PROCESSES", () => {
           DISPATCH_E2E_PORT: "8777",
           DISPATCH_E2E_SERVER_BIN: binary,
           DISPATCH_E2E_SERVER_WEB_DIST: "/given/web",
+          DISPATCH_E2E_WEB_DIST: "/tree/web",
           FAKE_BROKER_PORT: "9024",
           FAKE_ENVOY_PORT: "9021",
           FAKE_GITHUB_PORT: "9022",
@@ -651,6 +688,17 @@ describe("DISPATCH_E2E_PROCESSES", () => {
             "DISPATCH_LISTEN_FD=none socket=none DISPATCH_PORT=8777 " +
             "DISPATCH_SERVER_URL=http://127.0.0.1:8777\n"
         );
+
+        // The dist the harness names this server comes first, then this tree's, which a Bazel
+        // browser target names in DISPATCH_E2E_WEB_DIST, then the web/dist a local run builds.
+        const { DISPATCH_E2E_SERVER_WEB_DIST: _given, ...unnamed } = environment;
+        const tree = await run(["bash", runServer], unnamed);
+        expect(tree.code, tree.stderr).toBe(0);
+        expect(tree.stdout).toContain(" DISPATCH_WEB_DIST=/tree/web ");
+        const { DISPATCH_E2E_WEB_DIST: _tree, ...local } = unnamed;
+        const built = await run(["bash", runServer], local);
+        expect(built.code, built.stderr).toBe(0);
+        expect(built.stdout).toContain(" DISPATCH_WEB_DIST=../dispatch/web/dist ");
 
         const missing = await run(["bash", runServer], {
           ...environment,
@@ -681,7 +729,44 @@ describe("DISPATCH_E2E_PROCESSES", () => {
         rmSync(directory, { force: true, recursive: true });
       }
     },
-    rowLimit("short", "short", "short")
+    rowLimit("short", "short", "short", "short", "short")
+  );
+
+  test(
+    "webDistOf names DISPATCH_E2E_WEB_DIST as A's dist, and B's where nothing names B's own",
+    async () => {
+      // A child per environment, which imports the module itself: `binaryB` is read at its load.
+      const dists = async (env: Record<string, string>) => {
+        const { code, stderr, stdout } = await run(
+          [
+            "bun",
+            "-e",
+            `const { webDistOf } = await import(${JSON.stringify(harnessProcessesModule)});` +
+              'console.log(JSON.stringify({ a: webDistOf("a"), b: webDistOf("b") }));',
+          ],
+          { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", ...env }
+        );
+        expect(code, stderr).toBe(0);
+        return JSON.parse(stdout) as { a: string; b: string };
+      };
+      const local = fileURLToPath(new URL("../../web/dist", import.meta.url));
+      expect(await dists({})).toEqual({ a: local, b: local });
+      expect(await dists({ DISPATCH_E2E_WEB_DIST: "" })).toEqual({ a: local, b: local });
+      expect(await dists({ DISPATCH_E2E_WEB_DIST: "/bazel/web_dist" })).toEqual({
+        a: "/bazel/web_dist",
+        b: "/bazel/web_dist",
+      });
+      // A relative path is read from packages/envoy, where the server runs.
+      const fromEnvoy = fileURLToPath(new URL("../../../out/web", import.meta.url));
+      expect(await dists({ DISPATCH_E2E_WEB_DIST: "../out/web" })).toEqual({
+        a: fromEnvoy,
+        b: fromEnvoy,
+      });
+      expect(
+        await dists({ DISPATCH_E2E_WEB_DIST: "/bazel/web_dist", DISPATCH_E2E_WEB_DIST_B: "/b/web" })
+      ).toEqual({ a: "/bazel/web_dist", b: "/b/web" });
+    },
+    rowLimit("short", "short", "short", "short", "short")
   );
 
   test(

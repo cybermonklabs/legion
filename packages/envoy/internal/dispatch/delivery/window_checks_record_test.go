@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -55,13 +54,13 @@ func routeWindowCopyHead(t *testing.T, ctx context.Context, in *Intake, head str
 // windowCopyConsumer is the production revision writer on a held clock. Its write method
 // applies the contract's order and commits the same transaction that the stream handler uses.
 func windowCopyConsumer(pool *store.Pool) *CIRevisions {
-	return NewCIRevisions(nil, pool, refs.Renames{}, nil, clocktest.New(ciTestStart), nil).
+	return NewCIRevisions(nil, pool, nil, clocktest.New(ciTestStart), nil).
 		WithMergeWindow([]string{"acme/widgets"}, mergewindow.ApprovalCheck{})
 }
 
 func writeWindowCopyRevision(t *testing.T, ctx context.Context, consumer *CIRevisions, rev cievidence.Revision) {
 	t.Helper()
-	if _, err := consumer.write(ctx, &natsgo.Msg{}, ciHeadRevisionOf(refs.Renames{}, rev, ciTestStart)); err != nil {
+	if _, err := consumer.write(ctx, &natsgo.Msg{}, ciHeadRevisionOf(rev, ciTestStart)); err != nil {
 		t.Fatalf("the consumer's write of revision %d: %v", rev.Seq, err)
 	}
 }
@@ -106,7 +105,7 @@ func assertWindowCopyRow(t *testing.T, ctx context.Context, pool *store.Pool, he
 	if got := strings.Join(runs, ", "); got != wantRuns {
 		t.Errorf("the stored runs = %q, want %q from intake's copy", got, wantRuns)
 	}
-	failedFromView, passed, running := windowCheckResults(view)
+	failedFromView, passed, running, _ := windowCheckResults(view)
 	if got := fmt.Sprintf("failed=%v passed=%v running=%v", failedFromView, passed, running); got != wantResults {
 		t.Errorf("the stored checks = %s, want %s from intake's copy", got, wantResults)
 	}
@@ -232,7 +231,7 @@ func TestAHeadTheCopyDoesNotHoldMarksTheWindowsChecksUnread(t *testing.T) {
 			seedCIRevision(t, ctx, r.pool, ciTestRevision(ciTestHead(7402), 1,
 				[]cievidence.CheckRun{windowCopyRun(100, cievidence.RunCompleted, cievidence.ConclusionSuccess, 1)}))
 			if enrolled {
-				if err := EnrollCIHeads(ctx, r.pool, []CIHead{CIHeadOf(refs.Renames{}, "acme/widgets", "head-7")}, ciTestStart); err != nil {
+				if err := EnrollCIHeads(ctx, r.pool, []CIHead{CIHeadOf("acme/widgets", "head-7")}, ciTestStart); err != nil {
 					t.Fatal(err)
 				}
 			}

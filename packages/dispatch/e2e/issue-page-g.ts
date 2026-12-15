@@ -14,6 +14,7 @@ import {
   NODE_TYPE_NAMES,
   type NodeType,
 } from "../web/src/features/issue-page/page-words";
+import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../web/src/features/issue-page/tree-focus";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
 import {
   answerAsk,
@@ -70,6 +71,7 @@ const SELECTORS = {
   answerAuthor: "[data-answer-author]",
   answerLine: "[data-node-answer]",
   answerText: "[data-answer-text]",
+  branchMore: "[data-branch-more] button",
   gap: "[data-gap]",
   issuePage: "[data-issue-page]",
   nodeAuthor: "[data-node-author]",
@@ -210,6 +212,34 @@ export async function expectOpeningLanded(page: Page): Promise<void> {
 }
 
 /**
+ * Waits until the view a chord or a press has just opened has taken the focus (`ViewStage`,
+ * `slots/stage.tsx`): onto its tree's tab-stop row, or a failed read's Retry where it draws no
+ * row, or, for the outline, the row its opening lands on (`expectOpeningLanded`). A view takes the
+ * focus once the reads its tree comes from have answered, a frame or several after it mounts, and
+ * while nothing holds the focus it takes it again, so a row that leaves the focus for the page
+ * after opening a view (`focusThePage`) waits for this first. Like `expectOpeningLanded`, it has no
+ * clock of its own: the row's own timeout ends the wait.
+ */
+export async function expectViewTookFocus(page: Page): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          ({ nodeRow, retry, row }) => {
+            const active = document.activeElement;
+            return (
+              active !== null &&
+              (active.matches(row) || active.matches(retry) || active.closest(nodeRow) !== null)
+            );
+          },
+          { nodeRow: SELECTORS.nodeRow, retry: FAILED_READ_RETRY, row: TAB_STOP_ROW }
+        ),
+      { message: "the view took no focus onto its row or its Retry", timeout: 0 }
+    )
+    .toBe(true);
+}
+
+/**
  * Leaves whatever control holds the focus, for the page itself. `body.focus()` does not do it:
  * `body` takes no focus and the control keeps it. The page places a focus of its own a frame
  * after it decides to - the outline's opening (`landOnRow`), a view's take of its row or Retry
@@ -217,7 +247,8 @@ export async function expectOpeningLanded(page: Page): Promise<void> {
  * made before that frame is undone. So the blur waits two frames, for a focus the page has
  * already asked of the next one, and the focus is read two frames after it, failing the row with
  * the element that holds it then. A focus the page has not decided on yet is not one the frames
- * see: after a load, wait for the page's opening first (`expectOpeningLanded`).
+ * see: after a load, wait for the page's opening first (`expectOpeningLanded`), and after a chord
+ * or a press that opens a view, for the view's take (`expectViewTookFocus`).
  */
 export async function focusThePage(page: Page): Promise<void> {
   const holder = await page.evaluate(async () => {
@@ -249,10 +280,13 @@ function cssValue(value: string): string {
   return value;
 }
 
-/** How many presses `unfoldEveryBranch` makes before it gives up: well past the branches the
- *  seed holds, so a tree that draws the control whatever is pressed fails here rather than at
- *  the row's deadline. */
+/** How many branches `unfoldEveryBranch` and `unfoldInPage` open before they give up: well past
+ *  the branches the seed holds, so a tree that draws the control whatever is pressed fails here
+ *  rather than at the row's deadline. */
 const BRANCHES_OPENED_AT_MOST = 200;
+
+/** What both fail with when a branch is still shut after `BRANCHES_OPENED_AT_MOST` openings. */
+const STILL_FOLDED = `the tree still draws a folded branch after ${BRANCHES_OPENED_AT_MOST} openings`;
 
 /**
  * Opens every branch a fold left shut, as a reader does to read past one: these rows were drawn
@@ -267,7 +301,7 @@ const BRANCHES_OPENED_AT_MOST = 200;
 export async function unfoldEveryBranch(page: Page): Promise<void> {
   const controls = nodeRows(page)
     .getByRole("button", { exact: true, name: CONTROL_LABELS.unfold })
-    .or(issuePage(page).locator("[data-branch-more] button"));
+    .or(issuePage(page).locator(SELECTORS.branchMore));
   for (let pressed = 0; pressed < BRANCHES_OPENED_AT_MOST; pressed += 1) {
     const first = controls.first();
     // A caller waits for the tree it opens first - a settled load, or an expect.poll that reads
@@ -278,10 +312,46 @@ export async function unfoldEveryBranch(page: Page): Promise<void> {
     }
     await first.click();
   }
-  expect(
-    await controls.count(),
-    `the tree still draws a folded branch after ${BRANCHES_OPENED_AT_MOST} openings`
-  ).toBe(0);
+  expect(await controls.count(), STILL_FOLDED).toBe(0);
+}
+
+/**
+ * Opens every branch a fold left shut, as `unfoldEveryBranch` does, by a click inside the page on
+ * each control in turn until none is drawn, at most `BRANCHES_OPENED_AT_MOST` times, and leaves
+ * the focus on no row as that helper does. A pointer's press also focuses the row it lands on and
+ * scrolls the control into view, and Playwright's click first waits until the control stands
+ * still and takes the pointer: fifteen of those cost three seconds of the row in
+ * `issue-page-i.e2e.ts` that reads each node under the parent the model stores. A row that reads
+ * where each node is drawn - its level, its id and type, the words that name its other parent,
+ * and its chips - reads nothing a press's focus or scroll changes, so the controls' own click is
+ * all it needs. A row that reads what a press focuses keeps `unfoldEveryBranch`.
+ */
+export async function unfoldInPage(page: Page): Promise<void> {
+  const left = await issuePage(page).evaluate(
+    async (root, { branchMore, label, nodeRow, openings }) => {
+      const controls = `${nodeRow} button[aria-label="${label}"], ${branchMore}`;
+      for (let opened = 0; opened < openings; opened += 1) {
+        const shut = [...root.querySelectorAll<HTMLElement>(controls)].find((control) =>
+          control.checkVisibility()
+        );
+        if (shut === undefined) return 0;
+        shut.click();
+        // The branch the click opens is drawn by the next frame, with any control it holds.
+        const drawn = Promise.withResolvers<void>();
+        requestAnimationFrame(() => drawn.resolve());
+        await drawn.promise;
+      }
+      return root.querySelectorAll(controls).length;
+    },
+    {
+      branchMore: SELECTORS.branchMore,
+      label: CONTROL_LABELS.unfold,
+      nodeRow: SELECTORS.nodeRow,
+      openings: BRANCHES_OPENED_AT_MOST,
+    }
+  );
+  expect(left, STILL_FOLDED).toBe(0);
+  await focusThePage(page);
 }
 
 /** How long `expectSeedDrawn` waits for the seed's rows and the names their chips read. */

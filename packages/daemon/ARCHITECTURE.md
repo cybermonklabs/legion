@@ -38,6 +38,8 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - Supervision: `supervise`, one state machine per role claim; `runtime`, the boundary to what runs an agent, with `runtime/tmux` and `runtime/sandbox`; `stream`, the daemon's end of the worker stream; `shim`, `legion worker-shim`; `shimwire`, the wire between a shim and the daemon; `workspace`, the issue's Jujutsu working copy; `credential`, the short-lived grants a worker's commands redeem; `claim`, the vocabulary of a role claim.
 
+- Execution identity: `paneuser`, the Unix user a tmux deployment's panes run as (`runtime.tmux.pane_user`): that user's account, the deployment whole (`paneuser.Deployment`), the modes and group of the state directory, and the switch through which the daemon acts as that user (`paneuser.Switch`).
+
 - Clients of other components: `dispatch`, the Dispatch client; `notify`, the Envoy listener client; `githubrest`, GitHub's REST API under an installation token; `appauth`, which mints installation tokens for Legion's two GitHub Apps.
 
 - Prompts: `prompts`, which composes the role instructions; `promptrefs`, which reads what the prompts name that Oh My Pi resolves only when a worker runs.
@@ -45,6 +47,14 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 ## Dependency rules
 
 - `internal/claim` is a leaf: it imports no other Legion package, so the runtime, the worker stream, the supervisor and the API can all speak about claims without one of them becoming the root of the rest.
+
+- `internal/paneuser` is a leaf of execution identity: it imports only small helpers (`backoff`, `fault`, `procgroup`, `programbound`, `redact`, `rolefile`, `shimwire`), never `config`, a runtime, `daemon` or `cmd/legion`.
+  `config`, `runtime` and `runtime/tmux`, `runtime/workerbin`, `capabilities`, `ghconfig`, `stream`, `daemon` and `cmd/legion` all import it, so each speaks of the pane user without one of them becoming the root of the rest.
+
+- Under `runtime.tmux.pane_user`, every act the daemon may no longer make in its own process crosses to the pane user through one bounded protocol: `paneuser.Switch` runs `sudo -n -E -H -u <pane user> -- <legion> worker-shim host <op>`, the one command the operator's sudo rule admits, and writes one JSON request on the helper's standard input (`paneuser.Request`: the op, the `PATH` a pane gets, since sudo replaces the one it is given, the deadline, and the op's own body).
+  The helper answers in lines no longer than `paneuser.LineBound`, each op runs under its own bound (`paneuser.Bounds`), and the daemon keeps only a bounded head of the helper's standard error.
+  The request and answer types live in `internal/paneuser/wire.go`; the helper side, `cmd/legion/worker_shim_host.go`, imports them, and the daemon reaches the helper only by executing its own binary, never by importing `cmd/legion`.
+  A deployment with no pane user runs no helper: each act stays in the daemon's process.
 
 - `internal/stateevent` is below every package that writes a state event: the tests of `internal/record` import `internal/store`, so `internal/store` cannot import `internal/record`, and the shape both use is written once in `internal/stateevent`.
 
@@ -141,13 +151,15 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - Every role of an issue, the reviewer included, shares the working copy of the branch its task names (`internal/workspace`, `internal/launcher`).
   The reviewer reads the commits recorded at its launch, `LEGION_REVIEW_HEAD` against `LEGION_REVIEW_BASE`, which the tmux daemon or the pod's role-init fetches into the shared clone's object store where it lacks them (`ensureReviewObjects`, `workspace.PreparePodReviewObjects`).
+  Those are the commits of the issue's own pull request while it is open, else of the pull request and head an architect of the tree assigned the issue's reviewer at the issue's generation and its tree's run, beside the issue's own pull request of then (`record.ReviewAssignment`, `POST /legion/v1/reviews/assign`), else of the issue's own merged or closed pull request, read in one snapshot (`internal/daemon/specs.go`, `recordedReviewPR`).
+  An assigned pull request GitHub answers at another head waits, charged nothing, for the architect's next assignment for at most `firstMessageKeepBound` (3 h 5 min) from the launch, then fails the launch, charged (`readReviewBase`), under the cause `assigned_head_moved` (`supervise.AssignedHeadMoved`, `failLaunch`); the route that records an assignment retries a reviewer of the issue that failed under that cause and no other failed reviewer, and answers once that retry's launch is written, or 503 `DAEMON_STOPPING` where the daemon's stop refused it (`retryFailedReviewer`).
 
 - The shared clone's fetches, the fetch of a review's recorded commits and each repository-cache fill reach GitHub, or `git_base_url` where `legion.yaml` sets it, and the shared clone's `origin` remote names the same place (`workspace.GitOrigin`, `internal/workspace/origin.go`).
   Under a base the shared clone also keeps a `github` remote of the repository on GitHub, since `gh` takes a command's repository from remotes on github.com alone; a removed setting takes away only that remote, its key and its copy.
   A `git_ca_file` bundle reaches git only as `http.<base>/.sslCAInfo`, which git applies to that base's scheme, host, port and path prefix alone: in the clone's own configuration beside a copy in its git directory, in provisioning's git environment, and on the command line of the leak guard's destination read (`internal/leakguard/held.go`).
   The daemon reads the bundle once at boot and hands it to every launch as a launch secret, and under Kubernetes to `workspace-init` and the repository cache through their provisioning Secret (`internal/runtime/sandbox/gitorigin.go`).
   A repository cache's pod is made again, on its Sandbox and volume, when its template names another base or bundle than the configuration (`templateReoriginated`).
-  GitHub's REST and GraphQL APIs stay on GitHub, and the setting is the deployment's defence, not a boundary against a role, which runs as the same user.
+  GitHub's REST and GraphQL APIs stay on GitHub, and the setting is the deployment's defence, not a boundary against a role: the shared clone and its configuration are writable by the user the role runs as (its pod's under Kubernetes, the daemon's own under tmux, the pane user under `runtime.tmux.pane_user`), so a role can rewrite the clone's remotes and reach GitHub itself.
 
 - `internal/workspace` warms the codegraph index when a role starts, under the `.codegraph/legion-warm.lock` lease; roles query the index rather than run an index action.
 
@@ -183,6 +195,10 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   Every session using that App on the owner shares its GitHub hourly budget.
   A task subagent claims no Legion role and inherits its parent's GitHub configuration and App identity.
 
+- The daemon shares repository visibility reads across its project through a launch-authenticated API (`internal/daemon/repository_visibility.go`).
+  Public answers last one hour; private and internal answers last at most two minutes from the GitHub read.
+  The leak guard falls back to its own reads when the daemon is unavailable, and its fresh reads bypass the shared cache.
+
 - Commit attribution is written by the pane's jj overlay and the `legion git` wrapper, not by roles: `Omp-Session:` and `Legion-Role:` (`packages/pi-shared/src/jj-attribution.ts`, `cmd/legion/git_commit.go`).
   The jj overlay also writes `Dispatch:` in the repositories the deployment names.
 
@@ -214,7 +230,7 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 
 - `.dispatch/architecture/daemon-api.md`: the coordinator API and the `legion` CLI.
 
-- `.dispatch/architecture/daemon-identity.md`: identity and credentials.
+- `.dispatch/architecture/daemon-identity.md`: identity and credentials, with `internal/paneuser`, the Unix user panes run as.
 
 - `.dispatch/architecture/daemon-state.md`: the coordinator's state and the issue record.
 

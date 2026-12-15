@@ -1,5 +1,4 @@
 import { type ReactNode, useMemo } from "react";
-
 import { decisionUnsureBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
 import {
@@ -21,6 +20,7 @@ import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { useCardStack } from "./card-stack";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
@@ -28,11 +28,17 @@ import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 /** The margin's renderer of a decision's text (R21): the text whole, by `MarkdownBody`, below
  *  the heading the card draws, so neither a heading of the text nor the plain block that names
  *  it is drawn again (`textBelowHeading`, as the Dashboard's renderer reads it). The passage is a
- *  record of the document the decision is written in (`source`). The card hands its renderer a
- *  new text object on each of its renders - a placement the margin moved, a hover, the card
- *  selected - so the body is made again only when the words, their reading or the name change:
- *  a body made from a reading holds a new copy of it (`tree`), which paints the passage again
- *  and takes a reader's selection of its words off the page. */
+ *  record of the document the decision is written in (`source`), read with the extent the text
+ *  below the heading has (`DecisionText.wholeText`): below a reading, its references are read from
+ *  the decision's whole markdown with the decision's own extent; with none, from its blocks
+ *  joined, read as a piece and spelled as one for the parse that draws it (`pieceMarkdown`),
+ *  since `blocksBelowHeading` drops a whole text's one leading byte order mark before it splits
+ *  and every block is a piece of the text.
+ *  The card hands its renderer a new text object on each of its renders - a placement the margin
+ *  moved, a hover, the card selected - so the body is made again only when the words, their
+ *  reading, their extent or the name change: a body made from a reading holds a new copy of it
+ *  (`tree`), which paints the passage again and takes a reader's selection of its words off the
+ *  page. */
 function MarginDecisionText({
   name,
   source,
@@ -45,10 +51,12 @@ function MarginDecisionText({
   const body = useTextBelowHeading(text, name);
   return (
     <MarkdownBody
+      taskComments={EMPTY_CUT}
       markdown={body.markdown}
       source={source}
       surface="margin-decision-passage"
       tree={body.tree}
+      wholeText={body.wholeText}
     />
   );
 }
@@ -104,18 +112,27 @@ export function DecisionCard({
   );
   // The heading's plain words name the card and word its link (the reading list's
   // `decision-heading-words`); the heading's reading draws it where there is no link.
-  const { reads, tree: headingTree, words: heading } = useDecisionHeadingWords(decision, source);
+  const {
+    reads,
+    taskComments,
+    tree: headingTree,
+    words: heading,
+  } = useDecisionHeadingWords(decision, source);
   const props: DecisionCardProps = {
     authorLine: false,
     decision: shown,
     heading: {
+      // An ask's question is a whole stored text; a decision's name is cut from its words, a
+      // piece of its document.
       node: (
         <MarkdownBody
+          taskComments={taskComments}
           markdown={decisionHeading(decision)}
           source={source}
           surface="margin-decision-passage"
           tree={headingTree}
           variant="inline"
+          wholeText={decision.question !== null}
         />
       ),
       words: heading,

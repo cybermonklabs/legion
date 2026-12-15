@@ -66,6 +66,28 @@ func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
 			}},
 		},
 		{
+			// rank_revisions sits beside read_set, keyed by issue and by project, and read_set keeps
+			// its sequences for a daemon that reads no revision.
+			name:     "decision with rank revisions",
+			starting: []string{"LEGION-1"}, holding: []string{"LEGION-4"},
+			body:  `{"returned":[],"starting":["LEGION-1"],"holding":["LEGION-4"],"waiting":[]}`,
+			reply: `{"project":"LEGION","rank_order":"priority_first","bands":[{"band":"all","returned":[],"starting":["LEGION-1"]}],"first":null,"holders":[{"issue":"LEGION-4","below_first":false}],"read_set":{"issues":{"LEGION-1":12,"LEGION-4":10,"OTHER-5":31},"projects":{"LEGION":7,"OTHER":3}},"rank_revisions":{"issues":{"LEGION-1":2,"LEGION-4":0,"OTHER-5":5},"projects":{"LEGION":1,"OTHER":0}},"hidden_inputs":false,"read_at":"2026-12-01T14:00:00Z"}`,
+			want: DeliveryRankAnswer{Decision: &RankDecision{
+				Project: "LEGION", Setting: "priority_first",
+				Bands:   []RankBand{{Band: "all", Returned: []string{}, Starting: []string{"LEGION-1"}}},
+				Holders: []RankHolder{{Issue: "LEGION-4"}},
+				ReadSet: RankReadSet{
+					Issues:   map[string]int64{"LEGION-1": 12, "LEGION-4": 10, "OTHER-5": 31},
+					Projects: map[string]int64{"LEGION": 7, "OTHER": 3},
+				},
+				Revisions: &RankReadSet{
+					Issues:   map[string]int64{"LEGION-1": 2, "LEGION-4": 0, "OTHER-5": 5},
+					Projects: map[string]int64{"LEGION": 1, "OTHER": 0},
+				},
+				ReadAt: time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC),
+			}},
+		},
+		{
 			name:  "unread",
 			body:  `{"returned":[],"starting":[],"holding":[],"waiting":[]}`,
 			reply: `{"project":"LEGION","unread":{"code":"RANK_BOUND","reason":"A bound stopped the read."},"read_at":"2026-12-01T14:00:00Z"}`,
@@ -515,7 +537,7 @@ func TestTheClientNamesItself(t *testing.T) {
 			if _, err := client.ListIssues(context.Background(), "LEGION", nil); err != nil {
 				t.Fatalf("list issues: %v", err)
 			}
-			if err := client.PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked."); err != nil {
+			if err := client.PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
 				t.Fatalf("post message: %v", err)
 			}
 			want := []string{"GET /api/v1/issues " + tc.want, "POST /api/v1/issues/LEGION-5/messages " + tc.want}
@@ -908,10 +930,13 @@ func TestGatedStepsPublishSendsTheListUnderTheDaemonSession(t *testing.T) {
 	}
 }
 
-func TestPostMessageSendsBodyWithoutAnUnsupportedIdempotencyKey(t *testing.T) {
+func TestPostMessageWithoutAKeySendsTheBody(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-5/messages" {
 			t.Fatalf("request = %s %s, want POST /api/v1/issues/LEGION-5/messages", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get(IdempotencyKeyHeader); got != "" {
+			t.Fatalf("idempotency key = %q, want no header for an unkeyed post", got)
 		}
 		assertBearer(t, r)
 		var body map[string]json.RawMessage
@@ -924,7 +949,7 @@ func TestPostMessageSendsBodyWithoutAnUnsupportedIdempotencyKey(t *testing.T) {
 			t.Fatalf("message body = %q, want Dispatch notice", message)
 		}
 		if _, ok := body["idempotency_key"]; ok {
-			t.Fatalf("message request = %s, want no unsupported idempotency key", mustJSON(t, body))
+			t.Fatalf("message request = %s, want no idempotency_key body field", mustJSON(t, body))
 		}
 		var actor struct {
 			Kind string `json:"kind"`
@@ -940,7 +965,7 @@ func TestPostMessageSendsBodyWithoutAnUnsupportedIdempotencyKey(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if err := New(server.URL, BearerTransport(dispatchToken, nil)).PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked."); err != nil {
+	if err := New(server.URL, BearerTransport(dispatchToken, nil)).PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
 		t.Fatalf("post message: %v", err)
 	}
 }
@@ -1998,7 +2023,7 @@ func clientWrites() []clientWrite {
 		{
 			method: "PostMessage", route: "POST /api/v1/issues/OTHER-7/messages",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PostMessage(ctx, "OTHER-7", "Pull request checks are blocked.")
+				return client.PostMessage(ctx, "OTHER-7", "Pull request checks are blocked.", "")
 			},
 			body: `{"body":"Pull request checks are blocked.","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},

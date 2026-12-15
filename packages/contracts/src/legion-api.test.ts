@@ -78,6 +78,8 @@ import {
   LegionRegisterResponse,
   LegionReleaseRecordsRequest,
   LegionReleaseRecordsResponse,
+  LegionRepositoryVisibilityResponse,
+  LegionReviewAssignRequest,
   LegionRootCloseRequest,
   LegionSessionActivity,
   LegionSignOffRequest,
@@ -250,6 +252,7 @@ const schemas: Record<string, z.ZodType> = {
   // What a session reads at the end of its turn of what its claim owes now (`api.OwedResponse`):
   // the reminder renders the `work` phrase and names no work of its own.
   "owed.json": LegionOwedResponse,
+  "repository-visibility.json": LegionRepositoryVisibilityResponse,
   "register-controller.json": LegionControllerRegisterResponse,
   "controller-notice.json": LegionControllerNoticeResponse,
   "controller-secret.json": LegionControllerSecretResponse,
@@ -280,6 +283,7 @@ const schemas: Record<string, z.ZodType> = {
   "signoff.json": LegionEmptyResponse,
   "root-close.json": LegionEmptyResponse,
   "child-rerun.json": LegionEmptyResponse,
+  "review-assign.json": LegionEmptyResponse,
   // The owner's plan (contract 219): what register_plan took, and stop_task's empty answer.
   "plan-register.json": LegionPlanRegisterResponse,
   "task-stop.json": LegionEmptyResponse,
@@ -1406,6 +1410,7 @@ test("the phase lists are the daemon's, with awaiting_person after admitted and 
     "implementing",
     "testing",
     "reviewing",
+    "step",
     "accepting",
     "retro",
     "merging",
@@ -1423,17 +1428,30 @@ test("the phase lists are the daemon's, with awaiting_person after admitted and 
 });
 
 // A step of a role of the deployment runs as the phase `step`, and the issue names the role that
-// works it, `stepRole`, at `step` and while a hold keeps it out of that step. An issue at `step`
-// may hold no claim of that role yet; a held issue keeps the failed claim of that role as its
-// worker.
+// works it, `stepRole`, at `step` and while a hold keeps it out of that step. An issue whose pod
+// was built before that role names it in `startWaitsForPod` (the deployment-role-steps entry) and
+// holds no claim of it; a held issue keeps the failed claim of that role as its worker.
 test("the state golden carries an issue at step and the role of the deployment that works it", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
   const atStep = state.issues["LEGION-240"];
   expect([atStep?.phase, atStep?.stepRole]).toEqual(["step", "checker"]);
+  expect(atStep?.startWaitsForPod).toEqual([
+    { role: "checker", token: roleToken("legion", "LEGION-240", "checker") },
+  ]);
   expect(Object.keys(atStep?.workers ?? {})).toEqual([]);
   const held = state.issues["LEGION-241"];
   expect([held?.phase, held?.heldFrom, held?.stepRole]).toEqual(["held", "step", "checker"]);
   expect(Object.keys(held?.workers ?? {})).toEqual(["checker"]);
+});
+
+// A move back may go to `step` and name the step it returns to by its place, 1 for the task's first
+// (`api.PhaseBackwardRequest.ReturnTo`), as a failed completion does.
+test("a move back may go to step and name the place it returns to", () => {
+  const move = { grantId: "grant-208", to: "step", reason: "the check failed", returnTo: 2 };
+  expect(LegionPhaseBackwardRequest.safeParse(move).error?.issues ?? []).toEqual([]);
+  const { returnTo: _, ...unnamed } = move;
+  expect(LegionPhaseBackwardRequest.safeParse(unnamed).success).toBeTrue();
+  expect(LegionPhaseBackwardRequest.safeParse({ ...move, returnTo: 0 }).success).toBeFalse();
 });
 
 // The held words are the daemon's `record.HeldReasons`, in its order: dispatch://INFRA-3320 added
@@ -2649,6 +2667,17 @@ test("every request the plugin sends parses and names its required fields", () =
     ],
     ["child", LegionChildRequest, { grantId: "grant-208", issue: "LEGION-209" }],
     [
+      "review assignment",
+      LegionReviewAssignRequest,
+      {
+        grantId: "grant-208",
+        issue: "LEGION-209",
+        repo: "acme/widgets",
+        pullRequest: 42,
+        head: "51de000000000000000000000000000000000042",
+      },
+    ],
+    [
       "register plan",
       LegionPlanRegisterRequest,
       {
@@ -2749,6 +2778,30 @@ test("an escalation rejects empty required fields and a request id that is no UU
     LegionEscalateRequest.safeParse({ ...request, requestId: "escalation-1" }).success
   ).toBeFalse();
   expect(LegionEscalateRequest.safeParse({ ...request, issue: "LEGION-208" }).success).toBeFalse();
+});
+
+// The review-assignment entry: an architect assigns its tree's reviewer one pull request of the
+// issue's repository at a full head. A head that is no full commit ID, no pull request, an empty
+// field and a field the route does not read are each refused.
+test("a review assignment refuses an empty field, a head that is no full commit ID and no pull request", () => {
+  const request = {
+    grantId: "grant-208",
+    issue: "LEGION-209",
+    repo: "acme/widgets",
+    pullRequest: 42,
+    head: "51de000000000000000000000000000000000042",
+  };
+  expect(LegionReviewAssignRequest.safeParse(request).success).toBeTrue();
+  for (const field of ["grantId", "issue", "repo", "head"] as const) {
+    expect(LegionReviewAssignRequest.safeParse({ ...request, [field]: "" }).success).toBeFalse();
+  }
+  for (const head of ["51de0000", "51DE000000000000000000000000000000000042"]) {
+    expect(LegionReviewAssignRequest.safeParse({ ...request, head }).success).toBeFalse();
+  }
+  for (const pullRequest of [0, -1, 4.2]) {
+    expect(LegionReviewAssignRequest.safeParse({ ...request, pullRequest }).success).toBeFalse();
+  }
+  expect(LegionReviewAssignRequest.safeParse({ ...request, reason: "why" }).success).toBeFalse();
 });
 
 // The defect routes (the defect-calls entry): a report names the issue, the defect's text and

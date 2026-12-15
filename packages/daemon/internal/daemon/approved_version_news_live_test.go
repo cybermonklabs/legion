@@ -667,7 +667,7 @@ type versionNewsPrompt struct {
 // protocol negotiation and state probes and keeps every prompt. Between turns it starts work
 // on a prompt separately, so state probes still receive answers while the turn reports activity.
 func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := replyContext(d.t)
 	defer cancel()
 	reader := c.sh.lines
 	for {
@@ -840,7 +840,10 @@ func (c *versionNewsClaimant) startTurn() {
 // waits for the daemon to record the claim out of the turn.
 func (c *versionNewsClaimant) endTurn() {
 	c.r.t.Helper()
-	if err := c.reportActivity(context.Background(), c.r.d); err != nil {
+	replies, cancel := replyContext(c.r.t)
+	err := c.reportActivity(replies, c.r.d)
+	cancel()
+	if err != nil {
 		c.r.fail("%s could not report turn-end activity: %v", c.name(), err)
 	}
 	c.mu.Lock()

@@ -15,14 +15,15 @@
  *  three fakes, a sign-in and a database reset, and R1 holds the lane to 150 of them. The rest
  *  of the lane is the stubbed layer, which pays none of that.
  *
- *  A row with no `@pr` tag is not lost: it runs on the full lane, which `ci.yaml` runs for every
- *  merge group and `.github/workflows/dispatch-browser-nightly.yaml` runs daily, so `main` is
- *  gated exactly as it was. What such a row loses is feedback on the pull request itself.
+ *  Except for the manual-only view-switch timing rows, a row with no `@pr` tag runs on the full
+ *  lane, which `ci.yaml` runs for every merge group and
+ *  `.github/workflows/dispatch-browser-nightly.yaml` runs daily, so `main` is gated exactly as it
+ *  was. What such a full-lane row loses is feedback on the pull request itself.
  */
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
-import { laneArm, laneProjects, laneValue } from "../../web/src/__tests__/reference-lane";
+import { laneArm, laneProjects, laneValue } from "../../web/src/__tests__/shard-lanes";
 import {
   type ListedRow,
   pullRequestLaneProjects,
@@ -71,9 +72,7 @@ test(
     expect(fullProjects.length).toBeGreaterThan(0);
     expect(pullRequestProjects).toEqual([...pullRequestLaneProjects]);
     expect(pullRequestGrep).toBe(`--grep=${tagged("pr").source}`);
-    expect(laneValue(pullRequestArm, "lane_files")).toBe("");
     expect(laneValue(fullArm, "lane_grep")).toBe("");
-    expect(laneValue(fullArm, "lane_files")).toBe("");
     const subset = rowsOfListing(await lane);
     const full = new Set(rowsOfListing(await fullSelection).map(rowKey));
     expect(subset.length).toBeGreaterThan(0);

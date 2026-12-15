@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -180,8 +181,8 @@ func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 		{"no tree", "tree is required", func(r *SpawnRequest) { r.Tree = "" }},
 		{"an issue that is not a key", `issue "legion-208" is not an issue key`, func(r *SpawnRequest) { r.Issue = "legion-208" }},
 		{"a tree that is not a key", `tree "208" is not an issue key`, func(r *SpawnRequest) { r.Tree = "208" }},
-		{"a role no agent holds", `role "controller" is not one of architect, planner, implementer, tester, reviewer, merger`, func(r *SpawnRequest) { r.Role = "controller" }},
-		{"a role no setting defines", `role "checker" is not one of architect, planner, implementer, tester, reviewer, merger`, func(r *SpawnRequest) { r.Role = "checker" }},
+		{"a role no agent holds", `role "controller" is not one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment`, func(r *SpawnRequest) { r.Role = "controller" }},
+		{"a role no setting defines", `role "checker" is not a spawnable role; deployment-defined roles: none`, func(r *SpawnRequest) { r.Role = "checker" }},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			body := spawnBody()
@@ -192,6 +193,58 @@ func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 	}
 	if calls := h.runtime.Calls(); len(calls) != 0 {
 		t.Fatalf("a refused spawn reached the runtime: %v", h.runtime.Methods())
+	}
+}
+
+// The route takes a name of the role grammar, and a launch of one that is neither Legion's nor a
+// role the deployment defines fails at each attempt after its claim row is written, so a mistyped
+// role is a 400 that names the roles the deployment has, and writes no claim and launches nothing.
+// "acceptance" is a role of a step in the deployment's table (plan.BuiltinRoles) and no claim's.
+// The controls are a role the deployment defines, which launches, and one of Legion's six, which
+// launches in a deployment that defines no role of its own.
+func TestSpawnRefusesARoleTheDeploymentDoesNotDefine(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		deployment plan.Deployment
+		role       claim.Role
+		refusal    string
+	}{
+		{"a mistyped role of a deployment that defines the checker", checkerDeployment(), "chekcer",
+			`role "chekcer" is not a spawnable role; deployment-defined roles: checker`},
+		{"a role of a step that is no claim's", checkerDeployment(), "acceptance",
+			`role "acceptance" is not a spawnable role; deployment-defined roles: checker`},
+		{"the checker of a deployment that defines none", plan.Deployment{}, "checker",
+			`role "checker" is not a spawnable role; deployment-defined roles: none`},
+		{"the control: the checker of a deployment that defines it", checkerDeployment(), "checker", ""},
+		{"the control: Legion's tester", plan.Deployment{}, claim.RoleTester, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarnessIn(t, true, tc.deployment)
+			body := spawnBody()
+			body.Role = tc.role
+			noDraw := func(context.Context, pgx.Tx) error { return nil }
+			if _, err := h.store.OpenOperatorTreeLifecycle(t.Context(), testProject, body.Tree, noDraw); err != nil {
+				t.Fatalf("open the tree for the worker: %v", err)
+			}
+			recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", body)
+			if tc.refusal == "" {
+				if recorder.Code != http.StatusCreated {
+					t.Fatalf("spawn of %s = %d, want 201; body %s", tc.role, recorder.Code, recorder.Body)
+				}
+				return
+			}
+			wantRefusal(t, recorder, http.StatusBadRequest, tc.refusal)
+			token, err := claim.NewToken(testProject, body.Issue, tc.role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, found := h.supervisor.Machine(token); found {
+				t.Fatalf("a refused spawn wrote the claim %s", token)
+			}
+			if calls := h.runtime.Calls(); len(calls) != 0 {
+				t.Fatalf("a refused spawn reached the runtime: %v", h.runtime.Methods())
+			}
+		})
 	}
 }
 
@@ -1100,6 +1153,61 @@ func TestOperatorCloseSurfacesAFailedReleaseAndItsRetryResumesIt(t *testing.T) {
 	}
 	if started, confirmed := h.treeCleanup("LEGION-208"); !started || !confirmed {
 		t.Fatalf("after the retried close: cleanup started %t, confirmed %t; want it confirmed", started, confirmed)
+	}
+}
+
+// cleanupWaiter is a handler that waits for a tree's cleanup (intake.CleanupWaiter), as admission
+// does: it counts each time it is told one confirmed, and applies no fact.
+type cleanupWaiter struct{ told int }
+
+func (*cleanupWaiter) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
+	return intake.Result{}, nil
+}
+
+func (w *cleanupWaiter) TreeCleanupConfirmed() { w.told++ }
+
+// The operator's close confirms its tree's cleanup outside any fact, so no fact's pass rule owes
+// the admission pass that admits a workflow root passed over for that cleanup
+// (record.PassedTreeCleanup). The close tells the handlers instead (intake.TellCleanupConfirmed),
+// once for the close that confirms and never for one that does not: not for a release that
+// failed, and not for a close asked again after the cleanup confirmed.
+func TestTheOperatorsCloseTellsTheHandlersWhenItConfirmsTheTreesCleanup(t *testing.T) {
+	waiter := &cleanupWaiter{}
+	h := newHarness(t)
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
+		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Handlers: []intake.Handler{waiter},
+	}).Handler
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
+		t.Fatalf("spawn = %d, want 201; body %s", recorder.Code, recorder.Body)
+	}
+	route := "/legion/v1/operator/claims/" + string(architectToken) + "/close"
+
+	h.runtime.FailCleanupTree(errors.New("foreground Sandbox delete conflicted"))
+	if recorder := h.operator(http.MethodPost, route, nil); recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("close after a failed release = %d, want 500; body %s", recorder.Code, recorder.Body)
+	}
+	if waiter.told != 0 {
+		t.Fatalf("a close whose release failed told the handlers %d times, want none: the cleanup did not confirm", waiter.told)
+	}
+
+	h.runtime.FailCleanupTree(nil)
+	if recorder := h.operator(http.MethodPost, route, nil); recorder.Code != http.StatusOK {
+		t.Fatalf("retried close = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if started, confirmed := h.treeCleanup("LEGION-208"); !started || !confirmed {
+		t.Fatalf("after the retried close: cleanup started %t, confirmed %t; want it confirmed", started, confirmed)
+	}
+	if waiter.told != 1 {
+		t.Fatalf("the close that confirmed the cleanup told the handlers %d times, want once: a root waiting for it waits for the next tick or sweep", waiter.told)
+	}
+
+	if recorder := h.operator(http.MethodPost, route, nil); recorder.Code != http.StatusOK {
+		t.Fatalf("close after the confirmed cleanup = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if waiter.told != 1 {
+		t.Fatalf("a close after the confirmed cleanup told the handlers again (%d times in all), want once: it confirmed nothing", waiter.told)
 	}
 }
 

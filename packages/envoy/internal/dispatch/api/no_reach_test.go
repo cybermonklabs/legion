@@ -695,6 +695,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/issues/{key}/subscribers":                               "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/artifacts/{id}/subscribers":                             "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/agents":                                                 "an Envoy listener (ENVOY_URL)",
+	"GET /api/v1/agents/states":                                          "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/issues/{key}/handoffs/{phase}/latest":                   "a handoff",
 	"GET /api/v1/handoffs/{id}":                                          "a handoff",
 	"GET /api/v1/going/requests/{id}/stream":                             "a going request's answer run",
@@ -707,6 +708,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/signins":                                                "the agent-secrets broker",
 	"GET /api/v1/projects/{key}/results":                                 "a stored result of a spec check, which a CI run's results token or Dispatch's read of a CI-results run writes, and the commit it is read by (?commit=)",
 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail":                 "a repository the merge window serves (DISPATCH_MERGE_WINDOW_REPOS)",
+	"GET /api/v1/covered-repositories":                                   "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
 
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "a GitHub App private key",
 	"GET /api/v2/delivery/timeline":                            "delivery settings",
@@ -716,15 +718,19 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/issues/{key}/subscribers":                     "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/artifacts/{id}/subscribers":                   "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/agents":                                       "an Envoy listener (ENVOY_URL)",
+	"GET /api/v2/agents/states":                                "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/agents/{session_id}/stream/history":           "a live session that answers its cursor through the agent stream relay (NATS)",
 	"GET /api/v2/handoffs/{id}":                                "a handoff",
 	"GET /api/v2/going-requests/{id}/stream":                   "a going request's answer run",
 	"GET /api/v2/broadcasts/{id}":                              "a broadcast",
 	"GET /api/v2/credential-grants":                            "the agent-secrets broker",
+	"GET /api/v2/merge-bot/groups":                             "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the recorded-group read",
+	"GET /api/v2/merge-bot/shadow":                             "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the records or GitHub reads",
 	"GET /api/v2/credential-requests":                          "the agent-secrets broker",
 	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
 	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
 	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
+	"GET /api/v2/covered-repositories":                         "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
 
 	// Served at both versions by one row each.
 	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
@@ -758,6 +764,8 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		// The session that opened the seeded ask (createIssueAsk writes it as sessionActor): its
 		// ask.opened event and its follow of the ask are records knownSessionsStatement counts.
 		"GET /api/v1/agents/known": url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
+		// The same session, so the states read gets past its query to the listener it needs.
+		"GET /api/v1/agents/states": url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		// A handoff id no seed writes: the read still reads the issue and its handoffs, and
 		// answers the id null.
 		"GET /api/v1/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
@@ -769,8 +777,10 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/lenses":            url.Values{"on": {spec}}.Encode(),
 		"GET /api/v2/nodes":             url.Values{"person": {"alice"}}.Encode(),
 		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
+		"GET /api/v2/agents/states":     url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
 		"GET /api/v2/search-records":    searchedWindow,
+		"GET /api/v2/events/pages":      url.Values{"issue": {owned.issue}}.Encode(),
 		"GET /api/v2/repositories/{owner}/{repo}/forward-merge": url.Values{
 			"base": {"main"},
 			"from": {"1111111111111111111111111111111111111111"},
@@ -1472,12 +1482,20 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // readRelations are the tables each of the two reads touches, which is its plan as this test
 // holds it: a read that gained a join, lost an index or started reading the store would name a
 // different set. They are pinned rather than derived, because a derivation from the same
-// statement would move with it. One table is not the fork point's: artifact_retirements, which the
-// block read's read of its document (docs.ArtifactColumns) probes by its primary key, the
-// retirement read of this child (migration 20261117002045_artifact_retirements).
+// statement would move with it.
+//
+// Three relations are not the fork point's, and two of them are artifact_deletions, the deleted
+// mark of a document (migration 20261210055750_artifact_deletions). In the comment read, where a
+// room holds the document, the read of its anchor block reads the stored head and the document's
+// count of deletes, its row's delete_count, in one statement
+// (docs.Service.readStoredHeadAndDeletes), so that a room that outlived a delete is absent and
+// the stored document is what the anchor is read from. In the block read, the read of its
+// document (docs.ArtifactColumns) joins that row for the mark (docs.ArtifactDeletionJoin).
+// The third is artifact_retirements, which the block read's read of its document probes by its
+// primary key, the retirement read of this child (migration 20261117002045_artifact_retirements).
 var readRelations = map[string][]string{
-	"GET /api/v1/comments/{id}":         {"comment_deliveries", "comment_mentions", "comments", "doc_updates"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
+	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged

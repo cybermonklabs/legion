@@ -83,6 +83,7 @@ go_test(
         "fallback_fence_test.go",
         "held_copies_test.go",
         "held_role_lane_bound_test.go",
+        "issue_subject_test.go",
         "late_mention_delivery_test.go",
         "lease_expiry_pass_test.go",
         "lease_keep_handover_test.go",
@@ -156,7 +157,10 @@ go_test(
     embed = [":outbox"],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    tags = [
+        "external",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -182,6 +186,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/roles",
@@ -191,6 +196,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -215,5 +221,6 @@ go_test_part(
     tags = [
         "exclusive",
         "external",
+        "requires-network",
     ],
 )

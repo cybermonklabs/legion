@@ -331,7 +331,7 @@ type DispatchPost struct {
 // request presents one; the key-taken answer, for a request that names ReadsKeyTaken
 // (ReadsHeader); and the envelope the listener built for this request, for any other, which no
 // stored message carries. A copy that names no session is whole only for its own request (the
-// same event_id). A verdict that names this request's own copy, which a resend after a closed
+// same event_id). A verdict that names this request's own copy, which a resend after a lost
 // connection can, answers that copy with no Duplicate. A copy that cannot be read is the 503 with
 // Retry-After: 1 that the listener writes under its storedCopyUnreadablePrefix, never an envelope
 // the stream does not hold.
@@ -342,7 +342,7 @@ type DispatchPost struct {
 // minted once for its message, which @legion/envoy-client mints for every send that names none,
 // so a repeat of either gets it. The listener's sender limit reads the same verdict and charges
 // such a repeat nothing (its senderCharge.published), unless the verdict answers the bus's resend
-// after a closed connection (bus.StoredAck.Resent). A send handed to a stopped Legion agent's
+// after a lost connection (bus.StoredAck.Resent). A send handed to a stopped Legion agent's
 // daemon (the listener's handOffToLegion) answers the verdict of that hand-off's publish instead,
 // whose MsgId comes from the envelope's dedupe key whatever that key names, so a repeat under one
 // idempotency key gets it whoever minted the key. Its envelope then comes from the hand-off the
@@ -928,8 +928,9 @@ type LegionAgentEntry struct {
 	LegionProject string `json:"legion_project"`
 	// Issue is the Dispatch issue key the session works, upper case.
 	Issue string `json:"issue"`
-	// Role is one of the six workflow roles (legionclaim.Roles) or a role the deployment defines
-	// in its settings: a name of the role grammar ^[a-z][a-z0-9-]{0,31}$ but controller.
+	// Role is one of the six workflow roles (legionclaim.Roles), a role the deployment defines in
+	// its settings or a role the issue's plan defines: a name of the role grammar
+	// ^[a-z][a-z0-9-]{0,31}$ but controller.
 	Role string `json:"role"`
 	// RoleToken is legion-<legion_project>-<issue lower-cased>-<role>, byte for byte what
 	// claim.NewToken and roleToken build.
@@ -1063,17 +1064,20 @@ const (
 	HealthDegraded = "degraded"
 	// HealthUnhealthy (503): a fault the pod does not repair by serving, named in Error.
 	HealthUnhealthy = "unhealthy"
+	// HealthWaiting (503): the pod awaits one or more copied buckets, named in MissingBuckets.
+	HealthWaiting = "waiting"
 )
 
 // Health is the body of every GET /healthz answer. Every answer carries Google and OIDC, which
 // report and never decide its status. A starting answer carries Status beside them alone; an
 // answer about one failed dependency carries Status and Error beside them, and only the fields
-// that name that dependency further (Bucket and Key, or ConsumerNames and ConsumerNamesUnknown);
-// a not_ready answer carries Status, Error, Bucket, ConsumerNames, Reason and, where they apply,
-// Key and Cutover; every other answer
-// carries the fields below that apply to it. The fields are declared in the alphabetical order of
-// their JSON names; a new field keeps that order. A group of fields some answers carry at their
-// zero values is an embedded pointer, set on every answer that carries the group.
+// that name that dependency further (Bucket and Key, ConsumerNames and ConsumerNamesUnknown, or
+// MissingBuckets); a waiting answer carries Status, Error and MissingBuckets; a not_ready answer
+// carries Status, Error, Bucket, ConsumerNames, Reason and, where they apply, Key and Cutover;
+// every other answer carries the fields below that apply to it. The fields are declared in the
+// alphabetical order of their JSON names; a new field keeps that order. A group of fields some
+// answers carry at their zero values is an embedded pointer, set on every answer that carries the
+// group.
 type Health struct {
 	// Bucket names the selection bucket on a not_ready start answer or a stalled cutover marker
 	// read.
@@ -1089,8 +1093,8 @@ type Health struct {
 	// Cutover is the selection sentinel's cutover marker on a not_ready start answer whose cutover
 	// is not done, including an empty string when the sentinel carries no cutover marker yet.
 	Cutover *string `json:"cutover,omitempty"`
-	// Error names what made the answer degraded, unhealthy or not_ready, each report a degraded
-	// answer carries after the one before it.
+	// Error names what made the answer waiting, degraded, unhealthy or not_ready; a degraded answer
+	// carries each report after the one before it.
 	Error string `json:"error,omitempty"`
 	// Google is whether the listener has read the discovery document of Google's issuer, which its
 	// Google identity tokens are checked against: false until it has, when it answers each of them
@@ -1099,6 +1103,9 @@ type Health struct {
 	// Key names the selection bucket's sentinel key on a not_ready start answer or a stalled
 	// cutover marker read.
 	Key string `json:"key,omitempty"`
+	// MissingBuckets lists the copied KV buckets the listener found missing. A required bucket
+	// holds a start; a running listener reports missing buckets while it continues to serve.
+	MissingBuckets []string `json:"missing_buckets,omitempty"`
 	// DurableLag is the durable consumer's lag, on the healthy answer and every degraded one that
 	// keeps its fields.
 	*DurableLag
@@ -1134,7 +1141,7 @@ type SessionCache struct {
 	SessionGoneHorizon string `json:"session_gone_horizon"`
 	// SessionMaxAge is the maximum age the session bucket carries, which the registry reads back
 	// after it writes the deployment's own: with the setting unset it is the age the bucket
-	// already had, or session.BucketMaxAge for a bucket this listener created.
+	// already had.
 	SessionMaxAge string `json:"session_max_age"`
 	// SessionWatchError is the session watcher's error, empty while it watches.
 	SessionWatchError string `json:"session_watch_error"`

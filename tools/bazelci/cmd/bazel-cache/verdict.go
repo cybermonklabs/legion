@@ -155,6 +155,12 @@ type nativeConfigurationEvidence struct {
 	tests     map[bep.ResultID]bool
 }
 
+// isTestConfigured says a TargetConfigured event names a test rule: test_size is Bazel's
+// marker, and rule kinds keep a test with a missing test_size from reading as build-only.
+func isTestConfigured(c *bep.Configured) bool {
+	return c.TestSize != "" || strings.HasSuffix(c.TargetKind, "_test rule")
+}
+
 // nativeVerdicts consumes the existing BEP structures, not analyze's artifact-pair/cache
 // policy. Like analyze, it never retries a failed attempt to green. Unlike that strict cache
 // reader, it can retain a proven failure in a validated prefix and mark the rest incomplete.
@@ -201,9 +207,7 @@ func nativeVerdicts(s *bep.Stream, readErr error, requested []string, command st
 		c := &s.Configured[i]
 		if t := targets[c.Label]; t != nil && c.Aspect == "" {
 			t.kindKnown = t.kindKnown || c.TargetKind != ""
-			// test_size is Bazel's test marker. Rule kinds also keep a test with a missing
-			// test_size from being mistaken for a build-only target.
-			t.test = t.test || c.TestSize != "" || strings.HasSuffix(c.TargetKind, "_test rule")
+			t.test = t.test || isTestConfigured(c)
 		}
 	}
 	for _, id := range s.AnnouncedTargets {

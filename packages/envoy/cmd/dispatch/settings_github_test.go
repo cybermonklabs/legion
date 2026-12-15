@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -113,9 +114,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("not an integer: err = %v, want a refusal naming DISPATCH_APP_ID", err)
 		}
 	},
-	// Neither App id is read for anything: each reaches only the start's notice that it is set.
-	"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) { requireUnreadSettingNoted(t, "DISPATCH_REVIEWER_APP_ID") },
-	"DISPATCH_VERDICT_APP_ID":  func(t *testing.T) { requireUnreadSettingNoted(t, "DISPATCH_VERDICT_APP_ID") },
+	// Neither App id is read for anything: each is a retired setting, which the boot warns of where
+	// it is set, whatever its value (warnRetiredSettings).
+	"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) { requireRetiredAppIDWarned(t, "DISPATCH_REVIEWER_APP_ID") },
+	"DISPATCH_VERDICT_APP_ID":  func(t *testing.T) { requireRetiredAppIDWarned(t, "DISPATCH_VERDICT_APP_ID") },
 	"DISPATCH_APP_SLUG": func(t *testing.T) {
 		app, _, err := loadAppCredentials(envGetter(map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_SLUG": "table-slug"}), t.TempDir())
 		if err != nil || app.Slug != "table-slug" {
@@ -210,25 +212,24 @@ func loadApp(t *testing.T, values map[string]string) (string, string, error) {
 	return app.ClientID, source.String(), nil
 }
 
-// requireUnreadSettingNoted holds name, which the server no longer reads, to the start's notice of
-// it (noteUnreadSettings): set, whatever its value, the boot config resolves and the notice is one
-// WARN line naming it and saying it is no longer read; unset, the notice logs nothing.
-// TestABootThatSetsARetiredAppIDStartsAndLogsIt starts a server that sets both App ids.
-func requireUnreadSettingNoted(t *testing.T, name string) {
+// requireRetiredAppIDWarned holds name, an App id the server no longer reads, to the boot's warning
+// of a retired setting: set, whatever its value, the boot config resolves and logs one WARN line
+// naming it; unset, it logs nothing. TestABootThatSetsARetiredAppIDStartsAndLogsIt starts a server
+// that sets both App ids.
+func requireRetiredAppIDWarned(t *testing.T, name string) {
 	t.Helper()
-	noted := func(values map[string]string) string {
-		resolveWith(t, values)
-		var logged strings.Builder
-		noteUnreadSettings(bootEnvironment(values), slog.New(slog.NewTextHandler(&logged, nil)))
-		return logged.String()
+	log := &logtest.Recorder{}
+	logtest.SetDefault(t, log)
+	resolveWith(t, nil)
+	if got := log.Records(); len(got) != 0 {
+		t.Fatalf("%s unset: the boot logged %v, want nothing", name, got)
 	}
+	want := name + " is no longer read by Dispatch: " + retiredAppID
 	for _, value := range []string{"5341243", "not an App id"} {
-		lines := noted(map[string]string{name: value})
-		if strings.Count(lines, "\n") != 1 || !strings.Contains(lines, "level=WARN") || !strings.Contains(lines, "setting="+name) || !strings.Contains(lines, "no longer read") {
-			t.Errorf("%s=%q: the notice logged %q, want one WARN line naming it and saying it is no longer read", name, value, lines)
+		before := len(log.Records())
+		resolveWith(t, map[string]string{name: value})
+		if got := log.Records()[before:]; len(got) != 1 || got[0].Level != slog.LevelWarn || got[0].Message != want {
+			t.Errorf("%s=%q: the boot logged %v, want one warning: %s", name, value, got, want)
 		}
-	}
-	if lines := noted(nil); lines != "" {
-		t.Errorf("%s unset: the notice logged %q, want nothing", name, lines)
 	}
 }

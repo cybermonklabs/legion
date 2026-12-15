@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -92,7 +91,7 @@ func TestAnUnreadableStoredWindowRowRollsBackItsArrival(t *testing.T) {
 					HeadSHA: head.SHA, State: "open"}); err != nil {
 					t.Fatal(err)
 				}
-				_, err := windowCopyConsumer(pool).Apply(ctx, ciHeadRevisionOf(refs.Renames{}, rev, ciTestStart))
+				_, err := windowCopyConsumer(pool).Apply(ctx, ciHeadRevisionOf(rev, ciTestStart))
 				if err == nil || !strings.Contains(err.Error(), "decode the window checks") {
 					t.Fatalf("the failed revision arrival answered %v, want the decode error", err)
 				}

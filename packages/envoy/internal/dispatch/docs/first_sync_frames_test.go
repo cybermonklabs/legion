@@ -183,7 +183,7 @@ func TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap(t *testing.T) 
 
 	peers := make([]*docstest.Peer, 4)
 	for number := range peers {
-		peers[number] = connectPeer(t, server.URL, artifactID, "alice")
+		peers[number] = connectWriter(t, server.URL, artifactID, "alice")
 	}
 	waitForTheRoomAndItsPeersToAgree(t, service, artifactID, peers)
 	for round := range 3 {
@@ -415,7 +415,7 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 	}
 	answers := make([]func() time.Duration, len(rungs))
 	for i, rung := range rungs {
-		injector := connectPeer(t, server.URL, rung.room, "alice")
+		injector := connectWriter(t, server.URL, rung.room, "alice")
 		if err := injector.Write(ygsync.EncodeUpdate(chainedClientsUpdate(t, rung.clients))); err != nil {
 			t.Fatalf("send the room its %d chained clients: %v", rung.clients, err)
 		}
@@ -423,6 +423,11 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 			room := service.srv.GetDoc(rung.room)
 			return room != nil && len(room.StateVector()) > rung.clients
 		})
+		// The room's state vector holds the chain before its update observer has counted it for
+		// the store (ygo fires observers once the commit has released the document). Delivering
+		// the room's update log counts every update committed by now, and asks the room for no
+		// answer, whose cut is what this row times.
+		service.observeRoomDoc(rung.room, service.srv.GetDoc(rung.room))
 		waitFor(t, answerDeadline, "the room to have stored what the chain wrote", func() bool {
 			return !service.hasPendingUpdates(rung.room) && !service.hasDurableAppend(rung.room)
 		})

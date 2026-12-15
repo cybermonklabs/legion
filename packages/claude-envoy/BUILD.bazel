@@ -118,8 +118,8 @@ _ALONE = [
 # and expects open-asks-hook.test.ts among them. Both targets reserve all four CPUs (cpu:4), so
 # Bazel cannot run their tests beside each other on the job's four-CPU runner.
 # tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root: the
-# store is inside the copy (store_in_copy), as in bun_test_build_inputs below. Its hard links and
-# the runner's Docker daemon are outside the sandbox's mounts, so the target runs outside it.
+# store is inside the copy (store_in_copy), as in bun_test_build_inputs below. The runner's Docker
+# daemon is outside the sandbox's mounts, so the target runs outside it.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -177,8 +177,8 @@ bun_test(
 # git in a scratch repository, run by the path @legion/test-fixtures/version-control-tools gives
 # (packages/test-fixtures' sources are data). The test
 # refuses a read outside the repository's root, and the packages the bundles read are in the
-# install's store, so the store is inside the copy (store_in_copy); its hard links need the
-# store's filesystem and mount, which the sandbox's mounts are not, so the target runs outside it.
+# install's store, so the store is inside the copy (store_in_copy). Where the sandbox's mounts
+# refuse the store's hard links, the runner copies the store.
 bun_test(
     name = "bun_test_build_inputs",
     srcs = ["tests/build-inputs.test.ts"],
@@ -186,7 +186,6 @@ bun_test(
     data = _BUILD_DATA + ["//packages/test-fixtures:srcs"],
     script = None,
     store_in_copy = True,
-    tags = ["no-sandbox"],
 )
 
 # Job claude-envoy (unit claude-envoy/claude-envoy): the release's two packs, the Claude Code
@@ -211,8 +210,9 @@ bun_script_test(
 # (whose --timeout is the suite's one guard) on tests/envoy-channel-stall.test.ts, which runs
 # bin/envoy-channel.ts against the Envoy stack. The host go builds the stack, reading the job's Go
 # caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it
-# runs outside the sandbox; in the job it starts the natsd and listener the job links before Bazel
-# runs (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and builds neither.
+# runs outside the sandbox; in the job it uses the natsd, fixturebuckets and listener the job links
+# before Bazel runs (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and builds
+# none of them.
 bun_test(
     name = "bun_test_stall",
     srcs = ["tests/envoy-channel-stall.test.ts"],

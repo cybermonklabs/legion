@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -57,18 +57,17 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		}) {
 			t.Fatalf("want the merge queue read, branch rules read and %s. GitHub saw %q\n%s", post, github.requests(false), process.Output.String())
 		}
+		if evaluator, reconcile, stacks := windowLoops(t, process); !evaluator || !reconcile {
+			t.Fatalf("with %s named, the merge window's evaluator runs %t and its reconcile %t; want both running:\n%s", windowOffRepo, evaluator, reconcile, stacks)
+		}
 	})
 	t.Run("no_repository_named", func(t *testing.T) {
 		t.Parallel()
 		process, github := startWindowOffRun(t, false)
-		// The window has no interval hook. Its full reconcile runs at startup, and both
-		// window loops can run on a wake with a two-second minimum gap. After intake has
-		// acknowledged the event, observe for one full configured delivery reconcile interval,
-		// long enough for the window's startup pass and its event/fact wakes on this fixture.
-		select {
-		case <-time.After(windowOffDeliveryReconcileInterval):
-		case <-process.Exited:
-			t.Fatalf("Dispatch exited during the observation period:\n%s", process.Output.String())
+		// Startup starts the merge window's evaluator and its reconcile before the process serves,
+		// and only when a repository is named, so their goroutines are the state to read.
+		if evaluator, reconcile, stacks := windowLoops(t, process); evaluator || reconcile {
+			t.Fatalf("with no repository named, the merge window's evaluator runs %t and its reconcile %t; want neither:\n%s", evaluator, reconcile, stacks)
 		}
 		if got := github.requests(true); len(got) != 0 {
 			t.Errorf("GitHub saw window requests with no repository named: %q", got)
@@ -79,10 +78,37 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	})
 }
 
+// windowLoops reads the goroutine stacks from the process's profiler and reports whether the merge
+// window's evaluator (mergewindow.Run) and its reconcile (delivery.WindowReconcile.Run) each hold
+// a goroutine, with the stacks it read.
+func windowLoops(t *testing.T, process *dispatchProcess) (evaluator, reconcile bool, stacks string) {
+	t.Helper()
+	listening := pprofListening.FindStringSubmatch(process.Output.String())
+	if listening == nil {
+		t.Fatalf("Dispatch logged no line naming the profiler's address:\n%s", process.Output.String())
+	}
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+listening[1]+"/debug/pprof/goroutine?debug=2", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("read the goroutine stacks from the profiler: %v", err)
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("read the goroutine stacks from the profiler: %d, %v: %.300s", response.StatusCode, err, body)
+	}
+	stacks = string(body)
+	return strings.Contains(stacks, "/mergewindow.Run("), strings.Contains(stacks, "/delivery.(*WindowReconcile).Run("), stacks
+}
+
 func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOffGitHub) {
 	t.Helper()
 	database := storetest.Open(t)
-	// A real issue link lets the ordinary intake attribute the head without reading commits.
+	// The pull request's body trailer names this real issue and outranks commit trailers, so the
+	// intake attributes the head with no GitHub read; a title mention alone would read commits first.
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee, default_repo)
 		values ('ACME', 'Acme', 'alice', 'acme/window');
@@ -92,8 +118,8 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 		t.Fatalf("seed the issue for pull request attribution: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
-	if _, err := delivery.NewCIRevisions(nil, database.Pool, refs.Renames{}, nil, nil, nil).Apply(t.Context(), delivery.CIHeadRevision{
-		Head: delivery.CIHeadOf(refs.Renames{}, windowOffRepo, windowOffHead), Revision: 1, Settled: true, Complete: true, RevisionAt: time.Now(),
+	if _, err := delivery.NewCIRevisions(nil, database.Pool, nil, nil, nil).Apply(t.Context(), delivery.CIHeadRevision{
+		Head: delivery.CIHeadOf(windowOffRepo, windowOffHead), Revision: 1, Settled: true, Complete: true, RevisionAt: time.Now(),
 		Checks: []delivery.CopiedCheck{{CheckRun: cievidence.CheckRun{Name: "build", ID: 1, Status: "completed", Conclusion: "success"}}},
 	}); err != nil {
 		t.Fatalf("record a passing build for the pull request head in the copy of intake's CI record: %v", err)
@@ -113,6 +139,8 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 		"DISPATCH_APP_PEM_B64":                      pemText,
 		"DISPATCH_GITHUB_API_BASE":                  base,
 		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": windowOffDeliveryReconcileInterval.String(),
+		// The profiler serves the goroutine stacks windowLoops reads.
+		"DISPATCH_PPROF_PORT": "0",
 	}
 	if enabled {
 		env["DISPATCH_MERGE_WINDOW_REPOS"] = windowOffRepo
@@ -159,6 +187,7 @@ func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client) uint64 {
 			"pull_request": map[string]any{
 				"number": float64(7),
 				"state":  "open", "title": "ACME-1: Window test", "user": map[string]any{"login": "octocat"},
+				"body": "Dispatch: ACME-1",
 				"head": map[string]any{"sha": windowOffHead, "ref": "feature", "repo": repo},
 				"base": map[string]any{"ref": "main"},
 			},

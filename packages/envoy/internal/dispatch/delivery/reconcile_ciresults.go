@@ -17,11 +17,16 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
+
+// ciResultsRepairCaller is the caller kind the rate reading counts the repair's calls to GitHub
+// under, apart from the calls of the rest of its pass (githubreads.DeliveryReconcile).
+const ciResultsRepairCaller = "ci_results_repair"
 
 // CIResultsRetention is the 7 days each job of ci-results.yaml keeps its report artifact after it
 // uploads it (CIResultsReportReach).
@@ -137,7 +142,7 @@ func (r *Reconcile) repairCIResultsRuns(ctx context.Context, now time.Time) {
 		return
 	}
 	pass := ctx
-	ctx, release := r.ciResultsDeadline.WithTimeout(r.clock, pass, ReconcileInterval/CIResultsShare)
+	ctx, release := r.ciResultsDeadline.WithTimeout(r.clock, githubrate.WithCaller(pass, ciResultsRepairCaller), ReconcileInterval/CIResultsShare)
 	defer release()
 	// The reader's page reads wait between their tries on the pass's clock, as every read the pass
 	// makes does.
@@ -160,8 +165,7 @@ func (r *Reconcile) repairCIResultsRuns(ctx context.Context, now time.Time) {
 // readOwedCIResults drops the owed rows past CIResultsReportReach (dropExpired), then reads each
 // owed run due at now (readOwedRuns), and then lists each owed window due at now
 // (readOwedListings). Each run is read for the first project by key that defaults to its
-// repository (specresults.DefaultRepositoryProjects), asked under the rename pairs the reader of
-// CI-results runs was built with (CIResults.renames): the read refuses a run of a repository two
+// repository (specresults.DefaultRepositoryProjects): the read refuses a run of a repository two
 // projects default to, naming them.
 //
 // The end of its context, the pass's under the repair's bound (repairCIResultsRuns), ends it where
@@ -204,7 +208,7 @@ func (r *Reconcile) projectOf(ctx context.Context, projects map[string]string, r
 	if project, read := projects[repository]; read {
 		return project, nil
 	}
-	found, err := specresults.DefaultRepositoryProjects(ctx, r.pool, r.ciResults.renames, repository)
+	found, err := specresults.DefaultRepositoryProjects(ctx, r.pool, repository)
 	if err != nil {
 		return "", err
 	}
@@ -318,16 +322,16 @@ func (r *Reconcile) readOwedListings(ctx context.Context, c *ciResultsCounts, pr
 }
 
 // listOwed lists the runs of listing's workflow created from where its last listing stopped
-// (listing.from) to the end of its window, oldest window first (ListWorkflowRuns), under the name
-// the repository has now (CIResults.renames), and reads each completed one for project, its latest
-// attempt (readRun). It answers runDone where every run it named is done, or GitHub holds no such
-// workflow (noRunsListed); runAgain where a run is not completed or its read is not done, or the
-// listing failed; runLeft where the cap left a run unread; and runStopped, with the limit and where
-// it ended, at the end of the repair's context or a rate limit. through is the end of the longest
-// prefix of the windows it visited in which every run was done, zero where it finished none: a
-// window that holds a run not done ends the prefix, so the next listing lists that run again.
+// (listing.from) to the end of its window, oldest window first (ListWorkflowRuns), and reads each
+// completed one for project, its latest attempt (readRun). It answers runDone where every run it
+// named is done, or GitHub holds no such workflow (noRunsListed); runAgain where a run is not
+// completed or its read is not done, or the listing failed; runLeft where the cap left a run
+// unread; and runStopped, with the limit and where it ended, at the end of the repair's context or
+// a rate limit. through is the end of the longest prefix of the windows it visited in which every
+// run was done, zero where it finished none: a window that holds a run not done ends the prefix,
+// so the next listing lists that run again.
 func (r *Reconcile) listOwed(ctx context.Context, c *ciResultsCounts, project string, listing owedCIResultsListing) (outcome runRead, through time.Time, limit *githubapp.RateLimitError, where string) {
-	owner, name, err := refs.SplitGitHubRepo(r.ciResults.renames.Canonical(listing.repository))
+	owner, name, err := refs.SplitGitHubRepo(listing.repository)
 	if err != nil {
 		slog.Warn("dispatch delivery: lists no owed CI-results runs of a repository whose name GitHub does not allow", "repository", listing.repository, "error", err)
 		return runDone, through, nil, ""

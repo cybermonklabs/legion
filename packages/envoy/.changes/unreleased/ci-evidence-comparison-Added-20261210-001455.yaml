@@ -8,6 +8,7 @@ body: |-
   still answer from GitHub but read no CI-copy table and make no comparison, parity count,
   mismatch record, mismatch log or enrollment. They store no request-local answers.
   New tables hold copied heads, check runs, commit statuses and differences.
+  Each copied head is keyed by its lowercased repository name and unchanged SHA, without repository rename mapping.
   After HTTP producers finish, ordinary shutdown logs the complete remaining parity counts once.
   It then joins late detached work before shutdown closes the pool.
   If the database stops answering and shutdown abandons the HTTP drain, it emits exactly one separate ci_parity_incomplete WARN.
@@ -24,8 +25,12 @@ body: |-
   read finds missing is asked of intake with a read request in envoy_ci_state, the head due
   longest first, at most 10 a pass and once an hour, and never while its installation's newest
   GitHub rate reading since the counter's reset has used more than 80% of its REST core limit.
+  The backfill's lookups of a repository's installation, to read that budget, count under a
+  caller kind of their own, ci_head_backfill, in the rate reading's app_jwt_own and in the
+  GitHub series on /metrics.
   A head not selectable from stored pull request rows is deleted 7 days after its newest
-  revision. Dispatch's NATS grant binds, pulls and acknowledges that durable and puts read
+  revision, and a difference no writer-authorized read has seen for 14 days is deleted.
+  Dispatch's NATS grant binds, pulls and acknowledges that durable and puts read
   requests. It creates, changes and deletes no consumer on ENVOY_CI_REVISIONS.
   Three test-only settings, refused without
   DISPATCH_TEST_HOOKS=1, let an end-to-end test name the durable the reader binds

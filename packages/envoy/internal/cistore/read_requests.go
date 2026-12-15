@@ -126,7 +126,9 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 // ReadRequests lists every read request the bucket holds, each with the revision it holds it at,
 // which DoneReading deletes it at. It reads them in one watch, within ctx and RecordWait on the
 // writer's clock, and a watch that ends before it has delivered every request is an error. A
-// value that does not name the head of its own key asks for no read.
+// value that does not name the head of its own key asks for no read. The watch's stop, once it has
+// delivered every request, ends at the loss of its connection (bus.KeyWatcher.Stop), so a listing
+// whose consumer delete the loss cut off answers at the loss and not at that delete's 5 s.
 func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, error) {
 	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
@@ -210,16 +212,18 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) {
 	z.queue.set(key, ask.nextAt)
 }
 
-// askOwedReads writes each read request owed (oweReadLocked) and logs it. A write that fails is
-// written again after readAskRetry, while the record still holds the snapshot it was owed for.
-func (z *summarizer) askOwedReads(logger *logging.Logger, now int64) {
+// askOwedReads writes each read request owed (oweReadLocked) and logs it. Each write is sent within
+// ctx, the summary loop's, and RecordWait on the store's clock, so the loop's end ends a write in
+// flight. A write that fails is written again after readAskRetry, while the record still holds the
+// snapshot it was owed for.
+func (z *summarizer) askOwedReads(ctx context.Context, logger *logging.Logger, now int64) {
 	z.mu.Lock()
 	owed := z.owedReads
 	z.owedReads = nil
 	z.mu.Unlock()
 	for _, read := range owed {
-		ctx, cancel := z.store.clock.WithTimeout(context.Background(), RecordWait)
-		written, err := z.store.requestRead(ctx, read.head)
+		write, cancel := z.store.clock.WithTimeout(ctx, RecordWait)
+		written, err := z.store.requestRead(write, read.head)
 		cancel()
 		fields := []slog.Attr{
 			slog.String("owner", read.head.Owner),

@@ -154,6 +154,7 @@ go_test(
         "repository_test.go",
         "resting_roots_test.go",
         "retro_after_close_test.go",
+        "review_assignment_carry_test.go",
         "roles_that_have_run_test.go",
         "run_end_test.go",
         "running_handover_test.go",
@@ -179,6 +180,7 @@ go_test(
         "status_write_test.go",
         "step_records_test.go",
         "step_role_test.go",
+        "step_start_fence_test.go",
         "stopped_before_work_test.go",
         "stopped_worker_test.go",
         "tick_slots_test.go",
@@ -213,6 +215,7 @@ go_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],  # keep
     deps = [
         "//packages/daemon/internal/api",

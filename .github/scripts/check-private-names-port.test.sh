@@ -42,16 +42,24 @@
 #
 # The `legion` binary embeds no rule: it runs the file LEGION_PRIVATE_NAME_RULES_FILE names, as a
 # deployment names its own, and with no file named it runs no private-name rule at all. So every
-# engine run below has .github/private-names.toml named (below the build), and a run that lost
+# engine run below has .github/private-names.toml named (below the engine), and a run that lost
 # the name would clear every write and fail at the first case the frozen script refuses.
+#
+# The engine is the `legion` binary of this head. The suite's Bazel target holds the binary Bazel
+# builds (//packages/daemon/cmd/legion) in its data and names it in PRIVATE_NAMES_PORT_LEGION, so
+# a run there builds nothing and runs in the sandbox, and an unchanged tree is served from the
+# cache. With PRIVATE_NAMES_PORT_LEGION unset, as in a run by hand, the suite builds ./cmd/legion
+# out of packages/daemon with the host go, once for the whole run.
 #
 # This suite's output is a public CI log, and the engine's report shows what matched and the line
 # it stands on. So no case prints the engine's output: each reads the class out of a report line,
 # the colon-free description before the first ": matched ", and drops the rest of the line, and
 # an assertion on what the report shows is a pattern it matches, never the text itself.
 #
-# Run from anywhere: .github/scripts/check-private-names-port.test.sh
-# CI runs it in ci.yaml's private-names-port job (.github/workflows/ci-job-private-names-port.yaml).
+# Run from anywhere: .github/scripts/check-private-names-port.test.sh, or with
+# PRIVATE_NAMES_PORT_LEGION=<a legion binary of this head> to take that binary rather than build one.
+# CI runs it in ci.yaml's private-names-port job (.github/workflows/ci-job-private-names-port.yaml),
+# as `bazel test //.github/scripts:check_private_names_port_test`.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -75,14 +83,30 @@ tee_pid=$!
 source "$script_dir/test-lib.sh"
 
 command -v git > /dev/null || { echo "  FAIL: git is required" >&2; exit 1; }
-command -v go > /dev/null || { echo "  FAIL: go is required: this test builds the legion binary" >&2; exit 1; }
 
-echo "building the engine: the legion binary of this head, once for the whole run"
-engine="$work/legion"
-(cd "$repo_root/packages/daemon" && go build -o "$engine" ./cmd/legion) || {
-  echo "  FAIL: the legion binary did not build, so there is no port to compare with" >&2
-  exit 1
-}
+engine=${PRIVATE_NAMES_PORT_LEGION:-}
+if [ -n "$engine" ]; then
+  # Every engine run is from a fixture's own directory, so a path relative to the caller's (the
+  # Bazel target's rootpath, relative to the runfiles root the runner starts this suite in) is made
+  # absolute here.
+  [[ $engine == /* ]] || engine="$PWD/$engine"
+  [ -f "$engine" ] && [ -x "$engine" ] || {
+    echo "  FAIL: PRIVATE_NAMES_PORT_LEGION names $engine, which is no executable file, so there is no port to compare with" >&2
+    exit 1
+  }
+  echo "the engine: the legion binary PRIVATE_NAMES_PORT_LEGION names"
+else
+  command -v go > /dev/null || {
+    echo "  FAIL: go is required: with PRIVATE_NAMES_PORT_LEGION unset, this test builds the legion binary" >&2
+    exit 1
+  }
+  echo "building the engine: the legion binary of this head, once for the whole run"
+  engine="$work/legion"
+  (cd "$repo_root/packages/daemon" && go build -o "$engine" ./cmd/legion) || {
+    echo "  FAIL: the legion binary did not build, so there is no port to compare with" >&2
+    exit 1
+  }
+fi
 
 # The stand-in shared check: it clears every write, so the rule file is the only thing that can
 # refuse one here. PUBLIC_LEAK_CHECK is the first place the guard looks (leakguard's Resolve).
@@ -514,7 +538,7 @@ push_fixture() {
     return 1
   fi
   mkdir -p "$root/.github/scripts"
-  git -C "$root" init -q
+  git -C "$root" init -q -b main
   git -C "$root" config user.email author@example.com
   git -C "$root" config user.name "A Author"
   git -C "$root" remote add upstream https://example.invalid/o/n.git

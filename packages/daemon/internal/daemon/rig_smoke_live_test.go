@@ -461,9 +461,10 @@ func (r *rig) smokeFront(token claim.Token) {
 // the admission's tickWake) is stored once for that session (noticesFor), not for whoever holds
 // the role by then; and that session's transcript shows the tick once, where a claim that names
 // another session by then fails the step. A tick carries nothing that tells one tick from the
-// next, so the delivery is matched by the listener's event id of the stored envelope, which the
-// plugin's card names as its `id` (envoy-client's renderInbound). The delivery is given 10
-// minutes, since a message that arrives during a turn is shown when that turn ends.
+// next, so both the stored copy and the delivery are matched by the listener's event id of the
+// stored envelope: a controller's plugin shows the tick as Envoy delivered it, so its card names
+// that event id (pi-envoy's deliver). The delivery is given 10 minutes, since a message that
+// arrives during a turn is shown when that turn ends.
 func (r *rig) smokeController(token claim.Token) {
 	var launch *localPane
 	if !testwait.Holds(paneReady, time.Second, func() bool {
@@ -523,8 +524,12 @@ func (r *rig) smokeController(token claim.Token) {
 	if copies != 1 {
 		r.fails("tick-notice", "the listener stored %d copies of the first tick, event %s, for %s", copies, first, session)
 	}
-	r.note("the first tick is event %s, stored once for %s at sequence %d at %s, of %d ticks stored so far",
-		first, session, ticks[0].seq, clockAt(ticks[0].at), len(ticks))
+	key := ticks[0].key
+	if !strings.HasPrefix(key, "legion-outbox:") {
+		r.fails("tick-notice", "the first tick stored for %s, event %s, names the outbox key %q, want the daemon's mark legion-outbox:<row>", session, first, key)
+	}
+	r.note("the first tick is event %s under %s, stored once for %s at sequence %d at %s, of %d ticks stored so far",
+		first, key, session, ticks[0].seq, clockAt(ticks[0].at), len(ticks))
 	var (
 		cards []string
 		moved bool
@@ -542,14 +547,14 @@ func (r *rig) smokeController(token claim.Token) {
 		cards = rigCards(current.SessionFile, first)
 		return len(cards) > 0
 	}) {
-		r.fails("tick-delivery", "no Envoy card of the transcript of %s's session %s names the tick %s within 10m", token, session, first)
+		r.fails("tick-delivery", "no Envoy card of the transcript of %s's session %s names the tick's event %s (outbox key %s) within 10m", token, session, first, key)
 	}
 	if moved {
-		r.fails("tick-delivery", "%s's claim names the session %q now, not %s, the session that held its role and was stored the tick %s, so its transcript is not that session's",
+		r.fails("tick-delivery", "%s's claim names the session %q now, not %s, the session that held its role and was stored the tick's event %s, so its transcript is not that session's",
 			token, now, session, first)
 	}
 	if len(cards) != 1 {
-		r.fails("tick-delivery", "%d Envoy cards of the transcript of %s's session %s name the tick %s, want one:\n%s",
+		r.fails("tick-delivery", "%d Envoy cards of the transcript of %s's session %s name the tick's event %s, want one:\n%s",
 			len(cards), token, session, first, strings.Join(cards, "\n---\n"))
 	}
 	r.note("the transcript of %s's session %s shows the tick once:\n%s", token, session, indentOutput(cards[0]))
@@ -717,7 +722,7 @@ func rigCards(path, text string) []string {
 }
 
 // rigEventID is the listener's event id of a stored envelope (listenerwire.Envelope's event_id),
-// which the plugin's card of it names as its `id`, and "" for data that names none.
+// and "" for data that names none.
 func rigEventID(data []byte) string {
 	var envelope struct {
 		EventID string `json:"event_id"`

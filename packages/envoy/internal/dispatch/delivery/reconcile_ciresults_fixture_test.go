@@ -335,7 +335,7 @@ func (h *repairRig) restart() {
 
 func (h *repairRig) useClient(client *githubapp.Client) {
 	h.t.Helper()
-	h.reconciler = NewReconcile(h.pool, client, events.NewBroker(), unrenamed()).RecordGitHubReads(h.recorder.record)
+	h.reconciler = NewReconcile(h.pool, client, events.NewBroker(), NewAttributor()).RecordGitHubReads(h.recorder.record)
 	h.reconciler.clock = clocktest.WithNow(h.waits, h.moments.Now)
 	// pass moves h.waits past each deadline armed on it (movePastPageRetries), so the repair's
 	// production bound would end the repair at whatever moment the move found it armed. The rig's
@@ -398,7 +398,7 @@ func (h *repairRig) deliver(payload string) error {
 	h.t.Helper()
 	tuning := tuningFor(h.t)
 	tuning.clock = clocktest.WithNow(h.waits, h.moments.Now)
-	intake := newIntake(tuning, nil, h.pool, nil, h.github.client, events.NewBroker(), nil, unrenamed())
+	intake := newIntake(tuning, nil, h.pool, nil, h.github.client, events.NewBroker(), nil, NewAttributor())
 	var err error
 	movePastPageRetries(h.t, h.waits, func() { _, err = intake.route(h.ctx, nil, &contracts.Envelope{Payload: payload}) })
 	return err

@@ -20,7 +20,7 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 import { createComment, createIssue, createProject } from "./api";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { asUser } from "./users";
 
 const agent = {

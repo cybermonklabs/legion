@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -24,7 +23,7 @@ var ciBackfillStart = time.Date(2026, time.December, 9, 12, 0, 0, 0, time.UTC)
 func ciNumberedHeads(repo string, first, n int) []CIHead {
 	heads := make([]CIHead, n)
 	for i := range heads {
-		heads[i] = CIHeadOf(refs.Renames{}, repo, commitNumbered(first+i))
+		heads[i] = CIHeadOf(repo, commitNumbered(first+i))
 	}
 	return heads
 }
@@ -82,8 +81,8 @@ const (
 	ciBackfillBesideInterval = time.Minute
 )
 
-// startCIBackfill starts the backfill loop of pool, of no rename pairs, asking through asks, at
-// start on a fake clock, beside a pass that does nothing, and stops it when the test ends.
+// startCIBackfill starts the backfill loop of pool, asking through asks, at start on a fake
+// clock, beside a pass that does nothing, and stops it when the test ends.
 func startCIBackfill(t *testing.T, pool *store.Pool, start time.Time, asks *ciHeadAsks) *ciBackfillRun {
 	t.Helper()
 	return startCIBackfillWith(t, pool, start, asks, CIHeadBudget{}, func(context.Context) {})
@@ -96,7 +95,7 @@ func startCIBackfill(t *testing.T, pool *store.Pool, start time.Time, asks *ciHe
 func startCIBackfillWith(t *testing.T, pool *store.Pool, start time.Time, asks *ciHeadAsks, budget CIHeadBudget, beside func(context.Context)) *ciBackfillRun {
 	t.Helper()
 	run := &ciBackfillRun{clock: clocktest.New(start), asks: asks, logs: &logtest.Buffer{}}
-	backfill := NewCIHeadBackfill(pool, unrenamed(), asks.ask, run.clock, slog.New(slog.NewJSONHandler(run.logs, nil))).
+	backfill := NewCIHeadBackfill(pool, NewAttributor(), asks.ask, run.clock, slog.New(slog.NewJSONHandler(run.logs, nil))).
 		HoldBackBy(budget)
 	leases := storetest.Leases(t, pool)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -155,7 +154,7 @@ func (run *ciBackfillRun) passAt(t *testing.T, at time.Time) ciBackfillPass {
 }
 
 // ciBackfillFields are the fields of the line a pass logs, in the order it logs them.
-var ciBackfillFields = [...]string{"enrolled", "held", "held_back", "asked", "waiting", "deleted"}
+var ciBackfillFields = [...]string{"enrolled", "held", "held_back", "asked", "waiting", "deleted", "mismatches_deleted"}
 
 // wantCIBackfillLine fails the test for each field of want whose count the pass's line does not
 // hold, naming the field.

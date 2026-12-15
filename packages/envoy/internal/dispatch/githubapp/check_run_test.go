@@ -14,11 +14,10 @@ import (
 // checkRunCommit is the commit the check runs below were made for.
 const checkRunCommit = "0123456789abcdef0123456789abcdef01234567"
 
-// CheckRun reads one check run by its id and answers its id, its name and its commit, the three
-// facts a job's result is held to.
+// CheckRun reads one check run by its id, including the App that created it.
 func TestCheckRunReadsTheNameAndCommitOfOneRun(t *testing.T) {
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, `{"id":97,"name":"go-checks (linux, 1.27)","head_sha":%q,"status":"in_progress"}`, checkRunCommit)
+		fmt.Fprintf(w, `{"id":97,"name":"go-checks (linux, 1.27)","head_sha":%q,"status":"in_progress","app":{"id":15368}}`, checkRunCommit)
 	})
 
 	run, err := client.CheckRun(context.Background(), "installation-token", "acme", "web", 97)
@@ -28,8 +27,21 @@ func TestCheckRunReadsTheNameAndCommitOfOneRun(t *testing.T) {
 	if sent := fake.last(t); sent.method != http.MethodGet || sent.path != "/repos/acme/web/check-runs/97" || sent.query != "" {
 		t.Fatalf("CheckRun asked for %s %s?%s, want GET /repos/acme/web/check-runs/97", sent.method, sent.path, sent.query)
 	}
-	if want := (CheckRun{ID: 97, Name: "go-checks (linux, 1.27)", HeadSHA: checkRunCommit}); run != want {
+	if want := (CheckRun{ID: 97, Name: "go-checks (linux, 1.27)", HeadSHA: checkRunCommit, AppID: 15368}); run != want {
 		t.Fatalf("CheckRun = %+v, want %+v", run, want)
+	}
+}
+
+func TestCheckRunWithoutAnAppAnswersZeroAppID(t *testing.T) {
+	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"id":97,"name":"go-checks","head_sha":%q,"app":null}`, checkRunCommit)
+	})
+	run, err := client.CheckRun(context.Background(), "installation-token", "acme", "web", 97)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.AppID != 0 {
+		t.Fatalf("AppID = %d, want 0", run.AppID)
 	}
 }
 

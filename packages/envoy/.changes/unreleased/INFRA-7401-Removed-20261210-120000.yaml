@@ -11,17 +11,20 @@ body: |-
   `dispatch ci statuses: recovered the commit statuses no event delivered`, with `heads`,
   `heads_carried`, `heads_compared`, `statuses_compared`, `recovered_statuses_new`, `failed_reads`,
   `heads_given_up`, `heads_without_statuses`, `github_calls`, `rate_limited`, `deadline_reached`,
-  `clean` and `duration`. Dispatch's NATS grant gains the put and direct get of a pull request's
-  record in `envoy_ci_state` (`natsgrant.RecordStatusCalls`): it admits any record write there, and
-  only the pass's code keeps those writes to commit statuses. The lease `ci-verify` and its
-  connection of the lease pool are gone (`store.LeasePoolSize` 32, `store.ConnectionsPerProcess`
-  123), `/healthz`'s `github` member names no `ci_reconcile`, and `GET /api/v1/ci-reconcile/passes`
+  `clean` and `duration`. The rate reading counts the pass's calls to GitHub under `ci_statuses`,
+  and those of the delivery reconcile's repair of the CI-results reads a failure left owed under
+  `ci_results_repair`; no call counts under `ci_reconcile` or `ci_verify`. Dispatch's NATS grant
+  gains the put and direct get of a pull request's record in `envoy_ci_state`
+  (`natsgrant.RecordStatusCalls`): it admits any record write there, and only the pass's code keeps
+  those writes to commit statuses. The lease `ci-verify` and its connection of the lease pool are
+  gone (`store.LeasePoolSize` 33, `store.ConnectionsPerProcess` 124), `/healthz`'s `github` member
+  names no `ci_reconcile`, and `GET /api/v1/ci-reconcile/passes`
   and `GET /api/v2/ci-reconcile-passes` are removed with their OpenAPI entries. The settings
   `DISPATCH_TEST_CI_RECONCILE_INTERVAL`, `DISPATCH_TEST_CI_RECONCILE_AT_START` and
   `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE` are gone. `DISPATCH_VERDICT_APP_ID` and
   `DISPATCH_REVIEWER_APP_ID` are read for nothing: a start that finds one set logs one WARN line
   naming it and starts, whatever its value, so unset both. envoy-infra's `gcp:Dispatch` drops its
-  `verdictAppId` input and sizes the app pod for 123 connections. The table `ci_reconcile_passes`
+  `verdictAppId` input and sizes the app pod for 124 connections. The table `ci_reconcile_passes`
   and the `ci_reconcile` rows of `github_read_attempts` stay, and this build does not write them.
 time: 2026-12-10T12:00:00Z
 custom:

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -101,9 +100,8 @@ type CIRevisions struct {
 	// conn is the connection the reader binds and pulls on, whose inbox prefix is under
 	// natsgrant.ReplyRoot (natsgrant.DispatchCIRevisionsInbox): its caller's, which closes it once
 	// Run has returned.
-	conn    *natsgo.Conn
-	pool    *store.Pool
-	renames refs.Renames
+	conn *natsgo.Conn
+	pool *store.Pool
 	// windowRepos is the merge window's repositories, as DISPATCH_MERGE_WINDOW_REPOS spells them,
 	// which key the window's rows, and approvalCheck the window's approval check, Name "" for none
 	// (WithMergeWindow): a revision of a head of one of them records the window's checks of each
@@ -139,10 +137,9 @@ type CIRevisions struct {
 // delete on ENVOY_CI_REVISIONS, no stream call and no stored-message or direct get of that stream
 // (natsgrant.Dispatch). The server also gives conn to CIHeadReads.
 //
-// The reader writes the copy on pool under renames' canonical repository names. It counts each
-// message that is no revision on registry, where it is not nil. A nil c is clock.Real(), and a
-// nil logger the default logger.
-func NewCIRevisions(conn *natsgo.Conn, pool *store.Pool, renames refs.Renames, registry *metrics.Registry, c clock.Clock, logger *slog.Logger) *CIRevisions {
+// The reader writes the copy on pool. It counts each message that is no revision on registry,
+// where it is not nil. A nil c is clock.Real(), and a nil logger the default logger.
+func NewCIRevisions(conn *natsgo.Conn, pool *store.Pool, registry *metrics.Registry, c clock.Clock, logger *slog.Logger) *CIRevisions {
 	if c == nil {
 		c = clock.Real()
 	}
@@ -152,7 +149,7 @@ func NewCIRevisions(conn *natsgo.Conn, pool *store.Pool, renames refs.Renames, r
 			"Messages on Dispatch's durable of intake's CI evidence revisions that are no revision, acknowledged with nothing written")
 	}
 	r := &CIRevisions{
-		conn: conn, pool: pool, renames: renames, notARevision: notARevision, clock: c,
+		conn: conn, pool: pool, notARevision: notARevision, clock: c,
 		logger: cmp.Or(logger, slog.Default()), durable: ciRevisionsDurableName, rebindAfter: ciRevisionsRebindAfter,
 	}
 	r.hour = NewCIHourCounts(ciRevisionsHourLine, ciRevisionOutcomeNames[:], r.clock, func() *slog.Logger { return r.logger })
@@ -268,10 +265,10 @@ func (r *CIRevisions) pull(ctx context.Context, sub *natsgo.Subscription) error 
 // nothing: it is acknowledged, counted (ciNotARevisionMetric, and the hour's line) and logged at
 // ERROR with its subject and stream sequence, so it holds back no revision after it, and the next
 // revision of its head carries that head's whole record. A revision at or below the head's stored
-// revision writes nothing. A newer revision is written in one transaction (write), keyed under
-// its repository's canonical name, at its stream time. Each check run and status is ordered
-// against the stored one by cievidence.CompareRun and cievidence.CompareStatus. The revision is
-// acknowledged only after commit. A revision committed before a crash writes nothing on redelivery.
+// revision writes nothing. A newer revision is written in one transaction (write), at its stream
+// time. Each check run and status is ordered against the stored one by cievidence.CompareRun and
+// cievidence.CompareStatus. The revision is acknowledged only after commit. A revision committed
+// before a crash writes nothing on redelivery.
 // While a write waits, keepInHand sends InProgress each ciRevisionInProgressEvery.
 // A failed write gives the revision back for ciRevisionGiveBackAfter (NakWithDelay), logged with
 // its head and age at WARN, or ERROR once older than ciRevisionLateAfter.
@@ -292,7 +289,7 @@ func (r *CIRevisions) handle(ctx context.Context, msg *natsgo.Msg) {
 		r.done(msg, streamSeq, ciNotARevision)
 		return
 	}
-	copied := ciHeadRevisionOf(r.renames, rev, streamAt)
+	copied := ciHeadRevisionOf(rev, streamAt)
 	applied, err := r.write(ctx, msg, copied)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -471,10 +468,10 @@ func (r *CIRevisions) done(msg *natsgo.Msg, streamSeq uint64, outcome ciRevision
 	}
 }
 
-// ciHeadRevisionOf is rev as the copy stores it: its head keyed under its repository's canonical
-// name (CIHeadOf), its number and flags, at, its stream time, as the time of the head's newest
-// revision, and each check run, status and suite of its record as the contract holds it.
-func ciHeadRevisionOf(renames refs.Renames, rev cievidence.Revision, at time.Time) CIHeadRevision {
+// ciHeadRevisionOf is rev as the copy stores it: its head keyed by CIHeadOf, its number and
+// flags, at, its stream time, as the time of the head's newest revision, and each check run,
+// status and suite of its record as the contract holds it.
+func ciHeadRevisionOf(rev cievidence.Revision, at time.Time) CIHeadRevision {
 	head := rev.Head()
 	checks := make([]CopiedCheck, len(rev.Record.CheckRuns))
 	for i, run := range rev.Record.CheckRuns {
@@ -485,7 +482,7 @@ func ciHeadRevisionOf(renames refs.Renames, rev cievidence.Revision, at time.Tim
 		statuses[i] = CopiedStatus{Status: status}
 	}
 	return CIHeadRevision{
-		Head: CIHeadOf(renames, head.Owner+"/"+head.Repo, head.SHA), Revision: int64(rev.Seq),
+		Head: CIHeadOf(head.Owner+"/"+head.Repo, head.SHA), Revision: int64(rev.Seq),
 		Settled: rev.Settled, Complete: rev.Complete, RevisionAt: at, Checks: checks, Statuses: statuses,
 		CheckSuites: rev.Record.CheckSuites,
 	}

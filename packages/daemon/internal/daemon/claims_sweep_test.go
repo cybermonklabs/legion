@@ -78,13 +78,13 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	machine.Wait()
 
 	live := slices.DeleteFunc(slices.Clone(claims), func(c supervise.Claim) bool { return c.Token == token })
-	s.refreshStalePlugins(live, "sweep")
+	s.refreshStalePlugins(ctx, live, "sweep")
 	mu.Lock()
 	if len(admitted) != 0 {
 		t.Errorf("a refresh handed the live claims alone admitted %v, want nothing: this case proves nothing", admitted)
 	}
 	mu.Unlock()
-	s.refreshStalePlugins(claims, "sweep")
+	s.refreshStalePlugins(ctx, claims, "sweep")
 	mu.Lock()
 	defer mu.Unlock()
 	if !slices.Equal(admitted, []claim.Token{token}) {
@@ -96,8 +96,7 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 // read restored (outbox.go's start of a claim it supervises), resuming the claim's kept session,
 // not a fresh admission: over the fixture's history of 10,000 retired claims of other issues and
 // trees, the store the restart reads with traces each statement, and from the end of the restore
-// to the retry no statement reads every claim of the project and every statement of claims is a
-// line of the inventory.
+// to the retry the trace sees no call to a known project-wide claims read.
 func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -135,10 +134,11 @@ func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 	sup.store = traced
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: traced,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+			},
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 	}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
 		Role: claim.RoleImplementer, Generation: issue.Generation, Phase: issue.Phase, Task: "Implement it.", NeedsSlot: true}, time.Now()))

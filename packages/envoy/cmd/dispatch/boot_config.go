@@ -4,7 +4,9 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -55,6 +57,11 @@ type bootConfig struct {
 	// checks include the exact name merge-window; otherwise the effective cap is 0.
 	// A repository it does not name has no cap.
 	MergeWindowQueueCaps mergewindow.QueueCaps
+	// MergeBotModes is DISPATCH_MERGE_BOT_MODES, each repository's merge bot mode (mergeBotModes);
+	// a repository it does not name is off.
+	MergeBotModes mergebot.Modes
+	// MergeBotGroupSizes is the configured maximum N for each print-mode repository.
+	MergeBotGroupSizes mergebot.GroupSizes
 	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
 	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
 	// in a repository whose rules require it, as the window's evaluator judges
@@ -83,11 +90,9 @@ type bootConfig struct {
 	SignInGroup        string
 	SignInDomain       string
 	NATSDisabled       bool
-	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the stream and the
-	// webhook redelivery bucket, and StreamMaxBytes is ENVOY_STREAM_MAX_BYTES, the stream's byte
-	// limit or 0 for none set (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes).
+	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the webhook
+	// redelivery bucket (bus.ParseNATSReplicas).
 	NATSReplicas     int
-	StreamMaxBytes   int64
 	TestHooksEnabled bool
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
@@ -138,6 +143,11 @@ type bootConfig struct {
 	// DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL, under the test hooks, sets it, since no
 	// process-level test can wait a minute for a pass.
 	MaintenanceSweepInterval time.Duration
+	// TaskProgressMaintenance is how often the task progress reconciliation runs a round after its
+	// boot round, zero for the document service's own minute (docs.Deps.TaskProgressMaintenance);
+	// only DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE, under the test hooks, sets it, so a
+	// process-level test reaches the round of the maintenance tick without a minute's wait.
+	TaskProgressMaintenance time.Duration
 	// ProcessHeartbeat is how often this process stamps its row in the registry of live server
 	// processes, zero for processes.HeartbeatInterval; only
 	// DISPATCH_TEST_PROCESS_HEARTBEAT, under the test hooks, sets it, and processes.LiveWindow
@@ -258,6 +268,9 @@ type bootConfig struct {
 	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, under the test hooks, sets it.
 	// kept for one release: decisions-step
 	HoldDecisionsStep bool
+	// DecisionsStepInterval replaces the tick pause only for a test process.
+	// kept for one release: decisions-step
+	DecisionsStepInterval time.Duration
 	// ArchitectureImportAtStart makes the architecture import run one pass as it starts rather than
 	// only after its jittered first tick; only DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, under
 	// the test hooks, sets it.
@@ -273,12 +286,6 @@ type bootConfig struct {
 	// by the broker client on each call, never here: a projected token rotates.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
-	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE=on. It turns on the refusal of three
-	// writes of a Legion issue from a credential that holds neither the person scope nor
-	// legion-status: a write of its status, the removal of its legion label, and a move that
-	// leaves it under no labelled issue, but for the status write of the architect of an issue
-	// above (api's legion_status_scope.go). Unset or off, it is false (api.Deps.LegionStatusScope).
-	LegionStatusScope bool
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE=on. Unset or off leaves issue creation
 	// unchanged; on requires person or issue-create (api.Deps.IssueCreateScope).
 	IssueCreateScope bool
@@ -367,10 +374,17 @@ type bootConfig struct {
 	// (textversions.Run), so it takes no hold and writes no row of search_text_versions or its
 	// cursor. Unset or on, it starts the fill.
 	SearchFillOff bool
+	// TextTreeFillOff is DISPATCH_TEXT_TREE_FILL=off: this process does not start the display tree
+	// fill (texttreefill.Run), so it takes no lease of the fill's, stores no tree of the fill's,
+	// drops no version and moves no cursor. Unset or on, it starts the fill.
+	TextTreeFillOff bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER (searchHedgeAfter): how long a search of the
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
 	SearchHedgeAfter time.Duration
+	// MeaningVectorsFillPacing holds DISPATCH_MEANING_FILL_DUTY and
+	// DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND for the background meaning vector fill.
+	MeaningVectorsFillPacing api.MeaningVectorsPacing
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig
@@ -390,6 +404,7 @@ type bootConfig struct {
 // (loadAppCredentials), the envoy.json overrides (loadEnvoyConfig) and NATS's reach and nkey (the
 // bus connects). A new setting goes wherever its reader takes it, and always into the table.
 // A variable a release removed (removedSettings) refuses startup before anything else is read.
+// A retired setting warns without refusing the start (retiredSettings).
 //
 // It reads in three stages, in this order, and answers the first refusal: resolveBootCore, then
 // resolveBootTestSettings, which reads the core's TestHooksEnabled, then resolveBootFeatures,

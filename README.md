@@ -145,9 +145,8 @@ The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is
 `GOTOOLCHAIN=local` refuses instead. `go.work` binds the four Go modules, `packages/daemon`,
 `packages/envoy`, `packages/envoy/infra` and `tools/` (whose quality report publishes no release),
 so each resolves the same version of every module it shares with another. Its `replace` holds
-`github.com/gorilla/websocket` for all four at the version the pinned ygo fork needs
-(`.github/ci-notes/ci.md`, "The gorilla/websocket hold"). The TypeScript packages and the
-documentation site are Bun workspaces of the root `package.json`.
+`github.com/gorilla/websocket` for all four at the version the pinned ygo fork needs. The
+TypeScript packages and the documentation site are Bun workspaces of the root `package.json`.
 
 For Go changes, install [Bazelisk v1.31.0](https://github.com/bazelbuild/bazelisk/releases/tag/v1.31.0),
 the version CI uses: download the binary for your OS and architecture, make it executable on
@@ -172,7 +171,7 @@ bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or h
 bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
 python3 bazel/bazel_patterns.py inventory                     # configured populations, literal flags and executor/cache shapes from the one CI catalog
 bazel/test-inventory.sh                                      # check every tracked test file belongs to a Bazel test target
-go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change, as the lint job's quality report prints them (needs Docker and Bun; its tsc row copies each side's tree, untracked files and installed node_modules included, the head's beside it, which for --head HEAD is beside the checkout, whose parent must be writable, and the base's beside its worktree in the report's temporary directory, so both places need room for a copy; the row removes each copy when it ends, but an interrupted run, or a row the report stops waiting for, leaves the head's copy behind, a .quality-tsc-twin-* directory, which `rm -rf ../.quality-tsc-twin-*` run in the checkout removes, and an interrupted run also leaves that temporary directory, a quality-run-* directory under $TMPDIR, else /tmp, with the base worktree and the base's copy in it, which `rm -rf "${TMPDIR:-/tmp}"/quality-run-*` and then `git worktree prune` in the checkout remove)
+go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change (needs Docker and Bun; its tsc row copies each side's tree, untracked files and installed node_modules included, the head's beside it, which for --head HEAD is beside the checkout, whose parent must be writable, and the base's beside its worktree in the report's temporary directory, so both places need room for a copy; the row removes each copy when it ends, but an interrupted run, or a row the report stops waiting for, leaves the head's copy behind, a .quality-tsc-twin-* directory, which `rm -rf ../.quality-tsc-twin-*` run in the checkout removes, and an interrupted run also leaves that temporary directory, a quality-run-* directory under $TMPDIR, else /tmp, with the base worktree and the base's copy in it, which `rm -rf "${TMPDIR:-/tmp}"/quality-run-*` and then `git worktree prune` in the checkout remove)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
 

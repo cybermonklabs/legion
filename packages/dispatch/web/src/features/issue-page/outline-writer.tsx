@@ -22,7 +22,7 @@ import {
   type StatementAnchor,
   sameStatement,
 } from "../conversation/send-request";
-import { type AgentText, useAgentText } from "../refs/AgentName";
+import { type AgentText, useCachedAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
@@ -74,7 +74,8 @@ export interface OutlineWriter {
   /** Where the page is asked to take the reader after a write, and which part of it takes them
    *  there; undefined once it has. */
   readonly landing: HeldLanding | undefined;
-  /** Puts the caret in the line, once it is drawn. */
+  /** Puts the caret in the line once it is drawn, unless a reader act or unrelated focus move ends
+   *  the pending landing first. */
   readonly focus: () => void;
   /** What the line writes with no reply set: a comment, or a question. */
   readonly kind: WriterKind;
@@ -314,7 +315,7 @@ export function OutlineWriterProvider({
   const [statement, setStatement] = useState<StatementTarget | undefined>(
     () => store.get(sendKey)?.request.statement
   );
-  const agentText = useAgentText();
+  const agentText = useCachedAgentText();
   const drawer = useMarginDrawer();
   // The reads the outline is drawn from, under the keys it reads them by and kept fresh as it
   // keeps them (`reference-target.ts`'s `EVENT_FRESH`), so a reply's target costs no request of its
@@ -359,7 +360,7 @@ export function OutlineWriterProvider({
   );
   // The animation frame `focus()` is waiting on, if any: a new `focus()` cancels the earlier one
   // before scheduling its own, and unmounting the provider cancels it so no frame of an unmounted
-  // writer moves the focus.
+  // writer moves the focus. The grant ends on a reader act or unrelated focus move too.
   const focusFrame = useRef<number | undefined>(undefined);
   const watchFocus = useDelayedFocus();
   useEffect(

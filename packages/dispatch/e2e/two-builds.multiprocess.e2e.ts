@@ -28,6 +28,7 @@ import {
   syncArchitectureSource,
   uploadAgentPicture,
 } from "./api";
+import { measureBrowserLoad } from "./browser-consumption";
 import { codeSamples } from "./code-samples";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
@@ -62,7 +63,7 @@ import { signIn } from "./users";
 /**
  * A rolling release of Dispatch runs two builds at once behind one load balancer: a page one
  * build's process served names chunks only that build emitted, and the other process may be the
- * one asked for them. Here Dispatch A serves this tree's `web/dist`, and Dispatch B serves the web
+ * one asked for them. Here Dispatch A serves this tree's web dist, and Dispatch B serves the web
  * dist of a release: CI's previous release, or the deployed release a tester names, as
  * packages/envoy/scripts/build-dispatch-build.sh builds either (`DISPATCH_E2E_WEB_DIST_B`, or the
  * `web/` beside `DISPATCH_E2E_BINARY_B`). B is never a second build of this tree. Before any row
@@ -743,6 +744,31 @@ function walkOf(seed: Seeded, dist: Dist): readonly Visit[] {
   return planned;
 }
 
+/** First served document and entry bytes for a tested page, with the page and asset pins separate. */
+function measuredLoad<T>(
+  page: Page,
+  dist: Dist,
+  pageProcess: DispatchProcess,
+  assetProcess: DispatchProcess,
+  side: string,
+  navigate: () => Promise<T>
+): Promise<T> {
+  return measureBrowserLoad(
+    page,
+    {
+      apiProcess: pageProcess,
+      assetProcess,
+      dist,
+      origin: baseUrl,
+      pageProcess,
+      runtimeRum: binaryB === undefined,
+      side,
+    },
+    test.info(),
+    navigate
+  );
+}
+
 /** Opens every visit with the page document, API calls and sockets on `pageProcess` (the pin
  *  cookie) and every `/assets/` request on `assetProcess` (the pin header, which wins over the
  *  cookie), and then asks that every script and stylesheet of `pageProcess`'s build was answered
@@ -834,7 +860,13 @@ async function walk(
       try {
         if (visit.outline) await withIssuePage(page.context(), "alice");
         awaitingCommit = true;
-        await page.goto(visit.url);
+        if (visit === planned[0]) {
+          await measuredLoad(page, dist, pageProcess, assetProcess, "walk first page", () =>
+            page.goto(visit.url)
+          );
+        } else {
+          await page.goto(visit.url);
+        }
         // A failed asset ends the visit at once: the landmark it keeps from rendering would
         // only add a timeout.
         await expect
@@ -922,7 +954,9 @@ async function focusedTab(
   const answered = page.waitForResponse(
     (response) => new URL(response.url()).pathname === "/api/v1/dashboard/builds"
   );
-  await page.goto("/");
+  await measuredLoad(page, given.dists[process], process, process, "focused tab", () =>
+    page.goto("/")
+  );
   await expect(page.locator("#root")).not.toBeEmpty();
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   const response = await answered;
@@ -1124,7 +1158,9 @@ async function roll(
   page.on("pageerror", (error) => uncaught.push(`uncaught ${error.name}: ${error.message}`));
 
   try {
-    await page.goto("/");
+    await measuredLoad(page, from.dist, outgoing, outgoing, `${direction} outgoing tab`, () =>
+      page.goto("/")
+    );
     await expect(heading(page, "Inbox")).toBeVisible();
     const entry = await entryScript.getAttribute("src");
     expect(entry, `the tab runs ${from.name}'s page`).toBe(from.dist.entry);
@@ -1146,6 +1182,25 @@ async function roll(
     expect(await pageFrom(survivor), `${survivorName} serves ${to.name}'s page`).toContain(
       `src="${to.dist.entry}"`
     );
+
+    // A fresh browser instance measures the survivor's own document and entry after the stop.
+    // The outgoing tab stays in its original document for every lazy-file and route assertion.
+    const survivorContext = await browser.newContext();
+    try {
+      await survivorContext.addCookies([{ name: processPinCookie, url: baseUrl, value: survivor }]);
+      await signIn(survivorContext, "alice");
+      const survivorPage = await survivorContext.newPage();
+      await measuredLoad(
+        survivorPage,
+        to.dist,
+        survivor,
+        survivor,
+        `${direction} survivor tab`,
+        () => survivorPage.goto("/")
+      );
+    } finally {
+      await survivorContext.close();
+    }
     expect(
       (await fetch(new URL("/healthz", baseUrl), { headers: pinnedTo(survivor) })).status,
       `${survivorName} answers /healthz`
@@ -1493,7 +1548,7 @@ test.describe(() => {
     }
     const pair = retention;
     try {
-      // The row's own reset put back the build the run gave each process (e2e/seed.ts), so R is
+      // The row's own reset put back the build the run gave each process (e2e/reset.ts), so R is
       // started here, in the row.
       await startProcess("b", { webDist: join(pair.dir, "web") });
       expect(await pageFrom("b"), "Dispatch B serves R's page").toContain(

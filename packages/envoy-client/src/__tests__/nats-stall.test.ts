@@ -25,7 +25,7 @@ const codec = StringCodec();
 const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
 
 // Reserved here, at the file's module scope. Once the `describe` below has stopped the stack, the
-// file's `afterAll` hands the directory to a removal it does not wait for (`useEnvoyStackDirectory`).
+// file's `afterAll` removes the directory and waits for the removal (`useEnvoyStackDirectory`).
 const stackDirectory = useEnvoyStackDirectory();
 
 describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () => {
@@ -35,9 +35,9 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
   beforeAll(async () => {
     const start = startStoppableEnvoyStack({ work: stackDirectory });
     stopStack = start.stop;
-    // What can hang is the stack's start, which builds natsd and the listener or starts them from
-    // the directory `LEGION_ENVOY_STACK_BIN` names, and waits for each to serve: the start the live
-    // describes of pi-envoy and claude-envoy make.
+    // What can hang is the stack's start, which builds natsd, fixturebuckets and the listener or
+    // uses them from the directory `LEGION_ENVOY_STACK_BIN` names, and waits for natsd and the
+    // listener to serve: the start the live describes of pi-envoy and claude-envoy make.
     stack = await settled("the Envoy stack's start", start.started);
   });
   afterAll(async () => {

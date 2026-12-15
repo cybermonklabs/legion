@@ -208,25 +208,28 @@ func (s *server) readReferences(
 		}
 		query.Through = &safe
 	}
-	edges := []model.GraphEdge{}
+	trees := wantsDisplayTrees(r)
+	edges := []refs.Edge{}
+	var listed graphEdgeList
 	if readEdges {
-		read, err := s.inReferencesListRead(r.Context(), who, query)
+		read, err := s.inReferencesListRead(r.Context(), who, query, trees)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return graphReferencesRead{}, false
 		}
-		edges = read
+		listed, edges = read, read.edges
 	}
 	// The node's own text and the text its pin recorded go through the request's reader; each
-	// edge's excerpt is a cut, read where it stands (graphEdgeReads). The node's text and its
-	// pin's are read with the prefix of the block's containers taken off (readGraphPrefixes), and
-	// each text of a document's block with the footnotes it calls that its document defines
-	// outside it (readGraphFootnotes). The prefixes are read first, from the block index and the
-	// graph store's parent tuples, and that read reads no document. The read of the footnotes then
-	// reads each document the request reads, within the request's bound of documents, and sets the
-	// prefix of an ambiguous or an unplaced text from the parse of its document, which it reads for
-	// the text's notes too.
-	trees := wantsDisplayTrees(r)
+	// edge's excerpt is a cut, read where it stands (graphEdgeReads), without each task-form
+	// comment its cut or the whole text it was cut from shows to be a task's empty paragraph,
+	// which is decided here, once the list read's transaction is over (graphExcerptsHidden). The
+	// node's text and its pin's are read with the prefix of the block's containers taken off
+	// (readGraphPrefixes), and each text of a document's block with the footnotes it calls that its
+	// document defines outside it (readGraphFootnotes). The prefixes are read first, from the block
+	// index and the graph store's parent tuples, and that read reads no document. The read of the
+	// footnotes then reads each document the request reads, within the request's bound of
+	// documents, and sets the prefix of an ambiguous or an unplaced text from the parse of its
+	// document, which it reads for the text's notes too.
 	prefixes, err := s.readGraphPrefixes(r.Context(), node, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -234,7 +237,11 @@ func (s *server) readReferences(
 	}
 	footnotes := s.readGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
 	reader := s.readDisplayTrees(r.Context(), trees)
-	answer := graphReferencesRead{Node: graphNodeRead{GraphNode: node}, Edges: graphEdgeReads(edges, trees, footnotes.excerpts), UnknownKinds: unknownKinds}
+	answer := graphReferencesRead{
+		Node:         graphNodeRead{GraphNode: node},
+		Edges:        graphEdgeReads(edges, trees, footnotes.excerpts, s.graphExcerptsHidden(listed, trees)),
+		UnknownKinds: unknownKinds,
+	}
 	answer.Node.shape(reader, footnotes, prefixes)
 	reader.resolve()
 	return answer, true
@@ -301,7 +308,7 @@ type graphFootnotes struct {
 // request answers the same trees. A request that leaves a document unread logs one line with the
 // count of them, and of the ambiguous and the unplaced texts they hold, once the pin's call is
 // done, or once the first call is done where it reads no pin (footnoteDocuments.warnUnread).
-func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, edges []model.GraphEdge, trees bool, prefixes *graphPrefixes) graphFootnotes {
+func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, edges []refs.Edge, trees bool, prefixes *graphPrefixes) graphFootnotes {
 	var footnotes graphFootnotes
 	if !trees {
 		return footnotes
@@ -634,7 +641,13 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 // describes it: the id resolved where it is written short, the document the source's text belongs
 // to, and that document's question blocks by block id. The source filter of GET /api/v2/asks
 // (listAsksV2) reads it once it has read kind and id off its own query; it answers no validator.
-// It writes a refusal itself and answers false.
+// The map is read from the document's latest version, so a document its delete marked is refused
+// 410 ARTIFACT_DELETED, as every read of its text is, by artifactDeletedError over the mark the
+// map's own statement reads (refs.QuestionMapMeta's DeletedAt and DeletedBy), so the refusal costs
+// no statement of its own. Only a reader who may see the document is refused: the refusal names
+// it and says who deleted it and when, so a reader who may not see it is answered as for any
+// document hidden from them, deleted or not (questionMapTag), as an id no row holds is answered,
+// with no question. It writes a refusal itself and answers false.
 func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, bool) {
 	answer, _, ok := s.readQuestionMapWithTag(w, r, who, kind, id, human)
 	return answer, ok
@@ -666,6 +679,16 @@ func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, errorf(apicode.NotFound,
 			"the text of %s %s belongs to no document", kind, id))
 		return referenceQuestions{}, nil, false
+	}
+	// The refusal names the document and its delete, so a document the reader may not see is not
+	// refused: it answers as any document hidden from them does (questionMapTag).
+	if mapMeta.Visible {
+		if err := artifactDeletedError(model.Artifact{
+			Slug: mapMeta.Slug, Name: mapMeta.Name, DeletedAt: mapMeta.DeletedAt, DeletedBy: mapMeta.DeletedBy,
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return referenceQuestions{}, nil, false
+		}
 	}
 	answer := referenceQuestions{Document: scope.Document, Questions: make([]referenceQuestion, 0, len(mapMeta.Questions))}
 	for blockID, ask := range mapMeta.Questions {
@@ -796,7 +819,10 @@ func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 // (refs.RemovedBlockNode); a pin to a current block carries the current block's facts. A pin to
 // a version the document lacks, to one whose blocks are not on record (an older build wrote it and
 // none indexed it) or to one that did not hold the block answers 404, each saying which. A block
-// who may not see answers, pinned or not, what an address nobody holds answers (refs/visibility.go).
+// of a document its delete marked answers 410 ARTIFACT_DELETED, pinned or not, as every other read
+// of its text does (artifactDeletedError), unless the reader may not see the block: a block who
+// may not see answers, pinned or not and deleted or not, what an address nobody holds answers
+// (refs/visibility.go).
 //
 // An unpinned block of a document whose block index is owed is documentBlockNode's (blockWithText):
 // the node of a decision or a reading the store holds and the owed version holds, with its whole
@@ -816,6 +842,28 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 	}
 	if !found {
 		return model.GraphNode{}, errorf(apicode.NotFound, "no document at %s", documentKey)
+	}
+	if document.DeletedAt != nil {
+		// Visibility first: a block reserved for another author answers what an address nobody
+		// holds answers, even on a deleted document (refs/visibility.go).
+		var hidden bool
+		if err := pool.QueryRow(ctx, `select not `+refs.VisibleKind("block", "$1", "$2"),
+			query.ID, refs.VisibilityArg(who)).Scan(&hidden); err != nil {
+			return model.GraphNode{}, fmt.Errorf("read whether the reader may see block %s: %w", query.ID, err)
+		}
+		if hidden {
+			if ref.Pin == 0 {
+				return model.GraphNode{}, errorf(apicode.NotFound, "no block %q in %s", ref.Block, document.Ref)
+			}
+			return model.GraphNode{}, errorf(apicode.NotFound, "no block %q in %s at version %d", ref.Block, document.Ref, ref.Pin)
+		}
+		artifact, err := loadArtifactRowByID(ctx, pool, document.ID)
+		if err != nil {
+			return model.GraphNode{}, err
+		}
+		if refusal := artifactDeletedError(artifact); refusal != nil {
+			return model.GraphNode{}, refusal
+		}
 	}
 	if ref.Pin != 0 {
 		node, current, err := refs.Node(ctx, pool, who, "block", query.ID, true)
@@ -1272,31 +1320,41 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 	return query, ref, unknownKinds, nil
 }
 
-// inReferencesListRead is getReferences's list: query's edges (refs.Edges), with, on an inbound
-// read, the excerpts stored on the document mentions among them (documentMentionExcerpts), all
-// read in a read transaction of its own whose first statement sets jit off (inJITOffRead).
+// inReferencesListRead is getReferences's list: query's edges, each with what its excerpt was cut
+// from (refs.Edges), with, on an inbound read, the excerpts stored on the document mentions
+// among them (documentMentionExcerpts), and, for a caller given trees, the whole texts of the
+// document blocks whose stored cuts may need one to draw their task-form comments
+// (graphExcerptBlockTexts), all read in a read transaction of its own whose first statement sets
+// jit off (inJITOffRead). Nothing of the read is parsed inside it: the excerpts' comments are
+// decided once it is over (graphExcerptsHidden).
 //
 // JIT is off because compiling the read's statement over graph_edges (readEdgeRows) costs more
 // than running it: with JIT on, which compiled 451 functions for each call, it took 136.5 ms a
 // call, and with JIT off 21.6 to 27.8 ms (the root's c-read-cost). Production's
 // database is Cloud SQL, which runs no JIT, so the setting makes the read on a deployment with its
 // own Postgres what it is in production. No statement of this read carries a tag, so the setting
-// carries none either. The read has no budget: referencesClosureBound is the closure's alone.
-// TestTheReferencesListReadRunsWithJITOff holds the route's read to it on a session that starts at
-// jit = on.
-func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, query refs.Query) ([]model.GraphEdge, error) {
-	edges := []model.GraphEdge{}
+// carries none either. The read has no budget: referencesClosureBound is the closure's alone, and
+// the statement of whole texts, the read's last, runs under a statement_timeout of its own
+// (graphExcerptTextsTimeout). TestTheReferencesListReadRunsWithJITOff holds the route's read to
+// it on a session that starts at jit = on.
+func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, query refs.Query, trees bool) (graphEdgeList, error) {
+	list := graphEdgeList{edges: []refs.Edge{}}
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
 		var err error
-		if edges, err = refs.Edges(ctx, tx, who, query); err != nil {
+		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
 			return err
 		}
 		if query.Direction == "in" {
-			return documentMentionExcerpts(ctx, tx, who, query, edges)
+			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
+				return err
+			}
 		}
-		return nil
+		if trees {
+			list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges)
+		}
+		return err
 	})
-	return edges, err
+	return list, err
 }
 
 // documentMentionExcerpts replaces the excerpt of every mention written by a document with the
@@ -1307,8 +1365,11 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 // only after it records a non-null excerpt_version. During the deploy that ships migration 0092, a
 // stale excerpt whose version is still set is served until the reconciliation marks it owed
 // (refs.StoredExcerpts). The excerpts are read for who, so one whose document or block who may
-// not see is none.
-func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []model.GraphEdge) error {
+// not see is none. Each excerpt it replaces is cut from a text the read does not hold, so it
+// replaces the edge's source with none in the same call (refs.Edge.ReplaceExcerpt): the stored cut
+// carries no proof of the text it was cut from, which an earlier build's reconciliation could cut
+// from live text no version held (this build cuts one only from the text of the version it stamps).
+func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []refs.Edge) error {
 	stored, err := refs.StoredExcerpts(ctx, q, who, query.Kind, query.ID)
 	if err != nil {
 		return err
@@ -1319,7 +1380,7 @@ func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Act
 			continue
 		}
 		if excerpt, found := stored[edge.Node.ID]; found {
-			edge.Excerpt = &excerpt
+			edge.ReplaceExcerpt(&excerpt, refs.ExcerptSource{})
 		}
 	}
 	return nil
@@ -1380,7 +1441,9 @@ func (s *server) referencesETag(answer []byte, latestOnly, trees bool) string {
 }
 
 // loadArtifactsByRefKey reads the documents refKeys name, each with every version in number
-// order, or with latestOnly only its latest version. A document with no version is absent.
+// order, or with latestOnly only its latest version. A document with no version is absent. A
+// document its delete marked is read with its mark (DeletedAt, DeletedBy), as its graph node
+// carries it: the reference to it stands, and the mark says why its text is not shown.
 func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys []string, latestOnly bool) (map[string]*model.Artifact, error) {
 	artifacts := make(map[string]*model.Artifact, len(refKeys))
 	if len(refKeys) == 0 {
@@ -1394,10 +1457,11 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 	}
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.ref_key, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at,
+		       a.created_by, a.created_at, ad.deleted_at, ad.deleted_by,
 		       `+versionColumns+`
 		from artifacts a
 		`+versions+`
+		left join artifact_deletions ad on ad.artifact_id = a.id
 		where a.ref_key = any($1)
 		order by a.ref_key, v.number
 	`, refKeys)
@@ -1411,7 +1475,8 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 	authorsByJSON := map[string][]model.Actor{}
 	for rows.Next() {
 		var artifact model.Artifact
-		var createdBy, authors []byte
+		var createdBy, authors, deletedBy []byte
+		var deletedAt *time.Time
 		var version model.Version
 		if err := rows.Scan(
 			&artifact.ID,
@@ -1425,6 +1490,8 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 			&artifact.Primary,
 			&createdBy,
 			&artifact.CreatedAt,
+			&deletedAt,
+			&deletedBy,
 			&version.Number,
 			&version.Named,
 			&version.Summary,
@@ -1440,6 +1507,10 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 		if !found {
 			if err := json.Unmarshal(createdBy, &artifact.CreatedBy); err != nil {
 				return nil, fmt.Errorf("decode artifact author: %w", err)
+			}
+			var err error
+			if artifact.DeletedAt, artifact.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
+				return nil, fmt.Errorf("decode the deleted mark of document %s: %w", artifact.ID, err)
 			}
 			current = &artifact
 			artifacts[artifact.RefKey] = current

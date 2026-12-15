@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -71,6 +72,11 @@ const (
 	// a minute later at the soonest (workflow's closeReadAgain), so the wait is the walk's own
 	// bound and that minute.
 	doneByChecksReadWait = stepRecordsWait + time.Minute
+	// doneByChecksOutboxSweep is how often the daemon of a run that brings a row due by SQL
+	// sweeps its outbox lanes (overrides.outboxSweep, outboxLease in production): the lane's own
+	// timer still waits for the time the row was queued for, so the row runs at the next sweep
+	// (wakeComesDue).
+	doneByChecksOutboxSweep = time.Second
 )
 
 // doneByChecksVerification is the issue's Verification document: one check, doneByChecksCheck,
@@ -97,6 +103,13 @@ type doneByChecksOptions struct {
 	// Dispatch's (scratchDispatch.base), such as a proxy's in front of it; nil is the scratch
 	// Dispatch's own address.
 	dispatchURL func(scratch string) string
+	// githubURL optionally routes the existing GitHub stand-in beside another repository's.
+	// Both Dispatch and the daemon use this address.
+	githubURL func(primary string) string
+	// seedStagedDocuments seeds initial documents with DISPATCH_TEST_CREATE_STAGED=1, then
+	// restarts the scratch Dispatch without it so all daemon reads and writes run on the
+	// real staged schema.
+	seedStagedDocuments bool
 	// beforeBoot, when set, seeds a state left by an earlier daemon after the rig's usual
 	// issue and GitHub setup. It runs before any daemon can process the operation under test.
 	beforeBoot func(*doneByChecksRig, []madeIssue)
@@ -160,12 +173,20 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 		t.Fatal(err)
 	}
 	standIn := newDoneByChecksGitHub(t)
-	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: standIn.url})
+	githubURL := standIn.url
+	if options.githubURL != nil {
+		githubURL = options.githubURL(githubURL)
+	}
+	var dispatchEnv []string
+	if options.seedStagedDocuments {
+		dispatchEnv = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}
+	}
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: githubURL, env: dispatchEnv})
 	// stepRecordsRig's boot points the daemon at its github's url, which is the rig's own stand-in
 	// here. That stand-in holds the pull requests, and the rig merges each itself (mergeOf), so the
 	// stepRecordsGitHub holds none.
 	r := &doneByChecksRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: scratch,
-		github: &stepRecordsGitHub{t: t, url: standIn.url}, claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)},
+		github: &stepRecordsGitHub{t: t, url: githubURL}, claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)},
 		standIn: standIn}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
@@ -190,6 +211,13 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 	made := make([]madeIssue, len(options.issues))
 	for place, issue := range options.issues {
 		made[place] = r.makeIssue(issue)
+	}
+	if options.seedStagedDocuments {
+		r.dispatch.stop()
+		r.dispatch.env = slices.DeleteFunc(r.dispatch.env, func(entry string) bool {
+			return entry == "DISPATCH_TEST_HOOKS=1" || entry == "DISPATCH_TEST_CREATE_STAGED=1"
+		})
+		r.dispatch.start()
 	}
 	if made[0].Key != doneByChecksIssue {
 		t.Fatalf("Dispatch made the project's first issue %q, want %s", made[0].Key, doneByChecksIssue)
@@ -616,7 +644,7 @@ func (r *doneByChecksRig) awaitProcessed(source, event string) time.Time {
 	t := r.t
 	t.Helper()
 	var processedAt time.Time
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
 		err := r.st.Pool().QueryRow(context.Background(),
 			"select processed_at from processed_events where source = $1 and event_id = $2", source, event).Scan(&processedAt)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -1038,7 +1066,7 @@ func (r *doneByChecksRig) awaitCloseRead(issue, what string, after time.Time, ho
 	t.Helper()
 	var read doneByChecksRead
 	var why error
-	if !testwait.Holds(doneByChecksReadWait, 200*time.Millisecond, func() bool {
+	if !testwait.Holds(doneByChecksReadWait, 20*time.Millisecond, func() bool {
 		var answer []byte
 		var generation int64
 		got := doneByChecksRead{issue: issue}
@@ -1164,6 +1192,48 @@ func (r *doneByChecksRig) reportLook(c *stepClaimant, opened time.Time, look int
 	at := r.awaitProcessed("api", event)
 	t.Logf("the report applied: processed_events row (source api, event_id %s, processed_at %s)", event, at.UTC().Format(time.RFC3339Nano))
 	return at
+}
+
+// wakeComesDue brings the wake of the walk's issue's production check due now, once a pending
+// report on look named the wake named. The workflow moves a wake nearer than workflow.CheckWakeFloor
+// out to that floor, so the check's wake (record.ProductionCheck.WakeAt) stands at least the floor,
+// less the second the report may have taken to apply, after named, and no later than the floor and
+// stepRecordsWait after it, the bound the wait on the wall clock held, and the issue's one
+// check_wake row is queued for it. The row is then made due by SQL, as the look-id fixture makes
+// its wakes due (lookIDFixture.wakeComesDue), and runs at the run's next outbox sweep
+// (doneByChecksOutboxSweep) rather than a minute of the wall clock later. The look it starts is the
+// caller's to wait for (lookOf).
+func (r *doneByChecksRig) wakeComesDue(look int, named time.Time) {
+	t := r.t
+	t.Helper()
+	var check record.ProductionCheck
+	var queued []time.Time
+	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
+		check = readProductionCheck(t, r.st.Pool(), r.records, r.key)
+		rows, err := r.st.Pool().Query(t.Context(), `select next_at from outbox where issue = $1 and kind = $2`, r.key, string(record.OutboxKindCheckWake))
+		if err != nil {
+			t.Fatalf("read the check_wake rows of %s: %v", r.key, err)
+		}
+		if queued, err = pgx.CollectRows(rows, pgx.RowTo[time.Time]); err != nil {
+			t.Fatalf("read the check_wake rows of %s: %v", r.key, err)
+		}
+		return check.WakeAt != nil && len(queued) == 1 && queued[0].Equal(*check.WakeAt)
+	}) {
+		t.Fatalf("%s's production check after the pending of look %d is %+v with the check_wake rows due at %v, want one row due at the check's wake", r.key, look, check, queued)
+	}
+	floor := named.Add(workflow.CheckWakeFloor - time.Second).Truncate(time.Microsecond)
+	ceiling := named.Add(workflow.CheckWakeFloor + stepRecordsWait)
+	if check.Looks != look || check.LookOpen || check.WakeAt.Before(floor) || check.WakeAt.After(ceiling) {
+		t.Fatalf("%s's production check after the pending of look %d is %+v, want look %d ended and its wake between %s and %s, the floor after the wake %s the report named",
+			r.key, look, check, look, floor.UTC().Format(time.RFC3339Nano), ceiling.UTC().Format(time.RFC3339Nano), named.UTC().Format(time.RFC3339Nano))
+	}
+	tag, err := r.st.Pool().Exec(t.Context(), `update outbox set next_at = now() where issue = $1 and kind = $2 and next_at = $3`,
+		r.key, string(record.OutboxKindCheckWake), *check.WakeAt)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("bring the check_wake row of %s due now: %d rows, %v", r.key, tag.RowsAffected(), err)
+	}
+	t.Logf("the wake of %s's production check after the pending of look %d stood at %s, %s after the wake the report named; its check_wake row is due now",
+		r.key, look, check.WakeAt.UTC().Format(time.RFC3339Nano), check.WakeAt.Sub(named).Round(time.Millisecond))
 }
 
 // reportRefused is c's report of verdict on look of the check that opened at opened, which the

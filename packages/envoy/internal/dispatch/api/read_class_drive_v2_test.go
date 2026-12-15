@@ -18,14 +18,14 @@ func init() {
 		readRowDrives["GET /api/v2"+v2] = drive
 	}
 	for _, path := range []string{
-		"", "/agents", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
+		"", "/agents", "/agents/states", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
 		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
 		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
 		"/handoffs/{id}", "/issues", "/issues/{key}/collaborators", "/issues/{key}/coverage",
 		"/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/issues/{key}/subscribers", "/lenses",
-		"/me/agent-tokens", "/me/answers", "/near-copy-checks/{id}", "/priorities", "/projects/{key}/architecture",
-		"/projects/{key}/architecture-sources", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
-		"/projects/{key}/legion/observations",
+		"/me/agent-tokens", "/me/answers", "/me/asks/by-session", "/me/asks/waiting-count", "/near-copy-checks/{id}", "/priorities",
+		"/projects/{key}/architecture", "/projects/{key}/architecture-sources", "/projects/{key}/asks/waiting-count",
+		"/projects/{key}/legion/board", "/projects/{key}/legion/daemon", "/projects/{key}/legion/observations",
 		"/projects/{key}/plans", "/reference-targets", "/search-records", "/settings/delivery", "/settings/new-issue", "/users",
 	} {
 		copyRead(path, path, "")
@@ -83,6 +83,7 @@ func init() {
 	copyRead("/_test/artifacts/{id}/room-counters", "/artifacts/{id}/_test/room-counters", "/_test/artifacts/$spec/room-counters")
 	copyRead("/_test/artifacts/{id}/live-write-pauses/{point}", "/artifacts/{id}/_test/live-write-pauses/{point}", "/_test/artifacts/$spec/live-write-pauses/after-commit?wait=100ms")
 	copyRead("/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued")
+	copyRead("/_test/issues/task-progress-worker", "/issues/_test/task-progress-worker", "/_test/issues/task-progress-worker")
 
 	read := func(pattern, target, sql string) {
 		readRowDrives["GET /api/v2"+pattern] = rowDrive{target: "/api/v2" + target, statement: statementOf(sql)}
@@ -94,6 +95,7 @@ func init() {
 	asks.volatile = []volatileMember{{"as_of", readTime}}
 	readRowDrives["GET /api/v2/asks"] = asks
 	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`)
+	read("/events/pages", "/events/pages?issue=$issue", `\bfrom\s+events\s+e\b`)
 	read("/issues/{key}/artifacts", "/issues/$issue/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	// Even when the first reader populated the response cache, the handler reads its watermark.
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)
@@ -146,5 +148,16 @@ func init() {
 			drive.status = http.StatusNotFound
 		}
 		readRowDrives[key] = drive
+	}
+	// One row serves the covered repositories at both versions. It answers two callers alone
+	// (provesServiceAlone): a verified service-account token, and the broker token of an account
+	// entry that names no person and no project. Every credential of both pairs acts for P, so
+	// each is refused before the handler reads anything.
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		readRowDrives["GET "+version+"/covered-repositories"] = rowDrive{
+			target:     version + "/covered-repositories",
+			fromMemory: "it refuses 403 SERVICE_CALLER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",
+			status:     http.StatusForbidden,
+		}
 	}
 }

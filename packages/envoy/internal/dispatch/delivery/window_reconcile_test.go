@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -67,8 +66,8 @@ func (c *windowTestCI) seed(ctx context.Context, pool *store.Pool, repo string, 
 	if head == "" {
 		return nil
 	}
-	_, err := NewCIRevisions(nil, pool, refs.Renames{}, nil, nil, nil).Apply(ctx, CIHeadRevision{
-		Head: CIHeadOf(refs.Renames{}, repo, head), Revision: 1, Settled: true, Complete: true, RevisionAt: ciTestStart,
+	_, err := NewCIRevisions(nil, pool, nil, nil, nil).Apply(ctx, CIHeadRevision{
+		Head: CIHeadOf(repo, head), Revision: 1, Settled: true, Complete: true, RevisionAt: ciTestStart,
 		Checks: slices.Clone(windowGreenRecord),
 	})
 	return err
@@ -107,9 +106,10 @@ type windowTestGitHub struct {
 	readers       map[string]bool
 	nextReviews   map[int][]any
 	spelling      string
-	failListOf    string // A repository whose open pull request list GitHub refuses as a whole.
-	stackRefused  bool   // The list refuses its first node's stack fields.
-	directRefused bool   // GitHub refuses every direct read as a whole
+	failListOf    string       // A repository whose open pull request list GitHub refuses as a whole.
+	stackRefused  bool         // The list refuses its first node's stack fields.
+	directRefused bool         // GitHub refuses every direct read as a whole
+	omitDirect    map[int]bool // omit the alias entirely, without a GraphQL error
 	beforeQuery   func()
 	beforeQueue   func()
 	beforeDirect  func() // called before the fake answers a direct read, outside its lock
@@ -311,6 +311,9 @@ func newWindowTestReconcile(t *testing.T, ci *windowTestCI, repos ...string) (*W
 			repository := map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables)}
 			for i, n := range windowAliasNumbers(body.Variables) {
 				alias := fmt.Sprintf("p%d", i)
+				if state.omitDirect[n] {
+					continue
+				}
 				if pull, found := state.direct[n]; found {
 					if err := ci.seed(req.Context(), pool, state.nameWithOwner(body.Variables), pull); err != nil {
 						t.Errorf("seed the copied checks of a directly read head: %v", err)
@@ -1452,8 +1455,8 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		t.Fatalf("the captures hold %d listed and %d queued pull requests, want some of each", len(pulls), len(queued.Data.Repository.Queue.Entries.Nodes))
 	}
 	for _, pull := range pulls {
-		if _, err := NewCIRevisions(nil, pool, refs.Renames{}, nil, nil, nil).Apply(ctx, CIHeadRevision{
-			Head: CIHeadOf(refs.Renames{}, "cybermonklabs/legion", pull.Head), Revision: 1, Settled: true, Complete: true,
+		if _, err := NewCIRevisions(nil, pool, nil, nil, nil).Apply(ctx, CIHeadRevision{
+			Head: CIHeadOf("cybermonklabs/legion", pull.Head), Revision: 1, Settled: true, Complete: true,
 			RevisionAt: ciTestStart, Checks: slices.Clone(windowGreenRecord),
 		}); err != nil {
 			t.Fatal(err)
@@ -1667,4 +1670,47 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 	other.handle(rulePath, serveRules)
 	r.github = other.newTestClient()
 	check("trunk", []string{"CodeQL"}, false, page{reply: `"second-installation"`, body: tool, status: 200})
+}
+
+func TestMissingDirectAliasMarksThatPullUnread(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	for _, number := range []int{7, 8, 9} {
+		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", number, "main")
+		if _, err := r.pool.Exec(t.Context(), `
+			insert into pull_request_window_facts (repo, number, head_sha, unread)
+			values ('acme/widgets', $1, $2, '{}')
+			on conflict (repo, number) do update set unread = '{}'`, number, fmt.Sprintf("head-%d", number)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake.mu.Lock()
+	for _, number := range []int{7, 8, 9} {
+		fake.direct[number] = windowTestPull(number, "main")
+	}
+	fake.omitDirect = map[int]bool{8: true}
+	fake.mu.Unlock()
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cost windowPassCost
+	if err := r.readDirect(t.Context(), repo, []int{7, 8, 9}, &cost); err != nil {
+		t.Fatal(err)
+	}
+	var unread []string
+	if err := r.pool.QueryRow(t.Context(), `select unread from pull_request_window_facts where repo = 'acme/widgets' and number = 8`).Scan(&unread); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(unread, []string{"reviews", "state"}) {
+		t.Fatalf("missing direct alias left facts readable: unread=%v, want [reviews state]", unread)
+	}
+	for _, number := range []int{7, 9} {
+		if err := r.pool.QueryRow(t.Context(), `select unread from pull_request_window_facts where repo = 'acme/widgets' and number = $1`, number).Scan(&unread); err != nil {
+			t.Fatal(err)
+		}
+		if len(unread) != 0 {
+			t.Fatalf("answered pull #%d marked unread: %v", number, unread)
+		}
+	}
 }

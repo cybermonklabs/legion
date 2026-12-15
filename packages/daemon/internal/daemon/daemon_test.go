@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -97,6 +98,42 @@ var testClones sync.Map
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	return testtmp.Dir(t, streamSocket)
+}
+
+// tmuxBootEnviron is the daemon environment a boot under `runtime: tmux` needs: a PATH led by the
+// launcher directory under stateDir, which readTmux holds every such boot to
+// (tmux.CheckLauncherFirst), then this process's own PATH, so what a test's boot resolves on it —
+// its git, its jj, tmux itself — is what the machine has. It also keeps LEGION_GH_PATH, which
+// TestMain names as this test binary so a boot resolves the test's gh, not a machine's gh or
+// wrapper. extra are entries the test adds after these defaults, each NAME=value, which outrank
+// them where they name the same variable again.
+//
+// Every test here that boots a tmux daemon uses it: startDaemonLogging gives it to a run that
+// sets no environment of its own, and a test that sets one builds it from here. The live drivers
+// under `-tags e2e` use it too, so one rule is written once.
+func tmuxBootEnviron(stateDir string, extra ...string) []string {
+	path := "PATH=" + workerbin.LauncherDir(stateDir) + string(filepath.ListSeparator) + os.Getenv("PATH")
+	return append([]string{path, "LEGION_GH_PATH=" + os.Getenv("LEGION_GH_PATH")}, extra...)
+}
+
+// tmuxCheckEnviron is tmuxBootEnviron with values after it, each NAME=value: the environment
+// `legion config check` reads (CheckStart, which takes the daemon's own environment as boot does).
+func tmuxCheckEnviron(stateDir string, values map[string]string) []string {
+	environ := tmuxBootEnviron(stateDir)
+	for name, value := range values {
+		environ = append(environ, name+"="+value)
+	}
+	return environ
+}
+
+// bootEnviron gives o the environment a boot of a tmux daemon on cfg needs where the test set
+// none (tmuxBootEnviron), and answers it: every run of a tmux daemon passes its overrides through
+// here, whether a test calls run or prepare itself or boots through startDaemonLogging.
+func bootEnviron(cfg config.Config, o overrides) overrides {
+	if o.environ == nil && cfg.Runtime.Name == "tmux" {
+		o.environ = tmuxBootEnviron(cfg.StateDir)
+	}
+	return o
 }
 
 // testConfig is a daemon of its own: its project name is unique, so the boots and claims it
@@ -343,13 +380,15 @@ type stopped struct{}
 func (stopped) Stop() bool { return true }
 
 // built is what the daemon handed the runtime it built: the connection directory, the address
-// every pane's shim dials, the workflow's App tokens and repository rule, the store it reads, and
-// the cache set, the repositories the Sandbox runtime keeps a repository cache of.
+// every pane's shim dials, the workflow's App tokens, the boot's reader of a claim's App, the
+// workflow's repository rule, the store it reads, and the cache set, the repositories the Sandbox
+// runtime keeps a repository cache of.
 type built struct {
 	mu         sync.Mutex
 	conns      runtime.Conns
 	address    string
 	apps       appauth.Source
+	roleApps   appauth.RoleApps
 	repository func(context.Context, string) (ghrepo.Repository, string, error)
 	store      *store.Store
 	cached     func() []ghrepo.Repository
@@ -368,11 +407,11 @@ func (b *built) connected(token claim.Token) bool {
 // real stream listener, store, and machines, with nothing launched for real.
 func fakeRuntime(rt runtime.Runtime, record *built) overrides {
 	return overrides{
-		runtime: func(_ context.Context, listener *stream.Listener, address string, apps appauth.Source,
+		runtime: func(_ context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 			repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 			record.mu.Lock()
 			defer record.mu.Unlock()
-			record.conns, record.address, record.apps, record.repository, record.store, record.cached = listener, address, apps, repository, st, cached
+			record.conns, record.address, record.apps, record.roleApps, record.repository, record.store, record.cached = listener, address, apps, roleApps, repository, st, cached
 			return rt, nil
 		},
 		clock:  stillClock{},
@@ -441,12 +480,12 @@ func runStoppedOnceItsStoreIsOpen(cfg config.Config) error {
 	defer cancel()
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	build := o.runtime
-	o.runtime = func(buildCtx context.Context, listener *stream.Listener, address string, apps appauth.Source,
+	o.runtime = func(buildCtx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, mapped func() []ghrepo.Repository) (runtime.Runtime, error) {
 		cancel()
-		return build(buildCtx, listener, address, apps, repository, st, mapped)
+		return build(buildCtx, listener, address, apps, roleApps, repository, st, mapped)
 	}
-	return run(ctx, cfg, quietLogger(), o)
+	return run(ctx, cfg, quietLogger(), bootEnviron(cfg, o))
 }
 
 // The refusal an operator reads when Postgres is never there comes after the start's ten attempts,
@@ -463,7 +502,7 @@ func TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword(t *testing.T) {
 
 	refused := make(chan error, 1)
 	go func() {
-		refused <- run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logs, nil)), o)
+		refused <- run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logs, nil)), bootEnviron(cfg, o))
 	}()
 
 	select {
@@ -474,11 +513,19 @@ func TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword(t *testing.T) {
 		if want := fmt.Sprintf("within its retry budget (%d attempts): connect to Postgres at 127.0.0.1:1: ", storeOpenRetry.Attempts); !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal = %v, want it to hold %q", err, want)
 		}
+		if want := "[postgres/store_open: transient (network)]"; !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal = %v, want it to hold %q", err, want)
+		}
 		if strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("the refusal leaks the DSN password: %v", err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("run did not refuse an unreachable Postgres within 10s")
+	}
+	for _, field := range []string{`"msg":"daemon: could not open the store"`, `"boundary":"postgres"`, `"class":"transient"`, `"code":"network"`} {
+		if !strings.Contains(logs.String(), field) {
+			t.Errorf("the log does not hold %s:\n%s", field, logs.String())
+		}
 	}
 	waits := storeOpenWaits(t, logs.String())
 	if len(waits) != storeOpenRetry.Attempts-1 {
@@ -581,7 +628,7 @@ func TestRunOpensItsStoreOnTheThirdAttemptAfterTwoResets(t *testing.T) {
 	if len(bound) != 1 {
 		t.Fatalf("the start logged %d lines naming the bound of its attempts, want 1; the log holds:\n%s", len(bound), logs.String())
 	}
-	for key, want := range map[string]any{"attempts": float64(10), "attemptLimit": "10s", "firstWait": "1s", "longestWait": "16s", "longestTotal": "3m15s"} {
+	for key, want := range map[string]any{"attempts": float64(10), "attemptLimit": "10s", "firstWait": "1s", "longestWait": "1m4s", "longestTotal": "5m55s"} {
 		if bound[0][key] != want {
 			t.Errorf("the bound's %s = %v, want %v", key, bound[0][key], want)
 		}
@@ -601,7 +648,7 @@ func TestRunExitsAtOnceWhenPostgresRefusesThePassword(t *testing.T) {
 	defer cancel()
 	refused := make(chan error, 1)
 	go func() {
-		refused <- run(ctx, cfg, slog.New(slog.NewJSONHandler(&logs, nil)), fakeRuntime(fake.NewRuntime(), &built{}))
+		refused <- run(ctx, cfg, slog.New(slog.NewJSONHandler(&logs, nil)), bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{})))
 	}()
 
 	select {
@@ -611,6 +658,9 @@ func TestRunExitsAtOnceWhenPostgresRefusesThePassword(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), address) || !strings.Contains(err.Error(), "SQLSTATE 28P01") {
 			t.Errorf("the refusal = %v, want it to name %s and the server's 28P01", err, address)
+		}
+		if want := "[postgres/store_open: permanent (28P01)]"; !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal = %v, want it to hold %q", err, want)
 		}
 		if strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("the refusal leaks the DSN password: %v", err)
@@ -642,7 +692,7 @@ func TestRunStopsAtOnceWhileItWaitsToOpenItsStore(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(&logs, nil)), fakeRuntime(fake.NewRuntime(), &built{}))
+		done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(&logs, nil)), bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{})))
 	}()
 
 	var ended error
@@ -698,7 +748,7 @@ func TestRunRecordsNoBootWhenItCannotTakeItsPort(t *testing.T) {
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.listen = nil
 
-	err := run(context.Background(), cfg, quietLogger(), o)
+	err := run(context.Background(), cfg, quietLogger(), bootEnviron(cfg, o))
 	if err == nil {
 		t.Fatal("run returned no error although another listener held its port")
 	}
@@ -816,7 +866,7 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 				}
 			}
 
-			err := run(ctx, cfg, quietLogger(), o)
+			err := run(ctx, cfg, quietLogger(), bootEnviron(cfg, o))
 			if tc.refusal == "" && err != nil {
 				t.Fatalf("run = %v, want a clean stop", err)
 			}
@@ -882,7 +932,7 @@ func TestRunLogsTheLeakCheckLineAtBoot(t *testing.T) {
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.listen = nil
 			var logged strings.Builder
-			if err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o); err == nil {
+			if err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o)); err == nil {
 				t.Fatal("run returned no error although another listener held its port")
 			}
 			named := `"repository":"` + tc.setting.Repository.String() + `","manifest_sha256":"` + tc.setting.ManifestSHA256 + `"`
@@ -966,7 +1016,14 @@ func TestRunServesTheStateOfItsOwnBoot(t *testing.T) {
 	}
 
 	d.stop()
-	if _, err := d.client.Get(d.base + "/healthz"); err == nil {
+	replies, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(replies, http.MethodGet, d.base+"/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response, err := d.client.Do(request); err == nil {
+		response.Body.Close()
 		t.Error("the API still answers after run returned")
 	}
 }
@@ -1356,10 +1413,11 @@ type daemon struct {
 	transport *http.Transport
 	client    *http.Client
 	base      string
-	// ctx, where it is set, is the context of every request (request): the idle rig's
-	// (idleRigRequestContext), which ends idleRigRequestSpare before the test binary's deadline,
-	// or when the test ends, rather than at a timeout of the client's own (idleWakeRig.boot).
-	// Where it is unset, a request is bounded by the client's Timeout alone.
+	// ctx, where it is set, is the context of every request (request): replyContext's, which the
+	// test's cleanup cancels, for a daemon startDaemonLoggingFor boots and for the idle rig's
+	// (idleWakeRig.boot), rather than a timeout of the client's own. Where it is unset, as in a
+	// daemon a test builds by hand around a client of its own, a request is bounded by that client
+	// alone.
 	ctx context.Context
 	// stopped is set once the test has begun stopping this run, before the run closes anything:
 	// a goroutine that answers the daemon over a worker stream reads it (stepClaimant.serve) to
@@ -1415,6 +1473,11 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	if o.githubAPI == "" {
 		o.githubAPI = repositoriesGitHub(t)
 	}
+	// A tmux boot reads the daemon's PATH and refuses one that is not led by its launcher
+	// directory (readTmux, tmux.CheckLauncherFirst), so a run that sets no environment of its own
+	// is given the one such a boot needs (bootEnviron). A test that sets one builds it from
+	// tmuxBootEnviron too.
+	o = bootEnviron(cfg, o)
 	if o.owedRest == 0 {
 		o.owedRest = testOwedPassRest
 	}
@@ -1430,12 +1493,19 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	ctx, cancel := context.WithCancel(context.Background())
 	// One transport for every request, so the test can close its own connections before it asks
 	// the daemon to stop: net/http gives an idle connection five seconds before a Shutdown may
-	// close it, and a connection this client dialled is this client's to clean up.
+	// close it, and a connection this client dialled is this client's to clean up. The client sets
+	// no timeout of its own: each request waits for its reply under replies (replyContext), which
+	// ends replySpare before the test binary's deadline and is cancelled after the daemon's stop,
+	// or under a bound of its caller's own. How long a reply takes is no subject of the tests that
+	// share this client.
+	replies, cancelReplies := replyContext(t)
+	t.Cleanup(cancelReplies)
 	transport := &http.Transport{}
 	d := &daemon{
 		t: t, cfg: cfg, cancel: cancel, done: make(chan error, 1), transport: transport,
-		client: &http.Client{Transport: transport, Timeout: 10 * time.Second},
+		client: &http.Client{Transport: transport},
 		base:   "http://127.0.0.1:" + strconv.Itoa(cfg.Port),
+		ctx:    replies,
 	}
 	serving := make(chan struct{})
 	held := o.beforeServingLatched
@@ -1540,24 +1610,49 @@ func (d *daemon) stop() {
 	}
 }
 
-// replyContext is the context one request or read a test makes of a server it started (a scratch
-// Dispatch, a database) waits for its reply under: until idleRigRequestSpare (15 s,
-// idle_rig_listener_test.go) before the test binary's deadline, at no span of its own, and with
-// no end under -timeout 0. That is after every testwait wait has given up at its 30 s margin, so
-// the last question of a poll that gives up is still answered, and the poll fails with its own
+// replySpare is how long before the test binary's deadline a reply waited for under replyContext
+// stops being waited for: half of testwait's largest margin, 30 s. Eventually, Until, Context and
+// a wait bounded by Remaining give up testwait's margin, 30 s, before the deadline, and a poll
+// among them asks its question once more as it does, so a question that is a request must still
+// be answered then: a request that ended with the waits would fail its test as a request error
+// from inside the wait, and the wait's own failure, which names what it waited for, would never be
+// written. Receive gives up the smaller of 30 s and a quarter of -timeout before the deadline, so
+// a reply ends after every testwait wait has given up only when the test binary's -timeout is more
+// than 60 s. Ending 15 s before the deadline still leaves the failure and the cleanups time to run
+// before Go's alarm.
+const replySpare = 15 * time.Second
+
+// replyContext is the context one request or read a test makes of a server it started (a daemon,
+// an Envoy listener, a scratch Dispatch, a database) waits for its reply under: until replySpare
+// before the test binary's deadline, at no span of its own, and with no end under -timeout 0. That
+// is after a poll has given up at testwait's margin, 30 s before the deadline, under any -timeout,
+// so the last question of a poll that gives up is still answered, and the poll fails with its own
 // line. How long a reply takes is no subject of the tests that send them; a reply that never comes
 // still fails the test by name before Go's alarm. It reads only t's deadline and fails nothing
-// itself, so a goroutine other than the test's may call it. The reply's body is read under it
-// too, so the caller cancels it once the body is read.
+// itself, so a goroutine other than the test's may call it. The reply's body is read under it too,
+// so the caller cancels it once the body is read; a context a rig keeps for every request it sends
+// (daemon.ctx, idleRigListener.ctx) is cancelled by the test's cleanup instead.
 func replyContext(t *testing.T) (context.Context, context.CancelFunc) {
 	if deadline, bounded := t.Deadline(); bounded {
-		return context.WithDeadline(context.Background(), deadline.Add(-idleRigRequestSpare))
+		return context.WithDeadline(context.Background(), deadline.Add(-replySpare))
 	}
 	return context.WithCancel(context.Background())
 }
 
-// request sends one request; a nil body sends none. It returns the status and the body.
+// request sends one request under d.ctx, or under no context of its own where that is unset; a
+// nil body sends none. It returns the status and the body.
 func (d *daemon) request(method, path string, body any, operator bool) (int, []byte) {
+	d.t.Helper()
+	ctx := d.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return d.requestUnder(ctx, method, path, body, operator)
+}
+
+// requestUnder is request under ctx, for a caller whose request carries a bound of its own: the
+// reply, its body included, is waited for until ctx ends.
+func (d *daemon) requestUnder(ctx context.Context, method, path string, body any, operator bool) (int, []byte) {
 	d.t.Helper()
 	var reader io.Reader
 	if body != nil {
@@ -1566,10 +1661,6 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 			d.t.Fatalf("encode the request: %v", err)
 		}
 		reader = bytes.NewReader(encoded)
-	}
-	ctx := d.ctx
-	if ctx == nil {
-		ctx = context.Background()
 	}
 	req, err := http.NewRequestWithContext(ctx, method, d.base+path, reader)
 	if err != nil {
@@ -1604,7 +1695,14 @@ func (d *daemon) reportActivity(token claim.Token, session, secret string, backg
 	if err != nil {
 		return fmt.Errorf("encode the turn's report of %s: %w", token, err)
 	}
-	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
+	replies, cancel := replyContext(d.t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(replies, http.MethodPost, d.base+"/legion/v1/claims/activity", bytes.NewReader(encoded))
+	if err != nil {
+		return fmt.Errorf("build the turn's report of %s: %w", token, err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := d.client.Do(request)
 	if err != nil {
 		return fmt.Errorf("post the turn's report of %s: %w", token, err)
 	}
@@ -1643,7 +1741,7 @@ func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer server.Close()
-			d := &daemon{client: server.Client(), base: server.URL}
+			d := &daemon{t: t, client: server.Client(), base: server.URL}
 			err := d.reportActivity("token", "session", "secret", claim.BackgroundWork{})
 			if (err == nil) != tc.ok {
 				t.Fatalf("reportActivity error = %v, want success %t", err, tc.ok)
@@ -2204,14 +2302,14 @@ func TestWorkflowBootLogsItsDependencyOrder(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, logger, overrides{
+		done <- run(ctx, cfg, logger, bootEnviron(cfg, overrides{
 			listen:         heldListen,
 			runtime:        fakeRuntime(fake.NewRuntime(), &built{}).runtime,
 			clock:          stillClock{},
 			workflowTokens: tokens,
 			githubAPI:      repositoriesGitHub(t),
 			owedRest:       testOwedPassRest,
-		})
+		}))
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -2356,11 +2454,11 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, quietLogger(), overrides{
+		done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
 			githubAPI: github.url, owedRest: testOwedPassRest,
-		})
+		}))
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -2437,11 +2535,11 @@ func TestRunRefusesToBootWithoutTheNotificationStream(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, quietLogger(), overrides{
+		done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
 			githubAPI: repositoriesGitHub(t), owedRest: testOwedPassRest,
-		})
+		}))
 	}()
 	select {
 	case err := <-done:
@@ -2463,11 +2561,11 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, quietLogger(), overrides{
+		done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
 			githubAPI: repositoriesGitHub(t), owedRest: testOwedPassRest,
-		})
+		}))
 	}()
 	stream, err := workflowJetStream(t, natsURL).Stream(context.Background(), "ENVOY_NOTIFICATIONS")
 	if err != nil {
@@ -2549,9 +2647,8 @@ func workflowConfig(t *testing.T, natsURL string) config.Config {
 func workflowConfigOn(t *testing.T, natsURL string, board func(t *testing.T, project string) string) config.Config {
 	t.Helper()
 	cfg := testConfig(t)
-	// Boot reads this process's environment for the real gh, which TestMain names once for every
-	// test (LEGION_GH_PATH): the first gh on a machine's PATH may be a script, which boot refuses
-	// (RefuseScriptGH).
+	// tmuxBootEnviron keeps the real gh TestMain names once for every test (LEGION_GH_PATH):
+	// the first gh on a machine's PATH may be a script, which boot refuses (RefuseScriptGH).
 	cfg.DispatchURL = board(t, cfg.Project)
 	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(workflowDispatchToken+"\n"), 0o600); err != nil {
@@ -2755,12 +2852,12 @@ func workflowNATS(t *testing.T) string {
 func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{TakeOver: config.TakeOverKubernetes}}}
-	if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).TakeOver; got != tmux.TakeOverKubernetes {
+	if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger()).TakeOver; got != tmux.TakeOverKubernetes {
 		t.Errorf("TakeOver = %q, want %q", got, tmux.TakeOverKubernetes)
 	}
 	for _, block := range []*config.Tmux{nil, {}} {
 		cfg.Runtime.Tmux = block
-		if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).TakeOver; got != "" {
+		if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger()).TakeOver; got != "" {
 			t.Errorf("TakeOver with block %+v = %q, want none", block, got)
 		}
 	}

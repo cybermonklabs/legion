@@ -130,7 +130,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopLegionIntake()
 			os.Exit(1)
 		}
-		revisions := delivery.NewCIRevisions(revisionsConn, database.Pool, state.renames, state.met, nil, nil).
+		revisions := delivery.NewCIRevisions(revisionsConn, database.Pool, state.met, nil, nil).
 			BindNamesFrom(boot.ciRevisionsDurable()).RebindAfter(boot.CIRevisionsRebindAfter).
 			WithMergeWindow(state.mergeWindow, state.approvalCheck)
 		revisionsDone := make(chan struct{})

@@ -95,14 +95,13 @@ type reconcileClock interface {
 }
 
 // NewReconcile builds a Reconcile, which attributes pull requests and keys their head rows with
-// attributor, the Attributor of the rename pairs the process read at boot, reads the CI-results
-// runs failed reads left owed with a reader of CI-results runs (NewCIResults) on pool, github and
-// those pairs, and whose passes read their moment, and whose page reads wait between their tries,
-// on the real clock. A nil github builds no reader.
+// attributor, the process's Attributor, reads the CI-results runs failed reads left owed with a
+// reader of CI-results runs (NewCIResults) on pool and github, and whose passes read their moment,
+// and whose page reads wait between their tries, on the real clock. A nil github builds no reader.
 func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *Attributor) *Reconcile {
 	r := &Reconcile{pool: pool, github: github, events: broker, attributor: attributor, branches: &Branches{}, clock: clock.Real()}
 	if github != nil {
-		r.ciResults = NewCIResults(pool, github, attributor.renames)
+		r.ciResults = NewCIResults(pool, github)
 	}
 	return r
 }

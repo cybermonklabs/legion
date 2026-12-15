@@ -1,4 +1,4 @@
-"""The Bun test macros.
+"""The Bun test macros, and the Bun build rule.
 
 bun_test: one `bun test` run of a workspace package (or of one test directory outside a
   workspace). The package's main run is named bun_test; a second run a job reports on its own is
@@ -7,17 +7,22 @@ bun_test: one `bun test` run of a workspace package (or of one test directory ou
   The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results.
 bun_script_test: one other step of a package that a job runs (typecheck, build, lint, pack, ...),
   as `bun run <script>` or as its own command, named after the step.
+bun_build: a package script that writes a directory (a web app's bundle), as a build action whose
+  output is that directory, so the targets that read it hold its bytes and the remote cache holds
+  the build.
 
-Both run bazel/bun/runner.sh, which copies the files the target declares into $TEST_TMPDIR and
-runs there, so a file the target does not declare is missing when it runs. Every target holds the
-pinned Bun, .bun-version and //:bazel_pins; a target with the install (install = True, the
-default) also holds the node_modules repository and //:bun_install_inputs (bun.lock, the
-manifests, patches/ and .bun-version), so a change to any of them reaches it.
+The two test macros run bazel/bun/runner.sh, which copies the files the target declares into
+$TEST_TMPDIR and runs there, so a file the target does not declare is missing when it runs. Every
+target holds the pinned Bun, .bun-version and //:bazel_pins; a target with the install (install =
+True, the default) also holds the node_modules repository and //:bun_install_inputs (bun.lock, the
+manifests, patches/ and .bun-version), so a change to any of them reaches it. bun_build runs
+bazel/bun/build.sh, which makes the same copy and publishes the install into it from its declared
+archive, @bun_checkout//:install, with bazel/tools/bun-checkout.sh.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/sh:defs.bzl", "test_tags")
+load("//bazel/sh:defs.bzl", "job_url_inherit", "test_tags")
 
 _PINS = [
     "@bun//:bun",
@@ -99,6 +104,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             (directory if directory != None else native.package_name()) or ".",
         ] + options + ["--"] + command,
         env = env,
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), tags),
         tags = tags,
         **kwargs
     )
@@ -186,3 +192,59 @@ def bun_script_test(
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
     _runner_test(name, command, data, install, directory, False, before, False, env, tags, **kwargs)
+
+def _bun_build_impl(ctx):
+    directory = ctx.attr.directory or ctx.label.package
+    sources = {}
+    for file in ctx.files.srcs + ctx.files._install_inputs:
+        if not file.is_source:
+            fail("%s: %s is built by another target, and bun_build copies source files by their paths from the root" % (ctx.label, file.short_path))
+        sources[file.path] = file
+    listing = ctx.actions.declare_file(ctx.label.name + ".files")
+    ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
+    output = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run(
+        executable = ctx.executable._build,
+        arguments = [
+            ctx.file._bun.path,
+            ctx.file._publisher.path,
+            ctx.file._install_archive.path,
+            directory,
+            ctx.attr.script,
+            ctx.attr.out_dir,
+            output.path,
+            listing.path,
+        ],
+        inputs = depset(
+            [listing, ctx.file._bun, ctx.file._publisher] + sources.values(),
+            transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
+        ),
+        outputs = [output],
+        # No PATH of the host's beyond the system directories: build.sh puts the pinned Bun first,
+        # as bun, bunx and node.
+        env = dict(ctx.attr.env, PATH = "/usr/bin:/bin"),
+        mnemonic = "BunBuild",
+        progress_message = "Building %%{label} (bun run %s in %s)" % (ctx.attr.script, directory),
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+
+bun_build = rule(
+    implementation = _bun_build_impl,
+    attrs = {
+        "srcs": attr.label_list(
+            allow_files = True,
+            mandatory = True,
+            doc = "Every file the script reads, each a source file, copied under its path from the root.",
+        ),
+        "script": attr.string(mandatory = True, doc = "The package.json script, run as `bun --bun run <script>`."),
+        "out_dir": attr.string(mandatory = True, doc = "The directory, from directory, the script writes: the target's output."),
+        "directory": attr.string(doc = "The directory, from the root, the script runs in; this package's when empty."),
+        "env": attr.string_dict(doc = "The environment the script reads beyond build.sh's."),
+        "_build": attr.label(default = "//bazel/bun:build.sh", executable = True, cfg = "exec", allow_single_file = True),
+        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+        "_install_archive": attr.label(default = "@bun_checkout//:install", allow_single_file = True),
+        "_install_inputs": attr.label(default = "//:bun_install_inputs"),
+        "_publisher": attr.label(default = "//bazel/tools:bun-checkout.sh", allow_single_file = True),
+    },
+    doc = "A package script's output directory, built with the pinned Bun and the workspace's install.",
+)

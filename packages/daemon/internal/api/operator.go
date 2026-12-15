@@ -19,6 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -103,8 +106,14 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !claim.IsBuiltin(req.Role) {
+	if !claim.IsRole(req.Role) {
 		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one of %s", req.Role, roleList()))
+		return
+	}
+	role := string(req.Role)
+	if !claim.IsBuiltin(req.Role) && !s.spawnableDeploymentRole(role) {
+		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not a spawnable role; deployment-defined roles: %s",
+			req.Role, s.deploymentRoleNames()))
 		return
 	}
 	token, err := s.workerToken(r.Context(), req.Issue, req.Role)
@@ -185,6 +194,28 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 func waitsForPodRound(m *supervise.Machine, err error) bool {
 	pod, _ := m.AwaitsPod()
 	return pod != nil && errors.Is(err, runtime.ErrAwaitingPodRound)
+}
+
+// spawnableDeploymentRole says whether role is a role of the deployment the operator may start: one
+// the deployment's settings define that runs as the phase step and is none of Legion's six. The
+// plan's built-in steps, including owner acceptance, are not deployment roles.
+func (s *server) spawnableDeploymentRole(role string) bool {
+	return plan.RunsAs(role) == phase.Step && !claim.IsBuiltin(claim.Role(role)) && s.deployment.Defines(role)
+}
+
+// deploymentRoleNames lists the spawnable roles configured in addition to Legion's six.
+func (s *server) deploymentRoleNames() string {
+	var names []string
+	for role := range s.deployment.Roles {
+		if s.spawnableDeploymentRole(role) {
+			names = append(names, role)
+		}
+	}
+	if len(names) == 0 {
+		return "none"
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
 }
 
 // drawExperiments draws the tree-unit experiments the project declares for tree, for the open
@@ -309,13 +340,14 @@ func (s *server) postClaimEvent(w http.ResponseWriter, r *http.Request, m *super
 
 // startUnderWay posts ev, a request that can start a claim that runs nothing — the operator's
 // resume and deliver (startedStatus), the controller's resume_agent (agentEventAction), a fresh
-// session's resume (freshSession), and the machine's own retry of a failed or retired claim
-// (machineRetry) — and reports once that start is under way rather than once it has ended
-// (dispatch://INFRA-5649 R4). A request that starts nothing, such as a deliver to a running
-// claim, writes no launch and reports what the machine answered. A start under Kubernetes waits minutes
-// on a pod, and a route that waited for all of it held its caller past the caller's own timeout:
-// the controller's fresh_session timed out 45 times of 138 calls on 2026-11-12, after 142 to 356 s
-// (dispatch://INFRA-3439, folded into dispatch://INFRA-5649).
+// session's resume (freshSession), the machine's own retry of a failed or retired claim
+// (machineRetry), and an architect's assignment's retry of a reviewer that failed on its assigned
+// pull request's moved head (retryFailedReviewer) — and reports once that start is under way rather
+// than once it has ended (dispatch://INFRA-5649 R4). A request that starts nothing, such as a
+// deliver to a running claim, writes no launch and reports what the machine answered. A start under
+// Kubernetes waits minutes on a pod, and a route that waited for all of it held its caller past the
+// caller's own timeout: the controller's fresh_session timed out 45 times of 138 calls on
+// 2026-11-12, after 142 to 356 s (dispatch://INFRA-3439, folded into dispatch://INFRA-5649).
 //
 // underWay is whether this decision wrote the claim launching and the store took that write
 // (supervise.Machine.HandleStart), with no error answered before the route answers: the
@@ -628,6 +660,10 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 			s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf("closed %s's claims, but durable resource cleanup is pending: %v. Retry legion claims close after the reported cleanup error is resolved", c.Tree, err))
 			return
 		}
+		// The confirmation commits outside any fact, so no fact owes the admission pass a workflow
+		// root waiting for this tree needs (record.PassedTreeCleanup): the handlers are told, and
+		// admission owes it.
+		intake.TellCleanupConfirmed(s.handlers...)
 	}
 	s.operatorDone(r, token)
 	s.writeUnparsedAnswer(w, r, http.StatusOK, s.operatorAnswer(ctx, root.Claim()))

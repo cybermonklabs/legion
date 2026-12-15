@@ -51,6 +51,11 @@ const ciHeadBackfillLease = "ci-head-backfill"
 // ciHeadBackfillPassLine is the message of the line each pass logs.
 const ciHeadBackfillPassLine = "ci_head_backfill_pass"
 
+// ciHeadBackfillCaller is the caller kind of every call to GitHub a pass makes
+// (githubrate.WithCaller), by which the rate reading and the GitHub series on /metrics count the
+// process's calls: the lookups of the installations whose budget it reads (holdsBack).
+const ciHeadBackfillCaller = "ci_head_backfill"
+
 // ciHeadAskRecordTimeout bounds each record of an ask and each restore after a failed ask.
 // Each write runs on its own detached context, as the merge window reconcile's one-statement
 // writes do (answerApprovalCheckAsks).
@@ -85,9 +90,8 @@ type CIHeadBudget struct {
 // own lease and period.
 type CIHeadBackfill struct {
 	pool *store.Pool
-	// attributor is the process's own, of the rename pairs it read at boot, whose relation of
-	// the heads the results read can read the retention keeps
-	// (Attributor.DeleteCIHeadsTheResultsReadCannotRead).
+	// attributor is the process's own, whose relation of the heads the results read can read the
+	// retention keeps (Attributor.DeleteCIHeadsTheResultsReadCannotRead).
 	attributor *Attributor
 	ask        CIHeadAsk
 	// budget is what each pass reads of a head's installation's budget to hold the head back
@@ -197,28 +201,34 @@ func (b *CIHeadBackfill) Run(ctx context.Context, leases duty.Leases, beside Lea
 // then runs retention through Attributor.DeleteCIHeadsTheResultsReadCannotRead. Retention keeps
 // every physical head in the results read's issue_heads relation at any age. It deletes each
 // other head from ci_heads, ci_head_checks, ci_head_statuses and ci_head_suites together once its
-// newest revision is older than CIHeadRetainedFor; a head with no revision remains pending.
+// newest revision is older than CIHeadRetainedFor; a head with no revision remains pending. In a
+// statement of its own, it deletes each row of ci_parity_mismatches that no read has seen for
+// CIParityMismatchRetainedFor (DeleteCIParityMismatchesUnseen).
 // It then counts the heads (CIBackfillCounts) and logs one ci_head_backfill_pass line at INFO:
 // enrolled, held, held_back (budget), asked, waiting (enrolled more than CIHeadLateAfter ago with
-// no revision) and deleted. The line is the pass's record for a reader with no read of the
-// database, and no fault, so it logs at INFO, as the revisions reader's hour line is
-// (ciRevisionsHourLine). Counts are read after retention and describe the copy the pass leaves.
+// no revision), deleted (heads) and mismatches_deleted. The line is the pass's record for a reader
+// with no read of the database, and no fault, so it logs at INFO, as the revisions reader's hour
+// line is (ciRevisionsHourLine). Counts are read after retention and describe the copy the pass
+// leaves.
 //
 // A step that fails is logged and the steps after it still run: a failed list asks nothing, and a
 // failed deletion or count leaves its fields out of the line, which never holds a count it did not
 // read. A shutdown, which ends ctx, is no failure: the pass stops where it sees it, logs no line,
 // and duty.Exclusive leaves its period unserved.
 func (b *CIHeadBackfill) pass(ctx context.Context) {
+	ctx = githubrate.WithCaller(ctx, ciHeadBackfillCaller)
 	now := b.clock.Now()
 	asked, heldBack := b.askIntake(ctx, now)
 	deleted, deleteErr := b.attributor.DeleteCIHeadsTheResultsReadCannotRead(ctx, b.pool, now)
 	b.stepFailed(ctx, "delete the rows of the heads the results read cannot read", deleteErr)
+	unseen, unseenErr := DeleteCIParityMismatchesUnseen(ctx, b.pool, now)
+	b.stepFailed(ctx, "delete the parity mismatches past their retention", unseenErr)
 	counts, countErr := CIBackfillCounts(ctx, b.pool, now)
 	b.stepFailed(ctx, "count the heads of the copy", countErr)
 	if ctx.Err() != nil {
 		return
 	}
-	line := make([]slog.Attr, 0, 6)
+	line := make([]slog.Attr, 0, 7)
 	if countErr == nil {
 		line = append(line, slog.Int64("enrolled", counts.Enrolled), slog.Int64("held", counts.Held))
 	}
@@ -228,6 +238,9 @@ func (b *CIHeadBackfill) pass(ctx context.Context) {
 	}
 	if deleteErr == nil {
 		line = append(line, slog.Int64("deleted", deleted))
+	}
+	if unseenErr == nil {
+		line = append(line, slog.Int64("mismatches_deleted", unseen))
 	}
 	b.logger.LogAttrs(ctx, slog.LevelInfo, ciHeadBackfillPassLine, line...)
 }

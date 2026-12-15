@@ -217,9 +217,6 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
-	// The deployment's roles (plan.deploymentApps), which the runtime's bundle source below is
-	// built over too (sandboxRuntime).
-	opts.DeploymentApps = p.deploymentApps
 	p.newRuntime = sandboxRuntime(reads.client, opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames, p.installed, p.left, o.githubAPI,
 		p.memoryGuardKills, p.volumeReports, nil)
 	p.clusterCheck = boot.clusterCheck
@@ -422,7 +419,8 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		Sandbox:    sandboxConfig(k.Sandbox),
 		Resources:  sandbox.PodResources{Issue: issue, Controller: controller},
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
-		Dispatch: credential,
+		Dispatch:               credential,
+		ControllerOnlyExchange: cfg.ControllerOnlyExchange,
 		// With no envoy_token_file, a role's listener credential is its pod's exchange identity,
 		// and a launch into a kept pod built before it waits for the pod's round.
 		ListenerBroker: cfg.ListenerPresentsBrokerToken(),
@@ -548,11 +546,12 @@ func providersSecrets(cfg config.Config, lookup func(string) (string, bool)) []s
 // before each credential expires; no person approves any of it, a restart included. Every login
 // logs its own outcome (cipher.Client.Login); one that fails is retried by the client, and
 // pod enrollment waits for it. With the block's exchange_audience set, the same client is the
-// machines' Registrar too (newRegistrar), which registers each role's session for its pod; unset,
-// the Registrar is nil and no registration is ever made. The client itself is returned too,
-// read-only, so the state route can show the login's current status (source.State,
-// cipher.Client.LoginStatus). Never part of launchSecrets, so no pod is ever handed the
-// daemon's key, token or credential. Nil, nil, nil without the block.
+// machines' Registrar too (newRegistrar), which registers each session a machine asks for its pod:
+// every role's, or under controller_only_exchange the controller's alone
+// (supervise.Deps.ControllerOnlyExchange); unset, the Registrar is nil and no registration is ever
+// made. The client itself is returned too, read-only, so the state route can show the login's
+// current status (source.State, cipher.Client.LoginStatus). Never part of launchSecrets, so no pod
+// is ever handed the daemon's key, token or credential. Nil, nil, nil without the block.
 func newSecretsLogin(cfg config.Config, log *slog.Logger) (supervise.Enroller, supervise.Registrar, *cipher.Client) {
 	k := cfg.Runtime.Kubernetes
 	if k == nil || k.AgentSecrets == nil {
@@ -654,9 +653,12 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 // sandboxRuntime builds the Agent Sandbox runtime, whose informers run for ctx (supervision's
 // lifetime), over the worker stream and with the workflow's App tokens as every pod's provisioning
 // token source (the implement App's, minted for the repository's owner) and every tree role's gh
-// bundle (gitHubCredential, a directory for each owner the role's App is installed on, read from
-// GitHub at every bundle, and one for each owner a configured rename moved a repository away
-// from while served answers the name it moved to is served), with the
+// bundle (appauth.GitHubBundles, minted as the App the role acts as on its issue, which roleApps,
+// the boot's one reader of a claim's App, names: the App of each role the deployment defines, or
+// of the type of a role the plan of the claim's issue defines, read from the store; a directory
+// for each owner the role's App is installed on, read from GitHub at every bundle, and one for
+// each owner a configured rename moved a repository away from while served answers the name it
+// moved to is served), with the
 // controller's own bundle beside it
 // (appauth.ControllerCredential), which a controller's launch and its refresh both ask by owner,
 // and the directory set those directories are compared with (appauth.GitHubDirs), which the
@@ -695,9 +697,12 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Repository) bool,
 	serving func(ghrepo.Repository) ghrepo.Repository, renames ghrepo.Renames, installed *appauth.Installed, left *appauth.LeftOut, githubAPI string, kills *memoryGuardKills,
 	reports *volumeTrimReports, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
-	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
+	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories = listener, address, st, cached
+		// The boot's one reader of a role's App, which the credential and each walk's memo of
+		// bundles read alike: the deployment's roles, and a role of an issue's plan from the store.
+		opts.RoleApps = roleApps
 		// Each role's start in a pod whose Sandbox owns the issue's kept volume records that pod
 		// with its volume, which the issue's update round reads, and no role starts there until
 		// it is recorded.
@@ -732,7 +737,7 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 			// every launch's addressing reads its role's App's owners out of beside the drift
 			// check.
 			opts.Tokens = newImplementTokens(apps, serving)
-			opts.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, opts.DeploymentApps, opts.Log)
+			opts.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, opts.RoleApps, opts.Log)
 			opts.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, opts.Log)
 			opts.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 				return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
@@ -767,7 +772,7 @@ func keptPodStart(st *store.Store, project string) runtime.KeptPodStart {
 // workflow opens, and the fact path, which exists only after it: prepareSandbox makes one and
 // hands it to the factory, and the boot fills it the moment the workflow is open
 // (plan.memoryGuardKills, daemon.run). A holder nobody filled refuses every report with
-// errMemoryGuardKillsUnbound, which the launcher session logs with the report it drops.
+// errMemoryGuardKillsUnbound, which the runtime logs for each failed attempt while it retries.
 //
 // It is filled once, in the boot's own goroutine, before the runtime is built and so before any
 // launcher can connect: there is nothing to lock, and nothing ever replaces what was filled.
@@ -777,14 +782,14 @@ type memoryGuardKills struct {
 }
 
 // errMemoryGuardKillsUnbound is what a holder the boot never filled answers every report with. Its
-// text names the line that fills it, since a log line is then the only place the drop shows: the
-// role or the controller whose process was ended is told nothing. An unbound holder can only be a
+// text names the line that fills it, since only the failed-attempt logs explain why the report
+// cannot apply: the role or controller is not told until it does. An unbound holder can only be a
 // boot bug, never a daemon that runs no workflow: prepareSandbox makes the holder only under
 // runtime: kubernetes, and configuration load refuses a runtime: kubernetes file that names no
 // dispatch_url (config's checkKubernetesKeys, "the workflow is what launches every pod"), so every
 // daemon with a holder opens the workflow whose boot fills it.
 var errMemoryGuardKillsUnbound = errors.New("the daemon's memory guard kill holder was never bound to the workflow " +
-	"(daemon.go, plan.memoryGuardKills.bind), so this report and every later one is dropped")
+	"(daemon.go, plan.memoryGuardKills.bind), so this report cannot be applied until it is bound")
 
 // bind gives the holder the daemon's guarded pool (store.Pool) and the handlers a fact applies
 // through, which is what the workflow has and the factory does not.
@@ -794,12 +799,11 @@ func (m *memoryGuardKills) bind(pool *store.Pool, handlers []intake.Handler) {
 
 // killed applies one kill of issue's pod as one intake fact (runtime.MemoryGuardKilled), crediting
 // it to token, the role whose connection carried the report, and to podUID, the pod that launcher
-// runs in, both the session's and never the report's. It runs on the launcher's own frame loop
-// under that loop's bounded context, so an apply that cannot be made is returned to the launcher
-// session, which logs it and drops the report. Every launcher's frame loop runs beside the others
-// and beside the daemon's own loops, so each report applies under a hold mark of its own
-// (store.ForConcurrentWorker): this is a fact source, and a fact source marks its context where
-// it starts (store.ErrNestedAcquire).
+// runs in, both the session's and never the report's. The runtime's ordered kill-report worker
+// calls it under a bounded context and retries an error independently of the launcher connection.
+// Each launcher's worker runs beside the others and the daemon's own loops, so each attempt
+// applies under a hold mark of its own (store.ForConcurrentWorker): this is a fact source, and a
+// fact source marks its context where it starts (store.ErrNestedAcquire).
 //
 // The event id is the kill's own identity, the guard's id and its sequence
 // (memoryGuardKillEventID), and never the daemon's receipt: a launcher that wrote a report on a
@@ -833,8 +837,8 @@ func (m *memoryGuardKills) apply(ctx context.Context, report shimwire.LauncherMe
 		// through. That is a boot that skipped plan.memoryGuardKills.bind, never a daemon that runs
 		// no workflow: only a runtime: kubernetes daemon has a holder, and configuration load refuses
 		// one whose file names no dispatch_url (errMemoryGuardKillsUnbound). Every report of every
-		// pod meets it, so it is returned rather than swallowed: the launcher session logs it with
-		// the report it dropped (sandbox's memoryKilled), which is what makes the drop findable.
+		// pod meets it, so it is returned rather than swallowed: the runtime logs every failed
+		// attempt with the report's identity (sandbox's memoryKilled) while it retries.
 		return errMemoryGuardKillsUnbound
 	}
 	if _, err := intake.ApplyFact(store.ForConcurrentWorker(ctx), m.pool, "launcher", memoryGuardKillEventID(report), fact, m.handlers...); err != nil {

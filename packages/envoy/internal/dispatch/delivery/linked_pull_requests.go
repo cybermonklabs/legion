@@ -11,11 +11,10 @@ import (
 // linkedPullRequestTerms are the `with recursive` terms of the pull requests the external links
 // of each issue of `subjects` name in a repository that issue does not resolve to: linked_pulls
 // (issue_key, repo, number, url), one row per link of the form
-// https://github.com/<owner>/<repo>/pull/<n>, with the key of the issue that holds the link, the
-// repository lowercased, as refs.ExternalRepo spells an issue's own repository, and under the
-// canonical name it is called today (refs.CanonicalRepoSQL over renames). `subjects` is the
-// one-column term of issue keys the statement defines before them, which refs.IssueRepoTerms walks
-// too: issueSubject for a read of one issue, and every issue for the copy's retention
+// https://github.com/<owner>/<repo>/pull/<n>, with the key of the issue that holds the link and
+// the repository lowercased, as refs.ExternalRepo spells an issue's own repository. `subjects` is
+// the one-column term of issue keys the statement defines before them, which refs.IssueRepoTerms
+// walks too: issueSubject for a read of one issue, and every issue for the copy's retention
 // (ci_head_retention.go).
 //
 // Such a pull request is one of the issue's heads when the results are read, as a pull request
@@ -26,8 +25,8 @@ import (
 // the attribution there, and only there. A link to a pull request of the repository the issue
 // resolves to adds nothing, since the attribution, of which that link is the first source,
 // alone decides which of that repository's pull requests are the issue's. The terms hold the
-// issue to a repository by the attribution's own rule, over the same rename pairs, so the two
-// cannot disagree about which repository is the issue's.
+// issue to a repository by the attribution's own rule, so the two cannot disagree about which
+// repository is the issue's.
 //
 // The link names the pull request and not its head: the head is the stored row's, matched by the
 // repository and the number, so a push that moves the head moves the basis with it, as it does
@@ -51,12 +50,12 @@ import (
 //
 // linked_pulls is materialized: it is the handful of pull requests the subjects link, read once,
 // so a join of it to the heads compares each head with a stored name and number, rather than
-// evaluating the link's pattern and the canonical name's expression again for every head it
-// meets, as it would for the laid heads of a read-only caller's read (answeredHeadsRelation).
-func linkedPullRequestTerms(renames refs.Renames) string {
+// evaluating the link's pattern again for every head it meets, as it would for the laid heads of
+// a read-only caller's read (answeredHeadsRelation).
+func linkedPullRequestTerms() string {
 	return refs.IssueRepoTerms + `,
 	linked_pulls as materialized (
-		select link.issue_key, ` + refs.CanonicalRepoSQL(renames, "link.repo") + ` as repo, link.number, link.url
+		select link.issue_key, link.repo as repo, link.number, link.url
 		from (
 			select parsed.issue_key, parsed.url, lower(parsed.part[1] || '/' || parsed.part[2]) as repo,
 				parsed.part[3]::int as number
@@ -68,7 +67,7 @@ func linkedPullRequestTerms(renames refs.Renames) string {
 		) link
 		join issues i on i.key = link.issue_key
 		` + refs.IssueRepoJoin + `
-		where not ` + attributionHeld(renames, "link.repo") + `
+		where not ` + attributionHeld("link.repo") + `
 	)`
 }
 
@@ -80,11 +79,11 @@ const issueSubject = `subjects as (select $1::text as key)`
 // https://github.com/<owner>/<repo>/pull/<n>, with the owner and the name held to GitHub's patterns
 // (refs.GitHubOwnerPattern, refs.GitHubNamePattern) and the number to nine digits. PostgreSQL's and
 // Go's regular expressions read its text alike, so linkedPullRequestTerms matches it in SQL and
-// LeaveLinkedHeadsUnread in Go (pullRequestLink) from one text. Each caller decides about case:
-// linkedPullRequestTerms matches a link as written, and LeaveLinkedHeadsUnread matches it
-// lowercased, as the attribution compares a link (attributionCandidates). A name of `.` or `..`
-// matches it and is no repository; each caller refuses those two names.
-const pullRequestURLPattern = `^https://github\.com/(` + refs.GitHubOwnerPattern + `)/(` + refs.GitHubNamePattern + `)/pull/([1-9][0-9]{0,8})$`
+// LeaveLinkedHeadsUnread in Go (pullRequestLink) from one text. The scheme and host match without
+// case; the SQL read keeps the path's case, while LeaveLinkedHeadsUnread lowercases the whole URL
+// as attribution compares a link. A name of `.` or `..` matches it and is no repository; each
+// caller refuses those two names.
+const pullRequestURLPattern = `^[hH][tT][tT][pP][sS]://[gG][iI][tT][hH][uU][bB]\.[cC][oO][mM]/(` + refs.GitHubOwnerPattern + `)/(` + refs.GitHubNamePattern + `)/pull/([1-9][0-9]{0,8})$`
 
 // linkedHeadJoin joins each linked_pulls row, l, to the stored head row of the pull request it
 // names, h: the same number in the same repository, compared without case, since a row written
@@ -102,9 +101,9 @@ type LinkedPullRequest struct {
 }
 
 // linkedPullRequestsQuery reads linkedPullRequestTerms of one issue in the order the links are
-// listed in. NewAttributor builds it once, as it builds every statement of the rename pairs.
-func linkedPullRequestsQuery(renames refs.Renames) string {
-	return `with recursive ` + issueSubject + `, ` + linkedPullRequestTerms(renames) + `
+// listed in. NewAttributor builds it once, as it builds every statement of the Attributor.
+func linkedPullRequestsQuery() string {
+	return `with recursive ` + issueSubject + `, ` + linkedPullRequestTerms() + `
 	select repo, number from linked_pulls order by url`
 }
 
@@ -136,8 +135,8 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, is
 // holds the commit $2 (issueHeadsTerms), the commit reaching its first arm, the attributed rows,
 // through pull_request_heads_issue_head, and its second, the linked ones, through
 // pull_request_heads_repo_head (`lower(repo), head_sha`).
-func headAttributedQuery(renames refs.Renames) string {
-	return `with recursive ` + issueSubject + `, ` + issueHeadsTerms(renames) + `
+func headAttributedQuery() string {
+	return `with recursive ` + issueSubject + `, ` + issueHeadsTerms() + `
 	select exists (select 1 from issue_heads where head_sha = $2)`
 }
 
@@ -157,8 +156,8 @@ func (a *Attributor) HeadAttributedTo(ctx context.Context, pool *store.Pool, iss
 }
 
 // mergeInRead lists linked merged pull requests over the same stored or request-local heads.
-func mergeInRead(renames refs.Renames) headsStatement {
-	return newHeadsStatement(issueSubject+", "+linkedPullRequestTerms(renames), mergeInQuery, 2, "")
+func mergeInRead() headsStatement {
+	return newHeadsStatement(issueSubject+", "+linkedPullRequestTerms(), mergeInQuery, 2, "")
 }
 
 var mergeInQuery = `
@@ -169,4 +168,4 @@ var mergeInQuery = `
 		` + linkedHeadJoin + `
 		where lower(l.repo) = lower($2) and h.state = 'merged'
 	) merged
-	order by ` + newestMergeFirst
+	order by ` + NewestMergeFirst

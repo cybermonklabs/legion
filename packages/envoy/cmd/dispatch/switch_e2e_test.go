@@ -40,7 +40,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -276,7 +275,7 @@ const (
 func TestTheBuiltServerSendsNoReadRequestFromTheResultsRead(t *testing.T) {
 	t.Parallel()
 	head := revisionHead(switchPullRequest)
-	copyKey := delivery.CIHeadOf(refs.Renames{}, head.Owner+"/"+head.Repo, head.SHA)
+	copyKey := delivery.CIHeadOf(head.Owner+"/"+head.Repo, head.SHA)
 	server := startSwitchServer(t, func(http.ResponseWriter, *http.Request) bool { return false }, func(rig *revisionsRig) {
 		makeCIStore(t, rig)
 		holdLease(t, rig.database, ciHeadBackfillLease)
@@ -337,7 +336,7 @@ func TestTheBuiltServerDoesNotEnrollAHeadForReadOnlyResults(t *testing.T) {
 	for _, route := range []string{"/api/v1/issues/%s/results", "/api/v2/issues/%s/checks"} {
 		t.Run(route, func(t *testing.T) {
 			head := revisionHead(switchPullRequest)
-			copyKey := delivery.CIHeadOf(refs.Renames{}, head.Owner+"/"+head.Repo, head.SHA)
+			copyKey := delivery.CIHeadOf(head.Owner+"/"+head.Repo, head.SHA)
 			server := startSwitchServer(t, func(http.ResponseWriter, *http.Request) bool { return false }, func(rig *revisionsRig) {
 				makeCIStore(t, rig)
 				holdLease(t, rig.database, ciHeadBackfillLease)
@@ -709,7 +708,7 @@ func recordedGitHubAnswers(t *testing.T, heads []cievidence.Head) map[string][]b
 func wantRecordedRevision(t *testing.T, rig *revisionsRig, recorded []recordedRevision, rev cievidence.Revision, names []string) {
 	t.Helper()
 	head := rev.Head()
-	key := delivery.CIHeadOf(refs.Renames{}, head.Owner+"/"+head.Repo, head.SHA)
+	key := delivery.CIHeadOf(head.Owner+"/"+head.Repo, head.SHA)
 	copies, err := delivery.ReadCIHeadCopies(t.Context(), rig.database.Pool, []delivery.CIHead{key}, names)
 	if err != nil {
 		t.Fatalf("read the copy of %s: %v", head, err)

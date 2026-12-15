@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  `legion-testpg` starts PostgreSQL with `max_connections` 1007, down from 1015. A Dispatch server
-  now opens up to 123 connections, one fewer, because Dispatch no longer runs its CI verify loop,
+  `legion-testpg` starts PostgreSQL with `max_connections` 1015, down from 1023. A Dispatch server
+  now opens up to 124 connections, one fewer, because Dispatch no longer runs its CI verify loop,
   for which the lease pool kept a connection; its commit status recovery pass keeps the CI
   reconcile's. A Dispatch test suite runs up to eight servers against one Postgres.
 time: 2026-12-11T11:09:53Z

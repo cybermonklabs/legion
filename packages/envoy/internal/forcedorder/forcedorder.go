@@ -12,6 +12,7 @@
 package forcedorder
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -123,23 +124,26 @@ func (s *Servers) AwaitEveryCopyStored(t *testing.T, conn *natsgo.Conn, stream s
 // information names, its leader and its replicas, read on conn. A consumer created a moment ago can
 // answer its info before its replica group has formed, with no cluster information or no leader,
 // so Hosts reads it again until the group names a leader and every replica the topology stores,
-// for up to 30 s.
+// for up to 30 s. Each read is sent again while no member answers it (testnats.ReadAgain): a new
+// group's info can draw no answer at all, and one send waited out the whole 30 s.
 func (s *Servers) Hosts(t *testing.T, conn *natsgo.Conn, stream, consumer string) []*testnats.Server {
 	t.Helper()
 	if s.Cluster == nil {
 		return s.Servers
 	}
-	js, err := conn.JetStream(natsgo.MaxWait(30 * time.Second))
+	js, err := conn.JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(30 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	reads := testnats.NewReadLimit()
 	for {
-		hosts, why := s.hostsOf(js, stream, consumer)
+		hosts, why := s.hostsOf(ctx, js, reads, stream, consumer)
 		if why == "" {
 			return hosts
 		}
-		if time.Now().After(deadline) {
+		if ctx.Err() != nil {
 			t.Fatalf("%s's replica group did not form within 30 s: %s", consumer, why)
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -148,8 +152,10 @@ func (s *Servers) Hosts(t *testing.T, conn *natsgo.Conn, stream, consumer string
 
 // hostsOf is one read of Hosts: the members consumer's cluster information names, or why it names
 // no leader, a member the cluster does not have, or fewer members than the topology stores.
-func (s *Servers) hostsOf(js natsgo.JetStreamContext, stream, consumer string) ([]*testnats.Server, string) {
-	info, err := js.ConsumerInfo(stream, consumer)
+func (s *Servers) hostsOf(ctx context.Context, js natsgo.JetStreamContext, reads *testnats.ReadLimit, stream, consumer string) ([]*testnats.Server, string) {
+	info, err := testnats.ReadAgain(ctx, reads, func(ctx context.Context) (*natsgo.ConsumerInfo, error) {
+		return js.ConsumerInfo(stream, consumer, natsgo.Context(ctx))
+	})
 	switch {
 	case err != nil:
 		return nil, err.Error()
@@ -296,7 +302,8 @@ func (s *Servers) ReleaseAndLand(t *testing.T, held Held) {
 
 // Restart stops every server and starts them again on their stores, waits for a cluster to be
 // ready, and answers a new connection of the test's own (testnats.Connect does not reconnect) on
-// which stream answers.
+// which stream answers and every stream of the account is settled (consumersReady). On a cluster it
+// has the recovered Raft groups vote while it waits (campaign).
 func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 	t.Helper()
 	for _, srv := range s.Servers {
@@ -306,6 +313,7 @@ func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 		srv.Start(t)
 	}
 	if s.Cluster != nil {
+		defer s.campaign()()
 		s.Cluster.AwaitReady(t)
 	}
 	conn := testnats.Connect(t, s.URL)
@@ -317,17 +325,49 @@ func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 			return conn
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s's consumers did not all answer within 60 s of the restart: %s", stream, why)
+			t.Fatalf("%s and the account's streams were not all ready within 60 s of the restart: %s", stream, why)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 }
 
+// campaign has the cluster's Raft groups that know no leader vote now (testnats.Cluster.Campaign),
+// and again each second, until the func it answers is called. Each member recovers its groups at
+// its start, and a recovered group votes first when its 4 to 9 s election timeout runs out: with
+// the meta group's, each stream's and each consumer's group waiting for it, that wait was most of a
+// cluster's restart. A second is longer than a campaign's longest timeout (800 ms), so a group's
+// vote has begun before it is asked again, and a group a member recovers after one call is asked
+// at the next.
+func (s *Servers) campaign() (stop func()) {
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			s.Cluster.Campaign()
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-stopped
+	}
+}
+
 // consumersReady reports whether stream answers and every one of its consumers answers its info,
-// with a leader on a cluster: until then a row's read of a consumer after the restart would time
-// out on a replica group still electing, and read as nothing delivered. The consumers it reads must
-// number what the stream's own state counts, so a listing cut short is not read as every consumer.
-// why says what is not ready.
+// and, on a cluster, whether every stream of the account and each of stream's consumers is settled
+// (unsettled): until then a row's read of a consumer after the restart would time out on a replica
+// group still electing, and read as nothing delivered, and a write could reach a leader that a
+// member with a later term deposes. The cluster's wait restarts a member no other member hears
+// (testnats.Cluster.AwaitReady), and that member comes back with the terms it raised while unheard,
+// so each of its groups elects again after the meta group is ready. The streams and consumers it
+// reads must number what the account and the stream count, so a listing cut short is not read as
+// every one. why says what is not ready.
 func (s *Servers) consumersReady(conn *natsgo.Conn, stream string) (bool, string) {
 	js, err := conn.JetStream(natsgo.MaxWait(5 * time.Second))
 	if err != nil {
@@ -337,14 +377,36 @@ func (s *Servers) consumersReady(conn *natsgo.Conn, stream string) (bool, string
 	if err != nil {
 		return false, "the stream: " + err.Error()
 	}
+	if s.Cluster != nil {
+		account, err := js.AccountInfo()
+		if err != nil {
+			return false, "the account: " + err.Error()
+		}
+		read := 0
+		for name := range js.StreamNames() {
+			other, err := js.StreamInfo(name)
+			if err != nil {
+				return false, fmt.Sprintf("stream %s: %v", name, err)
+			}
+			if why := unsettled(other.Cluster); why != "" {
+				return false, fmt.Sprintf("stream %s %s", name, why)
+			}
+			read++
+		}
+		if read != account.Streams {
+			return false, fmt.Sprintf("read %d streams of the %d the account counts", read, account.Streams)
+		}
+	}
 	read := 0
 	for name := range js.ConsumerNames(stream) {
 		consumer, err := js.ConsumerInfo(stream, name)
 		if err != nil {
 			return false, fmt.Sprintf("consumer %s: %v", name, err)
 		}
-		if s.Cluster != nil && (consumer.Cluster == nil || consumer.Cluster.Leader == "") {
-			return false, fmt.Sprintf("consumer %s has no leader yet", name)
+		if s.Cluster != nil {
+			if why := unsettled(consumer.Cluster); why != "" {
+				return false, fmt.Sprintf("consumer %s %s", name, why)
+			}
 		}
 		read++
 	}
@@ -352,4 +414,20 @@ func (s *Servers) consumersReady(conn *natsgo.Conn, stream string) (bool, string
 		return false, fmt.Sprintf("read %d consumers of the %d the stream counts", read, info.State.Consumers)
 	}
 	return true, ""
+}
+
+// unsettled says why a stream's or a consumer's group, as its leader reports it in cluster, is not
+// settled, or "" when it is: led, with every other copy current, which a copy is once the leader
+// has heard it acknowledge what the leader applied. The leader lists every copy of the group but
+// its own.
+func unsettled(cluster *natsgo.ClusterInfo) string {
+	if cluster == nil || cluster.Leader == "" {
+		return "has no leader yet"
+	}
+	for _, peer := range cluster.Replicas {
+		if !peer.Current || peer.Offline {
+			return fmt.Sprintf("has its copy on %s not current with its leader %s (offline %t)", peer.Name, cluster.Leader, peer.Offline)
+		}
+	}
+	return ""
 }

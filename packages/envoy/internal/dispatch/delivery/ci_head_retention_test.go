@@ -1,11 +1,13 @@
 package delivery
 
 import (
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // ciRetentionNow is the moment the retention tests run the retention at.
@@ -42,12 +44,12 @@ func TestAHeadTheResultsReadCanReadIsKeptAtAnyAge(t *testing.T) {
 			t.Fatalf("store %s#%d: %v", row.Repo, row.Number, err)
 		}
 	}
-	heads := []CIHead{CIHeadOf(refs.Renames{}, "acme/widgets", ciKeptOpenHead), CIHeadOf(refs.Renames{}, "acme/widgets", ciKeptMergedHead)}
+	heads := []CIHead{CIHeadOf("acme/widgets", ciKeptOpenHead), CIHeadOf("acme/widgets", ciKeptMergedHead)}
 	for _, head := range heads {
 		writeCIHeadRevision(t, ctx, pool, head, ciRetentionNow.Add(-30*24*time.Hour))
 	}
 
-	deleted, err := unrenamed().DeleteCIHeadsTheResultsReadCannotRead(ctx, pool, ciRetentionNow)
+	deleted, err := NewAttributor().DeleteCIHeadsTheResultsReadCannotRead(ctx, pool, ciRetentionNow)
 	if err != nil {
 		t.Fatalf("run the retention: %v", err)
 	}
@@ -67,15 +69,15 @@ func TestAHeadTheResultsReadCanReadIsKeptAtAnyAge(t *testing.T) {
 func TestAHeadTheResultsReadCannotReadIsDeletedSevenDaysAfterItsNewestRevision(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	old, recent := CIHeadOf(refs.Renames{}, "acme/widgets", ciEightDaysOldHead), CIHeadOf(refs.Renames{}, "acme/widgets", ciSixDaysOldHead)
+	old, recent := CIHeadOf("acme/widgets", ciEightDaysOldHead), CIHeadOf("acme/widgets", ciSixDaysOldHead)
 	writeCIHeadRevision(t, ctx, pool, old, ciRetentionNow.Add(-8*24*time.Hour))
 	writeCIHeadRevision(t, ctx, pool, recent, ciRetentionNow.Add(-6*24*time.Hour))
-	enrolled := CIHeadOf(refs.Renames{}, "acme/widgets", ciEnrolledHead)
+	enrolled := CIHeadOf("acme/widgets", ciEnrolledHead)
 	if err := EnrollCIHeads(ctx, pool, []CIHead{enrolled}, ciRetentionNow.Add(-30*24*time.Hour)); err != nil {
 		t.Fatalf("enroll %s@%s: %v", enrolled.Repo, enrolled.HeadSHA, err)
 	}
 
-	deleted, err := unrenamed().DeleteCIHeadsTheResultsReadCannotRead(ctx, pool, ciRetentionNow)
+	deleted, err := NewAttributor().DeleteCIHeadsTheResultsReadCannotRead(ctx, pool, ciRetentionNow)
 	if err != nil {
 		t.Fatalf("run the retention: %v", err)
 	}
@@ -99,8 +101,8 @@ func TestTheCopysRetentionDeletesAHeadsSuites(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the referenced pull request head: %v", err)
 	}
-	old := CIHeadOf(refs.Renames{}, "acme/widgets", ciEightDaysOldHead)
-	kept := CIHeadOf(refs.Renames{}, "acme/widgets", ciKeptOpenHead)
+	old := CIHeadOf("acme/widgets", ciEightDaysOldHead)
+	kept := CIHeadOf("acme/widgets", ciKeptOpenHead)
 	for _, head := range []CIHead{old, kept} {
 		revision := ciTestRevision(cievidence.Head{Owner: "acme", Repo: "widgets", SHA: head.HeadSHA}, 1,
 			[]cievidence.CheckRun{ciTestRun(1, cievidence.RunCompleted, cievidence.ConclusionSuccess, 1)},
@@ -117,7 +119,7 @@ func TestTheCopysRetentionDeletesAHeadsSuites(t *testing.T) {
 		t.Fatalf("age both heads beyond the retention period: %v", err)
 	}
 
-	deleted, err := unrenamed().DeleteCIHeadsTheResultsReadCannotRead(ctx, pool, ciRetentionNow)
+	deleted, err := NewAttributor().DeleteCIHeadsTheResultsReadCannotRead(ctx, pool, ciRetentionNow)
 	if err != nil {
 		t.Fatalf("run the retention: %v", err)
 	}
@@ -126,4 +128,41 @@ func TestTheCopysRetentionDeletesAHeadsSuites(t *testing.T) {
 	}
 	wantCIHeadRows(t, ctx, pool, old, ciHeadRows{}, "the unreferenced head is past its retention period")
 	wantCIHeadRows(t, ctx, pool, kept, ciHeadRows{heads: 1, checks: 1, statuses: 1, suites: 1}, "the results read can read this head at any age")
+}
+
+// TestAMismatchNoReadHasSeenFor14DaysIsDeletedByThePass holds the pass to the retention of
+// ci_parity_mismatches, which this build no longer writes: a row a build before it last saw 15 days
+// ago goes, and one it last saw 13 days ago stays.
+func TestAMismatchNoReadHasSeenFor14DaysIsDeletedByThePass(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	head := CIHeadOf("acme/widgets", ciEightDaysOldHead)
+	for _, row := range []struct {
+		field    string
+		lastSeen time.Time
+	}{
+		{"ci.state", ciRetentionNow.Add(-15 * 24 * time.Hour)},
+		{"ci.case", ciRetentionNow.Add(-13 * 24 * time.Hour)},
+	} {
+		if _, err := pool.Exec(ctx, `insert into ci_parity_mismatches
+			(issue_key, check_block_id, repo, head_sha, field, copy_value, github_value, first_seen, last_seen)
+			values ('RET-1', 'c-ci', $1, $2, $3, 'pass', 'fail', $4, $5)`,
+			head.Repo, head.HeadSHA, row.field, ciRetentionNow.Add(-15*24*time.Hour), row.lastSeen); err != nil {
+			t.Fatalf("store the difference of %s as a build before this one wrote it: %v", row.field, err)
+		}
+	}
+
+	pass := startCIBackfill(t, pool, ciRetentionNow, &ciHeadAsks{}).passAt(t, ciRetentionNow)
+	wantCIBackfillLine(t, pass, map[string]int{"mismatches_deleted": 1})
+	rows, err := pool.Query(ctx, `select field from ci_parity_mismatches order by field`)
+	if err != nil {
+		t.Fatalf("read the differences: %v", err)
+	}
+	fields, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the differences: %v", err)
+	}
+	if want := []string{"ci.case"}; !slices.Equal(fields, want) {
+		t.Errorf("after the pass ci_parity_mismatches holds the fields %v, want %v: the difference last seen 15 days ago goes and the one last seen 13 days ago stays", fields, want)
+	}
 }

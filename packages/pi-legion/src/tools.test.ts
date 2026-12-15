@@ -124,6 +124,7 @@ function recordingDaemon(options: {
     "withdrawDefect",
     "rootClose",
     "childRerun",
+    "reviewAssign",
     "planRegister",
     "taskStop",
     "issueStatus",
@@ -276,6 +277,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "withdraw_defect",
         "close_root",
         "rerun_child",
+        "assign_review",
         "read_record",
         "read_release_records",
         "handoff_complete",
@@ -316,6 +318,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "implementing",
         "testing",
         "reviewing",
+        "step",
         "accepting",
         "retro",
         "merging",
@@ -342,10 +345,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     sequence: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
     phase: { type: "string", enum: [...LEGION_PHASES] },
     settings: { type: "boolean" },
-    role: {
-      type: "string",
-      enum: ["architect", "planner", "implementer", "tester", "reviewer", "merger"],
-    },
+    role: { type: "string", pattern: "^[a-z][a-z0-9-]{0,31}$" },
     giveUp: { type: "number" },
     consumer: { type: "string" },
     throughSeq: { type: "number" },
@@ -354,6 +354,8 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     pod_uid: { type: "string" },
     confirmed_by: { type: "string" },
     source: { type: "string" },
+    repo: { type: "string" },
+    pull_request: { type: "number" },
   },
   required: ["op"],
   additionalProperties: false,
@@ -398,6 +400,8 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
   pod_uid: ["confirm_pod_release", "workspace-no-reader"],
   confirmed_by: ["confirm_pod_release", "Dispatch"],
   source: ["confirm_pod_release", "dispatch://<KEY>/ask/<id>"],
+  repo: [],
+  pull_request: [],
 };
 
 test("the legion tool's parameter schema serializes to the exact schema Oh My Pi agents are given, for every session", () => {
@@ -612,10 +616,40 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     details: {},
   });
   expect(calls.at(-1)).toEqual(["childRerun", { grantId: "grant-208", issue: "LEGION-209" }]);
+  // assign_review records the pull request and head the reviewer of an issue of the tree reviews:
+  // a pull request that is no whole number, and a head that is no full commit ID, are refused
+  // before any grant is minted.
+  const head = "51de000000000000000000000000000000000042";
+  const assignment = {
+    op: "assign_review",
+    issue: "LEGION-209",
+    repo: "acme/widgets",
+    pull_request: 42,
+    head,
+  } as const;
+  await expect(run(architect, assignment)).resolves.toMatchObject({ details: {} });
+  expect(calls.at(-1)).toEqual([
+    "reviewAssign",
+    { grantId: "grant-208", issue: "LEGION-209", repo: "acme/widgets", pullRequest: 42, head },
+  ]);
+  const beforeRefusedAssignments = calls.length;
+  for (const [refused, words] of [
+    [{ pull_request: 0 }, "assign_review's pull_request is the pull request's number"],
+    [{ pull_request: "42" }, "assign_review's pull_request is the pull request's number"],
+    [{ head: head.slice(0, 12) }, "assign_review's head is the pull request's full 40-character"],
+    [{ head: head.toUpperCase() }, "assign_review's head is the pull request's full 40-character"],
+    [{ repo: " " }, "assign_review requires repo"],
+  ] as const) {
+    await expect(run(architect, { ...assignment, ...refused })).resolves.toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining(words) }],
+    });
+  }
+  expect(calls).toHaveLength(beforeRefusedAssignments);
   await expect(run(architect, { op: "read_record", issue: "LEGION-208" })).resolves.toMatchObject({
     details: { record: state.issues["LEGION-208"] },
   });
-  for (const op of ["sign_off", "close_root", "rerun_child"]) {
+  for (const op of ["sign_off", "close_root", "rerun_child", "assign_review"]) {
     await expect(run(worker, { op, issue: "LEGION-208" })).resolves.toMatchObject({
       isError: true,
     });
@@ -944,9 +978,9 @@ test("read_release_records reads the window with this session's claim, and repor
 // Every phase worker reads one description of the tool, whatever its role, and the daemon alone
 // decides whose verdict it takes (VERDICT_ROLE_FORBIDDEN, held by internal/api's handoff tests):
 // no phase worker is given a description of its own. That one description names the `verdict`
-// field and its two values, each once in it. The tester, the role the verdict is taken from, is not
-// held: the description names the tester in other sentences too, so a check of it could not fail.
-// The case holds no word of it.
+// field and its two values, each once in it. The roles the verdict is taken from, the tester and a
+// role of the deployment or of the issue's plan, are not held: the description names them in other
+// sentences too, so a check of them could not fail. The case holds no word of it.
 test("every phase worker is given the same description of the legion tool", () => {
   const described = (["planner", "implementer", "tester", "reviewer", "merger"] as const).map(
     (role) => toolFor(claimSession(role)).description
@@ -1185,7 +1219,12 @@ test("register_gate takes the document reference the Dispatch tools take, and re
     expect(JSON.stringify(result.content)).toContain(message);
   }
   expect(calls).toHaveLength(sent);
-  expect(paths).toEqual([ROOT_READ, ROOT_READ]);
+  // The missing slug ("notes") reads the issue's deleted documents once so a deleted one answers 410.
+  expect(paths).toEqual([
+    ROOT_READ,
+    ROOT_READ,
+    "/api/v1/issues/LEGION-208/artifacts?include_deleted=true",
+  ]);
 });
 
 // A basis names the ancestor's document for the same step (dispatch://INFRA-3320, R1). Its
@@ -1309,7 +1348,13 @@ test("register_gate refuses a basis reference whose artifact id is no document o
     isError: true,
   });
   expect(calls).toEqual([]);
-  expect(paths).toEqual([ROOT_READ, `/api/v1/artifacts/${ROOT_SPEC}/blocks`, ANCESTOR_READ]);
+  // The missing id reads the issue's deleted documents once so a deleted one answers 410.
+  expect(paths).toEqual([
+    ROOT_READ,
+    `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
+    ANCESTOR_READ,
+    "/api/v1/issues/LEGION-100/artifacts?include_deleted=true",
+  ]);
 
   await expect(register(`dispatch://LEGION-100/artifact/${ANCESTOR_SPEC}`)).resolves.toMatchObject({
     details: {},
@@ -3043,7 +3088,7 @@ function legionState(overrides: Record<string, unknown> = {}): LegionState {
   });
 }
 
-/** The phase workers of an issue, in the order the summary lists them under the architect. */
+/** Legion's phase workers of an issue, in the order the summary lists them under the architect. */
 const WORKER_ROLES = ["planner", "implementer", "tester", "reviewer", "merger"] as const;
 
 /** The state at the size that cut the controller's read (dispatch://INFRA-329): the 92 issues
@@ -3255,6 +3300,13 @@ test("the controller reads the state without a grant and sets an issue's status 
     "compact",
     { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer" },
   ]);
+  // A claim of a role of the deployment (the deployment roles' contract entry) is recovered as
+  // Legion's own roles' are.
+  await run({ op: "fresh_session", issue: "LEGION-209", role: "checker" });
+  expect(calls.at(-1)).toEqual([
+    "freshSession",
+    { grantId: "controller-grant-1", issue: "LEGION-209", role: "checker" },
+  ]);
   // Refused before any mint: a status the board does not have, a missing issue, a missing
   // sequence or one below 1, a role no claim is on — the controller's own among them — and every
   // operation of a claim.
@@ -3309,7 +3361,44 @@ test("the controller reads the state without a grant and sets an issue's status 
     isError: true,
   });
   expect(calls).toHaveLength(before);
-  expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller"]);
+  expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller", "ses_controller"]);
+});
+
+// The summary lists each worker of an issue's map, a role of the deployment's after Legion's own in
+// the order of the default steps, so the controller sees the claim that works a step.
+test("read_state's summary lists the claim of a role of the deployment under its issue", async () => {
+  const state = stateOf92Issues(1);
+  const running = state.issues["INFRA-100"];
+  const merger = running?.workers?.merger;
+  if (running === undefined || merger === undefined) {
+    throw new Error("INFRA-100 lacks its merger");
+  }
+  running.workers = { checker: merger, ...running.workers };
+  const { daemon } = recordingDaemon({ state });
+  const summary = await controllerTool(daemon, []).execute(
+    "",
+    { op: "read_state" },
+    undefined,
+    undefined,
+    context("ses_controller")
+  );
+  const text = summary.content[0]?.type === "text" ? summary.content[0].text : "";
+  // INFRA-100 is the one issue still running, so every indented line is one of its own.
+  const under = text
+    .split("\n")
+    .filter((line) => line.startsWith("  "))
+    .map((line) => line.trim().split(" ")[0]);
+  expect(under).toEqual([
+    "slot",
+    "gate",
+    "architect",
+    "planner",
+    "implementer",
+    "tester",
+    "reviewer",
+    "merger",
+    "checker",
+  ]);
 });
 
 test("the controller stops, retries, suspends and resumes an agent it names by issue and role", async () => {
@@ -3601,6 +3690,7 @@ test("an architect's operation set is the tree's operations and none of the agen
       "withdraw_defect",
       "close_root",
       "rerun_child",
+      "assign_review",
       "read_record",
       "read_release_records",
       "handoff_complete",

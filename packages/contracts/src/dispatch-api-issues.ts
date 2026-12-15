@@ -110,6 +110,8 @@ export const issueFields = {
   parent: z.string().nullable(),
   /** Issue keys this issue waits on, of any project, sorted. */
   blocked_by: z.array(z.string()),
+  /** Equal to blocked_by on this release; absent on an earlier server. */
+  needs: z.array(z.string()).optional(),
   /** Every priority this issue advances: the ones it states itself and, marked `inherited`, the
    *  ones an issue above it states. Absent from a Dispatch older than priorities. */
   advances: z
@@ -152,6 +154,8 @@ export const issueFields = {
   // kept for one release: compat-objects
   decisions_artifact_id: z.string().optional(),
   last_seq: z.number().int(),
+  /** Revision of the issue's delivery-rank inputs; absent from an older Dispatch. */
+  rank_revision: z.number().int().nonnegative().optional(),
 };
 
 export const IssueSchema = z.strictObject(issueFields).readonly();
@@ -238,6 +242,8 @@ export const issueEventChangesFields = {
    *  other write does. A Dispatch older than the route sends no member, and the bus's reading
    *  (`IssueEventPayloadSchema`) drops it. */
   write_id: z.uuid().optional(),
+  /** Revision of this issue's delivery-rank inputs at the event. */
+  rank_revision: z.number().int().nonnegative().optional(),
 };
 
 export const IssueEventChangesSchema = z.strictObject(issueEventChangesFields).readonly();
@@ -267,6 +273,7 @@ export const IssueEventPayloadSchema = z.object({
   priority_from: issueFields.priority_from,
   rank: issueFields.rank.optional(),
   route: issueFields.route.optional(),
+  rank_revision: issueEventChangesFields.rank_revision,
   changed: issueEventChangesFields.changed,
   ancestors: issueEventChangesFields.ancestors,
   thread_logins: issueEventChangesFields.thread_logins,
@@ -322,12 +329,13 @@ export type IssueRoleHolderRecord = z.output<typeof IssueRoleHolderRecordSchema>
  * `issue.role_holders_changed`: the Legion daemon's publication of an issue's role holders
  * (`PUT /api/v1/issues/{key}/role-holders`) changed the fold, one session per role. `holders` is
  * the fold it stored and `previous_holders` the fold it replaced, each in the route's order
- * (Legion's six in workflow order, then each role the deployment defines by name); the event's
- * actor is the daemon's session and its `created_at` the time of the write, so the issue's log says
- * which session held each role at a past time. A publication that leaves the fold as it stands
- * appends none, and the log holds no change made before the release that writes the event. Quiet: it
- * wakes nobody. Strict: the Go writer (`issueRoleHoldersChange` in
- * `packages/envoy/internal/dispatch/api/issue_role_holders.go`) emits exactly these three fields.
+ * (Legion's six in workflow order, then each other role by name, a role the deployment or the
+ * issue's plan defines); the event's actor is the daemon's session and its `created_at` the time of
+ * the write, so the issue's log says which session held each role at a past time. A publication
+ * that leaves the fold as it stands appends none, and the log holds no change made before the
+ * release that writes the event. Quiet: it wakes nobody. Strict: the Go writer
+ * (`issueRoleHoldersChange` in `packages/envoy/internal/dispatch/api/issue_role_holders.go`) emits
+ * exactly these three fields.
  */
 export const IssueRoleHoldersChangedEventPayloadSchema = z
   .strictObject({
@@ -436,8 +444,9 @@ export type CheckResultRetractedEventPayload = z.output<
  *  goes on the issue it left and one on the issue it reached, each carrying this payload;
  *  `from` and `to` are those two issues, either null and never both, and `source` is what
  *  decided the new one (`external_link`, `github_issue_link`, `branch`, `title_body`,
- *  `commit_message`, or `none` where the pull request is now credited to nobody). */
-export const IssuePullRequestAttributionEventPayloadSchema = z
+ *  `commit_message`, or `none` where the pull request is now credited to nobody). `reason`
+ *  names the actual deciding input, including the selected trailer where one decided it. */
+export const WrittenIssuePullRequestAttributionEventPayloadSchema = z
   .strictObject({
     repo: z.string(),
     number: z.number().int(),
@@ -445,8 +454,15 @@ export const IssuePullRequestAttributionEventPayloadSchema = z
     from: z.string().nullable(),
     to: z.string().nullable(),
     source: z.string(),
+    reason: z.string().min(1),
   })
   .readonly();
+
+/** Retained events predate `reason`; keep their existing fields and preserve new explanations. */
+export const IssuePullRequestAttributionEventPayloadSchema =
+  WrittenIssuePullRequestAttributionEventPayloadSchema.unwrap()
+    .partial({ reason: true })
+    .readonly();
 
 export type IssuePullRequestAttributionEventPayload = z.output<
   typeof IssuePullRequestAttributionEventPayloadSchema

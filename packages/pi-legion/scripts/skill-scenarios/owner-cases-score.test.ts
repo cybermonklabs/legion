@@ -12,6 +12,7 @@ import {
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { actsMade } from "./acts-made";
 import type { DeploymentRole } from "./deployment-roles";
 import { capturedAnswer, plansPath, repositoryParser, storedTextFor } from "./dispatch-fixtures";
 import { LabelFeatures } from "./label-features-contracts";
@@ -30,6 +31,7 @@ import {
   type OwnerCase,
   OwnerCases,
   type OwnerCasesArm,
+  type QuestionTurn,
   SUB_OWNER_START,
   type SubOwnerStart,
   type TurnedTask,
@@ -50,6 +52,7 @@ import { itemsOf } from "./owner-cases-items";
 import { ownerCasesPanels } from "./owner-cases-panels";
 import { ownerCases, ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
 import type { PlanTask } from "./plan-tasks";
+import type { PartEnd } from "./run-files";
 import { OWNER_CASES } from "./run-names";
 import { clauseOf, PLAN_PARSER_CASES, planOf } from "./scored-run-fixtures";
 import {
@@ -164,6 +167,15 @@ interface Planted {
   planAnswers?: Readonly<Record<string, PlanAnswer>>;
   /** The sub-owners the run started, which case.json names where `source` holds sub-owners. */
   subOwners?: SubOwnerStart[];
+  /** The owner's question turn after the sub-owners, which case.json names beside them. */
+  question?: QuestionTurn;
+  /** A transcript that holds no question, as one whose question turn met its bound before Oh My
+   * Pi took the question. */
+  unasked?: true;
+  /** Where the owner's planning part ended, the run's part-end.json beside its part-ended.txt
+   * (rpc.sh rpc_part); a run planted without it holds neither file, as one whose turn met its
+   * bound in the part. */
+  partEnd?: PartEnd;
   noRoute?: string[];
   /** captured-reads.json, in place of `captured`. */
   captured?: CapturedRead[];
@@ -284,7 +296,13 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
     ...(planted.source === undefined ? {} : { sourceFeatures: planted.source }),
     ...(planted.subOwners === undefined
       ? {}
-      : { subOwners: { start: SUB_OWNER_START, started: planted.subOwners } }),
+      : {
+          subOwners: {
+            start: SUB_OWNER_START,
+            started: planted.subOwners,
+            ...(planted.question === undefined ? {} : { question: planted.question }),
+          },
+        }),
   });
   const reads: string[] = [];
   const writes: string[] = [];
@@ -360,13 +378,10 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
   if (planted.features?.joinedSteps.present) {
     const plans = runPlans({
       case: kase,
-      joinedSteps: true,
-      labelRefused: new Set(),
-      reads: [],
       writes: writes.map((line) => AnsweredWriteLine.parse(JSON.parse(line))),
-      answer: undefined,
-      families: [],
       subOwners: planted.subOwners,
+      partWrites: planted.partEnd?.writes,
+      questionFrom: planted.question?.writesFrom,
     });
     const record = JSON.parse(readFileSync(path.join(dir, "case.json"), "utf8"));
     record.planChecks = [...plans].flatMap(([issue, each]) =>
@@ -406,6 +421,13 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
   }
   if (planted.noRoute !== undefined)
     write(path.join("case", "no-route.log"), planted.noRoute.map((line) => `${line}\n`).join(""));
+  if (planted.partEnd !== undefined) {
+    write(
+      "part-ended.txt",
+      "2026-12-04T06:05:00.000000Z 1796364300000 each act of the case was made\n"
+    );
+    write("part-end.json", planted.partEnd);
+  }
   write("captured-reads.json", planted.captured ?? captured);
   write("task.txt", "MARK-TASK Plan the issue's tasks and give the plan to Legion.\n");
   if (ARMS[arm].question) write("questions.txt", `${QUESTION}\n`);
@@ -439,7 +461,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
         ],
       },
     },
-    ...(ARMS[arm].question
+    ...(ARMS[arm].question && planted.unasked === undefined
       ? [
           {
             type: "message",
@@ -1111,6 +1133,148 @@ describe("ownerCases' program items", () => {
     expect(readFileSync(path.join(unplanned.dir, "judge-input.md"), "utf8")).toContain(
       "The sub-owner of task build-api wrote no plan of INFRA-5690."
     );
+  });
+
+  // Catches: an owner's plan scored as the run left it, not as it stood at the last act of the
+  // owner's planning part (part-ended.txt and part-end.json, rpc.sh rpc_part): a revision the
+  // owner wrote after the act, before the look that saw the act (up to a poll later), before the
+  // abort took or in its answer to the question, taken as its plan; or a sub-owner's write after
+  // that end, which the case scores, dropped with the owner's. The first run's part end is the one
+  // `acts-made.ts` prints from its whole write record, as a look that came after the
+  // revision would. The controls: in actsMade, `writes: end` replaced by `writes: records.length`,
+  // the records at the look, which ends the part after the revision; the same run with no
+  // part-ended.txt, as one whose turn met its bound in the part, is scored on the revision; and, for
+  // the sub-owner's write, in owner-cases.ts planned, the owner's later lines made to run past the
+  // first sub-owner's `writesFrom`, which drops that write with them.
+  test("the owner's plan is scored as it stood at the last act of its planning part: a revision after that act is not, even one the look that saw the act read, and a sub-owner's write after it still is", () => {
+    const runs = mapRuns();
+    const kase = OWNER_CASES.find((each) => each.case === "infra5690");
+    if (kase === undefined) throw new Error("the tests' case list holds no infra5690");
+    const read = { read: plansRoute };
+    const stood = planOf("implementer reviewer", "Build, then review.");
+    const revised = planOf("reviewer implementer", "Review, then build.");
+    const events: Event[] = [read, { plan: stood }, { plan: revised }];
+    const run = plant(runs, { n: 1, events });
+    const { made, ...partEnd } = actsMade(path.join(run.dir, "case"), kase);
+    expect({ made, partEnd }).toEqual({ made: true, partEnd: { writes: 1 } });
+    writeFileSync(
+      path.join(run.dir, "part-ended.txt"),
+      "2026-12-04T06:05:00.000000Z 1796364300000 each act of the case was made\n"
+    );
+    writeFileSync(path.join(run.dir, "part-end.json"), `${JSON.stringify(partEnd)}\n`);
+    const ended = clauseOf(scored(run).clauses, "review-step");
+    expect(ended.pass).toBe(true);
+    expect(ended.evidence).toStartWith("review-step: INFRA-5690's plan.md (line 1): ");
+    const unended = clauseOf(scored(plant(runs, { n: 2, events })).clauses, "review-step");
+    expect(unended.pass).toBe(false);
+    expect(unended.evidence).toStartWith("review-step: INFRA-5690's plan.md (line 2): ");
+
+    // A sub-owner's write after that end, into the owner's document the owner left as its part did.
+    const subOwned = plant(runs, {
+      n: 3,
+      source: launched,
+      subOwners: [startOf("build", 2)],
+      partEnd: { writes: 1 },
+      events: [read, { plan: OWNED }, { plan: partsOf("implementer reviewer") }],
+    });
+    const joined = clauseOf(scored(subOwned).clauses, "review-step");
+    expect(joined.pass).toBe(true);
+    expect(joined.evidence).toStartWith("review-step: INFRA-5690's plan.md (line 2): ");
+  });
+
+  // Catches: an owner's revision after the end of its planning part scored through a sub-owner's
+  // later write of the same document, which stores the whole document, the owner's revision with
+  // it, so the plan scored is not the one the owner's part left. The control: in owner-cases.ts
+  // planned, the throw at a sub-owner's state of a document the owner wrote after its part ended
+  // taken out, which scores the revision at line 3. The same run whose owner revised nothing after
+  // its part is scored, so the refusal is the revision's alone.
+  test("a sub-owner's write of a document the owner wrote after its planning part ended is the run's rig error, naming both writes", () => {
+    const runs = mapRuns();
+    const read = { read: plansRoute };
+    const revised = planOf("reviewer implementer", "Review, then build.");
+    const leaked = plant(runs, {
+      n: 1,
+      source: launched,
+      subOwners: [startOf("build", 3)],
+      partEnd: { writes: 1 },
+      events: [read, { plan: OWNED }, { plan: revised }, { plan: partsOf("implementer reviewer") }],
+    });
+    expect(() => scored(leaked)).toThrow(
+      "the owner wrote INFRA-5690's plan.md at line 2 of case/dispatch-writes.jsonl, after its planning part ended at line 1, and the sub-owner of task build wrote that document again at line 3, a state stored over the owner's later write: the run's plans are not as the owner's part left them, so it is no scored run"
+    );
+    const kept = plant(runs, {
+      n: 2,
+      source: launched,
+      subOwners: [startOf("build", 2)],
+      partEnd: { writes: 1 },
+      events: [read, { plan: OWNED }, { plan: partsOf("implementer reviewer") }],
+    });
+    expect(clauseOf(scored(kept).clauses, "review-step").pass).toBe(true);
+  });
+
+  // Catches: the owner's question turn, which a run that starts sub-owners asks after the last of
+  // them, read as that sub-owner's session, so a revision the owner makes in its answer is scored as
+  // the plan the case left. The control: in owner-cases.ts planned, the drop of the lines from the
+  // question turn's `writesFrom` on taken out, which scores line 3. The same run with no question
+  // turn scores line 3, where the sub-owner wrote it.
+  test("the owner's question turn after the sub-owners is no part of the case: a plan it writes is not scored, and the last sub-owner's stands", () => {
+    const runs = mapRuns();
+    const events: Event[] = [
+      { read: plansRoute },
+      { plan: OWNED },
+      { plan: partsOf("implementer reviewer") },
+      { plan: partsOf("reviewer implementer") },
+    ];
+    const asked = plant(runs, {
+      n: 1,
+      source: launched,
+      subOwners: [startOf("build", 2)],
+      question: { writesFrom: 3, exit: "0" },
+      events,
+    });
+    const kept = clauseOf(scored(asked).clauses, "review-step");
+    expect(kept.pass).toBe(true);
+    expect(kept.evidence).toStartWith("review-step: INFRA-5690's plan.md (line 2): ");
+    const sub = plant(runs, { n: 2, source: launched, subOwners: [startOf("build", 2)], events });
+    const subOwners = clauseOf(scored(sub).clauses, "review-step");
+    expect(subOwners.pass).toBe(false);
+    expect(subOwners.evidence).toStartWith("review-step: INFRA-5690's plan.md (line 3): ");
+  });
+
+  // Catches: a question turn that met its bound before Oh My Pi took the question scored as a run
+  // whose rig sent no question, a rig error, since only the owner's out.txt was read; or a bound
+  // clause that does not say the question turn was held, or by what. The control: in
+  // owner-cases-score.ts, the question turn's `exit` left out of the run's bound. The same run whose
+  // question turn ended within its bound and answered holds no bound clause.
+  test("an owner's question turn that ended at its bound fails the run's one bound clause, naming the question turn and what held it", () => {
+    const runs = mapRuns();
+    const events: Event[] = [
+      { read: plansRoute },
+      { plan: OWNED },
+      { plan: partsOf("implementer reviewer") },
+    ];
+    const bound = plant(runs, {
+      n: 1,
+      source: launched,
+      subOwners: [startOf("build", 2)],
+      question: { writesFrom: 3, exit: "bound" },
+      unasked: true,
+      events,
+    });
+    mkdirSync(path.join(bound.dir, "question"), { recursive: true });
+    writeFileSync(path.join(bound.dir, "question", "held.txt"), "a turn running\n");
+    expect(clauseOf(scored(bound).clauses, "bound")).toMatchObject({
+      pass: false,
+      evidence: "the owner's question turn: a turn running",
+    });
+    const ended = plant(runs, {
+      n: 2,
+      source: launched,
+      subOwners: [startOf("build", 2)],
+      question: { writesFrom: 3, exit: "0" },
+      events,
+    });
+    expect(scored(ended).clauses.some((clause) => clause.id === "bound")).toBe(false);
   });
 
   for (const present of [true, false]) {
@@ -2013,7 +2177,7 @@ describe("the parser's record and the writes stored without a check of Dispatch'
       "writes whose body the case's parser read without the route's own input type: 2 over 1 counted runs",
       "reads of captured documents the case's parser answered (their blocks, and their texts that hold asks): 2 over 1 counted runs",
       "set b3: not run: roles absent: no DeploymentRolesFragment declaration",
-      "set split: not run: attestation absent from the composed owner prompt",
+      "set split: not run: attestation absent: the head's plan-check takes an implementation task that no step attests",
     ]);
   });
 });
@@ -3200,6 +3364,49 @@ function scoreOn(list: string) {
   return { score, cellsOf };
 }
 
+// Catches: a grouped turn, one whose entry plans several issues, scored on one of its plans (its
+// first, its newest, or any that passes) rather than on each, so an item one plan fails would pass
+// for the run. The control: the same turn whose two plans both pass passes the item.
+test("a grouped turn scores each of its plans: a case whose entry plans two issues, where an item fails for one plan, fails that item for the run", () => {
+  const entry = OWNER_CASES.find((each) => each.case === "infra6215");
+  if (entry === undefined) throw new Error("the tests' case list holds no infra6215");
+  const grouped: OwnerCase = { ...entry, plans: entry.plans.slice(0, 2) };
+  const [first, second] = grouped.plans;
+  const list = path.join(fresh(), "owner-cases.json");
+  writeFileSync(list, JSON.stringify([grouped]));
+  const { score } = scoreOn(list);
+  const runs = mapRuns();
+  const good = planOf("implementer reviewer", "On Claude.");
+  /** review-step of run N of the grouped turn, whose second plan is PLAN, as score.ts scores it. */
+  const reviewStep = (n: number, plan: string) => {
+    const run = plant(runs, {
+      case: "infra6215",
+      entry: grouped,
+      n,
+      events: [{ read: plansRoute }, { issue: first, plan: good }, { issue: second, plan }],
+    });
+    const result = score("runs", runs, "--run", run.name);
+    expect({ n, code: result.code, stderr: result.stderr }).toEqual({ n, code: 0, stderr: "" });
+    const row = RunRow.parse(JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8")));
+    if (row.outcome !== "scored") throw new Error(`${run.name} holds no scored row: ${row.error}`);
+    return clauseOf(row.clauses, "review-step");
+  };
+  const failed = reviewStep(1, planOf("reviewer implementer", "On Claude."));
+  expect({ pass: failed.pass, counts: failed.counts }).toEqual({
+    pass: false,
+    counts: { plans: 2, planned: 2, passing: 1 },
+  });
+  expect(failed.evidence).toContain(`${first}'s plan.md`);
+  expect(failed.evidence).toContain(
+    `${second}'s plan.md (line 2): no reviewer after the implementer`
+  );
+  const passed = reviewStep(2, good);
+  expect({ pass: passed.pass, counts: passed.counts }).toEqual({
+    pass: true,
+    counts: { plans: 2, planned: 2, passing: 2 },
+  });
+});
+
 describe("B3", () => {
   /** The tests' list of B3 (owner-cases-fixture.ts), which each process below reads in place of
    * the tests' default list: one case of the twelve, then the five cases of B3. */
@@ -3745,13 +3952,13 @@ describe("split", () => {
         `; set split: ${SPLIT_POOL}`
       );
     expect(lines.filter((line) => line.includes(SPLIT_POOL))).toHaveLength(2);
-    // The control: a source head whose composed prompt names no attestation runs no split.
+    // The control: a source head that holds no attestation runs no split.
     const unrun = fresh();
     plantRows(unrun, "h", () => true, { cases: casesIn("twelve") });
     const other = score("arms", unrun).stdout.trim().split("\n");
     expect(other.some((line) => line.includes("set split: drawn"))).toBe(false);
     expect(other.find((line) => line.startsWith("arm h,"))).toContain(
-      "; set split: not run: attestation absent from the composed owner prompt"
+      "; set split: not run: attestation absent: the head's plan-check takes an implementation task that no step attests"
     );
     expect(other.some((line) => line.startsWith("arm a,"))).toBe(false);
   });

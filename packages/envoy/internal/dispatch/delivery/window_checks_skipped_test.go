@@ -50,7 +50,7 @@ func windowRunsAndResults(s windowChecks) (string, string) {
 		runs = append(runs, fmt.Sprintf("%s#%d=%s", run.Name, run.ID, run.Conclusion))
 	}
 	slices.Sort(runs)
-	failed, passed, running := windowCheckResults(s)
+	failed, passed, running, _ := windowCheckResults(s)
 	return strings.Join(runs, ", "), fmt.Sprintf("failed=%q passed=%q running=%q", failed, passed, running)
 }
 

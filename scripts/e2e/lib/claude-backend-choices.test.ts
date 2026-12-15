@@ -264,8 +264,9 @@ function roleApp(r: Run, role: string): Record<string, unknown> {
 // listener and start_dispatch's Dispatch, each started by a stand-in of lib/rig.sh's start_kept or
 // start_held that reads the command it is handed and starts nothing. A
 // service's PATH is the last PATH= its command sets, its env's, or with none the driver's own, which
-// it would inherit; each prints as the fact <service>_path.
-const services = `realbin=$work/realbin omp_home=$work/omp-home profile=stand-in claude_bin=$work/claude
+// it would inherit; each prints as the fact <service>_path. state is the run's state directory,
+// whose bin/ is the launcher directory that leads the daemon's PATH (lib/rig.sh's legion_path).
+const services = `state=$work/state realbin=$work/realbin omp_home=$work/omp-home profile=stand-in claude_bin=$work/claude
 pg_url=postgres://stand-in@127.0.0.1:1 port_daemon=1 nats_host=${natsHost} port_nats=2 port_listener=3 port_dispatch=4
 daemon_pid= listener_pid= dispatch_pid= app_key_unsets=() dispatch_identity_listener_env=() dispatch_identity_dispatch_env=()
 printf 'stand-in\\n' >"$work/envoy-token"
@@ -288,7 +289,7 @@ start_dispatch`;
 
 host.describe("the rig's PostgreSQL image", () => {
   test("starts the pg_textsearch image and keeps its password out of Docker's arguments", () => {
-    const digest = "sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215";
+    const digest = "sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6";
     const oldDigest = "sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037";
     const start = fn("start_postgres");
     const oldStart = start.replace(digest, oldDigest);
@@ -476,8 +477,9 @@ fact rig_path "$rig_path"`;
         expect(said[0]).toContain(named);
       }
       // The daemon, the listener and Dispatch are given the PATH from before, the daemon's behind
-      // its real binaries, so none of them, and no pane of the daemon's, finds that gh.
-      expect(r.facts.get("daemon_path")).toBe(`${work}/realbin:${before}`);
+      // its launcher directory and its real binaries, so none of them, and no pane of the daemon's,
+      // finds that gh.
+      expect(r.facts.get("daemon_path")).toBe(`${work}/state/bin:${work}/realbin:${before}`);
       expect(r.facts.get("listener_path")).toBe(before);
       expect(r.facts.get("dispatch_path")).toBe(before);
       for (const service of ["daemon", "listener", "dispatch"]) {

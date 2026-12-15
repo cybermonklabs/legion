@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -73,9 +73,8 @@ import (
 //  10. the roots of step 8 are admitted when that blocker closes.
 func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
-	// The NATS server is taken first: testnats.URL empties it of every stream, and Dispatch
-	// reconciles ENVOY_NOTIFICATIONS on it on its first connection, which the daemon then consumes
-	// from.
+	// testnats.URL empties the server of streams. The scratch fixture provisions
+	// ENVOY_NOTIFICATIONS before Dispatch starts, and the daemon consumes from it.
 	natsURL := testnats.URL(t)
 	baseURL, token := startScratchDispatchWithNATS(t, natsURL)
 
@@ -986,15 +985,17 @@ func registerLaunch(t *testing.T, d *daemon, launch runtime.SpawnSpec) (string, 
 	return session, registered.Secret
 }
 
-// blockersDatabase is a Postgres database of this daemon's own, dropped when the test ends. The
-// daemon migrates it itself at boot. It matters because of one table: processed_events, keyed by
-// (source, event_id) alone. The scratch Dispatch numbers its own events from one in a database of
-// its own, so every run publishes `dispatch-1` again, and a daemon sharing the test server's
-// database with every other test would take this run's events for ones already processed and skip
-// them. The admission slot index, unique across the whole database, is a second reason.
+// blockersDatabase is a Postgres database of this daemon's own, dropped when the test ends: a fresh
+// clone of the package's migrated template on each call (testpg.Clone), so the daemon's boot finds
+// nothing left to migrate, and two daemons a test boots on two calls hold a database each. It
+// matters because of one table: processed_events, keyed by (source, event_id) alone. The scratch
+// Dispatch numbers its own events from one in a database of its own, so every run publishes
+// `dispatch-1` again, and a daemon sharing a database with another daemon would take this run's
+// events for ones already processed and skip them. The admission slot index, unique across the
+// whole database, is a second reason.
 func blockersDatabase(t *testing.T) string {
 	t.Helper()
-	return testdb.Database(t, "legion_blockers_test")
+	return testpg.Clone(t, "legion_blockers_test")
 }
 
 // blockersGitHub is GitHub's REST API as this daemon's boot and its outbox call it: a repository's
@@ -1092,9 +1093,8 @@ func dispatchCall(t *testing.T, baseURL, method, path string, body, into any) {
 // the label is a session's, so the root is the controller's triage wake and never a person's
 // handover the daemon would queue as todo itself (LEGION-755) ahead of the test's own write, which
 // moves it on. A child is created by the person, as a person files the issue that the tree's
-// architect then releases: Dispatch refuses a session that is no architect a create under a parent
-// Legion runs (403 DOCUMENT_WRITER_NOT_ARCHITECT), and a person's label hands over a root alone
-// (intake's LabelledTriageRoot).
+// architect then releases: a person's label hands over a root alone (intake's
+// LabelledTriageRoot), so the child is no handover.
 func createBlockersIssue(t *testing.T, baseURL, project, title, parent string, waits []string) string {
 	t.Helper()
 	body := map[string]any{"project": project, "title": title, "labels": []string{"legion"}}

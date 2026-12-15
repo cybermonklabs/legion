@@ -43,8 +43,7 @@ func (startup *startupState) openLeasePool() {
 	//     own below, because no wake announces either: a death commits nothing.
 	//   - boot passes, which run at start: the embedding coverage pass, which embedqueue.Run starts
 	//     on a process with an embedder once it has registered, and part of which it then repeats
-	//     on a timer of its own (runCoverage), the task progress reconciliation (retrying,
-	//     briefly, rows another writer held) and the search items fill (api.RunSearchItemsFill),
+	//     on a timer of its own (runCoverage), and the search items fill (api.RunSearchItemsFill),
 	//     which runs once overall under the lease search-items-fill, with no period, and which a
 	//     process that finds the lease held tries for again every five minutes until the fill's
 	//     record reads done.
@@ -85,7 +84,10 @@ func (startup *startupState) openLeasePool() {
 	//     eighth, and the one not leased: it runs in every process and records no pass, because
 	//     each of its batches takes the one transaction-scoped advisory lock the search items
 	//     fill's batches take too, so two processes' workers and the fill write search_items one
-	//     batch at a time.
+	//     batch at a time. The task progress reconciliation
+	//     (docs.Service.RunTaskProgressReconciliation) runs beside these, in every process with
+	//     no lease and no record of its passes: at start and every minute, and on no event, since
+	//     each round reads every issue.
 	//
 	// The shared listener is one pglisten.Hub per process, on one held connection of the store's
 	// listener pool, carrying every woken loop's channel and the document rooms' room-sync
@@ -110,10 +112,10 @@ func (startup *startupState) openLeasePool() {
 	// Deliberately NOT leased, in three classes:
 	//   - already claims its own work, so two processes never do one unit of it twice: the
 	//     embedding queue (embedqueue, `for update skip locked`), the task progress
-	//     reconciliation (`for no key update ... skip locked`), the delivery intakes (each
-	//     delivers from its durable only while it holds that durable's duty.Hold, which
-	//     delivery.StartIntakes takes) and the Legion state intake (likewise under its own
-	//     durable's hold, legion.StartIntake).
+	//     reconciliation (store.TryLockOwners, which skips an issue another writer holds), the
+	//     delivery intakes (each delivers from its durable only while it holds that durable's
+	//     duty.Hold, which delivery.StartIntakes takes) and the Legion state intake (likewise under
+	//     its own durable's hold, legion.StartIntake).
 	//   - per-process by design, because each serves this process's own connections or memory:
 	//     the delivery live hub and its listener (migration 0107_events_notify.up.sql states that
 	//     purpose), the event stream relay, the document rooms' timers, the document compaction
@@ -129,10 +131,9 @@ func (startup *startupState) openLeasePool() {
 	//     process).
 	//   - a boot one-shot already serialised by an advisory lock or idempotent: the migrations,
 	//     the drain of the delivery change log's outbox (two drains take turns on the change
-	//     log's lock and move each row once), retirePlainRefreshTokens, restoreDecidedWordings and
-	//     renameRepositories before this stage, repairIssueAsks after the parent status fix in
-	//     buildAppContext, and the embedding coverage pass (two processes' passes at once leave
-	//     what one leaves).
+	//     log's lock and move each row once), retirePlainRefreshTokens and restoreDecidedWordings
+	//     before this stage, repairIssueAsks after the parent status fix in buildAppContext, and
+	//     the embedding coverage pass (two processes' passes at once leave what one leaves).
 	leaseCallers, err := database.Pool.Leases()
 	if err != nil {
 		slog.Error("dispatch: open the lease pool for the maintenance loops", "error", err)
@@ -203,6 +204,8 @@ func (startup *startupState) reserveLeases() {
 	// loop, and it holds its connection for the one pass of one to two hours it makes, so it
 	// reserves a caller of its own here as the loops do.
 	leases.embeddingProjectKeyFill = reserve("embeddings project key fill")
+	// The meaning vector fill can run alongside the embeddings fill and holds its own lease.
+	leases.meaningVectorsFill = reserve("meaning vectors fill")
 	// The search items fill (api.RunSearchItemsFill): leased like the embeddings fill above it,
 	// it holds its connection for the whole of its one pass over every searchable item and gives
 	// it back for good once its record reads done, so it reserves a caller of its own here. The

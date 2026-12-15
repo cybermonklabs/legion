@@ -242,6 +242,57 @@ func connect(t *testing.T, ctx context.Context, url string) *pgx.Conn {
 	return conn
 }
 
+// A concurrent build clears each timeout the server supports, then restores it. PostgreSQL 16 has
+// no transaction_timeout; 17 and later do, and must still have that setting cleared and restored.
+func TestConcurrentBuildRestoresTimeoutsSupportedByServer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	var transactionTimeout *string
+	if err := conn.QueryRow(ctx, `select current_setting('transaction_timeout', true)`).Scan(&transactionTimeout); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := currentSettings(ctx, conn, []string{"pgmigrate_missing_setting"}); err == nil {
+		t.Fatal("an unknown setting other than transaction_timeout was silently skipped")
+	}
+	if _, err := conn.Exec(ctx, `create table timeout_items (id integer);
+		create function check_concurrent_timeouts() returns event_trigger language plpgsql as $$
+		begin
+			if current_setting('statement_timeout') <> '0'
+				or coalesce(current_setting('transaction_timeout', true), '0') <> '0' then
+				raise exception 'build timeout settings not cleared';
+			end if;
+		end $$;
+		create event trigger check_concurrent_timeouts on ddl_command_start
+			when tag in ('CREATE INDEX') execute function check_concurrent_timeouts();
+		set statement_timeout = '7min'`); err != nil {
+		t.Fatal(err)
+	}
+	if transactionTimeout != nil {
+		if _, err := conn.Exec(ctx, `set transaction_timeout = '8min'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	migration := Migration{Name: "0001_timeout.up.sql", SQL: "create index concurrently if not exists timeout_items_id on timeout_items (id)", NonTransactional: true}
+	if err := ExecNonTransactional(ctx, conn, migration, nil); err != nil {
+		t.Fatalf("build on server with transaction_timeout=%v: %v", transactionTimeout, err)
+	}
+	var statementTimeout string
+	var restoredTransactionTimeout *string
+	if err := conn.QueryRow(ctx, `select current_setting('statement_timeout'), current_setting('transaction_timeout', true)`).Scan(&statementTimeout, &restoredTransactionTimeout); err != nil {
+		t.Fatal(err)
+	}
+	if statementTimeout != "7min" {
+		t.Errorf("statement_timeout = %q, want 7min", statementTimeout)
+	}
+	if transactionTimeout == nil && restoredTransactionTimeout != nil {
+		t.Errorf("server gained transaction_timeout: %q", *restoredTransactionTimeout)
+	}
+	if transactionTimeout != nil && (restoredTransactionTimeout == nil || *restoredTransactionTimeout != "8min") {
+		t.Errorf("transaction_timeout = %v, want 8min", restoredTransactionTimeout)
+	}
+}
+
 // ExecNonTransactional builds the index with lock_timeout at IndexBuildLockTimeout, five minutes,
 // the build's bound and not LockTimeout's five seconds, each text setting at its value
 // (textSettings), session_authorization, role and search_path at the values that RESET gives them
@@ -861,6 +912,64 @@ func TestExecNonTransactionalLeavesAnIndexOfAnotherNameAlone(t *testing.T) {
 	}
 	if left := indexState(t, ctx, conn, "things_other"); left != other {
 		t.Fatalf("things_other = %+v, want the INVALID index untouched (%+v)", left, other)
+	}
+}
+
+// The statement IndexBuild writes is one concurrentIndex admits, and concurrentIndex reads from it
+// the index and the table the build hands the runner without parsing: so a build drops the
+// leftover and checks the relation of the name its statement builds. The names include ones that
+// need quoting, which Postgres would otherwise fold to lower case or refuse.
+func TestAnIndexBuildsStatementNamesWhatItsBuildHolds(t *testing.T) {
+	t.Parallel()
+	for _, build := range []IndexBuild{
+		{Name: "plain", Schema: "public", Table: "things", Index: "things_kind", Definition: "(kind)"},
+		{Name: "no schema", Table: "things", Index: "things_kind", Definition: "using btree (kind) where kind <> ''"},
+		{Name: "quoted", Schema: "Odd Schema", Table: `Th"ings`, Index: "Things Kind", Definition: "using hnsw ((subvector(embedding, 1, 1024)::halfvec(1024)) halfvec_cosine_ops)\n\t\twith (m = 48, ef_construction = 400)"},
+	} {
+		t.Run(build.Name, func(t *testing.T) {
+			t.Parallel()
+			migration, held := build.migration()
+			if migration.Name != build.Name || !migration.NonTransactional {
+				t.Fatalf("migration = %+v, want one named %q and marked non-transactional", migration, build.Name)
+			}
+			parsed, err := concurrentIndex(migration.SQL)
+			if err != nil {
+				t.Fatalf("concurrentIndex(%q) = %v, want the build admitted", migration.SQL, err)
+			}
+			if parsed != held {
+				t.Fatalf("concurrentIndex(%q) = %+v, want %+v, what the build hands the runner", migration.SQL, parsed, held)
+			}
+		})
+	}
+}
+
+// ExecIndexBuildOutlivingCancel drops the INVALID leftover of its own index, builds the index, and
+// skips it on a second run, as ExecNonTransactional does for the migration that holds the same
+// statement.
+func TestExecIndexBuildDropsItsLeftoverAndBuilds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, "create table things (kind text); insert into things values ('same'), ('same')"); err != nil {
+		t.Fatal(err)
+	}
+	leftover := leaveInvalidIndex(t, ctx, conn, "things_kind", "things", "kind")
+	build := IndexBuild{Name: "things_kind build", Schema: "public", Table: "things", Index: "things_kind", Definition: "(kind)"}
+	sent := 0
+	for range 2 {
+		if err := (Locking{}).ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, func() { sent++ }); err != nil {
+			t.Fatalf("ExecIndexBuildOutlivingCancel = %v, want nil", err)
+		}
+	}
+	got := indexState(t, ctx, conn, "things_kind")
+	if want := (relation{OID: got.OID, Index: true, Valid: true, Table: "things"}); got != want {
+		t.Fatalf("things_kind = %+v, want %+v", got, want)
+	}
+	if got.OID == leftover.OID {
+		t.Fatalf("things_kind oid %d is the leftover's: it was revalidated, not rebuilt", got.OID)
+	}
+	if sent != 2 {
+		t.Fatalf("sent was called %d times, want 2, once before each run's statement", sent)
 	}
 }
 

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -220,7 +219,7 @@ func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Poo
 	rev.Checks = append(rev.Checks, CopiedCheck{CheckRun: cievidence.CheckRun{AppID: windowTestApprovalCheck.AppID,
 		ID: int64(run), Name: windowTestApprovalCheck.Name, Status: cievidence.RunStatus(status), Conclusion: cievidence.Conclusion(conclusion),
 		Seq: uint64(rev.Revision), Read: &cievidence.ReadPoint{Boundary: uint64(rev.Revision - 1), ReadAt: rev.RevisionAt}}})
-	consumer := NewCIRevisions(nil, pool, refs.Renames{}, nil, clocktest.New(ciTestStart), nil).
+	consumer := NewCIRevisions(nil, pool, nil, clocktest.New(ciTestStart), nil).
 		WithMergeWindow([]string{"acme/widgets"}, windowTestApprovalCheck)
 	if _, err := consumer.Apply(ctx, rev); err != nil {
 		t.Fatalf("record copied approval run %d at %s: %v", run, head, err)

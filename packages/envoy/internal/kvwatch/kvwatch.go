@@ -224,10 +224,11 @@ type Watcher struct {
 	// confirming counts the reads of the bucket's stream in flight (confirmStream), and confirmDone,
 	// made when the count rises from 0, is closed when it falls back to 0: a record the gate holds,
 	// and a probe that finds a read in flight, wait on it rather than send a read of their own
-	// (confirmation, probe). attemptedAt is when the latest of those reads ended, whatever it found,
-	// on now: the gate sends no read of its own within the probe interval after it. unreadSince is
-	// when the first of an unbroken run of reads that got no answer was sent, zero once one answers
-	// or a watch installs (unread).
+	// (confirmation, probe). End waits on it too, within its context after it waits for its stops.
+	// attemptedAt is when the latest of those reads ended, whatever it found, on now: the gate sends
+	// no read of its own within the probe interval after it. unreadSince is when the first of an
+	// unbroken run of reads that got no answer was sent, zero once one answers or a watch installs
+	// (unread).
 	confirming  int
 	confirmDone chan struct{}
 	attemptedAt time.Time
@@ -401,7 +402,7 @@ func (w *Watcher) Start() {
 // not end with ctx (watch). The legacy lookup of the bucket's open and the legacy handle the move
 // installs use the watcher's request wait as their JetStream MaxWait (WithRequestWait).
 func (w *Watcher) Rewatch(ctx context.Context, conn *nats.Conn) error {
-	js, err := conn.JetStream(nats.MaxWait(w.requestWait))
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(w.requestWait))
 	if err != nil {
 		return fmt.Errorf("open %s JetStream: %w", w.name, err)
 	}
@@ -639,11 +640,11 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	if previous != nil {
 		// Its consume goes on reading it until it closes. Stop reports a consumer the server has
 		// lost to its caller, never at ERROR. Stop deletes the consumer nats.go created for the
-		// previous watcher, a request that takes no context, so it is waited for only until run
-		// ends: a reconnect hook's run whose connection drops while that delete is unanswered ends
-		// at the drop rather than at the request's own bound, and the stop goes on by itself
-		// (TestAWatchsRunDoesNotWaitOutThePreviousWatchersDelete). A run that does not end waits
-		// for it, so a caller that returns from a live Rewatch has the previous watcher stopped.
+		// previous watcher, a request that takes no context. Its stop ends at the watcher's
+		// connection loss (bus.KeyWatcher.Stop), and this wait also ends when run ends: a reconnect
+		// hook's run can end at a drop while the delete is unanswered
+		// (TestAWatchsRunDoesNotWaitOutThePreviousWatchersDelete). The underlying delete goes on
+		// by itself. Otherwise a live Rewatch waits until the previous watcher is stopped.
 		stopped := make(chan struct{})
 		go func() {
 			_ = previous.stop()

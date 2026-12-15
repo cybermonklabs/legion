@@ -1,14 +1,15 @@
 load("//bazel/go:defs.bzl", "go_test")
 
 # TestRegistryMoves reads the checkout's git history (each registry directory the head adds over
-# its merge base with origin/main, which text-checks' step before the Bazel run points at the commit
-# the run's tree lands onto), so it runs outside the sandbox, in the directory its test file's link
-# resolves to (TestMain). A move's map is a file of this package, so a change to one reaches
-# the target through its all_files. GITHUB_EVENT_NAME and GITHUB_REF choose its mode: a merge
-# group and a manual run on main check each registry-changing commit against its own first parent.
-# CI_COMPARISON_KIND=none, the no-base fact
-# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), skips the check of the maps
-# against a base (registry_test.go says why).
+# its base), so it runs outside the sandbox, in the directory its test file's link resolves to
+# (TestMain). A move's map is a file of this package, so a change to one reaches the target through
+# its all_files. A CI run names the mode and the range it checks: REGISTRY_MODE and
+# REGISTRY_HEAD_SHA, which bazel-shards passes to every Bazel run from the plan, and
+# REGISTRY_BASE_SHA, which text-checks' step before the Bazel run sets to the commit the run's tree
+# lands onto and fetches. The values name the mode and the two commits the test reads, so they
+# repeat exactly when the range does. The history between the two commits is no declared input, so
+# the target stays outside the sandbox and the cache. CI_COMPARISON_KIND=none, the no-base
+# fact, skips the check of the maps against a base (registry_test.go says why).
 go_test(
     name = "registry_test",
     srcs = [
@@ -17,8 +18,9 @@ go_test(
     ],
     env_inherit = [
         "CI_COMPARISON_KIND",
-        "GITHUB_EVENT_NAME",
-        "GITHUB_REF",
+        "REGISTRY_BASE_SHA",
+        "REGISTRY_HEAD_SHA",
+        "REGISTRY_MODE",
     ],  # keep
     tags = ["no-sandbox"],  # keep
     deps = [

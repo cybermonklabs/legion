@@ -56,6 +56,7 @@ type decidedAsk struct {
 // prints none of the eight server-owned attributes on any block, and each answer in its trailer from
 // the asks member. Both reads print the same token.
 func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	fromTheServer := previousReadsAnswersFromTheServer(t, builds.build)
@@ -63,7 +64,7 @@ func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
 	project := uniqueProjectKey(t, "PDR")
 	current.createProject(t, project, "The previous doc-read")
 	home := t.TempDir()
-	created := currentCLI(t).runOK(t, current, builds.currentName(), home,
+	created := builds.currentCLI(t).runOK(t, current, builds.currentName(), home,
 		"issue", "--project", project, "--title", "Decided asks read", "--spec", previousCLISpec, "--force")
 	issue := key(t, project, created.stdout)
 	var read servedIssue
@@ -103,7 +104,7 @@ func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
 	} else {
 		requireReadFromTheKeptForm(t, previousRead.stdout, want, answered)
 	}
-	currentRead := currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-read", "--issue", issue)
+	currentRead := builds.currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-read", "--issue", issue)
 	requireReadFromTheAsksMember(t, "this build's", currentRead.stdout, want, answered)
 
 	previousToken, currentToken := docReadToken.FindStringSubmatch(previousRead.stdout), docReadToken.FindStringSubmatch(currentRead.stdout)

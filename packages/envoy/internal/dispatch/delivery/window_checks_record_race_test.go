@@ -9,7 +9,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -79,7 +78,7 @@ func TestAHeadAndASettledRevisionArrivingTogetherRecordTheWindowsChecks(t *testi
 	headPID := testwait.Receive(t, "the head writer's backend", headTrace.pid)
 	rev := ciTestRevision(head, 1, []cievidence.CheckRun{windowCopyRun(303, cievidence.RunCompleted, cievidence.ConclusionFailure, 1)})
 	go func() {
-		_, err := consumer.write(ctx, &natsgo.Msg{}, ciHeadRevisionOf(refs.Renames{}, rev, ciTestStart))
+		_, err := consumer.write(ctx, &natsgo.Msg{}, ciHeadRevisionOf(rev, ciTestStart))
 		ciDone <- err
 	}()
 	t.Cleanup(releaseCI)

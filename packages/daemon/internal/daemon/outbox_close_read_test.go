@@ -352,6 +352,80 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	}
 }
 
+// A before_merge check that names branches does not ask for the read at the newest merge's final
+// head: Dispatch compares it only with the heads of pull requests on those branches, and a read at
+// one commit ignores them. A check that names no branch and has no subject at that head still
+// asks for it, beside a check that names branches or alone.
+func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) {
+	t.Parallel()
+	const mergeHead = "1111111111111111111111111111111111111111"
+	const partHead = "3333333333333333333333333333333333333333"
+	beforeMerge := func(id string, branches []string, head string, merged bool) dispatch.CheckBlock {
+		return dispatch.CheckBlock{BlockID: id, When: dispatch.CheckBeforeMerge, Branches: branches, PassStands: dispatch.PassStands{
+			Answer: dispatch.PassStandsYes, Subjects: []dispatch.PassStandsSubject{{Basis: dispatch.CheckBasis{
+				Kind: dispatch.CheckBasisPullRequest, Commit: head, Merged: merged}, Answer: dispatch.PassStandsYes}}}}
+	}
+	part := beforeMerge("part", []string{"legion/LEGION-208-p1"}, partHead, true)
+	whole := beforeMerge("whole", nil, partHead, true)
+	scopedPart := beforeMerge("source-part", part.Branches, partHead, true)
+	scopedPart.CIRepo = "acme/infra"
+	scopedPart.PassStands.Subjects[0].Basis.Repo = "acme/infra"
+	openScopedPart := beforeMerge("source-part", part.Branches, partHead, false)
+	openScopedPart.CIRepo = "acme/infra"
+	openScopedPart.PassStands.Subjects[0].Basis.Repo = "acme/infra"
+	scopedWhole := beforeMerge("source-whole", nil, partHead, true)
+	scopedWhole.CIRepo = "acme/infra"
+	scopedWhole.PassStands.Subjects[0].Basis.Repo = "acme/infra"
+	deferred := dispatch.CheckBlock{BlockID: "whole-deferred", When: dispatch.CheckBeforeMerge,
+		PassStands: dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNotYetDue}}
+	for _, tc := range []struct {
+		name   string
+		checks []dispatch.CheckBlock
+		want   bool
+	}{
+		{name: "a check that names branches, whose one subject is a part's final head", checks: []dispatch.CheckBlock{part}},
+		{name: "that check while its part is open", checks: []dispatch.CheckBlock{beforeMerge("part", part.Branches, partHead, false)}},
+		{name: "a check that names no branch, whose one subject is another head", checks: []dispatch.CheckBlock{whole}, want: true},
+		{name: "the two checks together", checks: []dispatch.CheckBlock{part, whole}, want: true},
+		{name: "a check that is not yet due", checks: []dispatch.CheckBlock{deferred}},
+		{name: "a deferred check beside another check needing a diagnostic read", checks: []dispatch.CheckBlock{deferred, whole}, want: true},
+		{name: "a check naming both repository and branches after its part merged", checks: []dispatch.CheckBlock{scopedPart}},
+		{name: "a check naming both repository and branches while its part is open", checks: []dispatch.CheckBlock{openScopedPart}},
+		{name: "a repository-scoped check with no branches", checks: []dispatch.CheckBlock{scopedWhole}},
+		{name: "a scoped part beside an unscoped check needing the primary head", checks: []dispatch.CheckBlock{scopedPart, whole}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			results := dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: tc.checks}
+			if got := needsReadAtHead(results, record.CloseFacts{Merge: record.Merge{Head: mergeHead}}); got != tc.want {
+				t.Fatalf("needsReadAtHead = %t, want %t", got, tc.want)
+			}
+			board := &closeReadBoard{
+				outboxDispatch: &outboxDispatch{approval: dispatch.Approval{LatestVersion: 1}},
+				results:        results,
+				atHead:         dispatch.IssueResults{Issue: results.Issue},
+				blocks:         map[int][]dispatch.DocumentBlock{1: nil},
+			}
+			runner := &outbox{dispatch: board}
+			answer, err := runner.readCloseChecks(t.Context(), record.Issue{Key: results.Issue, Repo: "acme/widgets",
+				Merge: record.Merge{Head: mergeHead, Repo: "acme/widgets"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wantAt []string
+			if tc.want {
+				wantAt = []string{mergeHead}
+			}
+			if !slices.Equal(board.askedAt, wantAt) || (answer.AtMergeHead != nil) != tc.want {
+				t.Fatalf("primary-head supplement = %v at %q, want a supplement %t at %q",
+					answer.AtMergeHead, board.askedAt, tc.want, wantAt)
+			}
+			if !reflect.DeepEqual(answer.Results, results) {
+				t.Fatalf("the close read changed its scoped subjects: got %+v, want %+v", answer.Results, results)
+			}
+		})
+	}
+}
+
 // A backoff row queued before a production change reads the change's current generation when
 // its recovery event expedites that same row. All production-look checks passing then ends the
 // change without a pull request. A read already in flight when the change starts keeps its older

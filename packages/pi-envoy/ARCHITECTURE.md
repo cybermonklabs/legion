@@ -36,7 +36,7 @@ the Envoy tools, delivery of the session's messages from the Envoy listener, the
 - Render inbound messages only through `renderInbound` (`@legion/envoy-client/delivery`).
 
 - Every Legion controller enables `controllerProcess` on the shared bridge.
-  `src/controller-inbound.ts` applies its inbound filter without a role-profile setting.
+  `src/controller-inbound.ts` picks out a person's Dispatch requests for the check against Dispatch's stored copy, and drops no event.
 
 - A person's Send or Aside becomes the user's own turn only through `acceptUserTurn` (`@legion/pi-shared/accept-user-turn`), which claude-envoy runs too.
 
