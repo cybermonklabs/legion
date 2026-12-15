@@ -1,8 +1,10 @@
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_build", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/sh:defs.bzl", "step_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
+load(":e2e/browser-imports.bzl", "e2e_modules")
 load(":web_build.bzl", "dispatch_web_build")
 
 # The package's `test` script is four `bun run`s, and each is a target of this file: the
@@ -186,14 +188,9 @@ bun_script_test(
     script = "check:programs",
 )
 
-# What the web app's build reads: what every target reads, every test file of web/, and the
-# editor's license, which the build's dist/THIRD_PARTY_NOTICES.txt quotes for the editor it
-# bundles. Tailwind scans the build's root (web/, web/vite.config.ts), test files among its files,
-# for the classes and the `--color-*` tokens it writes: a `@theme` token of web/src/styles.css that
-# a test file alone names (web/src/theme/page-colours.test.ts) is in the built sheet, and the CSS
-# class check (web/src/theme/classes-in-build-css.ts) holds the sheet to every token styles.css
-# declares.
-_BUILD_DATA = _LANE_DATA + glob([
+# The web build and its checks do not read e2e/. Tailwind scans web/ including
+# its test files, and the bundled editor's license is included in the notices.
+_BUILD_DATA = [path for path in _LANE_DATA if not path.startswith("e2e/")] + glob([
     "web/**/*.test.ts",
     "web/**/*.test.tsx",
 ]) + ["//packages/proof-editor:LICENSE"]
@@ -235,12 +232,7 @@ dispatch_web_build(
     remote = "https://github.com/cybermonklabs/legion.git",
 )
 
-# What the web app's build (:build) reads from the sources, without the Bun toolchain and the
-# install repository the runner adds: the browser legs (through :e2e_inputs, which holds these files
-# but the package's guides), the docs site's build and dispatch-two-builds-same's build of this tree
-# (//.github/ci/jobs:dispatch-two-builds-same_steps) run the build in the checkout with the job's
-# own bun and node_modules, so they name these files (and //:bun_install_inputs) and not the target,
-# whose data would fetch @bun and install @bun_deps.
+# Sources read by the web build when it runs outside the Bazel build action.
 filegroup(
     name = "build_inputs",
     srcs = _BUILD_DATA,
@@ -256,24 +248,46 @@ filegroup(
 # (web/, web/vite.config.ts), so a change to one of them alone starts no leg.
 _E2E_UNREAD = ["*.md"]
 
-# What the browser legs read of this package, every file but _E2E_UNREAD's (the web app's build
-# inputs, :build_inputs, and every test file among them), and the files of other packages that
-# every target reads. :all_files and :build_inputs hold the guides too, so the legs' data
-# (:e2e_data) name this and neither of them. As _LANE_DATA does, it leaves out what a run writes in
-# the checkout: this tree's web dist is :web_dist, a build output, and a report or a dist a local
-# run left behind is no input of a leg.
+
+# Browser spec groups share the harness and fixtures, but not one another's
+# spec files. The web build is an input separately.
 filegroup(
-    name = "e2e_inputs",
+    name = "e2e_shared_inputs",
     srcs = glob(
         ["**"],
         exclude = _E2E_UNREAD + [
             ".tsbuild/**",
             "blob-report/**",
+            "e2e/**/*.e2e.ts",
+            "e2e/**/*.spec.ts",
+            "e2e/**/*.test.ts",
             "e2e/playwright-report/**",
             "e2e/test-results/**",
             "web/dist/**",
         ],
     ) + _LANE_LABELS,
+)
+
+# Non-module files read by the browser harness. Source modules and recorded
+# responses are supplied by each group's import graph and spec families.
+filegroup(
+    name = "e2e_group_inputs",
+    srcs = [
+        "bunfig.toml",
+        "e2e/dispatch-browser-ports.py",
+        "e2e/package.json",
+        "e2e/shard-weights.json",
+        "e2e/tsconfig.json",
+        "package.json",
+        "tsconfig.base.json",
+        "tsconfig.json",
+        "//packages/cipher-client:srcs",
+        "//packages/contracts:srcs",
+        "//packages/envoy-client:srcs",
+        "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+        "//packages/proof-editor:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
 )
 
 # The browser suite's legs (dispatch-browser.yaml), as targets: one a leg of each of
@@ -292,7 +306,7 @@ filegroup(
     name = "e2e_data",
     testonly = True,
     srcs = [
-        ":e2e_inputs",
+        ":e2e_shared_inputs",
         ":web_dist",
         "//:bun_install_inputs",
         "//.github/scripts:dispatch-browser-built-inputs.sh",
@@ -351,72 +365,208 @@ _RUN_IDENTITY = "../../.github/scripts/dispatch-browser-run-identity.sh"
 
 _RUN_IDENTITY_DATA = "//.github/scripts:dispatch-browser-run-identity.sh"
 
-# The shard job's legs: six a lane (its matrix, `shard: [1, 2, 3, 4, 5, 6]`), each running
-# .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <legs> with four
-# Playwright workers, whose own --shard=<shard>/<legs> splits the lane's rows, so a spec added
-# later lands in some leg with no edit here.
+# Each group is a test action with its own browser and services. Sixteen
+# ordinary specs keep startup bounded without making a change to one spec
+# invalidate the whole lane. The longest measured files run separately; the
+# layout project has one worker and is split across three Bazel shards.
+_CLOCK_BROWSER_SPECS = glob([
+    "e2e/agent-workspace-budget.e2e.ts",
+    "e2e/agent-workspace-timing.e2e.ts",
+    "e2e/block-places.e2e.ts",
+    "e2e/conversation-large.e2e.ts",
+    "e2e/deep-documents.e2e.ts",
+    "e2e/heavy-bodies.e2e.ts",
+    "e2e/inbox-dismissed-timing.e2e.ts",
+    "e2e/nested-directive.e2e.ts",
+    "e2e/priority-page-lab.e2e.ts",
+    "e2e/selection-in-view-cost.e2e.ts",
+])
+_ALL_BROWSER_SPECS = glob(
+    ["e2e/**/*.e2e.ts"],
+    exclude = _CLOCK_BROWSER_SPECS + [
+        "e2e/**/*.multiprocess.e2e.ts",
+        "e2e/answer-parties.bus.e2e.ts",
+        "e2e/ask-card-pictures.e2e.ts",
+        "e2e/issue-page-view-ack.e2e.ts",
+        "e2e/visual.e2e.ts",
+    ],
+)
+_STUB_BROWSER_SPECS = glob(
+    ["e2e/**/*.stub.e2e.ts"],
+    exclude = ["e2e/layout-rule.stub.e2e.ts"],
+)
+_LONG_BROWSER_SPECS = [
+    "e2e/issue-page-m.e2e.ts",
+    "e2e/table-controls-interactions.e2e.ts",
+    "e2e/table-controls.e2e.ts",
+]
+_REAL_BROWSER_SPECS = [
+    spec
+    for spec in _ALL_BROWSER_SPECS
+    if spec not in _STUB_BROWSER_SPECS and spec not in _LONG_BROWSER_SPECS and spec != "e2e/layout-rule.stub.e2e.ts"
+]
+_BROWSER_GROUPS = [
+    {"id": "real_%d" % start, "mode": "real", "specs": _REAL_BROWSER_SPECS[start:start + 16], "shards": 1}
+    for start in range(0, len(_REAL_BROWSER_SPECS), 16)
+] + [
+    {"id": "stub_%d" % start, "mode": "stub", "specs": _STUB_BROWSER_SPECS[start:start + 16], "shards": 1}
+    for start in range(0, len(_STUB_BROWSER_SPECS), 16)
+] + [
+    {"id": "long_%d" % index, "mode": "real", "specs": [spec], "shards": 1}
+    for index, spec in enumerate(_LONG_BROWSER_SPECS)
+] + [
+    {"id": "stub_layout", "mode": "stub", "specs": ["e2e/layout-rule.stub.e2e.ts"], "shards": 3},
+]
+_BROWSER_GROUP_MODULES = {
+    group["id"]: e2e_modules(group["specs"], group["mode"])
+    for group in _BROWSER_GROUPS
+}
+
+# Direct callers can request one of six suites; the configured planner expands
+# them into the individual group tests before selecting and distributing work.
 _SHARDS = 6
 
+
 sh_binary(
-    name = "e2e_shard_command",
+    name = "e2e_group_command",
     testonly = True,
     srcs = ["//bazel/sh:checkout.sh"],
     data = [
         _RUN_IDENTITY_DATA,
-        ":e2e_data",
+        ":e2e_group_inputs",
         "//:bazel_pins",
+        "//:bun_install_inputs",
         "//:dispatch_browser_runtime_inputs",
         "//.github/scripts:dispatch-browser-samples.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-shard-suite.sh",
-        "//.github/scripts:dispatch-browser-wait-for-store.sh",
-        "//packages/envoy/internal/tests3:one-collection.sh",
+        "//packages/contracts:api_documents",
+        "//packages/contracts:reads_dispatch_harness",
+        "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//scripts/e2e/lib:process-tree.sh",
     ],
     tags = ["manual"],
 )
 
+_REAL_BROWSER_DATA = [
+    "e2e/fake-broker-account-token",
+    "e2e/fake-listener-account-token",
+    "e2e/run-server.sh",
+    "//.github/scripts:dispatch-browser-wait-for-store.sh",
+    "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    "//packages/envoy/internal/tests3:one-collection.sh",
+    "//scripts/e2e/lib:held-port.py",
+]
+
+config_setting(
+    name = "e2e_pull_request_configuration",
+    define_values = {"dispatch_browser_lane": "pull-request"},
+)
+
+_REAL_BROWSER_TOOLS = tool_attributes(["bun", "bun_checkout", "postgresql"])
+_STUB_BROWSER_TOOLS = tool_attributes(["bun", "bun_checkout"])
+
 [
-    with_tools_test(
-        name = "e2e_%s_shard_%d" % (
-            lane.replace("-", "_"),
-            shard,
+    sh_test(
+        name = "e2e_group_%s_s%d" % (group["id"], group["shards"]),
+        srcs = ["//bazel/tools:with-tools.sh"],
+        timeout = "long",
+        shard_count = group["shards"],
+        args = select({
+            ":e2e_pull_request_configuration": [shell.quote(word) for word in [
+                "--in",
+                "packages/dispatch",
+                "--",
+                _RUN_IDENTITY,
+            ] + (_BUILT if group["mode"] == "real" else []) + [
+                "../../.github/scripts/dispatch-browser-shard-suite.sh",
+                "--target",
+                "%s_s%d" % (group["id"], group["shards"]),
+                "pull-request",
+                group["mode"],
+            ] + (["--web-dist", "$(rlocationpath :web_dist)"] if group["mode"] == "stub" else []) + ["--"] + group["specs"]],
+            "//conditions:default": [shell.quote(word) for word in [
+                "--in",
+                "packages/dispatch",
+                "--",
+                _RUN_IDENTITY,
+            ] + (_FULL_BUILT if group["mode"] == "real" else []) + [
+                "../../.github/scripts/dispatch-browser-shard-suite.sh",
+                "--target",
+                "%s_s%d" % (group["id"], group["shards"]),
+                "full",
+                group["mode"],
+            ] + (["--web-dist", "$(rlocationpath :web_dist)"] if group["mode"] == "stub" else []) + ["--"] + group["specs"]],
+        }),
+        data = merge_data(
+            [":e2e_group_command"] + _BROWSER_GROUP_MODULES[group["id"]] + (
+                glob(
+                    [
+                        "e2e/__recordings__/*/%s/**" % spec[4:-len(".stub.e2e.ts")]
+                        for spec in group["specs"]
+                    ],
+                    allow_empty = True,
+                ) if group["mode"] == "stub" else []
+            ) + (
+                ["//packages/envoy-client:dispatch_cli"] if "e2e/dispatch-cli.ts" in _BROWSER_GROUP_MODULES[group["id"]] else []
+            ) + (
+                glob(["e2e/fonts/**"]) if "e2e/layout-check.ts" in _BROWSER_GROUP_MODULES[group["id"]] else []
+            ) + (
+                ["e2e/fixtures/long-text-table.md"] if "e2e/markdown-table-width.e2e.ts" in group["specs"] else []
+            ) + (
+                ["web/src/styles.css"] if "e2e/ask-header-rows.ts" in _BROWSER_GROUP_MODULES[group["id"]] else []
+            ) + (
+                glob([
+                    "web/src/features/issue-page/FocusedNodeFacts.tsx",
+                    "web/src/features/issue-page/IssueComposer.tsx",
+                ], allow_empty = True) if "e2e/issue-page-dashboard.e2e.ts" in group["specs"] else []
+            ) + (
+                [
+                    "e2e/broker-signin-client-secret",
+                    "e2e/run-broker.sh",
+                    "//packages/envoy/scripts:lib/pg-url.sh",
+                ] if "e2e/broker-approval.e2e.ts" in group["specs"] else []
+            ) + (
+                ["e2e/run-signin-issuer.sh"] if "e2e/served-addresses.e2e.ts" in group["specs"] else []
+            ),
+            (_REAL_BROWSER_TOOLS if group["mode"] == "real" else _STUB_BROWSER_TOOLS).data,
+        ) + select({
+            ":e2e_pull_request_configuration": _BUILT_DATA + _REAL_BROWSER_DATA if group["mode"] == "real" else [":web_dist"],
+            "//conditions:default": _FULL_BUILT_DATA + _REAL_BROWSER_DATA if group["mode"] == "real" else [":web_dist"],
+        }),
+        env = dict(
+            (_REAL_BROWSER_TOOLS if group["mode"] == "real" else _STUB_BROWSER_TOOLS).env,
+            LEGION_WRAPPED_TEST = "$(rlocationpath :e2e_group_command)",
         ),
-        timeout = "eternal",
-        args = [shell.quote(word) for word in [
-            "--in",
-            "packages/dispatch",
-            "--",
-            _RUN_IDENTITY,
-        ] + (_FULL_BUILT if lane == "full" else _BUILT) + [
-            "../../.github/scripts/dispatch-browser-shard-suite.sh",
-            str(shard),
-            lane,
-            str(_SHARDS),
-        ]],
-        cacheable = lane in ["full", "pull-request"],
-        data = _FULL_BUILT_DATA if lane == "full" else _BUILT_DATA,
         tags = [
             "browser",
             "cpu:4",
             "daily-compare",
+            "e2e-group:%s_s%d" % (group["id"], group["shards"]),
+            "e2e-lane:full",
+            "e2e-shard:%d" % (index + 1),
             "no-sandbox",
         ],
-        test = ":e2e_shard_command",
-        tools = [
-            "bun",
-            "bun_checkout",
-            "postgresql",
+    )
+    for index, group in enumerate(_BROWSER_GROUPS)
+]
+
+test_suite(
+    name = "e2e_full_suite",
+    tests = [":e2e_group_%s_s%d" % (group["id"], group["shards"]) for group in _BROWSER_GROUPS],
+)
+
+[
+    test_suite(
+        name = "e2e_%s_shard_%d" % (lane.replace("-", "_"), shard),
+        tests = [
+            ":e2e_group_%s_s%d" % (group["id"], group["shards"])
+            for index, group in enumerate(_BROWSER_GROUPS)
+            if index % _SHARDS == shard - 1
         ],
     )
-    for lane in [
-        "full",
-        "pull-request",
-    ]
-    for shard in range(
-        1,
-        _SHARDS + 1,
-    )
+    for lane in ["full", "pull-request"]
+    for shard in range(1, _SHARDS + 1)
 ]
 
 # The alone job's legs (the full lane): one Playwright project each, one worker, one stack.
@@ -434,7 +584,7 @@ sh_binary(
             ":e2e_data",
             "//.github/scripts:dispatch-browser-alone-suite.sh",
             "//.github/scripts:dispatch-browser-samples.sh",
-        ],
+        ] + (["e2e/answer-parties.bus.e2e.ts"] if project == "chromium-bus" else _CLOCK_BROWSER_SPECS),
         directory = "packages/dispatch",
         tags = [
             "browser",
@@ -472,7 +622,7 @@ step_test(
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
         ":e2e_data",
-    ],
+    ] + glob(["e2e/**/*.multiprocess.e2e.ts"]),
     directory = "packages/dispatch",
     tags = [
         "no-sandbox",
@@ -505,7 +655,7 @@ step_test(
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
         ":e2e_data",
-    ],
+    ] + ["e2e/cross-build.multiprocess.e2e.ts"],
     directory = "packages/dispatch",
     tags = [
         "no-sandbox",
@@ -529,7 +679,7 @@ step_test(
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
         ":e2e_data",
-    ],
+    ] + ["e2e/cross-build.multiprocess.e2e.ts"],
     directory = "packages/dispatch",
     tags = [
         "no-sandbox",
@@ -551,7 +701,7 @@ step_test(
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
         ":e2e_data",
-    ],
+    ] + ["e2e/search-tiers.e2e.ts"],
     directory = "packages/dispatch",
     tags = [
         "no-sandbox",
@@ -570,7 +720,12 @@ step_test(
         "run",
         "e2e:ask-card:run",
     ],
-    data = [":e2e_data"],
+    data = [":e2e_data"] + [
+        "e2e/ask-card-define.e2e.ts",
+        "e2e/ask-card-menu.e2e.ts",
+        "e2e/ask-card-quote.e2e.ts",
+        "e2e/ask-card-rewrite.e2e.ts",
+    ],
     directory = "packages/dispatch",
     tags = [
         "exclusive",
@@ -591,6 +746,7 @@ step_test(
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
         ":e2e_data",
+        "e2e/visual.e2e.ts",
         "//.github/scripts:dispatch-browser-visual-suite.sh",
     ],
     directory = "packages/dispatch",

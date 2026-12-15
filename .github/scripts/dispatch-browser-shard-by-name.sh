@@ -12,7 +12,10 @@ shard=$2
 lane=$3
 out="$RUNNER_TEMP/bazel-test/$job-shard-$shard"
 mkdir -p "$out"
-bazel test --config=ci \
+bazel query "tests(//packages/dispatch:e2e_${lane//-/_}_shard_${shard})" --output=label > "$out/targets.txt"
+lane_flags=()
+[ "$lane" != pull-request ] || lane_flags+=(--define=dispatch_browser_lane=pull-request)
+bazel test --config=ci "${lane_flags[@]}" \
   --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH \
   --test_env=LC_ALL --test_env=LANG --nozip_undeclared_test_outputs \
   --build_event_json_file="$out/bep.json" \

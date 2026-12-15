@@ -200,6 +200,18 @@ while IFS= read -r leg; do
   src=${taken_dir[$leg]}
   for part in blob-report rows; do
     if [ -d "$src/$part" ]; then
+      collision=0
+      if ! find "$src/$part" -type f -print0 |
+        while IFS= read -r -d '' file; do
+          relative=${file#"$src/$part/"}
+          if [ -e "$out_dir/$part/$relative" ]; then
+            echo "::error::multiple selected legs supplied $part/$relative; refusing to overwrite it" >&2
+            collision=1
+          fi
+        done; then
+        list_failed "$src/$part"
+      fi
+      [ "$collision" -eq 0 ] || exit 1
       cp -R "$src/$part/." "$out_dir/$part/"
     fi
   done

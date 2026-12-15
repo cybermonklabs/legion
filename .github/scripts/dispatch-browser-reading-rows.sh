@@ -23,10 +23,11 @@
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # gives. The token is a key of the step's `env:`, never an argument, as said above.
 #
-# It reads $RUNNER_TEMP/selected-blobs, which holds one blob report and one row count per leg and
-# each shard leg's two row lists, and $RUNNER_TEMP/report.json, the merged report; it writes $RUNNER_TEMP/jobs.json, which
-# reading three reads, and the table and the figures it adds to $GITHUB_STEP_SUMMARY. The step
-# keeps its own `timeout-minutes`, which
+# It reads $RUNNER_TEMP/selected-blobs: legacy legs have one report and count each; target-mode
+# legs have a shard-N.targets manifest and one report, count and pair of lists per target shard.
+# It reads $RUNNER_TEMP/report.json, writes $RUNNER_TEMP/jobs.json for reading three, and adds
+# its table and figures to $GITHUB_STEP_SUMMARY.
+# The step keeps its own `timeout-minutes`, which
 # .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget sizes against
 # the ladder the read goes through.
 #
@@ -151,6 +152,54 @@ if [ -z "$legs" ]; then
   echo "::error::this run's jobs hold no shard or alone leg, so there is nothing to" \
     "hold the merged report against"
   exit 1
+fi
+# A target-mode CI leg may contribute several independently sharded selections. Its manifest
+# records the expected identities even when a target died before producing any output.
+shopt -s nullglob
+manifests=("$counts"/shard-*.targets)
+shopt -u nullglob
+target_mode=0
+if [ "${#manifests[@]}" -gt 0 ] && [ "$input" = read ]; then
+  target_mode=1
+  declare -A target_seen=()
+  target_legs=()
+  while IFS= read -r leg; do
+    [[ $leg =~ ^shard-[0-9]+$ ]] || { target_legs+=("$leg"); continue; }
+    if [ -e "$blobs/report-$leg.zip" ]; then
+      echo "::error::$leg has both a target manifest and a legacy shard blob report"
+      exit 1
+    fi
+    manifest="$counts/$leg.targets"
+    if [ ! -s "$manifest" ]; then
+      echo "::error::$leg has no nonempty target manifest ($manifest), so its expected reports are unknown"
+      exit 1
+    fi
+    while IFS= read -r identity || [ -n "$identity" ]; do
+      if [[ ! $identity =~ ^target-[A-Za-z0-9_][A-Za-z0-9_.-]*-shard-[1-9][0-9]*$ ]]; then
+        echo "::error::$manifest has invalid target identity '$identity'"
+        exit 1
+      fi
+      if [ -n "${target_seen[$identity]:-}" ]; then
+        echo "::error::$identity is assigned more than once, in ${target_seen[$identity]} and $manifest"
+        exit 1
+      fi
+      target_seen[$identity]=$manifest
+      target_legs+=("$identity")
+    done < "$manifest"
+  done <<< "$legs"
+  shopt -s nullglob
+  target_reports=("$blobs"/report-target-*.zip)
+  shopt -u nullglob
+  for file in "${target_reports[@]}"; do
+    identity=${file##*/}
+    identity=${identity#report-}
+    identity=${identity%.zip}
+    if [ -z "${target_seen[$identity]:-}" ]; then
+      echo "::error::$identity has a blob report but is not assigned by any target manifest"
+      exit 1
+    fi
+  done
+  legs=$(printf '%s\n' "${target_legs[@]}" | LC_ALL=C sort)
 fi
 missing=""
 printed_total=0
@@ -311,18 +360,38 @@ fi
 # fault, naming the rows and legs; the alone legs are not sharded and write no list. It runs
 # before the counts so both readings print, and the step fails on either: each way out below
 # carries its status.
-mapfile -t shard_legs < <(grep -E '^shard-[0-9]+$' <<< "$legs" || true)
+if [ "$target_mode" -eq 1 ]; then
+  mapfile -t shard_legs < <(grep -E '^target-.*-shard-[1-9][0-9]*$' <<< "$legs" || true)
+else
+  mapfile -t shard_legs < <(grep -E '^shard-[0-9]+$' <<< "$legs" || true)
+fi
 lists=0
 for leg in "${shard_legs[@]}"; do
   for list in selection ran; do
-    if [ ! -s "$counts/$leg.$list.jsonl" ]; then
+    if [ ! -f "$counts/$leg.$list.jsonl" ] ||
+      { [ ! -s "$counts/$leg.$list.jsonl" ] &&
+        { [ "$target_mode" -ne 1 ] || [ "$(cat "$counts/$leg.txt" 2>/dev/null || true)" != 0 ]; }; }; then
       echo "::error::$leg wrote no nonempty $list row list, so what it ran cannot be read"
       lists=1
     fi
   done
 done
 if [ "${#shard_legs[@]}" -gt 0 ] && [ "$lists" -eq 0 ]; then
-  bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${shard_legs[@]}" || lists=$?
+  if [ "$target_mode" -eq 0 ]; then
+    bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${shard_legs[@]}" || lists=$?
+  else
+    declare -A checked_groups=()
+    for leg in "${shard_legs[@]}"; do
+      group=${leg%-shard-*}
+      [ -z "${checked_groups[$group]:-}" ] || continue
+      checked_groups[$group]=1
+      group_legs=()
+      for candidate in "${shard_legs[@]}"; do
+        [ "${candidate%-shard-*}" != "$group" ] || group_legs+=("$candidate")
+      done
+      bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${group_legs[@]}" || lists=$?
+    done
+  fi
 fi
 # A required count is missing even when the merge produced no report. Refuse it here
 # rather than letting the no-merged-report branch return success first.

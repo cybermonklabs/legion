@@ -20,16 +20,18 @@ The jobs that run rows take the Go programs their stacks run and the dashboard t
 The rows run on the admitted shards, the three `-alone` projects, the `chromium-bus` project, and the two-process, fake-embedder, ask-card and visual jobs.
 The merge job combines the reports from the admitted shard and alone legs and publishes the run's flake rate.
 
-Two lanes, one input.
+Each spec group is a Bazel test target with its own inputs.
 `pull-request` runs the projects a pull request is held to over the rows tagged `@pr` and no others, with the fake-embedder job, which holds a check of the pull request it is on, and the ask-card job, which runs the ask card's rows the full real-stack share of the `@pr` rows cannot hold ([its section](#ask-card)); `full` runs every parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the visual review and that same embedder job, over every row, the ask card's among them.
 The pull-request lane runs alongside selected full-lane jobs; its embedder runs on pull requests while the full lane's embedder waits for the group.
 Scheduled main also runs that caller alongside the full lane.
 Its grouped pull-request-or-schedule gate is read by the central ci-ok classifier, so a selected caller that skips, fails, is cancelled or is absent fails the daily verdict too.
 The merge queue, a workflow_dispatch and the nightly run run the full lane's slow shards too.
 
-The full and pull-request shard targets carry `daily-compare`, the shared comparator's
-registration tag, and may be served from the cache.
-The configured catalog owns the shard invocation flags; each public target owns tool activation through `with_tools_test` and the existing checkout runner.
+Each group target carries `daily-compare` and may be served from the cache. A
+group declares its specs, their source imports and fixtures. Stub groups use
+the web build without the real stack's binaries; real groups start their own
+servers. The pull-request and full configurations share a target label but
+select different commands and data.
 Before that configured run, the step "Declare the browser runtime inputs" builds `//tools/bazelci/cmd/runtime-inputs` itself, so a job without the remote cache (the nightly's, a fork's) runs it too, and writes `runtime-inputs browser <lane>`'s two identity assignments, of the job-supplied browser bytes, to `GITHUB_ENV`; `.bazelrc` forwards them into each test, on the configured run and on the by-name run alike.
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
@@ -85,7 +87,7 @@ two: its call passes no `ci-ok-changes`, so the report step skips there and no c
 ## Bazel budgets
 
 The modelled jobs run rows as Bazel targets; ask-card retains its complete native command and setup.
-For modelled jobs, three steps come before the browser step, "Set up Bazel" (.github/actions/setup-bazel), "Publish the declared Bun checkout install" ([one install](#one-install)) and "Build the legs' data with Bazel" (`bazel build //packages/dispatch:e2e_data`), and the browser step is a .github/actions/bazel-test step that runs the leg's target.
+The shard job sets up Bazel and publishes the declared Bun checkout install before its browser step. Bazel builds each selected group's data as part of that test invocation. Other browser jobs still build `:e2e_data` in a separate step.
 "Set up Bazel" restores the shared repository cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
 The shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
 Each job's `timeout-minutes` is a ceiling that rises only for a step whose measured maximum the sum below cannot hold otherwise.
@@ -143,8 +145,10 @@ The visual suite runs Playwright in the pinned image through the runner's Docker
 
 ## Bazel units
 
-The shard job carries one unit for each job of ci.yaml that calls this file: its lane's six leg targets, all six reading the same data (`:e2e_data`), so ci.yaml's first job lists all six legs of a unit or none.
-Leg `<n>` runs `//packages/dispatch:e2e_<lane>_shard_<n>`, whose `--shard=<n>/6` splits the lane's rows.
+The shard unit expands the six lane suites into their group test targets. The
+planner selects the groups reached by a change and distributes them over its
+six possible legs. The workflow starts only the selected legs. A direct call
+uses all six suites.
 
 The embedder job's unit is its one target, a unit of each of the two jobs whose lanes run it, and each job's own step files (`//.github/ci/jobs:<job>_steps`, which a change to one of its actions or scripts reaches, running the job whole).
 They stand in this unit and not in the first, the shard legs: those run in the CI container, and the embedder job on the runner whose python3 the target's check (bazel/sh/job-steps.sh) runs with.
@@ -168,7 +172,7 @@ Three targets build it.
 This tree's web app is `//packages/dispatch:web_dist`, `bun run build:web` on the pinned Bun (`bazel/bun/defs.bzl#bun_build`).
 The Go programs are `//packages/envoy:dispatch_e2e_binaries`: the server, the sign-in issuer, the broker, the request seeder, natsd and `connections`, in one directory (`bazel/go/static_binaries.bzl`).
 The full lane's shards also take the historical web app, `//packages/dispatch:legacy_web_dist`, the build of the commit `packages/dispatch/e2e/legacy-web-dist.ts` pins (`packages/dispatch/web_build.bzl`).
-Each is data of the legs' targets, and each target's command starts with `.github/scripts/dispatch-browser-built-inputs.sh`, which exports them from the target's runfiles under the variables the harness reads, DISPATCH_E2E_PG_CONNECTIONS, what `connections` prints, among them.
+Each build is data of the targets that read it. Real-stack commands use `.github/scripts/dispatch-browser-built-inputs.sh`; stub targets resolve the web build directly.
 
 One tree builds one set of these bytes, and each leg's key holds their digests as it holds those of its other data.
 The web app's entry chunk carries the constant stamp `bazel` (DISPATCH_BUILD, `packages/dispatch/BUILD.bazel#web_dist`) and not the run's commit: a stamp of the commit would make each commit's bundle other bytes, and with it each leg's key.
@@ -176,9 +180,7 @@ The historical web app is the build of one pinned commit.
 A change that rebuilds one of them to the same bytes leaves the legs' keys as they were, since a test's key holds its inputs' digests and not the actions that made them: the build runs again and no leg runs again for it (early cutoff).
 The remote cache keeps each build, so a job reads one from it where an earlier job wrote it; jobs that start together before any of them wrote it each build it. No job uploads or downloads any of them as an artifact of the run.
 
-The step "Build the legs' data with Bazel" builds or fetches `:e2e_data`, which holds the web app and the Go programs.
-The historical web app is data of the full lane's shard targets alone, so their browser step's `bazel test` builds or fetches it.
-A run whose remote cache holds none of them builds them inside those steps: [the Bazel budgets](#bazel-budgets) count the data build at its cold maximum, and a full-lane shard's browser step builds the historical web app inside its 34 minutes, in which the six legs of the cold run took 1,144 to 1,599 s.
+Other browser jobs build or fetch `:e2e_data` before their tests. Shard groups build only their own declared data when Bazel runs them.
 The Go programs are built with cgo off, as `CGO_ENABLED=0 go build` builds, so each links no C library: one built on a runner or read from the remote cache runs in the shard and alone jobs' container, which carries no Go.
 The multiprocess job's retention step reads the web app outside a target.
 Its step "Find this tree's web dist, which the build above downloaded" names the directory the data build left under Bazel's execution root (`bazel info execution_root` with `bazel cquery --output=files`), which a hit downloads since it is a top-level output (`.github/actions/setup-bazel/remote-cache.sh`), and the retention step hands it to `retention-pair.ts --a` ([retention pair](#retention-pair)).
@@ -334,7 +336,7 @@ job of each (`run/job`):
   bun install --frozen-lockfile                         52   44495468251/135462529348
   Build contracts for dispatch e2e                       2   44495468251/135462529348
   Build dispatch dashboard                              45   44430694686/135248042392   (no step: Bazel builds the dashboard)
-  Read the lanes' PostgreSQL and time its provider      10   44495468251/135462529348
+  Read the lanes' PostgreSQL and time its provider      10   44495468251/135462529348   (no shard step: each real target starts its own database)
   Start an S3-compatible server for uploaded files       1   44917243574/136888280815   (no step: the browser step's target runs it)
   Wait for the S3-compatible server                     35   44495468251/135462529348   (no step: the browser step's target runs it)
   Browser-test dispatch dashboard                      531   44917245139/136888588252   (carries its own budget)
@@ -397,18 +399,12 @@ Use Playwright's `--list` with the three `-alone` projects for their current row
 
 ## Where the leg count is written, and how it was chosen
 
-The shard job's matrix is the one place the leg count is written. The browser step hands its
-script `${{ strategy.job-total }}`, the number of jobs the matrix starts, and the script passes it
-to Playwright as the `--shard` denominator
-(`.github/scripts/dispatch-browser-shard-suite.sh#--shard=$shard/$legs`). The step's name reads the
-count the same way, and the split by row time (packages/dispatch/e2e/shard-reporter.ts) reads it
-from that `--shard`, so a change to the matrix moves all three and no line holds a count that can
-disagree with it. A denominator other than the jobs that run would leave the rows the placement
-gives the missing legs on no leg, and the merge job's reading one would name each of them
-(packages/dispatch/e2e/tools/leg-rows.ts). packages/dispatch/e2e/__tests__/shard-split.test.ts
-reads the matrix (`shardLegs`) to list the split at the job's count, and refuses a matrix other
-than the one key `shard` listing 1 to N: an `include` or a second key changes how many jobs
-GitHub starts without changing that list.
+The planner can assign work to six shard-job legs. A pull request starts only
+the legs that receive selected group targets; a direct full-lane run starts all
+six. Each group target runs its named spec files with one Playwright process.
+The layout-rule group uses three Bazel test shards; its Playwright runs use
+`--shard` to partition that group's rows. The report reader checks each group's
+selection against its shard results.
 
 Why six and not four, measured on 2026-11-27 with the row placement at both counts, the two arms
 of one tree differing only in the leg count (then written in the shard matrix, the `--shard`
@@ -476,9 +472,14 @@ DISPATCH_E2E_FILE_STORE_ENDPOINT), so every upload and download the dashboard ma
 through the store, as production's does. CI ran it as a `docker run` of this
 repository's copy of the SeaweedFS image; a job inside a container can neither start a
 container nor reach one, so that image's `weed` binary is baked into this job's image
-(.github/docker/browser.Dockerfile) and started by the shard wrapper, in the background, on the same
-127.0.0.1:18333. Its data directory and its log go under the target's private $RUNNER_TEMP, which the
-checkout never sees.
+(.github/docker/browser.Dockerfile) and started by the shard wrapper in the background.
+The three-argument lane uses 127.0.0.1:18333. A per-spec target instead picks its own
+loopback ports for the master, filer, volume server, S3 gateway and their gRPC listeners
+with `packages/dispatch/e2e/dispatch-browser-ports.py`; it passes the master and filer
+ports to `one-collection.sh` and the S3 port to the harness. The helper also picks the
+stub static server's port. These sockets close before the servers bind, so a concurrent
+bind can still fail startup; the target must not reuse a server it did not start.
+The data directory and log go under the target's private $RUNNER_TEMP.
 
 The three flags after `-dir` are the image's, not weed's own defaults, and they come
 with the binary because its entrypoint does not: that image's /entrypoint.sh adds
@@ -573,8 +574,8 @@ bound: the readiness wait's 60 tries of a 5 s bound held a store that never answ
 361 s.
 
 Before its first request the wait reads the target's own store log for "Start Seaweed S3 API
-Server ... at http port 18333", which SeaweedFS 3.97 logs only once its S3 listener is bound
-(weed/command/s3.go). A store another process left on that port then gets no request and no
+Server ... at http port <its S3 port>", which SeaweedFS 3.97 logs only once its S3 listener is
+bound (weed/command/s3.go). A store another process left on that port then gets no request and no
 `prepare`: the target's own store cannot bind the port, ends with "S3 API Server listener on ...
 error", and readiness fails naming the stopped store, with its log. The same two minutes bound
 this read and the port's first answer.

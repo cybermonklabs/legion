@@ -88,6 +88,17 @@ function reachesTheSpec(files: FileSelection, projects: readonly string[]): bool
  *  `env` where `argv` is the runner's. */
 function realBrokerSelection(argv: readonly string[], env: NodeJS.ProcessEnv): boolean {
   const possible = usesFakeBroker && harnessProcessCount === 1;
+  const grouped = env.DISPATCH_E2E_GROUP_BROKER;
+  if (grouped !== undefined) {
+    if (grouped !== "0" && grouped !== "1") {
+      throw new Error(
+        `DISPATCH_E2E_GROUP_BROKER must be "0" or "1", not ${JSON.stringify(grouped)}`
+      );
+    }
+    const answer = possible && grouped === "1";
+    env[realBrokerVariable] = answer ? "1" : "0";
+    return answer;
+  }
   const files = filesOnCommandLine(argv);
   if (files !== undefined) {
     const answer = possible && reachesTheSpec(files, projectsOnCommandLine(argv));

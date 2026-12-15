@@ -526,6 +526,7 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
+        "--define=dispatch_browser_lane=pull-request",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=PLAYWRIGHT_BROWSERS_PATH",

@@ -354,4 +354,30 @@ check "fails" "$(is "$status" 1)"
 check "says what it takes" "$(contains "$out" '<download-dir> <out-dir> <job>')"
 check "and merges nothing" "$(is "$(find "$root/out" -type f 2>/dev/null | wc -l)" 0)"
 
+echo "case: a leg's multiple target reports travel with its latest attempt"
+root=$(fixture target-retry)
+leg "$root" shard-1 1 old
+leg "$root" shard-1 2 new
+leg "$root" shard-2 1 other
+for attempt in 1 2; do
+  dir="$root/down/dispatch-browser-blob-shard-1-$attempt"
+  printf '%s\n' "alpha-$attempt" > "$dir/blob-report/report-target-alpha-shard-1.zip"
+  printf '%s\n' "beta-$attempt" > "$dir/blob-report/report-target-beta-shard-1.zip"
+  printf '%s\n' "target-alpha-shard-1" "target-beta-shard-1" > "$dir/rows/shard-1.targets"
+done
+run_select "$root"
+check "selects latest target alpha" "$(is "$(held "$root" blob-report/report-target-alpha-shard-1.zip)" alpha-2)"
+check "selects latest target beta" "$(is "$(held "$root" blob-report/report-target-beta-shard-1.zip)" beta-2)"
+check "selects the latest manifest" "$(contains "$(held "$root" rows/shard-1.targets)" 'target-beta-shard-1')"
+
+echo "case: two selected legs cannot overwrite the same target report"
+root=$(fixture target-collision)
+leg "$root" shard-1 1 first
+leg "$root" shard-2 1 second
+printf 'first\n' > "$root/down/dispatch-browser-blob-shard-1-1/blob-report/report-target-alpha-shard-1.zip"
+printf 'second\n' > "$root/down/dispatch-browser-blob-shard-2-1/blob-report/report-target-alpha-shard-1.zip"
+run_select "$root"
+check "refuses duplicate output" "$(is "$status" 1)"
+check "names the duplicate" "$(contains "$out" 'report-target-alpha-shard-1.zip')"
+
 summary "dispatch-browser-latest-blobs.sh"

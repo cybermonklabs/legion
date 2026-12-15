@@ -338,6 +338,118 @@ check "fails" "$(is "$status" 1)"
 check "names the missing first-invocation snapshot" \
   "$(contains "$out" 'daily comparison has no retained first-invocation test outputs')"
 
+# Per-target reports share the merge directory, while their logs and traces must not collide.
+target_output_fixture() {
+  local dir=$1 id=$2 shard=${3:-1} identity="target-$2-shard-${3:-1}"
+  mv "$dir/source/leg-report/blob-report/report-shard-1.zip" "$dir/source/leg-report/blob-report/report-$identity.zip"
+  for suffix in txt selection.jsonl ran.jsonl; do
+    mv "$dir/source/leg-report/rows/shard-1.$suffix" "$dir/source/leg-report/rows/$identity.$suffix"
+  done
+  jq --arg id "$id" --arg identity "$identity" --argjson shard "$shard" '
+    .id.testResult.label = ("//packages/dispatch:e2e_" + $id) |
+    .id.testResult.shard = $shard |
+    .testResult.testActionOutput |= map(
+      .name |= gsub("report-shard-1"; "report-" + $identity) | .name |= gsub("rows/shard-1"; "rows/" + $identity) |
+      .uri |= gsub("report-shard-1"; "report-" + $identity) | .uri |= gsub("rows/shard-1"; "rows/" + $identity))' \
+    "$dir/bep.json" > "$dir/target.json"
+}
+
+echo "case: two target results keep both blobs, row lists, logs and traces"
+first=$(output_fixture target-first 1 pull-request executed)
+second=$(output_fixture target-second 1 full remote)
+target_output_fixture "$first" first
+target_output_fixture "$second" second
+cat "$first/target.json" "$second/target.json" > "$first/multi.json"
+set +e
+out=$(RUNNER_TEMP="$first/restored" "$outputs_script" --targets 3 "$first/multi.json" \
+  first=//packages/dispatch:e2e_first=1 second=//packages/dispatch:e2e_second=1 2>&1)
+status=$?
+set -e
+check "collects both targets" "$(is "$status" 0)"
+check "records every assigned target" \
+  "$(is "$(cat "$first/restored/leg-report/rows/shard-3.targets")" "$(printf 'target-first-shard-1\ntarget-second-shard-1')")"
+for id in first second; do
+  check "retains $id blob and rows" \
+    "$([ -s "$first/restored/leg-report/blob-report/report-target-$id-shard-1.zip" ] &&
+      [ -s "$first/restored/leg-report/rows/target-$id-shard-1.selection.jsonl" ] &&
+      [ -s "$first/restored/leg-report/rows/target-$id-shard-1.ran.jsonl" ] &&
+      [ -s "$first/restored/leg-report/rows/target-$id-shard-1.txt" ] && echo true || echo false)"
+  check "retains $id diagnostics and traces" \
+    "$([ -s "$first/restored/dispatch-e2e-record/target-$id-shard-1/weed.log" ] &&
+      [ -s "$first/restored/test-results/target-$id-shard-1/trace.zip" ] && echo true || echo false)"
+done
+
+echo "case: a missing target fails without dropping another target's report"
+set +e
+out=$(RUNNER_TEMP="$first/restored" "$outputs_script" --targets 3 "$first/multi.json" \
+  missing=//packages/dispatch:e2e_missing=1 second=//packages/dispatch:e2e_second=1 2>&1)
+status=$?
+set -e
+check "names the missing target" "$([ "$status" -ne 0 ] && [[ "$out" == *'//packages/dispatch:e2e_missing'* ]] && echo true || echo false)"
+check "manifest still names the absent target" \
+  "$(contains "$(cat "$first/restored/leg-report/rows/shard-3.targets")" 'target-missing-shard-1')"
+check "keeps the other target's blob" \
+  "$([ -s "$first/restored/leg-report/blob-report/report-target-second-shard-1.zip" ] && echo true || echo false)"
+echo "case: one target's two Bazel shards are both collected"
+third=$(output_fixture target-third 1 full remote)
+target_output_fixture "$third" first 2
+cat "$first/target.json" "$third/target.json" > "$first/sharded.json"
+set +e
+out=$(RUNNER_TEMP="$first/restored" "$outputs_script" --targets 3 "$first/sharded.json" \
+  first=//packages/dispatch:e2e_first=2 2>&1)
+status=$?
+set -e
+check "collects both shards" "$(is "$status" 0)"
+check "retains both shard blobs" \
+  "$([ -s "$first/restored/leg-report/blob-report/report-target-first-shard-1.zip" ] &&
+    [ -s "$first/restored/leg-report/blob-report/report-target-first-shard-2.zip" ] && echo true || echo false)"
+set +e
+out=$(RUNNER_TEMP="$first/restored" "$outputs_script" --targets 3 "$first/target.json" \
+  first=//packages/dispatch:e2e_first=2 2>&1)
+status=$?
+set -e
+check "missing second shard fails by target" "$([ "$status" -ne 0 ] && [[ "$out" == *'target-first-shard-2'* ]] && echo true || echo false)"
+
+echo "case: failed target status is reported without discarding its diagnostics"
+jq '.testResult.status = "FAILED"' "$first/target.json" > "$first/failed.json"
+set +e
+out=$(RUNNER_TEMP="$first/restored" "$outputs_script" --targets 3 "$first/failed.json" \
+  first=//packages/dispatch:e2e_first=1 2>&1)
+status=$?
+set -e
+check "reports the failed target" "$([ "$status" -ne 0 ] && [[ "$out" == *'Bazel test result is FAILED'* ]] && echo true || echo false)"
+check "retains its blob" "$([ -s "$first/restored/leg-report/blob-report/report-target-first-shard-1.zip" ] && echo true || echo false)"
+
+echo "case: an explicitly empty target retains its empty lists"
+empty=$(output_fixture target-empty 1 pull-request executed)
+target_output_fixture "$empty" empty
+echo 0 > "$empty/source/leg-report/rows/target-empty-shard-1.txt"
+: > "$empty/source/leg-report/rows/target-empty-shard-1.selection.jsonl"
+: > "$empty/source/leg-report/rows/target-empty-shard-1.ran.jsonl"
+set +e
+out=$(RUNNER_TEMP="$empty/restored" "$outputs_script" --targets 3 "$empty/target.json" \
+  empty=//packages/dispatch:e2e_empty=1 2>&1)
+status=$?
+set -e
+check "accepts an explicit zero count with present empty lists" "$(is "$status" 0)"
+check "retains both lists" \
+  "$([ -f "$empty/restored/leg-report/rows/target-empty-shard-1.selection.jsonl" ] &&
+    [ -f "$empty/restored/leg-report/rows/target-empty-shard-1.ran.jsonl" ] && echo true || echo false)"
+
+echo "case: a configured group target is collected from the selected label list"
+configured=$(output_fixture target-configured 1 pull-request executed)
+target_output_fixture "$configured" real_0_s1
+jq '.id.testResult.label = "//packages/dispatch:e2e_group_real_0_s1"' \
+  "$configured/target.json" > "$configured/bep.json"
+echo '//packages/dispatch:e2e_group_real_0_s1' > "$configured/targets.txt"
+run_outputs "$configured" 1 pull-request
+check "collects the configured target" "$(is "$status" 0)"
+check "records the target identity" \
+  "$(is "$(cat "$configured/restored/leg-report/rows/shard-1.targets")" 'target-real_0_s1-shard-1')"
+echo '//packages/dispatch:e2e_unrelated' > "$configured/targets.txt"
+run_outputs "$configured" 1 pull-request
+check "refuses an unexpected selected label" "$([ "$status" -ne 0 ] && [[ "$out" == *'unexpected browser target'* ]] && echo true || echo false)"
+
 # The existing native CI invocation of this harness also covers the target lifecycle.
 bash "$script_dir/dispatch-browser-shard-suite.test.sh"
 

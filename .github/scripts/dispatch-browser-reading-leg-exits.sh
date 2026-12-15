@@ -65,15 +65,31 @@ fi
 while IFS="$(printf '\t')" read -r id conclusion leg name; do
   if [ "$leg" = "-" ]; then
     text="job $id ($name) ended $conclusion; it is no shard, so the merged report holds no row of it"
-  elif [ ! -f "$blobs/report-$leg.zip" ]; then
-    text="job $id ($name) ended $conclusion and uploaded no blob report, so the merged report holds none of its rows"
   else
-    # That leg's own rows, which are its part of the merged report: the merged report
-    # does not say which leg ran a row, and this leg's blob is exactly the rows it
-    # contributed to it.
-    work="$RUNNER_TEMP/leg-$leg"
+    reports=()
+    incomplete=0
+    manifest="$RUNNER_TEMP/selected-blobs/rows/$leg.targets"
+    if [ -f "$manifest" ]; then
+      while IFS= read -r identity || [ -n "$identity" ]; do
+        if [[ ! $identity =~ ^target-[A-Za-z0-9_][A-Za-z0-9_.-]*-shard-[1-9][0-9]*$ ]] ||
+          [ ! -s "$blobs/report-$identity.zip" ]; then
+          incomplete=1
+        else
+          reports+=("$blobs/report-$identity.zip")
+        fi
+      done < "$manifest"
+    elif [ -s "$blobs/report-$leg.zip" ]; then
+      reports+=("$blobs/report-$leg.zip")
+    fi
+    if [ "$incomplete" -ne 0 ] || { [ -f "$manifest" ] && [ "${#reports[@]}" -eq 0 ]; }; then
+      text="job $id ($name) ended $conclusion and its blob report could not be read in full, so what it ran is unknown"
+    elif [ "${#reports[@]}" -eq 0 ]; then
+      text="job $id ($name) ended $conclusion and uploaded no blob report, so the merged report holds none of its rows"
+    else
+    # Merge every target of this CI leg, not just one target's report.
+    work=$(mktemp -d "$RUNNER_TEMP/leg-$leg.XXXXXX")
     mkdir -p "$work/in"
-    cp "$blobs/report-$leg.zip" "$work/in/"
+    cp "${reports[@]}" "$work/in/"
     # `|| true`, because `merge-reports` exits 1 on a report holding a failed row,
     # which is the case this reading is looking for: under `bash -e` the bare call
     # would end the step at the first red leg, before it named any of them. What the
@@ -89,6 +105,7 @@ while IFS="$(printf '\t')" read -r id conclusion leg name; do
       else
         text="job $id ($name) ended $conclusion with $failed failed rows in the merged report"
       fi
+    fi
     fi
   fi
   echo "- $text" >> "$GITHUB_STEP_SUMMARY"

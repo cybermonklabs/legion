@@ -1,10 +1,10 @@
 /** Where the stubbed layer's pages are served from, read by e2e/playwright.config.ts (the `stub`
  *  project's `baseURL` and the `webServer` that serves it) and by e2e/stub/static-server.ts.
  *
- *  The port is fixed rather than chosen by the OS, because Playwright's `webServer` must be given
- *  a URL to poll before the server exists. It is below Linux's ephemeral range (32768-60999), so
- *  nothing the harness starts can be given it by accident: every harness listener binds port 0 and
- *  takes what the kernel hands it (e2e/harness-start.ts).
+ *  The default port is fixed because Playwright's `webServer` must be given a URL before the
+ *  server exists. A concurrent per-spec CI target sets DISPATCH_E2E_STUB_PORT to a port picked
+ *  by the OS before Playwright starts. Other harness listeners bind port 0 and take what the
+ *  kernel hands them (e2e/harness-start.ts).
  *
  *  One server serves every worker. It holds no state - it answers files out of this tree's dist and
  *  nothing else - so four workers reading it at once is contention on the kernel's accept queue

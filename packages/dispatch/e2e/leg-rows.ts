@@ -78,7 +78,7 @@ export function legRowFaults(
   }
   const ranOn = new Map<string, string[]>();
   for (const leg of legs) {
-    for (const row of new Set(leg.ran)) ranOn.set(row, [...(ranOn.get(row) ?? []), leg.leg]);
+    for (const row of leg.ran) ranOn.set(row, [...(ranOn.get(row) ?? []), leg.leg]);
   }
   const onNoLeg = [...selection].filter((row) => !ranOn.has(row)).sort();
   if (onNoLeg.length > 0) {
@@ -86,11 +86,21 @@ export function legRowFaults(
       `${onNoLeg.length} rows of the selection ran on no leg: ${named(onNoLeg.map(show))}`
     );
   }
-  const onTwo = [...ranOn].filter(([, on]) => on.length > 1).sort(([a], [b]) => (a < b ? -1 : 1));
-  if (onTwo.length > 0) {
+  const repeated = [...ranOn]
+    .filter(([, on]) => on.length > 1)
+    .sort(([a], [b]) => (a < b ? -1 : 1));
+  const acrossLegs = repeated.filter(([, on]) => new Set(on).size > 1);
+  const withinLeg = repeated.filter(([, on]) => new Set(on).size === 1);
+  if (acrossLegs.length > 0) {
     faults.push(
-      `${onTwo.length} rows ran on more than one leg: ` +
-        named(onTwo.map(([row, on]) => `${show(row)} (on ${on.join(", ")})`))
+      `${acrossLegs.length} rows ran on more than one leg: ` +
+        named(acrossLegs.map(([row, on]) => `${show(row)} (on ${on.join(", ")})`))
+    );
+  }
+  if (withinLeg.length > 0) {
+    faults.push(
+      `${withinLeg.length} rows ran more than once: ` +
+        named(withinLeg.map(([row, on]) => `${show(row)} (on ${on.join(", ")})`))
     );
   }
   const outside = [...ranOn.keys()].filter((row) => !selection.has(row)).sort();

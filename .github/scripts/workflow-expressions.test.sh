@@ -769,6 +769,7 @@ class BrowserProducerAdmission(unittest.TestCase):
             "github": {"event_name": event or ("pull_request" if lane == "pull-request" else "merge_group")},
             "inputs": {"job": caller, "lane": lane,
                        "ci-ok-changes": "" if direct else json.dumps({"result": "success", "outputs": {"bazel_units": json.dumps(units)}})},
+            "matrix": {"shard": 1},
             "needs": {name: {"result": "skipped", "outputs": {}} for name in self.document["jobs"]},
             "steps": Succeeded(),
         }
@@ -849,6 +850,20 @@ class BrowserProducerAdmission(unittest.TestCase):
                     self.assertTrue(all(runs(step, Evaluator(context, failure=True), "shard upload")
                                         for step in uploads))
             self.assertNotIn("shard", self.admitted(self.document, self.context(lane, "visual")))
+
+    def test_shard_matrix_starts_only_selected_legs(self):
+        matrix = self.document["jobs"]["shard"]["strategy"]["matrix"]
+        selected = self.context("pull-request", "shard")
+        rows, unresolved = resolved_matrix(matrix, Evaluator(selected))
+        self.assertFalse(unresolved)
+        self.assertEqual(rows, [{"shard": 1}])
+        direct = self.context("full", direct=True)
+        rows, unresolved = resolved_matrix(matrix, Evaluator(direct))
+        self.assertFalse(unresolved)
+        self.assertEqual(rows, [{"shard": n} for n in range(1, 7)])
+        broken = {"shard": [1, 2, 3, 4, 5, 6]}
+        broken_rows, _ = resolved_matrix(broken, Evaluator(selected))
+        self.assertNotEqual(broken_rows, [{"shard": 1}])
 
     def test_shard_runtime_projection_builds_its_own_program(self):
         # A job with no remote cache, a fork's or the nightly's, gets no runtime-inputs from

@@ -699,6 +699,68 @@ for shape in empty null fraction; do
     "$(contains "$(cat "$root/summary.md")" "^The merged report's stats sum to '$sum_shown', so this job has no whole number of rows to hold against the legs' counts in the table above\.$")"
 done
 
+echo "case: multiple target selections are accounted independently"
+root=$(fixture target-groups)
+cat > "$root/.github/scripts/jobs.dispatch-browser.json" <<'JOBS'
+[
+  {"id": 11, "name": "dispatch-browser / shard (1)", "conclusion": "success", "leg": "shard-1"},
+  {"id": 12, "name": "dispatch-browser / shard (2)", "conclusion": "success", "leg": "shard-2"}
+]
+JOBS
+leg "$root" target-alpha-shard-1 2
+leg "$root" target-alpha-shard-2 3
+leg "$root" target-beta-shard-1 0
+: > "$root/temp/selected-blobs/rows/target-beta-shard-1.selection.jsonl"
+: > "$root/temp/selected-blobs/rows/target-beta-shard-1.ran.jsonl"
+printf '%s\n' target-alpha-shard-1 target-alpha-shard-2 > "$root/temp/selected-blobs/rows/shard-1.targets"
+printf '%s\n' target-beta-shard-1 > "$root/temp/selected-blobs/rows/shard-2.targets"
+merged "$root" 5 0 0 0
+run_rows "$root" success success
+check "accepts an empty target selection and counts all targets" "$(is "$status" 0)"
+check "compares alpha shards together" "$(contains "$(bun_calls "$root")" 'target-alpha-shard-1 target-alpha-shard-2')"
+check "compares beta separately" "$(contains "$(bun_calls "$root")" 'target-beta-shard-1')"
+check "each target contributes its count" "$(contains "$(notice_line)" 'holds 5 rows, against 5 printed')"
+
+echo "case: an unassigned target report cannot enter the merge"
+printf 'extra\n' > "$root/temp/selected-blobs/blob-report/report-target-extra-shard-1.zip"
+run_rows "$root" success success
+check "refuses an unassigned report" "$(is "$status" 1)"
+check "names the unassigned target" "$(contains "$out" 'target-extra-shard-1')"
+rm "$root/temp/selected-blobs/blob-report/report-target-extra-shard-1.zip"
+echo "case: every CI shard in target mode must declare its assignments"
+mv "$root/temp/selected-blobs/rows/shard-2.targets" "$root/targets.saved"
+run_rows "$root" success success
+check "refuses a missing manifest" "$(is "$status" 1)"
+check "names the CI shard" "$(contains "$out" 'shard-2 has no nonempty target manifest')"
+mv "$root/targets.saved" "$root/temp/selected-blobs/rows/shard-2.targets"
+
+echo "case: an empty ran list cannot accompany a positive target count"
+: > "$root/temp/selected-blobs/rows/target-alpha-shard-1.ran.jsonl"
+run_rows "$root" success success
+check "refuses the empty list" "$(is "$status" 1)"
+check "names the target and list" "$(contains "$out" 'target-alpha-shard-1 wrote no nonempty ran row list')"
+printf '%s\n' 'fixture row' > "$root/temp/selected-blobs/rows/target-alpha-shard-1.ran.jsonl"
+
+echo "case: a target-mode CI shard cannot also supply a legacy report"
+printf 'legacy\n' > "$root/temp/selected-blobs/blob-report/report-shard-1.zip"
+run_rows "$root" success success
+check "refuses the extra shard report" "$(is "$status" 1)"
+check "names the CI shard" "$(contains "$out" 'shard-1 has both a target manifest and a legacy shard blob report')"
+rm "$root/temp/selected-blobs/blob-report/report-shard-1.zip"
+
+
+echo "case: a target missing its blob is named from the manifest"
+rm "$root/temp/selected-blobs/blob-report/report-target-alpha-shard-2.zip"
+run_rows "$root" success success
+check "fails" "$(is "$status" 1)"
+check "names the missing target shard" "$(contains "$out" 'target-alpha-shard-2')"
+
+echo "case: a target manifest entry cannot occur twice"
+printf '%s\n' target-alpha-shard-1 >> "$root/temp/selected-blobs/rows/shard-2.targets"
+run_rows "$root" success success
+check "refuses a duplicate assignment" "$(is "$status" 1)"
+check "names the duplicate assignment" "$(contains "$out" 'target-alpha-shard-1')"
+
 echo "case: the script given one conclusion"
 root=$(fixture one-argument)
 set +e
@@ -723,5 +785,7 @@ check "fails the step" "$(is "$status" 1)"
 check "naming what it takes and what it was given" \
   "$(contains "$out" '<selection conclusion> <job>. It was given: success success$')"
 check "and reads no jobs" "$(is "$(run_reads_calls "$root")" "")"
+
+bash "$script_dir/dispatch-browser-reading-leg-exits.test.sh"
 
 summary "dispatch-browser-reading-rows.sh names what its inputs did"
