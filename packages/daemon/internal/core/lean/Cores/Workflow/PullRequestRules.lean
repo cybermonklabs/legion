@@ -1,4 +1,4 @@
-import Cores.Workflow.Step
+import Cores.Workflow.CaseRules
 
 /-!
 # The rule of a pull request event
@@ -18,12 +18,13 @@ with the whole output of each case, the state and every effect (`PullRequestRule
 `pull_request_event_rule` proves that the copy's `step` meets it, and `rule_determines` proves that two step
 functions that meet it agree at every pull request event.
 
-The rule uses terms that doc.go defines in other lines, and the copy's functions for them: phase(T) is `standing`
-(doc.go:409-411), rolePlace(T, role) is `rolePlace` (doc.go:414-415), entry, the run of a role at a place with the
-highest Entry, is `entryRun` (doc.go:416-417), the phase-finished notice and the end of a run are as doc.go:558-559
-and doc.go:596-601 name them, and "moves on as a report's move does" is `moveOn` (To move on, doc.go:555-566). This
-module states from doc.go the task a pull request event names, the implementer's row, when T is judged, when a pull
-request lets an implementation move, and each effect the rule names.
+The rule uses terms that doc.go defines in other lines, read from doc.go in `CaseRules`: phase(T) is
+`CaseRules.phaseOf` (doc.go:409-411), rolePlace(T, role) is `CaseRules.rolePlaceOf` (doc.go:414-415), entry, the run of a
+role at a place with the highest Entry, is `CaseRules.runThere` (doc.go:416-417); `CaseRules` proves each equal to the
+copy's `standing`, `rolePlace` and `entryRun`. The phase-finished notice and the end of a run are as doc.go:558-559 and
+doc.go:596-601 name them, and "moves on as a report's move does" is the copy's `moveOn` (To move on, doc.go:555-566).
+This module states from doc.go the task a pull request event names, the implementer's row, when T is judged, when a
+pull request lets an implementation move, and each effect the rule names.
 -/
 
 namespace Workflow
@@ -36,12 +37,13 @@ def namedTask (s : State) (p : PullRequestEvent) : Option Nat := s.tasks.findIdx
 /-- doc.go:669, "row, the implementer's row at rolePlace(T, implementer)", and doc.go:416, "the zero row where none
 is kept". -/
 def implementerRow (s : State) (T : Task) : Row :=
-  (s.rows.find? fun w => w.task == T.id && w.place == rolePlace T Implementer && w.role == Implementer).getD default
+  (s.rows.find? fun w => w.task == T.id && w.place == CaseRules.rolePlaceOf T Implementer && w.role == Implementer).getD
+    default
 
 /-- doc.go:668-670: T "is judged where it stands in implementing" (phase(T), doc.go:409-411) and row "holds a
 completion (a Commit or a Record)". -/
 def Judged (T : Task) (row : Row) : Prop :=
-  standing T = Implementing ∧ (row.commit ≠ "" ∨ row.record ≠ "")
+  CaseRules.phaseOf T = Implementing ∧ (row.commit ≠ "" ∨ row.record ≠ "")
 
 instance (T : Task) (row : Row) : Decidable (Judged T row) := by unfold Judged; infer_instance
 
@@ -74,7 +76,8 @@ run at rolePlace(T, implementer) with the highest Entry (doc.go:416-417). -/
 def rowRun (s : State) (T : Task) (row : Row) : StepRecord :=
   { (default : StepRecord) with
     task := T.id, place := T.«at», role := (stepAt T T.«at»).1.role, claim := row.claim,
-    entry := (entryRun s.runs T.id (rolePlace T Implementer) Implementer).1.entry, result := ResultPassed,
+    entry := ((CaseRules.runThere s.runs T.id (CaseRules.rolePlaceOf T Implementer) Implementer).getD default).entry,
+    result := ResultPassed,
     record := row.record, commit := row.commit }
 
 /-- doc.go:670-672: "T moves on as a report's move does" (`moveOn`, To move on, doc.go:555-566) from the state where
@@ -222,13 +225,15 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
     | some ti =>
       simp only []
       generalize s.tasks.getD ti default = T
+      simp only [CaseRules.standing_rule, CaseRules.rolePlace_rule, CaseRules.entryRun_rule]
       rw [rowAt_eq]
       unfold implementerRow
-      cases hr : s.rows.find? (fun w => w.task == T.id && w.place == rolePlace T Implementer && w.role == Implementer) with
+      cases hr : s.rows.find?
+          (fun w => w.task == T.id && w.place == CaseRules.rolePlaceOf T Implementer && w.role == Implementer) with
       | none =>
         have hj : ¬ Judged T default := by simp [Judged, default_commit, default_record]
         simp only [hj, ↓reduceIte, Option.getD_none]
-        by_cases hs : standing T = Implementing
+        by_cases hs : CaseRules.phaseOf T = Implementing
         · simp [hs, default_commit, default_record]; rfl
         · simp [hs]; rfl
       | some w =>
@@ -238,7 +243,7 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
         simp only [Option.getD_some, endingOf_implementing, hplace]
         have hword : (handoffOf Implementing).1 = "implement" := by simp [handoffOf, Implementing, Planning]
         simp only [hword]
-        by_cases hs : standing T = Implementing
+        by_cases hs : CaseRules.phaseOf T = Implementing
         · by_cases hc : w.commit = "" ∧ w.record = ""
           · have hJ : ¬ Judged T w := fun h => h.2.elim (fun h' => h' hc.1) (fun h' => h' hc.2)
             simp [hs, hc, hJ]; rfl
@@ -264,7 +269,8 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
                 simp only [hm', ↓reduceIte]
                 unfold moved
                 rw [show rowRun s T w = { (endingOf s T Implementing w
-                    (entryRun s.runs T.id (rolePlace T Implementer) Implementer).1).2 with result := ResultPassed } from by
+                    ((CaseRules.runThere s.runs T.id (CaseRules.rolePlaceOf T Implementer) Implementer).getD
+                      default)).2 with result := ResultPassed } from by
                   rw [endingOf_implementing]; rfl, moveOn_passed _ _ _ _ _ (by rw [endingOf_implementing]; rfl),
                   endingOf_implementing]
                 rfl
