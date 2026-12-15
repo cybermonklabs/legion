@@ -148,6 +148,43 @@ func TestARepositoryWriterRefusesAMintAnswerThatListsNoRepository(t *testing.T) 
 	}
 }
 
+// A repository writer hands out a token only when GitHub's answer covers its one repository: an
+// answer naming another repository, a second one beside it, or every repository of the
+// installation is refused, and nothing more is sent.
+func TestARepositoryWriterRefusesAMintAnswerForAnyOtherRepository(t *testing.T) {
+	t.Parallel()
+	set := func(field string, value any) func(map[string]any) {
+		return func(answer map[string]any) { answer[field] = value }
+	}
+	for name, answer := range map[string]func(map[string]any){
+		"another repository":       set("repositories", []map[string]any{{"id": 22, "full_name": "acme/other"}}),
+		"a second repository":      set("repositories", []map[string]any{{"id": 11, "full_name": "acme/web"}, {"id": 22, "full_name": "acme/other"}}),
+		"every repository":         set("repository_selection", "all"),
+		"an empty repository list": set("repositories", []map[string]any{}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fake := startCancelGitHub(t)
+			fake.addWriterApp()
+			fake.change(func(f *cancelGitHub) { f.mintAnswer = answer })
+			_, pemText := testKeyPEM(t)
+			writer, err := NewRepositoryWriter(&auth.AppConfig{ID: writerTestAppID, ClientID: writerTestClientID, PEM: pemText}, fake.server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			token, _, err := writer.RepositoryContentsWriteToken(t.Context(), "acme", "web")
+			if err == nil || token != "" {
+				t.Errorf("the mint answer gave %q, %v; want a refusal", token, err)
+			}
+			for _, line := range fake.sent() {
+				if !strings.HasSuffix(line, " jwt "+writerTestClientID) {
+					t.Errorf("the writer sent %q, a call not under the App's JWT", line)
+				}
+			}
+		})
+	}
+}
+
 // GraphQLScope holds a limit the primary App met with a token no installation names, so it holds
 // the primary App's queries, and no other App's: a repository writer's queries read the writer
 // App's own GraphQL scope, `graphql:app:<id>`, and its token's installation scope instead. The

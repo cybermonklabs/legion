@@ -395,15 +395,17 @@ func strayed(requests []botAppRequest, tokens map[string]botAppToken, app string
 	return faults
 }
 
-// With the DISPATCH_MERGE_BOT_APP_* settings, every GitHub write of the merge bot goes through the
-// merge bot's App: the staging push's token, the staging dispatch, the merge-bot check run's post
-// and completion, the tree check's CI dispatch and cancel, and the queue entry and removal. Each is
-// made with a token that App minted by the repository's name for that repository alone, with
-// exactly the permissions the write needs, and that App mints no installation-wide token. Nothing
-// else goes through that App: every read beside the writes is Dispatch's own App's, and the merge
-// window's evaluator posts through Dispatch's own client. The tree-check and queue-timeline reads
-// take the bot's own check runs and queue entries to be the merge bot App's. With no setting, every
-// write goes through Dispatch's own App as before, and the merge bot App is sent nothing.
+// With the DISPATCH_MERGE_BOT_APP_* settings, every GitHub write of the merge bot main wires
+// (wireMergeWindow) goes through the merge bot's App: the staging push's token, the staging
+// dispatch, the merge-bot check run's post and completion, the tree check's CI dispatch and cancel,
+// and the queue entry and removal. Each is made with a token that App minted by the repository's
+// name for that repository alone, with exactly the permissions the write needs, and that App mints
+// no installation-wide token. Nothing else goes through that App: every read beside the writes is
+// Dispatch's own App's, and the merge window's evaluator main wires posts through Dispatch's own
+// client, not the writer. The tree-check and queue-timeline reads take the bot's own check runs and
+// queue entries to be the merge bot App's, and the boot line names that App. With no setting, every
+// write goes through Dispatch's own App as before, the merge bot App is sent nothing, and the boot
+// line names Dispatch's App.
 //
 // The person-order coverage check's fetch writes nothing, so its token is Dispatch's own App's,
 // with Contents read alone, whatever the setting.
@@ -451,15 +453,26 @@ func TestEveryMergeBotWriteGoesThroughItsOwnApp(t *testing.T) {
 				environment = fake.botEnvironment()
 			}
 			boot := resolveWith(t, environment)
-			writer, err := boot.mergeBotWriter(dispatch, nil, nil)
+			wired, err := boot.wireMergeWindow(database.Pool, dispatch, fake.dispatch.id, nil, nil, api.Deps{}, nil, []string{botAppRepo}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			bot := newMergeBot(boot, database.Pool, dispatch, writer, api.Deps{}, nil)
-			if evaluator := mergeWindowEvaluator(boot, database.Pool, dispatch, []string{botAppRepo}, bot, nil, nil); evaluator.GitHub != dispatch {
-				t.Errorf("the merge window's evaluator posts through %p, want Dispatch's own client %p", evaluator.GitHub, dispatch)
+			bot := wired.bot
+			if wired.evaluator.GitHub != dispatch {
+				t.Errorf("the merge window's evaluator posts through %p, want Dispatch's own client %p", wired.evaluator.GitHub, dispatch)
+			}
+			wantAppID := fake.bot.id
+			if row.unset {
+				wantAppID = fake.dispatch.id
+			}
+			if wired.botAppID != wantAppID {
+				t.Errorf("the boot line names App %d as the bot's, want %d", wired.botAppID, wantAppID)
 			}
 			if row.plant != nil {
+				writer, err := boot.mergeBotWriter(dispatch, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
 				row.plant(bot, dispatch, writer)
 			}
 			drive := driveMergeBot(t, bot)
