@@ -255,4 +255,119 @@ theorem returnAttested_tells (st : Stepping) (t : Task) (l : List String) :
 /-- info: 'Workflow.returnAttested_tells' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnAttested_tells
 
+/-! ## The running agents and the agent waits -/
+
+/-- `forgetRunningAgent` changes only the running agents. -/
+theorem forgetRunningAgent_eq (q : Stepping) (task : String) :
+    ∃ ra, forgetRunningAgent q task = { q with s.runningAgents := ra } := by
+  unfold forgetRunningAgent
+  split
+  · exact ⟨q.s.runningAgents, rfl⟩
+  · dsimp only
+    split
+    · exact ⟨_, rfl⟩
+    · exact ⟨q.s.runningAgents, rfl⟩
+
+/-- `rememberRunningAgent` changes only the running agents. -/
+theorem rememberRunningAgent_eq (q : Stepping) (t : Task) (step : LineStep) (claim : String) :
+    ∃ ra, rememberRunningAgent q t step claim = { q with s.runningAgents := ra } := by
+  unfold rememberRunningAgent
+  split
+  · exact ⟨q.s.runningAgents, rfl⟩
+  · exact ⟨_, rfl⟩
+
+/-- `rememberHeldRetroAgent` changes only the running agents. -/
+theorem rememberHeldRetroAgent_eq (q : Stepping) (task : String) :
+    ∃ ra, rememberHeldRetroAgent q task = { q with s.runningAgents := ra } := by
+  unfold rememberHeldRetroAgent
+  simp only [Id.run_bind, Id.run_pure]
+  repeat' split
+  all_goals first
+    | exact ⟨q.s.runningAgents, rfl⟩
+    | exact rememberRunningAgent_eq _ _ _ _
+
+/-- What `mootAgentTask` keeps: everything but the agent waits, the last effect's id and the effects it
+appends. -/
+def AgentMoots (q p : Stepping) : Prop :=
+  ∃ ws L m, p.s = { q.s with agentWaiters := ws, lastEffect := L } ∧ p.effects = q.effects ++ m ∧ p.«at» = q.«at»
+
+theorem agentMoots_eq_of {q p : Stepping} (h : AgentMoots q p) :
+    ∃ ws L m, p = { q with s.agentWaiters := ws, s.lastEffect := L, effects := q.effects ++ m } := by
+  obtain ⟨ws, L, m, hs, he, ha⟩ := h
+  refine ⟨ws, L, m, ?_⟩
+  rcases p with ⟨ps, pe, pa⟩
+  simp only at hs he ha
+  subst hs he ha
+  rfl
+
+theorem mootAgentTask_moots (q : Stepping) (task : String) (by_ : Core.Withdrawal) :
+    AgentMoots q (mootAgentTask q task by_) := by
+  unfold mootAgentTask
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_invariant (β := Stepping × Nat) _ _ _ (fun p => AgentMoots q p.1) ?_ ?_
+  · exact ⟨q.s.agentWaiters, q.s.lastEffect, [], rfl, by simp, rfl⟩
+  intro _ b hb
+  obtain ⟨ws, L, m, hs, he, ha⟩ := hb
+  split
+  · exact ⟨ws, L, m, hs, he, ha⟩
+  · split
+    · refine ⟨?ws, L, m, ?hs, he, ha⟩
+      case hs => simp only [ForInStep.run, removeAgentWait, hs]; rfl
+    · refine ⟨?ws, ?L, ?m, ?hs, ?he, ha⟩
+      case hs => simp only [ForInStep.run, mootAgentWait, removeAgentWait, emit, hs]; rfl
+      case he => simp only [ForInStep.run, mootAgentWait, removeAgentWait, emit, he, List.append_assoc]; rfl
+
+theorem mootAgentTask_eq (q : Stepping) (task : String) (by_ : Core.Withdrawal) :
+    ∃ ws L m, mootAgentTask q task by_ = { q with s.agentWaiters := ws, s.lastEffect := L, effects := q.effects ++ m } :=
+  agentMoots_eq_of (mootAgentTask_moots q task by_)
+
+/-- `setAgentWaitFailure` changes only the agent waits. -/
+theorem setAgentWaitFailure_eq (q : Stepping) (ep : Core.EffectID) (f : FailedInput) :
+    ∃ ws, setAgentWaitFailure q ep f = { q with s.agentWaiters := ws } := by
+  unfold setAgentWaitFailure
+  simp only [Id.run_bind]
+  generalize hr : (forIn q.s.agentWaiters ((none : Option Stepping), 0) _ : Id (Option Stepping × Nat)) = r
+  have key : r.1 = none ∨ ∃ ws, r.1 = some { q with s.agentWaiters := ws } := by
+    rw [← hr]
+    refine forIn_invariant _ _ _ (fun r : Option Stepping × Nat => r.1 = none ∨
+      ∃ ws, r.1 = some { q with s.agentWaiters := ws }) (Or.inl rfl) ?_
+    intro w b _
+    split
+    · exact Or.inr ⟨_, rfl⟩
+    · exact Or.inl rfl
+  rcases key with h | ⟨ws, h⟩
+  · refine ⟨q.s.agentWaiters, ?_⟩
+    simp only [Id.run] at h ⊢
+    rw [h]
+    rfl
+  · refine ⟨ws, ?_⟩
+    simp only [Id.run] at h ⊢
+    rw [h]
+    rfl
+
+/-- One pass of the return's search, newest first, for the start of `id` it owed: a start that waits for
+its agent carries `why` in its wait too, and the search stops at the first match. -/
+abbrev markStep (id : String) (why : FailedInput) (e : Effect) (r : Stepping) : Id (ForInStep Stepping) :=
+  if ((e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
+    if (e.kind == EffectAwaitAgent) = true then pure (ForInStep.done (setAgentWaitFailure r e.id why))
+    else pure (ForInStep.done r)
+  else pure (ForInStep.yield r)
+
+/-- The return's search of the effects after `from_`. -/
+def markAgentWait (q : Stepping) (from_ : Nat) (id : String) (why : FailedInput) : Stepping :=
+  Id.run (forIn (q.effects.drop from_).reverse q (markStep id why))
+
+theorem markAgentWait_eq (q : Stepping) (from_ : Nat) (id : String) (why : FailedInput) :
+    ∃ ws, markAgentWait q from_ id why = { q with s.agentWaiters := ws } := by
+  unfold markAgentWait markStep
+  refine forIn_invariant _ _ _ (fun r : Stepping => ∃ ws, r = { q with s.agentWaiters := ws })
+    ⟨q.s.agentWaiters, rfl⟩ ?_
+  rintro e r ⟨ws, rfl⟩
+  split
+  · split
+    · obtain ⟨ws', h⟩ := setAgentWaitFailure_eq { q with s.agentWaiters := ws } e.id why
+      exact ⟨ws', h⟩
+    · exact ⟨ws, rfl⟩
+  · exact ⟨ws, rfl⟩
+
 end Workflow
