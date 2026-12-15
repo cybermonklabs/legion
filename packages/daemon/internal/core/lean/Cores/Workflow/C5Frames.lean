@@ -121,15 +121,30 @@ def InputReturnEntry (s : State) (task : String) (place : Int64) : Prop :=
 def StartEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ w ∈ s.agentWaiters, w.episode ≠ 0 ∧ w.task = task ∧ w.place = place
 
+/-- An `AwaitAgent` hands over the start `o` it was about to make, of `o`'s task at `o`'s place, where that
+task runs there (`doc.go`: "AwaitAgent at time t takes AgentStart where its Task runs at its Place"). -/
+def AwaitEntry (s : State) (o : Owe) (task : String) (place : Int64) : Prop :=
+  task = o.task ∧ place = o.place ∧ ∃ t ∈ s.tasks, t.id = task ∧ t.«at» = place ∧ t.state = TaskRunning
+
+/-- A `Settle` releases a task held for its children where it stands: at its retro or, on a line whose retro is
+beside the merge, at its merge (`doc.go`, "A Settle at time t"). The place is one where an input task of that id
+has its retro, or its merge on a line with no retro step. -/
+def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
+  ∃ t ∈ s.tasks, t.id = task ∧ ((stepAt t place).1.phase = Retro ∨
+    (stepAt t place).1.phase = Merging ∧ (t.line.any fun step => step.phase == Retro) = false)
+
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
-event's move of the task it reaches; a held start started. -/
+event's move of the task it reaches; a held start started; the start an `AwaitAgent` hands over; and a
+`Settle`'s moves of the tasks waiting for attestation and its releases of held tasks. -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
   e.kind = EventReport ∧ Taken s e.report ∧
       (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨
         WaitingAttestationPlaceCandidate s task place) ∨
     e.kind = EventPullRequest ∧ PullRequestPlaceCandidate s e.pullRequest task place ∨
-    (e.kind = EventAgentAvailable ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start") ∧ StartEntry s task place
+    (e.kind = EventAgentAvailable ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start") ∧ StartEntry s task place ∨
+    e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
+    e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place)
 
 /-! ## The task of an id -/
 

@@ -458,8 +458,8 @@ theorem waits_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n 
   repeat' split
   all_goals waits_close
 
-theorem waits_waitAgent {x : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb : Bool}
-    {c : Handoff} (h : Waits s r x.s.tasks) : Waits s r (waitAgent x t step claim mb c reason).s.tasks := by
+theorem waits_waitAgent {x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
+    (h : Waits s r x.s.tasks) : Waits s r (waitAgent x t step start since).s.tasks := by
   unfold waitAgent
   dsimp only [Id.run, pure, bind]
   waits_close
@@ -482,8 +482,6 @@ theorem waits_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reas
   all_goals first
     | exact h
     | exact waits_takeMerge (by (try simp only [mootOwed_tasks, mootAgentTask_tasks']); exact h)
-  all_goals trace_state
-  all_goals sorry
 
 theorem waits_stopLost {x : Stepping} {ti : Nat} {lost : Int64} {w : StepRecord} (h : Waits s r x.s.tasks) :
     Waits s r (stopLost x ti lost w).s.tasks := by
