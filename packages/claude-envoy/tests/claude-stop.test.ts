@@ -403,21 +403,26 @@ test("a second stop of a turn gets the first's answer", async () => {
   }
 })
 
-// A stop whose interrupt Claude Code never answered keeps its withdrawals and says so. Control:
-// the same answer without the field.
+// A stop whose interrupt Claude Code never answered keeps its withdrawals and says so. The bridge
+// sends the field only on a stopped answer that names Sends; one that withdrew none is not_taken.
+// Control: the same answer without the field.
 for (const unanswered of [true, false]) {
   test(`a turn's stop ${unanswered ? "passes on an interrupt Claude Code never answered" : "whose interrupt was answered passes on no such field"}`, async () => {
     const rig = await bridge()
     try {
+      const first = rig.delivery.enqueue(send(1), openDelivery)
+      const active = await rig.next(0)
       const pending = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
       const extra = unanswered ? { interrupt_unanswered: true as const } : {}
-      ;(await rig.next(0)).answer({ ok: true, outcome: "stopped", withdrawn: [], ...extra })
+      ;(await rig.next(1)).answer({ ok: true, outcome: "stopped", withdrawn: [messageId(1)], ...extra })
       expect(await pending).toEqual({
         outcome: "stopped",
-        withdrawn: [],
-        withdrawn_attempts: [],
+        withdrawn: [messageId(1)],
+        withdrawn_attempts: [1],
         ...extra,
       })
+      active.answer({ ok: false, code: "withdrawn" })
+      expect(await first).toBe("withdrawn")
     } finally {
       rig.close()
     }

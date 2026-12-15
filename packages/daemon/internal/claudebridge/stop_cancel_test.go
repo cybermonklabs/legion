@@ -729,6 +729,30 @@ func TestAStopWhoseInterruptHasNoAnswerSaysSoAndWithdrawsTheQueue(t *testing.T) 
 	r.release("thaw")
 }
 
+// The same stop with nothing in the bridge's queue withdraws nothing, so at its bound it is
+// answered not_taken, with no withdrawn list and no interrupt_unanswered (review round 9, 3):
+// claude-envoy 7.3.0 drops the field, and would show a stopped answer as a turn that stopped.
+func TestAStopWhoseInterruptHasNoAnswerAndThatWithdrewNothingIsNotTaken(t *testing.T) {
+	clock := &stopClock{}
+	r := cancelRig(t, clock, nil)
+	w := r.idleWatch()
+	e := r.dialInbox()
+	e.writeLine(marked("e", cancelE, "script queued,started,init,gate:thaw"))
+	turn := w.turnState("watch", true)
+	// A stop before E is written meets its hand-over record instead, and sends no interrupt.
+	r.waitFor("Claude Code to read E", func() bool { return r.writes(cancelE) == 1 })
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	stop.noAnswer()
+	clock.raise(turnStopTimeout)
+	var got unansweredStopAnswer
+	stop.readLine(&got)
+	if got.ID != "stop" || !got.OK || got.Outcome != "not_taken" || got.Unanswered || got.Withdrawn != nil {
+		t.Fatalf("the stop was answered %+v, want not_taken with no withdrawn list and no interrupt_unanswered", got)
+	}
+	r.release("thaw")
+}
+
 // S5e (review round 7, 1): G and H, Sends saved behind the frame Claude Code reports nothing of,
 // wait in the bridge's own queue when a stop comes. Their withdrawn records join the batch the stop
 // makes durable before its cancel and interrupt, beside its record of the frame, so Claude Code

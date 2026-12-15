@@ -538,8 +538,8 @@ func (b *bridge) expireStopIfReady() {
 // expireStop answers the pending stop, whose bound has passed before the result of its step. Where
 // Claude Code never answered the interrupt the stop sent, its turn may still run: the stop
 // withdraws and names the person's Sends it captured queued, none of which reached Claude Code, and
-// its answer says the interrupt had no answer (unanswered). Otherwise it is answered not_taken,
-// withdrawing nothing.
+// its answer says the interrupt had no answer (unanswered); one that names none is answered
+// not_taken (answerStop). Otherwise it is answered not_taken, withdrawing nothing.
 func (b *bridge) expireStop() {
 	p := b.pendingStop
 	if p == nil || p.held || !p.pressed || p.interruptFrom == 0 || p.interruptAnswered || b.claudeExited {
@@ -791,8 +791,13 @@ func (b *bridge) expireSettling() {
 
 // answerStop sends the same answer to every request that p holds. A stopped answer always carries
 // a withdrawn list, empty where the stop withdrew nothing, and says where Claude Code never
-// answered its interrupt (expireStop).
+// answered its interrupt (expireStop). Such a stop that names no Send is answered not_taken: a
+// plugin that drops interrupt_unanswered, as claude-envoy 7.3.0 does, would show a stopped answer
+// as a turn that stopped, while the turn may still run.
 func (b *bridge) answerStop(p *turnStop, outcome string, withdrawn []string, err error) {
+	if outcome == "stopped" && p.unanswered && len(withdrawn) == 0 {
+		outcome = "not_taken"
+	}
 	answer := InboxAnswer{OK: err == nil, Outcome: outcome}
 	label := outcome
 	if err != nil {
