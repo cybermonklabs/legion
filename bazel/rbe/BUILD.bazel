@@ -1,0 +1,52 @@
+# The execution platforms of BuildBuddy's remote execution, one per CPU of CI's runners. .bazelrc's
+# `rbe-x86_64` and `rbe-aarch64` configs each name the one of the runner's own CPU, so an action
+# runs on an executor of the machine Bazel runs on, with the C and Go toolchains Bazel resolved for
+# that machine. Every action runs in .github/rbe-executor's image, which .github/ci-images.yaml's
+# rbe-executor row pins: one multi-platform index, from which each executor pulls its own CPU's
+# image.
+#
+# BuildBuddy runs an action as the image's user, `runner` (uid 1001); nonroot-workspace makes the
+# action's working directory that user's. Each action gets no network but its own loopback
+# (`network` is off by default): a test that reads the network is external, and external tests run
+# where Bazel runs (bazel/sh/defs.bzl#test_tags).
+#
+# env-overrides sets, in every remote action and only there, the paths of the image's tools that a
+# test's environment would otherwise name on the runner: GOROOT, which .bazelrc's
+# `test:ci --test_env=GOROOT` passes from the runner's setup-go (a directory under
+# /opt/hostedtoolcache that names a hash of its own), and QUINT_HOME, where Quint finds its
+# evaluator. A rules_go build action sets GOROOT to its own SDK before it runs go, so the value
+# reaches the tests alone.
+
+_IMAGE = "docker://ghcr.io/cybermonklabs/legion/ci@sha256:f450758b276efa653008e30b26cb9948ab60f5ea21055f20bd602b8c13a54a3a"
+
+_ENV_OVERRIDES = "GOROOT=/usr/local/go,QUINT_HOME=/opt/quint-home"
+
+platform(
+    name = "linux_x86_64",
+    constraint_values = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    exec_properties = {
+        "Arch": "amd64",
+        "OSFamily": "Linux",
+        "container-image": _IMAGE,
+        "env-overrides": _ENV_OVERRIDES,
+        "nonroot-workspace": "true",
+    },
+)
+
+platform(
+    name = "linux_aarch64",
+    constraint_values = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:linux",
+    ],
+    exec_properties = {
+        "Arch": "arm64",
+        "OSFamily": "Linux",
+        "container-image": _IMAGE,
+        "env-overrides": _ENV_OVERRIDES,
+        "nonroot-workspace": "true",
+    },
+)

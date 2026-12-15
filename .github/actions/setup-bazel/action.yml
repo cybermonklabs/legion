@@ -67,6 +67,16 @@ description: >-
   on the runner; an output of a cache hit that a later action needs and cannot download makes Bazel
   run the command again, up to 5 times by its default, and then fail it
   (.github/ci-notes/ci-caches.md#the-remote-cache).
+
+  A job given a `buildbuddy-api-key` that builds or tests and is not from a fork runs on
+  BuildBuddy instead, unless `remote-execution` is 'false' (remote-execution.sh): every Bazel
+  command of the job that builds reads .bazelrc's `rbe-<the runner's CPU>` config, so each action
+  that may run remotely runs on BuildBuddy's executors, in the image bazel/rbe/BUILD.bazel pins, and
+  BuildBuddy's cache replaces the bucket's, which the job then neither starts nor drains. An action
+  Bazel keeps on the runner (a local, exclusive or no-remote-exec target's, every external test
+  among them) runs in linux-sandbox as before. The key reaches Bazel through a credential helper
+  alone, in no option and no step's environment. A fork, or a job given no key, uses the bucket's
+  cache as above.
 inputs:
   cache-bucket:
     description: >-
@@ -130,10 +140,27 @@ inputs:
       verify the installed binaries and run no Bazel build or test).
     required: false
     default: "true"
+  remote-execution:
+    description: >-
+      'false' to keep a job given `buildbuddy-api-key` off BuildBuddy. By default such a job runs
+      its remotely runnable actions on BuildBuddy, with its cache, where the run is not from a fork.
+    required: false
+    default: "true"
+  buildbuddy-api-key:
+    description: >-
+      The BuildBuddy API key, the secret BUILDBUDDY_API_KEY. Only the remote-execution decision
+      receives it, which writes it to a file of the job's credential helper.
+    required: false
+    default: ""
 outputs:
   remote-cache:
-    description: Whether the job actually started the remote cache, which it reads and writes.
-    value: ${{ steps.cache.outputs.use == 'true' }}
+    description: >-
+      Whether the job actually uses a remote cache, which it reads and writes: the bucket's through
+      the bazel-remote it started, or BuildBuddy's with remote execution.
+    value: ${{ steps.cache.outputs.use == 'true' || steps.remote-execution.outputs.use == 'true' }}
+  remote-execution:
+    description: Whether the job actually runs its remotely runnable actions on BuildBuddy.
+    value: ${{ steps.remote-execution.outputs.use == 'true' }}
 runs:
   using: composite
   steps:
@@ -261,12 +288,27 @@ runs:
         key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
 
+    # After the sandbox's lines: remote-execution.sh puts `remote` before linux-sandbox in the
+    # spawn strategies those lines name. Only this step receives the key.
+    - if: inputs.restore-cache != 'false' && inputs.remote-execution != 'false'
+      id: remote-execution
+      name: Decide whether this job runs its actions on BuildBuddy
+      shell: bash
+      env:
+        BUILDS: ${{ inputs.restore-cache != 'false' }}
+        HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        REPOSITORY: ${{ github.repository }}
+        BUILDBUDDY_API_KEY: ${{ inputs.buildbuddy-api-key }}
+      run: bash "$GITHUB_ACTION_PATH/remote-execution.sh"
+
     # The cache needs all four R2 inputs, or all three S3 inputs, and a run that is not from a
     # fork. A fork or an empty input starts no cache and fails no step for that absence. This step
     # and the start step below are the only ones that receive the buckets and the R2 key; the S3
     # region reaches the sign-in between them as well.
     # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    # A job that runs on BuildBuddy uses BuildBuddy's cache and decides on no other.
     - id: remote-cache
+      if: steps.remote-execution.outputs.use != 'true'
       name: Decide whether this job uses the remote cache
       shell: bash
       env:
@@ -357,10 +399,12 @@ runs:
     # The runner and empty service identities: //tools/bazelci/cmd/runtime-inputs, built once with
     # Bazel's pinned Go SDK after the caches above, so a job needs no host Go. A job that uses no
     # remote cache skips it: it reuses no test result from another run, so its tests need no
-    # identity. Query-only and installation-check jobs use none.
+    # identity. Query-only and installation-check jobs use none. A job on BuildBuddy records them
+    # too, for the actions it runs on the runner; an action that runs remotely holds its executor
+    # image in its key, the platform's container-image.
     # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
     - name: Record runner and service input identities
-      if: steps.cache.outputs.use == 'true'
+      if: steps.cache.outputs.use == 'true' || steps.remote-execution.outputs.use == 'true'
       shell: bash
       run: |
         set -euo pipefail
@@ -379,5 +423,6 @@ runs:
       if: always()
       shell: bash
       env:
-        USE: ${{ steps.cache.outputs.use == 'true' }}
-      run: printf 'setup-bazel remote-cache=%s\n' "$USE"
+        USE: ${{ steps.cache.outputs.use == 'true' || steps.remote-execution.outputs.use == 'true' }}
+        EXECUTION: ${{ steps.remote-execution.outputs.use == 'true' }}
+      run: printf 'setup-bazel remote-cache=%s remote-execution=%s\n' "$USE" "$EXECUTION"

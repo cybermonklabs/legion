@@ -550,6 +550,17 @@ filegroup(
     ],
 )
 
+# The BuildBuddy executor image's complete context, hashed by ci_images.recipe_sha256.
+# keep
+filegroup(
+    name = "github_rbe_executor",
+    srcs = glob([".github/rbe-executor/**"]),
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+    ],
+)
+
 # Native CI image builds; each caller's _steps target holds its complete recipe context.
 # keep
 step_test(

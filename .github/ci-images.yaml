@@ -91,6 +91,14 @@ images:
     tag: pgvector-textsearch-6f31c588
     digest: sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
 
+  # The executor image of BuildBuddy's remote execution, built from .github/rbe-executor, an index
+  # for linux/amd64 and linux/arm64, since CI's jobs run on runners of both: every action that runs
+  # remotely runs in it, and bazel/rbe/BUILD.bazel's two platforms pin this digest. The
+  # rbe-executor-image job of .github/workflows/ci-job-ci-images.yaml builds and pushes it.
+  - built: .github/rbe-executor/rbe-executor.Dockerfile
+    tag: rbe-executor-f450758b
+    digest: sha256:f450758b276efa653008e30b26cb9948ab60f5ea21055f20bd602b8c13a54a3a
+
   # PgBouncer 1.25.2, the pool internal/ompsessions' TestEveryPoolPinsItsSearchPath starts with
   # docker in transaction mode in front of its test Postgres: its PoolImage constant
   # (packages/daemon/internal/ompsessions/searchpath_test.go) names this copy by digest, and the

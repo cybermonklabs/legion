@@ -41,18 +41,26 @@ load("//bazel/go:services.bzl", "JOB_URLS", "SANDBOX_EXITS", "SERVICES", "servic
 _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 
 def test_tags(tags, cacheable = False):
-    """tags, with external added to a target that reads the network or runs outside the sandbox.
+    """tags, with external added to a target that reads the network or runs outside the sandbox,
+    and no-remote-exec to every external target and every browser target.
 
     A target tagged requires-network reads the network, an input of no key, so it is external
     whatever cacheable says. cacheable lifts only the external that no-sandbox or local adds, for a
     target that runs outside the sandbox and still declares every file it reads; it never removes
     an explicitly supplied external tag.
+
+    An external target reads what only the machine that runs Bazel holds: a CI job's servers
+    (JOB_URLS, which only an external target inherits), the network, or the checkout. A target
+    tagged browser runs Playwright's browsers from the job's own image (.github/docker's browser
+    image) and writes under the job's RUNNER_TEMP, cacheable or not, and no executor image holds
+    either. So remote execution (.bazelrc's rbe configs) leaves both on that machine: Bazel runs
+    no action tagged no-remote-exec remotely.
     """
     tags = list(tags or [])
-    if "external" in tags:
-        return tags
-    if "requires-network" in tags or (("no-sandbox" in tags or "local" in tags) and not cacheable):
-        return tags + ["external"]
+    if "external" not in tags and ("requires-network" in tags or (("no-sandbox" in tags or "local" in tags) and not cacheable)):
+        tags.append("external")
+    if "no-remote-exec" not in tags and ("external" in tags or "browser" in tags):
+        tags.append("no-remote-exec")
     return tags
 
 def job_url_inherit(env_inherit, tags):

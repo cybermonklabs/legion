@@ -61,6 +61,8 @@ on:
         required: false
       LEGION_CACHE_R2_SECRET_ACCESS_KEY:
         required: false
+      BUILDBUDDY_API_KEY:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -304,6 +306,7 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
           export-go-env: 'true'
       # Runs the reached no-database envoy Go tests, pmdoc web-fixture & noinline table tests,
       # contracts Go generation check, pmdoc fixture check and the typecheck of pmdoc's generator

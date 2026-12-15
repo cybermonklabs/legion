@@ -56,6 +56,8 @@ on:
         required: false
       LEGION_CACHE_R2_SECRET_ACCESS_KEY:
         required: false
+      BUILDBUDDY_API_KEY:
+        required: false
     inputs:
       job:
         description: >-
@@ -375,6 +377,7 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
       # The Claude Code plugin's build, check and pack as release.yaml's claude_envoy_build runs
       # it (packages/claude-envoy/scripts/verify-build.sh), so a source that job would refuse fails
       # here and not every release; its build input list against what the build reads
