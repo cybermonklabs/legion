@@ -10,9 +10,11 @@ body: |-
   not see, as do the reference graph, reference targets, lenses and a person's page. Priorities,
   delivery reads, session groups, the merge-window tail and CI reconcile passes refuse a
   restricted member, and for every other caller leave out or redact the issues and sessions it
-  does not see. Every one of these reads, and the deploys and delivery settings, answers blank a
-  writer that is a session the caller does not see. A deployment with no private project and no
-  restricted member answers as before.
+  does not see, and a project filter naming a project the caller does not see answers 404, as one
+  no project holds. Every JSON answer of such a caller passes through one hold, which names no
+  session it does not see as a writer or anywhere else, and no person a restricted member may not
+  see. A deployment with no private project and no restricted member answers as before, at no
+  cost.
 time: 2026-12-15T09:46:27Z
 custom:
   Issue: INFRA-7414
