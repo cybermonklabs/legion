@@ -2,8 +2,8 @@
 
 - `typed-block-parity.sh`
 
-  Dispatch's Go reader and the Proof editor's strict reader agree on every row of pmdoc's typed-block parity table, driven over HTTP through the real `envoy-dispatch` against a loopback PostgreSQL the caller names:
-  each row, uploaded as one document, gets from the server the answer the strict reader of the same commit gives its markdown.
+  Dispatch's Go reader and the Proof editor's strict reader agree on every row of pmdoc's typed-block parity table but the `R1:` and `Mixed:` rows, driven over HTTP through the real `envoy-dispatch` against a loopback PostgreSQL the caller names:
+  each row, uploaded as one document, gets from the server the answer the strict reader of the same commit gives its markdown, and each `R1:` or `Mixed:` row the row's own Go answer.
   Run against a base binary (`DISPATCH_BIN`), it is the change's negative control
 
 ```sh
@@ -16,6 +16,8 @@ Runs on any Linux host with `bun` after `bun install`, `curl`, `psql`, `python3`
 The table is `packages/envoy/internal/dispatch/pmdoc/testdata/typed-block-parity.json`, which the Go reader's own table test and the strict reader's (`packages/proof-editor/tests/typed-block-parity.test.ts`) read too.
 Those two tests hold each reader to the table apart;
 this proof holds the server's answer to an upload and the strict reader's answer to each other, on the wire.
+An `R1:` or `Mixed:` row holds a typed block's opening that spaces or a tab end, which Dispatch reads as no opening, as every build serving its database does, and the strict reader reads as the same opening with nothing after it;
+the row names its control in `sameAs`, and its `goRefusal` is Go's own refusal of it, or is absent where Go stores it.
 The strict reader is `createHeadlessProof` (`packages/proof-editor/src/lib-headless.ts`) with the block schema the server serves (pmdoc's `schema/blocks.json`) and no `readOnly`.
 
 Each item below names an input and its default, then what it means.
@@ -65,6 +67,10 @@ Each item below names an answer of the server's, then what the strict reader mus
   or both refuse it at the typed-block nesting bound (`inside 32 typed blocks; a document nests at most 32 typed blocks`, 32 being `maxDirectiveNesting`) and name the same line;
   or both refuse a typed opening as one that continues a paragraph and name the same line and quote the same opening, since the two readers word that refusal differently (the server's reason adds `and inline text holds no block`)
 
+- an `R1:` or `Mixed:` row
+
+  the server's answer alone decides: it refuses the row with a message that holds the row's `goRefusal`, or stores the row where it gives none
+
 The driver prints `agree | <case> | server <answer> | strict reader <answer>` for each row, with `DISAGREE` in place of `agree` where the row does not agree, and then `typed-block-parity: <n> rows, <n> agree, <n> disagree`.
 Once it has read every row it writes the record, and exits 1 where a row disagrees.
 It exits 2 where the server does not sign the person in, does not take the project or the issue, does not give back a text it stored, or does not answer at all.
@@ -75,20 +81,19 @@ removed when the run passes or an evidence directory is named, kept (without the
 The server is stopped on any exit.
 
 **Negative control.**
-Built from the commit this change starts from, and run against this checkout's strict reader, the server answers otherwise on all 135 `R1:` rows and on the one `Mixed:` row, 136 in all, and on no other row.
-The base server refuses each of those rows as a malformed directive (`typed block directives use :::name{...}; ...`), except the `R1:` row in a quote, which it stores.
-This checkout's strict reader reads the 128 `R1:` rows within the nesting bound whose opening opens a typed block, refuses the four `R1:` rows inside 32 typed blocks at that bound, refuses the three `R1:` rows whose opening continues a paragraph four columns in (two at depth 0 and the one in a quote) as an opening that continues a paragraph, and refuses the `Mixed:` row with the footnote definition's reason.
-The two control rows of an opening that continues a paragraph four columns in, at depth 0 and in a quote, agree: the base server and this checkout's strict reader both refuse them as an opening that continues a paragraph, naming the same line and quoting the same opening.
+Built from the commit this change starts from (`17616270ea62af8d6fc3891802362c65b048f57e`), whose server reads a typed block's opening that spaces or a tab end as the same opening with nothing after it, the server answers otherwise on all 135 `R1:` rows and on the one `Mixed:` row, 136 in all, and on no other row.
+That server stores the 128 `R1:` rows within the nesting bound whose opening opens a typed block, refuses the four `R1:` rows inside 32 typed blocks at that bound, refuses the three `R1:` rows whose opening continues a paragraph four columns in (two at depth 0 and the one in a quote) as an opening that continues a paragraph, and refuses the `Mixed:` row with the footnote definition's reason.
+Each of those rows' Go answer refuses it as a malformed directive (`typed block directives use :::name{...}; ...`), except the `R1:` row in a quote, which it stores.
 So each of the 136 rows prints `DISAGREE`, and the run exits 1:
 
 ```sh
 mkdir -p "$TMPDIR/base-src"
-git --git-dir=<the checkout's git directory> archive 8d2eb38266121b187acf5710b430b5fb2e18a838 packages/envoy |
+git --git-dir=<the checkout's git directory> archive 17616270ea62af8d6fc3891802362c65b048f57e packages/envoy |
   tar -x -C "$TMPDIR/base-src"
 go -C "$TMPDIR/base-src/packages/envoy" build -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-base" bash scripts/e2e/typed-block-parity.sh
 # → DISAGREE | R1: a typed opening then two spaces, as the document's first line, inside 0 typed
-#   blocks | server refuses (…): … | strict reader reads …
+#   blocks | server stores it | strict reader reads …
 #   and a DISAGREE line for each other R1 row and for the Mixed row, 136 in all, then
 #   FAIL rows: a row disagrees, exit 1
 ```

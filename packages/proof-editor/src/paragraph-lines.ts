@@ -14,12 +14,14 @@
  * definition's four columns, and up to a typed block's opening indentation. A missing prefix stops
  * the stripping for a lazy continuation. Only spaces and tabs count as indentation; four columns
  * make indented code, which that parser leaves alone. Under four, it judges the rest of the line
- * up to its LF, trailing whitespace included, so it refuses `:::` then spaces on any line; a typed
- * block's opening that spaces or tabs end is that opening to it (`ParseTypedDirectiveOpen`), as it
- * is to the browser's tokenizer (./directive-container), so inside `maxDirectiveNesting` typed
- * blocks it refuses that opening as it refuses the opening that nothing follows. A paragraph's
- * first line starts in the tree where its text does, past its containers' prefixes and its
- * indentation, so the parser reads that line from there.
+ * up to its LF, trailing whitespace included, so it refuses `:::` then spaces on any line. A typed
+ * block's opening that spaces or tabs end is that opening to this reader, as it is to the
+ * browser's tokenizer (./directive-container), so inside `maxDirectiveNesting` typed blocks it
+ * refuses that opening as it refuses the opening that nothing follows; Go's block parser reads
+ * such a line as no opening and refuses it as a malformed directive (`ParseTypedDirectiveOpen`),
+ * which this reader does not mirror. A paragraph's first line starts in the tree where its text
+ * does, past its containers' prefixes and its indentation, so the parser reads that line from
+ * there.
  *
  * Its paragraph reading (pmdoc `paragraphDirectiveReason`) refuses a typed block's opening that
  * continues the paragraph, at any indentation: a later line's text past its containers' prefixes
@@ -277,24 +279,27 @@ function containersOf(
 export const TYPED_OPENING = /^:::[A-Za-z0-9_-]+\{[^\u2028\u2029]*\}$/;
 
 /** A typed block's opening line (`TYPED_OPENING`) that spaces or tabs end, the opening in its first
- *  group. Go's block parser reads the opening alone (`ParseTypedDirectiveOpen` in
- *  packages/envoy/internal/dispatch/pmdoc/directive.go), as the browser's directive tokenizer
- *  does (./directive-container), and so does its paragraph reading (`typedOpeningReason`); its
- *  browser reading does not. */
+ *  group. The browser's directive tokenizer reads the opening alone (./directive-container), and
+ *  so do this reader's block-parser and paragraph readings (`typedOpeningReason`); its browser
+ *  reading does not. Go reads such a line as no opening (`ParseTypedDirectiveOpen` in
+ *  packages/envoy/internal/dispatch/pmdoc/directive.go), so the two readers answer otherwise for
+ *  it, and pmdoc's typed-block parity table gives Go's own answer of each such row. */
 const TYPED_OPENING_THEN_BLANKS = new RegExp(`^(${TYPED_OPENING.source.slice(1, -1)})[ \\t]+$`);
 
-/** A typed block's opening line as Go's block parser reads one (`ParseTypedDirectiveOpen` in
- *  packages/envoy/internal/dispatch/pmdoc/directive.go): a run of three or more colons, a name,
- *  then braces that end the line but for spaces or tabs after them. Go makes a typed block of no
- *  other line: a bare `:::name` is a malformed directive to it. Unlike `TYPED_OPENING`, the run
- *  may be longer than three colons, as it is for a typed block that holds typed blocks. */
+/** A typed block's opening line as the browser's directive tokenizer reads one: a run of three or
+ *  more colons, a name, then braces that end the line but for spaces or tabs after them. Go's block
+ *  parser (`ParseTypedDirectiveOpen` in packages/envoy/internal/dispatch/pmdoc/directive.go) reads
+ *  such a line with nothing after its braces, and makes a typed block of no other line: a bare
+ *  `:::name` is a malformed directive to it. Unlike `TYPED_OPENING`, the run may be longer than
+ *  three colons, as it is for a typed block that holds typed blocks. */
 export const TYPED_BLOCK_OPENING = /^:{3,}[A-Za-z0-9_-]+\{[^\n\r]*\}[ \t]*$/;
 
-/** Go's paragraph reading of a later line: the refusal of a typed block's opening written from
+/** The paragraph reading of a later line: the refusal of a typed block's opening written from
  *  `from` to `end` in `text`, the line past its containers' prefixes and its indentation, up to
  *  its end in the paragraph, judged and quoted without the spaces and tabs that end it. Go keeps
- *  those of every line of a paragraph but its last (`paragraphLineEnd`), and they end an opening
- *  as nothing at all, so a line with them is refused as the same line without them is. */
+ *  those of every line of a paragraph but its last (`paragraphLineEnd`); this reader reads them as
+ *  ending the opening as nothing at all, as the browser's directive tokenizer does, where Go reads
+ *  a line they end as no opening. */
 function typedOpeningReason(text: string, from: number, end: number): string | undefined {
   // Both patterns open with three colons, so a line that does not can match them nowhere.
   if (!text.startsWith(":::", from)) return undefined;

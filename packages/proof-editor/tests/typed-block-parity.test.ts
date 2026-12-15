@@ -13,12 +13,13 @@ import { withMarksEditor } from "./marks-editor";
  * strict reader reads the markdown as the tree whose digest is `strict` (`readingDigest`);
  * otherwise it refuses it with a message that holds `refusal` and, where `line` is set, names that
  * line. An R1 row, a typed block's opening that two spaces or a tab end, names in `sameAs` its
- * control row, the same opening with nothing after it, whose answer it gets. An R2 row is a
- * footnote definition inside typed blocks or outside them. An R3 row, a typed block left unclosed
- * directly in the document, is refused with Go's reason. A mixed row, an R1 opening of a typed
- * block holding an R2 definition, names its control in `sameAs` too. Every R2, R3 and mixed row
- * gives in `readOnly` and `live` what the read-only engine and the live editor's `setMarkdown`
- * read at the base the table was measured at (`answerOf`).
+ * control row, the same opening with nothing after it, whose answer it gets. Go reads such an
+ * opening as no opening, so its own answer to an R1 row is the row's `goRefusal` or `go`, which
+ * this test does not read. An R2 row is a footnote definition inside typed blocks or outside them.
+ * An R3 row, a typed block left unclosed directly in the document, is refused with Go's reason. A
+ * mixed row, an R1 opening of a typed block holding an R2 definition, names its control in
+ * `sameAs` too. Every R2, R3 and mixed row gives in `readOnly` and `live` what the read-only engine
+ * and the live editor's `setMarkdown` read at the base the table was measured at (`answerOf`).
  */
 interface Row {
   readonly case: string;
