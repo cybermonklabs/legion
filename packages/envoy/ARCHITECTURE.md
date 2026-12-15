@@ -44,6 +44,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - `cmd/event-store` copies the retained Legion, Dispatch and GitHub notification messages to ClickHouse.
   It acknowledges each batch only after the insert and records potentially expired sequence ranges.
+  Its `code-survival` subcommand clones each repository the store lists, replays its default branch's first-parent patches through `internal/codesurvival`, a pure package of the standard library alone, and writes each merged pull request's added and standing lines and each later pull request that removed some of them; the store's saved queries derive the issue, project and agent group when they read.
 
 - `deploy/`, `loadtest/` and `scripts/` each have a README; `docker/Dockerfile` builds the Envoy image and `docker/merge-window.Dockerfile` the merge window's conflict worker; `infra/` is a Go module of its own, with its own guide.
 

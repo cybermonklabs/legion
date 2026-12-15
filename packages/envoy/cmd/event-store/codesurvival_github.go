@@ -1,0 +1,123 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type githubClient struct {
+	base   string
+	token  string
+	client *http.Client
+}
+
+type listedPull struct {
+	Number         uint64 `json:"number"`
+	MergeCommitSHA string `json:"merge_commit_sha"`
+	Head           struct {
+		Ref string `json:"ref"`
+	} `json:"head"`
+	User struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	Title     string     `json:"title"`
+	Body      string     `json:"body"`
+	MergedAt  *time.Time `json:"merged_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
+}
+
+// mergedPulls reads the repository's closed pull requests, newest update first, page by page, and
+// stops after the page whose last pull request was updated before stop: one merged after stop was
+// updated then too. It answers the merged ones by merge commit, whatever their base, since a
+// stacked pull request reaches the default branch through another.
+func (g githubClient) mergedPulls(ctx context.Context, repository string, stop time.Time) (map[string]*pull, error) {
+	path, err := repositoryPath(repository)
+	if err != nil {
+		return nil, err
+	}
+	pulls := map[string]*pull{}
+	next := g.base + path + "/pulls?state=closed&sort=updated&direction=desc&per_page=100"
+	for next != "" {
+		var page []listedPull
+		link, err := g.get(ctx, next, &page)
+		if err != nil {
+			return nil, err
+		}
+		for _, listed := range page {
+			if listed.MergedAt != nil && listed.MergeCommitSHA != "" {
+				pulls[listed.MergeCommitSHA] = &pull{number: listed.Number, headBranch: listed.Head.Ref, login: listed.User.Login,
+					title: listed.Title, body: listed.Body}
+			}
+		}
+		if len(page) == 0 || page[len(page)-1].UpdatedAt.Before(stop) {
+			break
+		}
+		next = link
+	}
+	return pulls, nil
+}
+
+func (g githubClient) pullBody(ctx context.Context, repository string, number uint64) (string, error) {
+	path, err := repositoryPath(repository)
+	if err != nil {
+		return "", err
+	}
+	var read struct {
+		Body string `json:"body"`
+	}
+	if _, err := g.get(ctx, g.base+path+"/pulls/"+strconv.FormatUint(number, 10), &read); err != nil {
+		return "", err
+	}
+	return read.Body, nil
+}
+
+// get answers the page the answer's Link header names next, "" where none.
+func (g githubClient) get(ctx context.Context, address string, into any) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	if g.token != "" {
+		req.Header.Set("Authorization", "Bearer "+g.token)
+	}
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("GitHub GET %s: %s: %s", req.URL.Path, resp.Status, detail)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(into); err != nil {
+		return "", fmt.Errorf("GitHub GET %s: %w", req.URL.Path, err)
+	}
+	return nextLink(resp.Header.Get("Link")), nil
+}
+
+func nextLink(header string) string {
+	for part := range strings.SplitSeq(header, ",") {
+		target, params, ok := strings.Cut(strings.TrimSpace(part), ";")
+		if ok && strings.Contains(params, `rel="next"`) {
+			return strings.Trim(strings.TrimSpace(target), "<>")
+		}
+	}
+	return ""
+}
+
+func repositoryPath(repository string) (string, error) {
+	owner, name, ok := strings.Cut(repository, "/")
+	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+		return "", fmt.Errorf("repository %q is not owner/name", repository)
+	}
+	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name), nil
+}

@@ -4,6 +4,9 @@ go_library(
     name = "event-store_lib",
     srcs = [
         "checkpoint.go",
+        "codesurvival.go",
+        "codesurvival_github.go",
+        "codesurvival_store.go",
         "main.go",
         "writer.go",
     ],
@@ -11,6 +14,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/codesurvival",
         "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -30,6 +34,9 @@ go_test(
         "capture_test.go",
         "checkpoint_merge_test.go",
         "checkpoint_test.go",
+        "codesurvival_fixture_test.go",
+        "codesurvival_live_test.go",  # keep: selected only with the eventstorelive Go build tag
+        "codesurvival_test.go",
         "coverage_test.go",
         "failover_test.go",
         "forced_order_test.go",
@@ -44,7 +51,9 @@ go_test(
     embed = [":event-store_lib"],
     # forced-order.sh compiles this package's tests through //packages/envoy/scripts:forced_order_go_srcs.
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
-    deps = select({
+    deps = [
+        "//packages/envoy/internal/fixtureenv",  # keep: imported only under the eventstorelive Go build tag
+    ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/testnats",

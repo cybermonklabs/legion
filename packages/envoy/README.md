@@ -105,7 +105,7 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
 
-- `cmd/event-store` — writes retained Legion, Dispatch and GitHub notifications to ClickHouse
+- `cmd/event-store` — writes retained Legion, Dispatch and GitHub notifications to ClickHouse; `event-store code-survival` measures code survival into it
 
 - `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker, `agent-secrets` and event-store; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
 
@@ -173,6 +173,28 @@ Run `bash cmd/event-store/testdata/run-live.sh` for its two-replica acceptance s
 Each run prints a new directory, where it keeps one log file per case and the whole `go test` output.
 Run `bash scripts/forced-order.sh ./cmd/event-store/` for its coverage check on a three-member
 cluster whose durable's leader has not stored a message the stream acknowledged.
+
+`event-store code-survival` runs once, as a daily job, over each repository a project lists in
+`events.code_repositories` (the rows of its highest `version`). It clones the repository's default
+branch under the temporary directory, replays its first-parent patches as `git log -p -U0 -M`
+writes them (`internal/codesurvival`), and writes each pull request two days after its mark, 30
+days after its merge commit's committer time: its lines added and standing at the mark to
+`events.code_lines`, one `events.code_removals` row for each later pull request that removed some
+of them by the mark, and the tip it read to `events.code_tips`. When the first-parent chain no
+longer holds the kept tip, gained a commit that can count against a stored pull request, or holds
+again one stored as gone, it measures every stored pull request again, and one whose merge commit
+left the chain gets a gone row. Each pull request's number, head branch, login and issue keys come
+from the store's merged `pr` messages; GitHub's pull request list is read only for commits from
+before the store holds every GitHub message of the repository (its oldest stored message, or the
+newest `events.gaps` row when later), and a body only where its message carries the first part.
+No title, body or patch is stored.
+It reads `CLICKHOUSE_URLS` (each request tries the replicas in order until one answers),
+`CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, `GITHUB_TOKEN` (optional: sent to GitHub's API, and to git
+as an `http.extraHeader` in git's environment, never on its command line), `GITHUB_API_URL`
+(default `https://api.github.com`) and `CODE_SURVIVAL_GIT_BASE` (default `https://github.com`; a
+repository `owner/name` is cloned from `<base>/<owner>/<name>.git`). A repository that fails is
+logged, the others still run, and the command then exits non-zero.
+Run `bash cmd/event-store/testdata/codesurvival/run-live.sh` for its suite against a ClickHouse.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they

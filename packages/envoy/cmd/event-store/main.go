@@ -20,7 +20,14 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx); err != nil {
+	var err error
+	switch {
+	case len(os.Args) == 2 && os.Args[1] == "code-survival":
+		err = runCodeSurvival(ctx)
+	default:
+		err = run(ctx)
+	}
+	if err != nil {
 		slog.Error("event store stopped", "error", err)
 		os.Exit(1)
 	}

@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `event-store code-survival` measures code survival and post-merge rework over the event store.
+  Run daily, it replays the first-parent history of the default branch of each repository that
+  `events.code_repositories` lists, and writes, for each merged pull request two days past its
+  30-day mark, its lines added and standing to `events.code_lines`, the later pull requests that
+  removed some of them by the mark to `events.code_removals`, and the tip it read to
+  `events.code_tips`. A force-push measures every stored pull request again, and one whose merge
+  commit left the first-parent history is marked gone. Pull request facts come from the store's
+  GitHub messages; GitHub's list is read only for commits from before the store holds every message.
+  It stores the issue keys of a title and body, never their text.
+time: 2026-12-15T00:23:06Z
+custom:
+    Issue: INFRA-979

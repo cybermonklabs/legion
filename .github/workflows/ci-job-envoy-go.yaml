@@ -769,7 +769,8 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The event store writer's tests and its replicated ClickHouse acceptance, beside the legs.
+  # The event store's tests, its replicated ClickHouse acceptance and the code-survival job's run
+  # against ClickHouse, beside the legs.
   envoy-go-eventstore:
     name: envoy-go (replicated event store)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['eventstore'] != null
@@ -798,6 +799,9 @@ jobs:
       - name: Test the replicated event store
         working-directory: packages/envoy
         run: bash cmd/event-store/testdata/run-live.sh
+      - name: Test the code-survival job against ClickHouse
+        working-directory: packages/envoy
+        run: bash cmd/event-store/testdata/codesurvival/run-live.sh
       - name: Check the job kept go test events
         if: always()
         uses: ./.github/actions/go-test-events-check
