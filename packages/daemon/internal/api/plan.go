@@ -209,7 +209,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	// yet, then what no release can, each check naming at most plan.MostReasons causes of each kind.
 	// Each judges the plan against the deployment the server is given (Options.Deployment), so a
 	// role the deployment defines is a role a step names.
-	refusals := plan.Refusals(given, s.deployment)
+	refusals := plan.RefusalsWithDefaults(given, s.deployment, s.defaultSteps)
 	if len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return

@@ -4601,6 +4601,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Controller:           st,
 		Steps:                cfg.Gates.Steps(),
 		Deployment:           cfg.Deployment(),
+		DefaultSteps:         cfg.Projects[cfg.Project].RunsByDefault(),
 		ControllerRepository: p.controllerRepository,
 		ControllerSkills:     p.controllerSkills,
 		ControllerLaunched:   keeper != nil,

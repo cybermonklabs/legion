@@ -118,6 +118,8 @@ type Options struct {
 	// models the deployment lists. register_plan judges a plan against it. A server given none takes
 	// Legion's own (plan.BuiltinRoles).
 	Deployment plan.Deployment
+	// DefaultSteps are the project's effective steps for a task that names none.
+	DefaultSteps []plan.Step
 	// ControllerRepository is what the daemon reads for the controller of the project's default
 	// repository at its default branch: the text of `.legion/roles/controller.md`, front matter
 	// included, "" where that repository holds none or the project names no default repository,
@@ -428,6 +430,7 @@ type server struct {
 	steps []record.DesignStep
 	// deployment is Options.Deployment, resolved: Legion's own roles where none was given.
 	deployment plan.Deployment
+	defaultSteps []plan.Step
 	// controllerRepository is Options.ControllerRepository, controllerSkills Options.ControllerSkills.
 	controllerRepository func(ctx context.Context) (ControllerRepository, error)
 	controllerSkills     func() []RepositorySkillFile
@@ -539,6 +542,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if opts.Deployment.Roles == nil {
 		opts.Deployment.Roles = plan.BuiltinRoles()
 	}
+	if opts.DefaultSteps == nil {
+		opts.DefaultSteps = plan.DefaultSteps()
+	}
 	roles := pods.ClaimRolesOf(opts.Deployment)
 	served := opts.Served
 	if served == nil {
@@ -565,6 +571,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		controller:           opts.Controller,
 		steps:                opts.Steps,
 		deployment:           opts.Deployment,
+		defaultSteps:         opts.DefaultSteps,
 		controllerRepository: opts.ControllerRepository,
 		controllerSkills:     opts.ControllerSkills,
 		controllerLaunched:   opts.ControllerLaunched,

@@ -268,19 +268,6 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 			want: []Refusal{{Task: "a", Reason: "step 1 of task a names the key owner." + yet}}},
 		{name: "a key on acceptance but owner", plan: oneTask("a", "implementer acceptance:r"),
 			want: []Refusal{{Task: "a", Reason: "step 2 of task a names the key r." + yet}}},
-		{name: "a task another task needs says merges", plan: Plan{Tasks: []Task{
-			{ID: "a", Merges: true, Steps: implementer},
-			{ID: "b", Needs: []string{"a"}, Steps: implementer},
-		}}, want: []Refusal{
-			{Task: "a", Reason: "task a says merges, and task b needs it." + yet},
-		}},
-		{name: "two tasks need a task that says merges", plan: Plan{Tasks: []Task{
-			{ID: "a", Merges: true, Steps: implementer},
-			{ID: "c", Needs: []string{"a"}, Steps: implementer},
-			{ID: "b", Needs: []string{"a", "c"}, Steps: implementer},
-		}}, want: []Refusal{
-			{Task: "a", Reason: "task a says merges, and tasks b, c need it." + yet},
-		}},
 		{name: "owner", plan: withTask(Task{ID: "f", Owner: "architect"}),
 			want: []Refusal{{Task: "f", Reason: "task f names owner." + yet}}},
 		{name: "a part of a task", plan: withTask(Task{ID: "f1", PartOf: "f", Steps: implementer}),
@@ -1416,5 +1403,78 @@ func TestPlanSlotNamesAreCheckedOnlyForKubernetes(t *testing.T) {
 	}
 	if got := AssignedSlotRefusals(p, pods, map[claim.Agent]claim.Role{"probe--2": "probe-"}); len(got) != 0 {
 		t.Fatalf("the valid numbered slot was refused: %+v", got)
+	}
+}
+
+func TestAttestsReferencesResolveAndInvalidTargetsAreRefused(t *testing.T) {
+	t.Parallel()
+	a := Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer reviewer"}}
+	tester := Block{ID: "t", Type: TaskBlockType, Attributes: map[string]string{
+		"steps": "tester", "needs": needWord("a"), "attests": needWord("a") + " missing dispatch://OTHER-1/artifact/plan-md#b-z",
+	}}
+	p := planOf(t, 1, a, tester)
+	got := p.Tasks[1]
+	if !got.AttestsSpecified || !slices.Equal(got.Attests, []string{"a"}) ||
+		!slices.Equal(got.AttestsUnresolved, []string{"missing"}) ||
+		!slices.Equal(got.AttestsOutsideIssue, []string{"dispatch://OTHER-1/artifact/plan-md#b-z"}) {
+		t.Fatalf("attestation targets = %+v", got)
+	}
+	refusals := Validate(p, builtin)
+	for _, word := range []string{"missing", "OTHER-1"} {
+		if !slices.ContainsFunc(refusals, func(r Refusal) bool { return r.Task == "t" && strings.Contains(r.Reason, word) }) {
+			t.Errorf("attestation refusals = %+v, want target %q", refusals, word)
+		}
+	}
+}
+
+func TestEmptyAttestsDiffersFromAbsentAttests(t *testing.T) {
+	t.Parallel()
+	absent := planOf(t, 1, Block{ID: "t", Type: TaskBlockType, Attributes: map[string]string{"steps": "tester"}})
+	empty := planOf(t, 2, Block{ID: "t", Type: TaskBlockType, Attributes: map[string]string{"steps": "tester", "attests": ""}})
+	if absent.Tasks[0].AttestsSpecified || !empty.Tasks[0].AttestsSpecified {
+		t.Fatalf("absent = %+v, empty = %+v", absent.Tasks[0], empty.Tasks[0])
+	}
+	if changed := ChangedTasks(absent, empty); !slices.Equal(changed, []string{"t"}) {
+		t.Fatalf("changed tasks = %v, want t", changed)
+	}
+}
+
+func TestWaitCyclesFollowSelectedAttestations(t *testing.T) {
+	t.Parallel()
+	makePlan := func(selected, merges bool) Plan {
+		makeInput := func(id string) Block {
+			block := taskNeeding(id)
+			block.Attributes["steps"] = "implementer"
+			if merges {
+				block.Attributes["merges"] = "true"
+			}
+			return block
+		}
+		tester := func(id, target string) Block {
+			block := taskNeeding(id, "a", "b")
+			block.Attributes["steps"] = "tester"
+			if selected {
+				block.Attributes["attests"] = target
+			}
+			return block
+		}
+		return planOf(t, 1, makeInput("a"), makeInput("b"), tester("ta", "a"), tester("tb", "b"))
+	}
+	for _, tc := range []struct {
+		name             string
+		selected, merges bool
+		cycle            bool
+	}{
+		{"selected attesters wait in a circle", true, true, true},
+		{"each tester attests both needs", false, true, false},
+		{"neither input merges alone", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refusals := Validate(makePlan(tc.selected, tc.merges), builtin)
+			cycle := slices.ContainsFunc(refusals, func(r Refusal) bool { return strings.Contains(r.Reason, "wait") && strings.Contains(r.Reason, "cycle") })
+			if cycle != tc.cycle {
+				t.Fatalf("refusals = %+v, want wait cycle %t", refusals, tc.cycle)
+			}
+		})
 	}
 }

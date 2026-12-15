@@ -135,6 +135,10 @@ func taskOf(block Block) (Task, error) {
 	if needs := strings.Fields(attributes["needs"]); len(needs) > 0 {
 		task.Needs = needs
 	}
+	if attests, present := attributes["attests"]; present {
+		task.AttestsSpecified = true
+		task.Attests = strings.Fields(attests)
+	}
 	if merges, ok := attributes["merges"]; ok && merges != "false" {
 		task.Merges = true
 	}
@@ -165,6 +169,9 @@ func elementOf(block Block, task Task, place Place, under string) Element {
 	}
 	if task.IssueRef != "" {
 		element.Names = append(element.Names, "issue")
+	}
+	if task.AttestsSpecified {
+		element.Names = append(element.Names, "attests")
 	}
 	return element
 }
@@ -223,6 +230,7 @@ func resolveNeeds(p Plan, document string) Plan {
 	tasks := make([]Task, len(p.Tasks))
 	for i, task := range p.Tasks {
 		task.Needs, task.Unresolved, task.OutsideIssue = resolved(task.Needs, ids, document, issue)
+		task.Attests, task.AttestsUnresolved, task.AttestsOutsideIssue = resolved(task.Attests, ids, document, issue)
 		tasks[i] = task
 	}
 	p.Tasks = tasks
@@ -450,6 +458,8 @@ func sameBlock(a, b Task) bool {
 // of RunningChange on two versions FromBlocks read sees all four.
 func sameBesideText(a, b Task) bool {
 	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
+		a.AttestsSpecified == b.AttestsSpecified && slices.Equal(a.Attests, b.Attests) &&
+		slices.Equal(a.AttestsUnresolved, b.AttestsUnresolved) && slices.Equal(a.AttestsOutsideIssue, b.AttestsOutsideIssue) &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
 		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
 }
