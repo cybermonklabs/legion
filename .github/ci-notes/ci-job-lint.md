@@ -6,11 +6,10 @@ A value's own arithmetic stays beside the value.
 
 ## Which steps run in the pool, and in which group
 
-lint queues its five independent check commands through the harness pool, longest first,
+lint queues its four independent check commands through the harness pool, longest first,
 each multi-line script an exported shell function as in envoy-go-build, in two groups.
-Two are queued after checkout, Setup Bun, `bun install`, the base step, the base-commit fetch
-and setup-bazel: the install gives them node_modules; on a merge group the base
-step finds main's commit under the group and fetches it; the fetch step fetches each base commit
+One is queued after checkout, the base step, the base-commit fetch and setup-bazel. On a merge group
+the base step finds main's commit under the group and fetches it; the fetch step fetches each base commit
 the daemon API contract check and ShellCheck compare with that the checkout lacks; and
 setup-bazel puts bazel on the PATH. The two fetch steps are the job's only fetches with a depth, and they run one after the other, so
 no pooled command fetches with a depth. Three are queued after setup-go and the `go-notices` restore,
@@ -19,13 +18,13 @@ check and ShellCheck share one pooled command: the contract check runs only whil
 `success`, then ShellCheck whatever the contract check did, and the command fails when either
 failed.
 
-lint-fast queues its twenty-three commands the same way, in two groups.
-Twenty-two are queued after checkout, Setup Bun, `bun install`, the bun.lock check and setup-bazel:
+lint-fast queues its twenty-five commands the same way, in two groups.
+Twenty-four are queued after checkout, Setup Bun, `bun install`, the bun.lock check and setup-bazel:
 the install gives them node_modules, the bun.lock check rewrites bun.lock, which
 check-playwright-version.sh and the tree-wide scans read, and setup-bazel puts bazel on the PATH.
 The first of them runs the image trigger check and then `bazel/test-inventory.sh`, the job's only
 Bazel command, and fails when either failed; the test inventory's bound, 2 minutes, is a `timeout`
-from its own start.
+from its own start. The ignored-directories case reads tracked paths and `REPO.bazel` without Bazel.
 gofmt is queued after setup-go, since it takes the PATH setup-go leaves.
 Its wait comes before "Keep the bun test reports", since the worker tar test runs in its pool.
 
@@ -36,8 +35,9 @@ restore extracts into.
 Each check's bound (4 minutes for the Gazelle diff, 10 for the inventory cases) is a `timeout` from
 that check's own start.
 The command fails when either check failed, and runs the inventory cases after a failed Gazelle diff.
-It is named by the inventory harness's path, as the pool's harness commands are, so its record
-reads as that harness's verdict (`.github/scripts/go_cpu_record.py#POOL_GROUP`).
+Both jobs name their inventory commands by the harness's path. The retained-case reader requires a
+base run to hold both the ignored-directories case and the other inventory cases, combines the head
+run's cases, and refuses a failed report (`.github/scripts/go_cpu_record.py#compare_harness_cases`).
 Before the pool, the four Bazel checks ran as plain steps after the boundary step, after every
 other step: on 40 pull-request runs they took 3.4 minutes at the median, the image trigger check
 198 seconds of it.
@@ -58,10 +58,11 @@ With `lint` in the merge group only, a fault one of its checks finds fails a mer
 So the checks that end in seconds and read the checkout alone run in lint-fast, which has no `if:` of its own and runs on the pull request and in the merge group, and so do the image trigger check and the test inventory.
 Each check is in one of the two jobs, so a merge group runs each of them once.
 Two of them failed merge groups after the hold: the tree half of `.github/scripts/check-ci-images.sh` refused a Postgres image no row named (group 71, run 49239033676), and `.github/scripts/check-ci-tools.sh` refused release URLs no row named (group 72, run 49263173890).
-The image trigger check failed `lint` in merge-group runs 49038972667, 49142183603 and 49143973464, each time on a path the worker image reads that its trigger did not cover; it took 169 s at the median and 278 s at most in lint's pull-request runs of 2026-12-10, and the test inventory 10 s and 16 s, so lint-fast stays well under 10 minutes with them.
-In the harness pool of 11 green pull-request runs of `lint` on 2026-12-10, each other command lint-fast runs took at most 25 seconds: the slowest were the image build inputs check (21 s at the median, 25 s at most), the names census (17 s, 18 s), the worker tar test (14 s, 15 s) and gofmt (7 s, 22 s).
+The image trigger check failed `lint` in merge-group runs 49038972667, 49142183603 and 49143973464, each time on a path the worker image reads that its trigger did not cover; it took 169 s at the median and 278 s at most in lint's pull-request runs of 2026-12-10, and the test inventory 10 s and 16 s.
+In the harness pool of 11 green pull-request runs of `lint` on 2026-12-10, each other command lint-fast ran took at most 25 seconds: the slowest were the image build inputs check (21 s at the median, 25 s at most), the names census (17 s, 18 s), the worker tar test (14 s, 15 s) and gofmt (7 s, 22 s).
+The whole-tree Biome check and the ignored-directories case also run in lint-fast; Biome took 50.8 s in pull-request job 152141103799, and the ignored-directories case took 0.077 s in group run 49411796916.
 
-These stay in `lint`, each for a reason of its own: the daemon API contract check and ShellCheck, which compare with a base commit (41 s at the median, 310 s at most); the Gazelle diff and the inventory cases, which load Bazel's graph and run go after the `go-notices` restore (107 s and 181 s for the inventory cases); Biome over the whole tree (41 s, 104 s); the release notices and the release-path check, which read Go's module cache (the notices 261 s, 918 s); and the boundary step (179 s).
+These stay in `lint`: the daemon API contract check and ShellCheck, which compare with a base commit (41 s at the median, 310 s at most); the Gazelle diff and the other inventory cases, which load Bazel's graph and run go after the `go-notices` restore (107 s and 181 s for the inventory cases); the release notices and the release-path check, which read Go's module cache (the notices 261 s, 918 s); and the boundary step (179 s).
 
 ## Why every buildx step skips the builder's teardown
 

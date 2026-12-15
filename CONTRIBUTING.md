@@ -25,8 +25,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A draft's `ci-ok` fails by design; the run that marking it ready starts decides.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: `lint / lint-fast` refuses an unclassified path on the pull request and in the merge group.
-  On both, `lint / lint-fast` checks Bun's lock and manifests, image inputs and triggers, the Bazel test inventory, the worker image's tar scripts, the Dispatch web names and editor imports, tool and action pins, plugin names, release markers and credentials, changelog fragments, file classes and Go formatting; its [workflow](.github/workflows/ci-job-lint.yaml) lists each check.
-  A pull request skips `lint / lint`, which runs the whole-tree Biome and Gazelle checks, release notices and paths, the Dispatch boundary check and inventory cases in merge groups and on the daily run; in merge groups it also checks the daemon API contract and changed shell files.
+  On both, `lint / lint-fast` checks the whole tree with Biome, Bun's lock and manifests, image inputs and triggers, the Bazel test inventory, ignored directories, the worker image's tar scripts, the Dispatch web names and editor imports, tool and action pins, plugin names, release markers and credentials, changelog fragments, file classes and Go formatting; its [workflow](.github/workflows/ci-job-lint.yaml) lists each check.
+  A pull request skips `lint / lint`, which runs the whole-tree Gazelle check, release notices and paths, the Dispatch boundary check and the remaining inventory cases in merge groups and on the daily run; in merge groups it also checks the daemon API contract and changed shell files.
 
 - A pull request labelled `priority` merges first: the `priority-conflicts` check fails any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue.
   When it names one, wait for that pull request to merge.
