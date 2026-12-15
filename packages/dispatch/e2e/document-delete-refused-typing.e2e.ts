@@ -7,7 +7,7 @@ import { expect, type Page, test } from "@playwright/test";
 
 import { createIssue, createIssueArtifact, createProject } from "./api";
 import { documentEditor } from "./editor";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 
 test.beforeEach(async ({ context }) => {

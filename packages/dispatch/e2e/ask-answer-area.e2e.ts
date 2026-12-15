@@ -16,7 +16,7 @@ import { asSession } from "./inbox-threads";
 import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
 import { hasReadingPane } from "./reading-pane";
 import { openRefPicker, pickReference } from "./ref-picker";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { pasteFile } from "./sends";
 import { sessionIds } from "./session-ids";
 import { asUser } from "./users";

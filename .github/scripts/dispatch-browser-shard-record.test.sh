@@ -47,13 +47,13 @@ run_record() {
   set -e
 }
 
-# A reset's last line in a stack's Postgres log, as e2e/seed.ts raises it at LOG.
+# A reset's last line in a stack's Postgres log, as e2e/reset.ts raises it at LOG.
 reset_line() {
   echo "2026-11-28 21:34:$1.400 UTC [1529] LOG:  reset: people and sessions 1 ms; the block $2 ms"
 }
 
 # The copy of the reset block the server writes after a LOG line, as its `STATEMENT:`, where the
-# login may not stop it (e2e/seed.ts): every line after the first starts with a tab, and one holds
+# login may not stop it (e2e/reset.ts): every line after the first starts with a tab, and one holds
 # the source of the RAISE whose line `reset_line` writes.
 statement_copy() {
   printf '%s\n' \
