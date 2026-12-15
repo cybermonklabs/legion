@@ -1,21 +1,12 @@
 // Intake (LEGION-567): a Dispatch server consumer of the GitHub events Envoy already relays over
 // NATS (`notifications.github.>`), for live updates between the five-minute reconcile's passes.
 // Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
-// redelivery or a reconcile re-reading the same fact is a no-op, not a duplicate. The listener has
-// answered GitHub for each delivery by the time the intake handles it, so GitHub sends it no more:
-// a read of a merged pull request or of a deploy repository's run that does not finish here is
-// owed (delivery_reads_owed, readOwing) before the message is acknowledged, and the reconcile's
-// repair reads it (Reconcile.repairOwedReads); an owe that cannot be written hands the message
-// back. A pull request's head row is not caught up by the reconcile: the head pass reads only the
-// rows a write left unread (UpsertPullRequestHead lists those writes), so a missed `pull_request`
-// event reaches the row at that pull request's next event (ListStalePullRequestHeads states the
-// limits). A head row write that did not land at all is handed back to NATS for a bounded number
-// of redeliveries (ErrHeadNotStored, Intake.deliver, headWriteMaxDeliveries), and so is the record
-// of a merge group event of a repository the merge-group cancel acts on (errMergeGroupNotRecorded),
-// which is written before the message is acknowledged and which nothing else would write. The
-// intake also hands a push of a branch to the architecture importer (PushImports), so a component
-// source's branch is imported when it moves rather than at the importer's next five-minute pass; a
-// hand-off that fails is logged and the message acked, and that five-minute pass is its catch-up.
+// redelivery or a reconcile re-reading the same fact does not duplicate its effects.
+// Once the listener has accepted a delivery, an unfinished read of a merged pull request
+// or workflow run must be recorded in delivery_reads_owed before acknowledging it.
+// Reconcile.repairOwedReads retries those reads. If the database is unavailable, NATS
+// redelivers the message instead. Unstored head rows, merge groups and architecture
+// pushes use bounded redelivery (Intake.deliver).
 package delivery
 
 import (
@@ -111,19 +102,25 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 }
 
 // PushImports is what the intake hands a push of a branch to: the architecture importer
-// (architecture.Importer.Pushed), which imports every enabled component source on that repository
-// and branch. repo is the push's payload's, `owner/name` in GitHub's case, and branch is the ref
-// without `refs/heads/`. The delivery package declares it rather than importing the importer, so
+// (architecture.Importer.Pushed), which records the push on every enabled component source on that
+// repository and branch and imports each. repo is the push's payload's, `owner/name` in GitHub's
+// case, branch is the ref without `refs/heads/`, and after is the payload's `after`, the commit the
+// push left the branch at. The delivery package declares it rather than importing the importer, so
 // that it depends on no architecture package.
 //
 // Pushed runs on the push's key's goroutine (intakeKey) under the message's deadline, and the
 // message holds one of the intake's in-flight slots (intakeMaxAckPending) until it returns, so it
 // returns without waiting for the import it starts. ctx holds no connection of the pool (deliver),
-// so Pushed may read through the pool. A failure it answers is logged at WARN (`process event`)
-// and the message acknowledged, as deliver does for every handler error but the ones it hands back.
+// so Pushed may write through the pool. A failure it answers is a push it did not record, which
+// deliver hands back to be delivered again rather than acknowledge (errPushNotRecorded).
 type PushImports interface {
-	Pushed(ctx context.Context, repo, branch string) error
+	Pushed(ctx context.Context, repo, branch, after string) error
 }
+
+// errPushNotRecorded marks a push of a branch the importer could not record (PushImports), which
+// deliver hands back to NATS for redelivery: a source whose push no row records may be one a push's
+// earlier import covers, which the importer's five-minute pass then leaves out for up to an hour.
+var errPushNotRecorded = errors.New("the push was not recorded on its architecture sources")
 
 // Run delivers GitHub events from the durable consumer while this process holds the durable's
 // hold, and stands by for the hold while another process holds it, until ctx is cancelled; then
@@ -273,17 +270,16 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 
 // handlePushEnvelope takes a push of a branch: it leaves unread each open head row whose close or
 // merge the push says may never have reached Dispatch (Attributor.LeaveClosedHeadsUnread), and
-// hands the push to the importer (PushImports): the payload's repo, and its ref without
-// `refs/heads/`. A push of any other ref, a tag's above all, is handed nowhere, and the importer
+// hands the push to the importer (PushImports): the payload's repo, its ref without `refs/heads/`
+// and its after. A push of any other ref, a tag's above all, is handed nowhere, and the importer
 // is skipped where none is wired (in.pushes is nil). It reads no setting and writes nothing of the
 // delivery timeline. A failure of the head rows' write is logged and costs the push nothing more:
 // the row then waits for the pull request's next event (ListStalePullRequestHeads). The importer's
-// failure is its answer, which deliver logs before it acknowledges the envelope: the importer's
-// five-minute pass imports the source all the same.
+// failure is errPushNotRecorded, which deliver hands back.
 //
 // ctx is the message's own context (deliver), which derives from the delivery's handling context,
 // made from context.Background (heldDurable.subscribe), and nothing between holds a connection of
-// the pool on it, so the importer's read of its sources through the pool is not refused as a
+// the pool on it, so the importer's write of its sources through the pool is not refused as a
 // second connection (store.ErrNestedAcquire).
 func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]string) error {
 	branch, isBranch := strings.CutPrefix(payload["ref"], "refs/heads/")
@@ -301,7 +297,10 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 	if in.pushes == nil {
 		return nil
 	}
-	return in.pushes.Pushed(ctx, payload["repo"], branch)
+	if err := in.pushes.Pushed(ctx, payload["repo"], branch, payload["after"]); err != nil {
+		return fmt.Errorf("%w: %w", errPushNotRecorded, err)
+	}
+	return nil
 }
 
 // recordDeployed writes the issue.deployed of every pull request the envelope just handled may have
@@ -532,10 +531,9 @@ func consumerGenerationMetadata() map[string]string {
 // deliver handles one message on its key's goroutine: it routes the envelope's payload by the
 // settings the cache holds, or by none while no settings are saved, under the intake's
 // messageTimeout on its clock (heldDurable.clock), and acks: a malformed envelope has nothing to
-// retry; a read of a merged pull request or of a run that failed, or that deadline cut short, is
-// owed to the reconcile's repair before the route returns (readOwing); and a push the importer
-// failed to take is caught up by the importer's own five-minute pass. The cases below are the
-// exceptions. The deadline is what makes the ack wait
+// retry. Before returning, readOwing records unfinished merge and run reads for repair.
+// If a write fails, the cases below determine when to deliver the message again.
+// The deadline is what makes the ack wait
 // (intakeTuning.ackWait) a bound rather than a hope: without it one stuck GitHub call could hold an
 // in-flight slot past the ack wait and have the message redelivered underneath it. An envelope
 // route answers not handled (an empty payload, a kind route sends to no handler, a push, which
@@ -570,7 +568,11 @@ func consumerGenerationMetadata() map[string]string {
 // same bound, and logged with its delivery GUID: nothing else records it, so an acknowledged
 // envelope loses its group's cancel. A redelivery of an envelope whose record had in fact landed
 // finds the event: it leaves an open event, and one decided cancelled or kept, as it stands, and
-// opens again one decided failed or handed_off (cancel.RecordEvent).
+// opens again one decided failed or handed_off (cancel.RecordEvent). So is a push of a branch the
+// importer could not record (errPushNotRecorded, handlePushEnvelope), logged with its delivery
+// GUID: an acknowledged one could leave the importer's five-minute pass skipping a source whose
+// branch moved for up to an hour. A redelivery of a push the importer had in fact recorded records
+// it again, which clears what it cleared and starts one more import.
 //
 // A read of a merged pull request or of a run that did not finish and whose owe the database did
 // not take (errDeliveryReadNotOwed, readOwing) is handed back too, logged with its delivery GUID,
@@ -613,9 +615,8 @@ func consumerGenerationMetadata() map[string]string {
 // made, and nothing else calls deliver.
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
-	// notStored is set by the four route errors NATS must redeliver, a head row, a merge group
-	// record, an owe the database did not take and one Postgres refused, which the deferred answer
-	// below reads, handing the message back after redeliverAfter: every other path acknowledges.
+	// An unstored event gets a delayed hand-back instead of an acknowledgement.
+	// Temporary failures to persist a pending read use a longer delay on each retry.
 	notStored, redeliverAfter := false, in.tuning.headWriteRedeliverAfter
 	defer func() {
 		if handling.Err() != nil {
@@ -666,6 +667,12 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			"dispatch delivery: Postgres refused the owe of an unfinished read of the delivery timeline; handing the envelope back",
 			"delivery_guid", envelope.SourceEventID)
 		return
+	case errors.Is(err, errPushNotRecorded):
+		notStored = in.notStoredHandBack(msg, err,
+			"dispatch delivery: a push of a branch could not be recorded by the architecture importer in the deliveries allowed; acknowledging the envelope, whose sources the importer's five-minute pass may leave out for up to an hour",
+			"dispatch delivery: a push of a branch was not recorded by the architecture importer; handing the envelope back",
+			"delivery_guid", envelope.SourceEventID)
+		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
 		return
@@ -678,9 +685,8 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 }
 
 // notStoredHandBack reports whether deliver hands msg back, an envelope whose write failed with
-// err (ErrHeadNotStored, errMergeGroupNotRecorded, errOwedReadRefused): false once it has spent the
-// deliveries allowed (headWriteMaxDeliveries), logged at ERROR as spent, and true before, logged at
-// WARN as handBack. fields follow the subject in both lines.
+// err. It logs handBack at WARN until the delivery limit is reached, then logs spent
+// at ERROR. Temporary failures to save pending reads use owedReadHandBack instead.
 func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack string, fields ...any) bool {
 	delivered, done := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	attrs := append([]any{"subject", msg.Subject}, fields...)
@@ -745,11 +751,9 @@ func owedWriteRedeliverAfter(base time.Duration, delivered uint64) time.Duration
 // server's, which no clock of this module reaches.
 const headWriteRedeliverAfter = 10 * time.Second
 
-// headWriteMaxDeliveries is how many deliveries one envelope whose head row, merge group record or
-// refused owe could not be stored gets before deliver acknowledges it and logs the loss. A merge
-// group record and a refused owe are held to the same cap for the same reasons; the reasoning below
-// is the head row's, which it was measured for. An owe the database did not take is held to no
-// cap (deliver). Without it there is no bound
+// headWriteMaxDeliveries limits retries for head rows, merge groups, architecture
+// pushes and pending reads whose data Postgres rejects. It does not limit retries
+// when the database is unavailable for a pending read. Without it there is no bound
 // at all: the durable sets no MaxDeliver, and a delayed Nak holds the message in the
 // consumer's ack-pending set, so a write that fails the same way every time is redelivered
 // every headWriteRedeliverAfter for ever and holds an in-flight slot throughout. Four such

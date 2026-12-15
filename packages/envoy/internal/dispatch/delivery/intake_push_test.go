@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -18,23 +19,30 @@ import (
 const pushFixture = "../../../scripts/fixtures/github/push.json"
 
 // recordedPush is one push the intake handed to its importer, and whether the context it came
-// with held a connection of the pool, under which the importer's read of its sources through the
+// with held a connection of the pool, under which the importer's write of its sources through the
 // pool would be refused (store.ErrNestedAcquire).
 type recordedPush struct {
-	repo, branch    string
-	holdsConnection bool
+	repo, branch, after string
+	holdsConnection     bool
 }
 
-// recordingPushes is a PushImports that records each push it is handed and imports nothing.
+// recordingPushes is a PushImports that records each push it is handed and imports nothing. It
+// answers the first refuse pushes it is handed with an error, as an importer whose write of the
+// push failed answers.
 type recordingPushes struct {
 	mu     sync.Mutex
 	pushes []recordedPush
+	refuse int
 }
 
-func (r *recordingPushes) Pushed(ctx context.Context, repo, branch string) error {
+func (r *recordingPushes) Pushed(ctx context.Context, repo, branch, after string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.pushes = append(r.pushes, recordedPush{repo: repo, branch: branch, holdsConnection: store.HoldsPooledConnection(ctx)})
+	r.pushes = append(r.pushes, recordedPush{repo: repo, branch: branch, after: after, holdsConnection: store.HoldsPooledConnection(ctx)})
+	if r.refuse > 0 {
+		r.refuse--
+		return errors.New("the push's record could not be written")
+	}
 	return nil
 }
 
@@ -77,8 +85,9 @@ func pushEnvelope(t *testing.T, owner, name, ref string) contracts.Envelope {
 }
 
 // A push of a branch reaches the intake on notifications.github.<owner>.<repo>.push.branch.<branch>,
-// and the intake hands it to its importer, once, with the payload's repository and the branch its
-// ref names, dots and slashes included, on a context that holds no connection of the pool. A push
+// and the intake hands it to its importer, once, with the payload's repository, the branch its
+// ref names, dots and slashes included, and the commit the push left it at, on a context that
+// holds no connection of the pool. A push
 // of a tag is handed nowhere. Delivery settings are saved for the freshness check below alone,
 // since that row is the one the event freshness is stamped on; a push's handler reads none of
 // them (handlePushEnvelope). A push is no
@@ -113,9 +122,9 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 		t.Fatalf("publish %s: %v", branch.Topic, err)
 	}
 	awaitAcknowledged(t, natsClient)
-	want := []recordedPush{{repo: "cybermonklabs/legion", branch: "release/1.2"}}
+	want := []recordedPush{{repo: "cybermonklabs/legion", branch: "release/1.2", after: pushFixtureAfter}}
 	if got := pushes.recorded(); !slices.Equal(got, want) {
-		t.Fatalf("the importer was handed %+v for a push of refs/heads/release/1.2, want %+v: once, with the branch its ref names, on a context that holds no connection of the pool",
+		t.Fatalf("the importer was handed %+v for a push of refs/heads/release/1.2, want %+v: once, with the branch its ref names and the push's after, on a context that holds no connection of the pool",
 			got, want)
 	}
 
@@ -152,5 +161,38 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 	})
 	if mints := fake.tokenMints.Load(); mints != 0 {
 		t.Fatalf("minted %d installation tokens, want none: no envelope of this test is one the intake reads GitHub for", mints)
+	}
+}
+
+// pushFixtureAfter is the commit the push fixture (pushFixture) left its branch at.
+const pushFixtureAfter = "5555555555555555555555555555555555555555"
+
+// A push of a branch the importer answers it did not record is handed back rather than
+// acknowledged, since a push no row records may leave the importer's five-minute pass skipping a
+// source whose branch moved: the intake hands the importer the push again when the server delivers
+// it again, and acknowledges it once the importer has recorded it. The hand-back's delay is the
+// server's own, which no clock of this module reaches, so the row shortens it
+// (redeliverHeadWritesSoon), and the server's own redelivery at the ack wait never comes inside the
+// run (ackWaitPastTheRun). It fails where deliver acknowledges a push the importer did not record.
+func TestTheIntakeHandsBackABranchPushItsImporterDidNotRecord(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	redeliverHeadWritesSoon(t)
+	ackWaitPastTheRun(t)
+	natsClient := intakeTestClient(t)
+	pushes := &recordingPushes{refuse: 1}
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake.pushes = pushes
+	startIntake(t, intake)
+	awaitBoundDurable(t, natsClient)
+
+	push := pushEnvelope(t, "cybermonklabs", "legion", "refs/heads/main")
+	if err := natsClient.Publish(push); err != nil {
+		t.Fatalf("publish %s: %v", push.Topic, err)
+	}
+	awaitAcknowledged(t, natsClient)
+	want := recordedPush{repo: "cybermonklabs/legion", branch: "main", after: pushFixtureAfter}
+	if got := pushes.recorded(); len(got) < 2 || got[0] != want || got[len(got)-1] != want {
+		t.Fatalf("the importer was handed %+v before the push was acknowledged, want %+v at least twice: the delivery it did not record and the redelivery it did", got, want)
 	}
 }

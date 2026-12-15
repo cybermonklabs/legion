@@ -1,0 +1,18 @@
+-- 20261215064040_architecture_sources_pushed_commit.up.sql — the head the newest push of an
+-- architecture source's configured branch named.
+--
+-- INFRA-3663: a push the delivery intake hands the importer is recorded on each enabled source of
+-- its repository and branch before any import starts (architecture.Importer.Pushed). That write
+-- clears push_synced_at (migration 20261215032557), so a push this process then drops leaves the
+-- source to the next five-minute pass, and sets this column to the push's `after` commit when it
+-- is a full 40-hex SHA, and to null otherwise. A push's import stamps push_synced_at again only
+-- where the head it read is this commit, or where the push named none (architecture's touch and
+-- project), so an import that read a head GitHub had not moved yet never covers the push.
+--
+-- Adding a nullable column with no default writes the catalog alone, so it holds the table's ACCESS
+-- EXCLUSIVE lock for milliseconds and rewrites no row. The release before this one neither reads
+-- nor writes the column, so it serves beside it unchanged.
+--
+-- Its identifier is the UTC moment it was written, as `migrationid` requires of every migration
+-- past the numbered series, which closed at 0161.
+alter table architecture_sources add column pushed_commit text;

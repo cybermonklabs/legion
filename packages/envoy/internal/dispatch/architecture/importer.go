@@ -210,10 +210,12 @@ type EnabledSource struct {
 // ListEnabled names every enabled architecture source the import pass imports now, ordered by
 // project and then by the source's id: the ticker's work list. It leaves out a source a push's
 // import covers: one whose last_sync_at a successful import that a push of its configured branch
-// started wrote (push_synced_at, stamped by touch and project), with no failure recorded, less
-// than pushCover ago on the importer's clock. Every other write of last_sync_at, by any build (an
-// import the pass, a refresh or a push of another branch made, a recorded failure, the Settings
-// save that clears it), leaves push_synced_at behind it and so ends the cover.
+// started wrote (push_synced_at, stamped by touch and project), at the head that push named where
+// it named one (pushed_commit), with no failure recorded, less than pushCover ago on the importer's
+// clock. A later push of the branch clears the cover as it is recorded (Pushed), before this
+// process can drop it, and every other write of last_sync_at, by any build (an import the pass, a
+// refresh or a push of another branch made, a recorded failure, the Settings save that clears it),
+// leaves push_synced_at behind it and so ends the cover too.
 func (i *Importer) ListEnabled(ctx context.Context) ([]EnabledSource, error) {
 	coveredSince := cmp.Or[clock.Clock](i.Clock, clock.Real()).Now().Add(-pushCover)
 	rows, err := i.store.Pool.Query(ctx, `
@@ -426,14 +428,16 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 // version the sync began from, so neither a concurrent PUT nor another sync
 // that recorded since is overstamped. No event either way. pushed stamps
 // push_synced_at with the same moment, the cover a push's import gives its
-// source (ListEnabled).
+// source (ListEnabled), where commit is the head the newest push recorded on
+// the row named, or that push named none (pushed_commit, Pushed).
 func (i *Importer) touch(ctx context.Context, source loadedSource, commit string, pushed bool) (model.ArchitectureSource, error) {
 	var updated model.ArchitectureSource
 	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
 		var err error
 		updated, err = ScanSource(tx.QueryRow(ctx, `
 			update architecture_sources
-			set last_sync_at = now(), last_commit = $5, push_synced_at = case when $7 then now() else push_synced_at end
+			set last_sync_at = now(), last_commit = $5,
+			    push_synced_at = case when $7 and (pushed_commit is null or pushed_commit = $5) then now() else push_synced_at end
 			where project_key = $1 and id = $2 and repo = $3 and branch = $4 and last_error is null
 			  and xmin::text = $6
 			returning `+SourceColumns, source.Project, source.ID, source.Repo, source.Branch, commit, source.version, pushed))
@@ -765,11 +769,12 @@ func (i *Importer) project(
 		return model.ArchitectureSource{}, err
 	}
 
-	// A push's import of the branch it named also stamps its cover (ListEnabled, touch).
+	// A push's import of the branch it named, at the head the newest push named, also stamps its
+	// cover (ListEnabled, touch).
 	updated, err := ScanSource(tx.QueryRow(ctx, `
 		update architecture_sources
 		set last_sync_at = now(), last_commit = $3, last_error = null, last_tree_sha = $4,
-		    push_synced_at = case when $5 then now() else push_synced_at end
+		    push_synced_at = case when $5 and (pushed_commit is null or pushed_commit = $3) then now() else push_synced_at end
 		where project_key = $1 and id = $2
 		returning `+SourceColumns, source.Project, source.ID, commit, treeSHA, flight.pushed == source.Branch))
 	if err != nil {

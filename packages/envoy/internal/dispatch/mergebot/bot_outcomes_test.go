@@ -2,7 +2,9 @@ package mergebot_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // fakeReads is mergebot.GitHubReads over a GitHub the test sets: each pull request as GitHub holds
@@ -357,18 +360,29 @@ func storedHead(t *testing.T, pool *store.Pool, repo string, number int, head, s
 	}
 }
 
+// storedMergeFailure is the bot's store whose read of a stored merge fails.
+type storedMergeFailure struct{ mergebot.BotStore }
+
+func (storedMergeFailure) StoredMerge(context.Context, string, int, string) (time.Time, int, error) {
+	return time.Time{}, 0, errors.New("controlled stored merge read failure")
+}
+
 // A head that left the merge queue lands without a read of its pull request where Dispatch already
-// stores GitHub's terminal merge of that pull request at that head, with its merge time, whether a
-// complete queue read or only an incomplete one ended it. Every other stored row leaves the
-// decision to GitHub's answer: no row, an open row the close never reached, a merged row with no
-// merge time, a close without a merge, a merge at a later head, a merge of the same number in
-// another repository, and a merge of another number at the same head.
+// stores GitHub's terminal merge of that pull request at that head, with its merge time, under any
+// spelling of the repository, whether a complete queue read or only an incomplete one ended it.
+// Every other store answer leaves the decision to GitHub's answer: no row, an open row the close
+// never reached, a merged row with no merge time, a close without a merge, a merge at a later head,
+// a merge of the same number in another repository, a merge of another number at the same head,
+// two spellings of the repository that both hold the pull request at the head, and a failed store
+// read. Each decision logs one line whose evidence tells a store hit, a GitHub read that found a
+// merge the store lacked, and any other GitHub read apart.
 func TestAStoredMergeAtTheEndedHeadLandsWithoutAPullRequestRead(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	const number = 1
+	const number, spelled = 1, "CybermonkLabs/Legion"
 	head, later := botHead(number), botHead(number+100)
 	opened, mergedAt, gone, laterMerge := botPassAt.Add(-40*time.Minute), botPassAt.Add(-25*time.Minute), botPassAt.Add(-20*time.Minute), botPassAt.Add(-10*time.Minute)
+	otherMerge := botPassAt.Add(-24 * time.Minute)
 	landed := mergebot.PullRequestState{Head: head, Merged: true, MergedAt: mergedAt}
 	unmerged := mergebot.PullRequestState{Head: head}
 	landedInG := mergebot.Outcome{Number: number, Kind: mergebot.OutcomeLanded, At: mergedAt, GroupSHA: "g"}
@@ -380,25 +394,38 @@ func TestAStoredMergeAtTheEndedHeadLandsWithoutAPullRequestRead(t *testing.T) {
 		at          time.Time
 		mergedAt    *time.Time
 	}
+	merged := row{botRepo, number, head, "merged", mergedAt, &mergedAt}
 	for _, tc := range []struct {
 		name       string
-		stored     *row
+		stored     []row
 		incomplete bool
+		storeFails bool
 		github     mergebot.PullRequestState
 		read       bool
+		evidence   string
 		want       mergebot.Outcome
 	}{
-		{name: "merged at the head", stored: &row{botRepo, number, head, "merged", mergedAt, &mergedAt}, github: landed, want: landedInG},
-		{name: "merged at the head after an incomplete queue read", stored: &row{botRepo, number, head, "merged", mergedAt, &mergedAt}, incomplete: true,
-			github: landed, want: mergebot.Outcome{Number: number, Kind: mergebot.OutcomeLanded, At: mergedAt}},
-		{name: "no stored row", github: landed, read: true, want: landedInG},
-		{name: "open at the head", stored: &row{botRepo, number, head, "open", opened, nil}, github: landed, read: true, want: landedInG},
-		{name: "merged without its merge time", stored: &row{botRepo, number, head, "merged", mergedAt, nil}, github: landed, read: true, want: landedInG},
-		{name: "closed without a merge", stored: &row{botRepo, number, head, "closed", gone, nil}, github: unmerged, read: true, want: leftG},
-		{name: "merged at a later head", stored: &row{botRepo, number, later, "merged", laterMerge, &laterMerge},
-			github: mergebot.PullRequestState{Head: later, Merged: true, MergedAt: laterMerge}, read: true, want: leftG},
-		{name: "merged in another repository", stored: &row{"cybermonklabs/other", number, head, "merged", mergedAt, &mergedAt}, github: unmerged, read: true, want: leftG},
-		{name: "another pull request merged at the head", stored: &row{botRepo, number + 1, head, "merged", mergedAt, &mergedAt}, github: unmerged, read: true, want: leftG},
+		{name: "merged at the head", stored: []row{merged}, github: landed, evidence: "stored", want: landedInG},
+		{name: "merged at the head after an incomplete queue read", stored: []row{merged}, incomplete: true,
+			github: landed, evidence: "stored", want: mergebot.Outcome{Number: number, Kind: mergebot.OutcomeLanded, At: mergedAt}},
+		{name: "merged at the head under GitHub's spelling of the repository", stored: []row{{spelled, number, head, "merged", mergedAt, &mergedAt}},
+			github: landed, evidence: "stored", want: landedInG},
+		{name: "no stored row", github: landed, read: true, evidence: "recovered", want: landedInG},
+		{name: "open at the head", stored: []row{{botRepo, number, head, "open", opened, nil}}, github: landed, read: true, evidence: "recovered", want: landedInG},
+		{name: "merged without its merge time", stored: []row{{botRepo, number, head, "merged", mergedAt, nil}}, github: landed, read: true,
+			evidence: "recovered", want: landedInG},
+		{name: "closed without a merge", stored: []row{{botRepo, number, head, "closed", gone, nil}}, github: unmerged, read: true,
+			evidence: "fallback reason=no_merge_at_head", want: leftG},
+		{name: "merged at a later head", stored: []row{{botRepo, number, later, "merged", laterMerge, &laterMerge}},
+			github: mergebot.PullRequestState{Head: later, Merged: true, MergedAt: laterMerge}, read: true, evidence: "fallback reason=no_merge_at_head", want: leftG},
+		{name: "merged in another repository", stored: []row{{"cybermonklabs/other", number, head, "merged", mergedAt, &mergedAt}}, github: unmerged, read: true,
+			evidence: "fallback reason=no_merge_at_head", want: leftG},
+		{name: "another pull request merged at the head", stored: []row{{botRepo, number + 1, head, "merged", mergedAt, &mergedAt}}, github: unmerged, read: true,
+			evidence: "fallback reason=no_merge_at_head", want: leftG},
+		{name: "two spellings of the repository hold the head", stored: []row{merged, {spelled, number, head, "merged", otherMerge, &otherMerge}},
+			github: landed, read: true, evidence: "fallback reason=ambiguous", want: landedInG},
+		{name: "the stored merge cannot be read", stored: []row{merged}, storeFails: true, github: landed, read: true,
+			evidence: "fallback reason=store_error", want: landedInG},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -406,7 +433,7 @@ func TestAStoredMergeAtTheEndedHeadLandsWithoutAPullRequestRead(t *testing.T) {
 			s := mergebotstore.New(pool)
 			gh := newFakeReads(t)
 			gh.pulls[number] = tc.github
-			if r := tc.stored; r != nil {
+			for _, r := range tc.stored {
 				storedHead(t, pool, r.repo, r.number, r.head, r.state, r.at, r.mergedAt)
 			}
 			queueRead(t, pool, botRepo, botPassAt.Add(-30*time.Minute), group("g", 1, number))
@@ -415,8 +442,13 @@ func TestAStoredMergeAtTheEndedHeadLandsWithoutAPullRequestRead(t *testing.T) {
 			} else {
 				queueRead(t, pool, botRepo, gone)
 			}
-			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: gh,
-				Now: func() time.Time { return botPassAt }}
+			var botStore mergebot.BotStore = s
+			if tc.storeFails {
+				botStore = storedMergeFailure{s}
+			}
+			var logs logtest.Buffer
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: botStore, GitHub: gh,
+				Now: func() time.Time { return botPassAt }, Log: slog.New(slog.NewTextHandler(&logs, nil))}
 			evaluate(t, pool, bot)
 			bot.Step(t.Context())
 
@@ -428,6 +460,9 @@ func TestAStoredMergeAtTheEndedHeadLandsWithoutAPullRequestRead(t *testing.T) {
 			}
 			if (pulls > 0) != tc.read {
 				t.Errorf("the bot read #%d from GitHub %d times; want a read %v. GitHub was read: %v", number, pulls, tc.read, gh.reads())
+			}
+			if text := logs.String(); strings.Count(text, "merge evidence") != 1 || !strings.Contains(text, " evidence="+tc.evidence) {
+				t.Errorf("the bot logged\n%s\nwant one merge evidence line with evidence=%s", text, tc.evidence)
 			}
 			if got, want := recordedOutcomes(t, s), []string{outcomeText(tc.want)}; !slices.Equal(got, want) {
 				t.Fatalf("the bot recorded %v; want %v. GitHub was read: %v", got, want, gh.reads())

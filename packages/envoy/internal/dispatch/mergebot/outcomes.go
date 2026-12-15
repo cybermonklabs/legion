@@ -3,6 +3,7 @@ package mergebot
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -266,11 +267,10 @@ func (b *Bot) decideEnd(ctx context.Context, repo string, h *endedHead, state *o
 	}
 	outcome := Outcome{Repo: repo, Number: h.entry.Number, Head: h.entry.Head, GroupSHA: h.group, At: h.gone}
 	if h.decision == nil || !h.decision.associated {
-		mergedAt, stored, storeErr := b.Store.StoredMerge(ctx, repo, h.entry.Number, h.entry.Head)
-		if storeErr != nil {
-			b.log().Warn("dispatch: merge bot: read the stored merge", "repo", repo, "number", h.entry.Number, "head", h.entry.Head, "error", storeErr)
-		}
-		if stored {
+		log := b.log().With("repo", repo, "number", h.entry.Number, "head", h.entry.Head)
+		mergedAt, rows, storeErr := b.Store.StoredMerge(ctx, repo, h.entry.Number, h.entry.Head)
+		if storeErr == nil && !mergedAt.IsZero() {
+			log.Info(mergeEvidenceLog, "evidence", "stored")
 			outcome.Kind, outcome.At = OutcomeLanded, mergedAt
 			if h.unobserved {
 				// As for GitHub's answer below: no queue read names the group it ended in.
@@ -281,10 +281,8 @@ func (b *Bot) decideEnd(ctx context.Context, repo string, h *endedHead, state *o
 		pr, err := readOutcome(ctx, state, func(readCtx context.Context) (PullRequestState, error) {
 			return b.GitHub.PullRequest(readCtx, repo, h.entry.Number)
 		})
-		if storeErr == nil && err == nil && pr.Merged && pr.Head == h.entry.Head {
-			// The count of these lines is how often the store still lacks a merge, which decides
-			// when this read can go.
-			b.log().Info("dispatch: merge bot: GitHub proved a merge the store did not hold", "repo", repo, "number", h.entry.Number, "head", h.entry.Head)
+		if ctx.Err() == nil && !errors.Is(err, errOutcomeReadBudget) {
+			logReadEvidence(log, storeErr, rows, pr, err, h.entry.Head)
 		}
 		if h.unobserved {
 			if err == nil && pr.Merged && pr.Head == h.entry.Head {
@@ -333,6 +331,30 @@ func (b *Bot) decideEnd(ctx context.Context, repo string, h *endedHead, state *o
 		outcome.Kind, outcome.Test = OutcomeLeftOwnFailure, namingTest(cause, h.entry.Number)
 	}
 	return outcome, endRecords, nil
+}
+
+// mergeEvidenceLog is the one line decideEnd logs for each merge decision of an ended head, so an
+// observed window counts store hits (evidence=stored), GitHub reads that found a merge the store
+// lacked (evidence=recovered) and every other GitHub read (evidence=fallback, with its reason)
+// apart. The recovered count is what decides when the GitHub read can go.
+const mergeEvidenceLog = "dispatch: merge bot: merge evidence"
+
+// logReadEvidence logs a GitHub read of an ended head's pull request by what the store answered
+// before it: a read the store's failure or ambiguous rows forced is no recovery, even where GitHub
+// shows the merge.
+func logReadEvidence(log *slog.Logger, storeErr error, rows int, pr PullRequestState, readErr error, head string) {
+	switch {
+	case storeErr != nil:
+		log.Warn(mergeEvidenceLog, "evidence", "fallback", "reason", "store_error", "error", storeErr)
+	case rows > 1:
+		log.Info(mergeEvidenceLog, "evidence", "fallback", "reason", "ambiguous", "rows", rows)
+	case readErr != nil:
+		log.Info(mergeEvidenceLog, "evidence", "fallback", "reason", "read_failed")
+	case pr.Merged && pr.Head == head:
+		log.Info(mergeEvidenceLog, "evidence", "recovered")
+	default:
+		log.Info(mergeEvidenceLog, "evidence", "fallback", "reason", "no_merge_at_head")
+	}
 }
 
 // groupRuns reads a group once per step, records every failed attempt before any
