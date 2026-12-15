@@ -62,26 +62,40 @@ func (st *stepping) published(ev Published) {
 	}
 }
 
-// noticeShown is the recipient's report that a turn of its launch showed the notice's attempt: only
-// that report carries the notice. It may come before the publish's result, which then finds no
-// notice and only leaves Pending.
+// noticeShown is the recipient's report that a turn of its launch showed the notice's attempt: it
+// records the show, and only the turn_ended of that launch carries the notice (carryShown). It may
+// come before the publish's result.
 func (st *stepping) noticeShown(ev NoticeShown) {
 	ni, ok := st.noticeIndex(ev.Notice)
 	if !ok {
 		return
 	}
-	n := st.s.Notices[ni]
+	n := &st.s.Notices[ni]
 	if n.Phase == NoticeWaiting || n.Attempt.N != ev.Attempt || n.Attempt.Recipient != ev.Agent || n.Attempt.Launch != ev.Launch {
 		return
 	}
-	st.unneed(n)
-	carried := NoticeCarried{Notice: n.ID, Agent: ev.Agent, Launch: ev.Launch}
-	if oi := st.owedIndex(KindNotice, core.DeliveryNoticeSubject(n.To, n.ID)); oi >= 0 {
-		carried.Subject, carried.Episode = st.s.Owed[oi].Subject, st.s.Owed[oi].Episode
-		st.s.Owed = without(st.s.Owed, oi)
+	n.Attempt.Shown = true
+}
+
+// carryShown carries, in Seq order, each notice whose attempt a turn of agent's launch showed: the
+// turn_ended of that launch ends its obligation. A carried notice whose publish is still in flight
+// leaves the publish's result to find no notice, so that result only leaves Pending.
+func (st *stepping) carryShown(agent string, launch int64) {
+	for ni := 0; ni < len(st.s.Notices); {
+		n := st.s.Notices[ni]
+		if !n.Attempt.Shown || n.Attempt.Recipient != agent || n.Attempt.Launch != launch {
+			ni++
+			continue
+		}
+		st.unneed(n)
+		carried := NoticeCarried{Notice: n.ID, Agent: agent, Launch: launch}
+		if oi := st.owedIndex(KindNotice, core.DeliveryNoticeSubject(n.To, n.ID)); oi >= 0 {
+			carried.Subject, carried.Episode = st.s.Owed[oi].Subject, st.s.Owed[oi].Episode
+			st.s.Owed = without(st.s.Owed, oi)
+		}
+		st.emit(Effect{Kind: EffectNoticeCarried, NoticeCarried: carried})
+		st.s.Notices = without(st.s.Notices, ni)
 	}
-	st.emit(Effect{Kind: EffectNoticeCarried, NoticeCarried: carried})
-	st.s.Notices = without(st.s.Notices, ni)
 }
 
 func noticeWait(n Notice) func(Owed) bool {
@@ -192,10 +206,15 @@ func (st *stepping) route(to string) string {
 	return st.controllerKey()
 }
 
-// controllerKey is the project's controller agent, operator where no known session says Controller.
+// controllerKey is the project's controller agent; operator where no known session says
+// Controller, or where the controller itself is blocked: a blocked controller takes no notice, so
+// a notice routed to it would be published and cancelled again in every dispatch round.
 func (st *stepping) controllerKey() string {
 	for _, sess := range st.s.Sessions {
 		if sess.Known && sess.Facts.Controller {
+			if sess.Facts.Blocked != "" {
+				return operator
+			}
 			return sess.Agent
 		}
 	}
@@ -226,14 +245,15 @@ func (st *stepping) launchOf(agent string) int64 {
 }
 
 // reachable says whether a publish to agent reaches a session that takes notices now: one the core
-// saw come up, on the launch its facts name, ready.
+// saw come up, on the launch its facts name, ready, and not blocked.
 func (st *stepping) reachable(agent string) bool {
 	si, ok := st.session(agent)
 	if !ok {
 		return false
 	}
 	sess := st.s.Sessions[si]
-	return sess.Known && sess.Up && sess.Launch == sess.Facts.Launch && sess.Facts.Ready && sess.Facts.Recipient
+	return sess.Known && sess.Up && sess.Launch == sess.Facts.Launch && sess.Facts.Ready && sess.Facts.Recipient &&
+		sess.Facts.Blocked == ""
 }
 
 // needs says whether the sessions core was told that agent's session is needed for the notice id.

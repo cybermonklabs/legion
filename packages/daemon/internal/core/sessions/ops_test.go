@@ -179,19 +179,21 @@ func opSequences() []sequence {
 			s.Pending[0].Cancel = true
 		}, nil},
 	)
-	// closedIssue is LEG-7 closed with its implementer ready and busy on a check.
+	// closedIssue is LEG-7 closed with its implementer ready and busy on a check, which a closed issue
+	// does not want.
 	closedIssue := with(readyImpl(Work{Busy: true, Owes: true}), func(s *State) {
 		s.Issues[0].Status = Closed
 		a := &s.Agents[0]
 		a.Wants = []Want{{Reason: ReasonCheck, Ref: "c"}}
-		a.Told = implFacts(1, func(f *Facts) { f.Ready, f.Sendable, f.Recipient = true, true, false })
+		a.Told = implFacts(1, func(f *Facts) { f.Ready, f.Recipient = true, false })
 	})
-	// podSeenIssue is LEG-7 known only through pod_seen, with its implementer ready and busy on a retro.
+	// podSeenIssue is LEG-7 known only through pod_seen, with its implementer ready and busy on a retro,
+	// which an issue with no facts does not want.
 	podSeenIssue := with(readyImpl(Work{Busy: true, Owes: true}), func(s *State) {
 		s.Issues[0] = Issue{Key: issueKey, Pod: podName, PodUID: "uid-1", Volume: "vol-1"}
 		a := &s.Agents[0]
 		a.Wants = []Want{{Reason: ReasonRetro, Ref: "r"}}
-		a.Told = Facts{Launch: 1, Ready: true, Sendable: true, Owner: ownerOperator, Role: "implementer"}
+		a.Told = Facts{Launch: 1, Ready: true, Owner: ownerOperator, Role: "implementer"}
 	})
 	failedSave := chain(park[3].state,
 		link{NewSaved(65000, Saved{Effect: 14, Cause: "disk full"}), func(s *State) {
@@ -748,8 +750,8 @@ func opSequences() []sequence {
 				s.Pending = []Pending{{ID: 27, Kind: EffectThawPod}}
 			}, []Effect{podEff(27, EffectThawPod, 2, false)}},
 		),
-		seq("a released park of a closed issue restores the pod for a wanted retro agent, which starts once the drop begins",
-			"a released park waits only for an admission, which a closed issue never gets, so its wanted retro agent is held for ever",
+		seq("a released park of a closed issue restores the pod only once the reopened issue is admitted, and its retro agent starts once the drop begins",
+			"a retro want of a closed issue ends its released park through a restore, so a closed issue starts an agent",
 			l, park[6].state,
 			link{issueFacts(67000, Closed), func(s *State) {
 				i := &s.Issues[0]
@@ -757,29 +759,36 @@ func opSequences() []sequence {
 				agentIn(s, impl).Told = implFacts(1, func(f *Facts) { f.Recipient = false })
 			}, []Effect{factsEff(24, impl, implFacts(1, func(f *Facts) { f.Recipient = false }))}},
 			link{desire(68000, impl, "implementer", []Want{{Reason: ReasonRetro, Ref: "retro"}}), func(s *State) {
-				s.Issues[0].Op.Phase, s.Issues[0].Op.Effect = PhaseRestoring, 25
-				a := agentIn(s, impl)
-				a.Wants, a.OwedSince = []Want{{Reason: ReasonRetro, Ref: "retro"}}, 68000
+				agentIn(s, impl).Wants = []Want{{Reason: ReasonRetro, Ref: "retro"}}
+			}, nil},
+			link{issueFacts(69000, Workflow), func(s *State) {
+				s.Issues[0].Status = Workflow
+				agentIn(s, impl).OwedSince = 69000
+			}, nil},
+			link{NewAdmitted(70000, issueKey, 6), func(s *State) {
+				i := &s.Issues[0]
+				i.Admission, i.Op.Phase, i.Op.Effect = 6, PhaseRestoring, 25
 				s.Pending = []Pending{{ID: 25, Kind: EffectRestoreWork}}
 			}, []Effect{savedEff(25, EffectRestoreWork, 2)}},
-			link{NewRestored(69000, Restored{Effect: 25, OK: true, Pod: podName, PodUID: "uid-2", Volume: "vol-2"}), func(s *State) {
+			link{NewRestored(71000, Restored{Effect: 25, OK: true, Pod: podName, PodUID: "uid-2", Volume: "vol-2"}), func(s *State) {
 				i := &s.Issues[0]
 				i.PodUID, i.Volume = "uid-2", "vol-2"
 				i.Op.Phase, i.Op.Effect = PhaseDropping, 26
 				a := agentIn(s, impl)
-				a.Proc, a.Launch, a.Effect, a.Deadline, a.Mode = ProcLaunching, 2, 27, 429000, ModeFile
+				a.Proc, a.Launch, a.Effect, a.Deadline, a.Mode = ProcLaunching, 2, 27, 431000, ModeFile
 				a.Told = implFacts(2, func(f *Facts) { f.Recipient = false })
 				s.Holds = []PodHold{{Pod: podName, Agent: impl, Launch: 2, Phase: HoldStarting}}
 				s.Pending = []Pending{{ID: 26, Kind: EffectDropSaved}, {ID: 27, Kind: EffectStartSession}}
 				s.LastSeq = 2
 			}, []Effect{
 				savedEff(26, EffectDropSaved, 2), implStart(27, 2, ModeFile, conv1(), ""),
-				factsEff(28, impl, implFacts(2, func(f *Facts) { f.Recipient = false })), alarmEff(29, 429000),
+				factsEff(28, impl, implFacts(2, func(f *Facts) { f.Recipient = false })), alarmEff(29, 431000),
 			}},
-			link{NewDropped(70000, 26), func(s *State) {
+			link{NewDropped(72000, 26), func(s *State) {
 				s.Issues[0].Op = Op{}
+				agentIn(s, impl).Told = implFacts(2, nil)
 				s.Pending = []Pending{{ID: 27, Kind: EffectStartSession}}
-			}, nil},
+			}, []Effect{factsEff(30, impl, implFacts(2, nil))}},
 		),
 		seq("a save that finds the pod moved after a new admission records the live pod and ends the park",
 			"with Back set, a moved save records no live pod, so the park thaws the pod that is gone",
