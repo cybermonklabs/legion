@@ -581,15 +581,19 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		// failure of the read; the head is read again at judged.readAgain, or at once when its
 		// request is written again. The hold is written on the record (cistore.Writer.MarkHeld), so
 		// the listener waiting on the request logs no ERROR of a head GitHub still runs; where the
-		// hold does not land, the listener counts that look as one with no answer.
+		// hold fails or changes no record, the listener counts that look as one with no answer,
+		// and a WARN says so.
 		failed.episode, failed.revision, failed.at = request.Episode, request.Revision, now
 		failed.failures = 0
 		failed.retryAt = judged.readAgain
 		remember(&r.verifyFailed, key, failed)
 		r.Logger.Info("ci verify held its answer: GitHub still runs a check suite of the head",
 			append(fields, "suite", judged.held, "reason", judged.reason, "retry_in", judged.readAgain.Sub(now).String())...)
-		if _, err := writer.MarkHeld(ctx, head, request.Revision, request.Stream); err != nil {
+		switch marked, err := writer.MarkHeld(ctx, head, request.Revision, request.Stream); {
+		case err != nil:
 			r.Logger.Warn("ci verify did not write its held answer", append(fields, "error", err)...)
+		case !marked:
+			r.Logger.Warn("ci verify wrote no hold of its held answer: the bucket holds no record of the head, or a hold of a later request", fields...)
 		}
 		retired, goesOn := r.retireObsolete(ctx, writer, request, pull, &c)
 		if retired {

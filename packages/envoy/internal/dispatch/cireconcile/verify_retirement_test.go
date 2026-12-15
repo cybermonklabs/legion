@@ -427,7 +427,7 @@ func TestRunningSuiteRetirementPreservesAMarkedListenerRecord(t *testing.T) {
 	want.VerifyStopped, want.VerifyStops, want.VerifyRetryAt = before.Claim.Hash, 1, readAt.Add(5*time.Minute).UnixMilli()
 	// The whole read held its answer on the running suite before the retirement, and wrote that
 	// hold (cistore.Writer.MarkHeld), which the stop leaves as it is.
-	want.VerifyHeldRev, want.VerifyHeldAt = request.Revision, readAt.UnixMilli()
+	want.VerifyHeldRev, want.VerifyHeldStream, want.VerifyHeldAt = request.Revision, request.Stream, readAt.UnixMilli()
 	if !reflect.DeepEqual(after, want) {
 		t.Fatalf("retirement changed more than the guarded listener transition:\nwant %+v\n got %+v", want, after)
 	}

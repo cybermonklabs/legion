@@ -997,6 +997,45 @@ func TestAHeadDispatchCannotReadAlertsTenMinutesAfterItsLastHold(t *testing.T) {
 	}
 }
 
+// verifyHoldUnwritten is the WARN of a held answer whose hold changed no record
+// (cistore.Writer.MarkHeld answered false), which the listener then counts as no answer.
+const verifyHoldUnwritten = "ci verify wrote no hold of its held answer: the bucket holds no record of the head, or a hold of a later request"
+
+// A hold that changes no record is logged at WARN. The record already carries a hold of a later
+// request of the head's stream, so Dispatch's hold of the listener's request writes nothing; in
+// the control row the record carries no hold, and Dispatch's lands with no WARN.
+func TestAHoldThatChangesNoRecordIsLogged(t *testing.T) {
+	t.Parallel()
+	for _, later := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the record holds a later request's hold: %v", later), func(t *testing.T) {
+			t.Parallel()
+			h, settlements, _ := runningSuiteHarness(t)
+			h.github.setPull(gitHubRepository, 7, "open", headSHA)
+			request := h.waitForRequest(0)
+			want := request.Revision
+			if later {
+				writer, err := h.reconciler.Open()
+				if err != nil {
+					t.Fatalf("bind a writer: %v", err)
+				}
+				want = request.Revision + 1000
+				if marked, err := writer.MarkHeld(h.ctx, request.Head, want, request.Stream); err != nil || !marked {
+					t.Fatalf("hold the later request %d: marked %v, %v", want, marked, err)
+				}
+			}
+			h.verifyPass()
+			h.noSettlement(settlements, "while the head is held")
+			if len(h.lines(verifyHeld)) != 1 || h.logged(verifyHoldUnwritten) != later {
+				t.Fatalf("Dispatch held %d times and logged the unwritten hold %v, want once and %v:\n%s",
+					len(h.lines(verifyHeld)), h.logged(verifyHoldUnwritten), later, h.logs.String())
+			}
+			if state, _, _ := h.record(); state.VerifyHeldRev != want || state.VerifyHeldStream != request.Stream {
+				t.Fatalf("the record holds request %d of stream %d, want %d of %d", state.VerifyHeldRev, state.VerifyHeldStream, want, request.Stream)
+			}
+		})
+	}
+}
+
 // Each process remembers its own attempts. A replacement over the same store makes one read
 // at its first pass, then preserves the thirty-minute bound while the same request remains held.
 func TestARestartedDispatchBoundsItsRunningSuiteCurrentnessReads(t *testing.T) {

@@ -16,6 +16,7 @@ go_library(
         "reader.go",
         "render.go",
         "verify.go",
+        "verify_held.go",
         "verify_watch.go",
         "write.go",
     ],

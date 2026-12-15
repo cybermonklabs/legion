@@ -9,14 +9,40 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // verifyHeld is the summary loop's INFO line at a verifyTimeout of a request Dispatch held its
 // answer to since the loop's last look (Writer.MarkHeld), in place of the WARN of a request
 // unanswered.
 const verifyHeld = "checks verify request held; Dispatch read that GitHub still runs a check suite of the head"
+
+// heldPass runs one summary pass of z at now and counts the lines it logged: the ten-minute ERROR
+// of a request still unanswered (verifyStillUnanswered) and the line of a request Dispatch held
+// (verifyHeld). It fails t where either line is not at its level, ERROR and INFO.
+func heldPass(t *testing.T, z *summarizer, pub *recPub, logger *logging.Logger, logs *logtest.Buffer, now time.Time) (errs, held int) {
+	t.Helper()
+	logged := len(logtest.JSONLines(t, logs.String()))
+	z.pass(t.Context(), pub, logger, now.UnixMilli())
+	for _, line := range logtest.JSONLines(t, logs.String())[logged:] {
+		switch line["msg"] {
+		case verifyStillUnanswered:
+			if line["level"] != "ERROR" {
+				t.Fatalf("at %v the still-unanswered request logged at %v, want ERROR: %+v", now, line["level"], line)
+			}
+			errs++
+		case verifyHeld:
+			if line["level"] != "INFO" {
+				t.Fatalf("at %v the held request logged at %v, want INFO: %+v", now, line["level"], line)
+			}
+			held++
+		}
+	}
+	return errs, held
+}
 
 // A request Dispatch holds its answer to, because GitHub still runs a check suite of the head
 // (cireconcile's judgeSuites, Writer.MarkHeld), logs no ERROR however long the hold lasts: the
@@ -67,28 +93,17 @@ func TestARequestDispatchHoldsLogsNoErrorUntilItStopsHolding(t *testing.T) {
 					stamped := fake.Now().UnixMilli()
 					waitHeadCached(t, func(st State) bool { return st.VerifyHeldAt == stamped }, s)
 				}
-				logged := len(logtest.JSONLines(t, logs.String()))
-				z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+				errs, h := heldPass(t, z, pub, logger, logs, fake.Now())
 				if pub.count() != 0 {
 					t.Fatalf("published %d settlements at %v with no answer", pub.count(), at)
 				}
 				if wait, ok := waiting(z); !ok || wait.generation != claimed.Claim.Generation || wait.requested != requested {
 					t.Fatalf("at %v the loop holds wait %+v (held %v), want the claim of generation %d at its request %d", at, wait, ok, claimed.Claim.Generation, requested)
 				}
-				for _, line := range logtest.JSONLines(t, logs.String())[logged:] {
-					switch line["msg"] {
-					case verifyStillUnanswered:
-						if line["level"] != "ERROR" {
-							t.Fatalf("at %v the still-unanswered request logged at %v, want ERROR: %+v", at, line["level"], line)
-						}
-						errorsAt = append(errorsAt, at)
-					case verifyHeld:
-						if line["level"] != "INFO" {
-							t.Fatalf("at %v the held request logged at %v, want INFO: %+v", at, line["level"], line)
-						}
-						held++
-					}
+				for range errs {
+					errorsAt = append(errorsAt, at)
 				}
+				held += h
 			}
 			if !slices.Equal(errorsAt, tc.wantErrorsAt) || held != tc.wantHeld {
 				t.Fatalf("the wait logged its ERROR at %v and %d held lines, want %v and %d:\n%s", errorsAt, held, tc.wantErrorsAt, tc.wantHeld, logs.String())
@@ -137,16 +152,11 @@ func TestATakeoverCountsNoHoldWrittenBeforeIt(t *testing.T) {
 	held := 0
 	for fake.Now().Sub(takeover) < 12*time.Minute {
 		fake.Advance(30 * time.Second)
-		logged := len(logtest.JSONLines(t, logs.String()))
-		zb.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
-		for _, line := range logtest.JSONLines(t, logs.String())[logged:] {
-			switch line["msg"] {
-			case verifyStillUnanswered:
-				errorsAt = append(errorsAt, fake.Now().Sub(takeover))
-			case verifyHeld:
-				held++
-			}
+		errs, h := heldPass(t, zb, pub, logger, logs, fake.Now())
+		for range errs {
+			errorsAt = append(errorsAt, fake.Now().Sub(takeover))
 		}
+		held += h
 	}
 	if pub.count() != 0 || held != 0 || !slices.Equal(errorsAt, []time.Duration{10 * time.Minute}) {
 		t.Fatalf("after the takeover B published %d, logged %d held lines and its ERROR at %v; want none, none and 10m0s:\n%s",
@@ -187,5 +197,124 @@ func TestAHoldWritesOnlyANewerHoldOnARecordTheBucketHolds(t *testing.T) {
 	}
 	if st, _ := recordRunsStored(t, s); st.VerifyHeldRev != 5 || st.VerifyHeldAt != held {
 		t.Fatalf("the record holds the hold of request %d at %d, want request 5 at %d", st.VerifyHeldRev, st.VerifyHeldAt, held)
+	}
+}
+
+// A hold read in a bucket since deleted and created again blocks no later hold of the head. The
+// bucket is created again between MarkHeld's stream check and its write, the race
+// TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing makes for MarkVerified, so the old
+// bucket's revision lands on the new record. The listener then claims and asks at a smaller
+// revision of the new bucket, and Dispatch holds that request every minute for 30 minutes, as for a
+// suite GitHub keeps running: a hold of another stream is replaced whatever its revision, so each
+// lands, and the listener logs held lines and no ERROR. In the control row the bucket is created
+// again before the stream check, which refuses the old hold.
+func TestAHoldReadInABucketSinceCreatedAgainBlocksNoLaterHold(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		race bool
+	}{
+		{name: "the bucket is created again before the hold's stream check"},
+		{name: "the bucket is created again between the hold's stream check and its write", race: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			ctx := context.Background()
+			fake := verifyFake()
+			s := openVerifyingStore(t, conn, fake)
+			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+			// Another head's records put the old bucket's revisions past the new bucket's.
+			for i := range 40 {
+				other := recordRunsCheck("lint", uint64(i+1), "queued", "", "2026-11-22T00:05:00Z")
+				other.SHA = "1111111111111111111111111111111111111111"
+				if err := s.Record(ctx, other); err != nil {
+					t.Fatalf("record another head: %v", err)
+				}
+			}
+			readyHead(t, s)
+			z, pub := testSummarizer(s, 0), &recPub{}
+			logs := &logtest.Buffer{}
+			logger := logging.NewWithWriter("test", logs)
+			z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+			requests, err := writer.VerifyRequests(ctx)
+			if err != nil || len(requests) != 1 {
+				t.Fatalf("the old bucket's requests are %+v (%v), want the head's one", requests, err)
+			}
+			stale := requests[0]
+
+			recreate := func() {
+				if err := s.watcher.KV().Streams().DeleteKeyValue(testnats.Context(t), bus.CIStateBucket); err != nil {
+					t.Fatalf("delete the bucket: %v", err)
+				}
+				js, err := conn.JetStream(testnats.MaxWait(t))
+				if err != nil {
+					t.Fatalf("jetstream: %v", err)
+				}
+				testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: time.Hour})
+				if err := s.Rewatch(ctx, conn); err != nil {
+					t.Fatalf("rewatch: %v", err)
+				}
+				readyHead(t, s)
+				waitHeadCached(t, func(st State) bool { return st.Claim == nil }, s)
+			}
+			if tc.race {
+				attempts := 0
+				writer.store.casHook = func(string) {
+					attempts++
+					if attempts == 1 {
+						recreate()
+					}
+				}
+				changed, err := writer.MarkHeld(ctx, verifyHead, stale.Revision, stale.Stream)
+				writer.store.casHook = nil
+				if err != nil || !changed || attempts != 2 {
+					t.Fatalf("the in-flight hold of the old bucket's request %d: changed %v, %v, in %d attempts; want it landed on the new record at its second attempt", stale.Revision, changed, err, attempts)
+				}
+			} else {
+				recreate()
+				if _, err := writer.MarkHeld(ctx, verifyHead, stale.Revision, stale.Stream); !IsStreamChanged(err) {
+					t.Fatalf("a hold read in the old bucket after the recreate answered %v, want the stream's refusal", err)
+				}
+			}
+			before, _ := recordRunsStored(t, s)
+			waitHeadCached(t, func(st State) bool { return st.VerifyHeldRev == before.VerifyHeldRev && st.Claim == nil }, s)
+
+			z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+			fresh := asked(t, z)
+			if stale.Revision <= fresh {
+				t.Fatalf("the old bucket's request is at %d, not past the new bucket's at %d: the row needs it past", stale.Revision, fresh)
+			}
+			current := streamOf(t, writer)
+			start := fake.Now()
+			var errorsAt []time.Duration
+			held, landed := 0, 0
+			for fake.Now().Sub(start) < 30*time.Minute {
+				fake.Advance(30 * time.Second)
+				at := fake.Now().Sub(start)
+				if at%time.Minute == 0 {
+					changed, err := writer.MarkHeld(ctx, verifyHead, fresh, current)
+					if err != nil {
+						t.Fatalf("at %v Dispatch's hold of request %d: %v", at, fresh, err)
+					}
+					if changed {
+						landed++
+						stamped := fake.Now().UnixMilli()
+						waitHeadCached(t, func(st State) bool { return st.VerifyHeldAt == stamped }, s)
+					}
+				}
+				errs, h := heldPass(t, z, pub, logger, logs, fake.Now())
+				for range errs {
+					errorsAt = append(errorsAt, at)
+				}
+				held += h
+				if wait, ok := waiting(z); !ok || wait.requested != fresh {
+					t.Fatalf("at %v the loop holds wait %+v (held %v), want its request %d", at, wait, ok, fresh)
+				}
+			}
+			if landed != 30 || held == 0 || len(errorsAt) != 0 {
+				t.Fatalf("Dispatch held request %d every minute for 30 minutes, over a record whose hold was request %d: %d of 30 holds landed, the listener logged %d held lines and its ERROR at %v; want 30, some and none",
+					fresh, before.VerifyHeldRev, landed, held, errorsAt)
+			}
+		})
 	}
 }

@@ -451,40 +451,15 @@ func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revisi
 	})
 }
 
-// MarkHeld writes revision, read in the stream stream (VerifyRequests), as the VerifyHeldRev of
-// head's record and the writer's moment as its VerifyHeldAt: the caller held its answer to the
-// verify request it read at that revision, having read the head from GitHub whole, written what
-// it read and found a check suite GitHub still runs. It authorizes nothing: the listener waiting
-// on the request reads it only to tell a request Dispatch holds from one it has not answered, and
-// logs no ERROR of a request Dispatch holds (checkVerify).
-//
-// It refuses (errStreamChanged) when the bucket is held in another stream than stream, as
-// MarkVerified does. A hold of a revision below the record's VerifyHeldRev writes nothing, so a
-// hold of an earlier request never moves the hold of a newer one. A record the bucket no longer
-// holds is not made again for it. Like RetireVerify it is one compare-and-swap of the record as
-// read (casRecord), outside the batched observation writes and their bounds (write): a hold
-// never drops a record's statuses or marks it Overflowed. It moves no Generation, LastEventAt or
-// snapshot, and answers whether it changed the record.
-func (w *Writer) MarkHeld(ctx context.Context, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
-	kv := w.store.kv()
-	if _, err := w.checkStream(ctx, kv, stream); err != nil {
-		return false, err
-	}
-	at := w.store.clock.Now().UnixMilli()
+// casHead is the compare-and-swap of head's record a Writer makes outside the batched observation
+// writes (RetireVerify, MarkHeld): casRecord on kv, the handle the caller read the stream through,
+// each write sent under ctx (bus.KeyValue.UpdateWithin). It answers what casRecord answers, with
+// nats.ErrKeyNotFound for a record the bucket does not hold.
+func (w *Writer) casHead(ctx context.Context, kv bus.KeyValue, head contracts.CIHead, apply func(st *State) (bool, error)) (State, uint64, bool, error) {
 	update := func(key string, value []byte, last uint64) (uint64, error) {
 		return kv.UpdateWithin(ctx, key, value, last)
 	}
-	_, _, marked, err := w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), update, func(st *State) (bool, error) {
-		if revision < st.VerifyHeldRev || (revision == st.VerifyHeldRev && at == st.VerifyHeldAt) {
-			return false, nil
-		}
-		st.VerifyHeldRev, st.VerifyHeldAt = revision, at
-		return true, nil
-	})
-	if errors.Is(err, nats.ErrKeyNotFound) {
-		return false, nil
-	}
-	return marked, err
+	return w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), update, apply)
 }
 
 // DoneVerifying deletes head's verify request if the bucket still holds it at revision, the one
@@ -560,12 +535,8 @@ func (w *Writer) RetireVerify(ctx context.Context, request contracts.CIVerifyReq
 		return RetirementRefused, 0, nil
 	}
 	now := w.store.clock.Now().UnixMilli()
-	head := request.Head
 	outcome := RetirementRefused
-	update := func(key string, value []byte, last uint64) (uint64, error) {
-		return kv.UpdateWithin(ctx, key, value, last)
-	}
-	_, revision, stopped, err := w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), update, func(state *State) (bool, error) {
+	_, revision, stopped, err := w.casHead(ctx, kv, request.Head, func(state *State) (bool, error) {
 		outcome = retirementOf(*state, request)
 		if outcome != RetirementStopped {
 			return false, nil
