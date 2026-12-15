@@ -7,9 +7,9 @@ import Cores.Workflow.C5Answers
 # Acceptance helper: the step-function statements of `step-workflow` that a report-state-only change keeps
 
 Every statement the entry registers as a `def` over a step function, other than `ValidReportAdvances`:
-the fifteen C5-side ones of `C5.lean`, `AwaitAgentRepeat.lean`, `C5Settle.lean` and `C5Answers.lean`. `c5_of_report_state` shows that a
+the seventeen C5-side ones of `C5.lean`, `AwaitAgentRepeat.lean`, `C5Settle.lean` and `C5Answers.lean`. `c5_of_report_state` shows that a
 step `b` which (H1) is the copy at every event that is not a report, (H2) emits the copy's effects at every event, (H3)
-leaves the copy's applied keys, and (H4) is the copy wherever the copy spends no key, satisfies all thirteen. So any
+leaves the copy's applied keys, and (H4) is the copy wherever the copy spends no key, satisfies all seventeen. So any
 planted step
 that only rewrites a field of the state the copy leaves after a taken report meets every one of them, and only
 `ValidReportAdvances` can reject it.
@@ -19,18 +19,20 @@ namespace AccWf.Transport
 
 open Workflow AwaitAgentRepeat
 
-/-- The fifteen step-function statements of the entry other than `ValidReportAdvances`. -/
+/-- The seventeen step-function statements of the entry other than `ValidReportAdvances`. -/
 def AllC5 (b : State → Event → State × List Effect) : Prop :=
   OpenOnce b ∧ ResendOpensNothing b ∧ CloseOnlyAtOutcome b ∧ MootOnlyAtWithdrawal b ∧ WorkPointClosesNothing b ∧
     RestartChangesNothing b ∧ RefusedAgainOpensNothing b ∧ SettleStartOnlyEnds b ∧ SettleStartLeavesNothingOwed b ∧
     AwaitAgentOpensOneStart b ∧ AwaitAgentHeldChangesNothing b ∧ AwaitAgentAgainChangesNothing b ∧
-    SettleRunEndOwes b ∧ AwaitAgentHoldsStart b ∧ DeliveredCloses b
+    SettleRunEndOwes b ∧ AwaitAgentHoldsStart b ∧ DeliveredCloses b ∧ WithdrawalMootsStarts b ∧
+    StaleAgentAvailableIsQuiet b
 
 theorem step_all : AllC5 step :=
   ⟨open_once, resend_opens_nothing, close_only_at_outcome, moot_only_at_withdrawal, work_point_closes_nothing,
     restart_changes_nothing, refused_again_opens_nothing, settle_start_only_ends, settle_start_leaves_nothing_owed,
     await_agent_opens_one_start, await_agent_held_changes_nothing, await_agent_again_changes_nothing,
-    settle_run_end_owes, await_agent_holds_start, delivered_closes⟩
+    settle_run_end_owes, await_agent_holds_start, delivered_closes, withdrawal_moots_starts,
+    stale_agent_available_is_quiet⟩
 
 theorem c5_of_report_state (b : State → Event → State × List Effect)
     (H1 : ∀ s e, e.kind ≠ EventReport → b s e = step s e)
@@ -42,7 +44,7 @@ theorem c5_of_report_state (b : State → Event → State × List Effect)
       k ≠ EventReport := by
     intro k hk
     rcases hk with h | h | h | h | h <;> rw [h] <;> decide
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro s e
     have h := open_once s e
     dsimp only at h ⊢
@@ -98,6 +100,12 @@ theorem c5_of_report_state (b : State → Event → State × List Effect)
   · intro s e hk
     rw [H1 s e (by rw [hk]; decide)]
     exact delivered_closes s e hk
+  · intro s e hk hw w hm hep hg
+    rw [H2]
+    exact withdrawal_moots_starts s e hk hw w hm hep hg
+  · intro s e hk hg
+    rw [H1 s e (by rw [hk]; decide)]
+    exact stale_agent_available_is_quiet s e hk hg
 
 #print axioms step_all
 #print axioms c5_of_report_state
