@@ -8,16 +8,9 @@ Missing groups, labels, terminal results or run/head identity refuse the proof; 
 The same artifact's `test-results.jsonl` records each BEP result's label, run, shard, attempt, status and `execution`: `executed`, `reused-local` (`cachedLocally`) or `reused-remote` (`executionInfo.cachedRemotely`).
 The retained `test.log` and `test.xml` of a reused result describe the earlier execution, not work done by this job.
 Only Go results executed in this invocation become test2json `*.jsonl` files under `$RUNNER_TEMP/go-test-events/`, beside `cpu/` in the CPU record jobs.
-A Go result is a `go_test`'s, or an `sh_test`'s tagged `wraps-go-test`: the `with_tools_test` that `bazel/go/defs.bzl` makes of a Go test that names tools, whose wrapped Go test binary writes that `sh_test`'s own `test.log`.
-Any other `sh_test`'s result gets no file.
-This is the execution stream, which the job's `go-test-events-<job id>` artifact carries where the job uploads one.
-The CPU record reads it where the job keeps one.
-A reused Go result is converted from its retained `test.log` in the same way, into a file of the same name under `$RUNNER_TEMP/go-test-reused/`, outside that stream and outside the artifact.
-The job's `.github/actions/dispatch-results` step reads both directories, since a build tool's reuse of an unchanged run counts as a run of its test at the commit, so the checks of a reused test get their results.
-Each result goes to only one directory, so the step reads no run twice.
-A reused result whose `test.log` is not on disk prints a warning and gets no file, and then the results step writes no result for the checks of its test.
-A leg with no Go test target writes no `*.jsonl`.
-Each test's `Elapsed` is its own logged duration, while the package terminal's `Elapsed` is that result's BEP `testAttemptDurationMillis` divided by 1000, or test2json's own for a reused result whose BEP gives no duration.
+A Go result is a `go_test` target's, or a `service_test` target's whose own `<name>_inner` is a `go_test` (a Go target that starts its own servers, `bazel/go/defs.bzl`); a `service_test` that runs a shell harness is not one.
+A test leg whose BEP names a `go_test` or `service_test` keeps those Go labels, executed or reused, in `go-targets.txt`, in its BEP artifact and its `go-test-events/bazel/<job>-<unit>-<leg>/` directory.
+Each test's `Elapsed` is its own logged duration, while the package terminal's `Elapsed` is that result's BEP `testAttemptDurationMillis` divided by 1000.
 Bazel events have no `Time`: the log is converted after execution, so a timestamp would describe conversion, not the test.
 The CPU wrapper does not run on a cache hit, so a reused pass contributes no execution events and no CPU seconds to this run.
 Where a Go job also uploads `go-test-events-<job id>` (such as `envoy-go`'s CPU record jobs, and any standalone `go test` script), those files hold one JSON object per line, where `<job id>` is the check run id from the jobs API and the job's URL.

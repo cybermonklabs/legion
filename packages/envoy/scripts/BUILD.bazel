@@ -439,11 +439,15 @@ filegroup(
 # (script-functions.ts, sourcedLibraries). scripts/e2e/lib/rig.sh sources exec-env.sh at the first
 # start that gives a service its settings through the environment, and the scan of the e2e scripts
 # (scripts/e2e/lib/source-scan.ts) reads it through rig.sh.
+# The source scan also follows loopback-dsn.sh to pg-url.sh and nats-callout-sessions.sh to
+# rig-banner.sh.
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
         "lib/exec-env.sh",
         "lib/nats-host.sh",
+        "lib/pg-url.sh",
+        "lib/rig-banner.sh",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
@@ -487,7 +491,10 @@ filegroup(
 filegroup(
     name = "files_fixtures_github_recorded_any",
     srcs = glob(["fixtures/github/recorded/*"]),
-    visibility = ["//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/webhook:__pkg__",
+        "//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__",
+    ],
 )
 
 # Slack's published bodies, read by the corpus generator's tests.

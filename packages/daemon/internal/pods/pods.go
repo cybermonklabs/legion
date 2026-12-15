@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -294,6 +295,45 @@ func RunPhase(kind string, role claim.Role) (phase.Phase, bool) {
 		return plan.RunsAs(string(role)), true
 	}
 	return "", false
+}
+
+// legionStepRoles is Legion's own roles of a step, as an SQL list of literals
+// built once at init (builtSQL). Each runs as a phase of its own (plan.RunsAs),
+// and a step of any other role runs as step. Each name matches the role grammar,
+// so none needs an escape.
+var legionStepRoles = builtSQL("'" + strings.Join([]string{string(claim.RolePlanner), string(claim.RoleImplementer),
+	string(claim.RoleTester), string(claim.RoleReviewer), "acceptance"}, "', '") + "'")
+
+// StepRoleSQL is the role of the step an issue stands at, over key and generation, SQL
+// expressions of the issue's key and of its run's generation: the role of the plan_steps row at
+// the place of a task of the run whose place is a step that runs as step (plan_tasks.running_kind
+// 'step', its role none of Legion's own roles of a step, legionStepRoles), the first in task id
+// order that runs or is held there (a held task stands at its place as the running task of a held
+// issue does) and whose start was delivered, else the first that is stopped there, since a stopped
+// task keeps its place; and the empty string where the run has no plan rows or no such task
+// stands at such a step: no act yet (a task that has not started, or that stopped before its first
+// step), a step of one of Legion's own roles, which runs as that role's phase, its retro or its
+// merge. So an issue at step records the role of the step of its own scope, the first running
+// step at step as the issue's running steps name it (record.Issue.WorkerAt), and never the role
+// of another task's step at a phase of Legion's own, which can come before it in task id order. A
+// step that waits for its agent (plan_tasks.step_wait) is left out, as the issue's running steps
+// leave it out (RunningColumn): nothing of it has started, and the role the state route serves is
+// the role of the first running step at step, so a role read from a step that waits would be one
+// the route never served. The subquery finds one row at most whatever the plan's count of tasks.
+//
+// It is the one statement of that rule, and its one reader embeds this text: the value each write
+// of an issue records in issues.observed_step_role (record.Postgres.PutIssue). The issue's own
+// record reads that stored value back (record.Issue.ObservedStepRole), the step role the state
+// route serves and the state events compare, and computes none; its running steps and the idle
+// view read each running step of the issue (RunningColumn). No statement of the store judges a
+// queued start by it: whether a start is the work of the step the task stands at is
+// record.Issue.HoldsQueued's one statement to say, which the workflow asks of the starts
+// store.PodRecords.SlotWaitingStarts reads.
+func StepRoleSQL(key, generation string) string {
+	return `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
+		and s.task = t.task and s.position = t.position
+		where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.running_kind = 'step' and s.role not in (` + string(legionStepRoles) + `)
+		and (t.state in ('running', 'held') and t.step_wait = '' or t.state = 'stopped') order by t.state = 'stopped', t.task limit 1), '')`
 }
 
 // RunningRow is one step of an issue's plan rows as the read of its steps gives it (RunningColumn,

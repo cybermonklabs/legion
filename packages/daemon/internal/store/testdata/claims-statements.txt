@@ -1,9 +1,7 @@
-# Every statement in packages/daemon that reads claims, one a line:
-# package, function, its order among that function's statements, whether the change under
-# measure wrote its texts (changed, or same: the same texts as claims-statements-at-main.txt holds
-# of it, the texts at its merge base; a statement whose text reads a local its function gives
-# several values sends a text for each, and that file holds a line for each text), and the read
-# it is (its kind). The kinds and their indexes
+# Historical catalog of claims statements for plan cases and their exceptions, one per line:
+# package, function, order among that function's statements, and kind. The catalog does not discover
+# new statements or establish that it lists every production statement reading claims.
+# The kinds and their indexes
 # and bounds: token (claims_pkey, one row a token in each scan), upsert (claims_pkey as the
 # conflict arbiter), boot-hash (claims_boot_token_hash), issue (claims_issue, that issue's
 # claims), issue-probe (claims_issue, the claims of the issues it probes), issues (claims_issue,
