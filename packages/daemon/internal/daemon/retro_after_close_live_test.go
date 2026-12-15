@@ -947,12 +947,11 @@ func (r *retroLive) wokenRootStops() {
 	r.note("%s's architect %s ended its turn on the finding; read back: %d linger_close row(s) with retrosEnded queued, the first due %s (%s from now), %s after the end it names (%s)",
 		r.r2, token, rows, due.UTC().Format(time.RFC3339), time.Until(due).Round(time.Second), due.Sub(ended).Round(time.Millisecond), endedText)
 	r.passHourAfterRetros(r.r2)
-	r.until(string(token)+" suspended once the hour after its tree's last retro came due", retroWait*3, func() bool {
+	r.until(string(token)+" queued once the hour after its tree's last retro came due", retroWait*3, func() bool {
 		return r.d.claim(token).State == string(supervise.StateQueued)
 	})
-	held := r.d.claim(token)
 	woken.end()
-	r.note("read back: the daemon suspended %s (suspended) once that row came due; %s stands %s", token, r.r2, r.d.state().Issues[r.r2].Phase)
+	r.note("read back: the daemon ended the session of %s (queued) once that row came due; %s stands %s", token, r.r2, r.d.state().Issues[r.r2].Phase)
 }
 
 // expired-root-closed: a third root R3 runs into implementing and a person moves it to triage; the

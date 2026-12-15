@@ -734,15 +734,13 @@ func (r *upgradeRun) stands(s *upgradeStep) {
 	s.note("for %s the task stayed in the pod %s on %s, its implementer in session %s with work 1 unpushed, and no round opened",
 		upgradeStand, r.pod1.UID, r.images[0], r.session)
 	if r.control == "discard-task" {
-		r.operator(s, "suspend", nil)
-		s.await(3*time.Minute, "the operator's suspension of the implementer", func() (bool, string) {
+		r.operator(s, "retry", api.RetryRequest{FreshSession: true})
+		s.await(3*time.Minute, "the operator's fresh session of the implementer", func() (bool, string) {
 			listed := r.listed(r.implementer)
-			state, _ := listed["state"].(string)
-			return state == string(supervise.StateQueued), upgradeClaimLine(listed)
+			fresh, _ := listed["session"].(string)
+			return fresh != r.session, upgradeClaimLine(listed)
 		})
-		r.operator(s, "forget-session", api.ForgetSessionRequest{Session: r.session})
-		r.operator(s, "resume", nil)
-		s.note("control discard-task: the operator suspended the implementer, forgot its session %s and resumed it", r.session)
+		s.note("control discard-task: the operator asked a fresh session of the implementer, leaving session %s behind", r.session)
 	}
 }
 
