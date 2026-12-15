@@ -98,7 +98,6 @@ func (s *server) coveredRepositories(ctx context.Context) ([]coveredRepository, 
 		return nil, fmt.Errorf("read the covered repositories: %w", err)
 	}
 	slices.Sort(names)
-	names = slices.Compact(names)
 	repos := make([]coveredRepository, len(names))
 	for i, name := range names {
 		repos[i] = coveredRepository{Repo: name}
