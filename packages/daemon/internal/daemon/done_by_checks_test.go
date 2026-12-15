@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -155,7 +154,10 @@ func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 	}
 	t.Run("a project that runs a production check", func(t *testing.T) {
 		t.Parallel()
-		r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, issues: []doneByChecksIssueSpec{
+		// The second issue's look 2 starts at a wake brought due by SQL, which the outbox's sweep
+		// runs (wakeComesDue).
+		sweep := func(o *overrides) { o.outboxSweep = doneByChecksOutboxSweep }
+		r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, tune: sweep, issues: []doneByChecksIssueSpec{
 			{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
 			{title: "Gadgets publish a changelog", verification: doneByChecksBeforeOnly, number: doneByChecksGadgetsPull, head: doneByChecksGadgetsHead},
 			{title: "Sprockets rotate under load", verification: doneByChecksVerification, number: doneByChecksSprocketPull, head: doneByChecksSprocketHead, reviewing: true},
@@ -538,8 +540,9 @@ type firstLook struct {
 
 // secondClosesAtItsProductionPass is the second issue, whose one check runs before the merge: it
 // passes at the pull request's head, the issue merges and waits in verifying, its production
-// check's look 1 reports pending with a wake, look 2 starts at that wake and reports pass, and the
-// read after it closes the issue.
+// check's look 1 reports pending with a wake, which the workflow moves out to its floor, look 2
+// starts at that wake once it comes due (wakeComesDue) and reports pass, and the read after it
+// closes the issue.
 func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 	t := r.t
 	t.Helper()
@@ -564,7 +567,8 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 		}
 		return nil
 	})
-	again, againID, _ := r.lookOf(tester, 2, stepRecordsWait+workflow.CheckWakeFloor)
+	r.wakeComesDue(1, wake)
+	again, againID, _ := r.lookOf(tester, 2, stepRecordsWait)
 	if !again.Equal(opened) {
 		t.Fatalf("look 2 of %s names the check opened at %s, want %s, the check of look 1", second, again, opened)
 	}

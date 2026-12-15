@@ -32,11 +32,12 @@ type PassReport struct {
 // OwedPassTimer is the daemon's one timer for the owed pass (internal/daemon's
 // wakeForOwedPasses), as admission tells it what the pass rule owes and which passes ran
 // (UseOwedPassTimer). It is told outside any transaction and never while admission's mutex is
-// held: Owe once a fact or a catch-up release that owes a pass has taken effect, with the owed
-// count after it, and Passed once any pass has committed, or once an owed pass has bounded the end
-// of a pass whose commit's outcome the store could not say (bounded). A fact's commit tells it
-// before the next fact can take its turn (intake.OnCommitBeforeNextFact), which holds the turn
-// while it runs, so neither may wait on anything.
+// held: Owe once a fact, a catch-up release or a tree cleanup's confirmation
+// (TreeCleanupConfirmed) that owes a pass has taken effect, with the owed count after it, and
+// Passed once any pass has committed, or once an owed pass has bounded the end of a pass whose
+// commit's outcome the store could not say (bounded). A fact's commit tells it before the next
+// fact can take its turn (intake.OnCommitBeforeNextFact), which holds the turn while it runs, so
+// neither may wait on anything.
 type OwedPassTimer interface {
 	Owe(owed uint64)
 	Passed(report PassReport)
