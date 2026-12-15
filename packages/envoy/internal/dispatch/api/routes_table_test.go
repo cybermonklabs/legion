@@ -661,6 +661,21 @@ func routeProbePath(pattern string) string {
 	return path
 }
 
+// asTheRuleAdmits is the credential header a walk of the table sends a row's probe with, so the
+// probe reaches the layers behind the caller gate that the walk holds: the shared agent token on a
+// row whose caller rule refuses a person at a browser (callerBearer, and the Legion daemon's
+// rules, which refuse every credential that holds person), and the person alice by the test
+// identity's header on every other row. A daemon's row also needs its body to name the daemon
+// (routeProbeBodyAs with legionDaemonSessionOf), and the results write a results token, which
+// only a walk on a rig with a broker presents.
+func asTheRuleAdmits(route apiRoute) (header, value string) {
+	switch route.Caller.Kind {
+	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon:
+		return "Authorization", "Bearer agent-token"
+	}
+	return "X-Dispatch-User", "alice"
+}
+
 // routeProbeBody is the JSON body a probe sends, naming the session s1 as its actor
 // (routeProbeBodyAs).
 func routeProbeBody(route apiRoute) string {
@@ -675,7 +690,7 @@ func routeProbeBody(route apiRoute) string {
 // must be a complete reply for a bearer the caller gate admits to read as admitted; and a /api/v2
 // route whose body is a union is decoded before its handler runs, and its decoder refuses a body
 // naming no arm 400 before the authority gate judges the scope an arm needs (gateV2Authorities),
-// so its probe is an arm its decoder reads that no scope gates (unionProbe).
+// so its probe is an arm its decoder reads that no authority rule gates (unionProbe).
 func routeProbeBodyAs(route apiRoute, session string) string {
 	id, _ := json.Marshal(session)
 	actor := `{"kind":"session","id":` + string(id) + `}`
@@ -802,7 +817,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	anonymous := authProbe{name: "anonymous caller"}
 	cookie := authProbe{name: "cookie caller", header: "X-Dispatch-User", value: "alice"}
-	bearer := authProbe{name: "shared bearer", header: "Authorization", value: "Bearer agent-token"}
+	bearer := authProbe{name: "shared bearer", header: "Authorization", value: "Bearer agent-token", personless: true}
 	// The daemon of the project of TEST-1, the issue routeProbePath puts in every /issues/{key}.
 	daemon := bearer
 	daemon.name, daemon.session = "shared bearer naming the daemon of the path's project", legionDaemonSessionOf("TEST-1")
@@ -837,11 +852,19 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		}()
 		return testwait.Receive(t, fmt.Sprintf("the %s's probe of %s %s to answer", caller.name, route.Method, route.Pattern), answered)
 	}
+	// expectAdmitted holds the caller admitted. A caller whose credential holds no person scope (the
+	// shared bearer) is held to no 500 either: a handler that reads a person the route's rule does
+	// not promise (actingPerson behind a rule that implies no scope) answers it 500, which no refusal
+	// code names. A caller that holds person is not, since a probe's placeholder issue answers 500 on
+	// a route that writes the caller's own state of it.
 	expectAdmitted := func(t *testing.T, route apiRoute, caller authProbe) {
 		t.Helper()
 		response := probe(t, route, caller)
 		if refused, why := authRefusal(response, route.Caller); refused {
 			t.Fatalf("%s %s states %s but refuses the %s with %s: %s", route.Method, route.Pattern, route.Caller.Kind, caller.name, why, response.Body.String())
+		}
+		if caller.personless && response.Code == http.StatusInternalServerError {
+			t.Fatalf("%s %s states %s and answers the %s 500: %s", route.Method, route.Pattern, route.Caller.Kind, caller.name, response.Body.String())
 		}
 	}
 	expectRefused := func(t *testing.T, route apiRoute, caller authProbe) {
@@ -922,10 +945,11 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 }
 
 // authProbe is one caller TestRoutesTableAuthCellsMatchHandlers probes a route as: the header
-// that carries its credential, none for an anonymous caller, and the session its body names as its
-// actor, s1 where it names none (routeProbeBody).
+// that carries its credential, none for an anonymous caller, the session its body names as its
+// actor, s1 where it names none (routeProbeBody), and whether its credential holds no person scope.
 type authProbe struct {
 	name, header, value, session string
+	personless                   bool
 }
 
 // Every route that only a browser reached before Dispatch had the `person` scope has a caller rule

@@ -356,8 +356,9 @@ func (s *server) removedDocument(w http.ResponseWriter, r *http.Request) (model.
 // unsubscribeIssueSession answers DELETE /api/v1/issues/{key}/subscribers/{session_id}: for a
 // caller that removes without the person scope (removesAsPerson), the issue held to the projects
 // it may read first (requireSeenIssue), then the writer the removal takes (subscriptionRemoverV1).
-// A person's removal reads no issue before the writer. Each step reads the caller the route's
-// caller gate admitted (admittedCaller).
+// A person's removal reads no issue before the writer, and reads the issue's project after it
+// (subscriberIssueProject). removesAsPerson, requireSeenIssue and subscriptionRemoverV1 read the
+// caller the route's caller gate admitted (admittedCaller).
 func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	person, ok := s.removesAsPerson(w, r)
@@ -387,8 +388,9 @@ func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request)
 // unsubscribeArtifactSession answers DELETE /api/v1/artifacts/{id}/subscribers/{session_id}: the
 // artifact first (removedDocument), held to the projects its caller may read unless the caller
 // removes as a person, then the writer the removal takes (subscriptionRemoverV1), then the refusal
-// of an artifact that is no project document. Each of the three reads the caller the route's
-// caller gate admitted (admittedCaller).
+// of an artifact that is no project document. removedDocument and subscriptionRemoverV1 read the
+// caller the route's caller gate admitted (admittedCaller); the project-document check reads the
+// artifact alone (requireProjectDocument).
 func (s *server) unsubscribeArtifactSession(w http.ResponseWriter, r *http.Request) {
 	artifact, ok := s.removedDocument(w, r)
 	if !ok {

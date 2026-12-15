@@ -276,11 +276,12 @@ func (s *server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Reque
 // declaration): the commits of a run, and the check a fix run fixes, with the run's identity the
 // body states, written as putIssueStep writes its fields: each is set once, by the first write
 // that names it, and the record is made where the run's start and end have not landed yet. Any run
-// takes its commits, and only a run of kind step a fix_check (workflowstore.PutStep). The issue is
-// held to exist first (404 ISSUE_NOT_FOUND), the writer to the issue's daemon
-// (requireIssueDaemon), and a write that names no identity to an id no record has is 404
-// STEP_NOT_FOUND; a body every member of which the record holds as sent answers the record and
-// writes nothing (commitsHeld).
+// takes its commits, and only a run of kind step a fix_check (workflowstore.PutStep). The route's
+// caller rule holds the writer to the issue's daemon first, before the handler runs
+// (callerLegionDaemon: isIssueDaemon, gateCallerRuleLate); the handler then holds the issue to
+// exist (404 ISSUE_NOT_FOUND) and takes the writer recordWriter builds, and a write that names no
+// identity to an id no record has is 404 STEP_NOT_FOUND; a body every member of which the record
+// holds as sent answers the record and writes nothing (commitsHeld).
 func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -300,11 +301,12 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// writeIssueStep is the one write of a step record, by actor to the issue
-// key, each of which the route has checked (requireIssueDaemon): the issue is read, write (its ID,
-// Issue and Project filled here from the path and the issue row) is written, and the record is
-// answered as the read lists it. A write of an id no record has that names no identity to make one
-// is refused unmade: 400 STEP_INPUT on the routes of the /api/v1 table, as any other value outside
+// writeIssueStep is the one write of a step record, by actor to the issue key, which recordWriter
+// hands over once the route's caller rule has held actor to the issue's daemon (callerLegionDaemon:
+// isIssueDaemon, gateCallerRuleLate): the issue is read, write (its ID, Issue and Project filled
+// here from the path and the issue row) is written, and the record is answered as the read lists
+// it. A write of an id no record has that names no identity to make one is refused unmade: 400
+// STEP_INPUT on the routes of the /api/v1 table, as any other value outside
 // its form, and 404 STEP_NOT_FOUND on /api/v2 and on both paths of the commits row. unchanged is
 // /api/v2's no-op rule, asked of the record the issue already holds under the id, read on the pool
 // before the write: where it answers true, the record is answered as it stands and nothing is

@@ -211,12 +211,12 @@ func approveOnlyRefusalFor(routes []apiRoute) string {
 // (apiRoute.ApproveStates): an approve-only token that sends such a row a state outside those, or a
 // body that names none, is answered 403 APPROVE_ONLY_TOKEN and nothing runs. register wraps it just
 // outside gateV2Authorities, so it runs on the body the decoder read within the row's bound: after
-// the route's scope, login, project and session checks, and before the authority gate's rules and
-// the keyed layer, so a refused request claims no idempotency key. register mounts it only on a row
-// the decoder reads, and applyApprovePolicy refuses a list that names a state of any other row. A
-// request of any other credential passes untouched, and so does a row the list names whole or not
-// at all, which is returned unwrapped. A state the row does not declare never reaches it: the
-// decoder refused that 400 STATE_INVALID.
+// the route's caller gate and its login and project checks, and before the authority gate's rules,
+// the late part of the caller rule and the keyed layer, so a refused request claims no idempotency
+// key. register mounts it only on a row the decoder reads, and applyApprovePolicy refuses a list
+// that names a state of any other row. A request of any other credential passes untouched, and so
+// does a row the list names whole or not at all, which is returned unwrapped. A state the row does
+// not declare never reaches it: the decoder refused that 400 STATE_INVALID.
 func (s *server) gateApproveOnlyStates(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if len(route.ApproveStates) == 0 {
 		return next

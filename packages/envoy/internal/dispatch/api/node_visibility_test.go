@@ -733,8 +733,8 @@ func personNodeOn(page personNodes, id string) bool {
 
 // requireOneAuthorRule is the author rule's three parts: the deployment's shared agent bearer
 // proves no author, a write that asks to reserve a node for its author on that bearer is
-// refused and the refusal says why, and the going routes ask that one rule rather than keeping
-// a copy of it.
+// refused and the refusal says why, and the going routes ask that one rule, through their caller
+// rule (callerAuthor, which the caller gate holds), rather than keeping a copy of it.
 func requireOneAuthorRule(t *testing.T) {
 	t.Helper()
 	// The shared bearer resolves as {}: it names no session, no person and no workload, and
@@ -761,11 +761,18 @@ func requireOneAuthorRule(t *testing.T) {
 	if written, err := graphstoretest.VisibilityFor("", graphstore.ProvesAuthor(bearer)); err != nil || written != graphstore.VisibilityProject {
 		t.Errorf("a node written on the shared bearer = %q, %v; want %q", written, err, graphstore.VisibilityProject)
 	}
-	// The going routes call the one rule for the asker, and hold a run's owner to the
-	// credential that asked it (graphstore.NamesCredential beside model.Actor.SameCredential),
-	// which is no second copy of the rule: an interaction compares the whole credential. Read
-	// from the source, because what is under test is that no second copy of the rule exists to
-	// drift from it.
+	// The going routes' caller rule, callerAuthor, asks the one rule for the asker in the caller
+	// gate, and the going routes hold a run's owner to the credential that asked it
+	// (graphstore.NamesCredential beside model.Actor.SameCredential), which is no second copy of
+	// the rule: an interaction compares the whole credential. Read from the source, because what
+	// is under test is that no second copy of the rule exists to drift from it.
+	gate, err := os.ReadFile("route_callers.go")
+	if err != nil {
+		t.Fatalf("read the caller gate: %v", err)
+	}
+	if calls := strings.Count(string(gate), "graphstore.ProvesAuthor("); calls != 1 {
+		t.Errorf("the caller gate calls the one author rule %d time(s), want once, callerAuthor's test", calls)
+	}
 	source, err := os.ReadFile("going_routes.go")
 	if err != nil {
 		t.Fatalf("read the going routes: %v", err)
@@ -773,11 +780,16 @@ func requireOneAuthorRule(t *testing.T) {
 	if strings.Contains(string(source), "func goingActorNamesSomebody") {
 		t.Error("the going routes keep a copy of the author rule")
 	}
-	if calls := strings.Count(string(source), "graphstore.ProvesAuthor("); calls != 1 {
-		t.Errorf("the going routes call the one author rule %d time(s), want once, the asker's test", calls)
+	if calls := strings.Count(string(source), "graphstore.ProvesAuthor("); calls != 0 {
+		t.Errorf("the going routes call the author rule %d time(s), want none: their caller rule (callerAuthor) asks it", calls)
 	}
 	if calls := strings.Count(string(source), "graphstore.NamesCredential("); calls != 1 {
 		t.Errorf("the going routes hold a run's author to a named credential %d time(s), want once, the run owner's test", calls)
+	}
+	for _, route := range (&server{}).routes() {
+		if strings.Contains(route.Pattern, "going") && route.Method == http.MethodPost && route.Caller.Kind != callerAuthor {
+			t.Errorf("%s %s asks for a run and states %s, want callerAuthor", route.Method, route.Pattern, route.Caller.Kind)
+		}
 	}
 }
 

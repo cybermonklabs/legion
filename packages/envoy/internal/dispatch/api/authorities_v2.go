@@ -96,6 +96,7 @@ func addressesSessions(body requestBody) bool {
 // gate, just before it runs and in the same place in the chain (gateApproveOnlyStates).
 func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	rules, sessions := route.Authorities, addressesSessions(route.Body)
+	method, pattern := route.Method, route.Pattern
 	if len(rules) == 0 && !sessions {
 		return handler
 	}
@@ -129,7 +130,7 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 		}
 		if addressing, ok := decoded.body.(sessionAddressing); ok {
 			for _, session := range addressing.sessionsAddressed(r) {
-				if s.refusesSessionOtherThanProved(w, r, route, session) {
+				if s.refusesSessionOtherThanProved(w, r, method, pattern, session) {
 					return
 				}
 			}

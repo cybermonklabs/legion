@@ -13,12 +13,14 @@ package api
 // register reads a request in places of a route's chain (routeHandler):
 //
 //   - the query just inside the as_of gate, which runs inside the route's caller gate
-//     (gateCallerRule), so a caller the route's rule does not admit is refused first, whatever
-//     its query holds, and an undeclared key is refused before any lookup or write; on a public
-//     route (callerNone) an anonymous caller that sends one is answered 400 too, which tells it
-//     nothing the public route index does not;
+//     (gateCallerRule), so a caller the early part of the route's rule does not admit is refused
+//     first, whatever its query holds, and an undeclared key is refused before any lookup or
+//     write; the rules whose refusal waits for the body or for the project check answer after the
+//     body is read (gateCallerRuleLate). On a public route (callerNone) an anonymous caller that
+//     sends one is answered 400 too, which tells it nothing the public route index does not;
 //   - a JSON body - one object, or a union keyed by `state` or by a mark's `kind` - after the
-//     project and login checks and before the authority gate and the keyed layer: it is read
+//     caller gate and the login and project checks and before the state checks, the authority
+//     gate, the late part of the caller rule and the keyed layer: it is read
 //     once into a buffer bounded by the row's BodyLimit, decoded, and put back as r.Body, so the
 //     authority gate (gateV2Authorities) runs on the decoded body, a refused write claims no
 //     idempotency key, and the keyed layer fingerprints the very bytes that were decoded;

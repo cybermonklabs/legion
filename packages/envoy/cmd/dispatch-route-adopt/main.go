@@ -7,24 +7,28 @@
 // routes() in routes_table.go, and what else was known of it stood beside the table, keyed
 // "<method> <pattern>": the maps writeClasses, idRoutes and routeScopes and the list
 // approveScopeRoutes in routes_table.go, the map readClasses in read_classes.go, and the map
-// routeShapes in routes_shapes.go. Now each route is one file of its own,
+// routeShapes in routes_shapes.go. In the new layout each route is one file of its own,
 // route_<path>+<method>.go (routeFileName says how a pattern is written), whose one declaration
 // states every one of those facts, so two branches that add different routes touch no file in
 // common.
 //
-// Since then the row's auth column and its routeScopes entry have become one field of the
-// declaration, Caller, the route's caller rule (callerRule, route_callers.go), and the tool writes
-// it from the two as main's routes were converted: authPublic is callerNone, authBearer
-// callerBearer, and authAny callerSignedIn with no scopes, callerPerson with person and
-// callerPersonApprove with person and approve; the scopes' comments stand above it. It refuses a
-// row it cannot map so. A callerBearer rule is written with no Refusal, the code the route gives a
-// caller it refuses, which was its handler's to know: register refuses to start, naming the route,
-// until its declaration states one. The auth column could not say that a route is the caller's own
-// session's, the Legion daemon's, a results token's, an author's or a follower's, which the handler
-// checked itself, so such a route takes its rule by hand (callerOwnSession, callerLegionDaemon,
-// callerRoleHolderDaemon, callerResultsToken, callerAuthor, callerFollower), and the handler's own
-// copy of that check is deleted. TestEveryRouteDeclaresWhoMayCallIt in package api names each route
-// of the adopted branch that states no caller rule, and register refuses to start until each does.
+// The declaration states who may call the route in one field, Caller, the route's caller rule
+// (callerRule, route_callers.go), where the old row states an auth column and a routeScopes entry.
+// The tool writes Caller from the two: authPublic is callerNone, authBearer callerBearer, and
+// authAny callerSignedIn with no scopes, callerPerson with person and callerPersonApprove with
+// person and approve; the scopes' comments stand above it. It refuses a row it cannot map so. A
+// callerBearer rule is written with no Refusal, the code the route gives a caller it refuses,
+// which the old row does not state. The two old fields cannot say that a route is the caller's
+// own session's, the Legion daemon's, a results token's, an author's or a follower's, which the
+// old layout's handler checked itself, so the tool writes such a route as the two map it, and the
+// person who adopts the branch states its rule by hand (callerOwnSession, callerLegionDaemon,
+// callerRoleHolderDaemon, callerResultsToken, callerAuthor, callerFollower) and deletes the
+// handler's own copy of that check: the tool deletes no check of a handler. register refuses to
+// start, naming the route, for a callerBearer rule with no Refusal and for a write into the session
+// its path names whose rule holds no session (callerRuleRefusals), and
+// TestEveryRouteDeclaresWhoMayCallIt in package api names each such route. Neither refuses a route
+// written as callerSignedIn that needs a daemon's, a results token's, an author's or a follower's
+// rule: only the person who adopts the branch states that rule.
 //
 // Usage, from packages/envoy of a checkout that holds this command, with the branch to adopt on a
 // clean tree:
@@ -80,7 +84,7 @@
 // read_classes.go is removed where the new side removed it. An edit the old-layout side made to any
 // of them outside the moved entries - a type, a helper, a comment, routes() itself - is printed as
 // a diff for the person to carry by hand, since nothing can place it mechanically.
-// testdata/routes.txt, which the new layout no longer commits, is removed. Every file it writes or
+// testdata/routes.txt, which the new layout does not commit, is removed. Every file it writes or
 // removes is staged; it changes no other file. It ends by listing what is left: route files merged
 // with conflicts, edits to carry by hand, the other paths git still holds in conflict, and every
 // line of package api's other files that still names a declaration the old layout had.
@@ -92,11 +96,15 @@
 //	go run ./cmd/dispatch-route-adopt split -rev <commit> -out <dir>
 //
 // writes the route files the old layout at <commit> splits into, and nothing else, into <dir>. It
-// is how main's route files were made: splitting main's old table again writes each route's
-// declaration as the committed file holds it, which is what lets the adopt step above find a
-// route the branch did not touch unchanged on main's side. The comments differ: a comment the old
-// maps wrote above a group of entries came out on the group's first route alone, where it said
-// nothing, and those were rewritten by hand once.
+// is how main's route files were first made. A route file main holds differs from its split where
+// main's file states what the old row does not, among them a field the old layout has no column
+// for (Successor), the Refusal of a callerBearer rule, a rule stated by hand (above) where the
+// split writes callerSignedIn, and a comment written by hand where the split writes a comment of
+// the old maps above a group of entries on the group's first route alone, where it says nothing.
+// The adopt step writes a route the branch changed whole only where main's file is the merge
+// base's split byte for byte, and merges it three ways everywhere else, so a line of main's that
+// the branch's change does not reach stands, and a change of the branch's on that line or the line
+// beside it is left in conflict for the person.
 //
 // The tool is for the branches open when the routes moved into files. Once each of them has
 // merged or closed, delete it: the file-name rule it writes names with is

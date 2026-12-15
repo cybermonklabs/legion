@@ -30,6 +30,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -201,9 +202,12 @@ func (rule callerRule) scopes() routeScopeSet {
 // gate serves (socketGate, gateBrowserCaller): the caller gate of a row has no part for it; and a
 // write into the rows of the one session its path names (addressesOneSession) whose rule is
 // neither callerOwnSession, which holds that session to the one the credential proved, nor
-// callerPerson or callerPersonApprove, the person's own writes into another session. register
-// refuses to mount a table this names anything for, so a route or a socket added later is
-// mounted only once its declaration says who may call it.
+// callerPerson or callerPersonApprove, the person's own writes into another session. It also
+// names a rule whose gate reads a path value the route's pattern does not hold (a Legion daemon's
+// rule, which reads the issue's {key}, and the follower rule, which reads {session_id}), and a
+// route that admits no credential and still states an authority rule, which reads the caller the
+// gate admitted where no gate runs. register refuses to mount a table this names anything for, so
+// a route or a socket added later is mounted only once its declaration says who may call it.
 func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 	var refused []string
 	refuse := func(name string, rule callerRule, row bool) {
@@ -231,6 +235,14 @@ func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 				refused = append(refused, name+": writes into the session its path names, and its caller rule is "+
 					route.Caller.Kind.String()+", which holds no session: state callerOwnSession, or callerPerson for a person's write into another session")
 			}
+		}
+		switch kind := route.Caller.Kind; {
+		case (kind == callerLegionDaemon || kind == callerRoleHolderDaemon) && !strings.Contains(route.Pattern, "{key}"):
+			refused = append(refused, name+": its caller rule is "+kind.String()+", which reads the issue's {key}, and its path names none")
+		case kind == callerFollower && !strings.Contains(route.Pattern, "{session_id}"):
+			refused = append(refused, name+": its caller rule is callerFollower, which reads {session_id}, and its path names none")
+		case kind == callerNone && len(route.Authorities) > 0:
+			refused = append(refused, name+": its caller rule is callerNone, which admits no credential, and it states an authority rule, which reads the caller")
 		}
 	}
 	for _, socket := range sockets {
@@ -321,7 +333,9 @@ func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.Hand
 	if rule.Kind == callerNone {
 		return next
 	}
-	scopes := rule.scopes()
+	// The closure keeps the few fields it reads, not the route: apiRoute is large, and a closure
+	// that held it would copy it to the heap for every route the table mounts.
+	scopes, method, pattern := rule.scopes(), route.Method, route.Pattern
 	sessionPath := ""
 	if rule.Kind == callerOwnSession && addressesOneSession(route) {
 		sessionPath = route.SessionPath
@@ -347,7 +361,7 @@ func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.Hand
 				}
 			}
 		case callerOwnSession:
-			if sessionPath != "" && s.refusesSessionOtherThanProved(w, r, route, r.PathValue(sessionPath)) {
+			if sessionPath != "" && s.refusesSessionOtherThanProved(w, r, method, pattern, r.PathValue(sessionPath)) {
 				return
 			}
 		case callerLegionDaemon, callerRoleHolderDaemon:
@@ -421,10 +435,12 @@ func (s *server) admittedCaller(w http.ResponseWriter, r *http.Request) (actor m
 //     no JSON, is left to the handler: the upload's reader reads the actor of a form from its part,
 //     and the handler refuses the same mismatch as it builds the actor (requireActor).
 func (s *server) gateCallerRuleLate(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	// The closures keep the body bound alone, not the route (gateCallerRule says why).
+	limit := route.BodyLimit
 	switch rule := route.Caller; {
 	case rule.Kind == callerLegionDaemon, rule.Kind == callerRoleHolderDaemon:
 		return func(w http.ResponseWriter, r *http.Request) {
-			supplied, ok := s.bodyActor(w, r, route)
+			supplied, ok := s.bodyActor(w, r, limit)
 			if !ok {
 				return
 			}
@@ -465,7 +481,7 @@ func (s *server) gateCallerRuleLate(route apiRoute, next http.HandlerFunc) http.
 				next(w, r)
 				return
 			}
-			supplied, ok := s.bodyActor(w, r, route)
+			supplied, ok := s.bodyActor(w, r, limit)
 			if !ok {
 				return
 			}
@@ -490,7 +506,7 @@ func (s *server) gateCallerRuleLate(route apiRoute, next http.HandlerFunc) http.
 				next(w, r)
 				return
 			}
-			supplied, ok := s.bodyActor(w, r, route)
+			supplied, ok := s.bodyActor(w, r, limit)
 			if !ok {
 				return
 			}
@@ -507,12 +523,12 @@ func (s *server) gateCallerRuleLate(route apiRoute, next http.HandlerFunc) http.
 // bodyActor is the writer a JSON body names in its actor member, nil where it names none, for the
 // late part of a caller rule (gateCallerRuleLate). On a route the decoder reads it is read from
 // the body's bytes the decoder kept (v2Request.raw), which it has decoded already. On every other
-// route the body is read here whole, within the route's body bound (readBounded), its actor is
+// route the body is read here whole, within the route's body bound limit (readBounded), its actor is
 // decoded as decodeJSON decodes a body (readJSONBody), and the bytes are put back as r.Body for the
 // handler, which decodes the whole body itself, as readV2Body puts them back for the keyed layer:
 // a body this cannot read is answered as decodeJSON answers it, 415 for one that is no JSON, 400
 // INVALID_JSON, and the route's 413 among them. ok is false once it has written that answer.
-func (s *server) bodyActor(w http.ResponseWriter, r *http.Request, route apiRoute) (supplied *model.Actor, ok bool) {
+func (s *server) bodyActor(w http.ResponseWriter, r *http.Request, limit routeBodyLimit) (supplied *model.Actor, ok bool) {
 	var body struct {
 		Actor *model.Actor `json:"actor"`
 	}
@@ -529,13 +545,13 @@ func (s *server) bodyActor(w http.ResponseWriter, r *http.Request, route apiRout
 		s.writeHandlerError(w, r, refusal)
 		return nil, false
 	}
-	data, err := readBounded(r, route.BodyLimit)
+	data, err := readBounded(r, limit)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(data))
-	if _, err := readJSONBody(r, &body, route.BodyLimit.Bytes, route.BodyLimit.TooLarge); err != nil {
+	if _, err := readJSONBody(r, &body, limit.Bytes, limit.TooLarge); err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
@@ -610,14 +626,16 @@ func (s *server) socketGate(pattern string, next http.HandlerFunc) http.HandlerF
 // whose lapsed confirmation the sign-in issuer could not renew (identity.WriteError), and a plain
 // 401 for every other, a bearer token among them, since the document service reads no bearer.
 // The chain has no decideBrokerToken, so the gate reads no token: a DPoP proof the request
-// carries is never spent here.
+// carries is never spent here. The login it admitted rides the request (docs.WithAdmittedLogin),
+// so the document service takes it rather than reading the sign-in a second time.
 func (s *server) gateBrowserCaller(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.deps.Identity == nil {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		if _, err := s.deps.Identity.Login(r); err != nil {
+		login, err := s.deps.Identity.Login(r)
+		if err != nil {
 			if errors.Is(err, identity.ErrSignInUnavailable) {
 				identity.WriteError(w, err)
 				return
@@ -625,6 +643,6 @@ func (s *server) gateBrowserCaller(next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		next(w, r)
+		next(w, r.WithContext(docs.WithAdmittedLogin(r.Context(), login)))
 	}
 }

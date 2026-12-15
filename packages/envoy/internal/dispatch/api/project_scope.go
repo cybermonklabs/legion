@@ -461,10 +461,12 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				covers, route.Method, route.Pattern))
 		}
 	default:
-		// A write that belongs to the calling session (scopeSession, held to its own session by
-		// the caller gate of its rule, callerOwnSession), the issue create and the going request,
-		// whose project each handler reads from the body (scopeProjectInBody), and a row that
-		// writes nothing at all (scopeNoWrite).
+		// A write that belongs to the calling session (scopeSession: the caller gate holds the
+		// session its path names to the one the credential proved where its rule is
+		// callerOwnSession, and a callerPerson or callerPersonApprove row writes into another
+		// session by design), the issue create and the going request, whose project each handler
+		// reads from the body (scopeProjectInBody), and a row that writes nothing at all
+		// (scopeNoWrite).
 		return handler
 	}
 }
@@ -507,14 +509,14 @@ func outsideProjectScopeError(covers string) *apiError {
 // only ever address the session it was issued for, which is nobody's conversation but its own.
 // register refuses a row whose path names a session and whose rule is neither of those nor
 // callerOwnSession (callerRuleRefusals), so no such row is left to no session check.
-func (s *server) refusesSessionOtherThanProved(w http.ResponseWriter, r *http.Request, route apiRoute, addressed string) bool {
+func (s *server) refusesSessionOtherThanProved(w http.ResponseWriter, r *http.Request, method, pattern, addressed string) bool {
 	proved, provedOne := s.callerSession(r)
 	if !provedOne || addressed == proved {
 		return false
 	}
 	writeError(w, r, apicode.SessionScope, fmt.Sprintf(
 		"this request's credential acts for a session of its own. %s %s writes into session %s. GET /api/v1/whoami names the credential's session",
-		route.Method, route.Pattern, addressed))
+		method, pattern, addressed))
 	return true
 }
 

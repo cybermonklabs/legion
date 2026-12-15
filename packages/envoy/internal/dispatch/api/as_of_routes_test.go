@@ -115,8 +115,10 @@ func asOfNotServedMessage(name string) string {
 }
 
 // asOfProbe is the request the walks below send route: the probe path (readOnlyProbePath) with
-// query, the probe body (routeProbeBody), a valid Idempotency-Key and the person alice by the
-// test identity's header, whose credential holds every scope a row asks for.
+// query, the probe body (routeProbeBody), a valid Idempotency-Key and a caller the row's own
+// caller rule admits (asTheRuleAdmits): the person alice by the test identity's header, whose
+// credential holds every scope a row asks for, or the shared agent token on a row whose rule
+// refuses a person, so the probe reaches the as_of gate behind the caller gate.
 func asOfProbe(route apiRoute, query string) *http.Request {
 	target := readOnlyProbePath(route.Pattern)
 	if query != "" {
@@ -124,7 +126,7 @@ func asOfProbe(route apiRoute, query string) *http.Request {
 	}
 	request := httptest.NewRequest(route.Method, target, strings.NewReader(routeProbeBody(route)))
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set(asTheRuleAdmits(route))
 	request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
 	return request
 }

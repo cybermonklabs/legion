@@ -1205,7 +1205,7 @@ func TestTheSplitterReadsTheApproveList(t *testing.T) {
 }
 
 // The old row's auth column and its routeScopes entry are written as one field, the route's caller
-// rule (Caller), as main's routes were converted, and neither field it replaced is: routeDecl holds
+// rule (Caller), and neither of the two as a field of its own: routeDecl holds
 // no Auth and no OAuthScopes, so a file that names either does not compile, and nor does one that
 // imports a package it names nothing of, which a route whose scopes alone named model would. Each
 // route of the frozen table is held to that; the count of each rule to the table's rows of it, one
@@ -1248,7 +1248,7 @@ func TestTheSplitterWritesTheCallerRuleOfEachRow(t *testing.T) {
 					}
 					switch key := text(pair.Key); key {
 					case "Auth", "OAuthScopes":
-						t.Errorf("%s states %s, which routeDecl no longer holds:\n%s", name, key, content)
+						t.Errorf("%s states %s, which routeDecl does not hold:\n%s", name, key, content)
 					case "Caller":
 						caller = text(pair.Value)
 					}

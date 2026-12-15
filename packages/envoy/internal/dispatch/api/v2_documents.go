@@ -975,7 +975,8 @@ func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 // document read first (removedDocument), held to be of a project the caller sees unless the caller
 // removes as a person, then the writer subscriptionRemover resolves from the body the decoder read,
 // a body the request may leave out, then the refusal of an artifact that is no project document.
-// Each of the three reads the caller the route's caller gate admitted (admittedCaller).
+// removedDocument and subscriptionRemover read the caller the route's caller gate admitted
+// (admittedCaller); the project-document check reads the artifact alone (requireProjectDocument).
 func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {
 	artifact, ok := s.removedDocument(w, r)
 	if !ok {

@@ -1194,8 +1194,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 // real one meets, and a test that walks the table with each row's handler replaced
 // (read_only_token_test.go) build the same chain. A layer whose closure holds its apiRoute
 // parameter moves that kilobyte to the heap on every call, a call that answers the handler
-// unwrapped included, so refuseLimitedToken, which wraps every route, and the state gates and the
-// session check, which wrap few, hold the facts their closures read instead.
+// unwrapped included, so refuseLimitedToken and the two parts of the caller gate (gateCallerRule,
+// gateCallerRuleLate), which wrap every route, and the state gates, which wrap few, hold the facts
+// their closures read instead.
 func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// The route itself rides the request too, for the code behind the layers
 	// that reads a fact of it.
@@ -1247,9 +1248,10 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// (approve_policy.go).
 		handler = s.gateApproveOnlyStates(route, handler)
 		handler = s.gateCredentialCreationStates(route, handler)
-		// After the project, session and login checks and before the state check, the authority
-		// gate and the keyed layer: a JSON body is read once, bounded by the route's BodyLimit,
-		// decoded, and put back as the bytes the keyed layer fingerprints (decode_v2.go).
+		// After the caller gate and the login and project checks, and before the state checks, the
+		// authority gate, the late part of the caller rule and the keyed layer: a JSON body is read
+		// once, bounded by the route's BodyLimit, decoded, and put back as the bytes the keyed layer
+		// fingerprints (decode_v2.go).
 		handler = s.readV2Body(decoder, handler)
 	}
 	if route.Method != http.MethodGet {
@@ -1297,9 +1299,11 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// which it reaches, so it claims no key (asOfGate).
 	handler = s.asOfGate(route, handler)
 	// The early part of the route's caller rule (gateCallerRule, route_callers.go): outside every
-	// layer that reads the request's query, body or path ids, so a caller the rule does not admit
+	// layer that reads the request's query, body or path ids, so a caller this part does not admit
 	// is refused whatever else its request holds, and its refusal claims no idempotency key, so the
-	// person who ticks a scope back is not answered the stored refusal under the same key. It is
+	// person who ticks a scope back is not answered the stored refusal under the same key. The
+	// rules whose refusal waits for the body or for the project check answer in the late part,
+	// once the body is read and the project check has answered (gateCallerRuleLate, above). It is
 	// inside the limited-token gate, which answers a limited credential first, and inside the
 	// drain, so a client that asked to be told to continue is handled as it is for every other
 	// early answer. It carries the caller it admits to every layer behind it (admittedCaller).
@@ -1311,8 +1315,8 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// anything the row does: before the row's caller rule, which would name a scope to ask for
 	// where no scope makes the row its to call, or which an approve-only token would pass with its
 	// person's scopes person and approve; before the sign-in check, which would tell it to sign a
-	// person in; and before a Dispatch-Login check, an id prefix's lookup, the project and session
-	// checks and the Idempotency-Key, none of which it reaches, so it claims no key. It is inside
+	// person in; and before a Dispatch-Login check, an id prefix's lookup, the project check and
+	// the Idempotency-Key, none of which it reaches, so it claims no key. It is inside
 	// the drain, as the caller gate is, so a client that asked to be told to continue is handled as
 	// for every other early answer.
 	handler = s.refuseLimitedToken(route, handler)
@@ -2248,10 +2252,11 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 // asOfGate is the one place a request's as_of query parameter is read: register wraps every row
 // of the table in it, with the mounted route, whose "<method> <pattern>" names it and whose read
 // class (routeRow.Read) holds its as_of kind, the zero kind on every row that is not a GET row.
-// It runs just inside the limited-token gate (refuseLimitedToken), which has resolved the caller
-// (resolvedCallerKey) and refused a read-only token outside the read class except on
-// caller-introspection routes. It runs outside the row's scopes, the prefix layer, the
-// stored-text check and the keyed layer.
+// It runs just inside the route's caller gate (gateCallerRule), which has resolved the caller and
+// carries it (resolvedCallerKey) on every row whose caller rule is not callerNone, and inside the
+// limited-token gate (refuseLimitedToken) outside that, which has refused a read-only token outside
+// the read class except on caller-introspection routes. It runs outside the decoder's read of the
+// query, the stored-text check, the prefix layer, the write checks and the keyed layer.
 //
 // A caller whose credential carries a cut (model.Credential.Cut) reads at that cut, whatever
 // as_of it sends, so the layer reads no as_of for it: on a row that answers as_of it runs next
@@ -2288,12 +2293,14 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 //     next does not run. Any other cut goes on the context (asof.WithCut), and next runs under it
 //     (serveAtCut): the store binds every statement that next sends under that context to the
 //     cut, and refuses every write (store.Pool, asof.Bind), and every answer next writes names the
-//     cut and the members it leaves out (pastAnswer). So the layer first resolves the caller, with
-//     no cut on the context, where nothing has resolved it yet: a resolution can write the
-//     caller's own bookkeeping (the people row a sign-in records, a membership's confirmation),
-//     which is no write of the read. It carries the result on the context, its refusal included
-//     (resolvedCallerKey), as resolvePersonalToken does, and every layer behind it and the
-//     handler read that result (optionalActor).
+//     cut and the members it leaves out (pastAnswer). So the caller is resolved before next runs,
+//     with no cut on the context: a resolution can write the caller's own bookkeeping (the people
+//     row a sign-in records, a membership's confirmation), which is no write of the read. The
+//     caller gate has resolved it on every row whose rule is not callerNone. Where nothing outside
+//     the layer has resolved it, as on a callerNone row, which mounts no caller gate, the layer
+//     resolves it here and carries the result on the context, its refusal included
+//     (resolvedCallerKey), as resolvePersonalToken does, and every layer behind it and the handler
+//     read that result (optionalActor).
 func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	answers := route.Read.AsOf == asOfAnswers
@@ -2539,9 +2546,10 @@ func warnLoneCRActSession(r *http.Request, actor model.Actor, supplied *model.Ac
 // rewording any ask (asks.go) and reading any direct conversation (messages.go). None of them
 // can read it off the actor they hold: a bearer's recorded actor is the session it acts for,
 // and actorFrom drops the credential from what it hands back (model.Actor.Recorded). A caller
-// that does not resolve at all holds nothing. It reads the caller optionalActor resolves, which is
-// the one the caller gate admitted behind it, and resolves the credential in the layers outside it
-// that ask (isIssueDaemon, which decideBrokerToken asks).
+// that does not resolve at all holds nothing. It reads the caller through optionalActor, which
+// answers the caller the route's caller gate carries (resolvedCallerKey) to every layer and
+// handler behind the gate, the late part of the gate among them, where isIssueDaemon asks it
+// (gateCallerRuleLate).
 func (s *server) callerHoldsScope(r *http.Request, scope string) bool {
 	actor, _, err := s.optionalActor(r)
 	return err == nil && actor.Credential.Holds(scope)

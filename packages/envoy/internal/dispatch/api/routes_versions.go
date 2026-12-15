@@ -454,9 +454,11 @@ type routeRow struct {
 	// ProjectOf is the object of the path whose project a scopeProject write belongs to, which
 	// every scopeProject row names (undecidableWrites).
 	ProjectOf projectPath
-	// SessionPath is the path value that names the one session a scopeSession write belongs to
-	// (`session_id`), which the caller gate of a callerOwnSession rule holds a credential that
-	// proved a session to (gateCallerRule); empty where the path names none.
+	// SessionPath is the path value that names a session (`session_id`): set on every /api/v1
+	// route whose pattern holds {session_id} (v1Route) and on each /api/v2 row that states it, and
+	// empty where the path names none. On a scopeSession write (addressesOneSession) it names the
+	// session the write belongs to, which the caller gate of a callerOwnSession rule holds to the
+	// session the credential proved (gateCallerRule).
 	SessionPath string
 	// IDs is what the path's {id} and {block_id} name, which the prefix layer resolves
 	// (resolveIDPrefixes); every route whose pattern carries one names it, and nil means none.

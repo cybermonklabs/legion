@@ -93,35 +93,52 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		{"a follower's rule with no refusal", "PUT /api/v1/asks/{id}/followers/{session_id}", func(route *routeDecl) { route.Caller.Refusal = apicode.Code{} }},
 		{"a row whose rule is callerBrowser", "GET /api/v1/whoami", func(route *routeDecl) { route.Caller = callerRule{Kind: callerBrowser} }},
 		{"a write into the path's session that holds no session", "POST /api/v1/agents/{session_id}/artifacts", func(route *routeDecl) { route.Caller = callerRule{Kind: callerSignedIn} }},
+		{"a Legion daemon's rule on a path that names no issue", "GET /api/v1/limits", func(route *routeDecl) {
+			route.Caller = callerRule{Kind: callerLegionDaemon, Refusal: apicode.StepWriter, Record: "a step record"}
+		}},
+		{"a follower's rule on a path that names no session", "GET /api/v1/limits", func(route *routeDecl) {
+			route.Caller = callerRule{Kind: callerFollower, Refusal: apicode.FollowerForbidden}
+		}},
 	}
 	for _, plant := range plants {
 		t.Run(plant.why, func(t *testing.T) {
 			refused(t, plantedRefusal(t, routeChange{plant.route, plant.change}), plant.route)
 		})
 	}
-	t.Run("a row file's row with no rule", func(t *testing.T) {
-		const row = "POST /search-records/{id}/opened-hits"
-		planted := slices.Clone(rowRegistry)
-		index := slices.IndexFunc(planted, func(build func(*server) routeRow) bool {
-			built := build(&server{})
-			return built.Method+" "+built.Pattern == row
+	rowPlants := []struct {
+		why, row string
+		versions []string
+		change   func(*routeRow)
+	}{
+		{"a row file's row with no rule", "POST /search-records/{id}/opened-hits", []string{"/api/v1", "/api/v2"}, func(row *routeRow) { row.Caller = callerRule{} }},
+		{"a row that admits no credential and states an authority rule", "PATCH /projects/{key}", []string{"/api/v2"}, func(row *routeRow) { row.Caller = callerRule{Kind: callerNone} }},
+	}
+	for _, plant := range rowPlants {
+		t.Run(plant.why, func(t *testing.T) {
+			planted := slices.Clone(rowRegistry)
+			index := slices.IndexFunc(planted, func(build func(*server) routeRow) bool {
+				built := build(&server{})
+				return built.Method+" "+built.Pattern == plant.row
+			})
+			if index < 0 {
+				t.Fatalf("no row file declares %s", plant.row)
+			}
+			build := planted[index]
+			planted[index] = func(s *server) routeRow {
+				built := build(s)
+				plant.change(&built)
+				return built
+			}
+			kept := rowRegistry
+			rowRegistry = planted
+			t.Cleanup(func() { rowRegistry = kept })
+			refusal := registerRefusal(t)
+			method, pattern, _ := strings.Cut(plant.row, " ")
+			for _, version := range plant.versions {
+				refused(t, refusal, method+" "+version+pattern)
+			}
 		})
-		if index < 0 {
-			t.Fatalf("no row file declares %s", row)
-		}
-		build := planted[index]
-		planted[index] = func(s *server) routeRow {
-			built := build(s)
-			built.Caller = callerRule{}
-			return built
-		}
-		kept := rowRegistry
-		rowRegistry = planted
-		t.Cleanup(func() { rowRegistry = kept })
-		refusal := registerRefusal(t)
-		refused(t, refusal, "POST /api/v1/search-records/{id}/opened-hits")
-		refused(t, refusal, "POST /api/v2/search-records/{id}/opened-hits")
-	})
+	}
 }
 
 // callerCase is one request a caller gate judges: the caller the gate reads (on the request's

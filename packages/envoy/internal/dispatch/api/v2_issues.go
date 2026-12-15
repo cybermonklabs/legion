@@ -131,8 +131,10 @@ var (
 	stepWriterRefusal         = apicode.Refusal{Condition: apicode.StepWriterNotTheDaemon, Code: apicode.StepWriter}
 )
 
-// stepWriteRefusals are the refusals of the step write routes
-// (their caller rule's late gate, gateCallerRuleLate, then recordWriter and writeIssueStep).
+// stepWriteRefusals are the refusals of the step write routes: the decoder's of a query key the
+// route does not declare, the late part of their caller rule's of a writer that is not the issue's
+// daemon (stepWriterRefusal, gateCallerRuleLate), and the handler's of the issue, the record and
+// the body (writeIssueStep and the route's handler before it).
 func stepWriteRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
@@ -1156,9 +1158,9 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 // removal DELETE /api/v1/issues/{key}/subscribers/{session_id} makes (unsubscribeSession), the
 // issue held first to exist for a caller that removes as a person (subscriberIssueProject), and
 // to exist and be of a project the caller sees for every other caller (requireSeenIssue), by the
-// writer subscriptionRemover resolves from the body the decoder read, a
-// body the request may leave out. Each step reads the caller the route's caller gate admitted
-// (admittedCaller).
+// writer subscriptionRemover resolves from the body the decoder read, a body the request may leave
+// out. removesAsPerson, requireSeenIssue and subscriptionRemover read the caller the route's
+// caller gate admitted (admittedCaller); subscriberIssueProject reads the issue alone.
 func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	person, ok := s.removesAsPerson(w, r)

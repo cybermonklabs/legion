@@ -212,12 +212,12 @@ func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkTok
 	return tokens
 }
 
-// readOnlyAnswer is the refusal the gate, or the row's own scopes, answer token on route, and
-// empty where the row's handler runs. Caller-introspection routes skip the read-class and cut
-// refusals. Elsewhere, every row that is not a read, every write among them, answers
-// READ_ONLY_TOKEN. For a token with a cut, a read other than GET /api/v1/whoami, GET /api/v2/me
-// or a route of kind answers returns AS_OF_TOKEN_NOT_SERVED. A read whose scopes the token's
-// credential does not hold returns OAUTH_SCOPE_REQUIRED. This includes the scopes of each
+// readOnlyAnswer is the refusal the gate, or the scopes the row's caller rule implies, answer
+// token on route, and empty where the row's handler runs. Caller-introspection routes skip the
+// read-class and cut refusals. Elsewhere, every row that is not a read, every write among them,
+// answers READ_ONLY_TOKEN. For a token with a cut, a read other than GET /api/v1/whoami,
+// GET /api/v2/me or a route of kind answers returns AS_OF_TOKEN_NOT_SERVED. A read whose scopes
+// the token's credential does not hold returns OAUTH_SCOPE_REQUIRED. This includes the scopes of each
 // authority rule that holds, as gateV2Authorities holds it (holdsFor), for the probe
 // as the decoder reads it, which names no query key and no body member a read takes, so a rule
 // that holds for a key's absence (a list form that names no slug) holds for it. The class and the
@@ -322,8 +322,8 @@ func (tally *readOnlyTally) count(want string) {
 // body and a valid Idempotency-Key under every kind of read-only token (readOnlyWalkTokens).
 // Caller-introspection routes skip the read-class and cut refusals. Elsewhere, a non-read
 // answers 403 READ_ONLY_TOKEN without a challenge and never runs its handler. A read runs its
-// handler once for a token without a cut, unless the row's own scopes refuse it first
-// (OAUTH_SCOPE_REQUIRED, which the gate never answers). With a cut, GET /api/v1/whoami,
+// handler once for a token without a cut, unless the scopes its caller rule implies refuse it first
+// (OAUTH_SCOPE_REQUIRED, which the read-only gate never answers). With a cut, GET /api/v1/whoami,
 // GET /api/v2/me and rows of kind answers do so; other reads answer 403 AS_OF_TOKEN_NOT_SERVED
 // naming the cut and run nothing. The walk replaces the socket in GET /ws/live's
 // own chain (liveSocketHandler); it answers the cut token 403 AS_OF_TOKEN_NOT_SERVED and

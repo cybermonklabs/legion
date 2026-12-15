@@ -47,8 +47,10 @@ func writeRequest(t *testing.T, thing string, body []byte, login, key string, un
 }
 
 // lookupRig is one write route behind the caller gate and the keyed layer, served by an identity
-// whose next lookups fail while told to (flakyIdentity). Its handler resolves its caller again and
-// stores only once it has one: the handler the census's first path ran with no key.
+// whose next lookups fail while told to (flakyIdentity). Its handler stores only once
+// optionalActor answers it a caller, which behind the gate is the caller the gate carries
+// (resolvedCallerKey): it stands for the handler of the census's first path, which ran with no
+// key and resolved its caller itself.
 type lookupRig struct {
 	*keyedRig
 	flaky  *flakyIdentity

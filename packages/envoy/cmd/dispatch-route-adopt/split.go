@@ -738,7 +738,7 @@ func renderRoute(route *oldRoute, imports map[string]string) ([]byte, error) {
 	}
 	field(nil, "Method", route.methodExpr)
 	field(nil, "Pattern", route.patternExpr)
-	// The scopes' comments say what the route's callers need, which its caller rule states now.
+	// The scopes' comments say what the route's callers need, which its caller rule states.
 	field(route.scopes.comments, "Caller", "callerRule{Kind: "+caller+"}")
 	field(nil, "Description", route.descriptionExpr)
 	field(nil, "Handler", "(*server)."+route.handler)
@@ -786,14 +786,13 @@ func renderRoute(route *oldRoute, imports map[string]string) ([]byte, error) {
 }
 
 // callerKind is the kind of caller rule (callerRule, route_callers.go) an old row states, read from
-// its auth column and its routeScopes entry as main's routes were converted: authPublic is
-// callerNone, authBearer callerBearer, and authAny callerSignedIn with no scopes, callerPerson
-// with person and callerPersonApprove with person and approve. A row it cannot map so is refused:
-// a public or bearer row with scopes, an approve scope without person, or a scope or an auth this
-// reader does not know.
+// its auth column and its routeScopes entry: authPublic is callerNone, authBearer callerBearer, and
+// authAny callerSignedIn with no scopes, callerPerson with person and callerPersonApprove with
+// person and approve. A row it cannot map so is refused: a public or bearer row with scopes, an
+// approve scope without person, or a scope or an auth this reader does not know.
 //
-// A callerBearer rule is written with no Refusal: the code such a route gives a caller it refuses
-// was its handler's to know, and register refuses to start, naming the route, until it states one.
+// A callerBearer rule is written with no Refusal: the old row states no code for a caller such a
+// route refuses, and register refuses to start, naming the route, until it states one.
 func callerKind(route *oldRoute) (string, error) {
 	person, approve := false, false
 	if route.scopes.value != "" {

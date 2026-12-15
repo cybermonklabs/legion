@@ -21,14 +21,14 @@ import (
 // routesFixture is the route index the old layout committed, which the new one does not.
 const routesFixture = "testdata/routes.txt"
 
-// oldNames are the declarations the new layout removed: a line of package api that still names
-// one was written against the old layout. routeRow is not among them: since /api/v2 began it is
+// oldNames are the declarations the old layout holds and the new one does not: a line of package
+// api that still names one was written against the old layout. routeRow is not among them: it is
 // the type of a row both versions or /api/v2 alone serve (routes_versions.go), so a line naming it
-// says nothing of the layout, and a fixture that still builds the old row no longer
-// compiles. routeAuth and its three values, and the scope gate gateRouteScopes, went when each
-// route came to declare its caller rule (callerRule, route_callers.go), so a line naming one of
-// them was written before that too.
-var oldNames = regexp.MustCompile(`\b(writeClasses|idRoutes|routeScopes|readScopeRoutes|approveScopeRoutes|readClasses|routeShapes|withIDRoute|scopedRoutesNotMounted|shapedRoutesNotMounted|readRoutesNotMountedAsGET|routesNotMounted|routeIndexGolden|routeAuth|authPublic|authAny|authBearer|gateRouteScopes)\b`)
+// says nothing of the layout, and a fixture that builds the old row with it does not compile.
+// routeAuth and its three values, the scope gate gateRouteScopes and routeDecl's field OAuthScopes
+// are among them: each route of the new layout declares its caller rule (callerRule,
+// route_callers.go) in their place.
+var oldNames = regexp.MustCompile(`\b(writeClasses|idRoutes|routeScopes|readScopeRoutes|approveScopeRoutes|readClasses|routeShapes|withIDRoute|scopedRoutesNotMounted|shapedRoutesNotMounted|readRoutesNotMountedAsGET|routesNotMounted|routeIndexGolden|routeAuth|authPublic|authAny|authBearer|gateRouteScopes|OAuthScopes)\b`)
 
 // adoptReport is what one run did and what it leaves for the person.
 type adoptReport struct {

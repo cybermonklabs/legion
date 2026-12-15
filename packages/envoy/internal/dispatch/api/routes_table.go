@@ -176,10 +176,11 @@ func undecidedIDRoutes(routes []apiRoute) []string {
 	return slices.Compact(undecided)
 }
 
-// routeScopeSet is the OAuth scopes one route needs of the credential that calls it, every one
-// of which that credential must hold (gateCallerRule): the set its caller rule implies
-// (callerRule.scopes), or the set an authority rule needs (authorityRule.Scopes). An empty set is
-// a route any authenticated caller may reach.
+// routeScopeSet is a set of OAuth scopes the credential that calls a route must hold every one of:
+// the set the route's caller rule implies (callerRule.scopes), which the caller gate holds every
+// request to (gateCallerRule), or the set an authority rule needs for one value of a request
+// (authorityRule.Scopes), which the authority gate holds (gateV2Authorities). An empty set needs no
+// scope.
 type routeScopeSet []string
 
 // v2PersonScope and v2SettlesScope are the OAuth scope sets the caller rules callerPerson and

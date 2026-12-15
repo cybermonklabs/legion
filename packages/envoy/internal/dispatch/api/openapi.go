@@ -948,8 +948,8 @@ var callerCodes = []apicode.Code{
 //     that carries a cut: AS_OF_TOKEN_NOT_SERVED; a route without the mark that does not state
 //     ResultsScope: RESULTS_ONLY_TOKEN; a route without the mark that the approve list does not
 //     name whole: APPROVE_ONLY_TOKEN;
-//   - a route that is not public, and one whose scope gate or authority gate resolves the caller:
-//     every code that resolution answers (callerCodes);
+//   - a route whose caller rule is not callerNone, whose caller gate resolves the caller, and one
+//     whose authority gate resolves it: every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
 //   - a route that resolves an id written short: the prefix layer's ID_AMBIGUOUS and its 404s;
 //   - a write: the login check's LOGIN_CHANGED and the sign-in check's SIGN_IN_REQUIRED, the
@@ -957,8 +957,9 @@ var callerCodes = []apicode.Code{
 //     body declares its own 404 for a project out of reach instead) or PROJECT_SCOPE_DEPLOYMENT
 //     by the row's class, and the drain's 413 for a body past the route's bound, a write that
 //     reads no body among them;
-//   - a write into one session's rows, by its path or by its body: the session check's
-//     SESSION_SCOPE;
+//   - a write into one session's rows, by its path (addressesOneSession) or by its body
+//     (addressesSessions): SESSION_SCOPE, the caller gate's for the session the path of a
+//     callerOwnSession row names and the authority gate's for a session the body names;
 //   - a route that reads a JSON body or an upload: the body decoder's;
 //   - an upload to an issue: the closed-issue check's ISSUE_CLOSED and ISSUE_NOT_FOUND;
 //   - a keyed write: the keyed layer's;

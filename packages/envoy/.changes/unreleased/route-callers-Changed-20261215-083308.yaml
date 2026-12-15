@@ -7,10 +7,12 @@ body: |-
   ask's or a comment thread's follower. The server refuses to start with a route or socket that
   declares no rule. The handlers no longer check the caller themselves, so a new route cannot
   forget the check. The route indexes and the OpenAPI documents give each route the same `auth`
-  and `scopes` as before. On the bearer routes (a message's delivery accept and replies, a
-  comment's reply, a handoff), a request that presents no credential is refused 401 by the
-  router where the handler answered 403 `ACCEPT_FORBIDDEN`, `REPLY_FORBIDDEN` or
-  `HANDOFF_FORBIDDEN`; a person at a browser still gets that 403.
+  and `scopes` as before. On `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`,
+  `POST /api/v1/messages/{id}/reply` and `POST /api/v1/comments/{id}/reply`, a request sent with
+  no Idempotency-Key whose caller does not resolve is refused 401 by the router (503
+  `SIGNIN_UNAVAILABLE` for a sign-in that could not be renewed) where the handler answered 403
+  `ACCEPT_FORBIDDEN` or `REPLY_FORBIDDEN`; a person at a browser whose sign-in resolves still gets
+  that 403 with the same message.
 time: 2026-12-15T08:33:08Z
 custom:
   Issue: route-callers
