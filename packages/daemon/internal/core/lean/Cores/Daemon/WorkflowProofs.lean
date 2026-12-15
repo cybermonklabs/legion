@@ -174,14 +174,19 @@ theorem core_open {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effe
   rw [ho]
   exact expects_shape hexp
 
+theorem core_close_valid {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effect}
+    (hf : f ∈ (Workflow.step si ev).2) (hk : f.kind = Workflow.EffectClose) :
+    validOutcome f.close.kind f.close.outcome = true := by
+  obtain ⟨o, _, hc, hout⟩ := Workflow.close_only_at_outcome si ev f hf hk
+  have hkind : f.close.kind = Workflow.ObligationStep := by rw [hc]
+  rcases hout with ⟨ho, _⟩ | ⟨ho, _⟩ <;>
+    simp [hkind, ho, validOutcome, Workflow.ObligationStep, Delivered, Advanced]
+
 /-- Each Moot the workflow core emits names a withdrawing event. -/
 theorem core_moot {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effect}
     (hf : f ∈ (Workflow.step si ev).2) (hk : f.kind = Workflow.EffectMoot) :
     withdrawing f.moot.by_ = true := by
-  obtain ⟨-, hm⟩ := Workflow.moot_only_at_withdrawal si ev f hf hk
-  unfold Workflow.MootOK at hm
-  obtain ⟨o, -, -, h⟩ := hm
-  rcases h with ⟨hb, -⟩ | ⟨hb, -⟩ <;> rw [hb] <;> decide
+  rcases Workflow.workflow_moot_reason si ev f hf hk with hb | hb <;> rw [hb] <;> decide
 
 theorem work_deliver (l : Limits) : l.work DeliverBound = (l.workDeliver, true) := by
   simp [Limits.work, DeliverBound, StartBound]
@@ -459,7 +464,8 @@ theorem workPoint_eq (l : Limits) (st : WorkflowRouting) (at_ : Time) (ref : ID)
   unfold workPoint
   dsimp only
   split
-  · rcases hc : cut ref.subject with ⟨issue, c⟩
+  · rcases hc : cut (if ref.kind = Workflow.ObligationNotice then
+        (ref.subject.dropPrefix ("workflow:" : String)).toString else ref.subject) with ⟨issue, c⟩
     cases c
     · exact ⟨rfl, rfl⟩
     · obtain ⟨ht, he⟩ := core_workPoint l st issue at_ ref.kind ref.subject ref.episode
@@ -799,9 +805,7 @@ theorem workflow_no_notice_end (s : WorkflowState) (e : WorkflowEvent) (id : ID)
     have heq : f.close.kind = id.kind := congrArg ID.kind hid
     rw [hkind, hn] at heq
     exact absurd heq (by decide)
-  · obtain ⟨_, hm⟩ := Workflow.moot_only_at_withdrawal _ _ f hstep hk
-    obtain ⟨o, _, hm, _⟩ := hm
-    have hkind : f.moot.kind = Workflow.ObligationStep := by rw [hm]
+  · have hkind := Workflow.workflow_moot_kind _ _ f hstep hk
     have heq : f.moot.kind = id.kind := congrArg ID.kind hid
     rw [hkind, hn] at heq
     exact absurd heq (by decide)
@@ -811,19 +815,17 @@ theorem workflow_obligation_kept : WorkflowKept stepWorkflow := by
   refine ⟨?_, ?_⟩
   · rintro ⟨f, hf, hend⟩
     obtain ⟨hp, hstep⟩ := mem_coreAnswer hf
-    have hnot : id.kind ≠ noticeKind := by
-      intro hn
-      apply workflow_no_notice_end s e id
-        (by simpa [noticeKind, Workflow.ObligationNotice] using hn)
-      exact ⟨f, hf, hend⟩
     have hF := route_workflow l s e hp
     obtain ⟨ev, hc, hev⟩ : ∃ ev, c5Event e.workflow.«at» f = some ev ∧
-        ((ev.kind = "close" ∧ closeID ev.close = id ∧ id.kind ≠ noticeKind) ∨
+        ((ev.kind = "close" ∧ closeID ev.close = id ∧ validOutcome id.kind ev.close.outcome = true) ∨
           (ev.kind = "moot" ∧ mootID ev.moot = id ∧ withdrawing ev.moot.by_ = true)) := by
       rcases hend with ⟨hk, hid⟩ | ⟨hk, hid⟩
-      · exact ⟨closeEvent e.workflow.«at» f.close,
+      · have hv : validOutcome id.kind f.close.outcome = true := by
+          have hknd : f.close.kind = id.kind := congrArg ID.kind hid
+          simpa [hknd] using core_close_valid hstep hk
+        exact ⟨closeEvent e.workflow.«at» f.close,
           by simp [c5Event, hk, show Workflow.EffectClose ≠ Workflow.EffectOpen by decide],
-          Or.inl ⟨rfl, hid, hnot⟩⟩
+          Or.inl ⟨rfl, hid, hv⟩⟩
       · exact ⟨mootEvent e.workflow.«at» f.moot,
           by simp [c5Event, hk, show Workflow.EffectMoot ≠ Workflow.EffectOpen by decide,
             show Workflow.EffectMoot ≠ Workflow.EffectClose by decide],
@@ -1139,7 +1141,7 @@ theorem workflow_notice_kept_coverage :
     (find? noticeRef noticeTold.table.entries).map (·.ownerTold) = some true ∧
     find? noticeRef (stepWorkflow defaultLimits noticeTold noticeCarried).1.table.entries = none ∧
     (find? noticeRef (stepWorkflow defaultLimits noticeTold anotherNoticeCarried).1.table.entries).isSome = true := by
-  decide
+  decide +kernel
 
 /-- info: 'Daemon.workflow_notice_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms workflow_notice_kept

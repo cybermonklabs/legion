@@ -1603,6 +1603,17 @@ delivered event naming its effect, and `advanced` only on a taken report of that
 -/
 theorem close_only_at_outcome : CloseOnlyAtOutcome step := fun s e => (step_good s e).2.1
 
+theorem workflow_moot_kind (s : State) (e : Event) (f : Effect)
+    (hf : f ∈ (step s e).2) (hk : f.kind = EffectMoot) : f.moot.kind = ObligationStep := by
+  obtain ⟨_, _, hm, _⟩ := (step_good s e).2.2 f hf hk
+  rw [hm]
+
+theorem workflow_moot_reason (s : State) (e : Event) (f : Effect)
+    (hf : f ∈ (step s e).2) (hk : f.kind = EffectMoot) :
+    f.moot.by_ = Core.TaskStopped ∨ f.moot.by_ = Core.EntrySuperseded := by
+  obtain ⟨_, _, _, h⟩ := (step_good s e).2.2 f hf hk
+  exact h.imp And.left And.left
+
 /--
 C5 (c): a `Moot` comes only on a report or pull request event,
 and then only for a task owed before the step or in it, by `task stopped` where the step stops that
@@ -2000,6 +2011,10 @@ info: 'Workflow.merged_with_owed_refutes_old_moot_contract' depends on axioms: [
 #guard_msgs in #print axioms resend_opens_nothing_coverage
 /-- info: 'Workflow.close_only_at_outcome' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms close_only_at_outcome
+/-- info: 'Workflow.workflow_moot_kind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms workflow_moot_kind
+/-- info: 'Workflow.workflow_moot_reason' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms workflow_moot_reason
 /-- info: 'Workflow.moot_only_at_withdrawal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms moot_only_at_withdrawal
 /-- info: 'Workflow.work_point_closes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/

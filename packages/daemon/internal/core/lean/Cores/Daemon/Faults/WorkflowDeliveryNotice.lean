@@ -1,9 +1,9 @@
 import Cores.Daemon.WorkflowDeliveryProofs
 
 /-!
-Planted faults of the stop-notice route. Each ends a bound stop notice's obligation where
-`NoticeCarryRequired` forbids it, and each refutation states, at the same state and event, that the
-unchanged route keeps that obligation.
+Planted faults of the stop-notice route. Four end a bound stop notice's obligation where
+`NoticeCarryRequired` forbids it, and one keeps it where `NoticeCarrySufficient` ends it. Each
+refutation states, at the same state and event, what the unchanged route does instead.
 -/
 
 namespace Daemon.Faults.WorkflowDeliveryNotice
@@ -47,12 +47,23 @@ def onRawTableCarry (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliverySta
       { part := f.part, workflow := f, delivery := default })
   else stepWorkflowDelivery l dl s e
 
+/-- Passes no delivery `notice_carried` to the table. In an admitted delivery step only those
+carries change the route's workflow and bindings, and only they add effects of another part, so
+keeping the step's starting workflow and bindings and its delivery effects drops exactly them. -/
+def dropTableCarry (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : WorkflowDeliveryEvent) : WorkflowDeliveryState × List WorkflowDeliveryEffect :=
+  let r := stepWorkflowDelivery l dl s e
+  if e.part == partDelivery && allowsWorkflowDelivery s e.delivery then
+    ({ r.1 with workflow := s.workflow, notices := s.notices }, r.2.filter (·.part == partDelivery))
+  else r
+
 set_option maxRecDepth 100000 in
 set_option maxHeartbeats 0 in
 /-- The route refuses the runner's carry and keeps the obligation; the fault ends it with no
 delivery carry and keeps the binding. -/
 theorem raw_table_carry_witness :
     WellBound afterStop binding ∧
+    rawCarry.part ≠ partDelivery ∧
     held (runEvent afterStop rawCarry) = true ∧
     ((stepWorkflowDelivery defaultLimits Delivery.Witness.defaults afterStop rawCarry).2.any fun f =>
       f.part == partRoute && f.route.kind == refuseExternalNoticeCarried) = true ∧
@@ -65,10 +76,11 @@ theorem raw_table_carry_witness :
       fun f => f.part == partDelivery && f.delivery.kind == Delivery.EffectNoticeCarried) = false := by
   decide +kernel
 
-theorem raw_table_carry_refutes_contract : ¬ NoticeCarryRequired onRawTableCarry := by
-  intro h
-  obtain ⟨bound, -, -, removed, -, -⟩ := raw_table_carry_witness
-  exact (by decide : rawCarry.part ≠ partDelivery)
+theorem raw_table_carry_refutes_contract :
+    held (runEvent afterStop rawCarry) = true ∧ ¬ NoticeCarryRequired onRawTableCarry := by
+  obtain ⟨bound, outside, kept, -, removed, -, -⟩ := raw_table_carry_witness
+  refine ⟨kept, fun h => ?_⟩
+  exact outside
     (h defaultLimits Delivery.Witness.defaults afterStop rawCarry binding bound removed).1
 
 set_option maxRecDepth 100000 in
@@ -77,6 +89,7 @@ set_option maxHeartbeats 0 in
 obligation, the fault ends it. -/
 theorem publish_fault_case :
     WellBound afterFailedPublish binding ∧
+    retry.delivery.kind ≠ Delivery.EventNoticeShown ∧
     (retryResult.2.any fun f => f.part == partDelivery &&
       f.delivery.kind == Delivery.EffectPublish &&
       f.delivery.publish.notice == binding.notice) = true ∧
@@ -87,9 +100,9 @@ theorem publish_fault_case :
   decide +kernel
 
 theorem publish_fault_distinguished : held retryResult.1 = true ∧ ¬ NoticeCarryRequired onPublish := by
-  obtain ⟨bound, -, kept, removed⟩ := publish_fault_case
+  obtain ⟨bound, notShown, -, kept, removed⟩ := publish_fault_case
   refine ⟨kept, fun h => ?_⟩
-  exact (by decide : retry.delivery.kind ≠ Delivery.EventNoticeShown)
+  exact notShown
     (h defaultLimits Delivery.Witness.defaults afterFailedPublish retry binding bound removed).2.1
 
 set_option maxRecDepth 100000 in
@@ -131,29 +144,100 @@ theorem other_notice_fault_distinguished :
   exact other
     (h defaultLimits Delivery.Witness.defaults bothBound otherShown stopBinding bound removed).2.2.1
 
+def ownShown : WorkflowDeliveryEvent := shown binding.notice 1
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+/-- Delivery carries attempt 1 of the bound notice: the route ends the obligation, the fault keeps
+it. -/
+theorem dropped_carry_case :
+    binding.ref.kind = Workflow.ObligationNotice ∧
+    (find? binding.ref afterPublish.workflow.table.entries).isSome = true ∧
+    binding ∈ afterPublish.notices ∧
+    ownShown.part = partDelivery ∧
+    ownShown.delivery.kind = Delivery.EventNoticeShown ∧
+    (∃ f ∈ (Delivery.step Delivery.Witness.defaults afterPublish.delivery ownShown.delivery).2,
+      f.kind = Delivery.EffectNoticeCarried ∧ f.noticeCarried.notice = binding.notice) ∧
+    (find? binding.ref (runEvent afterPublish ownShown).workflow.table.entries).isNone = true ∧
+    (find? binding.ref
+      (dropTableCarry defaultLimits Delivery.Witness.defaults afterPublish ownShown).1.workflow.table.entries).isNone =
+        false := by
+  decide +kernel
+
+theorem dropped_carry_refutes_sufficient :
+    (find? binding.ref (runEvent afterPublish ownShown).workflow.table.entries).isNone = true ∧
+    ¬ NoticeCarrySufficient dropTableCarry := by
+  obtain ⟨hkind, hheld, hmem, hpart, hshow, hcarry, ended, kept⟩ := dropped_carry_case
+  refine ⟨ended, fun h => ?_⟩
+  have hnd : (afterPublish.notices.map (·.notice)).Nodup := by decide +kernel
+  have gone := h defaultLimits Delivery.Witness.defaults afterPublish ownShown binding
+    hnd hkind hheld hmem hpart hshow hcarry
+  exact Bool.false_ne_true (kept.symm.trans gone)
+
 /--
-info: 'Daemon.Faults.WorkflowDeliveryNotice.raw_table_carry_witness' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Daemon.Faults.WorkflowDeliveryNotice.raw_table_carry_witness' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms raw_table_carry_witness
 
 /--
-info: 'Daemon.Faults.WorkflowDeliveryNotice.raw_table_carry_refutes_contract' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Daemon.Faults.WorkflowDeliveryNotice.raw_table_carry_refutes_contract' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms raw_table_carry_refutes_contract
 
 /--
-info: 'Daemon.Faults.WorkflowDeliveryNotice.publish_fault_distinguished' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Daemon.Faults.WorkflowDeliveryNotice.publish_fault_case' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms publish_fault_case
+
+/--
+info: 'Daemon.Faults.WorkflowDeliveryNotice.publish_fault_distinguished' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms publish_fault_distinguished
 
 /--
-info: 'Daemon.Faults.WorkflowDeliveryNotice.wrong_attempt_fault_distinguished' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Daemon.Faults.WorkflowDeliveryNotice.wrong_attempt_fault_case' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms wrong_attempt_fault_case
+
+/--
+info: 'Daemon.Faults.WorkflowDeliveryNotice.wrong_attempt_fault_distinguished' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms wrong_attempt_fault_distinguished
 
 /--
-info: 'Daemon.Faults.WorkflowDeliveryNotice.other_notice_fault_distinguished' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Daemon.Faults.WorkflowDeliveryNotice.other_notice_fault_case' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms other_notice_fault_case
+
+/--
+info: 'Daemon.Faults.WorkflowDeliveryNotice.other_notice_fault_distinguished' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms other_notice_fault_distinguished
+
+/--
+info: 'Daemon.Faults.WorkflowDeliveryNotice.dropped_carry_case' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms dropped_carry_case
+
+/--
+info: 'Daemon.Faults.WorkflowDeliveryNotice.dropped_carry_refutes_sufficient' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms dropped_carry_refutes_sufficient
 
 end Daemon.Faults.WorkflowDeliveryNotice
