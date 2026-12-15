@@ -342,6 +342,11 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, head.Repo, head.Number); err != nil {
 		return markHeadNotStored(err)
 	}
+	var headBefore *string
+	if err := tx.QueryRow(ctx, `select head_sha from pull_request_heads where repo = $1 and number = $2`,
+		head.Repo, head.Number).Scan(&headBefore); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return markHeadNotStored(err)
+	}
 	var left *string
 	if records || head.attributionCheck != nil {
 		var stored bool
@@ -377,6 +382,14 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	applied, err := upsertHeadRow(ctx, tx, head)
 	if err != nil {
 		return err
+	}
+	// GitHub names this pull request for the commit its head left, with its head elsewhere, so the
+	// left commit's pull requests are answered as a read would answer them (readOwedCommitPulls):
+	// a result recorded there before the push stands at no basis, not at a failed discovery.
+	if applied && headBefore != nil && *headBefore != "" && *headBefore != head.HeadSHA {
+		if err := recordCommitPullRead(ctx, tx, head.Repo, *headBefore, time.Now().Add(CommitPullSettledFor)); err != nil {
+			return markHeadNotStored(err)
+		}
 	}
 	var moved []model.Event
 	if applied {

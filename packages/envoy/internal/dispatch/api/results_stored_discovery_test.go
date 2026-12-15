@@ -240,6 +240,35 @@ func TestAResultRecordedAtACommitIsKnownAtOnce(t *testing.T) {
 	}
 }
 
+// TestAPushLeavesTheResultsAtTheOldHeadKnown records k1's pass and k3's fail at headCommit while
+// pull request 41 stands open there, so the record asks GitHub nothing. Then a push moves 41's
+// head to another commit, as a synchronize webhook writes it. GitHub would name 41 for the old
+// commit, with its head elsewhere, and Dispatch holds that answer: the read right after the push
+// answers both results at another commit and each pass as no result at the new head leaves it,
+// owes nothing, and so asks GitHub nothing for the old commit.
+func TestAPushLeavesTheResultsAtTheOldHeadKnown(t *testing.T) {
+	t.Parallel()
+	r := newDiscoveryHeadIssue(t, fixtureAppPEM(t), parityLinked{held: []string{linkedUnheadedCommit}, states: map[int]string{7: "open"}})
+	const pushed = "4545454545454545454545454545454545454545"
+	now := time.Now()
+	if err := delivery.UpsertPullRequestHead(context.Background(), r.database().Pool, nil, delivery.PullRequestHead{
+		Repo: parityRepo, Number: 41, HeadSHA: pushed, HeadRef: "legion/work", BaseRef: "main", State: "open",
+		IssueKey: &r.issue, AttributionSource: "branch", AttributionComplete: true,
+		URL: "https://github.com/" + parityRepo + "/pull/41", EventAt: &now, CheckedAt: &now,
+	}); err != nil {
+		t.Fatalf("push pull request 41 to %s: %v", pushed, err)
+	}
+	what := "the read right after the push"
+	read := r.read(t, what)
+	r.wantStands(t, what, read, map[string]string{passAtHead: model.CommitOtherCommit, failAtHead: model.CommitOtherCommit})
+	for _, check := range []string{"k1", "k3"} {
+		if stands := checkOf(t, read, check).PassStands; stands.Answer == model.PassStandsUnknown {
+			t.Errorf("%s: %s's pass stands unknown (%s), want it answered from the stored heads", what, check, stands.Reason)
+		}
+	}
+	r.owes(t, what)
+}
+
 // TestAnOwnAndALinkedResultAtOneCommitAreDiscoveredInEachRepository reads k1's passes at one commit
 // that the issue's own repository and parityLinkedRepo both hold, as a fork and its upstream do, one
 // result of each, where only the own repository's discovery of the commit is answered. Each
