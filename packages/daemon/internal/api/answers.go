@@ -560,11 +560,11 @@ var waitAnswers = []EnumeratedValue{
 
 // strandedStates is every state an entry of `strandedClaims` could be in, as the readers below the
 // claim-suspension-removed entry admit it: `suspended` and `failed` are older than the floor, and
-// `retired` arrived at retiredStrandedContract. `suspended` is literal: no claim is suspended any
-// more, and no state constant of the tree spells it.
+// `retired` arrived at retiredStrandedContract. `suspended` and `retired` are literal: no claim is
+// suspended or retired any more, and no state constant of the tree spells them.
 var strandedStates = []EnumeratedValue{
 	{Value: string(supervise.StateFailed), Since: ServingFloor},
-	{Value: string(supervise.StateRetired), Since: retiredStrandedContract},
+	{Value: "retired", Since: retiredStrandedContract},
 	{Value: "suspended", Since: ServingFloor},
 }
 
@@ -709,13 +709,14 @@ var holdReasons = []EnumeratedValue{
 }
 
 // claimViewStates is every value of a claim view's `state`, in the order a launch reaches them.
-// The field is older than the floor and the list has not moved since. `suspended` is literal: no
-// claim is suspended any more, and its readers still admit the word.
+// The field is older than the floor and the list has not moved since. `launch_uncertain`,
+// `suspended` and `retired` are literal: no claim is in any of them any more, and its readers
+// still admit the words.
 var claimViewStates = valuesFrom(ServingFloor,
-	supervise.StateQueued, supervise.StateLaunchUncertain, supervise.StateLaunching,
+	supervise.StateQueued, supervise.ClaimState("launch_uncertain"), supervise.StateLaunching,
 	supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady,
 	supervise.StateWorking, supervise.StateIdle, supervise.ClaimState("suspended"), supervise.StateFailed,
-	supervise.StateRetired)
+	supervise.ClaimState("retired"))
 
 // floorRoles is every role a claim could hold at ServingFloor, named constant by constant. It
 // names each one rather than reading claim.Roles, as failureCauses does its causes, because these

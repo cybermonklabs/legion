@@ -109,15 +109,15 @@ func MarkClaimMessage(ctx context.Context, pool *Pool, token claim.Token, at tim
 func MarkClaimMessageTx(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) (time.Time, error) {
 	var mark *time.Time
 	err := tx.QueryRow(ctx, `with marked as (
-			update claims set message_mark_at = $2 where token = $1 and state <> $3 and (
+			update claims set message_mark_at = $2 where token = $1 and state <> 'retired' and (
 				message_mark_at is null or message_mark_at <= last_turn_start or
 				($2 < message_mark_at and (last_turn_start is null or $2 > last_turn_start)))
 			returning message_mark_at)
 		select message_mark_at from marked
 		union all
-		select message_mark_at from claims where token = $1 and state <> $3
+		select message_mark_at from claims where token = $1 and state <> 'retired'
 			and message_mark_at > coalesce(last_turn_start, '-infinity') and not exists (select 1 from marked)`,
-		string(token), at, string(supervise.StateRetired)).Scan(&mark)
+		string(token), at).Scan(&mark)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, nil
 	}

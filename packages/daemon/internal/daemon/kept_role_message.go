@@ -92,11 +92,11 @@ func (pastItsHour) Is(target error) bool { return target == errKeptRoleMessagePa
 //     not end it then.
 //
 // So a session that held the role all along is not handed a message past its hour, and a failed
-// or retired role is never published to.
+// role is never published to.
 func (r *outbox) keptRoleMessageEnded(row record.OutboxRow, launch claimLaunch, m keptRoleMessage) *keptRoleMessageUndelivered {
 	start := row.CreatedAt
 	if launch.machine != nil {
-		if supervise.FailedOrRetired(launch.view.State) {
+		if launch.view.State == supervise.StateFailed {
 			return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageRoleNotComing,
 				why: fmt.Sprintf("%s's claim is %s, so no session of it will hold the role again", m.who, launch.view.State)}
 		}

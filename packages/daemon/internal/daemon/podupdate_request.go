@@ -321,7 +321,7 @@ func (s *supervision) podRoundRecorded(ctx context.Context, issue, round string)
 		return false, fmt.Errorf("read the claims of %s for the record of round %s: %w", issue, round, err)
 	}
 	return slices.ContainsFunc(claims, func(c supervise.Claim) bool {
-		return c.Issue == issue && c.State != supervise.StateRetired && memberOf(c, round)
+		return c.Issue == issue && memberOf(c, round)
 	}), nil
 }
 

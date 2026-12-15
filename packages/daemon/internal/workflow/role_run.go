@@ -74,14 +74,13 @@ func lastStartRow(run record.RoleRun) int64 {
 // It does not when the role is already started for this run: the newest of its operations that will
 // still act is a start. A stop that still acts (actingStop) undoes any older start, which may run
 // first, so past one only a newer queued start for current counts. With none, a queued start for
-// current counts, and so does a claim of root's tree that may have a process: a live one, or one
-// whose launch is uncertain holding current's task for generation undelivered or unconfirmed (the
-// task its start gave it). No start acts while the tree lingers, and the tree's close queues a
-// suspend of every claim, so such a claim was started since the tree ran again. A claim still in
-// another tree was not: a carried child's role whose turn in its old tree has not ended is live
-// there, and promotion starts it, a start that waits until the claim has stopped in that tree (the
-// outbox's stopElsewhere) and then resumes it in this one. A failed, retired, suspended or queued
-// claim runs nothing, so promotion starts it whatever task it holds. Whether the start's resume
+// current counts, and so does a claim of root's tree that may have a process: a live one. No start
+// acts while the tree lingers, and the tree's close queues a suspend of every claim, so such a
+// claim was started since the tree ran again. A claim still in another tree was not: a carried
+// child's role whose turn in its old tree has not ended is live there, and promotion starts it, a
+// start that waits until the claim has stopped in that tree (the outbox's stopElsewhere) and then
+// resumes it in this one. A failed or queued claim runs nothing, so promotion starts it whatever
+// task it holds. Whether the start's resume
 // task is delivered is the outbox executor's decision when the start runs: not to a claim that
 // holds a task for the same generation and phase by then (record.SuperviseRequest's ResumeTask).
 //
@@ -98,8 +97,7 @@ func StartFor(run record.RoleRun, root record.Issue, generation uint64, current 
 	if stop != 0 || held == nil || held.Tree != root.Key {
 		return true
 	}
-	holds := held.Pending != nil && held.Pending.StillWorked(generation, current, held.State)
-	return !slices.Contains(supervise.LiveStates(), held.State) && !(holds && held.State == supervise.StateLaunchUncertain)
+	return !slices.Contains(supervise.LiveStates(), held.State)
 }
 
 // queuedStartActs is whether a queued start of run acts on the claim (startActs). StartFor,

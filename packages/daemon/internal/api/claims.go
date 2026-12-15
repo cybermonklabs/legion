@@ -401,8 +401,8 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		var refused *supervise.RefusedError
-		if errors.As(err, &refused) && refused.State == supervise.StateRetired {
-			s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim is retired; the report was not recorded")
+		if errors.As(err, &refused) && refused.State == supervise.StateQueued {
+			s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim's session has ended; the report was not recorded")
 		} else {
 			s.claimFailure(w, r, "turn outcome", token, err)
 		}
@@ -538,13 +538,13 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 
 const claimRetired = "CLAIM_RETIRED"
 
-// refuseReportClaim names a retired claim after a report's authentication fails. A live
-// machine's state takes precedence over the row; a machine absent from memory is read from the
-// store. Neither report records anything on this path.
+// refuseReportClaim names a claim whose session has ended (queued) after a report's
+// authentication fails. A live machine's state takes precedence over the row; a machine absent
+// from memory is read from the store. Neither report records anything on this path.
 func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token) {
-	var retired bool
+	var ended bool
 	if machine, found := s.supervisor.Machine(token); found {
-		retired = machine.Claim().State == supervise.StateRetired
+		ended = machine.Claim().State == supervise.StateQueued
 	} else {
 		c, found, err := s.supervisor.ClaimOfProject(r.Context(), token)
 		if err != nil {
@@ -552,10 +552,10 @@ func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token
 			s.refuse(w, r, http.StatusInternalServerError, "could not read the claim of the report")
 			return
 		}
-		retired = found && c.State == supervise.StateRetired
+		ended = found && c.State == supervise.StateQueued
 	}
-	if retired {
-		s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim is retired; the report was not recorded")
+	if ended {
+		s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim's session has ended; the report was not recorded")
 		return
 	}
 	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)

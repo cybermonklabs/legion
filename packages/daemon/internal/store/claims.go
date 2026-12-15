@@ -1271,8 +1271,8 @@ func (s *Store) StoredClaimMayRunIn(ctx context.Context, token claim.Token, tree
 func (s *Store) ClaimUnretired(ctx context.Context, token claim.Token) (bool, error) {
 	var unretired bool
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select exists (select 1 from claims where token = $1 and state <> $2)`,
-			string(token), string(supervise.StateRetired)).Scan(&unretired)
+		return tx.QueryRow(ctx, `select exists (select 1 from claims where token = $1 and state <> 'retired')`,
+			string(token)).Scan(&unretired)
 	})
 	if err != nil {
 		return false, fmt.Errorf("read whether claim %s is retired: %w", token, err)

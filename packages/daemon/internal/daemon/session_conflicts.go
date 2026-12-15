@@ -49,9 +49,9 @@ import (
 // a clean path) gets no statement either: every claim recording it fails, and each is given a new
 // session.
 //
-// A claim in a state the transition table leaves as it is (queued, launch_uncertain, failed and
-// retired) is named and left: a retired claim launches nothing, and a queued, uncertain or failed
-// one that launches again is refused each time and fails at its launch budget. The table decides
+// A claim in a state the transition table leaves as it is (queued or failed) is named and left: a
+// queued or failed one that launches again is refused each time and fails at its launch budget.
+// The table decides
 // (a *supervise.RefusedError). A failure whose write the store refuses is logged at Error naming
 // the claim, and the boot goes on, as is the stop of the process the failure writes first and
 // the runtime then refuses (supervise's fail, stopUnconfirmed). Either way the claim is

@@ -3792,11 +3792,11 @@ func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
 }
 
 // checkerWakeEnded is the terminal-state fence for a wake between checks' looks. Such a wake
-// never retries a failed or retired claim; a scheduled look still has its one-attempt retry.
+// never retries a failed claim; a scheduled look still has its one-attempt retry.
 // Read it before any start work and again at the final state decision, since the claim can end
 // while the row runs.
 func checkerWakeEnded(payload record.SuperviseRequest, state supervise.ClaimState) bool {
-	return checkWaitStart(payload) && supervise.FailedOrRetired(state)
+	return checkWaitStart(payload) && state == supervise.StateFailed
 }
 
 // finishCheckerWake ends a rejected wake between a check's looks without acting.
@@ -3808,7 +3808,7 @@ func (r *outbox) finishCheckerWake(row record.OutboxRow, issue string, token cla
 
 // waitForMarkedMergerStart keeps an unconditional merger resume from overtaking a queued marked
 // start or superseding its first launch while that launch is still owed (Machine.SignOffLaunchOwed).
-// That includes a launch the boot restores as launch_uncertain, and its release to queued until the
+// That includes a launch the boot restores unfinished, and its release to queued until the
 // boot's relaunch of it is decided. A claim that relaunch's decision leaves queued is owed no launch,
 // so the row then runs as it would with no mark. The row stays retryable, with no phase fence of its
 // own: an obsolete marked start can finish without acting and this row still resumes the claim.
@@ -4402,9 +4402,17 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		releasedHold := false
 		switch state {
 		case supervise.StateQueued:
-			// A queued claim runs nothing: a claim never launched, or one whose session an end let
-			// go (supervise.RequestEnd). The spawn resumes its recorded session unless the start is
-			// for another agent (revive).
+			// A queued claim runs nothing: a claim never launched, or one whose session an end, a
+			// close, a stop or its agent's own exit let go. The workspace of a claim that ran before
+			// is provisioned first, which brings back one a tree's linger removed, and the spawn
+			// resumes its recorded session unless the start is for another agent (revive). A check
+			// start and a retro's start relaunch so the role their record names, in a tree past its
+			// linger in the lifecycle reopened above.
+			if current.Session != "" {
+				if err := r.provisionWorkspace(ctx, issue); err != nil {
+					return err
+				}
+			}
 			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload)}); err != nil {
 				brought = fmt.Errorf("start claim %s: %w", token, err)
 			}
@@ -4450,25 +4458,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			again.OneAttemptLeft = payload.CheckLook > 0
 			if err := machine.Handle(ctx, again); err != nil {
 				brought = fmt.Errorf("retry claim %s: %w", token, err)
-			}
-		case supervise.StateRetired:
-			// A retired claim was closed with its issue (a child closed as done) or with its tree
-			// (whose linger also removed the workspace), its agent reported its own exit (a phase
-			// worker or a child's own architect, which supervise's exit retires), or an operator
-			// stopped it. So the workspace is provisioned, which brings back one a linger removed,
-			// before the agent is launched again on the kept session (a new one once supervise's
-			// Machine.forgetSession has dropped it). A check start and a retro's start relaunch so
-			// the role their record names, in a tree past its linger in the lifecycle reopened
-			// above.
-			retry := startRetry(token, payload, work)
-			if err := r.provisionWorkspace(ctx, issue); err != nil {
-				return err
-			}
-			if err := machine.Handle(ctx, retry); err != nil {
-				brought = fmt.Errorf("relaunch retired claim %s: %w", token, err)
-				if !errors.Is(err, supervise.ErrStartLeft) {
-					brought = fmt.Errorf("launch again the agent of retired claim %s: %w", token, err)
-				}
 			}
 		}
 		// The claim takes the re-admission this start names whatever the decision above did: a
@@ -4527,7 +4516,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				task = nil
 			}
 		}
-		keeps := (payload.ResumeTask || supervise.FailedOrRetired(state) || releasedHold) && keepsStartTask(held, task)
+		keeps := (payload.ResumeTask || current.RunsNothing() || releasedHold) && keepsStartTask(held, task)
 		waits := false
 		if !keeps && task != nil && (payload.ResumeTask || payload.Entry != 0) {
 			waits, err = r.startWaits(ctx, issue, token, payload)
@@ -4721,23 +4710,23 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 }
 
 // claimToStop is machine's claim as a row that stops it reads it before the stop, and whether the
-// claim has anything to stop: a claim its last decision left failed or retired
-// (supervise.FailedOrRetired) has let its process go and has no launch under way. It reads the
-// published view (supervise.Machine.View), which never waits, and where the view reads the claim
-// failed or retired it reads the claim once more through supervise.Machine.Claim before it gives
-// up. Giving up decides whether to stop the claim at all, which is "a check a decision must not
-// race" (supervise.Machine.Claim): the view reads a failed claim failed until a retry's launch is
-// first written (supervise's writeTry), so a row that gave up on the view while a retry's decision
-// was in flight would leave that retry to launch the claim the row was to stop. The second read
-// waits out the whole decision, the retry's start in the runtime included, which under a Sandbox
-// can take minutes; a claim the view reads live is never read that way. The caller's stop decides
-// on the claim answered.
+// claim has anything to stop: a claim that runs nothing (supervise.Claim.RunsNothing: queued or
+// failed) has no process and no launch under way. It reads the published view
+// (supervise.Machine.View), which never waits, and where the view reads the claim running nothing
+// it reads the claim once more through supervise.Machine.Claim before it gives up. Giving up
+// decides whether to stop the claim at all, which is "a check a decision must not race"
+// (supervise.Machine.Claim): the view reads a claim queued or failed until a spawn's or a retry's
+// launch is first written (supervise's writeTry), so a row that gave up on the view while such a
+// decision was in flight would leave it to launch the claim the row was to stop. The second read
+// waits out the whole decision, the start in the runtime included, which under a Sandbox can take
+// minutes; a claim the view reads live is never read that way. The caller's stop decides on the
+// claim answered.
 func claimToStop(machine *supervise.Machine) (supervise.Claim, bool) {
 	held := machine.View().Claim
-	if supervise.FailedOrRetired(held.State) {
+	if held.RunsNothing() {
 		held = machine.Claim()
 	}
-	return held, !supervise.FailedOrRetired(held.State)
+	return held, !held.RunsNothing()
 }
 
 // keepsStartTask says whether held still holds a task of this start's phase and run that it will
@@ -6879,7 +6868,7 @@ func (r *outbox) checkLook(ctx context.Context, row record.OutboxRow, payload re
 // pause stopped the check's role and held the look's rows, and the resume let the role's launch
 // out through the wake pacing, so the bound is counted from the later of the pause's end and the
 // role's last ready where that ready is after the end (record.RoleClaim.LastReady), and, while the
-// role's claim is still coming up — queued, launch_uncertain, launching, shim_connected or
+// role's claim is still coming up — queued, launching, shim_connected or
 // registered — from no earlier than now, since its ready is still ahead. A look that began after
 // the latest pause ended, or in a project no pause has ended, keeps the bound its row was due at.
 // The pause is read as admit's readStallFloor reads it (store.OpenOrLastPauseTx), with the claim
@@ -7474,14 +7463,14 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 			"tree", issue.Tree, "linger", payload.Linger)
 		return nil
 	}
-	// The workspace goes only once the close has retired every claim of the issue: a claim whose
+	// The workspace goes only once the close has ended every claim of the issue: a claim whose
 	// release the runtime refused still runs there, and one that is re-admitted before its close
-	// lands goes on in it. A retired claim's relaunch provisions the workspace again. The claims are
-	// every claim of the issue the daemon supervises (claimsOfIssue), a role of the deployment's
-	// among them.
+	// lands goes on in it. A queued claim's next spawn provisions the workspace again. The claims
+	// are every claim of the issue the daemon supervises (claimsOfIssue), a role of the
+	// deployment's among them.
 	for _, machine := range r.claimsOfIssue(row.Issue) {
-		if held := machine.Claim(); held.State != supervise.StateRetired {
-			return wait.Errorf("workspace removal of %s waits for the tree's close to retire claim %s (%s)", row.Issue, held.Token, held.State)
+		if held := machine.Claim(); !held.RunsNothing() {
+			return wait.Errorf("workspace removal of %s waits for the tree's close to end claim %s (%s)", row.Issue, held.Token, held.State)
 		}
 	}
 	repo, err := issue.Repository()

@@ -36,9 +36,9 @@ import (
 // and the resume starts what the project's desired state wants, as the boot does.
 
 // pauseStopWait is how long a `pause_stop` row waits before it asks its claim again while the
-// claim is in a turn (supervise.ErrInTurn), whose end the pause does not cut short, or a launch
-// whose outcome is uncertain stands. The wait is bounded rather than the backoff's minute, so a
-// turn of an hour asks six times and logs no warning a minute.
+// claim is in a turn (supervise.ErrInTurn), whose end the pause does not cut short. The wait is
+// bounded rather than the backoff's minute, so a turn of an hour asks six times and logs no
+// warning a minute.
 const pauseStopWait = 10 * time.Minute
 
 // startPausedReason is the reason of the pause a boot under `start_paused` opens
@@ -245,16 +245,17 @@ func pauseStopClaimOf(c supervise.Claim) store.PauseStopClaim {
 // claim's session is ended for that pause, keeping it (supervise.RequestEnd with the pause's id),
 // and the row ends the pause's stop row with what the claim answers:
 //
-//   - nil: the claim is ended or runs nothing, and the stop row ends by what the claim holds now
+//   - nil: the claim is ended, and the stop row ends by what the claim holds now
 //     (pauseStopAnswered);
 //   - the pause has ended (supervise.ErrPauseEnded): the resume committed after this row read its
 //     pause open and before the machine decided the end, so nothing was ended, and the row
 //     finishes without acting, as a row that reads its pause ended does;
 //   - in a turn (supervise.ErrInTurn): the turn runs on, and the row asks again after
 //     pauseStopWait;
-//   - refused as launch-uncertain: the row asks again after the same wait, since the boot's
-//     relaunch of that launch meets the pause's gate;
-//   - failed or retired, or no machine at all: the stop row ends `failed`.
+//   - no machine at all: the stop row ends `failed`.
+//
+// A claim that runs nothing already (claimToStop) is asked nothing, and its stop row ends by what
+// it holds (pauseStopAnswered).
 //
 // The claim is the row's claim (record.SuperviseRequest.ClaimOf): the claim it names, else its
 // role's own token, on the claim's issue (SuperviseRequest.ClaimIssue), which on a row keyed by the
@@ -283,11 +284,10 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 	}
 	// The read before the stop is claimToStop's. The read after it is the published view
 	// (supervise.Machine.View), which never waits: what the end's own decision left.
-	if _, stoppable := claimToStop(machine); !stoppable {
-		return r.endPauseStop(ctx, row, issue, held, token, store.PauseStopFailed, "the claim has failed or retired")
+	if c, stoppable := claimToStop(machine); !stoppable {
+		return r.pauseStopAnswered(ctx, row, held, c)
 	}
 	err = machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: payload.Reason, Pause: held.ID})
-	var refused *supervise.RefusedError
 	switch {
 	case err == nil:
 		return r.pauseStopAnswered(ctx, row, held, machine.View().Claim)
@@ -297,9 +297,6 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 	case errors.Is(err, supervise.ErrInTurn):
 		return wait.Until(r.now().UTC().Add(pauseStopWait),
 			fmt.Sprintf("pause %d's stop of %s waits for the claim's turn to end", held.ID, token))
-	case errors.As(err, &refused) && refused.State == supervise.StateLaunchUncertain:
-		return wait.Until(r.now().UTC().Add(pauseStopWait),
-			fmt.Sprintf("pause %d's stop of %s waits for the relaunch of its uncertain launch, which the pause's gate stops", held.ID, token))
 	default:
 		return fmt.Errorf("stop claim %s for pause %d: %w", token, held.ID, err)
 	}
@@ -312,14 +309,14 @@ func (r *outbox) pauseStopEnded(row record.OutboxRow, issue string, role claim.R
 		"role", role, "pause", pause)
 }
 
-// pauseStopAnswered ends the pause's stop row of a claim that answered its end with nil, by what
-// the claim holds now: `stopped` for a queued claim, which runs nothing and has no launch under way
-// (one the pause ended, or one whose start the pause holds), `failed` for a failed or retired one.
-// A claim that runs again by then is asked again after pauseStopWait.
+// pauseStopAnswered ends the pause's stop row of a claim by what the claim holds now: `stopped`
+// for a queued claim, which runs nothing and has no launch under way (one the pause ended, or one
+// whose start the pause holds), `failed` for a failed one. A claim that runs again by then is asked
+// again after pauseStopWait.
 func (r *outbox) pauseStopAnswered(ctx context.Context, row record.OutboxRow, held store.Pause, c supervise.Claim) error {
 	switch {
-	case supervise.FailedOrRetired(c.State):
-		return r.endPauseStop(ctx, row, c.Issue, held, c.Token, store.PauseStopFailed, "the claim has failed or retired")
+	case c.State == supervise.StateFailed:
+		return r.endPauseStop(ctx, row, c.Issue, held, c.Token, store.PauseStopFailed, "the claim has failed")
 	case c.State != supervise.StateQueued:
 		return wait.Until(r.now().UTC().Add(pauseStopWait),
 			fmt.Sprintf("pause %d's stop of %s was answered while the claim is %s", held.ID, c.Token, c.State))

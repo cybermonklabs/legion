@@ -145,13 +145,13 @@ func init() {
 // agentActionStates is every value of the agent actions' `state` (AgentActionResponse,
 // AnswerAgentAction): the claim view's states, recorded at agentActionsContract, the
 // contract the answer arrived at with its four routes, since no reader below it parses that
-// answer at all. `suspended` is literal: no claim is suspended any more, and its readers still
-// admit the word.
+// answer at all. `launch_uncertain`, `suspended` and `retired` are literal: no claim is in any of
+// them any more, and its readers still admit the words.
 var agentActionStates = valuesFrom(agentActionsContract,
-	supervise.StateQueued, supervise.StateLaunchUncertain, supervise.StateLaunching,
+	supervise.StateQueued, supervise.ClaimState("launch_uncertain"), supervise.StateLaunching,
 	supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady,
 	supervise.StateWorking, supervise.StateIdle, supervise.ClaimState("suspended"), supervise.StateFailed,
-	supervise.StateRetired)
+	supervise.ClaimState("retired"))
 
 // suspendSources is every source a suspension could be recorded under, which the agent actions'
 // `suspendedBy` and `suspensionHeldBy` shared. Both arrived with that answer at

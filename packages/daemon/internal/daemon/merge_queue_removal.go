@@ -223,14 +223,14 @@ type heldMessage struct {
 // forwarded to this launch's session once it claims the role (the listener's
 // settledBeforeForward).
 //
-// Where m has an end, the row ends undelivered at a claim that failed or retired, or delivered
+// Where m has an end, the row ends undelivered at a claim that failed, or delivered
 // after the publish. The delivery credits the launch read before the publish if the listener
 // named that launch's session, or if it named no holder and m.creditUnnamedHolder is set.
 // A failed end leaves the row to retry, including the publish if the row was delivered.
 // A row tells no launch below the one it was sent at. It ends undelivered instead (endUndelivered).
 func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMessage) error {
 	held := r.supervisedClaim(m.token)
-	if supervise.FailedOrRetired(held.State) {
+	if held.State == supervise.StateFailed {
 		if err := r.endUndelivered(ctx, row, m.end); err != nil {
 			return err
 		}

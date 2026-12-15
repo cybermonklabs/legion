@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  The daemon no longer reads a retired or launch-uncertain claim. A claim a close, a stop or its
+  agent's exit ended is queued with its session kept, and the next start spawns it, provisioning
+  the workspace of a claim that ran before. The boot restores a launch it did not finish as
+  launching and either records it running or relaunches it. The orphan sweep knows every claim.
+time: 2026-12-15T17:28:50Z
+custom:
+    Issue: INFRA-3570

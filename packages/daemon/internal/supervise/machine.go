@@ -48,10 +48,6 @@ type ClaimState string
 const (
 	// StateQueued: the claim exists and nothing has been launched for it.
 	StateQueued ClaimState = "queued"
-	// StateLaunchUncertain: the previous daemon started a pane but crashed before recording its
-	// locator, and this daemon cannot yet reconcile that pane. It survives a restart and refuses a
-	// new spawn until reconciliation proves the old pane absent or reaped.
-	StateLaunchUncertain ClaimState = "launch_uncertain"
 	// StateLaunching: a process was started (or is being started) and its shim has not said hello.
 	StateLaunching ClaimState = "launching"
 	// StateShimConnected: the shim said hello with this launch's boot token. Under always-dial the
@@ -68,16 +64,14 @@ const (
 	// StateFailed: a budget ran out, or a launch was refused in a way no try changes (a system
 	// prompt past the start frame, promptRefused). Nothing relaunches the claim on its own.
 	StateFailed ClaimState = "failed"
-	// StateRetired: the claim is over — stopped by the operator, or ended by its agent.
-	StateRetired ClaimState = "retired"
 )
 
 // allStates is every ClaimState, in the order the constants above declare them.
 // TestStatesIsEveryDeclaredStateOnce holds it to the constants the compiler sees in this package,
 // so a state added above and left out here fails that test.
 var allStates = []ClaimState{
-	StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered, StateReady,
-	StateWorking, StateIdle, StateFailed, StateRetired,
+	StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady,
+	StateWorking, StateIdle, StateFailed,
 }
 
 // States is every state a claim can be in, in the order they are declared: the one list a test
@@ -1753,8 +1747,8 @@ func (d Deps) claimWrite() time.Duration {
 // RefusedError is a request the claim does not allow — the answer an API route gives its caller
 // instead of pretending the request happened. A refusal the transition table makes is the claim's
 // state refusing the request, and says which state and why (Reason). One an action makes is about
-// something else — a delivery already pending, the claim being its tree's root — and carries the
-// sentinel a caller can act on (Err: ErrDeliveryPending, ErrRootStop), which is what it says.
+// something else — a delivery already pending — and carries the sentinel a caller can act on
+// (Err: ErrDeliveryPending), which is what it says.
 type RefusedError struct {
 	State   ClaimState
 	Request string
@@ -1775,11 +1769,6 @@ func (e *RefusedError) Unwrap() error { return e.Err }
 // fault — the claim takes the next task once its pending delivery's turn is over, so the caller
 // asks again later.
 var ErrDeliveryPending = wait.New("a delivery is already pending")
-
-// ErrRootStop is a stop of the tree's root claim that is not its tree's close, refused in every
-// state: the root ends only with its tree. The refusal adds what stops the root's process instead,
-// where one runs.
-var ErrRootStop = errors.New("the tree's root claim ends only when its tree closes")
 
 // ErrForeignUpdateRound is a ready_for_update that names a round the claim is not in: the round
 // it answers for was replaced while its worker worked, or the claim is in no round at all. The
@@ -2307,15 +2296,15 @@ type Machine struct {
 	// clears it. It is memory only, as the timer is: a restart launches that
 	// claim again as an unfinished launch.
 	relaunch *waitingRelaunch
-	// bootRelaunchOwed is whether the boot released this claim's uncertain launch
-	// (ReleaseUncertainLaunch) and its relaunch of that launch (RequestSpawn.Unfinished) is still
+	// bootRelaunchOwed is whether the boot released this claim's unfinished launch
+	// (ReleaseUnfinishedLaunch) and its relaunch of that launch (RequestSpawn.Unfinished) is still
 	// to be decided. The decision of that relaunch clears it, whatever it makes of it. A relaunch
 	// decided with the claim left queued (an admission the store failed without refusing it, or a
 	// refusal of the tree's lifecycle) leaves nothing to launch the claim but the desired state's
 	// next start: the supervisor drops a failed decision's event (internal/daemon's
 	// decisionFailed). It is published with the claim (publishedView), and SignOffLaunchOwed and
-	// startLeftWhileParked read it. It is memory only: a restart restores the claim
-	// launch_uncertain.
+	// startLeftWhileParked read it. It is memory only: a restart restores the claim launching with
+	// no process.
 	bootRelaunchOwed bool
 	// cancelStart cancels the start in flight, and is nil between starts; startStopped is whether
 	// an end cancelled one, read once by that end's own row (stoppedAStart). startMu is their own
@@ -2366,7 +2355,7 @@ type Machine struct {
 	// run when TimerWake fires (wakeNow); nil for none. It lives as long as that timer, which letGo
 	// disarms with it, giving its place up, and it is memory only, as relaunch and staleRelaunch
 	// are: a restart loses no wake. A process-less one parked the claim launching with no process,
-	// which the boot repairs to launch_uncertain and relaunches; one over a process whose death the
+	// which the boot restores launching and relaunches; one over a process whose death the
 	// claim's record decides is raised again by the boot's replay of that end (RecordedDeath).
 	// The boot places both in their queues in one pass, deaths first and then in the order their
 	// claims' work was owed (RequestSpawn.Place, RecordedDeath.Place), so the queue it rebuilds
@@ -2934,50 +2923,45 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 // reads the logs finds it by this text alone.
 var errOutsideRow = errors.New("outside the states its row names")
 
-// ReleaseUncertainLaunch is the only path out of the persisted uncertain-launch state. The daemon
-// calls it only after reconciliation proves the unrecorded predecessor absent or reaped; concurrent
-// old-pane hellos move the state first, so the caller does not open a second pane. The release is
-// written, queued at the generation the claim had, so the store and memory agree whatever the
-// relaunch then meets: a refused admission leaves both queued. A queued claim is never taken for
-// an unfinished launch again (UnfinishedLaunch): a crash between the release and the relaunch
+// ReleaseUnfinishedLaunch is the boot's release of a launch the previous daemon began and never
+// finished: a claim the boot restored in a live state with no process recorded
+// (Claim.UnfinishedLaunch, internal/daemon's supervisor.restore), whose launch no process carries
+// and no launch of this machine waits on (launchMet). The daemon calls it only after its orphan
+// reconciliation has reaped every process no claim records; a hello or a registration of the old
+// process meanwhile is dropped or refused (launchRecordsNoProcess). The release is written, queued
+// at the generation the claim had, so the store and memory agree whatever the relaunch then
+// meets: a refused admission leaves both queued, and a queued claim is never taken for an
+// unfinished launch again (UnfinishedLaunch), so a crash between the release and the relaunch
 // leaves a claim the desired state's next start launches.
 //
 // A release whose write the policy owes (fault.ClaimWrite) stands, as every decision whose
 // write is owed stands: the claim stays queued in memory, the write is owed, and the call answers
-// true with no error, so its caller launches. The launch's own write makes the owed one good, or is
-// owed with it, and the repair at the head of the launch's decision makes it first. A release the
-// rule refuses is undone, the claim left launch_uncertain in memory as in the store, and the call
-// answers false with the refusal, so nothing launches on a release no restart would find. A
-// release that stands marks the boot's relaunch of it owed until that relaunch is decided
-// (bootRelaunchOwed).
+// true with no error, so its caller launches. A release the rule refuses is undone, the claim left
+// in the state it was restored in, in memory as in the store, and the call answers false with the
+// refusal, so nothing launches on a release no restart would find. A release that stands marks
+// the boot's relaunch of it owed until that relaunch is decided (bootRelaunchOwed).
 //
 // A release in the window after a refused claim write's read is not made: it answers a wait until
-// the window's end (writesHeldUntil) and leaves the claim launch_uncertain, in memory as in the
-// store. The boot keeps a claim whose release answered an error, with the place it took for it in
-// the pacing, and tries the release again at each orphan sweep (internal/daemon's
-// launchUnfinished), so a sweep after the window releases it and launches it at that place; the
-// sweep's minute is longer than the shipped probe interval's 30 seconds, so that is the next one.
-// Answered released over an owed write, as an owed write is otherwise answered, the release would
-// send the boot's spawn into the window too: its launch would wait for the window's end
-// (reviveAfterWindow), giving up the place the boot took for it, and the owed release would reach
-// the store as the repair at the head of that launch's decision, written launching before any
-// admission had bound the claim.
-func (m *Machine) ReleaseUncertainLaunch(ctx context.Context) (bool, error) {
+// the window's end (writesHeldUntil) and leaves the claim as it was restored. The boot keeps a
+// claim whose release answered an error, with the place it took for it in the pacing, and tries
+// the release again at each orphan sweep (internal/daemon's launchUnfinished).
+func (m *Machine) ReleaseUnfinishedLaunch(ctx context.Context) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
-	m.section = "ReleaseUncertainLaunch"
+	m.section = "ReleaseUnfinishedLaunch"
 	if err := m.rereadWait(); err != nil {
 		return false, err
 	}
-	if m.claim.State != StateLaunchUncertain || m.claim.Locator != nil {
+	if !m.claim.UnfinishedLaunch() || m.launchMet() {
 		return false, nil
 	}
 	if until, waits := m.writesWait(); waits {
 		return false, writesHeldUntil(until)
 	}
+	restored := m.claim.State
 	m.claim.State = StateQueued
 	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
-		m.claim.State = StateLaunchUncertain
+		m.claim.State = restored
 		return false, err
 	}
 	m.bootRelaunchOwed = true
@@ -3160,9 +3144,9 @@ func (m *Machine) askHeld() error {
 	return nil
 }
 
-// writesHeldUntil is the wait of an ask, or of the release of an uncertain launch, whose claim's
+// writesHeldUntil is the wait of an ask, or of the release of an unfinished launch, whose claim's
 // writes are held back until at after a claim write the store refused (askHeld, PublishUpdateAsk,
-// ReleaseUncertainLaunch).
+// ReleaseUnfinishedLaunch).
 func writesHeldUntil(at time.Time) error {
 	return wait.Until(at, fmt.Sprintf("its claim writes are held after a claim write the store refused, until %s",
 		at.UTC().Format(time.RFC3339)))
@@ -3206,7 +3190,7 @@ func (c Claim) Unstarted() bool {
 
 // UnfinishedLaunch is whether a stored claim names a launch no process carries: live with no
 // process recorded. It is the one reading of that shape: the daemon's boot restores such a claim
-// as launch_uncertain (internal/daemon's supervisor.restore), and the rebuild after a refused
+// launching (internal/daemon's supervisor.restore), and the rebuild after a refused
 // claim write launches it again (rebuild). A queued claim names none: its session was ended, or
 // it never launched, and the desired state's start launches it.
 func (c Claim) UnfinishedLaunch() bool {
@@ -3576,7 +3560,7 @@ func (m *Machine) Published() Claim {
 // SignOffLaunchOwed is whether the launch the sign-off mark is for is still owed, as the machine
 // last published the claim; it never waits on the decision in flight, as Published does not. The
 // mark stands and the claim has not reached its agent's ready (unready). That includes a launch the
-// boot restores as launch_uncertain. A queued claim is owed its launch only while the boot's
+// boot restores launching with no process. A queued claim is owed its launch only while the boot's
 // relaunch of the launch it released is still to be decided (bootRelaunchOwed). A claim that
 // relaunch's decision leaves queued has nothing to launch it before the next boot, so a start row
 // may then bring the merger back without the mark. Another start row run against a claim whose
@@ -6370,7 +6354,7 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 		after.stops = []processStop{{loc: loc, release: true}}
 	}
 	m.awaitRecord(after)
-	m.claim.State = StateRetired
+	m.claim.State = StateQueued
 	drops := m.dropsUpdateTask()
 	if drops {
 		m.log.Info("supervise: the claim retires holding its round's ask, which nothing of it will answer; the ask goes with the round",
@@ -7186,7 +7170,7 @@ func (m *Machine) forgetSend() {
 // such a write was owed and made again only at the claim's next decision, and the decisions that
 // wait on their write came back far later than the database did: a launch whose write as launching
 // was cut was tried again at the probe interval (writeTry, relaunchAtProbe), and the boot's release
-// of an uncertain launch at the daemon's next orphan sweep (ReleaseUncertainLaunch;
+// of an unfinished launch at the daemon's next orphan sweep (ReleaseUnfinishedLaunch;
 // dispatch://INFRA-3904). A call made again may have been applied the first time, whatever its
 // answer said, so each call that comes here must be safe to make twice, each for a reason of its
 // own: PutClaim and PutClaimAndDelivery are the writes the repair itself makes again
@@ -7692,7 +7676,7 @@ func RelaunchesWithoutATask(c Claim, started time.Time) bool {
 // it (internal/store's roleHolder) and the set it sends (record.Postgres.RoleHolders).
 func HoldsRole(state ClaimState) bool {
 	switch state {
-	case "", StateFailed, StateRetired:
+	case "", StateFailed:
 		return false
 	}
 	return true

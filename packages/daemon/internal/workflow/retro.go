@@ -1174,14 +1174,14 @@ func (e *Engine) rootCloseOwed(ctx context.Context, tx pgx.Tx, root record.Issue
 	return found && lifecycle.OpenUnderWorkflow(), nil
 }
 
-// architectBack is whether the architect of root holds a claim that has not retired: one a retro's
-// wake relaunched in the tree's lifecycle after the linger's end retired it (retroWake).
+// architectBack is whether the architect of root holds a claim that runs something: one a retro's
+// wake relaunched in the tree's lifecycle after the linger's end ended it (retroWake).
 func (e *Engine) architectBack(ctx context.Context, tx pgx.Tx, root record.Issue) (bool, error) {
 	run, err := e.architectRun(ctx, tx, root)
 	if err != nil {
 		return false, err
 	}
-	return run.Claim != nil && run.Claim.State != supervise.StateRetired, nil
+	return run.Claim != nil && !run.Claim.RunsNothing(), nil
 }
 
 // architectRun is the queued rows and the claim of root's own architect, read as root's record
@@ -1194,8 +1194,8 @@ func (e *Engine) architectRun(ctx context.Context, tx pgx.Tx, root record.Issue)
 	return e.store.RoleRun(ctx, tx, token, root, claim.RoleArchitect)
 }
 
-// retroWake wakes the architect of a tree root whose claim the tree's close ended (queued), or the
-// linger's end retired, on a message somebody published to its role topic while no live session
+// retroWake wakes the architect of a tree root whose claim the tree's close or the linger's end
+// ended (queued), on a message somebody published to its role topic while no live session
 // held it (a listener's role_message report naming held, as read by Pods.ClaimByToken): the agent
 // of a retro after a close of the tree
 // publishes its findings there, and the woken architect gets the message Envoy kept. It wakes
@@ -1208,7 +1208,7 @@ func (e *Engine) architectRun(ctx context.Context, tx pgx.Tx, root record.Issue)
 // issue's phase.
 func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim) error {
 	if held.Role != claim.RoleArchitect ||
-		!(held.State == supervise.StateQueued || held.State == supervise.StateRetired) {
+		held.State != supervise.StateQueued {
 		return nil
 	}
 	token := held.Token

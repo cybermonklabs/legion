@@ -1260,28 +1260,28 @@ var (
 	live        = []ClaimState{StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}
 	booting     = []ClaimState{StateLaunching, StateShimConnected}
 	prompted    = []ClaimState{StateReady, StateIdle}
-	processless = []ClaimState{StateQueued, StateLaunchUncertain, StateFailed, StateRetired}
+	processless = []ClaimState{StateQueued, StateFailed}
 	// unready is every state of a start under way that has not reached its agent's ready: queued,
-	// launch_uncertain, launching, shim_connected and registered. It is the one statement of the
+	// launching, shim_connected and registered. It is the one statement of the
 	// set: the table's rows read it, and the slots reading and the claim store take it
 	// (UnreadyStates, IsStarting).
-	unready = []ClaimState{StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered}
-	// gone is where a claim's process has been let go and a plain start does not launch it: failed
-	// or retired. It is the one statement of the set: Claim.Gone reads it in memory, and the
-	// store's queries take it as a parameter (GoneStates).
-	gone = []ClaimState{StateFailed, StateRetired}
+	unready = []ClaimState{StateQueued, StateLaunching, StateShimConnected, StateRegistered}
+	// gone is where a claim's process has been let go and a plain start does not launch it:
+	// failed. It is the one statement of the set: Claim.Gone reads it in memory, and the store's
+	// queries take it as a parameter (GoneStates).
+	gone = []ClaimState{StateFailed}
 	// runsNothing is where a claim has no process of its own, running or coming up: queued, for which
 	// nothing was launched, or gone. A launch whose outcome is uncertain may still run, so it is not
 	// here. It is the one statement of the set: Claim.RunsNothing reads it in memory, and the store's
 	// queries take it as a parameter (RunsNothingStates).
 	runsNothing = append([]ClaimState{StateQueued}, gone...)
 	// unregistered is every state of a claim before its launch's agent registers its session:
-	// nothing launched yet (queued), a launch a crashed daemon left unreconciled
-	// (launch_uncertain), or one still coming up (launching, shim_connected). Such a launch can
+	// nothing launched yet, or its session ended (queued), or a launch still coming up (launching,
+	// shim_connected). Such a launch can
 	// still resume the session the claim records or start a fresh one (startFresh), so the session
 	// it will run is not known. It is the one statement of the set: the table's pod-update rows
 	// read it, and so does the daemon's delivery of a message held for a launch (Unregistered).
-	unregistered = []ClaimState{StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected}
+	unregistered = []ClaimState{StateQueued, StateLaunching, StateShimConnected}
 )
 
 // LiveStates are the states of a claim whose process is up or coming up: launched, and not
@@ -1320,9 +1320,6 @@ func IsStarting(state ClaimState) bool { return slices.Contains(unready, state) 
 // its own, running or coming up.
 func RunsNothingState(state ClaimState) bool { return slices.Contains(runsNothing, state) }
 
-// FailedOrRetired is whether state is failed or retired: gone, and started again by a retry alone.
-func FailedOrRetired(state ClaimState) bool { return state == StateFailed || state == StateRetired }
-
 // Unregistered is whether state is one of unregistered: the claim's launch has no registered
 // agent, so the session it will run is not known yet.
 func Unregistered(state ClaimState) bool { return slices.Contains(unregistered, state) }
@@ -1341,7 +1338,6 @@ const (
 	noProcess     = "no process of this claim is running"
 	noSend        = "no prompt is sent in this state"
 	failedClaim   = "the claim failed; what happens to it next is not the supervisor's decision"
-	retiredClaim  = "the claim is retired"
 	notRegistered = "the agent has not registered"
 )
 
@@ -1372,7 +1368,6 @@ func fillTable(t *builder) {
 	t.row(onHello, "the shim reconnected mid-turn: after a restart, ask whether the turn is still running",
 		reconnectedMidTurn, []ClaimState{StateIdle, StateWorking}, StateWorking)
 	t.ignore(onHello, "no launch has minted a boot token", StateQueued)
-	t.ignore(onHello, "the previous launch's pane is still uncertain", StateLaunchUncertain)
 	t.ignore(onHello, noProcess, gone...)
 
 	// The probe judges what it finds (probe, judge), so a running verdict can give the claim back
@@ -1470,9 +1465,9 @@ func fillTable(t *builder) {
 	// the request found it (reviveAfterWindow), so an admission the tree lifecycle refuses leaves it
 	// queued, failed or retired, as it was.
 	t.row(onRelaunchTimer, "the waiting relaunch is tried again", relaunchAgain,
-		[]ClaimState{StateFailed, StateQueued, StateRetired}, StateLaunching)
-	t.ignore(onRelaunchTimer, "no relaunch is waiting", StateQueued, StateLaunchUncertain, StateShimConnected, StateRegistered,
-		StateReady, StateWorking, StateIdle, StateFailed, StateRetired)
+		[]ClaimState{StateFailed, StateQueued}, StateLaunching)
+	t.ignore(onRelaunchTimer, "no relaunch is waiting", StateQueued, StateShimConnected, StateRegistered,
+		StateReady, StateWorking, StateIdle, StateFailed)
 
 	// The turn the wake pacing gave a launch it held back. A claim with no process of its own
 	// waits launching; one whose process still runs waits in the state the wake found it, which
@@ -1504,8 +1499,8 @@ func fillTable(t *builder) {
 	t.row(onPodStartTimer, "the issue pod's gate granted this claim's parked launch its start: ask the runtime for its process now", podStartDue,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateLaunching)
 	t.ignore(onPodStartTimer, "no launch waits at the issue pod's gate: a parked launch keeps its claim launching, and every decision that moves the claim out of launching lets that launch go with its park",
-		StateQueued, StateLaunchUncertain, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle,
-		StateFailed, StateRetired)
+		StateQueued, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle,
+		StateFailed)
 
 	// The next try of the read of the claim's row after a refused claim write whose read failed
 	// (settleRefusal). While that read is owed, handle decides every event before the table
@@ -1540,7 +1535,7 @@ func fillTable(t *builder) {
 	t.row(onStalePlugin, "the process speaks another plugin contract: relaunch it onto the current one", refreshStalePlugin,
 		[]ClaimState{StateLaunching, StateFailed}, StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onStalePlugin, "a claim still launching is left to its registration, which decides it the moment it arrives",
-		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateFailed, StateRetired)
+		StateQueued, StateLaunching, StateShimConnected, StateFailed)
 
 	// A task waiting for a ready or idle claim whose plugin is stale (StaleTask, raised by
 	// sendPending): the claim is relaunched onto the current plugin, and the new process's ready
@@ -1567,7 +1562,7 @@ func fillTable(t *builder) {
 	t.row(onStallBackstop, "the agent stopped stepping mid-turn: end the turn, keep the task owed, and bring the session back", backstopStall,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateWorking)
 	t.ignore(onStallBackstop, "the claim is in no turn, so its record names no turn to end",
-		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
+		StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
 	t.ignore(onStallBackstop, noProcess, gone...)
 
 	// A reviewer's process found working at another head than its record's (ReviewHeadMoved).
@@ -1583,22 +1578,20 @@ func fillTable(t *builder) {
 	t.row(onTurnPastBound, "the turn stayed open past its bound: end the launch, keep the task owed, and bring the session back", turnPastBound,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateWorking)
 	t.ignore(onTurnPastBound, "the claim is in no turn, so no turn of it is open past the bound",
-		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
+		StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
 	t.ignore(onTurnPastBound, noProcess, gone...)
 
 	// The update round over the process holding this claim: opened and kept open by the daemon's
 	// sweep, and ended once the replacement it waited for has been made. inRound is every state a
 	// claim can hold an open round in.
-	inRound := []ClaimState{StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected,
+	inRound := []ClaimState{StateQueued, StateLaunching, StateShimConnected,
 		StateRegistered, StateReady, StateWorking, StateIdle}
 	t.row(onPodUpdateOpen, "record the update round, and send the task the old round's answer held; the sweep publishes the round's ask", openPodUpdate,
 		[]ClaimState{StateWorking}, inRound...)
 	t.ignore(onPodUpdateOpen, "the claim failed; what happens to it next is not the supervisor's decision, and no process of it would read the ask", StateFailed)
-	t.ignore(onPodUpdateOpen, "the claim is retired; nothing of it runs on the pod being replaced", StateRetired)
 
 	t.row(onPodUpdateEnded, "the update round is over: clear it, and relaunch the process or release the task it held", endPodUpdate,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, append(slices.Clone(inRound), StateFailed)...)
-	t.ignore(onPodUpdateEnded, "the claim is retired; its update round ended with it", StateRetired)
 	// Release may arrive after the claim leaves the prepared process, so every state accepts it;
 	// its operation/incarnation/pod fence decides whether anything is still held.
 	t.row(onRoundHoldReleased, "the update round's replacement took nothing: release its hold, retire a task whose turn ended under it, and send the task that waits", roundHoldReleased,
@@ -1613,105 +1606,80 @@ func fillTable(t *builder) {
 		nil, answering...)
 	t.ignore(onPodUpdateSignalled, "a claim with no registered agent cannot have signalled", unregistered...)
 	t.ignore(onPodUpdateSignalled, "the claim failed; the process that would have signalled is gone", StateFailed)
-	t.ignore(onPodUpdateSignalled, "the claim is retired; its update round ended with it", StateRetired)
 
 	// Requests. A workflow start's spawn and retry end queued where a try of the launch they raised
 	// failed and the issue left the start's work before the next (launchTries, startLeft), and the
 	// boot's relaunch of an unfinished launch where the issue left it while the daemon was down
 	// (RequestSpawn.Unfinished).
 	t.row(onSpawn, "launch, resuming the session the claim records unless the start is another agent's", spawn, []ClaimState{StateLaunching, StateFailed, StateQueued}, StateQueued)
-	t.ignore(onSpawn, "the previous launch's pane is still uncertain", StateLaunchUncertain)
 	t.ignore(onSpawn, "the claim is already launched", live...)
 	t.ignore(onSpawn, failedClaim, StateFailed)
-	t.ignore(onSpawn, retiredClaim, StateRetired)
 
 	t.row(onRegister, "the agent registered", register, []ClaimState{StateRegistered, StateLaunching, StateFailed}, booting...)
 	t.row(onRegister, "the recorded session registered again", reregister, []ClaimState{StateLaunching, StateFailed, StateWorking},
 		StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onRegister, "no launch has minted a boot token", StateQueued)
-	t.ignore(onRegister, "the previous launch's pane is still uncertain", StateLaunchUncertain)
 	t.ignore(onRegister, failedClaim, StateFailed)
-	t.ignore(onRegister, retiredClaim, StateRetired)
 
 	t.row(onReady, "the agent is ready", ready, []ClaimState{StateReady, StateWorking}, StateRegistered)
 	t.row(onReady, "the agent said ready again", reready, []ClaimState{StateWorking}, StateReady, StateIdle, StateWorking)
 	t.ignore(onReady, notRegistered, booting...)
 	t.ignore(onReady, "no launch has minted a boot token", StateQueued)
-	t.ignore(onReady, "the previous launch's pane is still uncertain", StateLaunchUncertain)
 	t.ignore(onReady, failedClaim, StateFailed)
-	t.ignore(onReady, retiredClaim, StateRetired)
 
 	t.row(onEnd, "end the session: stop the process or the launch under way, keep the session, leave the claim queued", endSession,
 		[]ClaimState{StateQueued}, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
 	t.row(onEnd, "a claim in a turn or a compaction is not ended, since the end cuts off no turn, unless no process stands behind the claim: that one is ended here", endSession,
 		[]ClaimState{StateQueued}, StateWorking)
-	t.row(onEnd, "the claim runs nothing: its session is already ended", nothingToDo, nil, StateQueued, StateFailed, StateRetired)
-	t.ignore(onEnd, "the previous launch's pane is still uncertain: the boot's reconciliation decides it", StateLaunchUncertain)
+	t.row(onEnd, "the claim runs nothing: its session is already ended", nothingToDo, nil, StateQueued, StateFailed)
 
 	t.row(onSessionConflict, "the claim records a session name it does not hold: fail it as a launch the hold refuses, stopping its process",
 		failSessionConflict, []ClaimState{StateFailed},
 		StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onSessionConflict, "no process runs, and each launch of the claim is refused under the name until its launch budget fails it",
-		StateQueued, StateLaunchUncertain)
+		StateQueued)
 	t.ignore(onSessionConflict, failedClaim, StateFailed)
-	t.ignore(onSessionConflict, retiredClaim, StateRetired)
 
 	t.row(onFreshSession, "a fresh session: let the process or the launch go, leave the session behind and launch a new agent", freshSessionOf,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
 	t.row(onFreshSession, "a fresh session of a claim in a turn is refused, since it cuts off no turn, unless no process stands behind the claim: that one is ended over its dead process and a new agent launched", freshSessionOf,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateWorking)
-	t.ignore(onFreshSession, "a failed or stopped agent starts in a new session by its retry in a new session", StateFailed, StateRetired)
-	t.ignore(onFreshSession, "the previous launch's pane is still uncertain", StateLaunchUncertain)
+	t.ignore(onFreshSession, "a failed agent starts in a new session by its retry in a new session", StateFailed)
 
-	stoppable := []ClaimState{StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered,
+	stoppable := []ClaimState{StateQueued, StateLaunching, StateShimConnected, StateRegistered,
 		StateReady, StateWorking, StateIdle, StateFailed}
-	t.row(onStop, "release the claim and retire it; the tree's root only at the tree's close", stop, []ClaimState{StateRetired}, stoppable...)
-	t.row(onStop, "already retired", nothingToDo, nil, StateRetired)
+	t.row(onStop, "release the claim and end its session, keeping it queued", stop, []ClaimState{StateQueued}, stoppable...)
 
-	t.row(onTreeClose, "the workflow's close of the tree: release the claim and retire it", treeClose, []ClaimState{StateRetired}, stoppable...)
-	t.row(onTreeClose, "already retired", nothingToDo, nil, StateRetired)
+	t.row(onTreeClose, "the workflow's close of the tree: release the claim and end its session, keeping it queued", treeClose, []ClaimState{StateQueued}, stoppable...)
 
-	t.row(onSpawnRetire, "release and retire the claim the operator's spawn stored but did not launch", spawnRetire, []ClaimState{StateRetired}, StateQueued)
-	t.ignore(onSpawnRetire, "only a queued claim without a locator can be retired by its spawn",
-		StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered, StateReady,
-		StateWorking, StateIdle, StateFailed, StateRetired)
+	t.row(onSpawnRetire, "release the claim the operator's spawn stored but did not launch, keeping it queued", spawnRetire, []ClaimState{StateQueued}, StateQueued)
+	t.ignore(onSpawnRetire, "only a queued claim without a locator can be let go by its spawn",
+		StateLaunching, StateShimConnected, StateRegistered, StateReady,
+		StateWorking, StateIdle, StateFailed)
 
-	t.row(onIssueClose, "the workflow's close of the issue as done: release the claim and retire it, its session kept for a reopen", issueClose,
-		[]ClaimState{StateRetired}, stoppable...)
-	t.row(onIssueClose, "already retired, with its session kept for a reopen", nothingToDo, nil, StateRetired)
+	t.row(onIssueClose, "the workflow's close of the issue as done: release the claim and end its session, kept for a reopen", issueClose,
+		[]ClaimState{StateQueued}, stoppable...)
 
-	t.row(onOperatorClose, "the operator's close of the tree, if no workflow issue backs it", operatorClose, []ClaimState{StateRetired}, stoppable...)
-	// A close of a tree already retired is the outcome the operator asked for, so it answers as
-	// the close that did it: an operator retrying after a timeout is not told their close failed.
-	// It is still refused for a claim that is not its tree's root, and for a tree a workflow issue
-	// backs: retiring is not a way past either.
-	t.row(onOperatorClose, "the tree is already closed", operatorCloseRetired, nil, StateRetired)
+	t.row(onOperatorClose, "the operator's close of the tree, if no workflow issue backs it", operatorClose, []ClaimState{StateQueued}, stoppable...)
 
-	t.row(onRetry, "retry: fresh budgets, and the same session relaunched unless the retry asked for a new one, is for a step's agent whose session the claim does not hold, or no store holds it", retry, []ClaimState{StateLaunching, StateFailed, StateQueued}, StateFailed, StateRetired)
-	t.ignore(onRetry, "an agent whose claim is queued is spawned, not retried", StateQueued)
-	t.ignore(onRetry, "the previous launch's pane is still uncertain", StateLaunchUncertain)
+	t.row(onRetry, "retry: fresh budgets, and the same session relaunched unless the retry asked for a new one, is for a step's agent whose session the claim does not hold, or no store holds it", retry, []ClaimState{StateLaunching, StateFailed, StateQueued}, StateFailed, StateQueued)
 	t.ignore(onRetry, "the claim has not failed", live...)
 
-	// A retired claim is retried here as the workflow's own retry retries one: `legion claims stop`
-	// retires a claim, and while this row refused that state the only way to start a stopped worker
-	// again was an edit of the claims store with the daemon stopped (dispatch://INFRA-956 R3).
-	t.row(onAskedRetry, "the retry the operator or the controller asks of an architect or a phase worker, failed or stopped: fresh budgets, and the same session relaunched unless the retry asked for a new one or no store holds it", askedRetry,
-		[]ClaimState{StateLaunching, StateFailed}, StateFailed, StateRetired)
-	t.ignore(onAskedRetry, "an agent whose claim is queued is spawned, not retried", StateQueued)
-	t.ignore(onAskedRetry, "the previous launch's pane is still uncertain", StateLaunchUncertain)
+	// A queued claim is retried here as a failed one is: an ended session is started again with
+	// fresh budgets, in a new session where the retry asks for one (dispatch://INFRA-956 R3).
+	t.row(onAskedRetry, "the retry the operator or the controller asks of an architect or a phase worker, failed or ended: fresh budgets, and the same session relaunched unless the retry asked for a new one or no store holds it", askedRetry,
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateFailed, StateQueued)
 	t.ignore(onAskedRetry, "the claim has not failed", live...)
 
 	t.row(onDeliver, "queue the task; it goes when the claim is next ready or idle", deliverLater, nil,
 		StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateWorking)
-	t.ignore(onDeliver, "the previous launch's pane is still uncertain", StateLaunchUncertain)
 	t.row(onDeliver, "queue the task and send it", deliverNow, []ClaimState{StateWorking}, prompted...)
 	t.ignore(onDeliver, failedClaim, StateFailed)
-	t.ignore(onDeliver, retiredClaim, StateRetired)
 
-	t.row(onExit, "the agent reported its exit: release and retire a worker's claim, end the tree's root's session", exit,
-		[]ClaimState{StateRetired, StateQueued}, StateRegistered, StateReady, StateWorking, StateIdle)
+	t.row(onExit, "the agent reported its exit: release a worker's claim, stop the tree's root's process, and end the session", exit,
+		[]ClaimState{StateQueued}, StateRegistered, StateReady, StateWorking, StateIdle)
 	t.row(onExit, "the exit of a process the daemon already ended", nothingToDo, nil, gone...)
-	t.ignore(onExit, notRegistered, StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected)
+	t.ignore(onExit, notRegistered, StateQueued, StateLaunching, StateShimConnected)
 
 	// The outcome of a turn, from the producer that ended it. Every live state takes one: the
 	// report is the producer's HTTP call, which races the turn's end on the worker stream and the
@@ -1722,9 +1690,7 @@ func fillTable(t *builder) {
 	t.row(onTurnOutcome, "record the turn's outcome, and judge a turn that ran no prompt of the daemon's from it: a refusal that cannot clear fails the claim",
 		turnOutcome, []ClaimState{StateFailed}, live...)
 	t.ignore(onTurnOutcome, "no launch has minted a boot token", StateQueued)
-	t.ignore(onTurnOutcome, "the previous launch's pane is still uncertain", StateLaunchUncertain)
 	t.ignore(onTurnOutcome, failedClaim, StateFailed)
-	t.ignore(onTurnOutcome, retiredClaim, StateRetired)
 
 	// The compaction of the claim's Oh My Pi session, which reaches an agent that is running and
 	// in no turn: the claim is working for as long as it runs, and the end gives it back
@@ -3798,14 +3764,13 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 	return retry(m, ctx, ev)
 }
 
-// stop ends one claim: the runtime releases it, and it retires, recording what the released
-// process ended under the stop's own cause (endStopped, retire), so a retry that keeps the session,
-// each of which endStopped's comment names, tells its next process the turn the stop cut off and
-// the background work it ended. A release that fails changes nothing, so the stop can be asked
-// again. The tree's root claim ends only with its tree: a retired root would leave the orphan
-// sweep's known set, which would then take whatever the runtime holds for the root issue — under a
-// sandbox, its Sandbox, and with it the pod and the disk that pod owns. Any other stop of it is
-// refused, naming the operator's close when it is that close which ends the tree.
+// stop ends one claim's session: the runtime releases it and the claim is left queued with its
+// session kept (end, retire), recording what the released process ended under the stop's own cause
+// (endStopped), so the start that runs it again tells its next process the turn the stop cut off
+// and the background work it ended. A release that fails changes nothing, so the stop can be asked
+// again. The tree's root claim is not released, since its tree ends only with the tree's close and
+// a release could take what the runtime holds for the root issue: its process is stopped and its
+// session ended, as its exit ends it (ended).
 func stop(m *Machine, ctx context.Context, ev Event) error {
 	if err := askedBy(m, "stop", ev.(RequestStop).By); err != nil {
 		return err
@@ -3813,11 +3778,13 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 	if !m.claim.treeRoot() {
 		return m.end(ctx, endStopped)
 	}
-	closable, err := m.treeClosable(ctx)
-	if err != nil {
+	if m.claim.Locator == nil {
+		return m.ended(ctx, endStopped, stopOwed)
+	}
+	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator)}); err != nil {
 		return fmt.Errorf("stop %s: %w", m.claim.Token, err)
 	}
-	return &RefusedError{State: m.claim.State, Request: "stop", Err: rootStopRefusal(m.claim.State, closable)}
+	return m.ended(ctx, endStopped, stopMade)
 }
 
 // treeClose is the workflow's close of the tree, which ends the root claim too. It is the
@@ -3911,16 +3878,6 @@ func operatorClose(m *Machine, ctx context.Context, _ Event) error {
 	return m.end(ctx, noEnd)
 }
 
-// operatorCloseRetired answers a close of a claim that has already retired. The outcome the
-// operator asked for holds, so an operator retrying after a timeout is not told their close
-// failed — but only for a close that would have been allowed: a claim that is not its tree's
-// root, and a tree a workflow issue backs, are refused whatever state the claim is in. The caller
-// reads a nil here as the close that did it and goes on to stop the rest of the tree, which is
-// the whole tree's fate to hand to a claim that never held it.
-func operatorCloseRetired(m *Machine, ctx context.Context, _ Event) error {
-	return m.closeRefusal(ctx)
-}
-
 // closeRefusal is the refusal an operator's close earns, or nil. It is the two questions the
 // close turns on, asked where the close is decided rather than a round trip before it: whether
 // this claim is its tree's root, and whether a workflow issue backs the tree. Neither reads the
@@ -3962,25 +3919,6 @@ func (m *Machine) end(ctx context.Context, cause string) error {
 		return err
 	}
 	return m.retire(ctx, cause, releaseMade)
-}
-
-// rootStopRefusal is ErrRootStop with what ends the root's work in state instead. A tree no workflow
-// issue backs (closable) ends by the operator's close, which the refusal names. A workflow issue's
-// tree ends when its linger expires, and while its root's process runs, a move of the issue to
-// backlog stops its work.
-func rootStopRefusal(state ClaimState, closable bool) error {
-	err := ErrRootStop
-	if slices.Contains(processless, state) {
-		err = fmt.Errorf("%w; %s", err, noProcess)
-	}
-	switch {
-	case closable:
-		return fmt.Errorf("%w; no workflow issue backs its tree, so legion claims close ends it", err)
-	case slices.Contains(processless, state):
-		return err
-	default:
-		return fmt.Errorf("%w; move its issue to backlog in Dispatch to stop its work", err)
-	}
 }
 
 func deliverLater(m *Machine, ctx context.Context, ev Event) error {
