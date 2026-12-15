@@ -366,13 +366,14 @@ type Config struct {
 	// command that is gone; a short bound costs a long-polling client its connection, which it
 	// opens again.
 	AirlockIdleSeconds int
-	// BROKER_GITHUB_GRANT_BUDGET bounds each selected proxied grant's GitHub REST calls per UTC
-	// hour; zero disables it. BROKER_GITHUB_GRANT_BUDGET_SOURCES names profile sources, separated
-	// by spaces; an empty list selects none. BROKER_GITHUB_GRANT_BUDGET_HINT is the refusal's
-	// deployment-provided guidance. Raw tokens bypass the proxy and are not counted.
-	GitHubGrantBudget        int
+	// BROKER_GITHUB_GRANT_BUDGET: the maximum charged GitHub REST calls per grant and UTC hour.
+	// Zero disables the budget. Raw tokens do not pass through the proxy.
+	GitHubGrantBudget int
+	// BROKER_GITHUB_GRANT_BUDGET_SOURCES: profile sources to meter, separated by spaces.
+	// An empty list meters none.
 	GitHubGrantBudgetSources []string
-	GitHubGrantBudgetHint    string
+	// BROKER_GITHUB_GRANT_BUDGET_HINT: deployment-provided guidance in a refusal.
+	GitHubGrantBudgetHint string
 	// BROKER_AIRLOCK_CLUSTER_RANGES: the broker cluster's own Service range, and each of its
 	// pod and node ranges that RFC 1918 does not already make private, as a comma-separated list
 	// of CIDR prefixes, IPv4 or IPv6, such as 34.118.224.0/20. The airlock proxy refuses to dial
