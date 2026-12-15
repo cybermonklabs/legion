@@ -211,8 +211,9 @@ func TestTheStateCountReadsAClaimsPlanThroughItsOwnSnapshot(t *testing.T) {
 	}
 }
 
-// putPlanRole records version 1 of the plan of issue, at its generation 1, as defining role and
-// no task: what a plan read of the role finds (record.Store.PlanRoleOf).
+// putPlanRole records version 1 of the plan of issue, at its generation 1, as defining role, with
+// the one task a version gives at the least, waiting at no act, whose one step is that role: what a
+// plan read of the role finds (record.Store.PlanRoleOf).
 func putPlanRole(t *testing.T, st *store.Store, issue string, role record.PlanRole) {
 	t.Helper()
 	ctx := context.Background()
@@ -221,7 +222,9 @@ func putPlanRole(t *testing.T, st *store.Store, issue string, role record.PlanRo
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		v := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: mustClaimToken(t, issue, claim.RoleArchitect), GivenAt: time.Now().UTC()}
-		if err := records.PutPlan(ctx, tx, v, nil, nil); err != nil {
+		tasks := []record.PlanTask{{Issue: issue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Work the change.", State: record.TaskWaiting}}
+		steps := []record.PlanStep{{Issue: issue, Generation: 1, Task: "a", Position: 1, Role: role.Role, Type: role.Type}}
+		if err := records.PutPlan(ctx, tx, v, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
 			return err
 		}
 		return records.PutPlanRoles(ctx, tx, issue, 1, 1, []record.PlanRole{role})
