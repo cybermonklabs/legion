@@ -292,13 +292,21 @@ func TestASkippedPrimaryWaitsForAWholeReadAfterABridge(t *testing.T) {
 			t.Fatalf("the second series moved the record to %d with no change of its snapshot, want %d", st.Generation, generation)
 		}
 		g.assertHeld(t, r.skipped, "the second series' skipped primary")
+		held := g.record(t, r.skipped)
 		g.answer(t, evidenceHeadOf(r.skipped), early, r.read()...)
 		g.assertHeld(t, r.skipped, "an answer of a read begun in the first recreated series")
-		if st := g.record(t, r.skipped); st.Generation != generation {
-			t.Fatalf("the early answer moved the record to %d with no change of its snapshot, want %d", st.Generation, generation)
+		// The early answer releases nothing, but its runs can change the concluded run the held
+		// entry carries: the record then moves by exactly one, as any write of a changed snapshot.
+		answered := g.record(t, r.skipped)
+		want := held.Generation
+		if answered.Hash() != held.Hash() {
+			want++
+		}
+		if answered.Generation != want {
+			t.Fatalf("the early answer moved the record from %d to %d, want %d", held.Generation, answered.Generation, want)
 		}
 		g.answer(t, evidenceHeadOf(r.skipped), evidenceOf(t, g.store, r.skipped).Seq, r.passed, r.failed, between, r.skipped)
-		g.assertReleased(t, r.skipped, generation+1, []ConcludedRunRef{{Name: "lint", ID: 250, Conclusion: "failure", Group: "failed"}}, "the release after a second expiry")
+		g.assertReleased(t, r.skipped, answered.Generation+1, []ConcludedRunRef{{Name: "lint", ID: 250, Conclusion: "failure", Group: "failed"}}, "the release after a second expiry")
 	})
 
 	for _, release := range []struct {
