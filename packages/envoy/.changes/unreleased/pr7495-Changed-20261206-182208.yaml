@@ -17,10 +17,10 @@ body: |-
   the pull request while GitHub answers leaves the former head's record as it was. A verify episode
   given up marks those issues before its request is deleted. The pass and the verify loop read a
   pull request's rows under every case spelling of its repository's name.
-  The lease pool holds 34 connections, one more for the check states settler
-  (`store.LeasePoolSize`), so a serving process opens up to 125 connections to Postgres
+  The lease pool holds 35 connections, one more for the check states settler
+  (`store.LeasePoolSize`), so a serving process opens up to 126 connections to Postgres
   (`store.ConnectionsPerProcess`) and the app pod's count in `infra/gcp`
-  (`dispatchConnectionsPerPod`) is 125: four app pods at once would hold 500, past the 497 the
+  (`dispatchConnectionsPerPod`) is 126: four app pods at once would hold 504, past the 497 the
   default database tier admits, so that tier admits three app pods holding connections at once.
 time: 2026-12-06T18:22:08Z
 custom:

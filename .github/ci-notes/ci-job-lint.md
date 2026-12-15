@@ -18,8 +18,9 @@ check and ShellCheck share one pooled command: the contract check runs only whil
 `success`, then ShellCheck whatever the contract check did, and the command fails when either
 failed.
 
-lint-fast pools its commands the same way, in two groups: twenty-six on a pull request, and
-twenty-five in a merge group and on the daily run, where the Gazelle diff is skipped.
+lint-fast pools its commands the same way, in two groups: twenty-seven on a pull request,
+twenty-six in a merge group, which skips the Gazelle diff, and twenty-five on the daily run, which
+skips the Gazelle diff and the comment citation check.
 On a pull request, twenty-five are queued after checkout, Setup Bun, `bun install`, the bun.lock check and setup-bazel — the Gazelle diff among them, which a merge group and the daily run skip:
 the install gives them node_modules, the bun.lock check rewrites bun.lock, which
 check-playwright-version.sh and the tree-wide scans read, and setup-bazel puts bazel on the PATH.
@@ -32,7 +33,9 @@ binary's build rather than compiling it locally; setup-bazel takes the cache sec
 request, so a merge group, where `lint` runs the diff, starts no remote cache. The diff's bound, 4
 minutes, is a `timeout` from its own start. The ignored-directories case reads tracked paths and
 `REPO.bazel` without Bazel.
-gofmt is queued after setup-go, since it takes the PATH setup-go leaves.
+On a pull request and a merge group, a plain step after the Gazelle diff is queued fetches the commit the change lands onto, one commit deep without blobs.
+The comment citation check and gofmt are queued after setup-go, since each takes the PATH setup-go leaves: the check compares the change with that commit, and runs its Go helper with `go run`.
+The check reads Go through go/scanner and TypeScript and JavaScript through the TypeScript parser; shell is outside its scope.
 Its wait comes before "Keep the bun test reports", since the worker tar test runs in its pool.
 
 The Gazelle diff and the inventory cases of `.github/scripts/ci-bazel-jobs.test.sh` are lint's one
