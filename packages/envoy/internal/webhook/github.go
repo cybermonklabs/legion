@@ -150,8 +150,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		objectID, changeKey, digest := githubDeliveryIdentity(event, payload, body)
 		repository, _ := githubIdentityValue(payload, "repository", "full_name")
 		action, _ := payload["action"].(string)
-		log.Printf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q payload_digest=%q",
-			delivery, event, action, repository, objectID, changeKey, targetID, digest)
+		headSHA, parent := githubDeliveryContext(event, payload)
+		log.Printf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q payload_digest=%q head_sha=%q parent=%q",
+			delivery, event, action, repository, objectID, changeKey, targetID, digest, headSHA, parent)
 		// The body's signature covers neither these two headers nor X-GitHub-Delivery, so a signed
 		// body replayed with forged headers chooses them. Each line logs what it holds of them
 		// quoted (%q): the github sender line target_type, target_id and delivery, the github
@@ -348,6 +349,33 @@ func githubIdentityValue(body map[string]any, path ...string) (string, bool) {
 		return strconv.FormatFloat(value, 'f', -1, 64), true
 	}
 	return "", false
+}
+
+func githubDeliveryContext(event string, body map[string]any) (head, parent string) {
+	get := func(path ...string) string {
+		value, _ := githubIdentityValue(body, path...)
+		return value
+	}
+	switch event {
+	case "pull_request":
+		head = get("pull_request", "head", "sha")
+	case "pull_request_review":
+		head, parent = get("review", "commit_id"), get("pull_request", "number")
+	case "pull_request_review_comment":
+		head, parent = get("comment", "commit_id"), get("pull_request", "number")
+	case "issue_comment":
+		parent = get("issue", "number")
+	case "check_run", "check_suite", "merge_group", "workflow_run", "workflow_job":
+		head = get(event, "head_sha")
+	case "status":
+		head = get("sha")
+	case "push":
+		head = get("after")
+		if head == "0000000000000000000000000000000000000000" {
+			head = ""
+		}
+	}
+	return head, parent
 }
 
 func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (object, change, digest string) {

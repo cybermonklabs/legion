@@ -114,9 +114,12 @@ them (`head_sha`, `head_ref`, `base_sha`, `base_ref` and `reason`, which is `rea
 `checks_requested`).
 
 For each verified delivery with a valid JSON body, the listener logs `github delivery identity`
-with `delivery`, `event`, `action`, `repository`, `object_id`, `change_key`, `target_id` and
-`payload_digest`. The digest is SHA-256 of the raw signed body with its top-level `installation`
-member and its comma removed. Each successful CI observation store logs `github recorded` with
+with `delivery`, `event`, `action`, `repository`, `object_id`, `change_key`, `target_id`,
+`payload_digest`, `head_sha` and `parent`. A review or review comment names its commit, not
+the pull request's current head; `parent` names the pull request or issue a review or comment
+belongs to. Both fields are empty when the event has no such value. The digest is SHA-256 of the
+raw signed body with its top-level `installation` member and its comma removed. Each successful
+CI observation store logs `github recorded` with
 `delivery`, `target_id`, `kind`, `repository`, `object_id`, `head_sha`, `status` and `conclusion`.
 A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`
 and `effect`: `published`, `ci-recorded` or `ignored`. A CI-branch outcome also has `records`, the

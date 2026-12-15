@@ -461,6 +461,48 @@ func TestAMergeGroupsPublishedLineNamesItsHeadBaseAndReason(t *testing.T) {
 	}
 }
 
+func TestGitHubDeliveryIdentityIncludesHeadAndParent(t *testing.T) {
+	const head = "ec26c3e57ca3a959ca5aad62de7213c562f8c821"
+	for _, tc := range []struct {
+		event, fixture, head, parent string
+	}{
+		{"pull_request", "recorded/pull_request-opened", head, ""},
+		{"pull_request_review", "recorded/pull_request_review-submitted", head, "2"},
+		{"pull_request_review_comment", "recorded/pull_request_review_comment-created", head, "2"},
+		{"issue_comment", "recorded/issue_comment-created", "", "1"},
+		{"issues", "recorded/issues-edited", "", ""},
+		{"check_run", "recorded/check_run-completed", head, ""},
+		{"check_suite", "recorded/check_suite-completed", head, ""},
+		{"merge_group", "recorded/merge_group-checks_requested", "2ffea6db159f6b6c47a24e778fb9ef40cf6b1c7d", ""},
+		{"push", "recorded/push", "", ""},
+		{"push", "push", "5555555555555555555555555555555555555555", ""},
+		{"workflow_run", "recorded/workflow_run-completed", "3484a3fb816e0859fd6e1cea078d76385ff50625", ""},
+		{"workflow_job", "recorded/workflow_job-completed", "3484a3fb816e0859fd6e1cea078d76385ff50625", ""},
+		{"status", "status-example", "6113728f27ae82c7b1a177c8d03f9e96e0adf246", ""},
+		{"repository", "repository-example", "", ""},
+		{"sub_issues", "sub-issues-added", "", ""},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			logged := captureLog(t)
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			body := githubFixture(t, tc.fixture)
+			if tc.event == "pull_request_review" || tc.event == "pull_request_review_comment" {
+				setIdentityTestField(body, []string{"pull_request", "head", "sha"}, "a-different-pull-request-head")
+			}
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			postDelivery(t, handler, tc.event, "identity", raw, appDelivery("101"))
+			lines := linesStarting(logged.String(), "github delivery identity ")
+			want := fmt.Sprintf(" head_sha=%q parent=%q", tc.head, tc.parent)
+			if len(lines) != 1 || !strings.Contains(lines[0], want) {
+				t.Fatalf("identity lines = %q; want fields %s", lines, want)
+			}
+		})
+	}
+}
+
 func TestGitHubDeliveryIdentity(t *testing.T) {
 	type identityCase struct {
 		name, event, action         string
