@@ -11,6 +11,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -35,15 +36,17 @@ const redeliveryPace = time.Second
 // in the database's github_rate_limits: under the process's primary App scope when appID is zero,
 // as the server's sweep is, and under that App's own (githubapp.AppIDScope) otherwise, as
 // redeliver-webhooks is when DISPATCH_APP_ID names its App, since it can run for another App than
-// the server's own and that App's limits must hold neither the server's calls nor its sweep. The
-// client counts no call for the rate reading: every call the sweep makes is the App's JWT's, which
-// GitHub charges to no installation.
-func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, hook string, appID int64) (*redeliver.Sweeper, error) {
+// the server's own and that App's limits must hold neither the server's calls nor its sweep.
+// counted is the process's one count of its calls to GitHub, which the sweep's client counts on
+// (nil counts none): the server passes it, and it counts every call of the sweep under the App,
+// since each is the App's JWT's, and under the caller kind webhook_redelivery its pass tags it
+// with (githubreads.Begin); the operator command passes nil.
+func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, hook string, appID int64, counted *githubrate.Counter) (*redeliver.Sweeper, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
 	limits := ratelimit.New(database.Pool)
-	options := []githubapp.Option{githubapp.WithLimits(limits)}
+	options := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithRateCounter(counted)}
 	var scope string
 	if appID > 0 {
 		options, scope = append(options, githubapp.WithAppIDScope(appID)), githubapp.AppIDScope(appID)
@@ -177,7 +180,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: load app credentials: %v\n", err)
 		return 1
 	}
-	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, hook, app.ID)
+	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, hook, app.ID, nil)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1

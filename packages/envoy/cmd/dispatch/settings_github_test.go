@@ -333,7 +333,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		database := storetest.Open(t)
 		key, pemText := githubapptest.Key(t)
 		app := &auth.AppConfig{ClientID: "Iv1.hooked", PEM: pemText}
-		sweeper, err := webhookSweeper(client, database, app, "", 1, resolveWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": "other-app"}).RedeliveryHook, 0)
+		sweeper, err := webhookSweeper(client, database, app, "", 1, resolveWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": "other-app"}).RedeliveryHook, 0, nil)
 		if err != nil || sweeper.Hook != "other-app" {
 			t.Fatalf("the server's sweep keeps the hook %q (%v), want other-app", sweeper.Hook, err)
 		}

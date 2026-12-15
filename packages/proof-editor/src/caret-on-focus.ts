@@ -29,8 +29,10 @@ import {
  * the page's older caret in its place. Once that script has ended the page shows the editor's
  * selection, and the read finds nothing to take.
  *
- * Why the guard. It reads only where `canReadTheCaret` says the page's caret may be read at the
- * time of the read, so not in an editor destroyed or blurred since the focus, and only where
+ * Why the guard. The listener runs only for an editable view: a read-only view's editable takes
+ * no focus, and `focus` does not bubble from a descendant. There it reads only where
+ * `canReadTheCaret` says the page's caret may be read at the time of the read, so not in an editor
+ * destroyed or blurred since the focus, and only where
  * `pageSelectionProseMirrorWouldTake` answers a selection, one ProseMirror has not read and would
  * take if it read the page now, each for the reasons it gives. For keyboard focus without a recent
  * pointer act, where the browser put the caret at the document's start, it reads nothing, and
