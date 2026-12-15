@@ -126,6 +126,9 @@ type ghKeyedWrites struct {
 	// configured installations: a comment on a repository of an owner it holds no directory for
 	// is relayed as the agent wrote it (ours).
 	ownersDir string
+	// opened runs in lockAttempt between the open of an attempt's lock file and its flock: nothing,
+	// where a test ends another call.
+	opened func()
 }
 
 func newGhKeyedWrites(env map[string]string, stderr io.Writer) *ghKeyedWrites {
@@ -135,7 +138,7 @@ func newGhKeyedWrites(env map[string]string, stderr io.Writer) *ghKeyedWrites {
 		return nil
 	}
 	return &ghKeyedWrites{dir: filepath.Join(base, "legion-gh", "writes"), session: session, uid: os.Getuid(), now: time.Now,
-		stderr: stderr, ownersDir: env["LEGION_GH_OWNERS_DIR"]}
+		stderr: stderr, ownersDir: env["LEGION_GH_OWNERS_DIR"], opened: func() {}}
 }
 
 // ours says whether owner is one this deployment holds a bundle for, by the rule `legion gh`
@@ -426,7 +429,6 @@ func (w *ghKeyedWrites) begin(ctx context.Context, key string) (ghKeyedAttempt, 
 	}
 	if err != nil {
 		if sending != nil {
-			_ = os.Remove(sending.Name())
 			_ = sending.Close()
 		}
 		return ghKeyedAttempt{}, false, nil, err
@@ -437,12 +439,14 @@ func (w *ghKeyedWrites) begin(ctx context.Context, key string) (ghKeyedAttempt, 
 // lockAttempt takes, without waiting, the lock on the attempt id that a call holds while it sends
 // that attempt: a flock on `<id>.sending` in the journal directory. It answers the lock's file, or
 // nil where another call holds it. The kernel gives the lock back when its holder exits, so an
-// attempt whose call was killed is held by no one.
+// attempt whose call was killed is held by no one. It runs only under the directory's lock (update),
+// as does every removal of a lock file (the sweep), so the file it locks is the one its path names.
 func (w *ghKeyedWrites) lockAttempt(id string) (*os.File, error) {
 	file, err := os.OpenFile(filepath.Join(w.dir, id+".sending"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
 	}
+	w.opened()
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = file.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
@@ -454,13 +458,14 @@ func (w *ghKeyedWrites) lockAttempt(id string) (*os.File, error) {
 }
 
 // done gives back the lock the write holds on its attempt, once its call has GitHub's answer or
-// has given up on it, and removes the lock's file. The journal holds the attempt's state by then,
-// so a call that takes the attempt after done finds it answered, or open after a lost answer.
+// has given up on it. The journal holds the attempt's state by then, so a call that takes the
+// attempt after done finds it answered, or open after a lost answer. It leaves the lock's file to
+// the sweep (update): a file removed outside the directory's lock could be the one another call
+// has just opened and is about to lock, while a third creates a new one and takes the same attempt.
 func (k *ghKeyedWrite) done() {
 	if k == nil || k.sending == nil {
 		return
 	}
-	_ = os.Remove(k.sending.Name())
 	_ = k.sending.Close()
 	k.sending = nil
 }
@@ -566,8 +571,8 @@ func (k *ghKeyedWrite) answered(ctx context.Context, status int) {
 // update changes the session's journal under the journal directory's lock: it reads the journal,
 // drops the attempts sent before ghKeyedKeep, applies change and writes it whole. With sweep it
 // also removes the journal of any other session no attempt has changed for ghKeyedKeep, and the
-// lock file of any attempt that no call has held for as long (lockAttempt); a file it cannot remove
-// is reported on stderr and the update stands, since the session's own journal is written by then.
+// lock file of any attempt no call holds (lockAttempt); a file it cannot remove is reported on
+// stderr and the update stands, since the session's own journal is written by then.
 func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghKeyedJournal, time.Time)) error {
 	return ghWithDirLock(ctx, w.dir, w.uid, func() error {
 		name := w.session + ".json"
@@ -609,10 +614,6 @@ func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghK
 		}
 		for _, entry := range entries {
 			if id, ok := strings.CutSuffix(entry.Name(), ".sending"); ok {
-				info, err := entry.Info()
-				if err != nil || now.Sub(info.ModTime()) <= ghKeyedKeep {
-					continue
-				}
 				if held, err := w.lockAttempt(id); err == nil && held != nil {
 					if err := os.Remove(held.Name()); err != nil && !os.IsNotExist(err) {
 						fmt.Fprintf(w.stderr, "legion gh: the lock of an attempt no call holds could not be removed: %v\n", err)
