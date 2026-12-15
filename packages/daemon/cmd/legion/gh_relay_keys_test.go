@@ -218,9 +218,8 @@ func ghRelayJournalPath(env map[string]string) string {
 	return filepath.Join(env["XDG_STATE_HOME"], "legion-gh", "writes", env["DISPATCH_SESSION_ID"]+".json")
 }
 
-// ghRelayJournalAttempt is the one attempt the session's journal holds. A journal with any other
-// number of attempts fails the test.
-func ghRelayJournalAttempt(t *testing.T, env map[string]string) ghKeyedAttempt {
+// ghRelayJournalAttempts is every attempt the session's journal holds, of every key.
+func ghRelayJournalAttempts(t *testing.T, env map[string]string) []ghKeyedAttempt {
 	t.Helper()
 	data, err := os.ReadFile(ghRelayJournalPath(env))
 	if err != nil {
@@ -230,13 +229,22 @@ func ghRelayJournalAttempt(t *testing.T, env map[string]string) ghKeyedAttempt {
 	if err := json.Unmarshal(data, &journal); err != nil {
 		t.Fatalf("the session's journal %s: %v", data, err)
 	}
-	if len(journal.Writes) != 1 {
-		t.Fatalf("the session's journal holds %d attempts, want one: %s", len(journal.Writes), data)
+	var all []ghKeyedAttempt
+	for _, attempts := range journal.Writes {
+		all = append(all, attempts...)
 	}
-	for _, attempt := range journal.Writes {
-		return attempt
+	return all
+}
+
+// ghRelayJournalAttempt is the one attempt the session's journal holds. A journal with any other
+// number of attempts fails the test.
+func ghRelayJournalAttempt(t *testing.T, env map[string]string) ghKeyedAttempt {
+	t.Helper()
+	all := ghRelayJournalAttempts(t, env)
+	if len(all) != 1 {
+		t.Fatalf("the session's journal holds %d attempts, want one: %+v", len(all), all)
 	}
-	return ghKeyedAttempt{}
+	return all[0]
 }
 
 // ghRelayAgeJournal moves every attempt of the session's journal back by age, as time passing
@@ -251,9 +259,10 @@ func ghRelayAgeJournal(t *testing.T, env map[string]string, age time.Duration) {
 	if err := json.Unmarshal(data, &journal); err != nil {
 		t.Fatalf("the session's journal %s: %v", data, err)
 	}
-	for key, attempt := range journal.Writes {
-		attempt.First, attempt.Sent = attempt.First.Add(-age), attempt.Sent.Add(-age)
-		journal.Writes[key] = attempt
+	for _, attempts := range journal.Writes {
+		for i := range attempts {
+			attempts[i].First, attempts[i].Sent = attempts[i].First.Add(-age), attempts[i].Sent.Add(-age)
+		}
 	}
 	if data, err = json.Marshal(journal); err != nil {
 		t.Fatal(err)
@@ -425,6 +434,51 @@ func TestARetriedPostReadsAgainAfterAFailedRead(t *testing.T) {
 	}
 	if lists := ghRelayPosts(seen, "GET", comments); len(lists) != 3 || rerun.code != 0 || !strings.Contains(rerun.stdout, `"id":42`) {
 		t.Fatalf("the re-run listed %d times and = exit %d, stdout %q; want three lists and the comment GitHub took, #42", len(lists), rerun.code, rerun.stdout)
+	}
+}
+
+// Two identical posts of one session that run at the same moment are two writes: the relay holds a
+// lock on an attempt while it is being sent, so the second post, finding the first's attempt held,
+// gets an id of its own and goes out at once, and GitHub makes two comments. A relay that took the
+// first's attempt in flight for a lost one would hold the second for its look and answer it with
+// the first's comment, so an agent asking for two comments would get one.
+func TestTwoIdenticalPostsAtOnceMakeTwoComments(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	const comments = "/repos/acme/widgets/issues/7/comments"
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: comments, Body: `{"body":"Review done."}`})
+	first, second, release := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
+	proxy.relayReplies("api.github.com", "POST", comments,
+		ghRelayReply{Status: 201, Body: `{"id":41}`, Arrived: first, After: release},
+		ghRelayReply{Status: 201, Body: `{"id":42}`, Arrived: second})
+	proxy.relayReplies("api.github.com", "GET", comments+"?*", ghRelayReply{Status: 200, Body: `[]`})
+	args := []string{"api", "--method", "POST", comments[1:], "-f", "body=Review done."}
+	runs := make(chan ghShimRun, 2)
+	go func() { runs <- ghRelayRun(t, env, args...) }()
+	select {
+	case <-first:
+	case <-time.After(time.Minute):
+	}
+	go func() { runs <- ghRelayRun(t, env, args...) }()
+	arrived := false
+	select {
+	case <-second:
+		arrived = true
+	case <-time.After(10 * time.Second):
+	}
+	close(release)
+	a, b := <-runs, <-runs
+
+	if !arrived {
+		t.Fatalf("the second post did not reach GitHub while the first's answer was pending: the second run = exit %d, stderr %q",
+			b.code, b.stderr)
+	}
+	posts := ghRelayPosts(proxy.relayTake(), "POST", comments)
+	if len(posts) != 2 || posts[0].body == posts[1].body || a.code != 0 || b.code != 0 {
+		t.Fatalf("the two posts sent %d posts and exited %d and %d; want two posts, with markers of their own, and two exits 0", len(posts), a.code, b.code)
+	}
+	if !strings.Contains(a.stdout+b.stdout, `"id":41`) || !strings.Contains(a.stdout+b.stdout, `"id":42`) {
+		t.Fatalf("the two runs answered %q and %q, want GitHub's two comments, #41 and #42", a.stdout, b.stdout)
 	}
 }
 

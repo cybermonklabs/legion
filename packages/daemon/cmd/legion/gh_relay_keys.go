@@ -15,8 +15,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -103,12 +105,14 @@ var errGhKeyedRead = errors.New("the read did not reach GitHub, or its answer co
 // Each write gets a key, the SHA-256 of the session, its issue (the REST path, or GraphQL's
 // subject) and its body, and each attempt of it an id of 16 random hex digits. The body ends with
 // the hidden marker `<!-- legion-key: <id> -->`, which shows in the comment's raw markdown and
-// carries nothing of the session, the issue or the text. The journal holds each key's latest
-// attempt, written before the write is sent, and marks it answered once gh has an answer that says
-// what GitHub did with it. A write whose earlier attempt has no answer keeps that attempt's id and
-// first looks for the comment that attempt made (look), and answers gh with it instead of writing
-// again. A write after an answered one is a deliberate second post: it gets an id of its own, so a
-// run of it again never takes the first one's comment for its own.
+// carries nothing of the session, the issue or the text. The journal holds each key's attempts,
+// each written before it is sent, and marks one answered once gh has an answer that says what
+// GitHub did with it. While an attempt is being sent, its call holds a lock on it (lockAttempt), so
+// two identical writes at the same moment are two attempts. A write whose earlier attempt has no
+// answer and is held by no call keeps that attempt's id and first looks for the comment that
+// attempt made (look), and answers gh with it instead of writing again. A write after an answered
+// one is a deliberate second post: it gets an id of its own, so a run of it again never takes the
+// first one's comment for its own.
 //
 // The journal is `<state home>/legion-gh/writes/<session>.json`, kept by the rules every store of
 // `legion gh` holds (gh_state.go). A session with no id, or a state home that is not absolute, has
@@ -166,11 +170,14 @@ type ghKeyedWrite struct {
 	// seen is the head of the answer gh was given, up to ghRelayReplayBound, which a GraphQL
 	// write reads to tell an addComment GitHub made from one it refused (made).
 	seen bytes.Buffer
+	// sending is the lock the call holds on its attempt while it sends it (lockAttempt), given
+	// back by done.
+	sending *os.File
 }
 
-// ghKeyedJournal is a session's journal file: each key's latest attempt.
+// ghKeyedJournal is a session's journal file: each key's attempts, oldest first.
 type ghKeyedJournal struct {
-	Writes map[string]ghKeyedAttempt `json:"writes"`
+	Writes map[string][]ghKeyedAttempt `json:"writes"`
 }
 
 type ghKeyedAttempt struct {
@@ -241,12 +248,13 @@ func (w *ghKeyedWrites) prepare(r *ghRelay, request *http.Request) *ghKeyedWrite
 	if mark == nil {
 		return nil
 	}
-	if write.attempt, write.earlier, err = w.begin(request.Context(), write.key); err != nil {
+	if write.attempt, write.earlier, write.sending, err = w.begin(request.Context(), write.key); err != nil {
 		fmt.Fprintf(r.owner.stderr, "legion gh: the comment could not be journaled, so a run of it again after a lost answer may post it twice: %v\n", err)
 		return nil
 	}
 	marked := mark()
 	if marked == nil {
+		write.done()
 		return nil
 	}
 	request.Body = io.NopCloser(bytes.NewReader(marked))
@@ -374,27 +382,87 @@ func (k *ghKeyedWrite) marker() string {
 	return "\n\n<!-- legion-key: " + k.attempt.ID + " -->"
 }
 
-// begin answers the attempt of the write key to send, and whether it was sent before: the key's
-// latest attempt, where it was sent within ghKeyedWindow and has no answer, else a new attempt
-// with an id of its own, journaled in its place. It is the one update that sweeps the journals of
-// other sessions, so a write's answer takes the lock for its own journal alone.
-func (w *ghKeyedWrites) begin(ctx context.Context, key string) (ghKeyedAttempt, bool, error) {
+// begin answers the attempt of the write key to send, whether it was sent before, and the lock the
+// call holds on it while it is sent (lockAttempt). It takes the key's oldest attempt that was sent
+// within ghKeyedWindow, has no answer, and is held by no other call: that attempt's send was lost
+// or cut short, so this run looks for what it made. An attempt another call holds is being sent at
+// this moment, and is no lost one. Where no attempt is taken, the write is a new attempt with an id
+// of its own, journaled beside the key's others, so two identical writes at the same moment are
+// two writes. It is the one update that sweeps the journals of other sessions, so a write's answer
+// takes the lock for its own journal alone.
+func (w *ghKeyedWrites) begin(ctx context.Context, key string) (ghKeyedAttempt, bool, *os.File, error) {
 	var attempt ghKeyedAttempt
+	var sending *os.File
 	earlier := false
 	id := make([]byte, 8)
 	if _, err := rand.Read(id); err != nil {
-		return attempt, false, err
+		return attempt, false, nil, err
 	}
+	var lockErr error
 	err := w.update(ctx, true, func(journal *ghKeyedJournal, now time.Time) {
-		latest, found := journal.Writes[key]
-		if earlier = found && latest.ID != "" && !latest.Answered && now.Sub(latest.Sent) < ghKeyedWindow; earlier {
-			attempt = latest
-			return
+		// An answered attempt, or one past the window, is never taken again: it goes, and with it
+		// the journal keeps only the attempts a run of the write could still take.
+		attempts := slices.DeleteFunc(journal.Writes[key], func(old ghKeyedAttempt) bool {
+			return old.Answered || now.Sub(old.Sent) >= ghKeyedWindow
+		})
+		journal.Writes[key] = attempts
+		for _, open := range attempts {
+			if sending, lockErr = w.lockAttempt(open.ID); lockErr != nil || sending != nil {
+				attempt, earlier = open, sending != nil
+				return
+			}
 		}
-		attempt = ghKeyedAttempt{ID: hex.EncodeToString(id), First: now, Sent: now}
-		journal.Writes[key] = attempt
+		fresh := ghKeyedAttempt{ID: hex.EncodeToString(id), First: now, Sent: now}
+		if sending, lockErr = w.lockAttempt(fresh.ID); lockErr == nil && sending == nil {
+			lockErr = fmt.Errorf("the lock of a new attempt is held")
+		}
+		if lockErr == nil {
+			attempt = fresh
+			journal.Writes[key] = append(attempts, fresh)
+		}
 	})
-	return attempt, earlier, err
+	if err == nil {
+		err = lockErr
+	}
+	if err != nil {
+		if sending != nil {
+			_ = os.Remove(sending.Name())
+			_ = sending.Close()
+		}
+		return ghKeyedAttempt{}, false, nil, err
+	}
+	return attempt, earlier, sending, nil
+}
+
+// lockAttempt takes, without waiting, the lock on the attempt id that a call holds while it sends
+// that attempt: a flock on `<id>.sending` in the journal directory. It answers the lock's file, or
+// nil where another call holds it. The kernel gives the lock back when its holder exits, so an
+// attempt whose call was killed is held by no one.
+func (w *ghKeyedWrites) lockAttempt(id string) (*os.File, error) {
+	file, err := os.OpenFile(filepath.Join(w.dir, id+".sending"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = file.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return file, nil
+}
+
+// done gives back the lock the write holds on its attempt, once its call has GitHub's answer or
+// has given up on it, and removes the lock's file. The journal holds the attempt's state by then,
+// so a call that takes the attempt after done finds it answered, or open after a lost answer.
+func (k *ghKeyedWrite) done() {
+	if k == nil || k.sending == nil {
+		return
+	}
+	_ = os.Remove(k.sending.Name())
+	_ = k.sending.Close()
+	k.sending = nil
 }
 
 // resending stamps the attempt as sent now, keeping its id and its first send: a run that looked
@@ -409,10 +477,12 @@ func (k *ghKeyedWrite) resending(ctx context.Context) {
 			// going away sends nothing to stamp.
 			return
 		}
-		if latest := journal.Writes[k.key]; latest.ID == k.attempt.ID && !latest.Answered {
-			latest.Sent = now
-			journal.Writes[k.key] = latest
-			k.attempt = latest
+		attempts := journal.Writes[k.key]
+		for i, latest := range attempts {
+			if latest.ID == k.attempt.ID && !latest.Answered {
+				attempts[i].Sent = now
+				k.attempt = attempts[i]
+			}
 		}
 	}); err != nil {
 		fmt.Fprintf(k.writes.stderr, "legion gh: this comment's send could not be journaled, so a run of it again may look for it from the earlier send: %v\n", err)
@@ -482,9 +552,11 @@ func (k *ghKeyedWrite) answered(ctx context.Context, status int) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ghKeyedJournalBound)
 	defer cancel()
 	if err := k.writes.update(ctx, false, func(journal *ghKeyedJournal, _ time.Time) {
-		if latest := journal.Writes[k.key]; latest.ID == k.attempt.ID {
-			latest.Answered = true
-			journal.Writes[k.key] = latest
+		attempts := journal.Writes[k.key]
+		for i := range attempts {
+			if attempts[i].ID == k.attempt.ID {
+				attempts[i].Answered = true
+			}
 		}
 	}); err != nil {
 		fmt.Fprintf(k.writes.stderr, "legion gh: the write's answer could not be journaled, so a deliberate second write of it may be answered with this one: %v\n", err)
@@ -492,29 +564,32 @@ func (k *ghKeyedWrite) answered(ctx context.Context, status int) {
 }
 
 // update changes the session's journal under the journal directory's lock: it reads the journal,
-// drops the attempts older than ghKeyedKeep, applies change and writes it whole. With sweep it also
-// removes the journal of any other session no attempt has changed for ghKeyedKeep; a journal it
-// cannot remove is reported on stderr and the update stands, since the session's own journal is
-// written by then.
+// drops the attempts sent before ghKeyedKeep, applies change and writes it whole. With sweep it
+// also removes the journal of any other session no attempt has changed for ghKeyedKeep, and the
+// lock file of any attempt that no call has held for as long (lockAttempt); a file it cannot remove
+// is reported on stderr and the update stands, since the session's own journal is written by then.
 func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghKeyedJournal, time.Time)) error {
 	return ghWithDirLock(ctx, w.dir, w.uid, func() error {
 		name := w.session + ".json"
-		journal := ghKeyedJournal{Writes: map[string]ghKeyedAttempt{}}
+		journal := ghKeyedJournal{Writes: map[string][]ghKeyedAttempt{}}
 		file, _, err := ghOpenPrivate(w.dir, name, w.uid)
 		switch {
 		case err == nil:
 			data, readErr := io.ReadAll(io.LimitReader(file, 1<<20))
 			file.Close()
 			if readErr != nil || json.Unmarshal(data, &journal) != nil || journal.Writes == nil {
-				journal = ghKeyedJournal{Writes: map[string]ghKeyedAttempt{}}
+				journal = ghKeyedJournal{Writes: map[string][]ghKeyedAttempt{}}
 			}
 		case !os.IsNotExist(err):
 			return err
 		}
 		now := w.now()
-		for key, attempt := range journal.Writes {
-			if now.Sub(attempt.Sent) > ghKeyedKeep {
+		for key, attempts := range journal.Writes {
+			kept := slices.DeleteFunc(attempts, func(attempt ghKeyedAttempt) bool { return now.Sub(attempt.Sent) > ghKeyedKeep })
+			if len(kept) == 0 {
 				delete(journal.Writes, key)
+			} else {
+				journal.Writes[key] = kept
 			}
 		}
 		change(&journal, now)
@@ -533,6 +608,19 @@ func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghK
 			return err
 		}
 		for _, entry := range entries {
+			if id, ok := strings.CutSuffix(entry.Name(), ".sending"); ok {
+				info, err := entry.Info()
+				if err != nil || now.Sub(info.ModTime()) <= ghKeyedKeep {
+					continue
+				}
+				if held, err := w.lockAttempt(id); err == nil && held != nil {
+					if err := os.Remove(held.Name()); err != nil && !os.IsNotExist(err) {
+						fmt.Fprintf(w.stderr, "legion gh: the lock of an attempt no call holds could not be removed: %v\n", err)
+					}
+					_ = held.Close()
+				}
+				continue
+			}
 			session, ok := strings.CutSuffix(entry.Name(), ".json")
 			if !ok || session == w.session || !sessionIDRule.MatchString(session) {
 				continue
