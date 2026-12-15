@@ -3,6 +3,7 @@ import Cores.Workflow.C5
 import Cores.Workflow.ProofsSettle
 import Cores.Workflow.ProofsReturn
 import Cores.Workflow.AgentWaitRules
+import Cores.Workflow.RoundRules
 
 /-!
 # `Workflow.valid_report_advances`: what one report does to its issue
@@ -928,12 +929,12 @@ def Passing : Prop :=
   Case.stands s r = Implementing ∧ letsImplementationMove s.pullRequest = true ∧
     ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictPass ∨
-  Case.stands s r = Reviewing ∧ (round s t r).outcome = .roundApproved
+  Case.stands s r = Reviewing ∧ (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundApproved
 
 /-- Clause 8: the report fails its phase. -/
 def Failed : Prop :=
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictFail ∨
-  Case.stands s r = Reviewing ∧ (round s t r).outcome = .roundRejected
+  Case.stands s r = Reviewing ∧ (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundRejected
 
 /-- Group 4, rule 3: a merger's completion that serves no run repeats one its receipt says was taken. -/
 def RepeatsReceipt : Prop :=
@@ -974,7 +975,8 @@ def HeldImplementation : Prop :=
     s.pullRequest.head ≠ r.commit
 
 /-- Group 2: the round of the reviewer's completion is stuck. -/
-def Stuck : Prop := Case.stands s r = Reviewing ∧ (round s t r).outcome = .roundStuck
+def Stuck : Prop :=
+  Case.stands s r = Reviewing ∧ (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundStuck
 
 /-- A valid report that moves no task: none of the above. -/
 def Still : Prop := ¬ Passing s t r ∧ ¬ Failed s t r ∧ ¬ HeldImplementation s r ∧ ¬ Stuck s t r
@@ -1166,7 +1168,7 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
       simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
         (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = true := by
-      simpa only [AttestationRefused, Case.late, fc, Bool.true_and, bne_iff_ne] using hAt
+      simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, bne_iff_ne] using hAt
     have hrep : report s t r = refuse { s, effects := [], «at» := t } 409
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
           (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1
@@ -1185,7 +1187,7 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
     have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) false).2 = false := by
       simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = true := by
-      simpa only [AttestationRefused, Case.late, fc, Bool.false_and, bne_iff_ne] using hAt
+      simpa only [attestationRefused_copy, Case.late, fc, Bool.false_and, bne_iff_ne] using hAt
     have hrep : report s t r = refuse { s, effects := [], «at» := t } 409
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.2 := by
@@ -2778,7 +2780,8 @@ theorem afterTaken_moves (hv : Valid s r) (ha : s.attests = false) (hp : Passing
     simp only [hpass, beq_self_eq_true, ↓reduceIte]
   · rw [afterTaken_reviewing hc hl (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
       (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide),
-      takenSt_off ha (by rw [stands_beq h]; decide), settleRound_approved (by exact ha) (by exact hround)]
+      takenSt_off ha (by rw [stands_beq h]; decide),
+      settleRound_approved (by exact ha) (by exact RoundRules.copy_outcome hround)]
 
 theorem report_finish {E : Stepping} {tells : List Effect} {endE : Effect}
     (h : afterTaken s t r = readStep s t r (rateStep s t r (emit (emitAll E tells) endE).2)) (hv : Valid s r) :
@@ -2903,7 +2906,8 @@ theorem afterTaken_fails (hv : Valid s r) (ha : s.attests = false) (hf : Failed 
     · simp [target, h]
     · rw [afterTaken_reviewing hc hl (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
         (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide),
-        takenSt_off ha (by rw [stands_beq h]; decide), settleRound_rejected (by exact ha) (by exact hround)]
+        takenSt_off ha (by rw [stands_beq h]; decide),
+        settleRound_rejected (by exact ha) (by exact RoundRules.copy_outcome hround)]
       have hcn : counts s r = true := by simp [counts, h]
       simp only [returnReason, h, ↓reduceIte, hcn]
       rfl
@@ -3156,14 +3160,14 @@ theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hs : Still s t r
   have ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = false := by
     simp only [not_or] at hT; simp [hT.1, hT.2]
   by_cases hV : Case.stands s r = Reviewing
-  · have hopen : (round s t r).outcome = .roundOpen := by
-      cases h : (round s t r).outcome
+  · have hopen : (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundOpen := by
+      cases h : (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1
       · rfl
       · exact absurd (Or.inr (Or.inr (Or.inr (Or.inr ⟨hV, h⟩)))) hnp
       · exact absurd (Or.inr ⟨hV, h⟩) hnf
       · exact absurd ⟨hV, h⟩ hns
     rw [afterTaken_reviewing hc hl hpr (by simpa using hI) ht (by simp [hV]),
-      takenSt_off ha (by rw [stands_beq hV]; decide), settleRound_open (by exact hopen)]
+      takenSt_off ha (by rw [stands_beq hV]; decide), settleRound_open (by exact RoundRules.copy_outcome hopen)]
     rfl
   rw [afterTaken_other hc hl hpr (by simpa using hI) ht (by simpa using hV),
     takenSt_off ha (by simp only [beq_eq_false_iff_ne]; exact fun h => hT (Or.inr h))]
@@ -3464,7 +3468,8 @@ theorem clause_stuck (hv : Valid s r) (ha : s.attests = false) (hs : Stuck s t r
   have hc : Case.current s r = true := hv.2
   have hm := afterTaken_reviewing (t := t) hc (lateReview_off ha) (by rw [stands_beq h, stands_beq h]; decide)
     (by rw [stands_beq h]; decide) (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
-  rw [takenSt_off ha (by rw [stands_beq h]; decide), settleRound_stuck (by exact hround)] at hm
+  rw [takenSt_off ha (by rw [stands_beq h]; decide), settleRound_stuck (by exact RoundRules.copy_outcome hround)]
+    at hm
   have hS : StuckSettles (taken0 s t r) (Case.task s r)
       (if (round s t r).cause = .stuckMergeState then
         tellStuckMergeState (taken0 s t r) (Case.task s r) (completedRow s t r) (round s t r)
@@ -3729,8 +3734,10 @@ def DeferOutcome (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : L
 
 /-- The round of a deferred technical read stuck undecided on the issue's own pull request. -/
 def DeferredRound (s : State) (t : Core.Time) (r : Report) : Prop :=
-  deferredRead s t r = true ∧ (round s t r).outcome = .roundStuck ∧ (round s t r).cause = .stuckUndecided ∧
-    (round s t r).other = 0
+  deferredRead s t r = true ∧
+    (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundStuck ∧
+    (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).2.1 = .stuckUndecided ∧
+    (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).2.2 = 0
 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (DeferredRound s t r) := by
   unfold DeferredRound; infer_instance
@@ -3742,6 +3749,9 @@ variable {s : State} {t : Core.Time} {r : Report}
 theorem clause_defer (hv : Valid s r) (ha : s.attests = false) (hd : DeferredRound s t r) :
     DeferOutcome s t r (report s t r).1 (report s t r).2 := by
   obtain ⟨hdr, hround, hcause, hother⟩ := hd
+  replace hround : (round s t r).outcome = .roundStuck := RoundRules.copy_outcome hround
+  replace hcause : (round s t r).cause = .stuckUndecided := RoundRules.copy_cause hcause
+  replace hother : (round s t r).other = 0 := RoundRules.copy_other hother
   have hc : Case.current s r = true := hv.2
   have hdr' := hdr
   simp only [deferredRead, technicalReadOwed, reviewedConflictingHead, hc, Bool.true_and, Bool.and_eq_true,
@@ -5306,7 +5316,7 @@ def PassingStep (s : State) (t : Core.Time) (r : Report) : Prop :=
     ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictPass ∨
   Case.stands s r = Reviewing ∧
-    (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome = .roundApproved ∧
+    (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundApproved ∧
     (reviewApproves s t r).1 = true
 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (PassingStep s t r) := by
@@ -5406,7 +5416,8 @@ theorem afterTaken_passBase (hc : Case.current s r = true)
     have hps : (r.verdict == VerdictPass) = true := by rw [hpass]; rfl
     simp only [hps, ↓reduceIte, passBase, ht]
   · rw [afterTaken_reviewing hc hl (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
-      (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide), settleRound_approvedK hround]
+      (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide),
+      settleRound_approvedK (RoundRules.copy_outcome hround)]
     have hap' : (approveAttestation (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default)
         (completedRow s t r)).1 = true := hap
     simp only [hap', ↓reduceIte, passBase, stands_beq h]
@@ -5745,7 +5756,7 @@ def StillAttest (s : State) (t : Core.Time) (r : Report) : Prop :=
     ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict ≠ VerdictPass ∧ r.verdict ≠ VerdictFail ∨
   Case.stands s r = Reviewing ∧
-    (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome = .roundOpen ∨
+    (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundOpen ∨
   Case.stands s r ≠ Planning ∧ Case.stands s r ≠ Retro ∧ Case.stands s r ≠ Implementing ∧
     Case.stands s r ≠ Testing ∧ Case.stands s r ≠ StepPhase ∧ Case.stands s r ≠ Reviewing
 
@@ -5784,7 +5795,8 @@ theorem clause_still_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     rfl
   · refine stays_attest hv ha (by rw [stands_beq h]; decide) ?_
     rw [afterTaken_reviewing hc hl (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
-      (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide), settleRound_open hopen]
+      (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide),
+      settleRound_open (RoundRules.copy_outcome hopen)]
     rfl
   · refine stays_attest hv ha (by simpa using hR) ?_
     rw [afterTaken_other hc hl (by simp [hP, hR]) (by simpa using hI) (by simp [hTe, hSt]) (by simpa using hV)]
@@ -5884,9 +5896,9 @@ theorem clause_stuck_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
 is stuck undecided on the issue's own pull request. -/
 def DeferredRoundAttest (s : State) (t : Core.Time) (r : Report) : Prop :=
   deferredRead s t r = true ∧
-  (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome = .roundStuck ∧
-  (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).cause = .stuckUndecided ∧
-  (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).other = 0
+  (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundStuck ∧
+  (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).2.1 = .stuckUndecided ∧
+  (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).2.2 = 0
 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (DeferredRoundAttest s t r) := by
   unfold DeferredRoundAttest; infer_instance
@@ -5895,6 +5907,9 @@ instance (s : State) (t : Core.Time) (r : Report) : Decidable (DeferredRoundAtte
 theorem clause_defer_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
     (hd : DeferredRoundAttest s t r) : StaysAttest s t r (report s t r) [] := by
   obtain ⟨hdr, hround, hcause, hother⟩ := hd
+  replace hround := RoundRules.copy_outcome hround
+  replace hcause := RoundRules.copy_cause hcause
+  replace hother := RoundRules.copy_other hother
   have hc : Case.current s r = true := hv.2
   have hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false := by
     cases h' : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r
@@ -6048,7 +6063,7 @@ its inputs holds (`rejectedAttestation`). -/
 def FailedAttest (s : State) (t : Core.Time) (r : Report) : Prop :=
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictFail ∨
   Case.stands s r = Reviewing ∧
-    (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome = .roundRejected ∧
+    (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundRejected ∧
     (reviewRejects s t r).1 = true
 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (FailedAttest s t r) := by
@@ -6350,7 +6365,8 @@ theorem afterTaken_failAttest (hv : Valid s r) (_ha : s.attests = true) (hnl : �
     have hf' : (r.verdict == VerdictFail) = true := by rw [hfail]; rfl
     simp only [hp', hf', Bool.false_eq_true, ↓reduceIte, failBase, failRt, failReason, failRound, hnr]
   · rw [afterTaken_reviewing hc hl (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
-      (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide), settleRound_rejectedK hround]
+      (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide),
+      settleRound_rejectedK (RoundRules.copy_outcome hround)]
     have hrej' : (rejectedAttestation (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default)
         (completedRow s t r)).1 = true := hrej
     simp only [hrej', ↓reduceIte, failBase, failRt, failReason, failRound, h]
@@ -6723,7 +6739,7 @@ end
 /-- A review round is approved, but its input attestation does not hold. -/
 def ReviewAttestRefused (s : State) (t : Core.Time) (r : Report) : Prop :=
   Case.stands s r = Reviewing ∧
-    (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome = .roundApproved ∧
+    (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundApproved ∧
     (reviewApproves s t r).1 = false
 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (ReviewAttestRefused s t r) := by
@@ -6743,7 +6759,7 @@ theorem clause_reviewAttestRefused (hv : Valid s r) (ha : s.attests = true) (hnl
     · exact absurd ⟨hv.2, h'⟩ hnl
   have hm := afterTaken_reviewing (t := t) hc hl (by rw [stands_beq h, stands_beq h]; decide)
     (by rw [stands_beq h]; decide) (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
-  rw [settleRound_approvedK hround] at hm
+  rw [settleRound_approvedK (RoundRules.copy_outcome hround)] at hm
   have hap' : (approveAttestation (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default)
       (completedRow s t r)).1 = false := hap
   have hst := (approveAttestation_shape (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default)
@@ -6824,12 +6840,19 @@ theorem reviewRound_taken (hv : Valid s r) (ha : s.attests = true) :
   unfold round reviewRound
   simp only [hs, hpr, hlinked, hw]
 
+/-- The rule's round reads the same task, pull request and linked requests after attestation keeping. -/
+theorem roundRule_taken (hv : Valid s r) (ha : s.attests = true) :
+    RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t =
+      RoundRules.roundRule s (Case.task s r) (completedRow s t r) t := by
+  rw [← RoundRules.reviewRound_rule, ← RoundRules.reviewRound_rule, reviewRound_taken hv ha]
+  rfl
+
 
 
 /-- A review round requests changes, but its rejection of the input attestation does not hold. -/
 def ReviewRejectRefused (s : State) (t : Core.Time) (r : Report) : Prop :=
   Case.stands s r = Reviewing ∧
-    (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome = .roundRejected ∧
+    (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundRejected ∧
     (reviewRejects s t r).1 = false
 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (ReviewRejectRefused s t r) := by
@@ -6849,7 +6872,7 @@ theorem clause_reviewRejectRefused (hv : Valid s r) (ha : s.attests = true) (hnl
     · exact absurd ⟨hv.2, h'⟩ hnl
   have hm := afterTaken_reviewing (t := t) hc hl (by rw [stands_beq h, stands_beq h]; decide)
     (by rw [stands_beq h]; decide) (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
-  rw [settleRound_rejectedK hround] at hm
+  rw [settleRound_rejectedK (RoundRules.copy_outcome hround)] at hm
   have hrej' : (rejectedAttestation (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default)
       (completedRow s t r)).1 = false := hrej
   have hst := (rejectedAttestation_shape (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default)
@@ -6876,8 +6899,8 @@ theorem passingAttest_cases (hv : Valid s r) (ha : s.attests = true) (hp : Passi
   · exact Or.inl (Or.inr (Or.inl h))
   · exact Or.inl (Or.inr (Or.inr (Or.inl h)))
   · exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inl h))))
-  · have hround : (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome =
-        .roundApproved := by rw [reviewRound_taken hv ha]; exact hr
+  · have hround : (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 =
+        .roundApproved := by rw [roundRule_taken hv ha]; exact hr
     cases hap : (reviewApproves s t r).1
     · exact Or.inr ⟨h, hround, hap⟩
     · exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inr ⟨h, hround, hap⟩))))
@@ -6887,8 +6910,8 @@ theorem failedAttest_cases (hv : Valid s r) (ha : s.attests = true) (hf : Failed
     FailedAttest s t r ∨ ReviewRejectRefused s t r := by
   rcases hf with h | ⟨h, hr⟩
   · exact Or.inl (Or.inl h)
-  · have hround : (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome =
-        .roundRejected := by rw [reviewRound_taken hv ha]; exact hr
+  · have hround : (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 =
+        .roundRejected := by rw [roundRule_taken hv ha]; exact hr
     cases hrej : (reviewRejects s t r).1
     · exact Or.inr ⟨h, hround, hrej⟩
     · exact Or.inl (Or.inr ⟨h, hround, hrej⟩)
@@ -6948,13 +6971,13 @@ theorem stillAttest_of_still (hv : Valid s r) (ha : s.attests = true) (hs : Stil
     have hfail : r.verdict ≠ VerdictFail := fun h => hnf (Or.inl ⟨hT, h⟩)
     exact Or.inr (Or.inl ⟨hT, hpass, hfail⟩)
   by_cases hV : Case.stands s r = Reviewing
-  · have hopen : (round s t r).outcome = .roundOpen := by
-      cases h : (round s t r).outcome
+  · have hopen : (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundOpen := by
+      cases h : (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1
       · rfl
       · exact absurd (Or.inr (Or.inr (Or.inr (Or.inr ⟨hV, h⟩)))) hnp
       · exact absurd (Or.inr ⟨hV, h⟩) hnf
       · exact absurd ⟨hV, h⟩ hns
-    exact Or.inr (Or.inr (Or.inl ⟨hV, by rw [reviewRound_taken hv ha]; exact hopen⟩))
+    exact Or.inr (Or.inr (Or.inl ⟨hV, by rw [roundRule_taken hv ha]; exact hopen⟩))
   · obtain ⟨hTe, hSt⟩ := not_or.mp hT
     exact Or.inr (Or.inr (Or.inr ⟨hP, hR, hI, hTe, hSt, hV⟩))
 theorem clauseHeld_any (hv : Valid s r) (hh : HeldImplementation s r) :
@@ -6989,7 +7012,8 @@ theorem clauseStuck_any (hv : Valid s r) (hs : Stuck s t r) :
   refine ⟨fun ha => clause_stuck hv ha hs, fun ha => ?_⟩
   by_cases hl : LateReviewed s r
   · exact Or.inl (clause_late hv.1 hl)
-  · exact Or.inr (clause_stuck_attest hv ha hl hs.1 (by rw [reviewRound_taken hv ha]; exact hs.2))
+  · exact Or.inr (clause_stuck_attest hv ha hl hs.1
+      (by rw [reviewRound_taken hv ha]; exact RoundRules.copy_outcome hs.2))
 
 theorem clauseDefer_any (hv : Valid s r) (hd : DeferredRound s t r) :
     PlanCases s (DeferOutcome s t r (report s t r).1 (report s t r).2)
@@ -6999,7 +7023,7 @@ theorem clauseDefer_any (hv : Valid s r) (hd : DeferredRound s t r) :
   · exact Or.inl (clause_late hv.1 hl)
   · refine Or.inr (clause_defer_attest hv ha hl ?_)
     unfold DeferredRoundAttest
-    rw [reviewRound_taken hv ha]
+    rw [roundRule_taken hv ha]
     exact hd
 
 end
@@ -7024,8 +7048,8 @@ def ValidReportAdvancesAt (stepFn : State → Event → State × List Effect)
     (StaleEntryBehind s r → BehindOutcome s r out) ∧
     (Invalid s r → RefusedAny s r out) ∧
     (Fenced s r → RefusedSpent s r "HANDOFF_HEAD_MERGED_FORWARD" out) ∧
-    (AttestRefused s r → Refused s 409 (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r
-      (Case.current s r) (Case.late s r)).2.1 out) ∧
+    (AttestRefused s r → Refused s 409 (AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r
+      (Case.current s r) (Case.late s r)) out) ∧
     (Valid s r → Passing s t r →
       PlanCases s (TakenBase s t r s' ∧ Advances s t r s' effs)
         (LateReviewOutcome s t r out ∨ AttestAdvances s t r out ∨
@@ -7065,7 +7089,7 @@ def ValidReportAdvancesAt (stepFn : State → Event → State × List Effect)
       StaysAttest s t r out [missingNotice s r]) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → StillAttest s t r → StaysAttest s t r out []) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → Case.stands s r = Reviewing →
-      (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome = .roundStuck →
+      (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundStuck →
       StuckAttest s t r out) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → DeferredRoundAttest s t r → StaysAttest s t r out []) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → FailedAttest s t r →
@@ -8095,11 +8119,14 @@ theorem valid_report_advances (s : State) (t : Core.Time) (r : Report) : ValidRe
   unfold ValidReportAdvancesAt
   simp only [step_report]
   exact ⟨clause0, report_appliedSame, clause2, clause3_repeats, clause3_noRun, clause3_stale, clause4, clause5a,
-    clause5b, clause6, clause_fenced, clause_attestRefused, clause7_any, clause8_any, clauseHeld_any, clauseStill_any,
+    clause5b, clause6, clause_fenced,
+    fun h => AttestRules.attestationOf_code _ _ _ _ _ _ _ ▸ clause_attestRefused h, clause7_any, clause8_any,
+    clauseHeld_any, clauseStill_any,
     clauseMerger_any, clauseLeft_any, clauseStuck_any, clause_late, clauseDefer_any, clause_gate,
     report_numbered s t r, clause7_attest,
     fun hT hnc => (clause_left_any hT hnc).1, fun hT hnc => (clause_left_any hT hnc).2, clause_held_attest,
-    clause_still_attest, clause_stuck_attest, clause_defer_attest, clause_normalReturnAttest, clause_inputsReturn,
+    clause_still_attest, fun hv ha hl hR h => clause_stuck_attest hv ha hl hR (RoundRules.copy_outcome h),
+    clause_defer_attest, clause_normalReturnAttest, clause_inputsReturn,
     clause_emptyFailedAttest, clause_heldAny, clause_reviewAttestRefused, clause_reviewRejectRefused⟩
 
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/

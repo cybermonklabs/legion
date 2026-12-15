@@ -1,4 +1,5 @@
 import Cores.Workflow.Step
+import Cores.Workflow.AttestRules
 import Lean.Meta.Tactic.Simp.Simproc
 import Lean.Elab.Tactic.ElabTerm
 
@@ -141,8 +142,9 @@ def ReturnRefused : Prop :=
 def ForwardFenced : Prop :=
   (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) (Case.current s r)).2 = true
 
+/-- Rule 14c refuses `r` (doc.go lines 494-507, `AttestRules.attestCode`). -/
 def AttestationRefused : Prop :=
-  (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r) (Case.late s r)).2.1 ≠ ""
+  AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r) (Case.late s r) ≠ ""
 
 def Takes : Prop :=
   (handoffOf (Case.reported s r)).1 ≠ "" ∧ (handoffOf (Case.reported s r)).2 = r.role
@@ -195,6 +197,12 @@ instance : Decidable (RatingMismatch s r) := by unfold RatingMismatch; infer_ins
 instance : Decidable (RefusedLater s r) := by unfold RefusedLater; infer_instance
 instance : Decidable (Invalid s r) := by unfold Invalid; infer_instance
 instance : Decidable (Taken s r) := by unfold Taken; infer_instance
+
+/-- Rule 14c as the copy's `attestationOf` refuses. -/
+theorem attestationRefused_copy : AttestationRefused s r ↔
+    (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r) (Case.late s r)).2.1 ≠
+      "" := by
+  rw [AttestationRefused, AttestRules.attestationOf_code]
 
 end Cases
 
@@ -606,7 +614,7 @@ theorem RefusedLater.bools {s : State} {r : Report} (h : ¬ RefusedLater s r) :
   simp only [RefusedLater, not_or] at h
   obtain ⟨-, hl, -, hrt, hmf, hat, hb, hrat⟩ := h
   refine ⟨by simpa only [Bool.not_eq_true] using hl, returnBool_not hrt, by simpa [ForwardFenced] using hmf,
-    by simpa [AttestationRefused] using hat, ?_, ?_, ?_, ?_⟩
+    by simpa [attestationRefused_copy] using hat, ?_, ?_, ?_, ?_⟩
   · simp only [Bool.and_eq_false_iff, bne_eq_false_iff_eq, beq_eq_false_iff_ne]
     by_cases ht : Takes s r
     · exact Or.inr fun hbody => hb (Or.inl ⟨ht, hbody⟩)
@@ -1044,12 +1052,12 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
       simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
     by_cases hAt : AttestationRefused s r
     · have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = true := by
-        simpa only [AttestationRefused, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
+        simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl', hF',
         hAt']
       exact Or.inr ⟨_, _, _, rfl⟩
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = false := by
-      simpa only [AttestationRefused, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
+      simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
         Decidable.not_not] using hAt
     by_cases hB : BodyMismatch s r
     · rcases body_bools hB with hb | ⟨hb1, hb2⟩
@@ -1105,12 +1113,12 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
       simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
     by_cases hAt : AttestationRefused s r
     · have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = true := by
-        simpa only [AttestationRefused, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
+        simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl', hF',
         hAt']
       exact Or.inr ⟨_, _, _, rfl⟩
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = false := by
-      simpa only [AttestationRefused, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
+      simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
         Decidable.not_not] using hAt
     by_cases hB : BodyMismatch s r
     · rcases body_bools hB with hb | ⟨hb1, hb2⟩

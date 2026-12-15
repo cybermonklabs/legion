@@ -39,13 +39,13 @@ theorem partition (s : State) (t : Core.Time) (r : Report) :
     · exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inl ⟨hT, hp, hf⟩))))
   by_cases hR : Case.stands s r = Reviewing
   · cases ho : (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome
-    · exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inl ⟨hR, ho⟩)))))
+    · exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inl ⟨hR, RoundRules.rule_outcome ho⟩)))))
     · cases ha : (reviewApproves s t r).1
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hR, ho, ha⟩)))))
-      · exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inr ⟨hR, ho, ha⟩))))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hR, RoundRules.rule_outcome ho, ha⟩)))))
+      · exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inr ⟨hR, RoundRules.rule_outcome ho, ha⟩))))
     · cases hj : (reviewRejects s t r).1
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨hR, ho, hj⟩)))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Or.inr ⟨hR, ho, hj⟩)))))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨hR, RoundRules.rule_outcome ho, hj⟩)))))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Or.inr ⟨hR, RoundRules.rule_outcome ho, hj⟩)))))
     · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hR, rfl⟩)))
   · refine Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inr ?_)))))
     exact ⟨fun h => hP (Or.inl h), fun h => hP (Or.inr h), hI, fun h => hT (Or.inl h), fun h => hT (Or.inr h), hR⟩
