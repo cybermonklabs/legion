@@ -743,12 +743,6 @@ func (c *inboxClient) stopAnswerNaming(id, outcome string, withdrawn ...string) 
 	}
 }
 
-// unansweredStopAnswer is a stop's answer line with the field an unanswered interrupt adds.
-type unansweredStopAnswer struct {
-	stopWireAnswer
-	Unanswered bool `json:"interrupt_unanswered"`
-}
-
 // pressedWithin is whether Claude Code reads a stop's cancel or interrupt within a short while.
 func pressedWithin(r *rig) bool {
 	return testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool {
@@ -792,36 +786,49 @@ func TestAStopPressesOnlyOnceItsRecordsAreDurableWithinItsBound(t *testing.T) {
 	}
 }
 
-// A stop whose interrupt Claude Code never answers, as a Claude Code that reads no stdin: at its
-// bound the stop still withdraws and names G, which waited in the bridge's queue, and its answer
-// says the interrupt had no answer, so the view can say the turn may still run.
-func TestAStopWhoseInterruptHasNoAnswerSaysSoAndWithdrawsTheQueue(t *testing.T) {
-	clock := &stopClock{}
-	r := cancelRig(t, clock, nil)
-	w := r.idleWatch()
-	e := r.dialInbox()
-	e.writeLine(marked("e", cancelE, "script queued,started,init,gate:thaw"))
-	turn := w.turnState("watch", true)
-	g := r.dialInbox()
-	g.writeLine(marked("g", cancelG, "say must not run"))
-	r.logged("Envoy delivery g waits for the next step")
-	stop := r.requestStop("stop", turn)
-	r.waitInterrupts(1)
-	stop.noAnswer()
-	clock.raise(turnStopTimeout)
-	var got unansweredStopAnswer
-	stop.readLine(&got)
-	if got.ID != "stop" || !got.OK || got.Outcome != "stopped" || !got.Unanswered ||
-		!slices.Equal(got.Withdrawn, []string{"dispatch-g"}) {
-		t.Fatalf("the stop was answered %+v, want stopped naming dispatch-g, its interrupt unanswered", got)
+// S6: a stop whose interrupt Claude Code never answers, as a Claude Code that reads no stdin, has
+// no result by its bound, so it did not take: it is answered not_taken, naming nothing, and G, a
+// person's Send that waited in the bridge's queue, stays queued, with no withdrawal, and runs once
+// Claude Code goes on and ends E's turn. G may be a marked line or claude-envoy 7.3.0's line of a
+// person's Send. A head that withdraws the queue at such a stop's bound answers it stopped, naming
+// G, which never runs.
+func TestAStopWhoseInterruptHasNoAnswerIsNotTakenAndLeavesTheQueue(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		g     map[string]any
+		gUUID string
+	}{
+		{name: "marked line", g: marked("g", cancelG, "say G ran"), gUUID: cancelG},
+		{name: "claude-envoy 7.3.0 line", g: releasedSendLine("dispatch-g", "say G ran"), gUUID: heldTag("dispatch-g")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := cancelRig(t, clock, nil)
+			t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "thaw"), nil, 0o600) })
+			w := r.idleWatch()
+			e := r.dialInbox()
+			e.writeLine(marked("e", cancelE, "script queued,started,init,gate:thaw,echo,assistant,result:self:1,completed"))
+			turn := w.turnState("watch", true)
+			g := r.dialInbox()
+			g.writeLine(row.g)
+			r.logged("waits for the next step")
+			stop := r.requestStop("stop", turn)
+			r.waitInterrupts(1)
+			stop.noAnswer()
+			clock.raise(turnStopTimeout)
+			stop.stopAnswer("stop", "not_taken")
+			g.noAnswer()
+			r.release("thaw")
+			r.waitFor("Claude Code to read G", func() bool { return r.writes(row.gUUID) == 1 })
+			if r.journalHolds(JournalWithdrawn, row.gUUID) != nil {
+				t.Fatalf("a stop that did not take withdrew G:\n%+v", r.journal())
+			}
+		})
 	}
-	g.deliveryAnswer("g", "withdrawn by a stop of turn "+turn, "withdrawn")
-	r.release("thaw")
 }
 
-// The same stop with nothing in the bridge's queue withdraws nothing, so at its bound it is
-// answered not_taken, with no withdrawn list and no interrupt_unanswered (review round 9, 3):
-// claude-envoy 7.3.0 drops the field, and would show a stopped answer as a turn that stopped.
+// The same stop with nothing in the bridge's queue is answered not_taken too, with no withdrawn
+// list.
 func TestAStopWhoseInterruptHasNoAnswerAndThatWithdrewNothingIsNotTaken(t *testing.T) {
 	clock := &stopClock{}
 	r := cancelRig(t, clock, nil)
@@ -835,11 +842,7 @@ func TestAStopWhoseInterruptHasNoAnswerAndThatWithdrewNothingIsNotTaken(t *testi
 	r.waitInterrupts(1)
 	stop.noAnswer()
 	clock.raise(turnStopTimeout)
-	var got unansweredStopAnswer
-	stop.readLine(&got)
-	if got.ID != "stop" || !got.OK || got.Outcome != "not_taken" || got.Unanswered || got.Withdrawn != nil {
-		t.Fatalf("the stop was answered %+v, want not_taken with no withdrawn list and no interrupt_unanswered", got)
-	}
+	stop.stopAnswer("stop", "not_taken")
 	r.release("thaw")
 }
 
@@ -944,11 +947,11 @@ func TestAStopWhoseStoreStallsWhileClaudeCodeStartsTheQueuedSendInterruptsIt(t *
 	clock.raise(pressBound)
 	r.waitInterrupts(1)
 	release()
-	var got unansweredStopAnswer
+	var got stopWireAnswer
 	stop.readLine(&got)
 	t.Logf("Claude Code read:\n%s", claudeRead(r.recorded()))
-	if got.ID != "stop" || !got.OK || got.Outcome != "stopped" || len(got.Withdrawn) != 0 || got.Unanswered {
-		t.Fatalf("the stop was answered %+v, want stopped naming nothing, its interrupt answered", got)
+	if got.ID != "stop" || !got.OK || got.Outcome != "stopped" || len(got.Withdrawn) != 0 {
+		t.Fatalf("the stop was answered %+v, want stopped naming nothing", got)
 	}
 	if got := fc.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
 		t.Fatalf("F got %+v, want taken by its echo", got)

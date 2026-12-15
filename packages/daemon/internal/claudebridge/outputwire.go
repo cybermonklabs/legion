@@ -91,7 +91,7 @@ func (b *bridge) readClaude(line *nativeLine) {
 
 // heldInterruptAnswer marks the pending stop's interrupt answered where l, held, is Claude Code's
 // answer to it: Claude Code read the interrupt, though the bridge has not acted on that answer, so
-// the stop's bound is no unanswered interrupt (expireStop).
+// at the stop's bound it counts as answered (stoppedAnotherTurn).
 func (b *bridge) heldInterruptAnswer(l *heldOutput) {
 	if b.pendingStop == nil || l.line.file != nil && l.line.size > nativeReadBuffer {
 		return
