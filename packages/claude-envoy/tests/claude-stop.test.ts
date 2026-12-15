@@ -1073,6 +1073,36 @@ test("a frame of a restored bridge withdrawal whose Stop answer's window passes 
   }
 })
 
+// A Stop the bridge answers not_taken did not take, so the bridge gives back every Send it took
+// out: it never answers their lines withdrawn, and answers each taken once it ran. The session
+// records no withdrawal of such a Send and posts no reply for it, neither the Stop's error reply
+// nor the bridge's reason, also once the Stop answer's window has passed, and the Send settles
+// taken. Fed the answers a bridge before the release rule gave, the line withdrawn at its durable
+// record and then the Stop not_taken, the session records the withdrawal of a Send that ran.
+test("a Send a not_taken Stop gave back gets no withdrawal record and no reply", async () => {
+  let clock = 1_000_000
+  const id = messageId(330)
+  const rig = await bridge(undefined, undefined, { receipts: true, now: () => clock })
+  try {
+    const sent = rig.delivery.enqueue(send(330), openDelivery)
+    const line = await rig.next(0)
+    expect(line.line.message).toBe(id)
+    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    const stop = await rig.next(1)
+    stop.answer({ ok: true, outcome: "not_taken" })
+    expect(await stopped).toMatchObject({ outcome: "cannot_stop" })
+    line.answer({ ok: true })
+    const outcome = await sent
+    clock += STOP_ANSWER_WINDOW_MS
+    await settled()
+    expect((await readUserTurnState(rig.stateFile)).withdrawn).toBeUndefined()
+    expect(rig.replies).toEqual([])
+    expect(outcome).toBe(true)
+  } finally {
+    rig.close()
+  }
+})
+
 // A Send the bridge withdrew whose withdrawal this server could not record is left out of the
 // Stop's answer, so Dispatch does not mark it Not run: its frame posts the bridge's reason as the
 // refusal instead, and no answer names a Send a restart could find unrecorded.
