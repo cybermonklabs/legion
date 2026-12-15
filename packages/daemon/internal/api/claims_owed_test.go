@@ -471,9 +471,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 
 	// The workflow holds the issue on the fact that its tester's claim failed, and phase.RoleFor
 	// names no role for held. The claim asked with is that tester's: the harness applies the fact
-	// and does not fail the claim, so the answer is read through the record's hold alone (a
-	// failed claim is refused before the record is read,
-	// TestClaimOwedRefusesAClaimTheDaemonHasFailed).
+	// and does not fail the claim, so the answer is read through the record's hold alone.
 	t.Run("a phase no role works", func(t *testing.T) {
 		h, engine, _ := newEntryHarness(t)
 		owedIssue(t, h)
@@ -929,18 +927,9 @@ func TestClaimOwedIsTheMergeUntilTheMergersPullRequestIsMerged(t *testing.T) {
 	merger.owesNothing(t)
 }
 
-// A claim the daemon has failed holds no secret (supervise.NormalizeClaim drops the capability of
-// every state that holds none), so its session cannot prove it holds the claim, and the route
-// refuses it claim.InvalidSecret, as it refuses every caller that cannot: what a claim owes is
-// told only to the session that proves it holds the claim, as the state and an issue's record
-// are told only to a credential of the daemon (contract entry 20261130025255). The session the
-// failed claim records is refused too, with the secret it was issued. The refusal still ends the
-// reminding of a session whose provider refuses its turns with a status that cannot clear
-// (dispatch://INFRA-264, dispatch://INFRA-4508): the daemon fails the claim on such a turn,
-// judged from its turn-outcome report, and the one delayed reminder a refused turn arms reads the
-// refusal as a read that failed (UNREAD_CHECK in packages/pi-shared/src/phase-reminder.ts), which
-// reminds no one and arms no reminder.
-func TestClaimOwedRefusesAClaimTheDaemonHasFailed(t *testing.T) {
+// A failed claim's recorded session is told it owes nothing, without checking the secret. The
+// answer carries no work or architect; another session is refused (retired_reports_test.go).
+func TestClaimOwedIsNothingOnceTheDaemonHasFailedTheClaim(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -965,7 +954,15 @@ func TestClaimOwedRefusesAClaimTheDaemonHasFailed(t *testing.T) {
 		{name: "the session it records, with another secret", req: OwedRequest{ClaimToken: tester.token, SessionID: tester.session, Secret: "not-the-secret"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			wantRefusal(t, askOwed(h, tc.req), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
+			recorder := askOwed(h, tc.req)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("owed for failed %s = %d, want 200; body %s", tester.token, recorder.Code, recorder.Body)
+			}
+			var answer OwedResponse
+			decodeInto(t, recorder, &answer)
+			if answer != (OwedResponse{}) {
+				t.Fatalf("owed for failed %s = %+v, want no work or architect", tester.token, answer)
+			}
 		})
 	}
 }
@@ -1058,9 +1055,9 @@ func TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed(t *testing
 	}
 }
 
-// The route never answers another claim's work: another claim's token, a wrong secret and a claim
-// the daemon does not hold are each claim.InvalidSecret, and a body naming no claim is a 400
-// naming the field. It also holds the session to the claim's session, which activity does not.
+// The route never answers another live claim's work: another claim's token, a wrong secret and
+// an unknown claim are each claim.InvalidSecret, and a body naming no claim is a 400 naming the
+// field. It also holds the session to the claim's session, which activity does not.
 func TestClaimOwedRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)

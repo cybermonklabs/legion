@@ -377,13 +377,12 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * What this session's claim owes, asked of the daemon and bounded. The reminder is dropped when
    * the daemon answers that the claim owes nothing — a worker whose phase has finished, whether
    * through the tool, from the shell, or by a move of the issue it did not make. It is dropped too
-   * for a claim the daemon has failed, which is the daemon's own word that this process is
-   * finished: such a claim holds no secret, so the daemon refuses its check (contract entry
-   * 20261130025255), and the refusal is `UNREAD_CHECK`. A claim the daemon failed runs no further
-   * turn in this process — its retry relaunches this session in a new process, or starts a new
-   * session once the daemon's `forgetSession` (its supervise package) has dropped this one — and a
-   * reminder written now reaches nobody who can act on it. That is what ends the reminding of a
-   * session whose provider refuses a turn with a status that cannot clear
+   * for a claim the daemon has failed or retired: its recorded session is told that it owes
+   * nothing (`claimOwed` in `packages/daemon/internal/api/owed.go`), so no reminder is sent. A
+   * claim the daemon failed runs no further turn in this process — its retry relaunches this
+   * session in a new process, or starts a new session once the daemon's `forgetSession` has
+   * dropped this one — and a reminder written now reaches nobody who can act on it. That ends
+   * the reminding of a session whose provider refuses a turn with a status that cannot clear
    * (dispatch://INFRA-4508); a refusal that can clear fails no claim, so its reminders keep their
    * pace. An architect's claim owes nothing by the daemon's own rule, since it works no phase of its
    * own (`claimOwed` in `packages/daemon/internal/api/owed.go` answers it without a read), so that

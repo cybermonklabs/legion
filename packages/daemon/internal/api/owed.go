@@ -32,11 +32,11 @@ type OwedRequest struct {
 // Architect is the architect claim that owns the claim now (owningArchitect): the issue's own
 // architect while its claim holds its role, else the nearest one above it whose claim does, else
 // the tree root's. It is named for a phase worker whose issue the workflow records, whether or not
-// the claim owes, and left out for an architect, the controller, a failed claim and an issue the
-// workflow does not record. The reminder's architect notice goes to it (`tellArchitect` in
-// packages/pi-shared/src/phase-reminder.ts), and so does the stall watch's notice of a stuck call
-// (packages/pi-legion/src/stall-evidence.ts), so both reach the architect the daemon's own notices
-// of the issue reach, without a read of the daemon's whole state.
+// the claim owes, and left out for an architect, the controller, a failed claim, a retired claim
+// and an issue the workflow does not record. The reminder's architect notice goes to it
+// (`tellArchitect` in packages/pi-shared/src/phase-reminder.ts), and so does the stall watch's
+// notice of a stuck call (packages/pi-legion/src/stall-evidence.ts), so both reach the architect
+// the daemon's own notices of the issue reach, without a read of the daemon's whole state.
 type OwedResponse struct {
 	Owes      bool        `json:"owes"`
 	Work      string      `json:"work"`
@@ -48,25 +48,35 @@ type OwedResponse struct {
 // the issue's phase: a process restarted or replaced asks again and reads the same answer, which
 // a reminder state held in the process cannot give (dispatch://INFRA-2746).
 //
-// It refuses a blank field by its name with 400, an unknown claim or a wrong secret with
-// claim.InvalidSecret, and a stale plugin with the stale-contract 409. Unlike activity, it does
-// not name a retired claim. It holds the session to the one the claim records; activity reads the
-// session no further than its field. A session the claim does not record gets claim.InvalidSecret
-// too: the answer names the claim's work, and the route tells it to no process but the one whose
-// turn it is for, nor to a caller that cannot prove it holds the claim.
+// It refuses a blank field by its name with 400, an unknown claim or a live claim's wrong secret
+// with claim.InvalidSecret, and a stale plugin with the stale-contract 409. It holds the session
+// to the one the claim records; activity reads the session no further than its field. A session
+// the claim does not record gets claim.InvalidSecret too: the answer names the claim's work, and
+// the route tells it to no process but the one whose turn it is for, nor to a caller that cannot
+// prove it holds the claim. A claim the daemon holds no machine for is read from the store first,
+// so an unknown claim is still refused claim.InvalidSecret, but a store read that fails answers 500
+// where it answered 403; the plugins treat the two alike.
 //
-// A claim the daemon has failed is refused the same way. It holds no secret any more
-// (supervise.NormalizeClaim drops the capability of every state that holds none), so its session
-// cannot prove it holds the claim, and nothing about a claim is told to a caller that cannot:
-// the state and an issue's record, which say that the claim is failed, are told only to a
-// credential of the daemon (contract entry 20261130025255). The refusal is still what ends the
-// reminding of a session whose provider refuses its turns with a status that cannot clear: the
-// daemon fails the claim on the first such turn, a reminder's own included, which it judges from
-// the turn-outcome report (`POST /legion/v1/claims/turn-outcome`, dispatch://INFRA-4508), and the
-// one delayed reminder each refused turn arms asks this route before it goes, reads the refusal
-// as a read that failed (UNREAD_CHECK in packages/pi-shared/src/phase-reminder.ts), and so
-// reminds no one and arms no reminder (dispatch://INFRA-2746 R7). A run of refusals that can
-// clear fails no claim, so its reminders keep their pace.
+// A retired claim answers its recorded session that it owes nothing without checking the secret,
+// even when the daemon has dropped its machine. An unregistered retired claim answers no such
+// request. A failed claim in memory gives the same answer to its recorded session, or to any
+// session when it records none.
+//
+// The failed claim's answer ends reminders that can no longer reach a running worker.
+// The failure is the daemon's own word that the claim's work is its architect's to decide, and a
+// reminder written into its session reaches nobody who can act on it. A failed claim holds no
+// secret any more (supervise.NormalizeClaim drops the capability of every state that holds none),
+// so its session cannot prove it holds the claim, and a refusal would read to the reminder as a
+// read that failed. A failed read reminds no one (dispatch://INFRA-2746 R7), but it is no answer:
+// the reminder reads it as a daemon that could not say what the claim owes (UNREAD_CHECK in
+// packages/pi-shared/src/phase-reminder.ts), where this daemon can. So a claim this daemon holds
+// failed, asked from the session it records, is answered that nothing is owed without the secret:
+// the answer names no work or architect. That is the answer that ends the reminding of a session
+// whose provider refuses its turns with a status that cannot clear: the daemon fails the claim on
+// the first such turn, a reminder's own included, which it judges from the turn-outcome report
+// (`POST /legion/v1/claims/turn-outcome`, dispatch://INFRA-4508), and the one delayed reminder
+// each refused turn arms asks this route before it goes. A run of refusals that can clear fails
+// no claim, so its reminders keep their pace.
 //
 // A daemon that reads no issue record (Options.Pool) answers 500 rather than "nothing owed": the
 // answer says only what the record says, and an empty answer would give a guess as the record's
@@ -83,6 +93,16 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	}
 	_, c, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
+		c, held, found, read := s.claimWithoutSecret(w, r, req.ClaimToken, "an owed request", "the owed request")
+		if !read {
+			return
+		}
+		failed := held && c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(req.SessionID))
+		retired := found && c.State == supervise.StateRetired && c.Session != "" && c.HoldsSession(req.SessionID)
+		if failed || retired {
+			s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
+			return
+		}
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
