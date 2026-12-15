@@ -64,11 +64,11 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
   a row that times a read's answer (the query client's own rows, a write's 401 path through the sign-in check), a row that ends while a read it never reads is out, whose late answer React reports outside `act`, and a page that never reaches the state its row waits for, which is a finding about the page.
   No workflow runs the lane: it is for a change to a test that reads what a read draws, and for a search of that class.
 
-- A row on a held clock (`jest.useFakeTimers()`) that reads the clock in work a fake timer started reads the timer's due time only when it moves the clock to that time.
-  Bun 1.4.4 runs the promise reactions a fake timer's callback queues inside `jest.advanceTimersByTime`, at the timer's due time, in a row that is first in its file or follows a row that ended without a real timer;
-  in a row that started from a real timer's task, as a row does after a hook that awaited a real `setTimeout`, they run only after the call returns, when the clock reads the end of the advance.
-  So which row ran before decides it: `refusedReadStarts` in `web/src/api/query-client.test.ts` moved the clock 10 ms at a time, and a retry due at 3,999 ms read 4,000 ms after a row whose last hook waited 300 ms on a real timer.
-  Such a row moves the clock in steps that end on each due time, 1 ms for whole-millisecond timers as `refusedReadStarts` now does.
+- On a held clock (`jest.useFakeTimers()`), the work a fake timer's callback starts can run after the clock has moved past the timer's due time.
+  Bun 1.4.4 runs the promise reactions that callback queues inside `jest.advanceTimersByTime`, at the timer's due time, in a row that has awaited no real timer since the test runner started it;
+  in a row that runs on from a real timer, because the row awaited a real `setTimeout` or a hook before it did, they run only after the call returns, when the clock reads the end of the advance.
+  So the row's own awaits, or the row that ran before it, decide which: `refusedReadStarts` in `web/src/api/query-client.test.ts` moved the clock 10 ms at a time, and a retry due at 3,999 ms read 4,000 ms after a row whose last hook waited 300 ms on a real timer, as the lane census's hold after each row does.
+  A row that reads the clock in such work moves it in steps that end on each due time, 1 ms for whole-millisecond timers as `refusedReadStarts` now does, and lets that work reach its read before the next step.
   To check a row both ways, run it once as it is and once with a preload whose `beforeEach` awaits a real 1 ms `setTimeout`.
 
 - A spy or a stub on a DOM method goes on the prototype that owns it, which `Object.hasOwn` tells:

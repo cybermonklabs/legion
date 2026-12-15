@@ -1262,9 +1262,11 @@ test("a search held after 503 SEARCH_TIMEOUT that a value is put into with no re
  * When each request of one read went out, in ms after the first, through main.tsx's retry options
  * and the real API client, with every response a 503 refusal carrying `headers`. The clock is
  * fake and moves in 1 ms steps until `ms` have passed, so each request reads its retry's due time
- * whether Bun runs the retry inside `jest.advanceTimersByTime` or after it returns, which depends
- * on the row before (docs/testing/a-dispatch-unit-test-runs-in-random-order.md): with 10 ms steps
- * a retry due at 3,999 ms read 4,000 ms after a row whose last hook awaited a real timer.
+ * whether Bun runs the retry inside `jest.advanceTimersByTime` or after it returns, as long as the
+ * request goes out within the turns `settle` gives it before the next step. Which of the two Bun
+ * does depends on whether the row has run on from a real timer
+ * (docs/testing/a-dispatch-unit-test-runs-in-random-order.md): with 10 ms steps a retry due at
+ * 3,999 ms read 4,000 ms after a row whose last hook awaited a real timer.
  */
 async function refusedReadStarts(
   headers: Record<string, string>,
