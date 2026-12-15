@@ -47,7 +47,8 @@ const winitHelper = workspace.GitHubCredentialHelper
 // opens the directory's `release` fifo, writes its pid to its `held` fifo, waits on `release` until
 // the test closes its end there, and exits without initializing. A fresh provisioning's first jj
 // command is that init, so a process held there is mid-provisioning. With WINIT_CUT_CHECKOUT set,
-// `jj sparse reset` runs that stand-in script instead of the real jj, to simulate a checkout that
+// a checkout — the issue workspace's `jj sparse set --clear --add .git`, or a session copy's `jj
+// sparse reset` — runs that stand-in script instead of the real jj, to simulate a checkout that
 // was cut short. Both are empty for every other case.
 const fakeJJ = `#!/bin/sh
 pin=
@@ -59,7 +60,7 @@ if [ -n "$WINIT_HOLD" ] && [ "$1 $2 $3" = "git init --colocate" ]; then
 	read _ <&3
 	exit 1
 fi
-if [ -n "$WINIT_CUT_CHECKOUT" ] && [ "$1 $2" = "sparse reset" ]; then
+if [ -n "$WINIT_CUT_CHECKOUT" ] && { [ "$1 $2" = "sparse reset" ] || [ "$1 $2 $3 $4 $5" = "sparse set --clear --add .git" ]; }; then
 	exec "$WINIT_CUT_CHECKOUT" "$@"
 fi
 PATH="${PATH#*:}" WINIT_GIT_STARTER=jj exec "$WINIT_REAL_JJ" ${pin:+"$pin"} "$@"
@@ -951,8 +952,8 @@ func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	if want, logged := "workspace-init: "+provisionedWorkspace+" on legion/LEGION-42 from main\n", withoutStepLines(stdout); !strings.HasSuffix(logged, want) || !strings.HasPrefix(logged, "workspace-init: no repository cache named: fetched the default branch of acme/widgets from GitHub (") {
 		t.Fatalf("stdout %q, want the fill line then %q", stdout, want)
 	}
-	if _, err := os.Stat(filepath.Join(provisionedWorkspace, "tree.txt")); err != nil {
-		t.Fatalf("the workspace after provisioning: %v, want the tree the checkout writes", err)
+	if files := v.jj(t, "file", "list", "-R", provisionedWorkspace); !strings.Contains(files, "tree.txt") {
+		t.Fatalf("the workspace's commit lists %q after provisioning, want the tree the checkout records", files)
 	}
 	checkouts, budgeted := 0, 0
 	for _, command := range commands {
@@ -1049,8 +1050,8 @@ func TestWorkspaceInitRemovesTheWorkspacesStaleIndexLock(t *testing.T) {
 	if want := removedLine(lock, 31*time.Minute); !want.MatchString(stdout) {
 		t.Fatalf("stdout %q, want a line matching %q", stdout, want)
 	}
-	if _, err := os.Stat(filepath.Join(v.workspace("LEGION-42"), "added.txt")); err != nil {
-		t.Fatalf("the workspace after provisioning: %v, want the rebased tree update-stale checks out", err)
+	if files := v.jj(t, "file", "list", "-R", v.workspace("LEGION-42")); !strings.Contains(files, "added.txt") {
+		t.Fatalf("the workspace's commit lists %q after provisioning, want the rebased tree update-stale checks out", files)
 	}
 }
 

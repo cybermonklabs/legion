@@ -41,21 +41,22 @@ func (v *issueVolume) issueCopy(t *testing.T) string {
 	return ws
 }
 
-// ownCopy makes workingCopyAgent's own working copy of DEMO-1's branch beside the issue's
-// workspace ws, as its `legion working-copy --branch legion/DEMO-1` makes it, with no CodeGraph
-// build, and answers its directory.
-func (v *issueVolume) ownCopy(t *testing.T, ws string) string {
+// ownCopy makes workingCopyAgent's own working copy of issue's branch beside the issue's workspace
+// ws, as its `legion working-copy --branch legion/<issue>` makes it, with no CodeGraph build, and
+// answers its directory.
+func (v *issueVolume) ownCopy(t *testing.T, ws, issue string) string {
 	t.Helper()
 	v.allowFileTransport(t)
+	v.git(t, "--git-dir="+filepath.Join(v.clone(), ".git"), "remote", "set-url", "origin", v.env["WINIT_REMOTE"])
 	jj, okJJ := lookpath.On(v.env["PATH"], "jj")
 	git, okGit := lookpath.On(v.env["PATH"], "git")
 	if !okJJ || !okGit {
 		t.Fatalf("no jj or git on the volume's PATH %s", v.env["PATH"])
 	}
 	ctx := testwait.Context(t)
-	own, err := workspace.ProvisionTask(ctx, ctx, v.process().runner(time.Minute, map[string]string{"git": git, "jj": jj}), ws, "legion/"+workingCopyIssue, workingCopyAgent, func(line string) { t.Log(line) })
+	own, err := workspace.ProvisionTask(ctx, ctx, v.process().runner(time.Minute, map[string]string{"git": git, "jj": jj}), ws, "legion/"+issue, workingCopyAgent, func(line string) { t.Log(line) })
 	if err != nil {
-		t.Fatalf("make the session's working copy of legion/%s: %v", workingCopyIssue, err)
+		t.Fatalf("make the session's working copy of legion/%s: %v", issue, err)
 	}
 	return own.Dir
 }
@@ -98,7 +99,7 @@ func mergedIssue(t *testing.T) (v *issueVolume, ws, head string) {
 	remote := v.env["WINIT_REMOTE"]
 	v.commitAddingAFile(t, remote, "refs/heads/main", "refs/heads/legion/"+workingCopyIssue, "change.txt", "the change\n")
 	head = v.remoteCommit(t, "refs/heads/legion/"+workingCopyIssue)
-	ws = v.ownCopy(t, v.issueCopy(t))
+	ws = v.ownCopy(t, v.issueCopy(t), workingCopyIssue)
 	if parent := v.commitAt(t, ws, "@-"); parent != head {
 		t.Fatalf("the provisioned working copy stands on %s, want the branch's head %s", parent, head)
 	}
