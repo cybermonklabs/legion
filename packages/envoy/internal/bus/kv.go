@@ -180,8 +180,9 @@ func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 // a request through it would otherwise wait nats.go's own five seconds; a watcher's create, which
 // goes through a push context of nats.go's own that the default does not reach, is held to wait
 // where no request wait of the owning client holds it (watchWithin); the legacy handle waits js's
-// MaxWait, which its caller sets. A call whose context names a deadline keeps that context's end,
-// as with OpenKeyValue. wait must be positive; DefaultWait reads it back.
+// MaxWait, which its caller sets. A write or a read whose context names a deadline keeps that
+// context's end, as with OpenKeyValue; a watcher's create ends at the earlier of its context's end
+// and wait. wait must be positive; DefaultWait reads it back.
 func OpenKeyValueWaiting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, wait time.Duration) (KeyValue, error) {
 	kv, err := openExisting(ctx, conn, js, bucket, jetstream.WithDefaultTimeout(wait))
 	if err != nil {

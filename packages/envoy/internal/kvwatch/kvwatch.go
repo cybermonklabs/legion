@@ -294,8 +294,10 @@ type Watcher struct {
 // lines and its terminal error ("<name> watcher stopped"). Every watcher it installs is a read of
 // the whole bucket (Cache): the cache keeps its entries through the read and removes what the read
 // did not find only once it completes. New watches nothing until Start. kv is a bus.KeyValue, the
-// handle bus.EnsureKeyValue opens, and each Rewatch opens its replacement with bus.OpenKeyValue,
-// so every handle the store reads and writes through checks its keys.
+// handle bus.EnsureKeyValue (or bus.OpenKeyValueWaiting) opens, and each Rewatch opens its
+// replacement with bus.OpenKeyValue, or with bus.OpenKeyValueWaiting at the same wait for a handle
+// that has one (bus.KeyValue.DefaultWait), so every handle the store reads and writes through
+// checks its keys.
 func New(name string, kv bus.KeyValue, cache Cache, options ...Option) *Watcher {
 	w := &Watcher{
 		name:            name,
@@ -514,13 +516,15 @@ func (w *Watcher) WaitReady(ctx context.Context) error {
 // that context ends and parks a goroutine on it until then (bus.KeyValue.WatchKeys), so it is
 // cancelled once the watcher is stopped or has ended, never before. Its create request is bounded
 // by the request wait of the bus client that owns kv's connection where that client set one, on
-// its clock, and otherwise by nats.go itself, since the context carries no deadline (WatchKeys);
-// that wait ends the create alone, never the watcher it built. The create is bounded by run too:
-// the stream read is made under run, and a run that ends while the create is in flight cancels
-// the watcher's context, which ends the create; a watcher the create still returned then is
-// discarded as an overtaken one is. A create that fails is the watch's error, as a failed stream
-// read is. A run that ends after the create returned leaves the watcher's context alone
-// (context.AfterFunc's stop), so the watcher never ends with the hook run that installed it.
+// its clock, else by the wait kv was opened with (bus.OpenKeyValueWaiting,
+// bus.KeyValue.DefaultWait) on the same clock, and otherwise by nats.go itself, since the context
+// carries no deadline (WatchKeys); that wait ends the create alone, never the watcher it built.
+// The create is bounded by run too: the stream read is made under run, and a run that ends while
+// the create is in flight cancels the watcher's context, which ends the create; a watcher the
+// create still returned then is discarded as an overtaken one is. A create that fails is the
+// watch's error, as a failed stream read is. A run that ends after the create returned leaves the
+// watcher's context alone (context.AfterFunc's stop), so the watcher never ends with the hook run
+// that installed it.
 func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) error {
 	w.mu.Lock()
 	stopped := w.stopped
