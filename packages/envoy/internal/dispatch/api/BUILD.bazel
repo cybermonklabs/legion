@@ -1984,12 +1984,13 @@ go_test(
     # Its tests open their databases on a Postgres of their own (bazel/postgres:server), read the
     # repository's files from their runfiles and run the cipher-refgen Bazel builds, so its result
     # is reused until an input changes. daily-compare: the scheduled run on main compares cached
-    # and fresh results. Its race binary's resident memory reached 7.1 GB in a test-arm64 leg, so
-    # Bazel reserves that much of the runner's memory while it runs.
+    # and fresh results. Its race binary and its Postgres together reached 9.4 and 10.5 GB (summed
+    # proportional set size, run 49612620769 on Neoverse-N2), more than the 8,000 MB Bazel may
+    # reserve on a runner (.bazelrc), so it runs with no other action beside it.
     services = ["postgres"],  # keep
     tags = [
         "daily-compare",
-        "resources:memory:7500",
+        "resources:memory:11000",
         "slow",
     ],  # keep
     # The go the database-skip count lists the package with.
@@ -2159,14 +2160,16 @@ go_test(
 # The tags of api_pg_stat_test and api_norace_test, which start their own Postgres and run at or
 # under 600 s uncached in .github/ci/test-times.json: api_test's without slow, which is only for a
 # test above 600 s. A part gives these in place of the tags it would inherit; daily-compare is each
-# target's own, so no part inherits it.
-_API_PART_TAGS = ["resources:memory:7500"]
+# target's own, so no part inherits it. Each part with its Postgres reached about 0.5 GB (run
+# 49612620769), so it reserves 1 GB and other actions run beside it.
+_API_PART_TAGS = ["resources:memory:1000"]
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
 # Each takes the database-skip count over its own run (check), and skips the dispatch command's
 # test wherever its group puts it. Pairing and tools belong to each target, so the two paired parts
 # give daily-compare explicitly. Both run above 600 s uncached (.github/ci/test-times.json), so
-# both are slow.
+# both are slow. Each with its Postgres reached 5.1-5.7 GB (run 49612620769), so each reserves
+# 6.5 GB and a 1 GB part fits beside it.
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -2182,7 +2185,7 @@ go_test_part(
     race = "on",
     tags = [
         "daily-compare",
-        "resources:memory:7500",
+        "resources:memory:6500",
         "slow",
     ],
     tools = ["go"],
@@ -2203,7 +2206,7 @@ go_test_part(
     race = "on",
     tags = [
         "daily-compare",
-        "resources:memory:7500",
+        "resources:memory:6500",
         "slow",
     ],
     tools = [
@@ -2355,7 +2358,9 @@ go_test_part(
 
 # The walks of the list of terms in the plain build (NORACE_COUNTED), outside the sandbox and on
 # the job's Postgres: each builds a counted test binary with the host go in the checkout
-# (spec_form_terms_counted_test.go), with the runner's module cache.
+# (spec_form_terms_counted_test.go), with the runner's module cache. That go's compiles are no
+# Bazel action, so they count in this part's reservation: the runner's used memory rose 6.3 GB
+# while it ran alone (run 49612620769).
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -2397,7 +2402,8 @@ go_test_part(
 # The source guards: the //go:build !race guards and the untagged module-wide source scans
 # (MODULE_SOURCE_GUARDS), outside the sandbox: they list and type-check packages with the host go
 # in the checkout. Carrying //packages/envoy:tree here alone keeps unrelated edits under
-# packages/envoy/ off the other api_test parts.
+# packages/envoy/ off the other api_test parts. Its type-checks raised the runner's used memory
+# 7.2 GB while it ran alone (run 49612620769), so it reserves 7.5 GB.
 # keep
 go_test_part(
     name = "api_source_guards_test",
