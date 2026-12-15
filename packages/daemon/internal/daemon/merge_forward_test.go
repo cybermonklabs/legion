@@ -50,9 +50,38 @@ func mergeForwardRunnerIn(t *testing.T, publisher outboxNotices, state record.Pu
 // run naming it, as newOwedAskRig's move into testing does.
 func mergeForwardRunnerAt(t *testing.T, publisher outboxNotices, at phase.Phase, status string, state record.PullRequestState, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
 	t.Helper()
+	return mergeForwardRunnerOn(t, isolatedOutboxPool(t), record.NewStore(), publisher, at, status, state, asked)
+}
+
+// mergeForwardRunnerAtStep is mergeForwardRunnerAt with the issue in step, at the step of role, of
+// the type typ, its pull request open. An issue stands at a step only on a plan that names that
+// step, so LEGION-208's plan at generation 1 is `implementer role`, its task waiting: the seed in
+// implementing places the task at the implementer's step 1, and the seed at step at role's step 2.
+func mergeForwardRunnerAtStep(t *testing.T, publisher outboxNotices, role claim.Role, typ planwords.Type, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
+	t.Helper()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 1, Source: record.PlanSourceOwner,
+			ArtifactID: "plan-artifact", GivenBy: mustClaimToken(t, "LEGION-208", claim.RoleArchitect), GivenAt: time.Now().UTC()}
+		task := record.PlanTask{Issue: "LEGION-208", Generation: 1, Task: "a", PlanVersion: 1, State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: "LEGION-208", Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: planwords.TypeImplementation},
+			{Issue: "LEGION-208", Generation: 1, Task: "a", Position: 2, Role: string(role), Type: typ},
+		}
+		return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
+	}); err != nil {
+		t.Fatalf("seed the plan `implementer %s` of LEGION-208: %v", role, err)
+	}
+	return mergeForwardRunnerOn(t, pool, records, publisher, phase.Step, "in_progress", record.PullRequestOpen, asked)
+}
+
+// mergeForwardRunnerOn is mergeForwardRunnerAt over pool and records, which hold the plan of
+// LEGION-208 at generation 1 where its caller wrote one first.
+func mergeForwardRunnerOn(t *testing.T, pool *store.Pool, records record.Store, publisher outboxNotices, at phase.Phase, status string, state record.PullRequestState, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
+	t.Helper()
 	ctx := context.Background()
 	logs := &syncBuffer{}
-	runner, sup, pool := runnerIn(t, phase.Implementing, "in_progress", publisher, slog.New(slog.NewJSONHandler(logs, nil)))
+	runner, sup := runnerOn(t, pool, records, phase.Implementing, "in_progress", publisher, slog.New(slog.NewJSONHandler(logs, nil)))
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return runner.records.PutPullRequest(ctx, tx, record.PullRequest{State: state, Issue: "LEGION-208", Repo: "acme/widgets",
 			Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-1", HeadUpdatedAt: time.Now(), Failing: []string{},
@@ -270,9 +299,10 @@ func TestMergeForwardMessagesUseTheReviewPolicyOfTheirRole(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			planned := map[claim.Role]planwords.Type{}
+			// The issue stands at the role's step, of the type the role has on the issue.
+			planned, typ := map[claim.Role]planwords.Type{}, tc.deployed
 			if tc.planned != "" {
-				planned[tc.role] = tc.planned
+				planned[tc.role], typ = tc.planned, tc.planned
 			}
 			for _, step := range []record.MergeForwardStep{record.MergeForwardHold, record.MergeForwardLanded} {
 				t.Run(string(step), func(t *testing.T) {
@@ -286,7 +316,7 @@ func TestMergeForwardMessagesUseTheReviewPolicyOfTheirRole(t *testing.T) {
 						asked.Landed, payload.Landed = "sha-2", "sha-2"
 					}
 					publisher := &holderPublisher{}
-					runner, sup, pool, _ := mergeForwardRunnerAt(t, publisher, phase.Step, "in_progress", record.PullRequestOpen, asked)
+					runner, sup, pool, _ := mergeForwardRunnerAtStep(t, publisher, tc.role, typ, asked)
 					runner.deployment, sup.deps.RoleCommits = deployment, roleCommits(deployment, planRole)
 					token := launchedClaim(t, sup, "LEGION-208", "LEGION-208", tc.role)
 					enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now().Add(-time.Minute)))
