@@ -354,9 +354,7 @@ go_srcs(
 # the module cache (go mod download fetches what it lacks) and patches with
 # internal/testnats/testdata/hooked: no-sandbox, requires-network. Its other cases run
 # forced-order.sh on packages/envoy's hooktest packages, which the host go builds in the module of
-# the checkout, as the sibling forced_order_*_test targets run it. Each forced-order target is
-# exclusive, as main's own job ran them: on a leg shared with CPU-heavy tests a cluster's reply to
-# the read after a delete can pass the 10 s bound (forced_order_test.go's "register again").
+# the checkout, as the sibling forced_order_*_test targets run it.
 harness_test(
     name = "forced_order_test",
     timeout = "long",
@@ -371,7 +369,6 @@ harness_test(
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
     tags = [
-        "exclusive",
         "no-sandbox",
         "requires-network",
     ],
@@ -638,7 +635,6 @@ harness_test(
     deadline = 900,
     env_inherit = ["LEGION_E2E_PG_DSN"],
     tags = [
-        "exclusive",
         "no-sandbox",
         "requires-network",
         "x86_64",
@@ -668,7 +664,6 @@ harness_test(
     deadline = 900,
     env_inherit = ["LEGION_E2E_PG_DSN"],
     tags = [
-        "exclusive",
         "no-sandbox",
         "requires-network",
         "x86_64",
@@ -707,7 +702,6 @@ harness_test(
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
     tags = [
-        "exclusive",
         "no-sandbox",
         "requires-network",
     ],
@@ -742,7 +736,6 @@ harness_test(
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
     tags = [
-        "exclusive",
         "no-sandbox",
         "requires-network",
     ],
@@ -751,8 +744,8 @@ harness_test(
 # nats-server 2.10.29 writes a consumer's o.dat in place, with no temporary file and no rename, so
 # a read during that write can find the file empty or cut short. Every reader of the file in these
 # runs reads it again until it is whole (testnats.AwaitConsumerStored, forcedorder.StoredState and
-# hooktest's state), so a busy machine only makes such a reader read again; the target is exclusive
-# as the other forced-order targets are.
+# hooktest's state), so this target runs beside the other forced-order targets, and a busy machine
+# only makes such a reader read again.
 # keep
 harness_test(
     name = "forced_order_v2_10_29_test",
@@ -778,7 +771,6 @@ harness_test(
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
     tags = [
-        "exclusive",
         "no-sandbox",
         "requires-network",
     ],
