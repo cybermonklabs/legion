@@ -470,7 +470,7 @@ func measureHeldReads(t *testing.T, runner *benchtime.Runner, subjects benchtime
 			privately(thread.seed, replies), privately(thread.seed, append(thread.judged, replies)...))
 		runner.PairWithin(t, heldReadTiming+", the message thread's replies, held, "+thread.name,
 			privately(thread.seed, replies),
-			privately(thread.seed, benchtime.Statement{SQL: messageReplyChainsHeld, Args: []any{[]string{thread.root}, seen}}))
+			privately(thread.seed, benchtime.Statement{SQL: messageReplyChainsHeld, Args: []any{[]string{thread.root}, seen}, Setup: []string{heldReplyWalkPlan}}))
 	}
 
 	window := unreadDirectRepliesArgs(heldReadPerson, &session)
@@ -495,7 +495,7 @@ func measureHeldReads(t *testing.T, runner *benchtime.Runner, subjects benchtime
 	}
 	runner.PairWithin(t, heldReadTiming+", the replies of one session's conversations, held",
 		privately(conversations, benchtime.Statement{SQL: messageReplyChains, Args: []any{roots}}),
-		privately(conversations, benchtime.Statement{SQL: messageReplyChainsHeld, Args: []any{roots, seen}}))
+		privately(conversations, benchtime.Statement{SQL: messageReplyChainsHeld, Args: []any{roots, seen}, Setup: []string{heldReplyWalkPlan}}))
 }
 
 // heldReadConversationRoots is the seed's roots that heldReadConversations makes direct
