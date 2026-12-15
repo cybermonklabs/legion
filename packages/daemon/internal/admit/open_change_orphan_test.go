@@ -80,9 +80,9 @@ func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfALingeringOne(
 						records.PutGate(ctx, tx, record.DesignGate{Issue: child, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved}),
 						replaceSeededPlan(ctx, tx, records, child, record.PlanVersion{Issue: child, Generation: 2, Version: 1, Source: record.PlanSourceOwner,
 							ArtifactID: artifact, GivenBy: "seeded-owner", GivenAt: fixedNow},
-							[]record.PlanTask{{Issue: child, Generation: 2, Task: "a", PlanVersion: 1, BlockText: "Fix the child.", State: record.TaskWaiting,
-								Counts: record.ReturnCounts{Pass: 4}}},
+							[]record.PlanTask{{Issue: child, Generation: 2, Task: "a", PlanVersion: 1, BlockText: "Fix the child.", State: record.TaskWaiting}},
 							[]record.PlanStep{{Issue: child, Generation: 2, Task: "a", Position: 1, Role: "implementer", Type: planwords.TypeImplementation}}, phase.Implementing),
+						records.PutReturnCounts(ctx, tx, child, 2, "a", record.ReturnCounts{Pass: 4}),
 					} {
 						if err != nil {
 							t.Fatalf("seed the listing identity: %v", err)

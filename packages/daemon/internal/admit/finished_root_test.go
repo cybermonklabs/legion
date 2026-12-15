@@ -386,10 +386,8 @@ func TestAHandedOverLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
 				version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "carried-plan",
 					Source: record.PlanSourceOwner, GivenBy: architectToken(t, root), GivenAt: fixedNow.Add(-time.Hour)}
 				tasks := []record.PlanTask{
-					{Issue: child, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Work a.", State: record.TaskRunning,
-						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
-					{Issue: child, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Work b.", State: record.TaskRunning,
-						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+					{Issue: child, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Work a.", State: record.TaskWaiting},
+					{Issue: child, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Work b.", State: record.TaskWaiting},
 					{Issue: child, Generation: 1, Task: "m", PlanVersion: 1, BlockText: "Join a and b.", Needs: []string{"a", "b"},
 						Merges: true, State: record.TaskWaiting},
 				}
@@ -424,6 +422,9 @@ func TestAHandedOverLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
 				}{{"a", ownerA, tc.aReviewed}, {"b", ownerB, tc.bReviewed}} {
 					task := storedTaskID(t, tx, records, child, 1, seed.task)
 					place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+					if err := records.MoveTask(ctx, tx, task, place, record.TaskRunning); err != nil {
+						t.Fatal(err)
+					}
 					if _, err := records.AssignTaskBranch(ctx, tx, task); err != nil {
 						t.Fatal(err)
 					}
