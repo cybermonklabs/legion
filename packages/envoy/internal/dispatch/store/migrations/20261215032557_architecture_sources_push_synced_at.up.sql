@@ -1,7 +1,7 @@
 -- 20261215032557_architecture_sources_push_synced_at.up.sql — the moment a push's import last
 -- refreshed an architecture source.
 --
--- INFRA-3663: the import pass that runs every five minutes (architecture.Run) leaves out, for up to
+-- The import pass that runs every five minutes (architecture.Run) leaves out, for up to
 -- an hour, a source that a push of its configured branch has just imported, in whichever process
 -- runs the pass, so the pass does not repeat that import's GitHub lookups. A successful import that
 -- such a push started sets this column to the now() it writes into last_sync_at (architecture's

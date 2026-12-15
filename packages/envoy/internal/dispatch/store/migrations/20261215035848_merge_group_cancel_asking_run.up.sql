@@ -1,9 +1,6 @@
 -- 20261215035848_merge_group_cancel_asking_run.up.sql — the asking run a pass of a merge group's
 -- checks_requested event found, kept with the event.
 --
--- INFRA-3663: a pass that found the group's own merge_group run (the asking run) by its branch and
--- head, and then left the event waiting or released it as its process stopped, kept nothing of
--- that read, so every later pass of the event listed the run again.
 -- asking_run_id and asking_created_at are that run's ID and its creation time as GitHub listed it,
 -- neither of which GitHub changes; a later pass of the same event decides on them in place of the
 -- listing (cancel.Persist, cancel.Wait, the pass's knownAsking). Both are null until a pass
