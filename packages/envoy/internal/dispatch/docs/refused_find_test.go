@@ -1297,7 +1297,7 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 		})
 	}
 	// Without the database the service's Open skips this test before any row runs, so every row
-	// ran, and one whose refusal names no find checks nothing.
+	// ran; a row whose refusal names no find checks the refusal alone, not a named find.
 	if checked == 0 {
 		t.Fatalf("checked 0 named finds of %d rows run (%d skipped)", ran, skipped)
 	}

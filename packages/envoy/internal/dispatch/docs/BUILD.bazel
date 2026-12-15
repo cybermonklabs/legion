@@ -595,7 +595,8 @@ go_test(
     }),
 )
 
-# The race legs' first two groups of the package's tests (test_groups.bzl); docs_test runs the rest.
+# The race legs' first two groups of the package's tests (test_groups.bzl); docs_test runs the rest
+# but _NORACE_TESTS, which docs_norace_test runs.
 # keep
 go_test_part(
     name = "docs_group1_test",
