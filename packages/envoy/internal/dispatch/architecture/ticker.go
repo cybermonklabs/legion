@@ -11,11 +11,12 @@ import (
 )
 
 // SyncInterval is the longest the server waits between two passes that re-import every enabled
-// architecture source: each wait is more than 0.9 of it and at most it (duty.RunJittered). A push
-// of a source's branch imports that source at once (Importer.Pushed, through the delivery intake),
-// and the Refresh button and the `dispatch architecture-sync` command are the impatient paths;
-// this pass is the repair where a push event never arrives (GitHub did not deliver it, or no
-// process took it), and it keeps a model honest on its own.
+// architecture source a push's import does not cover (ListEnabled): each wait is more than 0.9 of
+// it and at most it (duty.RunJittered). A push of a source's branch imports that source at once
+// (Importer.Pushed, through the delivery intake), and the Refresh button and the `dispatch
+// architecture-sync` command are the impatient paths; this pass is the repair where a push event
+// never arrives (GitHub did not deliver it, or no process took it), and it keeps a model honest on
+// its own.
 const SyncInterval = 5 * time.Minute
 
 // pushCover is the longest the import pass leaves a source to the push whose import last
