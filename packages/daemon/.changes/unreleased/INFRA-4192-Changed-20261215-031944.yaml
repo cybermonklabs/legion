@@ -5,7 +5,9 @@ body: |-
   first, then the commit statuses the record keeps, and says that any other status is unread. The
   list stops at 8 KiB and says how many entries it left out. The task no longer tells the role to
   read the checks before it decides. The daemon keeps each run's App from the settlement's
-  `check_runs[].app_id`.
+  `check_runs[].app_id`. A role message to a role a wake is bringing back, such as the CI message
+  of a later settlement of the same head, waits until the woken session holds its topic and is
+  delivered then, where it was dropped.
 time: 2026-12-15T03:19:44Z
 custom:
     Issue: INFRA-4192

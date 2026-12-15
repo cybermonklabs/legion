@@ -2374,6 +2374,61 @@ func TestOutboxRoleMessageToAClaimNotReleasedIsPublished(t *testing.T) {
 	}
 }
 
+// A role message to a role whose wake is already coming is owed to that role. Its claim is
+// released with the wake's start queued, or launched under a resume that has had no first turn. A
+// second CI settlement of the head that woke the role is such a message: the wake's task carries
+// only the first. While the claim is released the row neither publishes, which would raise a wake
+// the queued start already brings, nor ends. Once the claim is launched, a publish the listener
+// answers with no holder waits for the session to hold its topic, and a publish that reaches it
+// ends the row. A role with no wake coming keeps the rules above: the row ends undelivered.
+func TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	noHolder := fmt.Errorf("publish notice to %s: listener returned 409 Conflict: %w", notify.RoleTopicPrefix+string(token), notify.ErrNoHolder)
+	for _, tc := range []struct {
+		name     string
+		released bool
+		resume   bool
+		answer   error
+		wait     bool
+		// publishes is how many publishes the row's run makes.
+		publishes int
+	}{
+		{name: "released, its wake's start queued", released: true, resume: true, wait: true},
+		{name: "released, no wake coming", released: true},
+		{name: "launched under the wake, its session not holding the topic yet", resume: true, answer: noHolder, wait: true, publishes: 1},
+		{name: "launched under the wake, its session holding the topic", resume: true, publishes: 1},
+		{name: "launched with no wake, no holder", answer: noHolder, publishes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			publisher := &outboxPublisher{err: tc.answer}
+			runner, sup, pool := hookRunner(t, publisher)
+			if tc.released {
+				releasedClaim(t, sup, claim.RoleImplementer)
+			} else {
+				startedClaim(t, sup, claim.RoleImplementer)
+			}
+			if tc.resume {
+				if _, err := pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at)
+					values (0, 'legion', 'LEGION-208', 'implementer', $1, 'checks', now())`, string(token)); err != nil {
+					t.Fatalf("open the implementer's resume: %v", err)
+				}
+			}
+			row := mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute))
+			row.ID = 63
+			err := runner.execute(ctx, row)
+			if waits := routineWait(err); waits != tc.wait || (!tc.wait && err != nil) {
+				t.Fatalf("the row's run = %v (a routine wait: %t), want a routine wait %t", err, waits, tc.wait)
+			}
+			if published := publisher.publishes(); len(published) != tc.publishes {
+				t.Fatalf("publishes = %#v, want %d", published, tc.publishes)
+			}
+		})
+	}
+}
+
 func TestOutboxGateSeedAppliesApprovedFactAndReturnsApprovalFailure(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

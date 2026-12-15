@@ -39,10 +39,10 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
    - it names another head than `headRefOid`, or none reached you
    - a required commit status is not listed, or a required check is not listed and the list says it left checks out
    - a required check names an App (`integration_id`) that its listed run does not name
-   - you need a run's log or `.output`, such as `merge-window`'s title
+   - you need a run's log or `.output` (`merge-window`'s title)
 
 3. **A run that has not concluded** (`queued`, `requested`, `waiting`, `pending` or `in_progress`) decides nothing yet. Legion wakes you when CI settles. A run that waits for an environment's approval does not settle: tell the architect.
-   While any head check still runs, push no merge of the base for a required check with no pass: its push would cancel that run.
+   Before a push of a base merge, read the head's runs from GitHub, as no list names a running check: push none while a required check with no pass runs, as the push cancels it.
 4. **A required check with no run:** take the first row that fits.
 
    | What you read | Why no run starts | Do |

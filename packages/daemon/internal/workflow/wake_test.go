@@ -266,6 +266,26 @@ func TestACISettlementWakesTheReleasedPhaseWorker(t *testing.T) {
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1", "build")
 }
 
+// A second settlement of the head that woke the implementer, applied before the woken session is
+// back, takes no second wake, and its CI message is addressed to the woken implementer: the wake's
+// task names only the first settlement. The outbox holds that message for the role until its
+// session holds its topic (internal/daemon's wokenMessageOwed).
+func TestASecondSettlementBeforeTheWokenRoleIsBackIsToldToIt(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	rig.apply("settled", settlement("head1", "build"))
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1", "build")
+	implementer := string(wakeToken(t, claim.RoleImplementer))
+	if told := roleMessageTokens(t, rig.pool); slices.Contains(told, implementer) {
+		t.Fatalf("role messages after the first settlement = %v, want none to the implementer it woke", told)
+	}
+	rig.apply("settled-again", laterSettlement("head1", 2))
+	if told := roleMessageTokens(t, rig.pool); !slices.Contains(told, implementer) {
+		t.Fatalf("role messages after the second settlement = %v, want one to the woken implementer %s", told, implementer)
+	}
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1")
+}
+
 // A settlement wake's task lists the head's check runs as the record holds them once the
 // settlement applied, which is what the woken role reads in place of GitHub's check runs: each
 // name quoted, with the word it is named by, the id of its run where the check failed or was
