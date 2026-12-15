@@ -182,7 +182,12 @@ func (a *AnswerNames) changedName(payload string) {
 		return
 	}
 	a.changed[payload] = a.sequence
-	name, kind := payload[1:], payload[0]
+	// A payload is the kind, a colon and the name: "s:<session id>" or "p:<login>". One too short
+	// to hold a name is nobody's, and drops nothing.
+	if len(payload) < 3 || payload[1] != ':' {
+		return
+	}
+	name, kind := payload[2:], payload[0]
 	if kind == 's' {
 		a.addKnownLocked(name)
 	}
