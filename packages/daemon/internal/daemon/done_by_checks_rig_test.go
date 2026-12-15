@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -71,6 +72,11 @@ const (
 	// a minute later at the soonest (workflow's closeReadAgain), so the wait is the walk's own
 	// bound and that minute.
 	doneByChecksReadWait = stepRecordsWait + time.Minute
+	// doneByChecksOutboxSweep is how often the daemon of a run that brings a row due by SQL
+	// sweeps its outbox lanes (overrides.outboxSweep, outboxLease in production): the lane's own
+	// timer still waits for the time the row was queued for, so the row runs at the next sweep
+	// (wakeComesDue).
+	doneByChecksOutboxSweep = time.Second
 )
 
 // doneByChecksVerification is the issue's Verification document: one check, doneByChecksCheck,
@@ -1186,6 +1192,45 @@ func (r *doneByChecksRig) reportLook(c *stepClaimant, opened time.Time, look int
 	at := r.awaitProcessed("api", event)
 	t.Logf("the report applied: processed_events row (source api, event_id %s, processed_at %s)", event, at.UTC().Format(time.RFC3339Nano))
 	return at
+}
+
+// wakeComesDue brings the wake of the walk's issue's production check due now, once a pending
+// report on look named the wake named. The workflow moves a wake nearer than workflow.CheckWakeFloor
+// out to that floor, so the check's wake (record.ProductionCheck.WakeAt) stands at least the floor,
+// less the second the report may have taken to apply, after named, and the issue's one check_wake
+// row is queued for it. The row is then made due by SQL, as the look-id fixture makes its wakes due
+// (lookIDFixture.wakeComesDue), and runs at the run's next outbox sweep (doneByChecksOutboxSweep)
+// rather than a minute of the wall clock later. The look it starts is the caller's to wait for
+// (lookOf).
+func (r *doneByChecksRig) wakeComesDue(look int, named time.Time) {
+	t := r.t
+	t.Helper()
+	var check record.ProductionCheck
+	var queued []time.Time
+	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
+		check = readProductionCheck(t, r.st.Pool(), r.records, r.key)
+		rows, err := r.st.Pool().Query(t.Context(), `select next_at from outbox where issue = $1 and kind = $2`, r.key, string(record.OutboxKindCheckWake))
+		if err != nil {
+			t.Fatalf("read the check_wake rows of %s: %v", r.key, err)
+		}
+		if queued, err = pgx.CollectRows(rows, pgx.RowTo[time.Time]); err != nil {
+			t.Fatalf("read the check_wake rows of %s: %v", r.key, err)
+		}
+		return check.WakeAt != nil && len(queued) == 1 && queued[0].Equal(*check.WakeAt)
+	}) {
+		t.Fatalf("%s's production check after the pending of look %d is %+v with the check_wake rows due at %v, want one row due at the check's wake", r.key, look, check, queued)
+	}
+	if floor := named.Add(workflow.CheckWakeFloor - time.Second).Truncate(time.Microsecond); check.Looks != look || check.LookOpen || check.WakeAt.Before(floor) {
+		t.Fatalf("%s's production check after the pending of look %d is %+v, want look %d ended and its wake at %s or later, the floor after the wake %s the report named",
+			r.key, look, check, look, floor.UTC().Format(time.RFC3339Nano), named.UTC().Format(time.RFC3339Nano))
+	}
+	tag, err := r.st.Pool().Exec(t.Context(), `update outbox set next_at = now() where issue = $1 and kind = $2 and next_at = $3`,
+		r.key, string(record.OutboxKindCheckWake), *check.WakeAt)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("bring the check_wake row of %s due now: %d rows, %v", r.key, tag.RowsAffected(), err)
+	}
+	t.Logf("the wake of %s's production check after the pending of look %d stood at %s, %s after the wake the report named; its check_wake row is due now",
+		r.key, look, check.WakeAt.UTC().Format(time.RFC3339Nano), check.WakeAt.Sub(named).Round(time.Millisecond))
 }
 
 // reportRefused is c's report of verdict on look of the check that opened at opened, which the
