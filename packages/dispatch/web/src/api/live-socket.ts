@@ -24,6 +24,7 @@ import { useSyncExternalStore } from "react";
 
 import { applyDelta, applyRevs } from "../features/delivery/lib/applyDelta";
 import type { DeliveryFreshness } from "../features/delivery/lib/freshness";
+import { armE2EDelay, E2E_DELAY_BUILD } from "../lib/e2e-delay";
 import type { SocketRoundTrip } from "../lib/timing-contract";
 import { runningBuild } from "./build";
 import { ApiError } from "./client";
@@ -581,8 +582,12 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
           for (const listener of feedBacks.get(queryClient) ?? []) listener(frame.replay_complete);
         return sub.handlers.onStart(frame.since, afterGap, frame.replay_complete);
       }
-      case "event":
+      case "event": {
+        // The thread comparison's delay controls draw the update this event brings one frame
+        // late (`lib/e2e-delay.ts`); every other build drops this line.
+        if (E2E_DELAY_BUILD) armE2EDelay(frame.event.type);
         return held(frame.sub, "events")?.handlers.onEvent(frame.id, frame.event);
+      }
       case "agent":
         return onAgent(frame, receivedAt, roundTrip);
       case "ended":

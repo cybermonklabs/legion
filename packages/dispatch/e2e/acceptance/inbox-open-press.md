@@ -203,7 +203,7 @@ A shared GPU controller rejects overlapping external frame requests from separat
 Each target is created with `Target.createTarget(enableBeginFrameControl: true)`.
 Both browsers also get `--disable-blink-features=CompositeBGColorAnimation,CompositeClipPathAnimation`, so a background-color or clip-path animation runs on the main thread rather than as a compositor paint worklet.
 Under frame control such a compositor animation asks for an impl-side invalidation tree on every commit, and Chromium's headless scheduler then deadlocks on a frame in which that tree and a main-frame commit both land: the frame command is never answered ("Another frame is pending").
-Both builds get the same flags, so the comparison is unchanged.
+Both builds get the same flags.
 Both sides share a harness release and identical commanded `HeadlessExperimental.beginFrame` indices and ticks; their actual in-page receipts are recorded separately.
 The interval reported to each compositor is 1,000/60 ms.
 Each pair's paint frame count starts at that common release; recording a receipt never moves this origin.
@@ -257,9 +257,31 @@ The protocol contract is in Playwright's `playwright-core/types/protocol.d.ts`, 
 See also <https://chromedevtools.github.io/devtools-protocol/tot/HeadlessExperimental/#method-beginFrame>.
 The installed `playwright-core/browsers.json` names the pinned Chromium version; the snapshot records the actual `Browser.getVersion` result and launch flags.
 
-A candidate painting in any later commanded frame than its base control fails.
-Equal frames pass; there is no one-frame allowance, averaging or majority rule.
-The separate opt-in calibration below applies this same comparator to five independent fixtures on frozen B/B as reader Alice.
+One pair never decides whether the candidate paints later: two identical builds paint the same update a frame apart in some pairs.
+The two-build rule judges a launch of pairs instead.
+For each compared update kind, it counts the pairs in which the selected page first paints in a later commanded frame than its partner.
+A one-sided Fisher exact test compares the candidate/base count with the base/base count of the same launch.
+Holm's correction runs across the fixed list of update kinds at a family level of 0.05.
+The candidate fails a kind whose test Holm's correction rejects: its page paints that update later than an identical build does by chance.
+Candidate/candidate pairs are counted and decide nothing.
+Each unavailable pair counts as later, in every pairing, and the report keeps it with its reason.
+More than 2% unavailable pairs in a deciding pairing over the run, or more than 5% in one kind of it, makes the run no pass.
+The deciding pairings are candidate/base, base/base and the two controls' pairings.
+The kind list, each pairing's pair count, the family level, both caps and the positive control's form are fixed before the launch in `e2e/acceptance/inbox-thread-parity-launch.json`.
+A kind added after the counts are seen does not enter the correction.
+Two controls run in the same launch, against the same base/base counts and under the same correction.
+The full-frame delay control is the candidate's web app built with `DISPATCH_E2E_DELAYED_EVENT=message.withdrawn` (`web/vite.config.ts`), and it must fail the withdrawal update.
+It draws the Agent thread with the update that live event brings one animation frame after the update lands (`web/src/lib/e2e-delay.ts`), so the delay falls on the drawing step and no read or round trip can absorb it.
+The positive control takes the fixed file's form, and it must fail the refresh update.
+`unrepaired-head` is the candidate with the refresh fix reverted as one commit on top, so it differs from the candidate only by that fix.
+`seeded-refresh-delay` is the candidate's web app built to draw the refresh update one frame late in one pair of each `1 / rate`, the one its seed picks from the pair's index in the launch (`web/src/lib/seeded-delay.ts`).
+The judge names the same pairs from the seed and reports how many of them the launch measured and how many painted later.
+If either control does not fail its kind, the run is no pass, and the pair count is not raised to get one.
+Each pairing puts each page in the first browser in half its pairs.
+The first browser is the one launched first, and its page also gets each frame command, the paired press and the held update's release first.
+The judge records base/base's position effect, and a pairing that is not balanced by seat passes only where that effect is within chance.
+There is no one-frame allowance, averaging or majority rule beyond this test.
+The separate opt-in calibration below measures the instrument on five independent fixtures on frozen B/B as reader Alice; it is a diagnostic and decides nothing.
 The selected-conversation calibration keeps separate conversations in B's list window and exercises refresh, withdrawal and rename (15 pairs).
 The reply matrix has 34 add/edit/delete pairs, with additions only for Agent conversations; together with the three selected-conversation updates it gives 37 native-paint comparisons.
 Its five-fixture calibration has 170 reply pairs, plus the 15 selected-conversation pairs.
@@ -271,6 +293,9 @@ On both pages of every reply pair, an init script in the page's own `fetch` hold
 No `page.route` is installed there: with one, Playwright pauses every request of the page until the browser's UI thread hands it over, and that thread also encodes each frame capture, so a slow capture on one side delays that side's reads.
 `native-paint-stages.json` records each page's held marks as `<kind>/<fixture>/<side>/held-read-marks`, and the row fails with `a read mark left a reply-pair page` if either page sends one.
 `DISPATCH_E2E_THREAD_SEND_READ_MARKS=1` removes the hold and is that check's negative control: the row must then fail.
+Before the measured update, each reply-pair page waits until it holds its reader's identity: an answered `/auth/whoami` and none in flight.
+An ask's turn line names whom it waits on from that identity, so a page that read the thread before its identity landed draws different text from its partner.
+That wait is setup on both pages before the measured update, not part of it, so both builds are treated the same.
 
 For `retired-decision`, the candidate opens the actual document retired by the seed's pre-mortem conversion.
 Frozen B opens a separate, real, unretired decision with the same open/unanswered state, question, options, reader, reply bodies and targets, and read-through state.
@@ -288,11 +313,11 @@ The candidate's observed readiness must independently match the retirement admis
 Question/options/state, complete expanded reply membership and order, body text and edited/deleted marks, primary action and composer choice are checked before and after updates.
 The final retired menu census must match its owning rules and exclude Rewrite.
 The helper records the exact frozen/server/editor rule paths; neither the live control nor candidate output supplies the expected question, replies or actions.
-`proof-retired-missing-content`, `proof-retired-stale-content`, `proof-retired-slower-update`, `proof-retired-actions` and `proof-retired-empty-control` mutate the actual retired proof and must fail.
-`proof-slower-add`, `proof-slower-edit`, `proof-slower-delete` and `proof-missing-reply-pair` are executable negative controls for the reply proof.
+`proof-retired-missing-content`, `proof-retired-stale-content`, `proof-retired-actions` and `proof-retired-empty-control` mutate the actual retired proof and must fail.
+`proof-missing-reply-pair` is the executable negative control for the reply proof's coverage.
 `paint-calibration.json` preserves every pair, including incomplete observations, signed frame deltas, rejection counts and min/median/max per kind.
 Any later or incomplete pair sets `summary.comparativeProofAvailable=false`: this is an instrument diagnostic, not a product pass or failure.
-It has no retries and does not change the final comparator.
+It has no retries and does not change the two-build rule.
 
 The stale-response rows fetch and buffer the real old answer before changing state, then fulfill it after the newer selected result.
 The old list must contain the selected root, older content and unread/New state before the eligible marks.
@@ -339,7 +364,8 @@ bun test e2e/__tests__/inbox-thread-parity.test.ts
 bun run test:harness e2e/__tests__/inbox-thread-parity-stages.test.ts
 ```
 
-The comparison exits 1 on a content, order, fold, mark, quote, action, read-set or access difference, or a live update later than the recorded base update under equal delivery.
+The comparison exits 1 on a content, order, fold, mark, quote, action, read-set or access difference, or a pair whose delivery or native paint evidence fails its checks.
+Whether an update paints later is the two-build judge's question, below.
 It exits 2 on missing or malformed input.
 A base recording holding an intermediate mark-stage surface is rejected.
 The only content exceptions are the selected legacy subtree's recovered turns and its resulting normal fold, and reply-block fields equal to that reader's focused API answer.
@@ -366,7 +392,7 @@ Do not use the generated expected snapshot as a candidate run.
 
 The correction's controls take the single-build candidate results and the paired proof artifacts.
 Each must exit 1.
-The controls are `selected-blank`, `selected-stale`, `selected-withdrawn`, `selected-deleted`, `selected-access` (403), `selected-not-found` (404), `selected-unavailable` (503), `selected-reader`, `selected-other-conversation`, `selected-cross-reader`, `proof-oracle` (the same wrong answer from candidate code), `proof-extra-page`, `proof-larger-limit`, `proof-unrelated-read`, `proof-stale-selected`, `proof-stale-list`, `proof-slower-refresh`, `proof-slower-withdrawal` and `proof-slower-rename`.
+The controls are `selected-blank`, `selected-stale`, `selected-withdrawn`, `selected-deleted`, `selected-access` (403), `selected-not-found` (404), `selected-unavailable` (503), `selected-reader`, `selected-other-conversation`, `selected-cross-reader`, `proof-oracle` (the same wrong answer from candidate code), `proof-extra-page`, `proof-larger-limit`, `proof-unrelated-read`, `proof-stale-selected` and `proof-stale-list`.
 
 ```bash
 bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <candidate-results> \
@@ -459,3 +485,46 @@ Before that check it attaches `registry-routing`: the held read's status, proxy 
 It does not take B's window leaving out the root as an ended session.
 With the API back on A, it waits for the renamed session in a successful registry response and in the pane; the reopened conversation must equal A's authoritative read, including the change.
 The single-build registry stage accepts the base page's `/api/v1/agents` list or the candidate page's scoped states response, but only when it contains the selected session's new title.
+
+### The two-build launch
+
+`DISPATCH_E2E_THREAD_PAIRING` and `DISPATCH_E2E_THREAD_FIRST` set the pairing that the `selected conversation:` retention row and every `reply pairs: <kind>: equal-delivery` row run.
+The pairing names the selected page's build, then its partner's: `ab` (candidate/base, the default), `bb` (base/base) or `aa` (candidate/candidate).
+The first names the page in the first browser: `selected` (the default) or `control`.
+A candidate page opens the thread itself (the evicted agent root, or the retired document), and a base page opens the base's control for it.
+Every recorded pair holds its `seats`.
+The retention proof's own checks run where the selected page is the candidate's; every pairing's updates are checked as pairs.
+
+A launch is a set of build Jobs, each running `e2e/acceptance/inbox-thread-parity-job.sh` at the commit under test.
+Each Job builds the frozen base, the positive control in the fixed file's form, and the candidate's web app with and without the delay.
+It then runs its blocks: in each round, every pairing and both controls, each with each page first, in an order that turns by one each round and each Job.
+A control's blocks run only the retention row, with A's web dist and server set to the control's build.
+After each block the Job writes the block's `pairs.json` and stores it in the launch's store.
+`e2e/acceptance/inbox-thread-parity-launch.sh` starts the Jobs together in namespace `builds-linux`, with a pod anti-affinity on the launch's label, so no two Jobs of one launch share a node.
+It follows each Job to its end, gathers every `pairs.json` and runs the judge.
+From the repository root:
+
+```bash
+LEGION_REMOTE_TEST=<legion-remote-test.sh> \
+  packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --ref <commit> \
+    [--positive-revert <the refresh fix's commit>] --jobs <n> --rounds <r> --out <new dir>
+```
+
+`--positive-revert` names the refresh fix that the `unrepaired-head` positive control reverts; the `seeded-refresh-delay` form takes none.
+Each pairing's pair count is the fixed file's, and half of each count must split into the Jobs times the rounds.
+The 270-pair plan runs as `--jobs 27 --rounds 5`.
+A plan of 450 candidate/base, base/base and positive-control pairs and 90 of the others runs as `--jobs 45 --rounds 1` where the class places 45 anti-affine pods without long waits, and as `--jobs 15 --rounds 3` otherwise.
+Every Job runs every pairing and both controls in each of its rounds.
+Each block's plan line gives the index of its first pair in its pairing (`DISPATCH_E2E_PAIR_OFFSET`), so each pair of a pairing has its own index in the launch.
+`--pairs <p>` gives every pairing `<p>` pairs for a smoke launch, which the judge reports as no pass.
+`--gather <dir>` gathers and judges a launch again.
+The judge alone is:
+
+```bash
+bun e2e/acceptance/inbox-thread-parity-judge.ts <launch-dir> [--out <dir>]
+```
+
+It writes `judge.json` and `judge.md`: the verdict and its reasons, the fixed inputs and their sha256, and per kind every pairing's counts, p, the Holm threshold and the verdict.
+It exits 0 on pass, 1 when the candidate paints a kind later beyond chance, 3 on no pass and 2 on missing or malformed input.
+No pass is a run that does not count: another pair count than the fixed one, a control that does not fail its kind, an unavailable-pair cap exceeded, or a pairing not balanced by seat with base/base's position effect beyond chance.
+`bun test e2e/__tests__/inbox-thread-parity-judge.test.ts` holds the judge's arithmetic and rules.

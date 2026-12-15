@@ -26,9 +26,11 @@ import {
   type Json,
   liveUpdateDiagnostics,
   negativeControl,
+  type PaintedPair,
   type PaintImage,
   type PairRumState,
   type ParitySnapshot,
+  paintFramesFromRelease,
   paintWitnessGreen,
   paintWitnessGreenPrefix,
   type ReplyPairKey,
@@ -47,6 +49,7 @@ import {
   withPaintDeadline,
 } from "../acceptance/inbox-thread-parity-compare";
 import type { PairBrowserObservation } from "../inbox-thread-pair-observations";
+import { CANDIDATE_BASE } from "../inbox-thread-pair-seats";
 
 const browserObservation = (registry = false): PairBrowserObservation => ({
   inputs: [{ at: 10, kind: "pointerdown", row: "reply:root" }],
@@ -756,6 +759,7 @@ function frozenProofs(): SelectedConversationProof[] {
     reader: "alice",
     mutatedAt: 50,
     releasedAt: 100,
+    seats: { ...CANDIDATE_BASE },
     selected: {
       releasedAt: 100,
       releaseFrame: 0,
@@ -986,6 +990,7 @@ function replyPair(key: ReplyPairKey): ReplyUpdatePair {
     mutatedAt: 40,
     answeredAt: 45,
     releasedAt: 100,
+    seats: { ...CANDIDATE_BASE },
     selected: { ...application },
     control: { ...application, contentAt: 115 },
     selectedEvents: [event],
@@ -1013,7 +1018,9 @@ function replyPair(key: ReplyPairKey): ReplyUpdatePair {
 const replyPairRecords = () =>
   replyPairKeys().map((key) => ({ key: `reply-pair/${key}`, replyPair: replyPair(key) }));
 
-const paintedLater = (pair: ReplyUpdatePair, frames: number) => {
+/** `pair` with its selected page's first paint `frames` frames after its partner's, and its
+ *  native witness frames as a recording of that paint holds them. */
+const paintedLater = <T extends PaintedPair>(pair: T, frames: number): T => {
   pair.selected.paintedFrame = 2 + frames;
   pair.selected.paintedAt = 100 + Math.round((2 + frames) * 16.6667);
   pair.nativePaint = { selected: nativePaintFixture(2 + frames), control: nativePaintFixture() };
@@ -1098,14 +1105,13 @@ describe("the frozen selected-conversation proof", () => {
   });
 
   for (const kind of ["refresh", "withdrawal", "registry-rename"] as const) {
-    test(`rejects a ${kind} that first paints one frame later than the base control`, () => {
+    test(`counts a ${kind} that first paints a frame later than its partner, without rejecting the pair`, () => {
       const proofs = frozenProofs();
       const update = proofs[0].updates?.find((entry) => entry.kind === kind);
       if (update === undefined) throw new Error("missing update fixture");
-      update.selected.paintedFrame = (update.selected.paintedFrame ?? 0) + 1;
-      expect(selectedProofDifferences(proofs).some((failure) => failure.includes("slower"))).toBe(
-        true
-      );
+      paintedLater(update, 1);
+      expect(selectedProofDifferences(proofs)).toEqual([]);
+      expect(paintFramesFromRelease(update)).toEqual({ selected: 3, control: 2 });
     });
   }
 
@@ -1239,13 +1245,11 @@ describe("equal-delivery reply pairs", () => {
       expect(replyPairDifferences(replyPair(key), key)).toEqual([]);
   });
 
-  test("reject a candidate that first paints any reply update one frame later", () => {
+  test("count a pair whose selected page first paints a reply update a frame later, without rejecting it", () => {
     for (const key of replyPairKeys()) {
-      const failures = replyPairDifferences(paintedLater(replyPair(key), 1), key);
-      expect(
-        failures.some((failure) => failure.includes("slower")),
-        key
-      ).toBe(true);
+      const pair = paintedLater(replyPair(key), 1);
+      expect(replyPairDifferences(pair, key), key).toEqual([]);
+      expect(paintFramesFromRelease(pair), key).toEqual({ selected: 3, control: 2 });
     }
   });
 
@@ -1383,8 +1387,6 @@ describe("equal-delivery reply pairs", () => {
   });
 });
 
-const slower = (at: string) =>
-  `${at}: selected update is slower than the nonempty base control (3 vs 2 frames)`;
 const staleOverwrite = (kind: "stale-list" | "stale-selected") =>
   `selected-proof:${kind}: stale overwrite: ${[
     "selected-agent-current:late-response.drawn.turns.0.withdrawn: true -> false",
@@ -1403,18 +1405,11 @@ const NAMED_DIFFERENCES = {
   "proof-unrelated-read": readOutsideTheScope("/api/v1/messages/unrelated"),
   "proof-stale-selected": staleOverwrite("stale-selected"),
   "proof-stale-list": staleOverwrite("stale-list"),
-  "proof-slower-refresh": slower("selected-proof:retention.refresh"),
-  "proof-slower-withdrawal": slower("selected-proof:retention.withdrawal"),
-  "proof-slower-rename": slower("selected-proof:retention.registry-rename"),
-  "proof-slower-add": slower("reply-pair/issue-comment/add"),
-  "proof-slower-edit": slower("reply-pair/issue-comment/edit"),
-  "proof-slower-delete": slower("reply-pair/issue-comment/delete"),
   "proof-missing-reply-pair": "reply-pair/issue-comment/add: missing equal-delivery reply pair",
   "proof-retired-missing-content":
     "reply-pair/retired-decision/add.retired.after.content-and-actions.replies.length: 2 -> 1",
   "proof-retired-stale-content":
     'reply-pair/retired-decision/edit.retired.after.content-and-actions.replies.1.body: "bob · edited Paired retired-decision reply edited." -> "bob · Paired retired-decision reply added."',
-  "proof-retired-slower-update": slower("reply-pair/retired-decision/add"),
   "proof-retired-actions":
     'reply-pair/retired-decision/delete.retired.after.menu.3: undefined -> {"action":"rewrite","disabled":false}',
   "proof-retired-empty-control": "reply-pair/retired-decision/add: empty base control",
@@ -1433,12 +1428,9 @@ const NAMED_DIFFERENCES = {
   "selected-cross-reader": "selected-agent-current:other-reader.drawn.turns.length: 0 -> 2",
 } satisfies Partial<Record<Control, string>>;
 
-/** Holds a control's failures to the difference it names. A slower control moves the candidate's
- *  witness frames with its paint, so the slower-than-base rule alone must reject it. */
+/** Holds a control's failures to the difference it names. */
 function expectNamedDifference(control: keyof typeof NAMED_DIFFERENCES, failures: string[]): void {
-  const named = NAMED_DIFFERENCES[control];
-  if (control.includes("slower")) expect(failures, control).toEqual([named]);
-  else expect(failures, control).toContain(named);
+  expect(failures, control).toContain(NAMED_DIFFERENCES[control]);
 }
 
 describe("the executable frozen proof bundle", () => {
@@ -1480,13 +1472,12 @@ describe("the executable frozen proof bundle", () => {
         failure.includes("unexpected reply pair reply-pair/agent/edit")
       )
     ).toBe(true);
+    // One pair painted a frame later is no difference of its own: the launch's judge counts it.
     const later = bundle();
     const pair = later.records.find((record) => record.key === "reply-pair/agent/add")?.replyPair;
     if (pair === undefined) throw new Error("missing agent reply pair");
     paintedLater(pair, 1);
-    expect(
-      compareFrozenParity(selectedBase(), later).some((failure) => failure.includes("slower"))
-    ).toBe(true);
+    expect(compareFrozenParity(selectedBase(), later)).toEqual([]);
   });
 
   for (const control of Object.keys(NAMED_DIFFERENCES) as (keyof typeof NAMED_DIFFERENCES)[]) {
@@ -1498,8 +1489,8 @@ describe("the executable frozen proof bundle", () => {
     });
   }
 
-  test("a slower control on a recording that stops at both builds' first paint samples the later paint on both builds", () => {
-    // Every pair of the bundle paints at frame 2 on both builds, so its recording ends there, its
+  test("accepts a recording that stops sampling at both pages' first paint", () => {
+    // Every pair of the bundle paints at frame 2 on both pages, so its recording ends there, its
     // baseline frame verified beside the two sampled.
     const stopped = bundle();
     for (const record of stopped.records)
@@ -1512,12 +1503,6 @@ describe("the executable frozen proof bundle", () => {
           side.verifiedFrames = 3;
         }
     expect(compareFrozenParity(selectedBase(), stopped)).toEqual([]);
-    for (const control of Object.keys(NAMED_DIFFERENCES) as (keyof typeof NAMED_DIFFERENCES)[])
-      if (control.includes("slower"))
-        expectNamedDifference(
-          control,
-          compareFrozenParity(selectedBase(), negativeControl(stopped, control))
-        );
   });
 });
 
@@ -1573,16 +1558,9 @@ test("the CLI requires and judges frozen paired proof artifacts and their contro
       "proof-unrelated-read",
       "proof-stale-selected",
       "proof-stale-list",
-      "proof-slower-refresh",
-      "proof-slower-withdrawal",
-      "proof-slower-rename",
-      "proof-slower-add",
-      "proof-slower-edit",
-      "proof-slower-delete",
       "proof-missing-reply-pair",
       "proof-retired-missing-content",
       "proof-retired-stale-content",
-      "proof-retired-slower-update",
       "proof-retired-actions",
       "proof-retired-empty-control",
     ] as const) {
@@ -1707,7 +1685,7 @@ describe("browser request timing evidence", () => {
 });
 
 describe("controlled-frame visible-paint comparator and registry delivery control", () => {
-  test("passes equal paint frames, rejects one frame later, and does not count a commit without paint", () => {
+  test("passes equal paint frames, counts one frame later without rejecting it, and does not count a commit without paint", () => {
     const proofs = frozenProofs();
     const update = proofs[0].updates?.find((entry) => entry.kind === "refresh");
     if (update === undefined) throw new Error("missing refresh update");
@@ -1721,9 +1699,8 @@ describe("controlled-frame visible-paint comparator and registry delivery contro
     laterUpdate.selected.paintedFrame = 3;
     laterUpdate.selected.paintedAt = 150;
     laterUpdate.nativePaint = { selected: nativePaintFixture(3), control: nativePaintFixture() };
-    expect(selectedProofDifferences(later).some((failure) => failure.includes("slower"))).toBe(
-      true
-    );
+    expect(selectedProofDifferences(later)).toEqual([]);
+    expect(paintFramesFromRelease(laterUpdate)).toEqual({ selected: 3, control: 2 });
 
     const commitOnly = frozenProofs();
     const commitUpdate = commitOnly[0].updates?.find((entry) => entry.kind === "refresh");
@@ -1777,19 +1754,24 @@ describe("controlled-frame visible-paint comparator and registry delivery contro
     expect(() => decodePaintPNG(Buffer.from("not a PNG"))).toThrow();
   });
 
-  test("judges a delayed, unheld or cadence-changed registry delivery", () => {
+  test("counts a delayed registry delivery's later paint, and rejects an unheld or cadence-changed one", () => {
     const delayed = frozenProofs();
     const rename = delayed[0].updates?.find((entry) => entry.kind === "registry-rename");
     if (rename === undefined || rename.registryDelivery === undefined)
       throw new Error("missing rename update");
     rename.selected.receiptFrame = 3;
-    rename.selected.receipt = { at: 150, kind: "fetch-promise", ids: ["registry:1"] };
+    rename.selected.receipt = {
+      at: 150,
+      kind: "fetch-promise",
+      ids: ["/api/v1/agents/states:20"],
+    };
+    rename.observations.selected.fetches[0].fetchFulfilledAt = 150;
     rename.selected.paintedFrame = 5;
     rename.selected.paintedAt = 183;
     rename.registryDelivery.selected.reads[0].forwardedAt = 150;
     rename.nativePaint = { selected: nativePaintFixture(5), control: nativePaintFixture() };
-    const failures = selectedProofDifferences(delayed);
-    expect(failures.some((failure) => failure.includes("slower"))).toBe(true);
+    expect(selectedProofDifferences(delayed)).toEqual([]);
+    expect(paintFramesFromRelease(rename)).toEqual({ selected: 5, control: 2 });
 
     const unheld = frozenProofs();
     const unheldRename = unheld[0].updates?.find((entry) => entry.kind === "registry-rename");

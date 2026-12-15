@@ -23,6 +23,7 @@ import {
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { type QueryObserverResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  type ComponentProps,
   memo,
   type ReactNode,
   use,
@@ -50,6 +51,7 @@ import type {
 } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
+import { E2E_DELAY_BUILD, useE2EDelayedValue } from "../../lib/e2e-delay";
 import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import {
   badgePrimary,
@@ -921,6 +923,16 @@ const AgentThreadView = memo(function AgentThreadView({
   );
 });
 
+/** The thread comparison's delay controls (`lib/e2e-delay.ts`): the Agent thread with the answer
+ *  an armed live event brings drawn one animation frame after it lands. */
+function DelayedAgentThreadView(props: ComponentProps<typeof AgentThreadView>): ReactNode {
+  return <AgentThreadView {...props} read={useE2EDelayedValue(props.read)} />;
+}
+
+/** The Agent thread as this build draws it; every build but a delay control's folds this to
+ *  `AgentThreadView`. */
+const ShownAgentThreadView = E2E_DELAY_BUILD ? DelayedAgentThreadView : AgentThreadView;
+
 /**
  * A one-off message the reader sent an agent session, with every message under it: the reader's
  * own follow-ups included, and a reply the session took as a turn of its live conversation saying
@@ -1093,7 +1105,7 @@ function AgentThreadBody({
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
   return (
-    <AgentThreadView
+    <ShownAgentThreadView
       dataAt={drawnAt}
       live={live}
       markNewest={markNewest}

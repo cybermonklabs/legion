@@ -28,11 +28,20 @@ export interface PairReceiptReading {
   receipt: PairReceipt | null;
 }
 
+/** A paired page's read of who its reader is (`/auth/whoami`): whether its last answer named
+ *  them, and how many reads of it are still out. A page draws an ask's turn line from it. */
+export interface PairIdentity {
+  inFlight: number;
+  known: boolean;
+}
+
 /** Installs the observer before the page's first navigation. */
 export async function observePairPage(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const observed: PairBrowserObservation = { inputs: [], events: [], timers: [], fetches: [] };
     Object.defineProperty(window, "__pairObservation", { value: observed });
+    const identity: PairIdentity = { inFlight: 0, known: false };
+    Object.defineProperty(window, "__pairIdentity", { value: identity });
     let activeEvent: string | null = null;
     let activeTimer: number | null = null;
     for (const kind of ["pointerdown", "keydown", "click"])
@@ -107,6 +116,21 @@ export async function observePairPage(page: Page): Promise<void> {
         const [input, init] = args;
         const method = init?.method ?? (input instanceof Request ? input.method : "GET");
         const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+        if (url.pathname === "/auth/whoami") {
+          identity.inFlight += 1;
+          const answer = Reflect.apply(target, receiver, args) as Promise<Response>;
+          void answer.then(
+            (response) => {
+              identity.inFlight -= 1;
+              identity.known = response.ok;
+            },
+            () => {
+              identity.inFlight -= 1;
+              identity.known = false;
+            }
+          );
+          return answer;
+        }
         if (method.toUpperCase() !== "GET" || !url.pathname.startsWith("/api/"))
           return Reflect.apply(target, receiver, args);
         const record: PairBrowserObservation["fetches"][number] = {

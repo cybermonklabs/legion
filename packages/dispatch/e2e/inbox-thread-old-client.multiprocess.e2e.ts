@@ -14,11 +14,13 @@ import {
   FROZEN_THREAD_BASE,
   isThreadRegistryRead,
   type Json,
+  type PairSeats,
   REPLY_PAIR_KINDS,
   REPLY_PAIR_UPDATES,
   type RelativeConversationUpdate,
   type ReversePinStage,
   relativeUpdateDeliveryDifferences,
+  relativeUpdateDifferences,
   relativeUpdatePaintDifferences,
   replyPairDifferences,
   reversePinDifferences,
@@ -42,6 +44,7 @@ import {
   readEventReceipt,
   readRegistryReceipt,
 } from "./inbox-thread-pair-observations";
+import { BASE_BASE, CANDIDATE_BASE, pairSeatsOf, seatOf } from "./inbox-thread-pair-seats";
 import {
   agentRootWindow,
   evictAgentRoot,
@@ -100,6 +103,8 @@ import { expect, test } from "./test";
 import { signIn } from "./users";
 
 const BASE = FROZEN_THREAD_BASE;
+/** The pairing the selected-conversation row and the reply-pair rows run. */
+const SEATS = pairSeatsOf(process.env);
 
 test.setTimeout(180_000);
 test.use({ trace: "off" });
@@ -626,6 +631,7 @@ async function interruptThreads(
 }
 
 interface SelectedFixture {
+  seats: PairSeats;
   context: BrowserContext;
   writer: BrowserContext;
   page: Page;
@@ -637,14 +643,19 @@ interface SelectedFixture {
   contexts: BrowserContext[];
 }
 
+/** Seeds the evicted agent root and runs `run` on a candidate page, or, with a `pair`, on a page
+ *  of `pair.selected`'s build beside a control page of `pair.control`'s build on a cloned
+ *  conversation in B's window, each page in its seat's paint browser. */
 async function withSelectedFixture(
   browser: Browser,
   info: TestInfo,
-  withControl: boolean,
+  pair: PairSeats | null,
   run: (fixture: SelectedFixture) => Promise<void>
 ): Promise<void> {
   if (binaryB === undefined) throw new Error("the selected proof requires the frozen B build");
   expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
+  const withControl = pair !== null;
+  const seats = pair ?? CANDIDATE_BASE;
   const contexts: BrowserContext[] = [];
   let failure: unknown;
   let failed = false;
@@ -662,8 +673,8 @@ async function withSelectedFixture(
   try {
     if (withControl && nativeStages !== null)
       paintBrowsers = await launchPaintBrowsers(nativeStages);
-    const makeContext = async (pageBuild: "a" | "b", apiBuild: "a" | "b") => {
-      const owner = paintBrowsers === null ? browser : paintBrowsers[pageBuild === "b" ? 1 : 0];
+    const makeContext = async (seat: 0 | 1, pageBuild: "a" | "b", apiBuild: "a" | "b") => {
+      const owner = paintBrowsers === null ? browser : paintBrowsers[seat];
       const context = await step(`fixture/context-${pageBuild}-${apiBuild}`, () =>
         owner.newContext({ baseURL: baseUrl })
       );
@@ -684,12 +695,16 @@ async function withSelectedFixture(
       );
       return context;
     };
-    const context = await makeContext("a", "a");
-    const writer = await makeContext("a", "a");
-    const seed = await step("fixture/seed", () => seedThreadParity(context, baseUrl), 30_000);
+    const context = await makeContext(seatOf(seats, 0), seats.selected, seats.selected);
+    const writer = await makeContext(0, "a", "a");
+    // The seed writes with its context's cookies, which on a base page pin the writes to B.
+    const seeder = seats.selected === "a" ? context : writer;
+    const seed = await step("fixture/seed", () => seedThreadParity(seeder, baseUrl), 30_000);
     const thread = seed.threads.agent;
     const newer = await step("fixture/evict-root", () => evictAgentRoot(), 30_000);
-    const controlContext = withControl ? await makeContext("b", "b") : null;
+    const controlContext = withControl
+      ? await makeContext(seatOf(seats, 1), seats.control, seats.control)
+      : null;
     const controlThread = withControl
       ? await step(
           "fixture/control-thread",
@@ -698,7 +713,7 @@ async function withSelectedFixture(
         )
       : null;
     if (controlContext !== null && nativeStages !== null)
-      paint = await controlledPaintPair([context, controlContext], nativeStages);
+      paint = await controlledPaintPair([context, controlContext], nativeStages, seats.first);
     const page = paint?.pages[0] ?? (await context.newPage());
     const control =
       controlContext === null || controlThread === null
@@ -710,7 +725,7 @@ async function withSelectedFixture(
           };
     await step(
       "retention/exercise",
-      () => run({ context, writer, page, thread, seed, newer, control, contexts, paint }),
+      () => run({ seats, context, writer, page, thread, seed, newer, control, contexts, paint }),
       120_000
     );
   } catch (error) {
@@ -924,17 +939,26 @@ async function sendKeptDraft(
   };
 }
 
-// SLOW(>=2s): the candidate retains an evicted root while a frozen base page supplies a nonempty, same-reader live-update control.
+// SLOW(>=2s): the candidate retains an evicted root while a frozen base page supplies a nonempty, same-reader live-update control, or two pages of one build take the same updates.
 test("selected conversation: frozen oracle, scoped reads and equal-delivery updates", async ({
   browser,
 }, info) => {
   test.skip(binaryB === undefined, "the selected proof runs with the frozen B server and page");
-  await withSelectedFixture(browser, info, true, async (fixture) => {
-    const { page, context, thread, seed, writer, control, paint } = fixture;
+  // A candidate page shows the evicted root and a base page the cloned control in B's window, so
+  // a pair of one build shows one conversation on both pages. Only a candidate page reads the
+  // evicted root, so the retention proof's own checks run where the selected page is the
+  // candidate's; every pairing's updates are checked as pairs.
+  await withSelectedFixture(browser, info, SEATS, async (fixture) => {
+    const { seats, page, context, thread, seed, writer, control, paint } = fixture;
     if (control === null || paint === null)
       throw new Error("the relative update proof needs its native-paint base control");
-    const capture = watchConversationReads(page, thread, seed.aliases);
-    const controlCapture = watchConversationReads(control.page, control.thread, seed.aliases);
+    const shown = [
+      seats.selected === "a" ? thread : control.thread,
+      seats.control === "a" ? thread : control.thread,
+    ] as const;
+    const view = { ...fixture, thread: shown[0] };
+    const capture = watchConversationReads(page, shown[0], seed.aliases);
+    const controlCapture = watchConversationReads(control.page, shown[1], seed.aliases);
     const windows = [await frozenConversationWindow(context, seed.aliases)];
     const initial = await agentRootWindow(thread.id, "b");
     expect(initial.position).toBeGreaterThanOrEqual(50);
@@ -947,6 +971,16 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     );
     await Promise.all(
       [page, control.page].map((tab) => installRegistryHold(tab, THREAD_SESSION.session_id))
+    );
+    // The seeded positive control's build reads the pair's launch index from the page.
+    const pairIndex = Number(process.env.DISPATCH_E2E_PAIR_OFFSET ?? 0) + info.repeatEachIndex;
+    await Promise.all(
+      [page, control.page].map((tab) =>
+        tab.addInitScript(
+          (index) => Reflect.set(window, "__dispatchE2EPairIndex", index),
+          pairIndex
+        )
+      )
     );
     await Promise.all([page, control.page].map((tab) => observePairPage(tab)));
     const selectedMark = await paint.stages.run("retention/selected-read-mark-hook", () =>
@@ -961,19 +995,19 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
       )
     );
     await Promise.all([
-      watchConversation(page, thread, seed.aliases),
-      watchConversation(control.page, control.thread, seed.aliases),
+      watchConversation(page, shown[0], seed.aliases),
+      watchConversation(control.page, shown[1], seed.aliases),
     ]);
     await paint.stages.run(
       "retention/paired-open",
-      () => openPairedParityThreads(paint, seed, [thread, control.thread]),
+      () => openPairedParityThreads(paint, seed, shown),
       30_000
     );
     await Promise.all(
       [page, control.page].map((tab, side) =>
         paint.stages.run(`retention/${side}/expand`, () =>
           paint.whilePumping(async () => {
-            const own = side === 0 ? thread : control.thread;
+            const own = shown[side];
             paint.stages.observe(`retention/${side}/fold`, await expandThread(tab, own));
             paint.stages.observe(
               `retention/${side}/drawn`,
@@ -987,7 +1021,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         )
       )
     );
-    const stages: ConversationStage[] = [await currentStage("selected", fixture)];
+    const stages: ConversationStage[] = [await currentStage("selected", view)];
     const selectedPayload = (await paint.stages.run("retention/selected-read-mark-arrival", () =>
       paint.whilePumping(() => selectedMark.arrived)
     )) as { read_replies: string[] };
@@ -1003,7 +1037,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     const oldControl = await readAuthoritativeConversation(
       control.context,
       "alice",
-      control.thread,
+      shown[1],
       seed.aliases,
       BASE
     );
@@ -1017,8 +1051,8 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     await paint.stages.run("retention/read-mark-unroute", () =>
       Promise.all([selectedMark.stop(), controlMark.stop()])
     );
-    stages.push(await currentStage("read", fixture));
-    expect((await agentRootWindow(thread.id, "b")).position).toBe(-1);
+    stages.push(await currentStage("read", view));
+    if (seats.selected === "a") expect((await agentRootWindow(thread.id, "b")).position).toBe(-1);
     windows.push(await frozenConversationWindow(context, seed.aliases));
     const refused = await context.request.patch(`/api/v1/messages/${thread.id}`, {
       headers: {
@@ -1030,18 +1064,19 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     });
     expect(refused.status()).toBe(409);
     expect(await refused.json()).toMatchObject({ code: "NOT_AN_ISSUE_MESSAGE" });
-    stages.push(await currentStage("edit-refused", fixture));
+    stages.push(await currentStage("edit-refused", view));
     const draft = "Draft kept through selected conversation updates.";
     if (process.env.DISPATCH_E2E_THREAD_PAINT_TRACE === "1")
       await paint.stages.run("retention/trace-start", () =>
         paint.startTrace(info, "retention-trace")
       );
-    await paint.stages.run("retention/selected-draft", () =>
-      paint.whilePumping(() => keepDraft(page, draft))
-    );
-    await paint.stages.run("retention/control-draft", () =>
-      paint.whilePumping(() => keepDraft(control.page, draft))
-    );
+    for (const [role, tab] of paint.seated([
+      ["selected", page],
+      ["control", control.page],
+    ] as const))
+      await paint.stages.run(`retention/${role}-draft`, () =>
+        paint.whilePumping(() => keepDraft(tab, draft))
+      );
     const before = await paint.stages.run("retention/initial-interaction", () =>
       paint.whilePumping(() => conversationInteraction(page))
     );
@@ -1070,7 +1105,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         const renamedTitle = "Release bot after independent registry update";
         title = renamedTitle;
         rename = await paint.stages.run("retention/registry-hold-arm", () =>
-          registryResponsePair([page, control.page], renamedTitle)
+          registryResponsePair(paint, renamedTitle)
         );
         mutatedAt = Date.now();
         await setLiveSessions([{ ...THREAD_SESSION, title }]);
@@ -1107,8 +1142,8 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
             seed.aliases
           );
           eventType = "message.withdrawn";
-          selectedMessage = thread.id;
-          controlMessage = control.thread.id;
+          selectedMessage = shown[0].id;
+          controlMessage = shown[1].id;
         }
         await expect
           .poll(() =>
@@ -1145,14 +1180,14 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
       const expected = await readAuthoritativeConversation(
         context,
         "alice",
-        thread,
+        shown[0],
         seed.aliases,
         BASE
       );
       const baseControl = await readAuthoritativeConversation(
         control.context,
         "alice",
-        control.thread,
+        shown[1],
         seed.aliases,
         BASE
       );
@@ -1162,18 +1197,18 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         paint,
         "scheduled",
         kind,
-        [thread, control.thread],
+        shown,
         seed.aliases,
         [expected, baseControl],
         mutatedAt,
         (releasedAt) => {
           if (rename !== undefined) return rename.release(releasedAt);
-          selectedEvents.release();
-          controlEvents.release();
+          for (const hold of paint.seated([selectedEvents, controlEvents])) hold.release();
         },
         selectedKeys,
         controlKeys,
         receiptIds,
+        seats,
         title
       );
       if (rename !== undefined) {
@@ -1181,6 +1216,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         await paint.stages.run("retention/registry-hold-stop", () => held.stop());
         update.registryDelivery = rename.sides();
       }
+      update.pairIndex = pairIndex;
       updates.push(update);
       if (kind === "refresh")
         await paint.stages.run("retention/trace-stop", () => paint.stopTrace(), 45_000, true);
@@ -1191,7 +1227,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
             : kind === "registry-rename"
               ? "registry-updated"
               : "refresh",
-          fixture
+          view
         )
       );
       windows.push(await frozenConversationWindow(context, seed.aliases));
@@ -1225,7 +1261,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     const proof: SelectedConversationProof = {
       kind: "retention",
       reader: "alice",
-      root: seed.aliases[thread.id],
+      root: seed.aliases[shown[0].id],
       stages,
       scope: await capture.finish(members, windows),
       updates,
@@ -1247,7 +1283,13 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         },
       },
     ]);
-    expect(selectedProofPartDifferences(proof)).toEqual([]);
+    if (seats.selected === "a") expect(selectedProofPartDifferences(proof)).toEqual([]);
+    else
+      expect(
+        updates.flatMap((update) =>
+          relativeUpdateDifferences(update, "alice", `selected-proof:retention.${update.kind}`)
+        )
+      ).toEqual([]);
   });
 });
 
@@ -1257,7 +1299,7 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
     browser,
   }, info) => {
     test.skip(binaryB === undefined, "the selected proof requires the frozen B content oracle");
-    await withSelectedFixture(browser, info, false, async (fixture) => {
+    await withSelectedFixture(browser, info, null, async (fixture) => {
       const { page, context, writer, seed, thread } = fixture;
       const capture = watchConversationReads(page, thread, seed.aliases);
       const windows = [await frozenConversationWindow(context, seed.aliases)];
@@ -1498,6 +1540,7 @@ async function measureConversationUpdate(
   selectedEvents: string[],
   controlEvents: string[],
   receiptIds: readonly [string[], string[]],
+  seats: PairSeats,
   title?: string
 ): Promise<RelativeConversationUpdate> {
   const censuses: (() => Promise<Json>)[] = [];
@@ -1570,6 +1613,7 @@ async function measureConversationUpdate(
     reader: "alice",
     mutatedAt,
     releasedAt: measured.releasedAt,
+    seats,
     readSetup: measured.readSetup,
     observations: measured.observations,
     selected: measured.applications[0],
@@ -1681,7 +1725,7 @@ async function runNativeCalibration(
             pollAgentListEvery(context, 1_000)
           );
         }
-        paint = await controlledPaintPair([contexts[0], contexts[1]], diagnostic);
+        paint = await controlledPaintPair([contexts[0], contexts[1]], diagnostic, BASE_BASE.first);
         const measuring = paint;
         runtimes.push({ fixture, version: paint.version, browserVersion: paint.browserVersion });
         const pages = paint.pages;
@@ -1737,7 +1781,7 @@ async function runNativeCalibration(
                 let mutatedAt: number;
                 if (kind === "registry-rename") {
                   title = `Calibration release bot ${fixture}`;
-                  rename = await registryResponsePair(measuring.pages, title);
+                  rename = await registryResponsePair(measuring, title);
                   mutatedAt = Date.now();
                   await setLiveSessions([{ ...THREAD_SESSION, title }]);
                   await expect.poll(() => rename?.ready()).toBe(true);
@@ -1817,6 +1861,7 @@ async function runNativeCalibration(
                   keys[0],
                   keys[1],
                   receiptIds,
+                  BASE_BASE,
                   title
                 );
                 if (rename !== undefined) {
@@ -1834,9 +1879,7 @@ async function runNativeCalibration(
                   bothRootsInWindow:
                     bothRootsInWindow && roots.every((root) => afterWindow.includes(root)),
                   instrumentFailures: relativeUpdateDeliveryDifferences(update, kind).concat(
-                    relativeUpdatePaintDifferences(update, kind).filter(
-                      (failure) => !failure.includes("slower than")
-                    )
+                    relativeUpdatePaintDifferences(update, kind)
                   ),
                   error: null,
                 });
@@ -1979,19 +2022,19 @@ test("selected conversation: identical-build native-paint calibration", async ({
 });
 
 for (const kind of REPLY_PAIR_KINDS) {
-  // SLOW(>=2s): both builds open the same stored thread and another client changes its reply while each live event is held, then released together for native paint.
+  // SLOW(>=2s): both pages open the same stored thread and another client changes its reply while each live event is held, then released together for native paint.
   test(`reply pairs: ${kind}: equal-delivery ${REPLY_PAIR_UPDATES[kind].join(", ")}`, async ({
     browser,
   }, info) => {
     test.skip(binaryB === undefined, "reply pairs require the frozen base server and page");
     if (binaryB === undefined) return;
     expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
-    const records = await recordReplyPairs(browser, info, kind);
+    const records = await recordReplyPairs(browser, info, kind, SEATS);
     expect(
       records.flatMap((record) =>
         record.replyPair === undefined
           ? [`${record.key}: missing reply pair`]
-          : replyPairDifferences(record.replyPair, record.key)
+          : replyPairDifferences(record.replyPair, record.key, SEATS.selected === SEATS.control)
       )
     ).toEqual([]);
   });
@@ -2004,7 +2047,7 @@ for (const kind of REPLY_PAIR_KINDS) {
     );
     if (binaryB === undefined) throw new Error("reply pairs require the frozen base");
     expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
-    const records = await recordReplyPairs(browser, info, kind, ["add"]);
+    const records = await recordReplyPairs(browser, info, kind, CANDIDATE_BASE, ["add"]);
     expect(
       records.flatMap((record) =>
         record.replyPair === undefined

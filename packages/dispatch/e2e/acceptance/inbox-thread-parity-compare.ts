@@ -228,10 +228,22 @@ export interface RegistrySideDelivery {
   pollIntervalAfterMs: number | null;
   reads: RegistryDeliveryRead[];
 }
-/** One change delivered to a candidate page and a base page at one common release, with the
- *  first native frame each painted it in. */
+/** A pair page's build: `a` the candidate, this tree's, and `b` the frozen base. */
+export type PairBuild = "a" | "b";
+/** Which build each page of a pair runs, and which page took the first browser. `selected` is the
+ *  page the pair judges and `control` its partner: in a candidate/base pair the candidate's page
+ *  and the base's. The first browser is the one launched first; its page also gets each frame
+ *  command, the paired press and the held update's release before the other page. */
+export interface PairSeats {
+  selected: PairBuild;
+  control: PairBuild;
+  first: "selected" | "control";
+}
+/** One change delivered to a pair's two pages at one common release, with the first native frame
+ *  each painted it in. */
 export interface PaintedPair {
   releasedAt: number;
+  seats: PairSeats;
   selected: PaintedApplication;
   control: PaintedApplication;
   selectedEvents: string[];
@@ -245,6 +257,9 @@ export interface PaintedPair {
     control: NativePaintEvidence;
   };
   readSetup?: ConversationReadSetup;
+  /** The pair's index in its pairing's launch (`DISPATCH_E2E_PAIR_OFFSET` plus the run's repeat
+   *  index), by which the seeded positive control's build picks the pairs it delays. */
+  pairIndex?: number;
 }
 export interface RelativeConversationUpdate extends PaintedPair {
   kind: "refresh" | "withdrawal" | "registry-rename";
@@ -352,8 +367,10 @@ export interface RetiredQuestionStage {
   };
 }
 
+/** The retired-decision timing pair: the retired candidate against the frozen base's live control,
+ *  or a pair of one build, both pages on the live control (B/B) or on the retired document (A/A). */
 export interface RetiredTimingProof {
-  kind: "retired-versus-live" | "live-control-calibration";
+  kind: "retired-versus-live" | "live-control-calibration" | "retired-calibration";
   selectedRoot: string;
   controlRoot: string;
   before?: RetiredQuestionStage;
@@ -459,16 +476,9 @@ const CONTROLS = [
   "proof-unrelated-read",
   "proof-stale-selected",
   "proof-stale-list",
-  "proof-slower-refresh",
-  "proof-slower-withdrawal",
-  "proof-slower-rename",
-  "proof-slower-add",
-  "proof-slower-edit",
-  "proof-slower-delete",
   "proof-missing-reply-pair",
   "proof-retired-missing-content",
   "proof-retired-stale-content",
-  "proof-retired-slower-update",
   "proof-retired-actions",
   "proof-retired-empty-control",
 ] as const;
@@ -935,24 +945,35 @@ export function relativeUpdatePaintDifferences(update: PaintedPair, at: string):
     `${at}.paint-schedule`,
     out
   );
-  if (
-    update.selected.paintedFrame !== null &&
-    update.control.paintedFrame !== null &&
-    Number.isInteger(update.selected.paintedFrame) &&
-    Number.isInteger(update.control.paintedFrame) &&
-    Number.isInteger(update.selected.releaseFrame) &&
-    Number.isInteger(update.control.releaseFrame)
-  ) {
-    const selectedFrames = update.selected.paintedFrame - update.selected.releaseFrame;
-    const controlFrames = update.control.paintedFrame - update.control.releaseFrame;
-    if (selectedFrames < 0 || controlFrames < 0)
-      out.push(`${at}: painted frame precedes common release frame`);
-    else if (selectedFrames > controlFrames)
-      out.push(
-        `${at}: selected update is slower than the nonempty base control (${selectedFrames} vs ${controlFrames} frames)`
-      );
-  }
+  const frames = paintFramesFromRelease(update);
+  if (frames !== null && (frames.selected < 0 || frames.control < 0))
+    out.push(`${at}: painted frame precedes common release frame`);
   return out;
+}
+
+/** Each page's first paint frame, counted from the common release, or null where either page has
+ *  no whole frame count. Whether a selected page paints later than its partner is judged over a
+ *  launch of pairs against identical-build pairs (`inbox-thread-parity-judge.ts`), never by one
+ *  pair: two identical builds paint an update a frame apart in some pairs. */
+export function paintFramesFromRelease(
+  pair: PaintedPair
+): { selected: number; control: number } | null {
+  const { selected, control } = pair;
+  if (
+    selected.paintedFrame === null ||
+    control.paintedFrame === null ||
+    ![
+      selected.paintedFrame,
+      control.paintedFrame,
+      selected.releaseFrame,
+      control.releaseFrame,
+    ].every(Number.isInteger)
+  )
+    return null;
+  return {
+    selected: selected.paintedFrame - selected.releaseFrame,
+    control: control.paintedFrame - control.releaseFrame,
+  };
 }
 
 export function retiredQuestionDifferences(stage: RetiredQuestionStage, at: string): string[] {
@@ -1023,9 +1044,9 @@ export function retiredQuestionDifferences(stage: RetiredQuestionStage, at: stri
   return out;
 }
 
-/** A reply pair's equal delivery, the same content on both builds before and after the change,
- *  a base control that shows the change, and the candidate's first visible paint frame no later
- *  than the base's. */
+/** A reply pair's equal delivery, the same content on both pages before and after the change, a
+ *  control page that shows the change, and each page's native paint evidence. `calibration` names
+ *  a pair of one build, whose retired-decision pair cannot stand for the retired result. */
 export function replyPairDifferences(
   pair: ReplyUpdatePair,
   at: string,
@@ -1061,8 +1082,8 @@ export function replyPairDifferences(
   if (pair.thread === "retired-decision") {
     const proof = pair.retired;
     if (proof === undefined) out.push(`${at}: missing independent retired-question oracle`);
-    else if (proof.kind === "live-control-calibration") {
-      if (!calibration) out.push(`${at}: a live calibration cannot prove the retired result`);
+    else if (proof.kind !== "retired-versus-live") {
+      if (!calibration) out.push(`${at}: a ${proof.kind} cannot prove the retired result`);
     } else {
       if (
         proof.selectedRoot === proof.controlRoot ||
@@ -1118,27 +1139,21 @@ export function summarizeCalibration(pairs: readonly CalibrationPair[]): Calibra
     let rejected = 0;
     for (const pair of matching) {
       const update = pair.update;
-      const instrument = calibrationFailures(pair).filter(
-        (failure) => !failure.includes("slower than")
-      );
+      const frames = update === null ? null : paintFramesFromRelease(update);
       if (
         !pair.complete ||
         ("bothRootsInWindow" in pair && !pair.bothRootsInWindow) ||
         pair.error !== null ||
         pair.instrumentFailures.length > 0 ||
-        instrument.length > 0 ||
-        update === null ||
-        update.selected.paintedFrame === null ||
-        update.control.paintedFrame === null
+        calibrationFailures(pair).length > 0 ||
+        frames === null
       ) {
         incomplete += 1;
         available = false;
         continue;
       }
       completed += 1;
-      const selectedFrames = update.selected.paintedFrame - update.selected.releaseFrame;
-      const controlFrames = update.control.paintedFrame - update.control.releaseFrame;
-      const delta = selectedFrames - controlFrames;
+      const delta = frames.selected - frames.control;
       deltas.push(delta);
       if (delta > 0) {
         rejected += 1;
@@ -1215,6 +1230,40 @@ function conversationReadDifferences(scope: ConversationReadScope): string[] {
   return out;
 }
 
+/** One measured selected-conversation update: both pages' frozen reads as `reader`, the same
+ *  content on both pages, a nonempty control, equal delivery and each page's native paint
+ *  evidence. */
+export function relativeUpdateDifferences(
+  update: RelativeConversationUpdate,
+  reader: string,
+  at: string
+): string[] {
+  const out: string[] = [];
+  frozenOracleDifferences(update.selectedContent, `${at}.selected`, out);
+  frozenOracleDifferences(update.controlContent, `${at}.control`, out);
+  differences(reader, update.reader, `${at}.reader`, out);
+  differences(reader, update.selectedContent.reader, `${at}.selected.reader`, out);
+  differences(reader, update.controlContent.reader, `${at}.control.reader`, out);
+  differences(
+    update.selectedContent.turns.map(({ id: _id, ...turn }) => turn),
+    update.controlContent.turns.map(({ id: _id, ...turn }) => turn),
+    `${at}.control-content`,
+    out
+  );
+  out.push(...relativeUpdateDeliveryDifferences(update, at));
+  out.push(...relativeUpdatePaintDifferences(update, at));
+  if (update.controlContent.turns.length === 0) out.push(`${at}: empty base control`);
+  if (update.kind === "registry-rename") {
+    if (update.titles === undefined || update.titles.expected === "")
+      out.push(`${at}: missing registry name evidence`);
+    else {
+      differences(update.titles.expected, update.titles.selected, `${at}.selected-title`, out);
+      differences(update.titles.expected, update.titles.control, `${at}.control-title`, out);
+    }
+  }
+  return out;
+}
+
 function selectedProofChecks(proofs: SelectedConversationProof[], complete: boolean): string[] {
   const out: string[] = [];
   if (complete)
@@ -1267,36 +1316,8 @@ function selectedProofChecks(proofs: SelectedConversationProof[], complete: bool
         `${path}.updates`,
         out
       );
-      for (const update of proof.updates ?? []) {
-        const at = `${path}.${update.kind}`;
-        frozenOracleDifferences(update.selectedContent, `${at}.selected`, out);
-        frozenOracleDifferences(update.controlContent, `${at}.control`, out);
-        differences(proof.reader, update.reader, `${at}.reader`, out);
-        differences(proof.reader, update.selectedContent.reader, `${at}.selected.reader`, out);
-        differences(proof.reader, update.controlContent.reader, `${at}.control.reader`, out);
-        differences(
-          update.selectedContent.turns.map(({ id: _id, ...turn }) => turn),
-          update.controlContent.turns.map(({ id: _id, ...turn }) => turn),
-          `${at}.control-content`,
-          out
-        );
-        out.push(...relativeUpdateDeliveryDifferences(update, at));
-        out.push(...relativeUpdatePaintDifferences(update, at));
-        if (update.controlContent.turns.length === 0) out.push(`${at}: empty base control`);
-        if (update.kind === "registry-rename") {
-          if (update.titles === undefined || update.titles.expected === "")
-            out.push(`${at}: missing registry name evidence`);
-          else {
-            differences(
-              update.titles.expected,
-              update.titles.selected,
-              `${at}.selected-title`,
-              out
-            );
-            differences(update.titles.expected, update.titles.control, `${at}.control-title`, out);
-          }
-        }
-      }
+      for (const update of proof.updates ?? [])
+        out.push(...relativeUpdateDifferences(update, proof.reader, `${path}.${update.kind}`));
       continue;
     }
     const stale = proof.stale;
@@ -1578,39 +1599,6 @@ export function compareFrozenParity(base: ParitySnapshot, candidate: ParitySnaps
   ];
 }
 
-/** A slower control's candidate: its first paint one frame after the base's, with its native
- *  witness frames as a recording of that paint would hold them, so the slower-than-base rule is
- *  what rejects it. A recording samples frames only until both builds have painted, so the frames
- *  the later paint needs are sampled on both builds, on their shared schedule. */
-function paintAFrameAfterTheBase(pair: PaintedPair, control: Control): void {
-  const evidence = pair.nativePaint;
-  if (evidence === undefined || pair.control.paintedFrame === null)
-    throw new Error(`control ${control} needs the base's native paint`);
-  const painted =
-    pair.selected.releaseFrame + pair.control.paintedFrame - pair.control.releaseFrame + 1;
-  const period = pair.selected.framePeriodMs;
-  for (const side of [evidence.selected, evidence.control]) {
-    let last = side.frames.at(-1);
-    while (last !== undefined && last.index < painted) {
-      last = {
-        ...last,
-        index: last.index + 1,
-        frameTimeTicks: last.frameTimeTicks + period,
-        commandedAt: last.commandedAt + period,
-        completedAt: last.completedAt + period,
-        chromiumPostCompletionTimestamp: last.chromiumPostCompletionTimestamp + period,
-      };
-      side.frames.push(last);
-      side.verifiedFrames += 1;
-    }
-  }
-  const witness = evidence.selected.frames.find((frame) => frame.index === painted);
-  if (witness === undefined) throw new Error(`control ${control} needs sampled native frames`);
-  for (const frame of evidence.selected.frames) frame.witness = frame.index >= painted;
-  pair.selected.paintedFrame = painted;
-  pair.selected.paintedAt = witness.completedAt;
-}
-
 export function negativeControl(snapshot: ParitySnapshot, control: Control): ParitySnapshot {
   const copy = structuredClone(snapshot);
   const legacy = copy.records.find((record) => record.legacy !== undefined);
@@ -1648,27 +1636,13 @@ export function negativeControl(snapshot: ParitySnapshot, control: Control): Par
           action: "rewrite",
           disabled: false,
         });
-      else if (control === "proof-retired-empty-control") pair.before.control = [];
-      else paintAFrameAfterTheBase(pair, control);
+      else pair.before.control = [];
       return copy;
     }
     if (control === "proof-missing-reply-pair") {
       const index = copy.records.findIndex((record) => record.replyPair !== undefined);
       if (index < 0) throw new Error(`control ${control} needs a reply pair`);
       copy.records.splice(index, 1);
-      return copy;
-    }
-    if (
-      control === "proof-slower-add" ||
-      control === "proof-slower-edit" ||
-      control === "proof-slower-delete"
-    ) {
-      const update = control.slice("proof-slower-".length);
-      const pair = need(
-        copy.records.find((record) => record.replyPair?.update === update)?.replyPair,
-        `a reply ${update} pair`
-      );
-      paintAFrameAfterTheBase(pair, control);
       return copy;
     }
     const proofs = copy.records.flatMap((record) =>
@@ -1715,7 +1689,7 @@ export function negativeControl(snapshot: ParitySnapshot, control: Control): Par
         roots: ["unrelated"],
         members: ["unrelated"],
       });
-    } else if (control === "proof-stale-selected" || control === "proof-stale-list") {
+    } else {
       const kind = control === "proof-stale-list" ? "stale-list" : "stale-selected";
       const stale = need(proofs.find((proof) => proof.kind === kind)?.stale, kind);
       const observation = need(
@@ -1725,18 +1699,6 @@ export function negativeControl(snapshot: ParitySnapshot, control: Control): Par
         "an observation after stale delivery"
       );
       observation.drawn.turns = structuredClone(stale.old.turns);
-    } else {
-      const kind =
-        control === "proof-slower-refresh"
-          ? "refresh"
-          : control === "proof-slower-withdrawal"
-            ? "withdrawal"
-            : "registry-rename";
-      const update = need(
-        retention.updates?.find((entry) => entry.kind === kind),
-        kind
-      );
-      paintAFrameAfterTheBase(update, control);
     }
     return copy;
   }

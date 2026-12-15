@@ -34,6 +34,7 @@ import type {
   PaintImage,
   PairedPressSetup,
   PairRumState,
+  PairSeats,
   ParityRecord,
   ParitySnapshot,
   RegistryDeliveryRead,
@@ -711,8 +712,8 @@ export async function openPairedParityThreads(
   const preparedAt = Date.now();
   pair.stages.observe("paired-press/prepared", { preparedAt, targets, reads: pair.readActivity() });
   const dispatchedAt = Date.now();
-  await Promise.all(pair.pages.map((page) => page.mouse.down()));
-  await Promise.all(pair.pages.map((page) => page.mouse.up()));
+  await Promise.all(pair.seated(pair.pages).map((page) => page.mouse.down()));
+  await Promise.all(pair.seated(pair.pages).map((page) => page.mouse.up()));
   const setup = { preparedAt, dispatchedAt, finishedAt: Date.now(), targets };
   pair.pressSetup = setup;
   pair.stages.observe("paired-press/dispatched", setup);
@@ -1701,21 +1702,23 @@ export const PAINT_BROWSER_FLAGS = [
   "--disable-blink-features=CompositeBGColorAnimation,CompositeClipPathAnimation",
 ] as const;
 
+/** The pair's two browsers, the first launched first: the first seat's page is created in the
+ *  first. */
 export async function launchPaintBrowsers(
   stages: PaintStages
 ): Promise<readonly [Browser, Browser]> {
   // External BeginFrames from different targets overlap in a browser's shared GPU process.
-  const selected = await stages.run("selected/browser-launch", () =>
+  const first = await stages.run("first-browser/launch", () =>
     chromium.launch({ args: [...PAINT_BROWSER_FLAGS] })
   );
   try {
-    const control = await stages.run("control/browser-launch", () =>
+    const second = await stages.run("second-browser/launch", () =>
       chromium.launch({ args: [...PAINT_BROWSER_FLAGS] })
     );
-    return [selected, control];
+    return [first, second];
   } catch (error) {
     await stages
-      .run("selected/failed-launch-close", () => selected.close(), 5_000, true)
+      .run("first-browser/failed-launch-close", () => first.close(), 5_000, true)
       .catch(() => undefined);
     throw error;
   }
@@ -1861,11 +1864,15 @@ function watchReadActivity(
 }
 
 export interface ControlledPaintPair {
+  /** The selected page, then the control page, whichever browser each is in. */
   pages: readonly [Page, Page];
   version: string;
   browserVersion: unknown;
   stages: PaintStages;
   pressSetup?: PairedPressSetup;
+  /** The pair's `[selected, control]` values in seat order: the order in which the pair commands
+   *  each frame, presses its rows and releases a held update, the first browser's page first. */
+  seated: <T>(roles: readonly [T, T]) => readonly [T, T];
   pause: () => Promise<void>;
   resume: () => void;
   frame: () => Promise<[NativePaintResult, NativePaintResult]>;
@@ -1934,11 +1941,16 @@ function isSelectedConversationRead(url: URL): boolean {
   return url.pathname === `/api/v1/agents/${THREAD_SESSION.session_id}/messages`;
 }
 
+/** Takes the selected page's context, then the control page's, each in its own browser; `first`
+ *  names the page whose frame commands go first. */
 export async function controlledPaintPair(
   contexts: readonly [BrowserContext, BrowserContext],
   stages: PaintStages,
+  first: PairSeats["first"],
   reads: (url: URL) => boolean = isSelectedConversationRead
 ): Promise<ControlledPaintPair> {
+  const seated = <T>(roles: readonly [T, T]): readonly [T, T] =>
+    first === "selected" ? roles : [roles[1], roles[0]];
   const browsers = contexts.map((context) => {
     const browser = context.browser();
     if (browser === null)
@@ -2117,7 +2129,7 @@ export async function controlledPaintPair(
     const index = frameIndex;
     const frameTimeTicks = startTicks + index * PAINT_FRAME_INTERVAL_MS;
     const values = await Promise.all(
-      targets.map(async ({ page, cdp, side }) => {
+      seated(targets).map(async ({ page, cdp, side }) => {
         const commandedAt = Date.now();
         const answer: unknown = await send(
           side,
@@ -2171,7 +2183,7 @@ export async function controlledPaintPair(
         };
       })
     );
-    return capture ? (values as NativePaintResult[]) : undefined;
+    return capture ? [...seated(values as [NativePaintResult, NativePaintResult])] : undefined;
   };
   const pump = () => {
     if (paused || stopped || failure !== undefined) return;
@@ -2193,6 +2205,7 @@ export async function controlledPaintPair(
     version: browsers[0].version(),
     browserVersion,
     stages,
+    seated,
     pause: async () => {
       paused = true;
       clearTimeout(timer);
@@ -2492,9 +2505,10 @@ function onRegistryHold<A extends keyof RegistryHold>(
 }
 
 /** Arms both pages' registry holds (`installRegistryHold`) for `title`: each page's first
- *  answers naming it are held in the page until `release` hands them to both apps together. */
+ *  answers naming it are held in the page until `release` hands them to both apps together, in
+ *  the pair's seat order. */
 export async function registryResponsePair(
-  pages: readonly [Page, Page],
+  pair: ControlledPaintPair,
   title: string
 ): Promise<{
   ready: () => Promise<boolean>;
@@ -2502,6 +2516,7 @@ export async function registryResponsePair(
   sides: () => { selected: RegistrySideDelivery; control: RegistrySideDelivery };
   stop: () => Promise<void>;
 }> {
+  const pages = pair.pages;
   const before = await Promise.all(pages.map((page) => onRegistryHold(page, "arm", title)));
   let stopped: [RegistrySideDelivery, RegistrySideDelivery] | null = null;
   return {
@@ -2509,7 +2524,9 @@ export async function registryResponsePair(
       (await Promise.all(pages.map((page) => onRegistryHold(page, "ready")))).every(Boolean),
     release: async (commonReleaseAt) => {
       const releasedAt = commonReleaseAt ?? Date.now();
-      const released = await Promise.all(pages.map((page) => onRegistryHold(page, "release")));
+      const released = await Promise.all(
+        pair.seated(pages).map((page) => onRegistryHold(page, "release"))
+      );
       if (released.some((count) => count === 0))
         throw new Error("a registry side held no response at the release");
       return releasedAt;

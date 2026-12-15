@@ -10,6 +10,8 @@ import type {
 import {
   type ConversationObservation,
   FROZEN_THREAD_BASE,
+  type PairBuild,
+  type PairSeats,
   type ParityRecord,
   REPLY_PAIR_UPDATES,
   type ReplyCalibrationPair,
@@ -42,7 +44,12 @@ import {
   responseAttributionHeader,
   webDistOf,
 } from "./harness-processes";
-import { observePairPage, readEventReceipt } from "./inbox-thread-pair-observations";
+import {
+  observePairPage,
+  type PairIdentity,
+  readEventReceipt,
+} from "./inbox-thread-pair-observations";
+import { BASE_BASE, seatOf } from "./inbox-thread-pair-seats";
 import {
   type ParitySeed,
   type ParityThread,
@@ -74,7 +81,6 @@ import { asSession, THREAD_SESSION } from "./inbox-threads";
 import { expect } from "./test";
 import { signIn } from "./users";
 
-type Build = "a" | "b";
 type EventHold = Awaited<ReturnType<typeof holdConversationEvents>>;
 
 interface ResourcePhases {
@@ -608,10 +614,10 @@ const REPLY_EVENTS: Record<"comment" | "message", Record<ReplyUpdate, string>> =
 interface ReplyFixture {
   kind: ReplyPairKind;
   fixture: number;
+  seats: PairSeats;
   thread: ParityThread;
   controlThread: ParityThread;
   retiredReadiness?: ReturnType<typeof watchRetiredReadiness>;
-  liveControlCalibration: boolean;
   aliases: Record<string, string>;
   pair: ControlledPaintPair;
   events: readonly [EventHold, EventHold];
@@ -694,7 +700,7 @@ async function writeChange(
   update: ReplyUpdate,
   body: string,
   reply: string | null,
-  process?: Build
+  process?: PairBuild
 ): Promise<string> {
   const writer =
     thread.kind === "retired-decision" ? { ...asSession(), process } : { login: "bob", process };
@@ -755,6 +761,13 @@ async function settledTurns(page: Page, selector: string): Promise<Turn[]> {
           )
             waiting = "the pane is still loading";
           else if (host.__threadParity === undefined) waiting = "the thread is not watched";
+          else {
+            // An ask's turn line names whom it waits on from the reader's identity, so a page
+            // still reading it draws another line than the same page once it has the answer.
+            const identity = Reflect.get(window, "__pairIdentity") as PairIdentity | undefined;
+            if (identity === undefined || !identity.known || identity.inFlight > 0)
+              waiting = "the reader's identity is not known on the page";
+          }
           return {
             waiting,
             turns: waiting === null ? (host.__threadParity?.read().turns ?? []) : [],
@@ -1054,7 +1067,7 @@ async function measureReplyUpdate(
             pair,
             () => {
               released = true;
-              for (const hold of events) hold.release();
+              for (const hold of pair.seated(events)) hold.release();
             },
             info,
             key,
@@ -1202,6 +1215,7 @@ async function measureReplyUpdate(
         mutatedAt,
         answeredAt,
         releasedAt: measured.releasedAt,
+        seats: opened.seats,
         observations: measured.observations,
         selected: measured.applications[0],
         control: measured.applications[1],
@@ -1216,9 +1230,12 @@ async function measureReplyUpdate(
           opened.kind !== "retired-decision"
             ? undefined
             : {
-                kind: opened.liveControlCalibration
-                  ? "live-control-calibration"
-                  : "retired-versus-live",
+                kind:
+                  opened.seats.selected === "b"
+                    ? "live-control-calibration"
+                    : opened.seats.control === "a"
+                      ? "retired-calibration"
+                      : "retired-versus-live",
                 selectedRoot: thread.id,
                 controlRoot: controlThread.id,
                 before: retiredBefore,
@@ -1276,12 +1293,14 @@ async function seedWithWriter(browser: Browser, stages: PaintStages): Promise<Pa
   }
 }
 
-/** Opens `kind`'s thread as alice on a page of each build, pages opened together so neither
- *  side's first reads start later, and runs `run` on the pair, closing it afterwards. */
+/** Opens `kind`'s thread as alice on the pair's two pages, each of its build and in its seat's
+ *  browser, pages opened together so neither side's first reads start later, and runs `run` on
+ *  the pair, closing it afterwards. A candidate page opens the thread itself and a base page the
+ *  base's control for it, which is the same thread but for a retired decision. */
 async function withReplyFixture<T>(
   native: readonly [Browser, Browser],
   stages: PaintStages,
-  builds: readonly [Build, Build],
+  seats: PairSeats,
   seed: ParitySeed,
   kind: ReplyPairKind,
   fixture: number,
@@ -1300,8 +1319,10 @@ async function withReplyFixture<T>(
   const controlThread = retiredControl?.thread ?? thread;
   if (retiredControl !== undefined)
     stages.observe("retired/timing-control-matched-state", retiredControl.matched);
-  const threads = [builds[0] === "b" ? controlThread : thread, controlThread] as const;
-  const liveControlCalibration = kind === "retired-decision" && builds[0] === "b";
+  const threads = [
+    seats.selected === "a" ? thread : controlThread,
+    seats.control === "a" ? thread : controlThread,
+  ] as const;
   const contexts: BrowserContext[] = [];
   const cleanupErrors: string[] = [];
   let pair: ControlledPaintPair | null = null;
@@ -1310,28 +1331,29 @@ async function withReplyFixture<T>(
   };
   try {
     for (const side of [0, 1] as const) {
+      const build = side === 0 ? seats.selected : seats.control;
       const context = await stages.run(`${name}/${side}/context`, () =>
-        native[side].newContext({ baseURL: baseUrl })
+        native[seatOf(seats, side)].newContext({ baseURL: baseUrl })
       );
       contexts.push(context);
       context.setDefaultTimeout(10_000);
       context.setDefaultNavigationTimeout(15_000);
       await stages.run(`${name}/${side}/cookies`, () =>
         context.addCookies([
-          { name: pagePinCookie, url: baseUrl, value: builds[side] },
-          { name: apiPinCookie, url: baseUrl, value: builds[side] },
+          { name: pagePinCookie, url: baseUrl, value: build },
+          { name: apiPinCookie, url: baseUrl, value: build },
         ])
       );
       await stages.run(`${name}/${side}/sign-in`, () => signIn(context, "alice"));
     }
     const reads = threads.map(isThreadRead);
-    pair = await controlledPaintPair([contexts[0], contexts[1]], stages, (url) =>
+    pair = await controlledPaintPair([contexts[0], contexts[1]], stages, seats.first, (url) =>
       reads.some((matches) => matches(url))
     );
     const activePair = pair;
     const pages = activePair.pages;
     const retiredReadiness =
-      retiredControl !== undefined && !liveControlCalibration
+      retiredControl !== undefined && seats.selected === "a"
         ? watchRetiredReadiness(pages[0], retiredControl.selected)
         : undefined;
     const events = [
@@ -1378,10 +1400,10 @@ async function withReplyFixture<T>(
       value: await run({
         kind,
         fixture,
+        seats,
         thread: threads[0],
         controlThread: threads[1],
         retiredReadiness,
-        liveControlCalibration,
         aliases: { ...seed.aliases },
         pair,
         events,
@@ -1418,13 +1440,14 @@ async function withReplyFixture<T>(
   return outcome.value;
 }
 
-/** The candidate/base pairs of `kind`: each reply update, measured in order on one fixture and
- *  written to `parity.json` as `reply-pair/<kind>/<update>`, including any recorded before a
+/** The pairs of `kind` in `seats`' pairing: each reply update, measured in order on one fixture
+ *  and written to `parity.json` as `reply-pair/<kind>/<update>`, including any recorded before a
  *  failure. */
 export async function recordReplyPairs(
   browser: Browser,
   info: TestInfo,
   kind: ReplyPairKind,
+  seats: PairSeats,
   updates: readonly ReplyUpdate[] = REPLY_PAIR_UPDATES[kind]
 ): Promise<ParityRecord[]> {
   if (RECORDING) await keepSourceMaps(info);
@@ -1433,7 +1456,7 @@ export async function recordReplyPairs(
   try {
     await withPaintBrowsers(stages, async (native) => {
       const seed = await seedWithWriter(browser, stages);
-      await withReplyFixture(native, stages, ["a", "b"], seed, kind, 1, async (opened) => {
+      await withReplyFixture(native, stages, seats, seed, kind, 1, async (opened) => {
         let reply: readonly [string | null, string | null] = [null, null];
         for (const update of updates) {
           const measured = await measureReplyUpdate(info, opened, update, reply, "scheduled");
@@ -1500,42 +1523,30 @@ export async function calibrateReplyPairs(
       const seed = await seedWithWriter(browser, stages);
       for (let fixture = 1; fixture <= fixtureCount; fixture += 1) {
         try {
-          await withReplyFixture(
-            native,
-            stages,
-            ["b", "b"],
-            seed,
-            kind,
-            fixture,
-            async (opened) => {
-              runtimes.push({
+          await withReplyFixture(native, stages, BASE_BASE, seed, kind, fixture, async (opened) => {
+            runtimes.push({
+              fixture,
+              version: opened.pair.version,
+              browserVersion: opened.pair.browserVersion,
+            });
+            let reply: readonly [string | null, string | null] = [null, null];
+            for (const update of updates) {
+              const pairKind: ReplyPairKey = `${kind}/${update}`;
+              const measured = await measureReplyUpdate(info, opened, update, reply, "quiescent");
+              reply = measured.ids;
+              pairs.push({
                 fixture,
-                version: opened.pair.version,
-                browserVersion: opened.pair.browserVersion,
+                kind: pairKind,
+                complete:
+                  measured.replyPair.selected.paintedFrame !== null &&
+                  measured.replyPair.control.paintedFrame !== null,
+                update: measured.replyPair,
+                instrumentFailures: replyPairDifferences(measured.replyPair, pairKind, true),
+                error: null,
               });
-              let reply: readonly [string | null, string | null] = [null, null];
-              for (const update of updates) {
-                const pairKind: ReplyPairKey = `${kind}/${update}`;
-                const measured = await measureReplyUpdate(info, opened, update, reply, "quiescent");
-                reply = measured.ids;
-                pairs.push({
-                  fixture,
-                  kind: pairKind,
-                  complete:
-                    measured.replyPair.selected.paintedFrame !== null &&
-                    measured.replyPair.control.paintedFrame !== null,
-                  update: measured.replyPair,
-                  instrumentFailures: replyPairDifferences(
-                    measured.replyPair,
-                    pairKind,
-                    true
-                  ).filter((failure) => !failure.includes("slower than")),
-                  error: null,
-                });
-                await saveReport();
-              }
+              await saveReport();
             }
-          );
+          });
         } catch (error) {
           incomplete(fixture, error);
         }

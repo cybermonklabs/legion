@@ -249,6 +249,20 @@ export default defineConfig({
     __DISPATCH_BUILD__: JSON.stringify(
       process.env.DISPATCH_BUILD ?? process.env.GITHUB_SHA ?? Date.now().toString()
     ),
+    // The thread comparison's delay controls (e2e/acceptance/inbox-open-press.md): a build whose
+    // DISPATCH_E2E_DELAYED_EVENT names a live event type handles that event one animation frame
+    // late, in every pair, or with DISPATCH_E2E_DELAY_ONE_IN=k and DISPATCH_E2E_DELAY_SEED in one
+    // pair of each k the seed picks (`src/lib/seeded-delay.ts`). Every other build gets null, and
+    // the minifier drops the check.
+    __DISPATCH_E2E_DELAY__: JSON.stringify(
+      process.env.DISPATCH_E2E_DELAYED_EVENT
+        ? {
+            event: process.env.DISPATCH_E2E_DELAYED_EVENT,
+            oneIn: Number(process.env.DISPATCH_E2E_DELAY_ONE_IN ?? 1),
+            seed: Number(process.env.DISPATCH_E2E_DELAY_SEED ?? 0),
+          }
+        : null
+    ),
   },
   resolve: {
     // The source-only editor and Dispatch both reach this constructor. Historical-version
