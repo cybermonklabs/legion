@@ -6,7 +6,7 @@ load("//bazel/sh:defs.bzl", "job_steps_test")
 # request that source unit whole before measured placement.
 # Native callers retain the same declarations without attaching prepared targets to execution.
 # Each data list holds local actions, scripts, their imported modules and their own file reads.
-# Each bazel-test caller declares its own workflow here for the runtime identity it hashes.
+# Each bazel-test caller declares its own workflow here, so an edit to it reaches its _steps target.
 # The test (bazel/sh/job-steps.sh) checks each file: an action parses and names files that exist,
 # a shell script passes bash -n, and a Python script compiles.
 #
@@ -219,6 +219,14 @@ filegroup(
 )
 
 filegroup(
+    name = "action_install_strace",
+    srcs = [
+        ":ci_tools",
+        "//.github/actions/install-strace:all_files",
+    ],
+)
+
+filegroup(
     name = "action_install_tmux",
     srcs = [
         "//.github/actions/install-tmux:all_files",
@@ -397,6 +405,7 @@ filegroup(
     srcs = [
         "//.github/scripts:dispatch-browser-samples.sh",
         "//.github/scripts:dispatch-browser-shard-suite.sh",
+        "//scripts/e2e/lib:process-tree.sh",
     ],
 )
 
@@ -406,6 +415,7 @@ filegroup(
     srcs = [
         "//.github/scripts:dispatch-browser-wait-for-store.sh",
         "//packages/envoy/internal/tests3:one-collection.sh",
+        "//scripts/e2e/lib:process-tree.sh",
     ],
 )
 
@@ -473,7 +483,6 @@ job_steps_test(
 job_steps_test(
     name = "browser-image_steps",
     data = [
-        ":action_ci_ok_report",
         ":action_install_crane",
         "//:.github/ci-images.yaml",
         "//:.github/workflows/ci-image-build.yaml",
@@ -560,6 +569,7 @@ job_steps_test(
         ":action_ci_unit_result",
         ":action_install_jj",
         ":action_install_omp",
+        ":action_install_strace",
         ":action_install_tmux",
         ":action_install_uv",
         ":action_pull_test_images",
@@ -594,20 +604,23 @@ job_steps_test(
         "//:.github/workflows/dispatch-browser.yaml",
         "//.github/scripts:dispatch-browser-alone-record.sh",
         "//.github/scripts:dispatch-browser-alone-suite.sh",
-        "//.github/scripts:dispatch-browser-fetch-artifact.sh",
         "//.github/scripts:dispatch-browser-merge-reports.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
         "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
         "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
         "//.github/scripts:dispatch-browser-reading-row-durations.sh",
+        "//.github/scripts:dispatch-browser-shard-by-name.sh",
+        "//.github/scripts:dispatch-browser-shard-outputs.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-verdict.sh",
         "//.github/scripts:dispatch-browser-visual-suite.sh",
         # The multiprocess job's step "Fetch main's history and the release tags, without their
         # files".
         "//.github/scripts:fetch-main-history.sh",
-        # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
+        # The merge job's step "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
+        # The modelled jobs' step "Publish the declared Bun checkout install".
+        "//bazel/tools:all_files",
         "//packages/contracts:api_documents",
         # The multiprocess job's step "Find the retention pair the roll rows need".
         "//packages/dispatch:e2e/tools/retention-pair.ts",
@@ -632,16 +645,19 @@ job_steps_test(
         ":dispatch_browser_shard_suite",
         ":dispatch_browser_wait_for_store",
         "//:.github/workflows/dispatch-browser.yaml",
-        "//.github/scripts:dispatch-browser-fetch-artifact.sh",
         "//.github/scripts:dispatch-browser-merge-reports.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
         "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
         "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
         "//.github/scripts:dispatch-browser-reading-row-durations.sh",
+        "//.github/scripts:dispatch-browser-shard-by-name.sh",
+        "//.github/scripts:dispatch-browser-shard-outputs.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-verdict.sh",
-        # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
+        # The merge job's step "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
+        # The modelled jobs' step "Publish the declared Bun checkout install".
+        "//bazel/tools:all_files",
         "//packages/contracts:api_documents",
         "//packages/envoy:go.mod",
     ],
@@ -688,6 +704,8 @@ job_steps_test(
         "//:.github/workflows/ci-job-dispatch-two-builds.yaml",
         "//.github/scripts:fetch-main-history.sh",
         "//.github/scripts:require-go-test-pass.sh",
+        # The share job's step "Publish the declared Bun checkout install".
+        "//bazel/tools:all_files",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:build-dispatch-build.sh",
     ],
@@ -749,7 +767,7 @@ job_steps_test(
 
 # envoy-e2e-local: .github/workflows/ci-job-envoy-e2e-local.yaml. Its step "Local end-to-end
 # acceptance" runs packages/envoy/scripts/e2e-local.sh, which sends its GitHub fixtures, builds the
-# listener and natsd with the host go (their sources, the workspace and module files) and runs
+# listener, natsd and fixturebuckets with the host go (their sources, the workspace and module files) and runs
 # bun -e over nats from the install (//:bun_install_inputs) and @legion/envoy-client's modules. No
 # test target of the job holds them: this one does, so a change to any of them runs the job.
 job_steps_test(
@@ -891,6 +909,8 @@ job_steps_test(
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-envoy-go-race.yaml",
         "//packages/envoy:go.mod",
+        "//packages/envoy/scripts:database-skips.sh",
+        "//packages/envoy/scripts:database-skips-targets.py",
     ],
 )
 
@@ -938,7 +958,6 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_ci_unit_result",
-        ":action_go_test_events_upload",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-infra-go.yaml",
         "//packages/daemon:go.mod",
@@ -947,8 +966,6 @@ job_steps_test(
         "//packages/envoy:go.sum",
         "//packages/envoy/infra:go.mod",
         "//packages/envoy/infra:go.sum",
-        "//packages/envoy/infra/scripts:quoted-path-control.jq",
-        "//packages/envoy/infra/scripts:quoted-path-control.sh",
         "//tools:go.mod",
         "//tools:go.sum",
     ],
@@ -1014,6 +1031,7 @@ job_steps_test(
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-smoke.yaml",
         "//.github/scripts:disk_watch.py",
+        "//.github/scripts:image-input-tag.sh",
         "//.github/scripts:repo-paths.sh",
         "//packages/envoy:docker/Dockerfile",
         "//packages/envoy:go.mod",
@@ -1088,6 +1106,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-merge-window-image.yaml",
+        "//.github/scripts:image-input-tag.sh",
     ],
 )
 
@@ -1095,7 +1114,6 @@ job_steps_test(
 job_steps_test(
     name = "pgvector-textsearch-image_steps",
     data = [
-        ":action_ci_ok_report",
         ":action_install_crane",
         "//:.github/ci-images.yaml",
         "//:.github/workflows/ci-image-build.yaml",
@@ -1182,7 +1200,6 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-private-names-port.yaml",
-        "//packages/daemon:go.mod",
     ],
 )
 
@@ -1488,7 +1505,9 @@ job_steps_test(
 # dispatch-two-builds' Go step, "Two-build tests of the Dispatch server", which
 # dispatch_two_builds_go gates: its test target is //packages/envoy/cmd/dispatch:dispatch_test
 # (under --config=twobuild), and this target holds the files the step reads beside it:
-# the two builds' script, the service checks, the install the twobuild CLI rows run bun from, and
+# the two builds' script, the service checks, the install the twobuild CLI rows run bun from (its
+# inputs, the rules that make it and the publisher of the share job's step "Publish the declared
+# Bun checkout install"), and
 # the contracts this tree's dispatch command imports there, so a change to the contracts alone
 # runs the rows that pair the previous build's server with this tree's CLI.
 job_steps_test(
@@ -1498,6 +1517,8 @@ job_steps_test(
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//:bun_install_inputs",
+        "//bazel/bun:all_files",
+        "//bazel/tools:all_files",
         "//packages/contracts:head_build_inputs",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:build-dispatch-build.sh",

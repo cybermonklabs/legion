@@ -228,7 +228,7 @@ func TestACommitCutAfterItLandedIsReadFromTheStore(t *testing.T) {
 	}
 }
 
-// The ERROR answer alone: a FATAL or PANIC answer is held at commitErrorKind.
+// The ERROR answer alone: the policy treats a FATAL or PANIC answer as ambiguous.
 func TestARollbackTheServerAnswersRunsNoHook(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
@@ -332,6 +332,7 @@ func TestARetryRunsAgainOnlyAfterAFailureThatPasses(t *testing.T) {
 		want error
 	}{
 		{"a refused nested acquire", poolguard.ErrNestedAcquire, 1, poolguard.ErrNestedAcquire},
+		{"the write's own error", context.Canceled, 1, context.Canceled},
 		{"a unique violation", &pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: "23505"}, 1, &pgconn.PgError{}},
 		{"a serialization failure, once", &pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: "40001"}, 2, nil},
 	} {

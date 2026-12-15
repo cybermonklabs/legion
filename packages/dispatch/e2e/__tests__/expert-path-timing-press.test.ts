@@ -8,7 +8,6 @@ import {
   stamp,
 } from "../../scripts/expert-path/expert-path-inputs";
 import { renderReport } from "../../scripts/expert-path/expert-path-record";
-import { makeReport } from "../../scripts/expert-path/expert-path-report";
 import {
   allSteps,
   build,
@@ -29,6 +28,7 @@ import {
   uuid,
   window,
 } from "./expert-path-timing-fixtures";
+import { makeReport } from "./expert-path-timing-report-fixture";
 
 test("named presses rank browser, server and Event Timing parts separately for both issues and cohorts", () => {
   const { rows } = makeReport(allSteps());

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/commitfixture"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -196,20 +197,20 @@ func TestACommitErrorIsSortedByWhetherTheServerAnswered(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		err  error
-		want commitError
+		want fault.CommitReply
 	}{
-		{"a commit answered ROLLBACK", pgx.ErrTxCommitRollback, commitAnswered},
-		{"an ERROR", &pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: "23505"}, commitAnswered},
-		{"a wrapped ERROR", fmt.Errorf("commit: %w", &pgconn.PgError{Severity: "ERROR"}), commitAnswered},
-		{"an ERROR under a German lc_messages", &pgconn.PgError{Severity: "FEHLER", SeverityUnlocalized: "ERROR"}, commitAnswered},
-		{"a FATAL that ends the connection", &pgconn.PgError{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: "57P01"}, commitAmbiguous},
-		{"a PANIC", &pgconn.PgError{Severity: "PANIC", SeverityUnlocalized: "PANIC"}, commitAmbiguous},
-		{"an error safe to retry", unsentError{}, commitUnsent},
-		{"a connection that ended", io.ErrUnexpectedEOF, commitAmbiguous},
-		{"a reply the deadline abandoned", fmt.Errorf("timeout: %w", context.DeadlineExceeded), commitAmbiguous},
+		{"a commit answered ROLLBACK", pgx.ErrTxCommitRollback, fault.CommitAnswered},
+		{"an ERROR", &pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: "23505"}, fault.CommitAnswered},
+		{"a wrapped ERROR", fmt.Errorf("commit: %w", &pgconn.PgError{Severity: "ERROR"}), fault.CommitAnswered},
+		{"an ERROR under a German lc_messages", &pgconn.PgError{Severity: "FEHLER", SeverityUnlocalized: "ERROR"}, fault.CommitAnswered},
+		{"a FATAL that ends the connection", &pgconn.PgError{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: "57P01"}, fault.CommitAmbiguous},
+		{"a PANIC", &pgconn.PgError{Severity: "PANIC", SeverityUnlocalized: "PANIC"}, fault.CommitAmbiguous},
+		{"an error safe to retry", unsentError{}, fault.CommitUnsent},
+		{"a connection that ended", io.ErrUnexpectedEOF, fault.CommitAmbiguous},
+		{"a reply the deadline abandoned", fmt.Errorf("timeout: %w", context.DeadlineExceeded), fault.CommitAmbiguous},
 	} {
-		if got := commitErrorKind(row.err); got != row.want {
-			t.Errorf("commitErrorKind(%s: %v) = %d, want %d", row.name, row.err, got, row.want)
+		if got := fault.TransactCommitReply(row.err); got != row.want {
+			t.Errorf("TransactCommitReply(%s: %v) = %d, want %d", row.name, row.err, got, row.want)
 		}
 	}
 }

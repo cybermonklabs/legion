@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // RetryClass selects the errors an operation may retry.
@@ -35,7 +36,7 @@ func waitRetry(ctx context.Context, d time.Duration) bool {
 }
 
 func untilCommitted(ctx context.Context, pool BeginPool, run func(context.Context, int) error, waitFor func(context.Context, time.Duration) bool) error {
-	for wait, attempt := outcomeRetryFirst, 1; ; wait, attempt = min(2*wait, outcomeRetryMax), attempt+1 {
+	for attempt := 1; ; attempt++ {
 		err := run(ctx, attempt)
 		if err == nil {
 			return nil
@@ -49,31 +50,23 @@ func untilCommitted(ctx context.Context, pool BeginPool, run func(context.Contex
 			case outcomeUnknown:
 				return err
 			}
-		case !retryable(err):
+		case transactFault(err).Class != fault.Transient:
 			return err
 		}
-		if !waitFor(ctx, wait) {
+		if !waitFor(ctx, fault.Backoff(attempt-1)) {
 			return err
 		}
 	}
 }
 
-func retryable(err error) bool {
+func transactFault(err error) *fault.Error {
 	var notCommitted *notCommittedError
-	if errors.As(err, &notCommitted) || pgconn.SafeToRetry(err) {
-		return true
+	code := ""
+	switch {
+	case errors.As(err, &notCommitted):
+		code = fault.NotCommitted
+	case errors.Is(err, poolguard.ErrNestedAcquire):
+		code = fault.NestedAcquire
 	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
-		return false
-	}
-	switch pgErr.Code[:min(2, len(pgErr.Code))] {
-	case "08", "40", "53":
-		return true
-	}
-	switch pgErr.Code {
-	case "57P01", "57P02", "57P03":
-		return true
-	}
-	return false
+	return fault.PostgresCode(fault.Transact, code, err)
 }

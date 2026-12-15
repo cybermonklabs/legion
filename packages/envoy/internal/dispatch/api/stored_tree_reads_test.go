@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -233,9 +232,12 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 		// The caller's identity is resolved on the untraced pool, so the count is the read's own
 		// statements and not the sign-in lookup every request makes.
 		identity: headerIdentity(database),
-		// A settlement of the document is database work of its own on the same pool; a delay no
-		// test run reaches keeps it out of the count.
-		settle: time.Hour,
+		// The document's settlement is database work of its own on the same pool, which this test
+		// never needs. Armed pastTheRun out, it does not run beside the read, and the quiet wait
+		// below, which counts an armed settlement due before its deadline, does not wait for it.
+		// An hour's delay can be due before that deadline under a -timeout over an hour, as the
+		// API race step's 70 minutes is, and the wait then waits the hour out.
+		settle: pastTheRun,
 	})
 	bodies := []string{
 		unshownText("The **first** of several bodies this list answers."),

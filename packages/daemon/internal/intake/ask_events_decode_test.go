@@ -329,6 +329,31 @@ func TestADeclinedResolutionDecodesAsADecline(t *testing.T) {
 	}
 }
 
+// On a closed issue, Dispatch's delete of a document rewrites each ask the close withdrew to
+// document_deleted, and its restore rewrites each back to withdrawn, each with an ask.resolved
+// marked quiet: the ask was closed before the event and stays closed, so the event decodes as no
+// fact, and nothing in it is unread. The same event not marked quiet is the close of an open ask.
+func TestAQuietResolutionDecodesAsNoFact(t *testing.T) {
+	t.Parallel()
+	person := map[string]any{"kind": "user", "id": "alice"}
+	payload := func(quiet bool) map[string]any {
+		resolved := map[string]any{"id": "ask-q", "kind": "question", "state": "resolved", "thread_logins": []any{},
+			"resolution": map[string]any{"kind": "document_deleted", "reason": "Withdrawn by the delete of design.md."}}
+		if quiet {
+			resolved["quiet"] = true
+		}
+		return resolved
+	}
+	if decoded := decodeEvent(t, "ask.resolved", person, payload(true)); decoded.Fact != nil || len(decoded.Unread) != 0 {
+		t.Fatalf("a quiet ask.resolved decoded to %#v, unread %q; want no fact and nothing unread", decoded.Fact, decoded.Unread)
+	}
+	want := DispatchAskClosed{Key: "LEGION-7", Ask: "ask-q", Kind: "question", State: "resolved",
+		Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: askEventMark}
+	if decoded := decodeEvent(t, "ask.resolved", person, payload(false)); !reflect.DeepEqual(decoded.Fact, want) {
+		t.Fatalf("an ask.resolved not marked quiet decoded to %#v, want %#v", decoded.Fact, want)
+	}
+}
+
 // An issue event carries the issue's claim: a holder, null for none, or nothing at all from a
 // Dispatch that predates claims, which says nothing of the claim. A claim that names no actor is
 // unknown and reported, never poison: the issue event is one the workflow acts on.

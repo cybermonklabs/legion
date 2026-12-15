@@ -233,7 +233,12 @@ What the proof stands in for lies outside the change:
 the broker is a native `nats-server`, and Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), which pages retained issue history as Dispatch does.
 Restart cases enable its project listing while stopped; the todo cases enable it after their real close.
 For the todo cases it retains the actual marked status request's UUID, actor, event and sequence, plus subsequent status requests and result/comment events.
-Envoy's listener is the package's `noticeListener`, GitHub is the harness's REST stand-in for R's pull request (`liveGitHub`, in `internal/daemon/live_issue_proof_test.go`) grown by the default branch's ref and the create of the issue branch C's first phase asks for, the two Apps' tokens are placeholders, and no agent runs:
+It also serves the checks and Verification documents a test supplies, captures each uploaded close-wait.md and can refuse one unmarked status write with `409 ISSUE_CHANGED`, as the held-merged-child proof needs.
+Envoy's listener is the package's `noticeListener`.
+GitHub is the harness's REST stand-in for R's pull request (`liveGitHub`, in `internal/daemon/live_issue_proof_test.go`), which answers the default branch's ref and the create of the issue branch C's first phase asks for.
+The parent-waits and [held-merge-close](./held-merge-close.md#held-merge-closesh) proofs reuse that file's `liveIssueProof.serveGitHub` and `seedGatedRoot` fixtures.
+`seedGatedRoot` records only the running root, its approved design gate and its interrupted claims; each parent-waits constructor supplies the child its case needs.
+The two Apps' tokens are placeholders, and no agent runs:
 every claim is launched by the package's fake runtime, which provisions its own workspace so the daemon clones nothing, and each role the proof acts as is driven over the daemon's own worker stream and HTTP routes.
 R, its pull request, its slot, its design gate and the two claims the boot relaunches are seeded through the store, as every daemon test seeds its fixture;
 C is recorded by the daemon from its release and envelope in the first test, seeded at merging with its open pull request, merger's row and slot in the second to fifth, seventh to tenth and twelfth to nineteenth, and seeded done as a tree of its own in the sixth and eleventh.

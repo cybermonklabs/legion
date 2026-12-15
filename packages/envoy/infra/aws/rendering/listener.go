@@ -202,6 +202,7 @@ type ListenerContainer struct {
 
 	LogGroup string
 	Region   string
+	EcsExec  bool // the service's ECS Exec setting, which EcsExecLabels labels the listener container with
 }
 
 // ListenerContainerDefinitions returns a WebhookListener task's container definitions, written as
@@ -250,5 +251,6 @@ func ListenerContainerDefinitions(c ListenerContainer) (string, error) {
 			fmt.Sprintf(`curl -sf "http://$(hostname -i | cut -d' ' -f1):%d/healthz" || exit 1`, ListenerPort), 30)},
 		{Key: "logConfiguration", Value: logConfiguration(c.LogGroup, c.Region, ListenerContainerName)},
 	}
+	listener = append(listener, EcsExecLabels(c.EcsExec)...)
 	return core.PyJSON([]core.Object{listener}, core.PyJSONOptions{EnsureASCII: true}), nil
 }

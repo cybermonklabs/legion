@@ -45,17 +45,19 @@ func logUnindexedAskBlocks(logger *slog.Logger, issueKey string, blocks []BlockR
 // hold.
 var errSettleJoined = errors.New("docs: an issue's documents settle outside every transaction")
 
-// issueDocumentIDs lists the documents of the issue $1 that are not retired, in id order: the order
-// WriteIssueAskStates writes them. Leaving a retired document out of the list is the cheap first
-// pick, not the read that decides: WriteIssueAskStates reads each document's retirement again
-// under its owner's lock before it writes into it (retiredUnderOwnerLock).
-const issueDocumentIDs = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by a.id`
+// issueDocumentIDs lists the documents of the issue $1 that are neither deleted nor retired, in
+// id order: the order WriteIssueAskStates writes them. Deleted documents are left unchanged until
+// their restore writes and settles them (WriteDocumentAskStates, SettleRestoredDocument).
+// WriteIssueAskStates reads each document's retirement again under its owner's lock before it
+// writes into it (retiredUnderOwnerLock).
+const issueDocumentIDs = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by a.id`
 
-// issueDocumentRooms lists every document of the issue $1, a retired one too, in id order: the
-// order SettleIssueDocuments settles them. A retired document's settlement stores the updates it
-// reads and writes no version (commitVersion, which reads artifactOwner.Retired under the owner's
-// lock the settlement takes).
-const issueDocumentRooms = `select id::text from artifacts where issue_key = $1 and kind = 'doc' order by id`
+// issueDocumentRooms lists the non-deleted documents of the issue $1, a retired one too, in id
+// order: the order SettleIssueDocuments settles them. A retired document's settlement stores the
+// updates it reads and writes no version (commitVersion, which reads artifactOwner.Retired under
+// the owner's lock the settlement takes). A deleted document keeps its pending settlement until
+// its restore (SettleRestoredDocument).
+const issueDocumentRooms = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) order by a.id`
 
 type lifecycleWriteContextKey struct{}
 
@@ -169,10 +171,7 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 	if err != nil {
 		return nil, err
 	}
-	given := make(map[string]model.Ask, len(asks))
-	for _, ask := range asks {
-		given[ask.ID] = ask
-	}
+	given := asksByID(asks)
 	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
 	if err != nil {
 		return nil, fmt.Errorf("list the issue's documents: %w", err)
@@ -201,6 +200,92 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 	// kept for one release: roll-window-attributes
 	logUnindexedAskBlocks(s.logger, issueKey, unindexed)
 	return unindexed, nil
+}
+
+// WriteDocumentAskStates is WriteIssueAskStates for one document, artifactID, of an issue or of a
+// project: it writes the state of each of asks into the blocks that show it in that document
+// alone - an ask's own block, and a block readCopiedAskSources classifies as a copy of one of
+// asks - and leaves every other document as it is. The restore of a deleted document calls it
+// with the asks it opens again, or on a closed issue makes withdrawn (api.restoreDocumentAsks), as
+// the reopen writes the asks it restores: the delete wrote nothing into the document, and a close
+// while it was deleted wrote nothing into it either (issueDocumentIDs), so its blocks show its asks
+// as they stood before the delete, and this brings them to the rows as the restore leaves them. It
+// marks no unindexed block. A retired document is left unchanged, as WriteIssueAskStates leaves it:
+// restoring its deleted mark does not clear its retirement or let it take new text.
+//
+// It runs as WriteIssueAskStates runs: in the transaction ctx joined (errUnjoined otherwise),
+// whose caller holds the document owner's lock, owner-verified and crediting no one
+// (withLifecycleWrite), as the fleet stands (anotherBuildServes), and a document outside the
+// Proof schema or whose history cannot load is logged and left as it is. A document no room holds
+// is forked from the store (coldFork), so the write loads no room of the document while its row
+// still reads deleted, which no load of a room would take (issueOpen).
+func (s *Service) WriteDocumentAskStates(ctx context.Context, artifactID string, asks []model.Ask, actor model.Actor) error {
+	tx, joined := txFromContext(ctx)
+	if !joined {
+		return errUnjoined
+	}
+	if len(asks) == 0 {
+		return nil
+	}
+	retired, err := retiredUnderOwnerLock(ctx, tx, artifactID)
+	if err != nil {
+		return fmt.Errorf("read whether document %s is retired: %w", artifactID, err)
+	}
+	if retired {
+		return nil
+	}
+	owner, err := documentOwner(ctx, tx, artifactID)
+	if err != nil {
+		return err
+	}
+	// kept for one release: roll-window-attributes
+	// kept for one release: stored-ask-state
+	twoBuilds, err := anotherBuildServes(ctx, tx)
+	if err != nil {
+		return err
+	}
+	given := asksByID(asks)
+	if _, err := s.writeDocumentAskStates(withLifecycleWrite(withOwnerVerified(ctx)), tx, artifactID, owner, given, actor, false, twoBuilds); err != nil {
+		return fmt.Errorf("write the ask states of document %s: %w", artifactID, err)
+	}
+	return nil
+}
+
+// asksByID is asks by id, the asks the ask-state writes are given (writeDocumentAskStates).
+func asksByID(asks []model.Ask) map[string]model.Ask {
+	given := make(map[string]model.Ask, len(asks))
+	for _, ask := range asks {
+		given[ask.ID] = ask
+	}
+	return given
+}
+
+// SettleRestoredDocument marks the document artifactID owing a settlement, in the transaction ctx
+// joined (errUnjoined otherwise), and arms that settlement once the transaction commits
+// (Ledger.Commit), as SettleCopiesOf arms a copy's. The restore of a deleted document calls it
+// (api.restoreArtifact). A settlement of a deleted document ends without a word and keeps its
+// pending row (settlement.documentRemoved), so the settlement that row names - an edit a person
+// typed before the delete that no settlement saved - runs once the restore has committed, and the
+// edit is in the document's next version. A document that owed none settles all the same, so its
+// blocks show each ask as the restore leaves it, and a copy it holds of another document's ask
+// shows that ask as it now stands, which no settlement of copies wrote while the document was
+// deleted (owedCopiesQuery). A settlement that finds nothing to change writes no version.
+//
+// The mark sets marked_at to now and leaves the latest edit source and the latest person sender a
+// standing row names as they are, as owedCopiesOf's mark does, and it is queued for the write phase
+// (markSettlementPending). Its caller holds the document owner's lock and its room's, which every
+// settlement of the document takes before it reads or deletes the row.
+func (s *Service) SettleRestoredDocument(ctx context.Context, artifactID string) error {
+	tx, joined := txFromContext(ctx)
+	if !joined {
+		return errUnjoined
+	}
+	if err := markSettlementPending(ctx, tx, []string{artifactID}, nil, false, true, nil, false); err != nil {
+		return err
+	}
+	ledger := ledgerFrom(ctx)
+	ledger.owedSettlements = append(ledger.owedSettlements, artifactID)
+	return nil
 }
 
 // writeDocumentAskStates is WriteIssueAskStates for one document, artifactID, in one live write,
@@ -243,8 +328,11 @@ func (s *Service) writeDocumentAskStates(
 		// Nothing can load the document, so no reader sees its blocks open, and a retry meets the
 		// same history: the close, reopen or repair writing it goes on without it. The rebuild
 		// that makes it load again writes its closed issue's states itself (RebuildDocument).
-		s.log().Warn("dispatch: leave the ask blocks of a document whose history cannot load as they are",
-			"issue", *owner.IssueKey, "artifact", artifactID, "error", LoggedError(err))
+		logged := []any{"project", owner.Project, "artifact", artifactID, "error", LoggedError(err)}
+		if owner.IssueKey != nil {
+			logged = []any{"issue", *owner.IssueKey, "artifact", artifactID, "error", LoggedError(err)}
+		}
+		s.log().Warn("dispatch: leave the ask blocks of a document whose history cannot load as they are", logged...)
 		return nil, nil
 	default:
 		return nil, err
@@ -256,7 +344,7 @@ func (s *Service) writeDocumentAskStates(
 	return writes.marked, nil
 }
 
-// reopenOwedAskDocuments lists, in id order, the documents of the issue $1 whose ask blocks a
+// reopenOwedAskDocuments lists, in id order, the live documents of the issue $1 whose ask blocks a
 // settlement after the issue's reopen has to reconcile: one that holds an ask block no settlement
 // has indexed, the blocks doc_ask_block_authors keeps an author for, or will once the write phase
 // has run ($6, the documents whose authors the reopen's own writes queued); one that is the block
@@ -264,10 +352,13 @@ func (s *Service) writeDocumentAskStates(
 // whose rows the table still reads withdrawn); and one that is the block document of an ask a
 // settlement retracted. The retraction is settlementRetraction's rule in SQL, read off the stored
 // resolution: kind "retracted", and an actor $2 (kind) and $3 (id) or a reason that opens with $4
-// (SettlementActor, SettlementRetractionReason), so the two change together.
+// (SettlementActor, SettlementRetractionReason), so the two change together. A deleted document is
+// left out, as issueDocumentIDs leaves it out: no settlement of it runs, and its restore marks the
+// settlement it owes (SettleRestoredDocument).
 const reopenOwedAskDocuments = `
 	select a.id::text from artifacts a
 	where a.issue_key = $1 and a.kind = 'doc'
+		and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
 		and (exists (select from doc_ask_block_authors b where b.artifact_id = a.id)
 			or a.id = any($6::uuid[])
 			or exists (
@@ -535,12 +626,15 @@ type closedEditSource struct {
 	lastActor  []byte
 }
 
-// issueDocumentEditSources lists the documents of the issue $1 in id order, a retired one too, each
-// with its kept closed edit source (doc_closed_edit_sources), null for none.
+// issueDocumentEditSources lists the non-deleted documents of the issue $1 in id order, a retired
+// one too, each with its kept closed edit source (doc_closed_edit_sources), null for none. The
+// reopen follows no version of a deleted document; ClosedIssueVersions checks retirement under
+// the owner's lock before it follows one.
 const issueDocumentEditSources = `
 	select a.id::text, kept.last_actor
 	from artifacts a left join doc_closed_edit_sources kept on kept.artifact_id = a.id
 	where a.issue_key = $1 and a.kind = 'doc'
+		and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
 	order by a.id`
 
 // dropSettledClosedEditSources deletes the kept closed edit source of each document of the issue

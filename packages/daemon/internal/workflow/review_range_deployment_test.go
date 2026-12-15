@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	// stepCommitW is the commit a round of the generation before a reset read.
+	// stepCommitW is the commit a round of the generation before a reset read, and the commit the
+	// implementer's first run pushes in the tests of a role of the plan.
 	stepCommitW = "1111111111111111111111111111111111111111"
 	// stepCommitX is the commit the critic's first round reads, and the pull request's head.
 	stepCommitX = "2222222222222222222222222222222222222222"
@@ -29,11 +30,17 @@ const (
 )
 
 // reportsAtEntry applies role's completion of key at generation with verdict and commit, carrying
-// entry as the route carries the entry the claim serves, under id, and fails the test on a
-// refusal. An implementer's completion names the handoff record id.
+// entry as the route carries the entry the claim serves, under id, from the claim the role's row
+// names (the claim the start of its step wrote there, a keyed agent's of a role of the plan), else
+// role's own claim, and fails the test on a refusal. An implementer's completion names the handoff
+// record id.
 func reportsAtEntry(t *testing.T, pool *pgxpool.Pool, engine *Engine, id, key string, generation uint64, role claim.Role, verdict, commit string, entry int64) {
 	t.Helper()
-	fact := intake.HandoffComplete{Generation: generation, Issue: key, Role: role, Claim: wakeTokenOf(t, key, role), Summary: "reported",
+	worker := wakeTokenOf(t, key, role)
+	if row := roleRowOf(t, pool, engine, key, role); row.Claim != "" {
+		worker = row.Claim
+	}
+	fact := intake.HandoffComplete{Generation: generation, Issue: key, Role: role, Claim: worker, Summary: "reported",
 		Commit: commit, Verdict: verdict, Entry: entry}
 	if role == claim.RoleImplementer {
 		fact.HandoffRecord, fact.HandoffVersion = id, 1

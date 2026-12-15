@@ -22,6 +22,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/platform/pg",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/store/storetext",
         "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -53,6 +54,7 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":pg"],
     deps = [
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/commitfixture",
         "//packages/daemon/internal/testpg/testdb",

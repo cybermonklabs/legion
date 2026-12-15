@@ -48,13 +48,14 @@ const (
 
 // newMocks returns the mock engine the AWS components' tests run on. It answers as the AWS provider
 // would for what a component reads back: an arn for a task definition, a Cloud Map service, a file
-// system and each resource a component makes, a name for a role, an allocation for an address and
-// a version for a secret's; for an ECS service, which the component does not name, an autoname and
-// its ARN as its id; and the reads a component makes through its aws provider (mockAnswer).
+// system, a key and each resource a component makes, a name for a role, an allocation for an
+// address and a version for a secret's; for an ECS service, which the component does not name, an
+// autoname and its ARN as its id; and the reads a component makes through its aws provider
+// (mockAnswer).
 func newMocks() *pulumitest.Mocks {
 	return &pulumitest.Mocks{Computed: func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
 		switch args.TypeToken {
-		case taskDefinitionType, cloudMapServiceType, fileSystemType, clusterType, topicType, secretType:
+		case taskDefinitionType, cloudMapServiceType, fileSystemType, clusterType, topicType, secretType, kmsKeyType:
 			return "", resource.PropertyMap{"arn": resource.NewProperty("arn:example:" + args.Name)}
 		case roleType:
 			return "", resource.PropertyMap{
@@ -75,11 +76,13 @@ func newMocks() *pulumitest.Mocks {
 }
 
 // The reads a component makes through its aws provider, as the mocks answer them: the provider's
-// region, its zones, a VPC's CIDR and a subnet's VPC.
+// region, its zones, a VPC's CIDR, a subnet's VPC and the identity that applies.
 const (
 	providerRegion = "example-region-9"
 	namedVpcCidr   = "10.9.0.0/16"
 	subnetsVpc     = "example-subnet-vpc"
+	mockAccount    = "000000000000"
+	mockCallerArn  = "arn:aws:sts::" + mockAccount + ":assumed-role/example-applier/session"
 )
 
 // localZone is an opted-in Local Zone of the mocks' region.
@@ -127,6 +130,11 @@ func mockAnswer(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
 		return resource.PropertyMap{"id": args.Args["id"], "cidrBlock": resource.NewProperty(namedVpcCidr)}, nil
 	case "aws:ec2/getSubnet:getSubnet":
 		return resource.PropertyMap{"id": args.Args["id"], "vpcId": resource.NewProperty(subnetsVpc)}, nil
+	case "aws:index/getCallerIdentity:getCallerIdentity":
+		return resource.PropertyMap{
+			"accountId": resource.NewProperty(mockAccount), "arn": resource.NewProperty(mockCallerArn),
+			"userId": resource.NewProperty("AROAEXAMPLE:session"), "id": resource.NewProperty(mockAccount),
+		}, nil
 	}
 	// The engine's own reads, such as the one Construct makes of each provider it is given.
 	return args.Args, nil

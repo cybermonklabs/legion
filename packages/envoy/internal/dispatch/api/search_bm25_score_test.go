@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -20,54 +19,41 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The bm25 read takes each candidate's text score from one ordered scan of the index over every
-// kind (searchBM25Index), read from the index's postings, and computes none from a candidate's
-// text where the scan reached it (searchBM25ReadSQL): computing a score from the text reads and
-// parses all of it, and that was 485 ms of a 500 ms read on the load test's seed. In the read's
-// analyzed plan the scan of searchBM25Index runs once and reads the candidates and the specs that
-// hold the word too, and the read of a candidate's text by its ctid, for a candidate the scan did
-// not reach, never runs. For this fixture the body list still holds the candidates in the order of
-// the score computed from each text within 1e-6: the issues are written best match first, so an
-// order the scores did not set (the newest first) is the reverse of it.
+// The bm25 read orders its body list by each candidate's score computed from its text on the index
+// over every kind (bm25_text_bm25query_score on searchBM25Index), and never by the score that index
+// answers from its postings (bm25_get_current_score). The two can order two candidates apart:
+// pg_textsearch 1.5.1's index scores an unspilled row on its exact document length, and the text
+// score on a rounded one (TestBM25FreshAndSpilledDocumentLengths), which is 1,048 for every length
+// from 1,048 to 1,175 tokens. The near issue says the word 30 times in about 1,060 tokens, and the
+// far one 31 times in about 1,160. The text score reads one length for both and ranks the far
+// issue's 31 first; the index reads the far issue's 100 more tokens and ranks the near issue first.
+// The test holds the fixture to that, since a fixture both scores order alike cannot tell the two
+// reads apart, and then holds the body list to the fixture's two issues and their two spec
+// documents, every match it holds, in the order of their text scores, with the read's own keys
+// after the score (written_at desc, kind, id). The padding is distinct words because a
+// tsvector keeps at most 256 positions of one lexeme, and the length counts those positions.
 //
-// Control: with the read's coalesce taking the score computed from the text first and the scan's
-// second, the read of each candidate's text ran once a candidate (loops 24) and this test failed.
-func TestTheBM25ReadScoresItsCandidatesFromOneScanOfTheIndex(t *testing.T) {
+// Control: with the read taking each candidate's score from an ordered scan of searchBM25Index
+// (bm25_get_current_score) where that scan reaches it, the body list holds the near issue before
+// the far one and this test fails; with the read's outer query keeping issues alone, the list
+// lacks the documents and this test fails.
+func TestTheBM25ReadOrdersItsCandidatesByTheirTextScores(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
-	const issues = 12
-	for at := range issues {
-		repeats := issues - at
-		spec := strings.Repeat("The orrery turns once a day. ", repeats) + strings.Repeat("Filler words of the survey. ", at+1)
-		createInteractionIssue(t, handler, fmt.Sprintf("ORRERY%c", 'A'+at), fmt.Sprintf("Survey %d", at), spec)
+	pad := func(words int) string {
+		var pad strings.Builder
+		for i := range words {
+			fmt.Fprintf(&pad, "pad%c%c%c ", 'a'+i%26, 'a'+i/26%26, 'a'+i/676%26)
+		}
+		return pad.String()
 	}
+	nearIssue := createInteractionIssue(t, handler, "ORRNEAR", "Survey near", strings.Repeat("orrery ", 30)+pad(1025))
+	farIssue := createInteractionIssue(t, handler, "ORRFAR", "Survey far", strings.Repeat("orrery ", 31)+pad(1120))
+	near, far := nearIssue.Key, farIssue.Key
 	parameters := searchParameters{text: "orrery", limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-
-	plan := explainBM25Read(t, ctx, database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
-	var scans []explaintest.Node
-	var reads []string
-	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Relation == "search_items" {
-			reads = append(reads, fmt.Sprintf("%s alias %q loops %v rows %v", node, node.Alias, node.Loops, node.Rows))
-		}
-		if node.Index == searchBM25Index {
-			scans = append(scans, node)
-		}
-	}
-	// The scan reads the issues and their specs, which hold the word too, in score order, and stops
-	// once it has read every candidate.
-	if len(scans) != 1 || scans[0].Type != "Index Scan" || scans[0].OrderBy == "" || scans[0].Loops != 1 ||
-		scans[0].Rows < issues || scans[0].Rows > 2*issues {
-		t.Fatalf("the read's scans of %s are %+v, want one ordered Index Scan that runs once and reads the %d candidates and at most "+
-			"their %d specs; the read's reads of search_items are:\n%s", searchBM25Index, scans, issues, issues, strings.Join(reads, "\n"))
-	}
-	texts, textLoops := bm25TextReadLoops(t, plan)
-	if len(texts) != 1 || textLoops != 0 {
-		t.Fatalf("the read's reads of a candidate's text by its ctid are %v, want one that never runs; the read's reads of search_items are:\n%s",
-			texts, strings.Join(reads, "\n"))
-	}
+	drainSearchItems(t, ctx, database)
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -78,28 +64,69 @@ func TestTheBM25ReadScoresItsCandidatesFromOneScanOfTheIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run the bm25 read: %v", err)
 	}
-	var ids []string
+	var body []string
 	for at, list := range read.lists {
-		if list == searchListKeyword && read.kinds[at] == "issue" {
-			ids = append(ids, read.ids[at])
+		if list == searchListKeyword {
+			body = append(body, read.kinds[at]+" "+read.ids[at])
 		}
 	}
-	if len(ids) != issues {
-		t.Fatalf("the body list holds %v, want the %d issues", ids, issues)
-	}
-	score := func(id string) float64 {
-		var computed float64
-		if err := tx.QueryRow(ctx, `select bm25_text_bm25query_score(text, to_bm25query($1, `+store.QuoteLiteral(searchBM25Index)+`))
-			from search_items where kind = 'issue' and id = $2`, read.engine.ranked, id).Scan(&computed); err != nil {
-			t.Fatalf("score %s from its text: %v", id, err)
+	query := store.QuoteLiteral(read.engine.ranked)
+	scores := func(statement string) map[string]float64 {
+		t.Helper()
+		rows, err := tx.Query(ctx, statement)
+		if err != nil {
+			t.Fatalf("%s: %v", statement, err)
 		}
-		return computed
-	}
-	for at := 1; at < len(ids); at++ {
-		// Scores are negative, the best match the lowest.
-		if before, after := score(ids[at-1]), score(ids[at]); before > after+1e-6 {
-			t.Errorf("the body list holds %s (%v) before %s (%v), want the better score first: %v", ids[at-1], before, ids[at], after, ids)
+		defer rows.Close()
+		scores := make(map[string]float64)
+		for rows.Next() {
+			var kind, id string
+			var score float64
+			if err := rows.Scan(&kind, &id, &score); err != nil {
+				t.Fatal(err)
+			}
+			scores[kind+" "+id] = score
 		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return scores
+	}
+	text := scores(`select s.kind, s.id, bm25_text_bm25query_score(s.text, to_bm25query(` + query + `, ` + store.QuoteLiteral(searchBM25Index) + `))
+		from search_items s where s.kind = 'issue' and s.id in (` + store.QuoteLiteral(near) + `, ` + store.QuoteLiteral(far) + `)`)
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+		t.Fatal(err)
+	}
+	index := scores(`select s.kind, s.id, bm25_get_current_score() from search_items s
+		order by (s.text || '') <@> to_bm25query(` + query + `, ` + store.QuoteLiteral(searchBM25Index) + `) limit 100`)
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset); err != nil {
+		t.Fatal(err)
+	}
+	nearItem, farItem := "issue "+near, "issue "+far
+	_, nearIndexed := index[nearItem]
+	_, farIndexed := index[farItem]
+	if !nearIndexed || !farIndexed || len(text) != 2 || !(text[farItem] < text[nearItem] && index[nearItem] < index[farItem]) {
+		t.Fatalf("the fixture's text scores are %v and its index scores %v, want the text to rank %s first and the index %s",
+			text, index, far, near)
+	}
+
+	// The fixture's every match: each issue and its spec document, which holds the same words. The
+	// expected list is built from them and not from the read, so a candidate the read drops or
+	// repeats fails the test too.
+	rows, err := tx.Query(ctx, `select s.kind || ' ' || s.id from search_items s
+		  join unnest($1::text[], $2::text[]) as c(kind, id) on s.kind = c.kind and s.id = c.id
+		 order by bm25_text_bm25query_score(s.text, to_bm25query($3, `+store.QuoteLiteral(searchBM25Index)+`)), s.written_at desc, s.kind, s.id`,
+		[]string{"issue", "issue", "document", "document"},
+		[]string{near, far, nearIssue.PrimaryArtifactID, farIssue.PrimaryArtifactID}, read.engine.ranked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(want) != 4 || !slices.Equal(body, want) {
+		t.Fatalf("the body list is %v, want the fixture's two issues and two documents in the order of their text scores %v", body, want)
 	}
 }
 
@@ -256,78 +283,41 @@ func TestBM25FreshAndSpilledDocumentLengths(t *testing.T) {
 	}
 }
 
-// The all-kinds score scan must run for the unfiltered control but not for narrowed searches.
-// Each filtered fixture has a hit, and must score it from its text.
-func TestBM25FilteredSearchSkipsAllKindScoreScan(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	issue := createInteractionIssue(t, handler, "SCANS", "Orrery survey", "")
-	createSearchAsk(t, handler, issue.Key, "Where is the orrery?")
-	ask, ok := parseSearchKinds([]string{"ask"})
-	if !ok {
-		t.Fatal("ask kind not recognized")
-	}
-	base := searchParameters{text: "orrery", limit: searchDefaultLimit,
-		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-	since, until := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
-	for _, tc := range []struct {
-		name               string
-		kinds              searchKinds
-		author, status     string
-		since, until       *time.Time
-		wantScan, wantText bool
-	}{
-		{name: "unfiltered control", wantScan: true},
-		{name: "kind", kinds: ask, wantText: true},
-		{name: "author", author: "alice", wantText: true},
-		{name: "status", status: "triage", wantText: true},
-		{name: "since", since: &since, wantText: true},
-		{name: "until", until: &until, wantText: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			parameters := base
-			parameters.kinds, parameters.author, parameters.status = tc.kinds, tc.author, tc.status
-			parameters.since, parameters.until = tc.since, tc.until
-			plan := explainBM25Read(t, context.Background(), database, "explain (analyze, format json) ",
-				bm25ReadOf(parameters), parameters)
-			scan := bm25AllKindScoreScanRan(t, plan)
-			_, loops := bm25TextReadLoops(t, plan)
-			text := loops > 0
-			if scan != tc.wantScan || text != tc.wantText {
-				t.Fatalf("all-kinds index ran=%t and candidate text read ran=%t; want %t and %t",
-					scan, text, tc.wantScan, tc.wantText)
-			}
-		})
-	}
-}
-
-// bm25AllKindScoreScanRan reports whether the all-kind score scan read any rows.
-func bm25AllKindScoreScanRan(t testing.TB, plan json.RawMessage) bool {
-	t.Helper()
-	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Index == searchBM25Index && node.Loops > 0 && node.Rows > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// bm25TextReadLoops reports the candidate-text plan nodes and their total loops. A missing node
+// bm25TextReadLoops reports the total loops of the plan's candidate-text nodes. A missing node
 // is an error, not proof that the text lookup did not run.
-func bm25TextReadLoops(t testing.TB, plan json.RawMessage) ([]explaintest.Node, float64) {
+func bm25TextReadLoops(t testing.TB, plan json.RawMessage) float64 {
 	t.Helper()
-	var nodes []explaintest.Node
+	found := false
 	var loops float64
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Relation == "search_items" && node.Alias == "candidate_text" {
-			nodes = append(nodes, node)
+			found = true
 			loops += node.Loops
 		}
 	}
-	if len(nodes) == 0 {
+	if !found {
 		t.Fatal("the plan has no candidate_text node")
 	}
-	return nodes, loops
+	return loops
+}
+
+// explainAndReadBM25 runs the bm25 read of parameters twice: under explain analyze, for how many
+// times it scored a candidate from its text (bm25TextReadLoops), and then as a search runs it
+// (readBM25ForTest), in a transaction rolled back after it, for its answer.
+func explainAndReadBM25(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) (float64, searchBM25Read) {
+	t.Helper()
+	plan := explainBM25Read(t, ctx, database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
+	loops := bm25TextReadLoops(t, plan)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	read, err := readBM25ForTest(ctx, tx, parameters, searchStatementBound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return loops, read
 }
 
 // bm25ReadLists reports whether the read includes id in its body and title lists.
@@ -341,24 +331,31 @@ func bm25ReadLists(read searchBM25Read, id string) (body, title bool) {
 	return body, title
 }
 
-// Missing the GIN count index must not disable the all-kind BM25 score scan when that index is
-// built. As a control, setting the scan depth to zero while GIN is missing makes the test fail.
-func TestBM25ScoreScanRunsWhileGINIndexIsMissing(t *testing.T) {
+// Missing the GIN count index must not make the read score its candidates as it does while the
+// index over every kind is missing, from the body scans' own kind scores: it scores every
+// candidate from its text on that index. Each of the fixture's candidates holds the word in its
+// text, so a read that took the kind scores would read no text. Control: with searchBM25ReadSQL's
+// allKindMissing true while the count index is missing, the read scored no text and this test
+// failed.
+func TestBM25ReadScoresEveryTextWhileGINIndexIsMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXS")
 	dropSearchIndex(t, w.database, searchBM25CountIndex)
-	missing, err := w.database.MissingSearchIndexes(context.Background())
+	ctx := context.Background()
+	missing, err := w.database.MissingSearchIndexes(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	parameters := searchParameters{text: "orrery", limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: missing}
-	plan := explainBM25Read(t, context.Background(), w.database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
-	scan := bm25AllKindScoreScanRan(t, plan)
-	_, loops := bm25TextReadLoops(t, plan)
-	textRead := loops > 0
-	if !scan || textRead {
-		t.Fatalf("missing GIN: all-kind score scan ran=%t, candidate text read ran=%t; want true, false", scan, textRead)
+	loops, read := explainAndReadBM25(t, ctx, w.database, parameters)
+	candidates := make(map[string]bool)
+	for at, kind := range read.kinds {
+		candidates[kind+" "+read.ids[at]] = true
+	}
+	if len(candidates) == 0 || loops != float64(len(candidates)) {
+		t.Fatalf("missing GIN: the read scored %v of its %d candidates %v from their texts, want every one",
+			loops, len(candidates), candidates)
 	}
 }
 
@@ -385,18 +382,9 @@ func TestBM25ReadScoresBuiltKindWhileAllKindIndexIsMissing(t *testing.T) {
 	}
 	parameters := searchParameters{text: "orrery", kinds: kinds, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: missing}
-	plan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
-	if _, loops := bm25TextReadLoops(t, plan); loops != 0 {
+	loops, read := explainAndReadBM25(t, ctx, w.database, parameters)
+	if loops != 0 {
 		t.Fatalf("per-kind body scan reread candidate text %v times", loops)
-	}
-	tx, err := w.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := readBM25ForTest(ctx, tx, parameters, searchStatementBound)
-	if err != nil {
-		t.Fatal(err)
 	}
 	strongAt, weakAt := slices.Index(read.ids, strong), slices.Index(read.ids, weak)
 	if strongAt < 0 || weakAt < 0 || strongAt >= weakAt {
@@ -423,18 +411,9 @@ func TestBM25ReadKeepsBodyScoreWhenTitleAlsoMatches(t *testing.T) {
 	}
 	parameters := searchParameters{text: "orrery", kinds: kinds, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: missing}
-	plan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
-	if _, loops := bm25TextReadLoops(t, plan); loops != 0 {
+	loops, read := explainAndReadBM25(t, ctx, w.database, parameters)
+	if loops != 0 {
 		t.Fatalf("a candidate both scans found was scored from its text %v times", loops)
-	}
-	tx, err := w.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := readBM25ForTest(ctx, tx, parameters, searchStatementBound)
-	if err != nil {
-		t.Fatal(err)
 	}
 	body, title := bm25ReadLists(read, w.issue)
 	if !body || !title {
@@ -474,19 +453,9 @@ func TestBM25TitleOnlyCandidateUsesKindTextFallback(t *testing.T) {
 	}
 	parameters := searchParameters{text: "orrery", kinds: kinds, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: missing}
-	plan := explainBM25Read(t, ctx, database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
-	_, textReads := bm25TextReadLoops(t, plan)
+	textReads, read := explainAndReadBM25(t, ctx, database, parameters)
 	if textReads != 1 {
 		t.Fatalf("title-only candidate caused %v text-score lookups; want one", textReads)
-	}
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := readBM25ForTest(ctx, tx, parameters, searchStatementBound)
-	if err != nil {
-		t.Fatal(err)
 	}
 	body, title := bm25ReadLists(read, target.Key)
 	if body || !title {

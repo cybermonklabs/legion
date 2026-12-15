@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 type safeRetryError struct{}
@@ -73,7 +74,7 @@ func TestTheDaemonStoreRetryClassRunsAgainOnlyAfterAFailureThatPasses(t *testing
 				return true
 			})
 			if tc.want {
-				if err != nil || attempts != 2 || !reflect.DeepEqual(waits, []time.Duration{time.Second}) {
+				if err != nil || attempts != 2 || !reflect.DeepEqual(waits, []time.Duration{fault.Backoff(0)}) {
 					t.Fatalf("retryable %s: error=%v attempts=%d waits=%v", tc.name, err, attempts, waits)
 				}
 			} else if !errors.Is(err, tc.err) || attempts != 1 || len(waits) != 0 {
@@ -93,8 +94,32 @@ func TestTheDaemonStoreRetryClassRunsAgainOnlyAfterAFailureThatPasses(t *testing
 		waits = append(waits, d)
 		return true
 	})
-	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second}
+	want := []time.Duration{fault.Backoff(0), fault.Backoff(1), fault.Backoff(2), fault.Backoff(3), fault.Backoff(4), fault.Backoff(5), fault.Backoff(6)}
 	if err != nil || !reflect.DeepEqual(waits, want) {
 		t.Fatalf("retry backoff = %v, error %v, want %v", waits, err, want)
+	}
+}
+
+func TestATransientCommitErrorIsRetriedOnTheFaultBackoff(t *testing.T) {
+	t.Parallel()
+	const failures = 8
+	runs, waits := 0, 0
+	err := untilCommitted(t.Context(), nil, func(context.Context, int) error {
+		runs++
+		if runs <= failures {
+			return &pgconn.PgError{Code: "40001"}
+		}
+		return nil
+	}, func(_ context.Context, got time.Duration) bool {
+		if runs != waits+1 || got != fault.Backoff(waits) {
+			t.Fatalf("wait %d after %d runs = %s, want %s after run %d",
+				waits, runs, got, fault.Backoff(waits), waits+1)
+		}
+		waits++
+		return true
+	})
+	if err != nil || runs != failures+1 || waits != failures {
+		t.Fatalf("retry ran %d times and waited %d times: %v; want %d runs, %d waits and no error",
+			runs, waits, err, failures+1, failures)
 	}
 }

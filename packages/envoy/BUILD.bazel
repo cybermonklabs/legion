@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
@@ -108,12 +109,14 @@ filegroup(
         "//packages/envoy/infra:all_files",
         "//packages/envoy/infra/aws:all_files",
         "//packages/envoy/infra/aws/rendering:all_files",
+        "//packages/envoy/infra/buckets:all_files",
         "//packages/envoy/infra/cmd/envoy-infra:all_files",
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:all_files",
         "//packages/envoy/infra/core:all_files",
         "//packages/envoy/infra/gcp:all_files",
         "//packages/envoy/infra/host:all_files",
         "//packages/envoy/infra/host/heldportwrapper:all_files",
+        "//packages/envoy/infra/internal/flagerr:all_files",
         "//packages/envoy/infra/internal/natschart:all_files",
         "//packages/envoy/infra/internal/providers:all_files",
         "//packages/envoy/infra/internal/pulumitest:all_files",
@@ -278,6 +281,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/legionfacts:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:all_files",
+        "//packages/envoy/internal/dispatch/memorybudget:all_files",
         "//packages/envoy/internal/dispatch/mergebot:all_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:all_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore:all_files",
@@ -398,6 +402,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:all_files",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets:all_files",
         "//packages/envoy/internal/testnats/cmd/loopbackhost:all_files",
         "//packages/envoy/internal/testnats/cmd/natsd:all_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:all_files",
@@ -412,8 +417,6 @@ filegroup(
         "//packages/envoy/internal/testtmp:all_files",
         "//packages/envoy/internal/testwait:all_files",
         "//packages/envoy/internal/textcheck:all_files",
-        "//packages/envoy/internal/tlsalert:all_files",
-        "//packages/envoy/internal/tlsalert/tlsalerttest:all_files",
         "//packages/envoy/internal/topology:all_files",
         "//packages/envoy/internal/topology/realhub:all_files",
         "//packages/envoy/internal/verify:all_files",
@@ -458,6 +461,8 @@ filegroup(
         "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
         "//packages/envoy/testwait:all_files",
+        "//packages/envoy/tlsalert:all_files",
+        "//packages/envoy/tlsalert/tlsalerttest:all_files",
         "//packages/envoy/tlstimeout:all_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:all_files",
         "//packages/envoy/topology:all_files",
@@ -520,12 +525,14 @@ filegroup(
         "//packages/envoy/infra:context_files",
         "//packages/envoy/infra/aws:context_files",
         "//packages/envoy/infra/aws/rendering:context_files",
+        "//packages/envoy/infra/buckets:context_files",
         "//packages/envoy/infra/cmd/envoy-infra:context_files",
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:context_files",
         "//packages/envoy/infra/core:context_files",
         "//packages/envoy/infra/gcp:context_files",
         "//packages/envoy/infra/host:context_files",
         "//packages/envoy/infra/host/heldportwrapper:context_files",
+        "//packages/envoy/infra/internal/flagerr:context_files",
         "//packages/envoy/infra/internal/natschart:context_files",
         "//packages/envoy/infra/internal/providers:context_files",
         "//packages/envoy/infra/internal/pulumitest:context_files",
@@ -690,6 +697,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/legionfacts:context_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent:context_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:context_files",
+        "//packages/envoy/internal/dispatch/memorybudget:context_files",
         "//packages/envoy/internal/dispatch/mergebot:context_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:context_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore:context_files",
@@ -810,6 +818,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:context_files",
         "//packages/envoy/internal/testnats:context_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:context_files",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets:context_files",
         "//packages/envoy/internal/testnats/cmd/loopbackhost:context_files",
         "//packages/envoy/internal/testnats/cmd/natsd:context_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:context_files",
@@ -824,8 +833,6 @@ filegroup(
         "//packages/envoy/internal/testtmp:context_files",
         "//packages/envoy/internal/testwait:context_files",
         "//packages/envoy/internal/textcheck:context_files",
-        "//packages/envoy/internal/tlsalert:context_files",
-        "//packages/envoy/internal/tlsalert/tlsalerttest:context_files",
         "//packages/envoy/internal/topology:context_files",
         "//packages/envoy/internal/topology/realhub:context_files",
         "//packages/envoy/internal/verify:context_files",
@@ -870,6 +877,8 @@ filegroup(
         "//packages/envoy/testparallel:context_files",
         "//packages/envoy/testpool:context_files",
         "//packages/envoy/testwait:context_files",
+        "//packages/envoy/tlsalert:context_files",
+        "//packages/envoy/tlsalert/tlsalerttest:context_files",
         "//packages/envoy/tlstimeout:context_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:context_files",
         "//packages/envoy/topology:context_files",
@@ -1144,24 +1153,24 @@ go_vet_darwin(
     tags = ["x86_64"],
 )
 
-# The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
-# builds them for the legs, and the multiprocess and embedder jobs build the server), and the
-# connection-limit command four of its jobs go run: the legs of //packages/dispatch name their
-# sources in their data, so a change to the server's Go reaches them. The sources,
-# not the binaries: no leg runs a binary Bazel built, so a leg's Bazel run compiles nothing of
-# them. The binaries of internal/ are visible inside this module alone, so the list lives here.
+# The Go programs the Dispatch browser suite runs, in one directory under the names its harness
+# runs them by (DISPATCH_E2E_BROKER_BIN_DIR, e2e/run-broker.sh): the server, the sign-in issuer,
+# the secrets broker, the request seeder, natsd, and the command that prints the connections each
+# stack's Postgres must allow. The browser targets of //packages/dispatch run them from their
+# runfiles (.github/scripts/dispatch-browser-built-inputs.sh), so the targets' keys hold these
+# bytes. The binaries of internal/ are visible inside this module alone, so the list lives here.
 # keep
-go_srcs(
+static_binaries(
     name = "dispatch_e2e_binaries",
+    binaries = {
+        "//packages/envoy/cmd/cipherd": "broker",
+        "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
+        "//packages/envoy/cmd/dispatch": "dispatch",
+        "//packages/envoy/internal/cipher/ciphertest/requestseed": "requestseed",
+        "//packages/envoy/internal/dispatch/store/cmd/connections": "connections",
+        "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
+    },
     visibility = ["//packages/dispatch:__pkg__"],
-    deps = [
-        "//packages/envoy/cmd/cipherd",
-        "//packages/envoy/cmd/dev-oidc-issuer",
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/internal/cipher/ciphertest/requestseed",
-        "//packages/envoy/internal/dispatch/store/cmd/connections",
-        "//packages/envoy/internal/testnats/cmd/natsd",
-    ],
 )
 
 # The files of this package the Bun targets of other packages read, one filegroup for each
@@ -1201,10 +1210,10 @@ filegroup(
 # or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are visible
 # inside this module alone, so the go_srcs live here.
 
-# natsd and the listener: the Envoy stack of packages/envoy-client/test/envoy-stack.ts, which the
-# session-stall suites and the role takeover smoke start, the two commands
+# natsd, fixturebuckets and the listener: the Envoy stack of packages/envoy-client/test/envoy-stack.ts,
+# which the session-stall suites and role takeover smoke start, the commands
 # packages/daemon/internal/daemon's daemon_test builds through testbuild.EnvoyBinary besides
-# cmd/dispatch, and the two scripts/e2e-local.sh builds in envoy-e2e-local's acceptance step
+# cmd/dispatch, and the three scripts/e2e-local.sh builds in envoy-e2e-local's acceptance step
 # (//.github/ci/jobs:envoy-e2e-local_steps).
 # keep
 go_srcs(
@@ -1218,6 +1227,7 @@ go_srcs(
     ],
     deps = [
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd",
     ],
 )
@@ -1230,6 +1240,7 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd",
     ],
 )
@@ -1247,6 +1258,7 @@ go_srcs(
         "//packages/envoy/cmd/dev-proxy-stands",
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd",
     ],
 )
@@ -1265,6 +1277,7 @@ go_srcs(
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/spec-check",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd",
     ],
 )
@@ -1310,6 +1323,19 @@ go_srcs(
     ],
 )
 
+# The fixture provisioning command, which packages/daemon/internal/intake and
+# packages/daemon/internal/testenvoy build with the host go (testbuild.ProvisionFixtureBuckets).
+# The other tests that start a listener provision their server in process (bustest).
+# keep
+go_srcs(
+    name = "fixturebuckets_go_srcs",
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/daemon/internal/testenvoy:__pkg__",
+    ],
+    deps = ["//packages/envoy/internal/testnats/cmd/fixturebuckets"],
+)
+
 # The merge-window command's Go sources, for :merge_window_image (docker buildx compiles it inside
 # the image, so Bazel compiles nothing of it on the host).
 # keep
@@ -1318,8 +1344,8 @@ go_srcs(
     deps = ["//packages/envoy/cmd/merge-window"],
 )
 
-# What packages/pi-legion's skill-scenario scripts build: rig.sh's listener, connections reader,
-# loopbackhost, through packages/envoy/scripts/lib/nats-host.sh, and, through
+# What packages/pi-legion's skill-scenario scripts build: rig.sh's listener, fixturebuckets,
+# connections reader, loopbackhost through packages/envoy/scripts/lib/nats-host.sh, and, through
 # packages/dispatch/e2e/run-server.sh, Dispatch server; dispatch-blocks.ts's overlaid parser, whose
 # imports are in cmd/dispatch's transitive source closure.
 # keep
@@ -1330,6 +1356,7 @@ go_srcs(
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/dispatch/store/cmd/connections",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/loopbackhost",
     ],
 )
@@ -1545,6 +1572,7 @@ go_srcs(
         "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/legionfacts/independent",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd",
+        "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
@@ -1662,6 +1690,7 @@ go_srcs(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testnats/cmd/calloutd",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/loopbackhost",
         "//packages/envoy/internal/testnats/cmd/natsd",
         "//packages/envoy/internal/testnats/cmd/refillrig",
@@ -1675,8 +1704,6 @@ go_srcs(
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/textcheck",
-        "//packages/envoy/internal/tlsalert",
-        "//packages/envoy/internal/tlsalert/tlsalerttest",
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/verify",
         "//packages/envoy/internal/webhook",
@@ -1718,6 +1745,8 @@ go_srcs(
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "//packages/envoy/testwait",
+        "//packages/envoy/tlsalert",
+        "//packages/envoy/tlsalert/tlsalerttest",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "//packages/envoy/topology",
@@ -1931,6 +1960,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/legionfacts:go_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent:go_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:go_files",
+        "//packages/envoy/internal/dispatch/memorybudget:go_files",
         "//packages/envoy/internal/dispatch/mergebot:go_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:go_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore:go_files",
@@ -2051,6 +2081,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:go_files",
         "//packages/envoy/internal/testnats:go_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:go_files",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets:go_files",
         "//packages/envoy/internal/testnats/cmd/loopbackhost:go_files",
         "//packages/envoy/internal/testnats/cmd/natsd:go_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:go_files",
@@ -2065,8 +2096,6 @@ filegroup(
         "//packages/envoy/internal/testtmp:go_files",
         "//packages/envoy/internal/testwait:go_files",
         "//packages/envoy/internal/textcheck:go_files",
-        "//packages/envoy/internal/tlsalert:go_files",
-        "//packages/envoy/internal/tlsalert/tlsalerttest:go_files",
         "//packages/envoy/internal/topology:go_files",
         "//packages/envoy/internal/topology/realhub:go_files",
         "//packages/envoy/internal/verify:go_files",
@@ -2111,6 +2140,8 @@ filegroup(
         "//packages/envoy/testparallel:go_files",
         "//packages/envoy/testpool:go_files",
         "//packages/envoy/testwait:go_files",
+        "//packages/envoy/tlsalert:go_files",
+        "//packages/envoy/tlsalert/tlsalerttest:go_files",
         "//packages/envoy/tlstimeout:go_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:go_files",
         "//packages/envoy/topology:go_files",

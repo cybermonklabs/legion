@@ -42,8 +42,9 @@ export function peekTrigger(page: Page): Locator {
   return page.locator("header").first().getByRole("button", { name });
 }
 
-export async function attachShot(page: Page, testInfo: TestInfo, name: string) {
+export async function attachShot(page: Page, testInfo: TestInfo, name: string): Promise<string> {
   const path = testInfo.outputPath(`${name}-${testInfo.project.name}.png`);
   await page.screenshot({ path });
   await testInfo.attach(`${name} (${testInfo.project.name})`, { contentType: "image/png", path });
+  return path;
 }

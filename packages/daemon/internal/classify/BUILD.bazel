@@ -40,6 +40,7 @@ go_test(
         "settlement_reset_property_test.go",
         "settlement_test.go",
         "skipped_decides_test.go",
+        "skipped_says_nothing_test.go",
         "statuses_test.go",
         "tree_steps_test.go",
     ],

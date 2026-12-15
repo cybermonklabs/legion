@@ -19,7 +19,7 @@
 # the stand-in ones also links in
 # this repository's node_modules, so it runs the Biome that bun.lock pins. No case runs the check
 # over this repository's own tree: ci.yaml's lint job does (.github/workflows/ci-job-lint.yaml,
-# "Check the whole tree with Biome"), on every change.
+# "Check the whole tree with Biome") in merge groups and the daily run, not on pull requests.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.test.sh
 # CI runs it in ci.yaml's test job.

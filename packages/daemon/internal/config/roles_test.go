@@ -38,7 +38,7 @@ func TestTheDeploymentsRolesAreReadAndRefused(t *testing.T) {
 		t.Errorf("RoleOf(ghost) = %+v, true; want no role", got)
 	}
 	deployment := cfg.Deployment()
-	if got, want := deployment.Roles["checker"], (plan.RoleDef{Name: "checker", Type: "testing"}); got != want {
+	if got, want := deployment.Roles["checker"], (plan.RoleDef{Name: "checker", Type: "testing", Model: "checker-model", Backend: "omp"}); got != want {
 		t.Errorf("Deployment().Roles[checker] = %+v, want %+v", got, want)
 	}
 	for name, builtin := range plan.BuiltinRoles() {
@@ -57,7 +57,8 @@ func TestTheDeploymentsRolesAreReadAndRefused(t *testing.T) {
 	if cfg.Roles != nil || cfg.RoleTypes != nil {
 		t.Errorf("a file with no roles reads Roles %v and RoleTypes %v, want both nil", cfg.Roles, cfg.RoleTypes)
 	}
-	if got, want := cfg.Deployment(), (plan.Deployment{Roles: plan.BuiltinRoles()}); !reflect.DeepEqual(got, want) {
+	want := plan.Deployment{Roles: plan.BuiltinRoles(), GHDirBesideFiles: true}
+	if got := cfg.Deployment(); !reflect.DeepEqual(got, want) {
 		t.Errorf("Deployment() of a file with no roles = %+v, want Legion's own roles %+v", got, want)
 	}
 
@@ -393,5 +394,53 @@ func TestARolesModelIsOneArgumentOfTheAgentsCommandLine(t *testing.T) {
 		if got := cfg.Roles[0].Model; got != model {
 			t.Errorf("Model = %q, want %q", got, model)
 		}
+	}
+}
+
+// The deployment a plan is judged against says whether its runtime keeps a claim's GitHub directory
+// beside the claim's files: tmux keeps it there, `<claim>-gh` in the secrets directory, where the
+// claim of a role `<n>-gh` would write its own file at the path of agent `<n>`'s directory, and a
+// pod keeps it in a volume of its own (plan.Deployment.GHDirBesideFiles).
+func TestTheDeploymentSaysWhetherItsRuntimeKeepsAClaimsGitHubDirectoryBesideItsFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name, file string
+		beside     bool
+	}{
+		{name: "tmux", file: minimalFile, beside: true},
+		{name: "kubernetes", file: kubernetesFile, beside: false},
+	} {
+		cfg, err := LoadForValidation(writeConfigFile(t, tc.file), noEnv)
+		if err != nil {
+			t.Fatalf("LoadForValidation under %s: %v", tc.name, err)
+		}
+		if got := cfg.Deployment().GHDirBesideFiles; got != tc.beside {
+			t.Errorf("Deployment().GHDirBesideFiles under %s = %t, want %t", tc.name, got, tc.beside)
+		}
+		if got := cfg.Deployment().PodSlots; got == tc.beside {
+			t.Errorf("Deployment().PodSlots under %s = %t, want the opposite of GHDirBesideFiles", tc.name, got)
+		}
+	}
+}
+
+// The deployment a plan is judged against carries the names of the operator's pod volumes under
+// the kubernetes runtime, whose every issue pod carries them beside the volumes of its slots, and
+// none under tmux, which builds no pod (plan.Deployment.PodVolumes).
+func TestTheDeploymentCarriesTheOperatorsPodVolumesUnderKubernetesAlone(t *testing.T) {
+	const volumes = "    pod:\n      volumes:\n" +
+		"        - name: gh-cache\n          config_map: {name: legion-cache}\n" +
+		"        - name: state-implementer-2\n          config_map: {name: legion-state}\n"
+	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+volumes), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation of runtime.kubernetes.pod.volumes: %v", err)
+	}
+	if got, want := cfg.Deployment().PodVolumes, []string{"gh-cache", "state-implementer-2"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Deployment().PodVolumes under kubernetes = %v, want %v", got, want)
+	}
+	cfg, err = LoadForValidation(writeConfigFile(t, minimalFile), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation under tmux: %v", err)
+	}
+	if got := cfg.Deployment().PodVolumes; got != nil {
+		t.Errorf("Deployment().PodVolumes under tmux = %v, want none", got)
 	}
 }

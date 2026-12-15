@@ -6,7 +6,13 @@ package workflow
 // waits totalling 301 hours followed a restart after which the daemon sent nothing.
 
 import (
+	"cmp"
+	"encoding/json"
+	"log/slog"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -16,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // seedPhaseWorker is a claim of role on issue in the state the ready fact finds it: ready, with or
@@ -48,6 +55,31 @@ func seedPhaseWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.
 	return token
 }
 
+// loggingEngine is testEngine with its log in a buffer the test reads (noTaskReasons).
+func loggingEngine() (*Engine, *testlog.Buffer) {
+	logged := &testlog.Buffer{}
+	return testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil))), logged
+}
+
+// noTaskReasons is the reason of each ReadyNoTaskLine in logged, in order.
+func noTaskReasons(t *testing.T, logged *testlog.Buffer) []string {
+	t.Helper()
+	reasons := []string{}
+	for line := range strings.SplitSeq(logged.String(), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry struct{ Msg, Reason string }
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("decode the log line %s: %v", line, err)
+		}
+		if entry.Msg == ReadyNoTaskLine {
+			reasons = append(reasons, entry.Reason)
+		}
+	}
+	return reasons
+}
+
 // A tester whose claim becomes ready while its issue stands in testing with nothing pending is
 // queued its phase's resume task; one that already holds a task is left alone, since a second task
 // would be a second prompt for work under way.
@@ -63,19 +95,22 @@ func TestAReadyWorkerHoldingItsPhaseWithNothingPendingIsGivenItsPhaseTask(t *tes
 				Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
 			seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, pending)
+			engine, logged := loggingEngine()
 
 			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
-				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}
 
-			want := map[string]int{"LEGION-209/tester": 1}
+			want, reasons := map[string]int{"LEGION-209/tester": 1}, []string{}
 			if pending != "" {
-				want = map[string]int{}
+				want, reasons = map[string]int{}, []string{ReadyNoTaskHoldsWork}
 			}
 			if got := superviseRequests(t, pool, "start"); !sameCounts(got, want) {
 				t.Fatalf("the ready queued starts %v, want %v", got, want)
+			}
+			if got := noTaskReasons(t, logged); !slices.Equal(got, reasons) {
+				t.Fatalf("the ready logged no task for %q, want %q", got, reasons)
 			}
 		})
 	}
@@ -171,7 +206,7 @@ func TestAQueuedStartOfThePhaseCoversASecondReadyOfItsWorker(t *testing.T) {
 		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
 	seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine, logged := loggingEngine()
 
 	for _, id := range []string{"supervise:tester:2:ready", "supervise:tester:2:ready-again"} {
 		if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", id,
@@ -182,6 +217,9 @@ func TestAQueuedStartOfThePhaseCoversASecondReadyOfItsWorker(t *testing.T) {
 
 	if got := superviseRequests(t, pool, "start"); !sameCounts(got, map[string]int{"LEGION-209/tester": 1}) {
 		t.Fatalf("two readies queued starts %v, want the first one's start alone: the start it queued for testing has not run, so it covers the second", got)
+	}
+	if got, want := noTaskReasons(t, logged), []string{ReadyNoTaskQueuedRow}; !slices.Equal(got, want) {
+		t.Fatalf("the readies logged no task for %q, want %q: the second names the start the first queued", got, want)
 	}
 }
 
@@ -286,15 +324,89 @@ func TestAReadyWorkerThatDoesNotHoldTheIssuesPhaseIsGivenNothing(t *testing.T) {
 		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
 	seedPhaseWorker(t, pool, "LEGION-209", claim.RoleImplementer, "")
+	engine, logged := loggingEngine()
 
 	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:implementer:2:ready",
-		intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleImplementer, Launch: 2},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleImplementer, Launch: 2}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the ready: %v", err)
 	}
 
 	if got := superviseRequests(t, pool, "start"); !sameCounts(got, map[string]int{}) {
 		t.Fatalf("the ready queued starts %v, want none: the implementer works no phase of this issue", got)
+	}
+	if got, want := noTaskReasons(t, logged), []string{ReadyNoTaskNoStep}; !slices.Equal(got, want) {
+		t.Fatalf("the ready logged no task for %q, want %q", got, want)
+	}
+}
+
+// Each rule that gives a ready phase worker no task logs which it was (ReadyNoTaskLine), so a
+// worker left waiting is read from the log. These are the rules no other test of the ready reaches;
+// the rest are asserted where their cases are.
+func TestAReadyThatGivesAWorkerNoTaskNamesTheRule(t *testing.T) {
+	t.Parallel()
+	tester := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}
+	lingering := tester
+	lingering.LingerUntil = new(time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC))
+	other := tester
+	other.Status = "backlog"
+	orphan := tester
+	orphan.Tree = "LEGION-100"
+	merging := tester
+	merging.Phase, merging.Status = phase.Merging, "merging"
+	for _, tc := range []struct {
+		name string
+		// issue is the issue the ready is of, recorded unless its key is empty; role is the role
+		// whose claim says ready, the tester's where it is empty; claimed is whether the daemon
+		// holds that claim's row; seed records what else the case needs.
+		issue   record.Issue
+		role    claim.Role
+		claimed bool
+		seed    func(t *testing.T, pool *pgxpool.Pool)
+		want    string
+	}{
+		{name: "an issue nobody records", claimed: true, want: ReadyNoTaskUnrecorded},
+		{name: "a claim that does not work the role's step", issue: tester, claimed: true, want: ReadyNoTaskNotWorker,
+			seed: func(t *testing.T, pool *pgxpool.Pool) {
+				agent := seedPhaseWorker(t, pool, "LEGION-209", claim.RoleReviewer, "")
+				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, StepTask: "a", StepPlace: 2})
+			}},
+		{name: "a tree root nobody records", issue: orphan, claimed: true, want: ReadyNoTaskNoRoot},
+		{name: "a tree that lingers", issue: lingering, claimed: true, want: ReadyNoTaskLingers},
+		{name: "an issue out of the workflow", issue: other, claimed: true, want: ReadyNoTaskOutOfWorkflow},
+		{name: "a merging phase its merge finished", issue: merging, role: claim.RoleMerger, claimed: true, want: ReadyNoTaskPhaseFinished,
+			seed: func(t *testing.T, pool *pgxpool.Pool) {
+				seedPR(t, pool, record.PullRequest{Issue: "LEGION-209", Repo: "acme/widgets", Number: 42, State: record.PullRequestMerged})
+			}},
+		{name: "a worker with no claim row", issue: tester, want: ReadyNoTaskNoClaim},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			role := cmp.Or(tc.role, claim.RoleTester)
+			if tc.issue.Key != "" {
+				seedIssue(t, pool, tc.issue)
+				seedSlot(t, pool, record.Slot{Issue: tc.issue.Key, Index: 0})
+			}
+			if tc.claimed {
+				seedPhaseWorker(t, pool, "LEGION-209", role, "")
+			}
+			if tc.seed != nil {
+				tc.seed(t, pool)
+			}
+			engine, logged := loggingEngine()
+
+			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:ready",
+				intake.ClaimReady{Issue: "LEGION-209", Role: role, Launch: 2}, engine, admissionStub{}); err != nil {
+				t.Fatalf("apply the ready: %v", err)
+			}
+
+			if got := superviseRequests(t, pool, "start"); !sameCounts(got, map[string]int{}) {
+				t.Fatalf("the ready queued starts %v, want none", got)
+			}
+			if got, want := noTaskReasons(t, logged), []string{tc.want}; !slices.Equal(got, want) {
+				t.Fatalf("the ready logged no task for %q, want %q", got, want)
+			}
+		})
 	}
 }
 
