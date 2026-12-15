@@ -394,7 +394,7 @@ func (w *Writer) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyReques
 }
 
 // errStreamChanged is the refusal of a write whose verify request or stop was read in a stream the
-// bucket is no longer held in (MarkVerified, RetireVerify, ClearVerifyStop).
+// bucket is no longer held in (MarkVerified, MarkHeld, RetireVerify, ClearVerifyStop).
 var errStreamChanged = errors.New("cistore: the CI bucket was created again since the verify request or stop was read")
 
 // IsStreamChanged reports whether a write was refused because the CI bucket's stream changed.
@@ -404,8 +404,8 @@ func IsStreamChanged(err error) bool {
 
 // checkStream reads the stream kv's bucket is held in, within ctx and RecordWait on the writer's
 // clock, and refuses it (errStreamChanged) where its identity (streamIdentity) is not stream, the
-// one the caller read a verify request or a stop in (MarkVerified, RetireVerify, ClearVerifyStop).
-// It answers the stream as it read it.
+// one the caller read a verify request or a stop in (MarkVerified, MarkHeld, RetireVerify,
+// ClearVerifyStop). It answers the stream as it read it.
 func (w *Writer) checkStream(ctx context.Context, kv bus.KeyValue, stream int64) (bus.StreamState, error) {
 	read, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()

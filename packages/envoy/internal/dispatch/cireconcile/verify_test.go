@@ -960,6 +960,43 @@ func TestAClaimlessVerifyRequestKeepsItsRunningSuiteHold(t *testing.T) {
 	checkHeldRunningSuite(t, true)
 }
 
+// A failed read of a head writes no hold, so a head Dispatch held and then cannot read still
+// alerts: the listener's ten-minute ERROR comes ten to twelve minutes after the last hold it found.
+// Dispatch holds the head on its running suite until minute five, when GitHub starts to answer 502
+// to the head's check-suite listing.
+func TestAHeadDispatchCannotReadAlertsTenMinutesAfterItsLastHold(t *testing.T) {
+	t.Parallel()
+	h, settlements, _ := runningSuiteHarness(t)
+	h.github.setPull(gitHubRepository, 7, "open", headSHA)
+	request := h.waitForRequest(0)
+	started := h.ciClock.Now()
+	var errorMinutes, holdMinutes []int
+	errorLines, holdLines := 0, 0
+	for minute := 0; minute <= 30; minute++ {
+		h.advanceSummaryTo(started.Add(time.Duration(minute) * time.Minute))
+		if minute == 5 {
+			h.github.answerStatus(checkSuitesPath, http.StatusBadGateway)
+		}
+		h.verifyPass()
+		h.noSettlement(settlements, "while the head is held, then unreadable")
+		if got := strings.Count(h.loopLogs.String(), verifyStillWaiting); got > errorLines {
+			errorMinutes, errorLines = append(errorMinutes, minute), got
+		}
+		if got := h.proofEpisodeHolds(request.Revision); got > holdLines {
+			holdMinutes, holdLines = append(holdMinutes, minute), got
+		}
+	}
+	if len(h.lines(verifyHeld)) == 0 || !h.logged("ci verify did not answer a verify request") || len(holdMinutes) == 0 {
+		t.Fatalf("Dispatch held %d times, failed a read %v, and the listener found its hold at minutes %v; want each:\n%s",
+			len(h.lines(verifyHeld)), h.logged("ci verify did not answer a verify request"), holdMinutes, h.logs.String())
+	}
+	lastHold := holdMinutes[len(holdMinutes)-1]
+	if lastHold > 6 || len(errorMinutes) == 0 || errorMinutes[0] < lastHold+10 || errorMinutes[0] > lastHold+12 {
+		t.Fatalf("the listener found Dispatch's hold at minutes %v and logged its ten-minute ERROR at minutes %v; want no hold found after minute 6 and the first ERROR 10 to 12 minutes after the last:\n%s",
+			holdMinutes, errorMinutes, h.loopLogs.String())
+	}
+}
+
 // Each process remembers its own attempts. A replacement over the same store makes one read
 // at its first pass, then preserves the thirty-minute bound while the same request remains held.
 func TestARestartedDispatchBoundsItsRunningSuiteCurrentnessReads(t *testing.T) {
