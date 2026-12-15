@@ -37,8 +37,9 @@ type Engine interface {
 	// CloseHeld says whether a merge GitHub already made waits in merging rather than closing at the
 	// move into merging: a link of the issue's set holds its close, or the boot has not taken the links.
 	CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
-	// LostSteps is the reason each step of task's line is lost to the deployment, by place.
-	LostSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (map[record.TaskPlace]string, error)
+	// LostSteps is the reason each step of task's line is lost to the deployment, by place, read on
+	// stored, the plan the loader read.
+	LostSteps(issue record.Issue, stored *record.StoredPlan, task string) map[record.TaskPlace]string
 	// TellCloseHolds tells the architect of each link of the issue's set that holds the close of a
 	// merge already made, once each.
 	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error

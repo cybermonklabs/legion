@@ -81,7 +81,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	lines := linesOf(stored)
 	for _, l := range lines {
-		task, err := c.task(ctx, tx, *issue, l)
+		task, err := c.task(ctx, tx, *issue, stored, l)
 		if err != nil {
 			return workflow.State{}, err
 		}
@@ -185,7 +185,7 @@ func reportTask(s workflow.State, r workflow.Report) string {
 // its retro already told, its needs, heads and joins, what its step waits for, whether a running
 // task's join wait has no task_branch row of the issue's generation and the task's attempt to make it
 // (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head of its own pull request.
-func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
+func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
 		return workflow.Task{}, err
@@ -197,10 +197,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if !l.planned {
 		return t, nil
 	}
-	lost, err := c.flow.LostSteps(ctx, tx, issue, l.task.Task)
-	if err != nil {
-		return workflow.Task{}, err
-	}
+	lost := c.flow.LostSteps(issue, stored, l.task.Task)
 	for i := range t.Line {
 		t.Line[i].Lost = lost[l.taskPlace(int64(i+1))]
 	}

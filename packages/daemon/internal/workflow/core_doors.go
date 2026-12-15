@@ -110,16 +110,17 @@ func (e *Engine) TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (
 
 // MergeCannotLand says whether issue's own merge can no longer land in its tree's linger (the
 // engine's mergeCanLand false), read from the fact the settle follows (factRuns, its closed
-// lingers). The record with no root, or a root that does not linger, cannot land a merge in a
-// linger, so it answers true; the core reads this only for a merge run while the tree lingers.
+// lingers; none where ctx carries no fact). The core reads it only for a merge run while the tree
+// lingers, so a tree with no root or a root that does not linger answers true and reads nothing
+// more.
 func (e *Engine) MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	runs, err := factRunsOf(ctx)
-	if err != nil {
-		return false, err
-	}
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
-	if err != nil || root == nil {
+	if err != nil || root == nil || !root.Lingers() {
 		return true, err
+	}
+	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
+	if !ok {
+		runs = &factRuns{}
 	}
 	canLand, err := e.mergeCanLand(ctx, tx, runs, issue, *root)
 	return !canLand, err
@@ -176,20 +177,22 @@ func (e *Engine) StopStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id
 
 // LostSteps is the reason each step of task id's line is lost to the deployment (Walk.lostWork:
 // its role nobody defines for the issue, or a plan role on a model the deployment no longer lists),
-// by place, in the words the task's stop gives; a step a role may start has none.
-func (e *Engine) LostSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, id string) (map[record.TaskPlace]string, error) {
-	s, err := e.scopeOf(ctx, tx, issue, id)
-	if err != nil {
-		return nil, err
-	}
+// by place, in the words the task's stop gives; a step a role may start has none. It reads the task
+// on stored, the plan the caller read (scopeOrNoPlan), and nothing from the store; a task stored
+// does not hold has no lost step.
+func (e *Engine) LostSteps(issue record.Issue, stored *record.StoredPlan, id string) map[record.TaskPlace]string {
 	lost := map[record.TaskPlace]string{}
+	s, ok := scopeOrNoPlan(issue, stored, id)
+	if !ok {
+		return lost
+	}
 	for _, step := range s.walk.Steps {
 		place := record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}
 		if why, _, ok := s.walk.lostWork(place, e.cfg.Deployment); ok {
 			lost[place] = why
 		}
 	}
-	return lost, nil
+	return lost
 }
 
 // EnterStep moves task id of issue into place, the place the workflow core chose, whose phase is
