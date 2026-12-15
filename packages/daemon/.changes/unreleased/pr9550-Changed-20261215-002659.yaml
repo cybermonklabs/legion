@@ -4,6 +4,8 @@ body: |-
     A script posting a check run or commit status with one of those tokens is refused.
     Deployments using `token_command` keep their broker profiles' existing permissions until their
     operators narrow the `LEGION_IMPLEMENT_APP` and `LEGION_REVIEW_APP` write profiles.
+    The implement App manifest grants checks and statuses write for Dispatch's verification writer.
+    The review App manifest grants checks and statuses read and no longer says it posts check runs.
 time: 2026-12-15T00:26:59Z
 custom:
     Issue: pr9550

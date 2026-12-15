@@ -167,12 +167,12 @@ changes it.
 
 With the daemon's key-mode mint sets, no role token can create a check run or a commit status.
 A deployment using `token_command` must narrow its broker profiles to enforce the same limit.
-A review never comes from the App that wrote the change. `gh api /apps/<app slug> --jq .permissions` shows what an App asks accounts for, and
-`gh api /app/installations/<id> --jq .permissions`, under the App's own JWT, shows what one
-account granted it. The mint reads that second set before each token and asks for the role's
-permissions cut down to it: a permission the account has not approved is left out of the
-request, and the daemon says so once on its stderr, naming the App, the owner and the
-permission. An App registered before a permission joined its manifest lacks that permission
+A review never comes from the App that wrote the change. `gh api /apps/<app slug> --jq .permissions`
+shows what an App asks accounts for, and `gh api /app/installations/<id> --jq .permissions`, under
+the App's own JWT, shows what one account granted it. The mint reads that second set before each
+token and asks for the role's permissions cut down to it: a permission the account has not approved
+is left out of the request, and the daemon says so once on its stderr, naming the App, the owner
+and the permission. An App registered before a permission joined its manifest lacks that permission
 until you add it in the App's settings on GitHub and each account that installed the App
 approves it. The controller, which works no repository, holds a read lease of the review App on
 each account instead: read access to contents, metadata, pull requests, issues, Actions, checks,
