@@ -86,3 +86,19 @@ func TestTheIssuesMergeIsItsLastUnfinishedMerge(t *testing.T) {
 		})
 	}
 }
+
+func TestMergeStateKeepsNestedPartsOutOfImplicitSinks(t *testing.T) {
+	t.Parallel()
+	state := MergeState{Tasks: []MergeTask{
+		{ID: "f"}, {ID: "f1", PartOf: "f"},
+		{ID: "f2", PartOf: "f"}, {ID: "f21", PartOf: "f2"},
+		{ID: "g"},
+	}}
+	if got := state.Merging(); !reflect.DeepEqual(got, []string{"f", "g"}) {
+		t.Fatalf("implicit merging tasks = %v, want f and g", got)
+	}
+	state.Tasks[3].Merges = true
+	if got := state.Merging(); !reflect.DeepEqual(got, []string{"f", "f21", "g"}) {
+		t.Fatalf("explicit part merge = %v, want f, f21 and g", got)
+	}
+}

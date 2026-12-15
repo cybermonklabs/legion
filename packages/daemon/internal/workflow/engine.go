@@ -513,6 +513,14 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.taskStopped(ctx, tx, fact)
 	case intake.TaskJoined:
 		return e.taskJoined(ctx, tx, fact)
+	case intake.OwnerJoined:
+		return e.ownerJoined(ctx, tx, fact)
+	case intake.OwnerRunCompleted:
+		return e.ownerRunCompleted(ctx, tx, fact)
+	case intake.OwnerMergePrepared:
+		return e.ownerMergePrepared(ctx, tx, fact)
+	case intake.OwnerPullRequestReady:
+		return e.ownerPullRequestReady(ctx, tx, fact)
 	case intake.PlanGiven:
 		return e.planGiven(ctx, tx, fact)
 	case intake.CloseTree:

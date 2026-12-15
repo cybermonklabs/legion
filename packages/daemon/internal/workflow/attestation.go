@@ -201,6 +201,14 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 			return err
 		}
 		for _, task := range stored.Tasks {
+			if task.Owner != "" && task.Place.Kind == record.PlaceOwner {
+				moved, err := e.finishAttestedOwner(ctx, tx, issue, stored, task, evidence)
+				if err != nil {
+					return err
+				}
+				changed = changed || moved
+				continue
+			}
 			if task.State == record.TaskPassed {
 				if err := e.queueAttestationRead(ctx, tx, issue, stored, task, evidence); err != nil {
 					return err
@@ -495,7 +503,7 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 		}
 		for _, task := range stored.Tasks {
 			_, inputsReady := stored.JoinInputs(task.Task)
-			if !stored.Implements(task.Task) && inputsReady && (task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitNone &&
+			if task.Owner == "" && !stored.Implements(task.Task) && inputsReady && (task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitNone &&
 				len(task.JoinConflicts) == 0 && !task.JoinUnmerged) && !joinedCurrent(stored, task) {
 				if err := e.rejoinAttester(ctx, tx, *issue, stored, task); err != nil {
 					return err

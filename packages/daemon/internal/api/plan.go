@@ -26,6 +26,7 @@ type PlanRegisterRequest struct {
 	Issue      string `json:"issue"`
 	ArtifactID string `json:"artifactId"`
 	Version    int    `json:"version"`
+	OwnerRunID string `json:"ownerRunId,omitempty"`
 }
 
 // PlanRegisterResponse is the plan register_plan took: the version given, the tasks it added and
@@ -184,7 +185,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	artifactID := strings.ToLower(req.ArtifactID)
-	grant, generation, ok := s.planOwner(w, r, req.GrantID, req.Issue)
+	grant, generation, ok := s.planOwner(w, r, req.GrantID, req.Issue, req.OwnerRunID)
 	if !ok {
 		return
 	}
@@ -219,7 +220,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.factTaken(w, r, fmt.Sprintf("plan:%s:%d:%s:%d", req.Issue, generation, artifactID, req.Version),
-		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Held: held}) {
+		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Held: held, OwnerRunID: req.OwnerRunID}) {
 		return
 	}
 	running, added, err := s.takenAt(r.Context(), req.Issue, generation, artifactID, req.Version)
@@ -311,7 +312,10 @@ func (s *server) takenAt(ctx context.Context, issue string, generation uint64, a
 // or todo, and its plan is given at generation 0, where it waits for the issue's first step. These
 // reads come before the fact lock, so each refusal here is an early one: the workflow judges the
 // giver and the generation again on the record its fact reads (workflow's planGiven).
-func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, uint64, bool) {
+func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issue, ownerRunID string) (credential.Grant, uint64, bool) {
+	if ownerRunID != "" {
+		return s.subOwnerPlan(w, r, grantID, issue, ownerRunID)
+	}
 	grant, recorded, ok := s.architectOfRecord(w, r, grantID, issue)
 	if !ok {
 		return credential.Grant{}, 0, false
@@ -339,6 +343,64 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issu
 		"%s is %s in Dispatch and the daemon holds no record of it; register_plan takes a plan for an issue the daemon has not recorded only while it is triage, backlog, icebox or todo",
 		issue, unrecorded.Status))
 	return credential.Grant{}, 0, false
+}
+
+// subOwnerPlan checks the caller's live attempt before reading its document; the workflow repeats
+// the binding check under the fact lock before taking the version.
+func (s *server) subOwnerPlan(w http.ResponseWriter, r *http.Request, grantID, issue, ownerRunID string) (credential.Grant, uint64, bool) {
+	grant, ok := s.redeem(w, r, grantID)
+	if !ok {
+		return credential.Grant{}, 0, false
+	}
+	if grant.Controller || grant.Role != claim.RoleSubOwner || grant.Issue != issue {
+		s.writeFailure(w, r, http.StatusForbidden, "GRANT_INVALID", "the grant is not the issue's sub-owner")
+		return credential.Grant{}, 0, false
+	}
+	id, err := record.ParseOwnerRunID(ownerRunID)
+	if err != nil || id.Task().Issue() != issue {
+		s.writeFailure(w, r, http.StatusConflict, "OWNER_RUN_STALE", "the sub-owner attempt is not current; nothing was recorded")
+		return credential.Grant{}, 0, false
+	}
+	if s.pool == nil || s.records == nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the sub-owner attempt")
+		return credential.Grant{}, 0, false
+	}
+	var generation uint64
+	var current bool
+	err = store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		recorded, err := s.records.Issue(ctx, tx, issue)
+		if err != nil || recorded == nil {
+			return err
+		}
+		if recorded.Generation != id.Task().Generation() || recorded.Tree != grant.Tree {
+			return nil
+		}
+		run, open, err := s.records.OwnerRunOfClaim(ctx, tx, issue, recorded.Generation, grant.Claim)
+		if err != nil || !open || run.ID.String() != ownerRunID || run.Claim != grant.Claim {
+			return err
+		}
+		stored, err := s.records.Plan(ctx, tx, issue, recorded.Generation)
+		if err != nil {
+			return err
+		}
+		task, present := stored.TaskOf(run.ID.Task().String())
+		if !present || task.ID != run.ID.Task() || task.Owner == "" ||
+			task.State != record.TaskRunning || task.Place.Kind != record.PlaceOwner || claim.Role(task.Owner) != run.Role {
+			return nil
+		}
+		generation, current = recorded.Generation, true
+		return nil
+	})
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the sub-owner plan giver", "issue", issue)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the sub-owner attempt")
+		return credential.Grant{}, 0, false
+	}
+	if !current {
+		s.writeFailure(w, r, http.StatusConflict, "OWNER_RUN_STALE", "the sub-owner attempt is not current; nothing was recorded")
+		return credential.Grant{}, 0, false
+	}
+	return grant, generation, true
 }
 
 // TaskStopRequest is stop_task: the owner of a recorded issue stops one task of the plan Legion

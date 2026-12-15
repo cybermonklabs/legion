@@ -1478,3 +1478,62 @@ func TestWaitCyclesFollowSelectedAttestations(t *testing.T) {
 		})
 	}
 }
+
+func TestSubOwnerRoleMustBeDefined(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		role    string
+		defined bool
+	}{
+		{"architect", true},
+		{"tester", true},
+		{"no-such-role", false},
+	} {
+		t.Run(tc.role, func(t *testing.T) {
+			p := Plan{Tasks: []Task{{ID: "f", Owner: tc.role}}}
+			refusals := Validate(p, builtin)
+			found := slices.ContainsFunc(refusals, func(r Refusal) bool {
+				return r.Task == "f" && strings.Contains(r.Reason, tc.role)
+			})
+			if found == tc.defined {
+				t.Fatalf("Validate with owner %s = %+v, defined %t", tc.role, refusals, tc.defined)
+			}
+		})
+	}
+}
+
+func TestNestedAttestersDetectCycleOnlyWhenTheyWaitForTheOtherMerge(t *testing.T) {
+	t.Parallel()
+	makePlan := func(selected bool) Plan {
+		owner := Block{ID: "f", Type: TaskBlockType, Attributes: map[string]string{"owner": "architect"}}
+		part := func(id, steps string) Block {
+			return Block{ID: id, Type: TaskBlockType, Attributes: map[string]string{"parent": needWord("f"), "steps": steps}}
+		}
+		f4, f5 := part("f4", "implementer"), part("f5", "implementer")
+		f4.Attributes["merges"], f5.Attributes["merges"] = "true", "true"
+		ft4, ft5 := part("ft4", "tester"), part("ft5", "tester")
+		ft4.Attributes["needs"], ft5.Attributes["needs"] = needWord("f4")+" "+needWord("f5"), needWord("f4")+" "+needWord("f5")
+		if selected {
+			ft4.Attributes["attests"], ft5.Attributes["attests"] = needWord("f4"), needWord("f5")
+		}
+		return planOf(t, 1, owner, f4, f5, ft4, ft5)
+	}
+	for _, tc := range []struct {
+		name     string
+		selected bool
+		want     bool
+	}{
+		{"each tester waits for the other's merge", true, true},
+		{"each tester attests both inputs", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refusals := Validate(makePlan(tc.selected), builtin)
+			found := slices.ContainsFunc(refusals, func(r Refusal) bool {
+				return strings.Contains(r.Reason, "cycle of waits")
+			})
+			if found != tc.want {
+				t.Fatalf("refusals = %+v, want cycle %t", refusals, tc.want)
+			}
+		})
+	}
+}

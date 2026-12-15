@@ -708,7 +708,10 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			return err
 		}
 	}
-	return e.startReady(ctx, tx, *now, stored, "", fmt.Sprintf("the owner gave version %d of the plan", fact.Plan.Version))
+	if err := e.startReady(ctx, tx, *now, stored, "", fmt.Sprintf("the owner gave version %d of the plan", fact.Plan.Version)); err != nil {
+		return err
+	}
+	return e.queueOwnerJoins(ctx, tx, *now)
 }
 
 // SentTask is held, a start's task that a claim holds, as its send gives it on stored, the plan in

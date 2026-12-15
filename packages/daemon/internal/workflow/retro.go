@@ -86,6 +86,16 @@ func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.
 			return role, agent, err
 		}
 	}
+	if task, ok := s.plan.TaskOf(w.Task); ok && task.Owner != "" {
+		run, found, err := e.store.LatestOwnerRunOfTask(ctx, tx, task.ID)
+		if err != nil {
+			return role, "", err
+		}
+		if !found {
+			return role, "", fmt.Errorf("find the retro owner for task %s of %s: no sub-owner run", task.Task, s.issue.Key)
+		}
+		return role, run.Claim, nil
+	}
 	if ownersRetro(w) {
 		agent, err := record.OwnerClaim(s.issue)
 		return role, agent, err

@@ -138,7 +138,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	if ownerClaim != "" {
 		return nil, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{
 			Op: "step_stop", Tree: issue.Tree, Role: claim.RoleSubOwner, Claim: ownerClaim,
-			Generation: issue.Generation, Reason: said, OwnerRunID: ownerRunID,
+			Generation: issue.Generation, PlanTask: s.walk.Task, Reason: said, OwnerRunID: ownerRunID,
 		})
 	}
 	if waited != record.StepWaitNone || passed || held {

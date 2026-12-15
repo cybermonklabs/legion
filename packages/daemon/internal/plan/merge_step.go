@@ -7,6 +7,7 @@ import "slices"
 // workflow.
 type MergeTask struct {
 	ID       string
+	PartOf   string
 	Needs    []string
 	Merges   bool
 	Finished bool
@@ -41,7 +42,7 @@ type MergeEffects struct {
 func (s MergeState) Merging() []string {
 	tasks := make([]Task, len(s.Tasks))
 	for i, task := range s.Tasks {
-		tasks[i] = Task{ID: task.ID, Needs: task.Needs, Merges: task.Merges}
+		tasks[i] = Task{ID: task.ID, PartOf: task.PartOf, Needs: task.Needs, Merges: task.Merges}
 	}
 	return Merging(tasks)
 }

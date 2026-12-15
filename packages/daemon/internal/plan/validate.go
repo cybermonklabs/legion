@@ -138,6 +138,7 @@ const (
 	ownerAndSteps
 	invalidAttests
 	waitCycle
+	undefinedOwner
 	causes // how many kinds there are
 )
 
@@ -175,6 +176,7 @@ var causeWords = [causes]string{
 	ownerAndSteps:          "tasks that name both an owner and steps",
 	invalidAttests:         "attestation references that name no executable task in this plan",
 	waitCycle:              "cycles of task event waits",
+	undefinedOwner:         "sub-owner roles that neither the deployment nor the plan defines",
 	needsItself:            "sets of tasks that need each other",
 }
 
@@ -303,6 +305,16 @@ func validateWithDefaults(p Plan, d Deployment, defaults []Step) []Refusal {
 				"Legion does not carry out an element, so an element names no %s, and %s names %s.",
 				element.ID, element.Of, under, attributes, element.ID, wordList(element.Names))
 		})
+	}
+	for _, task := range p.Tasks {
+		if task.Owner == "" || task.Owner == string(claim.RoleArchitect) {
+			continue
+		}
+		if _, ok := roles[task.Owner]; !ok {
+			found.add(undefinedOwner, task.ID, func() string {
+				return fmt.Sprintf("task %s names sub-owner role %s, which neither the deployment nor the plan defines.", task.ID, quoted(task.Owner))
+			})
+		}
 	}
 	for _, task := range p.Tasks {
 		for _, word := range task.ElementNeeds {
