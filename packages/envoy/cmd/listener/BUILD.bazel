@@ -398,6 +398,7 @@ go_test(
         "role_window_unchanged_test.go",
         "roles_from_claims_test.go",
         "roll_window_topic_test.go",
+        "self_health_bind_shutdown_test.go",
         "self_health_replaced_test.go",
         "self_health_role_lane_order_test.go",
         "self_health_role_lane_test.go",

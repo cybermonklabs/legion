@@ -337,6 +337,7 @@ func uploadForwardRepairDocument(t *testing.T, process *dispatchProcess, key, na
 }
 
 func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
+	t.Parallel()
 	evidencePath, emitEvidence := os.LookupEnv("DISPATCH_FORWARD_REPAIR_EVIDENCE")
 	if emitEvidence {
 		if err := prepareForwardRepairEvidence(evidencePath); err != nil {
@@ -383,6 +384,7 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	rig.refuse(t, "anonymous")
 	tokenFile := writeFile(t, "dispatch-token", rig.token(t, forwardRepairAccount))
 	databaseURL := storetest.Empty(t)
+	dispatchSlots.reserve(t, 2)
 	start := func(build forwardRepairBuild) *dispatchProcess {
 		t.Helper()
 		// The rig provisioned the stream as its own static user: the harness's provision connects
@@ -540,6 +542,7 @@ func prepareForwardRepairEvidence(path string) error {
 }
 
 func TestForwardRepairEvidencePreparation(t *testing.T) {
+	t.Parallel()
 	t.Run("stale success", func(t *testing.T) {
 		path := writeFile(t, "evidence.json", `{"success":true}`)
 		other := filepath.Join(filepath.Dir(path), "unrelated.json")
@@ -609,6 +612,7 @@ func writeForwardRepairEvidence(t *testing.T, path string, verdict forwardRepair
 }
 
 func TestForwardRepairDeniesDispatchPublishWithListenerGrant(t *testing.T) {
+	t.Parallel()
 	broker, set := openForwardRepairBuild(t, "DISPATCH_BROKER_BUILD", "envoy-broker")
 	binary := broker.executable.path
 	if !set {
