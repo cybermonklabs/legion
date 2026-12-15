@@ -3827,7 +3827,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			continue
 		}
 		var held *KeptReviewHold
-		if errors.As(err, &held) && !joins && held.Err == nil {
+		if errors.As(err, &held) && !joins && !held.readFailed() {
 			if attempt < keptReviewAttempts {
 				attempt++
 				continue

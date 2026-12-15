@@ -46,9 +46,11 @@ const (
 	// 5 minutes R1 of dispatch://INFRA-1575 allows; a pass costs one CONSUMER.INFO and one indexed
 	// read per consumer.
 	failureSweepEvery = time.Minute
-	// stopGiveUpBound bounds the give-up a daemon stop makes of a message the stream would delete
-	// before the daemon is back (consumerRun.failed): one transaction of a few statements, which
-	// takes milliseconds, so a stop waits no longer than this for a PostgreSQL that does not answer.
+	// stopGiveUpBound bounds the write a daemon stop still makes (consumerRun.failed): the give-up
+	// of a message the stream would delete before the daemon is back, or the failure of a recorder
+	// whose kept review's read failed, with its hold (recordFailure). Each is one transaction of a
+	// few statements, which takes milliseconds, so a stop waits no longer than this for a PostgreSQL
+	// that does not answer.
 	stopGiveUpBound = 2 * time.Second
 )
 
@@ -312,9 +314,14 @@ func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Ms
 }
 
 // noteRedelivery notes a redelivery before its handling (NoteRedelivery) and decides from the
-// record whether the handler runs. A given-up record terminates its message. An unended delivery
-// at the bound is given up as did-not-end, unless its durable hold still names an unexpired kept
-// review. A failed note leaves the decision to the handler.
+// record whether the handler runs. A given-up record terminates its message. Once the bound is
+// due, a delivery before this one that did not end gives the message up as did-not-end, so a
+// message whose handling ends the daemon does not end it again. One exception: a recorder whose
+// kept review's read failed (its hold, record.IntakeHeldReviewWithinBound) runs again after one
+// delivery in a row that did not end, while that review is within the kept facts' bound
+// (keptFactsBound). A daemon stop during a held read records its failure first (failed), so such a
+// delivery was a crash: one is forgiven, and a second in a row, a crash loop, is given up. A failed
+// note leaves the decision to the handler.
 func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage) (decided, handled bool) {
 	spec := r.spec
 	delivered := metadata.NumDelivered
@@ -330,13 +337,11 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 		case failure.GivenUp():
 			givenUp = true
 		case uint64(failure.EndedDelivery) < delivered-1 && giveUpDue(delivered-1, failure.FirstFailedAt, now, spec):
-			bound := r.maxAge
-			if bound <= 0 {
-				bound = KeptFactsBoundWithoutMaxAge
-			}
-			held, err := record.IntakeHeldReviewWithinBound(ctx, tx, failure.ID, now.Add(-bound))
-			if err != nil {
-				return err
+			held := false
+			if uint64(failure.EndedDelivery)+2 >= delivered {
+				if held, err = record.IntakeHeldReviewWithinBound(ctx, tx, failure.ID, now.Add(-keptFactsBound(r.maxAge))); err != nil {
+					return err
+				}
 			}
 			if !held {
 				givingUp = true
@@ -361,10 +366,12 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 }
 
 // failed decides what becomes of a decoded message whose handling asked for a nak. A delivery
-// ended by a daemon stop is naked with no write, except for a held review or a message the stream
-// would delete before its next delivery: those are recorded on a detached, bounded context. Other
-// failures are recorded and may be given up by the bound or retention (recordFailure).
-// A failed write leaves the message to its nak.
+// ended by a daemon stop is naked with no write, except a recorder whose kept review's read failed
+// (KeptReviewHold.readFailed) or a message the stream would delete before its next delivery: those
+// are recorded on a detached context bounded by stopGiveUpBound. Every other failure is recorded,
+// and the message given up where the bound or the retention says so (recordFailure); a failed
+// write leaves the message to its nak. It answers whether the message left its consumer:
+// terminated, with the termination sent.
 func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, outcome messageOutcome) bool {
 	spec := r.spec
 	delivered := deliveredCount(metadata)
@@ -377,9 +384,9 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 	retention := retentionEnds(metadata.Timestamp, now.Add(wait), r.maxAge, spec.RetentionMargin)
 	stopping := ctx.Err() != nil
 	var held *KeptReviewHold
-	keptReviewHold := errors.As(outcome.err, &held) && held.Err != nil
+	errors.As(outcome.err, &held)
 	if stopping {
-		if !retention && !keptReviewHold {
+		if !retention && (held == nil || !held.readFailed()) {
 			nakResolve(spec, message, delivered, decoded.EventID, outcome)
 			return false
 		}
@@ -388,7 +395,7 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 		ctx = detached
 	}
 	ctx = store.ForConcurrentWorker(ctx)
-	terminate, err := r.recordFailure(ctx, message, metadata, decoded, outcome, now, retention, stopping)
+	terminate, err := r.recordFailure(ctx, message, metadata, decoded, outcome, held, now, retention, stopping)
 	if err != nil {
 		r.noteFailed(message, decoded, "record a failed delivery", err)
 	}
@@ -407,24 +414,32 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 // except when failed passes it a held review or a message near retention. A record given up
 // already writes nothing.
 //
-// A failed kept-review read records the held review's id with the failure, so an interrupted
-// retry can be recognized by noteRedelivery. Its next successful pre-read clears the marker
-// before applying; deleting the kept review also clears it (the foreign key).
+// held is the hold the failure is, nil for none. A recorder whose kept review's read failed
+// (held.readFailed) records that review's id with the failure, its hold, so noteRedelivery can tell
+// an interrupted retry; its next successful pre-read clears the hold before applying, and a delete
+// of the kept review clears it too (the foreign key). The transaction takes the review's row before
+// the failure's (record.LockHeldReview), the order a delete of the review takes them in. A
+// recorder any hold holds back is never given up at the bound, only at the retention.
 func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage,
-	outcome messageOutcome, now time.Time, retention, stopping bool) (bool, error) {
+	outcome messageOutcome, held *KeptReviewHold, now time.Time, retention, stopping bool) (bool, error) {
 	spec := r.spec
 	delivered := metadata.NumDelivered
 	lastError := outcome.err.Error()
 	failing := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
-	var held *KeptReviewHold
-	keptReviewHold := errors.As(outcome.err, &held)
+	heldBack := held != nil
+	readFailed := heldBack && held.readFailed()
 	var givenUp, givingUp bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if readFailed {
+			if err := record.LockHeldReview(ctx, tx, held.rowID, spec.Project); err != nil {
+				return err
+			}
+		}
 		failure, err := record.NewStore().NoteFailure(ctx, tx, failing, int(delivered), lastError, now)
 		if err != nil {
 			return err
 		}
-		if keptReviewHold && held.rowID != 0 {
+		if readFailed {
 			if err := record.SetIntakeHeldReview(ctx, tx, failure.ID, held.rowID, spec.Project); err != nil {
 				return err
 			}
@@ -434,7 +449,7 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 		case failure.GivenUp():
 			givenUp = true
 			return nil
-		case !stopping && !keptReviewHold && giveUpDue(delivered, failure.FirstFailedAt, now, spec):
+		case !stopping && !heldBack && giveUpDue(delivered, failure.FirstFailedAt, now, spec):
 			reason = record.GiveUpBound
 		case retention:
 			reason = record.GiveUpRetention

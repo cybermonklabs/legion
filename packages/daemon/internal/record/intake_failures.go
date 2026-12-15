@@ -370,8 +370,24 @@ func (s *Postgres) NoteFailure(ctx context.Context, tx pgx.Tx, message IntakeMes
 		now, delivered, storetext.FarSideError(lastError), streamCreatedArg(message))...)
 }
 
+// LockHeldReview takes the kept review reviewID's row for key share, where it is still there,
+// before a held recorder's failure write takes the failure's row (intake's
+// consumerRun.recordFailure). A delete of the review takes the review's row and then, through
+// held_review_id's on delete set null, the failure's; the foreign key's check of
+// SetIntakeHeldReview asks for the review's row after the failure's, even for a marker that names
+// it already, since the transaction wrote the failure's row first. Taking the review's row first
+// puts both in one order, so PostgreSQL never aborts either as a deadlock (40P01).
+func LockHeldReview(ctx context.Context, tx pgx.Tx, reviewID int64, project string) error {
+	if _, err := tx.Exec(ctx, `select 1 from kept_pull_request_facts where id = $1 and project = $2 and kind = 'review' for key share`,
+		reviewID, project); err != nil {
+		return fmt.Errorf("lock the kept review %d holding a recorder: %w", reviewID, err)
+	}
+	return nil
+}
+
 // SetIntakeHeldReview marks failure as waiting on the kept review, if that review is still present.
-// Deleting the review clears the marker through its foreign key.
+// Deleting the review clears the marker through its foreign key. Its caller takes the review's row
+// first (LockHeldReview).
 func SetIntakeHeldReview(ctx context.Context, tx pgx.Tx, failureID, reviewID int64, project string) error {
 	_, err := tx.Exec(ctx, `update intake_failures set held_review_id =
 		(select id from kept_pull_request_facts where id = $2 and project = $3 and kind = 'review')

@@ -152,12 +152,21 @@ type KeptReviewHold struct {
 	PullRequest PullRequestLink
 	// Source and EventID are the kept review's event.
 	Source, EventID string
-	// Err is the read's error, nil for a review kept after the recorder's reads.
+	// Err is the read's error, nil for a review kept after the recorder's reads (readFailed).
 	Err error
 	// names is PullRequest's repository under each name of its rename pair.
 	names []string
-	// rowID is the kept review whose read failed, or zero for a review kept after the pre-read.
+	// rowID is the kept review whose read failed, set with Err; zero for a review kept after the
+	// pre-read.
 	rowID int64
+}
+
+// readFailed says whether the hold is a kept review whose read failed (Err, with its row rowID),
+// rather than a review kept after the recorder's reads. It is the one test of that: the recorder's
+// attempts run again only for the other kind (ApplyFact), and only this kind writes its hold with
+// the failure, also on a daemon stop (consumerRun.failed, recordFailure).
+func (e *KeptReviewHold) readFailed() bool {
+	return e.Err != nil
 }
 
 func (e *KeptReviewHold) Error() string {
@@ -939,14 +948,17 @@ const KeptFactsDeletedLine = "intake: kept facts of pull requests no path record
 // this bound finds its pull request unrecorded and is kept again.
 const KeptFactsBoundWithoutMaxAge = 72 * time.Hour
 
-// keptFactsBound is how long a kept fact is held: the stream's MaxAge as the consumers read it when
-// they opened (consumerRun.maxAge), after which JetStream itself keeps no message, and
-// KeptFactsBoundWithoutMaxAge where the stream deletes nothing.
-func (c *Consumers) keptFactsBound() time.Duration {
-	if c.maxAge <= 0 {
+// keptFactsBound is how long a kept fact is held on a stream whose MaxAge is maxAge, as the
+// consumers read it when they opened (consumerRun.maxAge): maxAge, after which JetStream itself
+// keeps no message, and KeptFactsBoundWithoutMaxAge where the stream deletes nothing. The deletion
+// pass (DeleteExpiredKeptFacts) and a hold's exemption from the did-not-end give-up
+// (consumerRun.noteRedelivery) both read it, so a hold exempts a delivery only while the deletion
+// pass keeps its review.
+func keptFactsBound(maxAge time.Duration) time.Duration {
+	if maxAge <= 0 {
 		return KeptFactsBoundWithoutMaxAge
 	}
-	return c.maxAge
+	return maxAge
 }
 
 // DeleteExpiredKeptFacts is one deletion pass: it deletes this project's kept facts kept at or
@@ -955,7 +967,7 @@ func (c *Consumers) keptFactsBound() time.Duration {
 // takes no read-write transaction. A pass that deletes any writes KeptFactsDeletedLine with the
 // count.
 func (c *Consumers) DeleteExpiredKeptFacts(ctx context.Context) (int64, error) {
-	bound := c.keptFactsBound()
+	bound := keptFactsBound(c.maxAge)
 	before := c.spec.Now().Add(-bound)
 	ctx = store.ForConcurrentWorker(ctx)
 	var expired bool

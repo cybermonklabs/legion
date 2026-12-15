@@ -71,7 +71,7 @@ func TestTheKeptFactsBoundFollowsTheStreamsMaxAge(t *testing.T) {
 			now := kept
 			spec.Now = func() time.Time { return now }
 			consumers := &Consumers{spec: spec, pool: pool, maxAge: tc.maxAge}
-			if got := consumers.keptFactsBound(); got != tc.bound {
+			if got := keptFactsBound(consumers.maxAge); got != tc.bound {
 				t.Fatalf("the kept facts' bound = %s, want %s", got, tc.bound)
 			}
 			stream := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)

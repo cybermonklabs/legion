@@ -13,7 +13,7 @@ import (
 // request Number of Repo that the daemon did not record when the fact applied, kept for the path
 // that records it (intake's kept.go). Kind names the fact's type, Fact is the fact as JSON, and
 // StreamCreated and StreamSeq are its message's stream position. KeptAt is the consumer's clock when
-// it was kept, which its bound is counted from (intake's Consumers.keptFactsBound). The row also
+// it was kept, which its bound is counted from (intake's keptFactsBound). The row also
 // holds the message that delivered the fact (KeepPullRequestFact), which no read here answers: only
 // the give-up of a kept review GitHub reports gone copies it, in SQL (GiveUpGoneKeptReview).
 type KeptPullRequestFact struct {

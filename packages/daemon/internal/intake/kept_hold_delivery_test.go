@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -44,20 +46,47 @@ func (h *holdDeliveryHandler) GiveUpGoneReview(context.Context, pgx.Tx, int64, s
 }
 func (h *holdDeliveryHandler) Logger() *slog.Logger { return slog.Default() }
 
+// keepReviewRow keeps a person's review of sjawhar/legion#42 for CAPTURE under eventID, as the
+// consumer keeps one delivered by message, kept at now, and answers its row's id.
+func keepReviewRow(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessage, eventID string, now time.Time) int64 {
+	t.Helper()
+	ctx := context.Background()
+	review, err := json.Marshal(PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 10, Author: "writer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return record.KeepPullRequestFact(ctx, tx, record.KeptPullRequestFact{Project: "CAPTURE", Repo: "sjawhar/legion", Number: 42,
+			Kind: "review", Source: "github", EventID: eventID, StreamCreated: now.Add(-time.Hour), StreamSeq: 1, Fact: review, KeptAt: now}, message)
+	}); err != nil {
+		t.Fatalf("keep the review %s: %v", eventID, err)
+	}
+	var id int64
+	if err := pool.QueryRow(ctx, `select id from kept_pull_request_facts where event_id = $1`, eventID).Scan(&id); err != nil {
+		t.Fatalf("read the kept review %s: %v", eventID, err)
+	}
+	return id
+}
+
 // A held recorder stays retryable after a stop or a crash in its next read. The review resolver
 // fails before ApplyFact opens its transaction; the test stops the first held read, stops a later
 // one, or simulates a crash after redelivery was noted. A later delivery must retry. Removing the
 // marker lookup makes the crash cases give up; omitting the stop-time write loses the first hold.
-// The expired review, deleted review and crash after successful reads must still give up.
+// The expired review, deleted review and crash after successful reads must still give up, and so
+// must a crash loop: a second delivery in a row that did not end (the deep audit's Minor at
+// 8732f79d, https://github.com/cybermonklabs/legion/pull/9402#issuecomment-7722502154). Control:
+// exempt every delivery that did not end while the hold stands (no gap rule in noteRedelivery),
+// and the crash loop retries.
 func TestAHeldRecorderSurvivesAStoppedOrCrashedDelivery(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                                          string
-		firstStop, stop, expired, deleted, applyCrash bool
+		name                                                     string
+		firstStop, stop, expired, deleted, applyCrash, crashLoop bool
 	}{
 		{name: "stop during the first held read", firstStop: true},
 		{name: "stop during the read", stop: true},
 		{name: "crash during the read"},
+		{name: "a crash loop during held reads", crashLoop: true},
 		{name: "the review passed its bound", expired: true},
 		{name: "the kept review is deleted", deleted: true},
 		{name: "crash after the reads succeeded", applyCrash: true},
@@ -70,16 +99,7 @@ func TestAHeldRecorderSurvivesAStoppedOrCrashedDelivery(t *testing.T) {
 			const subject = "notifications.github.sjawhar.legion.pr.42"
 			data := envelopeWithID(t, capturedGitHubEnvelope(t, "pr-opened.json"), "held-opened")
 			message := record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject, StreamSeq: 100, StoredAt: now, Payload: data, EventSource: "github", EventID: "held-opened"}
-			review, err := json.Marshal(PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 10, Author: "writer"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
-				return record.KeepPullRequestFact(context.Background(), tx, record.KeptPullRequestFact{Project: "CAPTURE", Repo: "sjawhar/legion", Number: 42,
-					Kind: "review", Source: "github", EventID: "kept-review", StreamCreated: now.Add(-time.Hour), StreamSeq: 1, Fact: review, KeptAt: now}, message)
-			}); err != nil {
-				t.Fatal(err)
-			}
+			keepReviewRow(t, pool, message, "kept-review", now)
 			seedFailure(t, pool, message, 28, 28, now.Add(-3*time.Hour))
 			run := productionRun(t, pool, &lockedBuffer{}, func() time.Time { return now })
 			h := &holdDeliveryHandler{fail: true}
@@ -114,8 +134,9 @@ func TestAHeldRecorderSurvivesAStoppedOrCrashedDelivery(t *testing.T) {
 					t.Fatalf("deleting the kept review cleared its hold = %t, error %v", cleared, err)
 				}
 			}
-			second := first.deliveredAgain(30)
+			final := uint64(31)
 			if tc.stop || tc.applyCrash {
+				second := first.deliveredAgain(30)
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				if tc.stop {
@@ -135,16 +156,24 @@ func TestAHeldRecorderSurvivesAStoppedOrCrashedDelivery(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				metadata, _ := second.Metadata()
-				if decided, _ := run.noteRedelivery(context.Background(), second, metadata, decoded); decided {
-					t.Fatal("the 30th delivery was given up before the simulated crash")
+				crashes := uint64(1)
+				if tc.crashLoop {
+					crashes = 2
 				}
+				for delivered := uint64(30); delivered < 30+crashes; delivered++ {
+					crashed := first.deliveredAgain(delivered)
+					metadata, _ := crashed.Metadata()
+					if decided, _ := run.noteRedelivery(context.Background(), crashed, metadata, decoded); decided {
+						t.Fatalf("delivery %d was given up before its simulated crash", delivered)
+					}
+				}
+				final = 30 + crashes
 			}
-			third := first.deliveredAgain(31)
+			third := first.deliveredAgain(final)
 			consumeDelivery(context.Background(), third, run, h)
 			_, terms, naks := third.asked()
 			got, found := intakeRecordOf(t, pool, consumer, 100)
-			if tc.expired || tc.deleted || tc.applyCrash {
+			if tc.expired || tc.deleted || tc.applyCrash || tc.crashLoop {
 				if !found || !got.GivenUp() || got.GiveUpReason != record.GiveUpDidNotEnd || terms != 1 {
 					t.Fatalf("unheld delivery: found=%t given=%t reason=%q terms=%d naks=%v", found, got.GivenUp(), got.GiveUpReason, terms, naks)
 				}
@@ -152,5 +181,82 @@ func TestAHeldRecorderSurvivesAStoppedOrCrashedDelivery(t *testing.T) {
 				t.Fatalf("held delivery: found=%t given=%t reason=%q reads=%d terms=%d naks=%v; want retry", found, got.GivenUp(), got.GiveUpReason, h.reads, terms, naks)
 			}
 		})
+	}
+}
+
+// A held recorder's failure write and a delete of its kept review, at once, both commit (the
+// reviewer's P3 at 8732f79d). The failure already names the review, from an earlier held delivery,
+// so the delete's on delete set null takes the failure's row after the review's. The test plays the
+// delete: it takes the review's row, as a delete does first, and holds it while the failure write
+// of the next held delivery runs; once that write waits, the delete runs and commits. The write
+// then commits too, recording the delivery with no hold left. Control: take the failure's row before
+// the review's (recordFailure's order at 8732f79d), and PostgreSQL aborts one of the two as a
+// deadlock (40P01): the delete fails, or the delivery is never recorded.
+func TestAHeldFailureWriteAndADeleteOfItsReviewBothCommit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	consumer := githubConsumerName("CAPTURE")
+	const subject = "notifications.github.sjawhar.legion.pr.42"
+	data := envelopeWithID(t, capturedGitHubEnvelope(t, "pr-opened.json"), "held-opened")
+	message := record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject, StreamSeq: 100, StoredAt: now, Payload: data, EventSource: "github", EventID: "held-opened"}
+	reviewID := keepReviewRow(t, pool, message, "kept-review", now)
+	seedFailure(t, pool, message, 29, 29, now.Add(-3*time.Hour))
+	if _, err := pool.Exec(ctx, `update intake_failures set held_review_id = $1 where consumer = $2 and stream_seq = 100`, reviewID, consumer); err != nil {
+		t.Fatalf("mark the failure held by the review: %v", err)
+	}
+	run := productionRun(t, pool, &lockedBuffer{}, func() time.Time { return now })
+	delivery := newDelivery(t, consumer, subject, data, 100, now).deliveredAgain(30)
+	metadata, _ := delivery.Metadata()
+	decoded, err := decodeMessage(subject, "CAPTURE", run.repositories, run.links, data, run.spec.RankWatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleter, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deleter.Rollback(ctx) }()
+	if _, err := deleter.Exec(ctx, `select 1 from kept_pull_request_facts where id = $1 for update`, reviewID); err != nil {
+		t.Fatalf("take the review's row as its delete does: %v", err)
+	}
+	hold := &KeptReviewHold{PullRequest: PullRequestLink{Repo: "sjawhar/legion", Number: 42}, Source: "github", EventID: "kept-review",
+		Err: errors.New("GitHub answered 502"), rowID: reviewID}
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		run.failed(ctx, delivery, metadata, decoded, nakOutcome("apply the opened", "nak the opened", hold))
+	}()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		var waiting int
+		if err := pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the failure write never waited on the review's row")
+		}
+	}
+	if _, err := deleter.Exec(ctx, `delete from kept_pull_request_facts where id = $1`, reviewID); err != nil {
+		t.Fatalf("the review's delete while the failure write waits: %v; want it run", err)
+	}
+	if err := deleter.Commit(ctx); err != nil {
+		t.Fatalf("commit the review's delete: %v", err)
+	}
+	select {
+	case <-written:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the failure write did not end")
+	}
+	got, found := intakeRecordOf(t, pool, consumer, 100)
+	if !found || got.GivenUp() || got.EndedDelivery != 30 {
+		t.Fatalf("the record: found %t, given up %t, ended at delivery %d; want delivery 30 recorded: the failure write committed", found, got.GivenUp(), got.EndedDelivery)
+	}
+	var cleared bool
+	if err := pool.QueryRow(ctx, `select held_review_id is null from intake_failures where consumer = $1 and stream_seq = 100`, consumer).Scan(&cleared); err != nil || !cleared {
+		t.Fatalf("the hold after its review's delete is cleared = %t, error %v", cleared, err)
 	}
 }
