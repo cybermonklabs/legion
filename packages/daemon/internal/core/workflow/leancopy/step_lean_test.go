@@ -1777,7 +1777,7 @@ func (g *stepGen) workPoint() workflow.Event {
 			fmt.Sprintf("%s/%s/%d/%s/%d", s.Issue, o.Task, o.Place, o.Role, o.Entry), int64(o.Effect))
 	case k < 3:
 		// The notice kind, which this core no longer opens (NoStop), names a wait it never opened.
-		return workflow.NewWorkPoint(g.at, "notice", core.WorkflowNoticeSubject(s.Issue, s.Tasks[r.IntN(len(s.Tasks))].ID),
+		return workflow.NewWorkPoint(g.at, "notice", "workflow:"+s.Issue+"/"+s.Tasks[r.IntN(len(s.Tasks))].ID,
 			int64(s.LastEffect))
 	}
 	return workflow.NewWorkPoint(g.at, "start", "LEG-9/x", int64(s.LastEffect)+7)

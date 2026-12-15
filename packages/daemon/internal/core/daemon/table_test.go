@@ -354,7 +354,7 @@ func TestCloseRequiresKindSpecificOutcome(t *testing.T) {
 }
 func TestEachBoundNamesItsWorkLimit(t *testing.T) {
 	t.Parallel()
-	l := Limits{Runner: 1, Turn: 2, Start: 3, WorkStart: 40, WorkDeliver: 50, WorkNotice: 60}
+	l := Limits{Runner: 1, Turn: 2, Start: 3, WorkStart: 40, WorkDeliver: 50}
 	for _, c := range []struct {
 		bound core.Bound
 		want  core.Time
@@ -362,7 +362,7 @@ func TestEachBoundNamesItsWorkLimit(t *testing.T) {
 	}{
 		{core.StartBound, 40, true},
 		{core.DeliverBound, 50, true},
-		{core.NoticeBound, 60, true},
+		{"notice", 0, false},
 		{"", 0, false},
 		{"a bound no core names", 0, false},
 	} {

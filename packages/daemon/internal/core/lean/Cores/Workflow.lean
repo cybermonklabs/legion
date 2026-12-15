@@ -56,6 +56,9 @@ import Cores.Workflow.Faults.FailReturns
 import Cores.Workflow.Witnesses.StationaryMove
 import Cores.Workflow.Faults.RoundStuckOpened
 import Cores.Workflow.Faults.AttestNamesOnly
+import Cores.Workflow.Rows.FailedFix
+import Cores.Workflow.Faults.FailedFixUncounted
+import Cores.Workflow.Faults.FailedFixCountsAll
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

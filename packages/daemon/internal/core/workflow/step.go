@@ -351,7 +351,7 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		return
 	}
 	t := st.s.Tasks[ti]
-	target, again := returnPlace(t, returnTo)
+	target, counts := returnPlace(t, returnTo)
 	if target == 0 {
 		return
 	}
@@ -363,7 +363,7 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	from := t.At
 	t.At, t.Pass = target, t.Pass+1
 	var tells []Effect
-	if round || again {
+	if round || counts {
 		t, tells = countRound(st.s, t, st.s.PullRequest, from)
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
@@ -375,18 +375,24 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 }
 
 // returnPlace is the place a fail of t's step at its place returns the work to, and whether the
-// step runs again itself: returnTo, where the report names a step; else the first step before it of
-// the type implementation (returnTarget); else, where none stands before it, the step itself, a
-// return that counts a round. A failed fix with no step of that type before it so returns to
-// itself, as does a failed first step of a task.
+// return counts a review round: returnTo, where the report names a step, not counted; else the
+// first step place before t's whose step Implements (returnTarget), a return that counts a review
+// round where t's own step Implements (a failed fix); else, where no such step stands before it,
+// t's place itself: the step runs again, which counts a review round.
 func returnPlace(t Task, returnTo int64) (int64, bool) {
 	if returnTo > 0 {
 		return returnTo, false
 	}
 	if target := returnTarget(t); target != 0 {
-		return target, false
+		return target, failedFix(t)
 	}
 	return t.At, true
+}
+
+// failedFix says whether t's step at its place is a fix: a step of the type implementation.
+func failedFix(t Task) bool {
+	step, _ := stepAt(t, t.At)
+	return step.Implements
 }
 
 // defectOf is the defect a failure of t's step at its place records where no return can take its

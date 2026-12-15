@@ -55,11 +55,9 @@ type Limits struct {
 	Turn core.Time
 	// Start (s) bounds the starts of the owner and of the controller together, s/2 each.
 	Start core.Time
-	// WorkStart, WorkDeliver and WorkNotice are the work limits of core.StartBound,
-	// core.DeliverBound and core.NoticeBound.
+	// WorkStart and WorkDeliver are the work limits of core.StartBound and core.DeliverBound.
 	WorkStart   core.Time
 	WorkDeliver core.Time
-	WorkNotice  core.Time
 }
 
 func DefaultLimits() Limits {
@@ -69,7 +67,6 @@ func DefaultLimits() Limits {
 		Start:       3_600_000,
 		WorkStart:   900_000,
 		WorkDeliver: 120_000,
-		WorkNotice:  900_000,
 	}
 }
 
@@ -80,8 +77,6 @@ func (l Limits) Work(b core.Bound) (core.Time, bool) {
 		return l.WorkStart, true
 	case core.DeliverBound:
 		return l.WorkDeliver, true
-	case core.NoticeBound:
-		return l.WorkNotice, true
 	}
 	return 0, false
 }
