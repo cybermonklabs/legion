@@ -36,8 +36,6 @@ go_test(
         "task_bucket_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        # natsgrant_test.go lists this package's directory for the grants it declares.
-        ":all_files",  # keep
         "//packages/contracts:fixtures/session-grant.json",  # keep
     ],
     # Under --config=natslive its live tests start NATS containers through testcontainers.

@@ -11,7 +11,6 @@ import (
 	"go/types"
 	"io"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -560,13 +559,15 @@ func wanted(fset *token.FileSet, file *ast.File) []string {
 // helper in each, or it read nothing.
 func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
 	t.Run("this package", func(t *testing.T) {
-		entries, err := os.ReadDir(".")
+		// It globs *.go, the only files it reads: a Go test's data holds no BUILD file or document
+		// of its package (bazel/go/defs.bzl, test_files).
+		names, err := filepath.Glob("*.go")
 		if err != nil {
 			t.Fatal(err)
 		}
 		var files []string
-		for _, entry := range entries {
-			if name := entry.Name(); strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") {
+		for _, name := range names {
+			if !strings.HasSuffix(name, "_test.go") {
 				files = append(files, name)
 			}
 		}
