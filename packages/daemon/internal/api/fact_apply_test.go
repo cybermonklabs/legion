@@ -161,6 +161,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/claims/release-records":       {none: "a read of the claim's release records; " + noFact},
 		"POST /legion/v1/claims/wait":                  {none: ownSecret + "; its fact, intake.WaitDeclared, writes a wait on the claim's own open run and ends no step"},
 		"POST /legion/v1/claims/wait-news":             {none: ownSecret + "; its fact, intake.WaitNews, ends the claim's declared wait and no step"},
+		"POST /legion/v1/repositories/visibility":      {none: "a read of repository visibility; " + noFact},
 		"POST /legion/v1/grants":                       {none: "a grant's mint; " + noFact},
 		"POST /legion/v1/controller/secret":            {none: "the controller's secret; " + noFact},
 		"POST /legion/v1/controller/notice":            {none: "reads a published controller notice; " + noFact},

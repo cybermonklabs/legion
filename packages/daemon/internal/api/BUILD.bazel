@@ -93,6 +93,7 @@ go_library(
         "contract_20261214065839_completion-run-phase.go",
         "contract_20261214073354_phase-entry-role.go",
         "contract_20261214162916_open-steps-task-required.go",
+        "contract_20261214231304_repository-visibility.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
@@ -118,6 +119,7 @@ go_library(
         "pod_update_request.go",
         "recordfields.go",
         "release_names.go",
+        "repository_visibility.go",
         "requests.go",
         "retired_reports.go",
         "review_assignment.go",
@@ -246,6 +248,7 @@ go_test(
         "contract_20261209015059_step-run-waits_test.go",
         "contract_20261213110235_review-assignment_test.go",
         "contract_20261214073354_phase-entry-role_test.go",
+        "contract_20261214231304_repository-visibility_test.go",
         "contract_comparisons_test.go",
         "contract_shapes_test.go",
         "contracts_test.go",
@@ -346,6 +349,7 @@ go_test(
         "repositories_fake_test.go",
         "repository_change_test.go",
         "repository_correction_test.go",
+        "repository_visibility_test.go",
         "request_shapes_test.go",
         "rerun_child_one_read_test.go",
         "resume_rule_test.go",
@@ -484,6 +488,18 @@ go_test(
         "@org_golang_x_tools//go/packages",
         "@org_golang_x_tools//go/types/typeutil",
     ],
+)
+
+# The skill-scenario rig runs this executable with its own -test.run selection.
+go_test_part(
+    name = "rig_binary",
+    of = "api_test",
+    args = [],
+    data = [],
+    gotags = ["e2e"],
+    services = [],
+    tags = ["manual"],
+    visibility = ["//packages/daemon:__pkg__"],
 )
 
 # The shape gate in main's merge order (daemon-go's merge-order unit): the two shape tests linked

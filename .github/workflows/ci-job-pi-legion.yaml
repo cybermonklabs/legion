@@ -87,10 +87,10 @@ jobs:
     # Not in that sum, and not yet timed in this job: the Postgres service, which the set-up starts
     # beside the NATS one and waits healthy for, and its read-back and connection check, the two
     # steps after the cache restore; and the four open-records cases of
-    # extensions/controller-start-omp.test.ts that the service lets run, each on a real Dispatch
-    # server built from this tree (LEGION_E2E_DISPATCH_STACK on the test step). The four are in one
-    # file, so they run in one of the four workers below and lengthen the step only where that
-    # worker becomes the slowest.
+    # extensions/controller-start-omp-records.test.ts and controller-start-omp-handover.test.ts that
+    # the service lets run, each on a real Dispatch server built from this tree
+    # (LEGION_E2E_DISPATCH_STACK on the test step). The four are in two files, so they run in at
+    # most two of the four workers below and lengthen the step only where one becomes the slowest.
     # The test step's first command, the package's `test:main` script, runs the package's files but
     # score.test.ts in four workers (`bun test --parallel=4 --timings=test-timings.json`; README.md,
     # "Development", says why the count is fixed and why the slowest files start first), one per
@@ -114,7 +114,7 @@ jobs:
       # The nats service below; the test macros give it to the job's external tests.
       LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
       CONFIGURED_GROUP: pi-legion/pi-legion
-    # The NATS server the Envoy role claim of extensions/controller-start-omp.test.ts's controller
+    # The NATS server the Envoy role claim of extensions/controller-start-omp*.test.ts's controller
     # needs (LEGION_TEST_NATS_URL above), on the copy of nats:2.15.1 the pi-envoy job's service
     # runs.
     services:
@@ -123,7 +123,7 @@ jobs:
         image: ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
         ports: ["4222:4222"]
       # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml): the
-      # PostgreSQL the Dispatch server of controller-start-omp.test.ts's open-records cases makes its
+      # PostgreSQL the Dispatch server of the controller-start-omp open-records cases makes its
       # database on (DISPATCH_TEST_DATABASE_URL on the test step).
       postgres:
         image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
@@ -145,7 +145,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/install-jj
-      # extensions/legion-phase-stall-omp.test.ts and controller-start-omp.test.ts run the pinned
+      # extensions/legion-phase-stall-omp.test.ts and controller-start-omp*.test.ts run the pinned
       # Oh My Pi against stand-ins (packages/pi-shared/test/omp-harness.ts) and refuse on GitHub
       # Actions without one. The pin is read from .omp-pin, the repository's one copy of it
       # (.github/actions/install-omp).
@@ -179,9 +179,8 @@ jobs:
       - name: Make the module cache writable for the go-envoy-test restore
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
       # go-envoy-test, second, after go-daemon and the step above, for the suite's builds of the
-      # envoy module: the Dispatch server of controller-start-omp.test.ts's open-records cases and
-      # of controller-p0-run.test.ts's rig batches, and those batches' listener, connections
-      # program and loopback host.
+      # envoy module: the Dispatch server of the controller-start-omp open-records cases.
+      # controller-p0-run.test.ts's rig batches run programs Bazel builds instead.
       # why: .github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -190,8 +189,8 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # Read back the settings of the Postgres service used by controller-start-omp.test.ts's
-      # real Dispatch open-records cases before Bazel runs the suite.
+      # Read back the settings of the Postgres service used by the controller-start-omp
+      # open-records cases' real Dispatch before Bazel runs the suite.
       - name: Read the service's settings back
         timeout-minutes: 2
         env:

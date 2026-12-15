@@ -837,3 +837,95 @@ func TestALeftTreeSuspendNamingAnAgentSuspendsIt(t *testing.T) {
 		t.Fatalf("implementer-2 after the left-tree suspend = %s, want suspended: the suspend reached its claim", got)
 	}
 }
+
+// A root re-admitted while its tree's cleanup is reserved waits in the line for that cleanup: the
+// re-admission's pass finds the reservation (treelifecycle.ErrCleanupReserved) and passes the root
+// over (record.PassedTreeCleanup). The tree close that confirms the cleanup runs outside any fact,
+// so no fact's pass rule owes the pass that admits the root: the close tells the handlers it
+// applies facts with (intake.TellCleanupConfirmed), and admission owes that pass, which
+// opens the tree's next epoch. Without the owe the root waited for the next pass anything else
+// ran: the controller's first tick or the entry sweep, a minute after the daemon's boot.
+func TestAConfirmedTreeCleanupOwesThePassThatAdmitsItsReadmittedRoot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
+		Title: "Workflow", Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
+	putOutboxIssue(t, pool, records, root)
+	st := outboxTreeStore(t, pool, root.Key)
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.deps.Store = st
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	logs := &syncBuffer{}
+	admission := admit.New(records, engine, 2, "legion", slog.New(slog.NewJSONHandler(logs, nil)))
+	client := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}
+	// The outbox is the daemon's own, as attach builds it over the runtime's handlers.
+	w := &workflowRuntime{pool: pool, records: records, engine: engine, admission: admission, handlers: []intake.Handler{engine, admission},
+		dispatch: client, log: quietLogger()}
+	w.attach(&supervision{supervisor: sup, log: quietLogger()})
+	runner := w.outbox
+	runner.trees, runner.tokens, runner.project, runner.dispatchProject, runner.stateDir = st, outboxTokens{}, "legion", "LEGION", t.TempDir()
+	lifecycle := func() treelifecycle.Lifecycle {
+		t.Helper()
+		var read treelifecycle.Lifecycle
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			var found bool
+			var err error
+			if read, found, err = records.TreeLifecycle(ctx, tx, "legion", root.Key); err == nil && !found {
+				err = errors.New("no lifecycle")
+			}
+			return err
+		}); err != nil {
+			t.Fatalf("read the lifecycle of %s's tree: %v", root.Key, err)
+		}
+		return read
+	}
+
+	// The tree lingers at generation 3 and its linger has ended. Its close reserves the tree's
+	// cleanup, and the release of the tree's resources fails transiently, so the cleanup does not
+	// confirm yet.
+	until := time.Now().Add(-time.Minute)
+	root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
+	putOutboxIssue(t, pool, records, root)
+	rt.FailCleanupTree(errors.New("transient Sandbox delete failure"))
+	closeRow := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "tree_close", Tree: root.Key, Role: claim.RoleArchitect, Generation: 3, Linger: 3}, time.Now())
+	if err := runner.execute(ctx, closeRow); err == nil {
+		t.Fatal("the close finished its cleanup at once; want its release to fail so the reservation stands")
+	}
+	if got := lifecycle(); !got.CleanupStarted || !got.CleanupConfirmedAt.IsZero() || got.Epoch != 1 {
+		t.Fatalf("the tree's lifecycle after the failed close = %+v, want epoch 1's cleanup reserved and unconfirmed", got)
+	}
+
+	// A person sets the root back to todo. Its re-admission's pass finds the reservation and
+	// passes the root over; every pass owed by then is paid.
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6,
+		Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}, w.handlers...); err != nil {
+		t.Fatalf("apply the todo: %v", err)
+	}
+	drainFixtureRank(t, pool, admission, client, w.handlers...)
+	if !strings.Contains(logs.String(), "admission waits for tree cleanup") {
+		t.Fatalf("the re-admission's passes logged no wait for the tree's cleanup, so the root was never passed over for it:\n%s", logs.String())
+	}
+	if got := lifecycle(); got.Epoch != 1 || !got.CleanupStarted {
+		t.Fatalf("the tree's lifecycle after the re-admission's passes = %+v, want epoch 1 still reserved", got)
+	}
+	settleOwedPasses(t, pool, w.handlers...)
+
+	// The close runs again on its backoff and confirms the cleanup. That confirmation owes the pass
+	// that admits the waiting root, with no fact and no timer of its own.
+	rt.FailCleanupTree(nil)
+	if err := runner.execute(ctx, closeRow); err != nil {
+		t.Fatalf("the close's retry: %v", err)
+	}
+	if got := lifecycle(); got.CleanupConfirmedAt.IsZero() {
+		t.Fatalf("the tree's lifecycle after the close's retry = %+v, want its cleanup confirmed", got)
+	}
+	if owed, paid, _ := admission.OwedPasses(); owed <= paid {
+		t.Fatalf("the confirmed cleanup owes admission no pass (owed %d, paid %d): the root waiting for it waits for the next tick or sweep", owed, paid)
+	}
+	drainFixtureRank(t, pool, admission, client, w.handlers...)
+	if got := lifecycle(); got.Epoch != 2 || got.CleanupStarted {
+		t.Fatalf("the tree's lifecycle after the owed pass = %+v, want its epoch 2 opened by the root's promotion", got)
+	}
+}

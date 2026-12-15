@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -590,6 +590,18 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# The skill-scenario rig runs this executable with its own -test.run selection.
+go_test_part(
+    name = "rig_binary",
+    of = "workflow_test",
+    args = [],
+    data = [],
+    gotags = ["e2e"],
+    services = [],
+    tags = ["manual"],
+    visibility = ["//packages/daemon:__pkg__"],
 )
 
 # The sources of this package's test binary and of everything it imports, which

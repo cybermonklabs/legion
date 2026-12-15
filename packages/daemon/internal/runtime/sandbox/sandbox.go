@@ -606,6 +606,9 @@ func configureProber(opts Options) (*Runtime, error) {
 	// log what they could not carry or record, so they are built once the runtime's log is settled.
 	r.launchers = newLaunchers(opts.LeakCheckSetting, opts.LeakCheck, opts.KeptPodStart, opts.MemoryGuardKilled,
 		opts.ControllerMemoryGuardKilled, opts.VolumeReported, r.log)
+	// Each launcher state frame queues its claim for the watch (launcherReported), so an exit it
+	// reports is observed when it arrives rather than at the next probe.
+	r.launchers.reported = r.launcherReported
 	// Last, after the logger a failed encoding is reported through: every input is settled above
 	// and none is written again, so each kind's shape in each sandbox is encoded here and only
 	// read afterwards.
