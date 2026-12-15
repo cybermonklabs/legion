@@ -65,6 +65,7 @@ import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { watchPicturePath } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
@@ -1575,6 +1576,7 @@ export function ProofDocument({
               The question is an ask block of this document, so a `#id` in it names a question
               of this document. */}
           <PlainText
+            taskComments={WHOLE_TEXT}
             markdown={openDecision.question}
             source={textSource}
             surface="document-open-decision"

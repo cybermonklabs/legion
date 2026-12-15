@@ -85,6 +85,7 @@ func init() {
 	copyRead("/_test/artifacts/{id}/yjs-state", "/artifacts/{id}/_test/yjs-state", "/_test/artifacts/$spec/yjs-state")
 	copyRead("/_test/artifacts/{id}/live-write-pauses/{point}", "/artifacts/{id}/_test/live-write-pauses/{point}", "/_test/artifacts/$spec/live-write-pauses/after-commit?wait=100ms")
 	copyRead("/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued")
+	copyRead("/_test/issues/task-progress-worker", "/issues/_test/task-progress-worker", "/_test/issues/task-progress-worker")
 
 	read := func(pattern, target, sql string) {
 		readRowDrives["GET /api/v2"+pattern] = rowDrive{target: "/api/v2" + target, statement: statementOf(sql)}
@@ -149,5 +150,16 @@ func init() {
 			drive.status = http.StatusNotFound
 		}
 		readRowDrives[key] = drive
+	}
+	// One row serves the covered repositories at both versions. It answers two callers alone
+	// (provesServiceAlone): a verified service-account token, and the broker token of an account
+	// entry that names no person and no project. Every credential of both pairs acts for P, so
+	// each is refused before the handler reads anything.
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		readRowDrives["GET "+version+"/covered-repositories"] = rowDrive{
+			target:     version + "/covered-repositories",
+			fromMemory: "it refuses 403 SERVICE_CALLER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",
+			status:     http.StatusForbidden,
+		}
 	}
 }
