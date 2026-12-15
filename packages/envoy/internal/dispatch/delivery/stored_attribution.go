@@ -223,6 +223,15 @@ func (j storedJudgement) isOwner() bool {
 	return j.owner.repo == j.repo
 }
 
+// followedRepo is the repository of the head row the judgement found the row following
+// (followedHeadJoin), nil where it found none.
+func (j storedJudgement) followedRepo() *string {
+	if j.head == nil {
+		return nil
+	}
+	return &j.head.repo
+}
+
 // judgeStoredPullRequests runs attributionBatchQuery over up to limit stored rows, and decides
 // what each would write by the judgement alone.
 func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, limit int) ([]storedJudgement, error) {
@@ -267,12 +276,13 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 // takes first); then locks their head rows for no key update, in key order, and reads their issue,
 // state and completeness again; then reads the delivery rows again, in a statement of its own, so
 // it sees every write that committed before those locks were granted: the issue, the inputs mark,
-// the head repository, updated_at, whether the row follows a head row now (followedHeadJoin) and
-// its pull request's owner row (ownerRowJoin). A row whose head row is gone, whose delivery row
-// was written since the judgement, or which was judged with no head row and follows one now (a
-// first head write that committed between the judgement and the advisory lock), is not locked and
-// writes nothing this pass but its checked stamp, which a row written since the judgement does not
-// take; a later pass judges it with what it holds then.
+// the head repository, updated_at, which head row the row follows now (followedHeadJoin) and its
+// pull request's owner row (ownerRowJoin). A row whose head row is gone, whose delivery row was
+// written since the judgement, or which follows another head row than the judgement found, or
+// none where it found one, or one where it found none (a head write that committed between the
+// judgement and the advisory lock: a first head row, or a head row under the row's own spelling),
+// is not locked and writes nothing this pass but its checked stamp, which a row written since the
+// judgement does not take; a later pass judges it with what it holds then.
 func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudgement) error {
 	writing := map[pullRequestKey]bool{}
 	for _, j := range judged {
@@ -329,14 +339,15 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	}
 	type stored struct {
 		issue, headRepo *string
-		unread, headed  bool
+		unread          bool
+		followed        *string
 		readAt          time.Time
 		owner           ownerRow
 	}
 	again := map[pullRequestKey]stored{}
 	rows, err := tx.Query(ctx, `
 		select pr.repo, pr.number, pr.issue_key, pr.attribution_head_repo, `+attributionInputsUnread+`, pr.updated_at,
-			h.repo is not null, r.repo, r.issue_key
+			h.repo, r.repo, r.issue_key
 		from delivery_pull_requests pr
 			join unnest($1::text[], $2::int[]) as judged(repo, number) on pr.repo = judged.repo and pr.number = judged.number
 			`+followedHeadJoin("pr")+`
@@ -348,7 +359,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 		var k pullRequestKey
 		var row stored
 		if err := rows.Scan(&k.repo, &k.number, &row.issue, &row.headRepo, &row.unread, &row.readAt,
-			&row.headed, &row.owner.repo, &row.owner.issue); err != nil {
+			&row.followed, &row.owner.repo, &row.owner.issue); err != nil {
 			rows.Close()
 			return fmt.Errorf("read the stored pull requests the pass writes again: %w", err)
 		}
@@ -364,7 +375,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 			continue
 		}
 		row, found := again[pullRequestKey{j.repo, j.number}]
-		if !found || !row.readAt.Equal(j.readAt) || j.head == nil && row.headed {
+		if !found || !row.readAt.Equal(j.readAt) || !sameText(row.followed, j.followedRepo()) {
 			j.locked = false
 			continue
 		}
@@ -602,14 +613,18 @@ func storedPullIssue(ctx context.Context, pool *store.Pool, repo string, number 
 
 // goneHeadRepository is the head repository the backfill stores for pull request repo#number
 // where GitHub answers it or its repository gone and no read stored one
-// (readAttributionInputs): no read can name its head again, so the head row decides it. A head
+// (readAttributionInputs): no read can name its head now, so the head row decides it. A head
 // row that credits nobody, whatever write left it, may be a fork's, which a read
 // of GitHub credits to nobody whatever the text names (headAttribution), so the row stores no
-// repository (""), which holds the walk's verdict to nobody too. A head row that credits an issue
-// was credited by a read that found its head in the pull request's own repository, or holds an
-// issue an earlier writer gave it, so the row stores that repository and the walk judges it by
-// its stored inputs. So does a row with no head row, which no read of GitHub ever judged: the
-// walk credits it from its inputs, as it did before this column, and nothing moves it back.
+// repository (""), which holds the walk's verdict to nobody too. That lasts only until a read of
+// GitHub answers again, as it does once the App is installed again: the first complete read that
+// credits the head row an issue copies it to the delivery row and marks the stored inputs stale
+// (followHeadIssue), and the backfill's read then stores the head's own repository. A head row
+// that credits an issue was credited by a read that found its head in the pull request's own
+// repository, or holds an issue an earlier writer gave it, so the row stores that repository and
+// the walk judges it by its stored inputs. So does a row with no head row, which no read of GitHub
+// ever judged: the walk credits it from its inputs, as it did before this column, and nothing
+// moves it back.
 func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, number int) (string, error) {
 	var creditsNobody bool
 	if err := pool.QueryRow(ctx, `

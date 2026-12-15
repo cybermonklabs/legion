@@ -572,8 +572,9 @@ func ListPartialPullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryP
 // read (a row stored before they were), the trailer keys were not (a row stored before
 // 20261128154633, or by the release before it, which names neither column), the head repository
 // was not (a row stored before 20261215043907, or by the release before it), or an edit after the
-// merge marked them stale (ForgetAttributionInputs), which only a backfill read that began after
-// the edit's forget ends (StoreAttributionInputs). The batch reads a null trailer column as no
+// merge marked them stale (ForgetAttributionInputs), or a complete head write that credited
+// another issue than the row held did (followHeadIssue), which only a backfill read that began
+// after the mark ends (StoreAttributionInputs). The batch reads a null trailer column as no
 // trailer, so such a row read no further would be judged by its mentions alone for good, while
 // its head row is judged by its trailer; and it cannot tell a fork's head without the head
 // repository. So the walk of the stored rows writes nothing but its checked stamp of a row while

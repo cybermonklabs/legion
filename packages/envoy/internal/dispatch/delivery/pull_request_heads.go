@@ -543,12 +543,22 @@ func writeHeadAttributionAndLinkRead(
 
 // followHeadIssue writes the issue of head row $1#$2, $3, to the delivery row that follows that
 // head row (followedHeadJoin), where it holds another: a pull request's issue is its head row's,
-// and the delivery row is its copy (AttributePullRequests). It moves updated_at, as every write
-// of a delivery row's issue does (StoreAttributionInputs). UpsertPullRequestHead runs it as the
+// and the delivery row is its copy (AttributePullRequests). UpsertPullRequestHead runs it as the
 // last statement of a complete write, after the owners its events lock, as AttributePullRequests
 // and RecordDeployedEvents write a delivery row after theirs.
+//
+// It also marks the row's stored inputs stale, as an edit's forget does (ForgetAttributionInputs),
+// and moves updated_at as that forget does, past the value the row holds. The write read GitHub
+// after the inputs were stored, so where it credits another issue the stored text is older than
+// it: an edit whose envelope never arrived, a read that answered gone after an edit. Without the
+// mark the walk would judge that older text and move the head row back; with it, the walk waits
+// for the backfill's read, and a store already in flight stores nothing (StoreAttributionInputs).
+// The same mark ends a gone row's stored empty head repository once a read of GitHub credits its
+// head row again, since a complete read credits only a head in the pull request's own repository.
 var followHeadIssue = `
-	update delivery_pull_requests pr set issue_key = $3::text, updated_at = now()
+	update delivery_pull_requests pr
+	set issue_key = $3::text, attribution_inputs_stale = true,
+		updated_at = greatest(clock_timestamp(), pr.updated_at + interval '1 microsecond')
 	from (
 		select stored.repo, stored.number, h.repo as head_repo
 		from delivery_pull_requests stored

@@ -407,8 +407,9 @@ func TestAMoveOfAPullRequestWithNoHeadRowIsRecordedFromItsDeliveryRow(t *testing
 // stores that head repository (an empty string for the deleted fork), so the stored pass judges it to nobody
 // too, and passes and reads leave it there with no event. The control stores the pull request's
 // own repository as its head repository, which a pass that knew no head repository judged by: the
-// pass then credits the title's issue and the read takes it back, each with its event, the flap
-// the stored head repository ends.
+// pass then credits the title's issue and the read takes it back, each with its event. The read's
+// copy to the delivery row marks the stored inputs stale (followHeadIssue), so the backfill stores
+// the fork's head repository and the pass after it moves nothing: the flap ends after one round.
 func TestAForkPullRequestIsMovedByNeitherAPassNorARead(t *testing.T) {
 	t.Parallel()
 	m := newEveryMove(t)
@@ -447,9 +448,13 @@ func TestAForkPullRequestIsMovedByNeitherAPassNorARead(t *testing.T) {
 		readMoved := afterRead[m.issues.own] - afterPass[m.issues.own]
 		againMoved := afterSecondPass[m.issues.own] - afterRead[m.issues.own]
 		if tc.credits {
-			if passMoved != 1 || readMoved != 1 || againMoved != 1 {
-				t.Errorf("%s: the pass, the read and the pass again appended %d, %d and %d moves on %s, want one each: the flap the control shows",
+			if passMoved != 1 || readMoved != 1 || againMoved != 0 {
+				t.Errorf("%s: the pass, the read and the pass again appended %d, %d and %d moves on %s, want 1, 1 and 0",
 					tc.name, passMoved, readMoved, againMoved, m.issues.own)
+			}
+			m.credited(tc.number, tc.name+": the passes and the read", "")
+			if got := m.storedHeadRepo(tc.number); got != "someone/gadgets" {
+				t.Errorf("%s: after the read and the pass again #%d stores head repository %q, want someone/gadgets", tc.name, tc.number, got)
 			}
 			continue
 		}

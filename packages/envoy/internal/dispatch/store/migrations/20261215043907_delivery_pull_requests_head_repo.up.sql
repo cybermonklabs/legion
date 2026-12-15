@@ -6,7 +6,7 @@
 --   attribution_head_repo  the repository GitHub names for the head branch at the read the
 --                          inputs came from, '' where it names none (a deleted fork), what the
 --                          head row decides where GitHub answered gone for a row whose inputs were
---                          stored (goneHeadRepository: no read can name its head again), and null
+--                          stored (goneHeadRepository, until a later read of GitHub), and null
 --                          where no read of this build stored it: every row stored before this
 --                          migration, and every row the release before stores while both builds
 --                          run, or after an image rollback, since its writes name no such column.

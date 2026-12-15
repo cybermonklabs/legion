@@ -268,3 +268,56 @@ func TestAGoneRowStoredBeforeTheMigrationIsReadOnce(t *testing.T) {
 	m.moved("a link of the cited issue after the gone read", number, m.issues.bystander, m.issues.own, sourceGitHubIssueLink,
 		map[string]int{m.issues.bystander: 2, m.issues.own: 1})
 }
+
+// TestAGoneRowsEmptyHeadRepositoryEndsAtTheNextFullRead: a pull request whose head is in its own
+// repository, stored before the migration, whose head row an incomplete write left crediting
+// nobody, is answered gone (the App's installation removed): its row stores no head repository,
+// since the head may be a fork's. Once the App is installed again, the next full read of the head
+// row credits the issue the title names, and its copy to the delivery row marks the stored inputs
+// stale, so the backfill reads them again and stores the head's own repository. Two whole passes
+// then leave the head row at that issue, with the read's event alone; a stored empty repository
+// would have the walk move it back to nobody at every later read.
+func TestAGoneRowsEmptyHeadRepositoryEndsAtTheNextFullRead(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	const number = 2145
+	m.merge(number, &firstSourcePull{
+		title: m.issues.own + ": the work", body: "Works on it.", branch: "topic", commits: []string{"Do the work"},
+	})
+	// As an envelope naming no head repository left it before the deploy: incomplete, crediting
+	// nobody, with a delivery row that follows it and stores no head repository.
+	if _, err := m.pool.Exec(m.ctx, `update pull_request_heads set attribution_complete = false, issue_key = null where repo = 'acme/gadgets' and number = $1`,
+		number); err != nil {
+		t.Fatalf("leave #%d's head row incomplete: %v", number, err)
+	}
+	if _, err := m.pool.Exec(m.ctx, `update delivery_pull_requests set issue_key = null where repo = 'acme/gadgets' and number = $1`, number); err != nil {
+		t.Fatalf("store #%d's delivery row crediting nobody: %v", number, err)
+	}
+	m.storeHeadRepo(number, nil)
+	m.fake.answerInstallation("acme/gadgets", http.StatusNotFound)
+	m.backfill()
+	if got := m.storedHeadRepo(number); got != "" {
+		t.Fatalf("after the gone read #%d stores head repository %q, want none", number, got)
+	}
+	before := m.moves()
+
+	m.fake.answerInstallation("acme/gadgets", 0)
+	m.refresh(number)
+	m.credited(number, "a full read after the App was installed again", m.issues.own)
+	want := map[string]int{m.issues.own: before[m.issues.own] + 1}
+	for issue, count := range before {
+		if issue != m.issues.own {
+			want[issue] = count
+		}
+	}
+	for pass := 1; pass <= 2; pass++ {
+		m.pass()
+		m.credited(number, fmt.Sprintf("pass %d after the read", pass), m.issues.own)
+		if got := m.moves(); !sameCounts(got, want) {
+			t.Fatalf("after pass %d the issues carry %v attribution events, want %v: the stored empty repository moved it back", pass, got, want)
+		}
+	}
+	if got := m.storedHeadRepo(number); got != "acme/gadgets" {
+		t.Fatalf("after the passes #%d stores head repository %q, want acme/gadgets", number, got)
+	}
+}

@@ -641,14 +641,19 @@ func followedHeadJoin(alias string) string {
 // The owner row is the one row whose stored inputs move the pull request: it moves the head row
 // it follows (AttributePullRequests), or, where there is none, itself, and every other row of the
 // pull request takes the issue it holds. Two delivery rows of one pull request hold the repository
-// in two spellings and can hold different inputs, since an edit's stale mark and the backfill's
-// re-read name one spelling (StoreAttributionInputs); without one owner they would move the head
-// row to their own verdicts in turn, each move with its events, at every pass.
+// in two spellings and can hold different inputs, since the backfill's re-read names one spelling
+// (StoreAttributionInputs), while an edit's stale mark reaches every spelling
+// (ForgetAttributionInputs); without one owner they would move the head row to their own verdicts
+// in turn, each move with its events, at every pass. Where the pull request has no head row, h.repo
+// is null, every row's comparison with it is null, and the rows fall to byte order alone. Only a
+// row whose inputs have been read can own: the walk judges no other (attributionBatchQuery), so a
+// partial row that never completes would otherwise hold the pull request where it stands for good.
 func ownerRowJoin(alias string) string {
 	return `left join lateral (
 				select d.repo, d.issue_key from delivery_pull_requests d
 				where lower(d.repo) = lower(` + alias + `.repo) and d.number = ` + alias + `.number
-				order by coalesce(d.repo = h.repo, false) desc, d.repo collate "C" limit 1
+					and d.attribution_title_keys is not null
+				order by ` + spellingOrder("d.repo", "h.repo") + ` limit 1
 			) r on true`
 }
 

@@ -147,8 +147,8 @@ func TestAPullRequestStoredUnderTwoSpellingsRecordsOneMove(t *testing.T) {
 }
 
 // TestTwoSpellingsWhoseStoredInputsDisagreeMoveNothing: the two rows of one pull request can hold
-// different inputs, since an edit's stale mark and the backfill's re-read name one spelling
-// (ForgetAttributionInputs, StoreAttributionInputs). Here the row of the head row's own spelling,
+// different inputs, since the backfill's re-read names one spelling (StoreAttributionInputs), while
+// an edit's stale mark reaches every spelling (ForgetAttributionInputs). Here the row of the head row's own spelling,
 // its owner row, holds the inputs of the pull request as it stands, whose branch names the issue
 // it belongs to, and the other row holds what a read before an edit stored, a body trailer naming
 // the bystander and no branch key. Only the owner row's inputs move the head row, so the pull
@@ -392,5 +392,145 @@ func TestAnEditUnderAnotherSpellingIsNotRevertedByTheWalk(t *testing.T) {
 		if got := m.moves(); !sameCounts(got, want) {
 			t.Fatalf("after pass %d the issues carry %v attribution events, want %v: the walk moved the edit back", pass, got, want)
 		}
+	}
+}
+
+// TestANewerReadOfTheHeadRowIsNotUndoneByOlderStoredInputs: an edit whose webhook never reached
+// Dispatch leaves the delivery row's stored inputs at the text from before the edit. A later full
+// read of the head row (here the reconcile's refresh) moves the head row to the issue the edited
+// text names and copies it to the delivery row. That copy marks the stored inputs stale, so the
+// walk waits for the backfill's re-read of the edited text rather than judge the old text and move
+// the head row back. Two whole passes leave the head row at the edited issue, with the read's
+// events alone.
+func TestANewerReadOfTheHeadRowIsNotUndoneByOlderStoredInputs(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	const number = 2371
+	pull := &firstSourcePull{
+		title: "feat: the work", body: "Dispatch: " + m.issues.bystander, branch: "topic", commits: []string{"Do the work"},
+	}
+	m.merge(number, pull)
+	m.credited(number, "the merge", m.issues.bystander)
+
+	// The edit, whose envelope never arrives: only GitHub's answer changes.
+	pull.body, pull.updated = "Dispatch: "+m.issues.own, "2026-11-28T13:30:00Z"
+	m.refresh(number)
+	m.credited(number, "a full read of the edited pull request", m.issues.own)
+	want := map[string]int{m.issues.bystander: 2, m.issues.own: 1}
+	if got := m.moves(); !sameCounts(got, want) {
+		t.Fatalf("after the read the issues carry %v attribution events, want %v", got, want)
+	}
+	for pass := 1; pass <= 2; pass++ {
+		m.pass()
+		m.credited(number, fmt.Sprintf("pass %d after the read", pass), m.issues.own)
+		if got := m.moves(); !sameCounts(got, want) {
+			t.Fatalf("after pass %d the issues carry %v attribution events, want %v: older stored inputs undid the read", pass, got, want)
+		}
+	}
+}
+
+// TestARowThatStartsFollowingAnotherHeadRowDuringAWalkMovesNothing: two delivery rows of one
+// pull request, acme/gadgets and Acme/Gadgets, follow its one head row, under acme/gadgets, whose
+// owner is the acme/gadgets row. The Acme/Gadgets row holds older inputs, which name the
+// bystander, and a stale copy of that issue, so the walk judges it to copy the head row's issue.
+// While the walk is paused after its judgement, an incomplete write stores a second head row,
+// under Acme/Gadgets, which that row follows from then on and owns. The walk's re-read under the
+// lock must see the row no longer follows the head row it judged, and leave it: else it reads as
+// that head row's owner and moves it to its own older verdict, with events, and the next pass
+// moves it back.
+func TestARowThatStartsFollowingAnotherHeadRowDuringAWalkMovesNothing(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	const number, other = 2372, "Acme/Gadgets"
+	pull := &firstSourcePull{
+		title: "feat: the work", body: "Works on it.", branch: "legion/gdgt-48", commits: []string{"Do the work"},
+	}
+	m.merge(number, pull)
+	m.credited(number, "the merge", m.issues.own)
+	m.copyDeliveryRow(number, other)
+	if _, err := m.pool.Exec(m.ctx, `
+		update delivery_pull_requests set attribution_branch_keys = '{}', attribution_body_trailer_keys = array[$2::text], issue_key = $2
+		where repo = 'Acme/Gadgets' and number = $1`, number, m.issues.bystander); err != nil {
+		t.Fatalf("store the other spelling's older inputs: %v", err)
+	}
+	before := m.moves()
+
+	attributor := NewAttributor()
+	pause := &pauseAfterQuery{sql: attributor.batchQuery, paused: make(chan struct{}), release: make(chan struct{})}
+	traced := storetest.Traced(t, m.pool, pause, nil)
+	walked := make(chan error, 1)
+	go func() {
+		_, err := attributor.AttributePullRequests(m.ctx, traced, m.broker, AttributionResolveBatch)
+		walked <- err
+	}()
+	select {
+	case <-pause.paused:
+	case err := <-walked:
+		t.Fatalf("the walk ended before its judgement paused: %v", err)
+	}
+	written := time.Now()
+	if err := UpsertPullRequestHead(m.ctx, m.pool, nil, PullRequestHead{
+		Repo: other, Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
+		State: "merged", URL: firstSourceURL(number), EventAt: &written,
+	}); err != nil {
+		t.Fatalf("write the second head row, incomplete: %v", err)
+	}
+	close(pause.release)
+	if err := <-walked; err != nil {
+		t.Fatalf("the paused walk: %v", err)
+	}
+	if got := creditedTo(readHead(t, m.ctx, m.pool, "acme/gadgets", number).IssueKey); got != m.issues.own {
+		t.Fatalf("after the paused walk the acme/gadgets head row is credited to %q, want %s", got, m.issues.own)
+	}
+	if got := m.moves(); !sameCounts(got, before) {
+		t.Fatalf("after the paused walk the issues carry %v attribution events, carried %v: a row moved a head row it no longer follows", got, before)
+	}
+}
+
+// TestAPartialRowUnderTheHeadRowsSpellingDoesNotOwnThePullRequest: a pull request's head row is
+// under Acme/Gadgets, its complete delivery row under acme/gadgets, and a partial row that never
+// completes (unfetchable) under Acme/Gadgets. The walk judges no partial row, so the partial row
+// must not own the head row though it holds the head row's spelling: a link of the GitHub issue
+// the body cites then moves the pull request, with its events, by the complete row's inputs.
+func TestAPartialRowUnderTheHeadRowsSpellingDoesNotOwnThePullRequest(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	const number, renamed = 2373, "Acme/Gadgets"
+	cited := "https://github.com/acme/gadgets/issues/797"
+	m.merge(number, &firstSourcePull{
+		title: "feat: the work", body: "Fixes " + cited + "\n\nDispatch: " + m.issues.bystander, branch: "topic",
+		commits: []string{"Do the work"},
+	})
+	m.copyDeliveryRow(number, renamed)
+	if _, err := m.pool.Exec(m.ctx, `
+		update delivery_pull_requests set partial = true, unfetchable_at = now(), issue_key = null,
+			attribution_title_keys = null, attribution_cited_issues = null, attribution_branch_keys = null,
+			attribution_commit_keys = null, attribution_body_trailer_keys = null, attribution_commit_trailer_keys = null
+		where repo = $2 and number = $1`, number, renamed); err != nil {
+		t.Fatalf("store the partial row under %s: %v", renamed, err)
+	}
+	if _, err := m.pool.Exec(m.ctx, `update pull_request_heads set repo = $2 where repo = 'acme/gadgets' and number = $1`,
+		number, renamed); err != nil {
+		t.Fatalf("store #%d's head row under %s: %v", number, renamed, err)
+	}
+	before := m.moves()
+
+	m.link(m.issues.own, cited)
+	m.pass()
+	m.pass()
+	if got := creditedTo(readHead(t, m.ctx, m.pool, renamed, number).IssueKey); got != m.issues.own {
+		t.Fatalf("after the link and two passes the head row is credited to %q, want %s", got, m.issues.own)
+	}
+	if got := m.spelledIssue(number, "acme/gadgets"); got != m.issues.own {
+		t.Fatalf("after the link and two passes the complete row is credited to %q, want %s", got, m.issues.own)
+	}
+	want := map[string]int{m.issues.bystander: before[m.issues.bystander] + 1, m.issues.own: before[m.issues.own] + 1}
+	for issue, count := range before {
+		if _, set := want[issue]; !set {
+			want[issue] = count
+		}
+	}
+	if got := m.moves(); !sameCounts(got, want) {
+		t.Fatalf("after the link and two passes the issues carry %v attribution events, want %v: one move", got, want)
 	}
 }
