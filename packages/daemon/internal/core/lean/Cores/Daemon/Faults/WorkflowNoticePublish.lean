@@ -53,7 +53,11 @@ theorem notice_publish_breaks_workflow_notice_kept : ¬ WorkflowNoticeKept stepN
   · obtain ⟨f, hf, hk, hid, _⟩ := hmoot
     exact workflow_no_notice_end noticePublishState passed noticeRef hn ⟨f, hf, Or.inr ⟨hk, hid⟩⟩
 
-#print axioms notice_publish_witness
-#print axioms notice_publish_breaks_workflow_notice_kept
+/-- info: 'Daemon.Faults.notice_publish_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms notice_publish_witness
+/--
+info: 'Daemon.Faults.notice_publish_breaks_workflow_notice_kept' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms notice_publish_breaks_workflow_notice_kept
 
 end Daemon.Faults

@@ -32,12 +32,7 @@ theorem moot_passed_breaks_workflow_obligation_kept : ¬ WorkflowKept stepMootPa
   intro h
   have hx : find? owedID superseding.table.entries ≠ none := by decide
   obtain ⟨x, hx⟩ := Option.ne_none_iff_exists'.mp hx
-  have hends : CoreEnds superseding failed owedID := by
-    have hany : (coreAnswer superseding failed).any
-        (fun f => f.kind == Workflow.EffectMoot && mootID f.moot == owedID) = true := by decide
-    obtain ⟨f, hf, hm⟩ := List.any_eq_true.mp hany
-    simp only [Bool.and_eq_true, beq_iff_eq] at hm
-    exact ⟨f, hf, Or.inr hm⟩
+  have hends : EndedByCore superseding failed owedID := by decide
   have hgone := ((h defaultLimits superseding failed owedTable_inv owedID x hx).1 hends).1
   have hkept : find? owedID (stepMootPassed defaultLimits superseding failed).1.table.entries ≠ none := by
     decide
