@@ -65,6 +65,19 @@ afterAll(async () => {
 })
 
 let hookRun = 0
+
+/** The exit status `echo $? > status` writes. The shell creates the file before `echo` writes the
+ *  status into it, so a file that exists can still be empty: only its whole line is the status. */
+async function exitStatus(status: string, what: string): Promise<string> {
+  let line = ""
+  await waitFor(async () => {
+    const text = existsSync(status) ? readFileSync(status, "utf8") : ""
+    line = text.trim()
+    return text.endsWith("\n")
+  }, what)
+  return line
+}
+
 async function runToolHook(
   options: CodexAdmission,
   transcriptPath: string | null = options.transcriptPath,
@@ -104,8 +117,7 @@ async function runToolHook(
     },
   )
   try {
-    await waitFor(async () => existsSync(status), "the shipped tool hook to finish")
-    expect(readFileSync(status, "utf8").trim()).toBe("0")
+    expect(await exitStatus(status, "the shipped tool hook to finish")).toBe("0")
     whileHostAlive?.()
     return { stdout: readFileSync(output, "utf8"), stderr: readFileSync(errors, "utf8") }
   } finally {
@@ -201,6 +213,16 @@ test("concurrent hook processes publish one complete durable claim", async () =>
     }),
   )
   expect(outputs.sort()).toEqual(["false", "false", "false", "true"])
+})
+
+test("a hook's exit status is read once its line is written, not when its file appears", async () => {
+  const status = join(scratch(), "status")
+  const shell = Bun.spawn(["sh", "-c", ': > "$1"; sleep 0.3; echo 0 > "$1"', "sh", status])
+  try {
+    expect(await exitStatus(status, "the late status line")).toBe("0")
+  } finally {
+    await shell.exited
+  }
 })
 
 test("the shipped PostToolUse hook admits a Send once and frames only its native receipt", async () => {
