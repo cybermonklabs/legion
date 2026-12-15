@@ -482,6 +482,25 @@ check "it exits 1" "$(is "$status" 1)"
 check "it names only the skip counter, not the former aggregator" \
   "$(is "$err" "go_cpu_record.py spread: fewer than five successful job-runs, too few for a spread to compare a change against: $skips (0)")"
 
+echo "case S6: a leg the runs' matrix predates is no job of theirs; a leg missing under a higher leg is absent"
+leg6="envoy-go / envoy-go (leg 6)"
+leg7="envoy-go / envoy-go (leg 7)"
+check "the six recorded runs, whose envoy-go matrix stops at leg 5, have no row and no job-run of legs 6 or 7" \
+  "$(is "$(pick spread "job=$leg6" n)|$(pick spread "job=$leg7" n)|$(pick job-runs "job=$leg6" id)|$(pick job-runs "job=$leg7" id)" '|||')"
+# The same six runs, each with its leg 5 renamed leg 7: a matrix that reaches leg 7 holds legs 5
+# and 6, so each run lacks them as a fault.
+cp -R "$work/fixture" "$work/higher-leg"
+for page in "$work/higher-leg"/jobs-*.json; do
+  jq -c --arg from "$leg5" --arg to "$leg7" '.jobs |= map(if .name == $from then .name = $to else . end)' "$page" > "$page.renamed"
+  mv "$page.renamed" "$page"
+done
+read_with "$work/higher-leg" spread --runs "${six[@]}"
+check "six runs holding leg 7 and not leg 6: leg 6 is absent from each, with no spread" \
+  "$(is "$(pick spread "job=$leg6" n not_counted)|$(pick job-runs "job=$leg6" conclusion | uniq -c | tr -s ' ')" $'0\tabsent 6| 6 absent')"
+check "and leg 7 is counted, six job-runs" "$(is "$(pick spread "job=$leg7" n)" 6)"
+check "spread exits 1 naming legs 5 and 6 among the jobs with too few runs" \
+  "$(is "$status:$(grep -c -F "$leg5 (0)" <<< "$err"):$(grep -c -F "$leg6 (0)" <<< "$err")" 1:1:1)"
+
 read_run factors --runs "${six[@]}" --root "$module"
 factors_status=$status
 

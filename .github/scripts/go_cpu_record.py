@@ -22,12 +22,19 @@ job-run against it, so that the cause it names rests on numbers a reader can rea
     go_cpu_record.py rule --table <file.json> [--method spearman|pearson]
     go_cpu_record.py postgres-packages [--root <dir>]
 
-`spread` and `factors` count the nine `envoy-go` jobs (legs 1-5, alone, race-impossible, skip
+`spread` and `factors` count the eleven `envoy-go` jobs (legs 1-7, alone, race-impossible, skip
 counter and natslive) and `envoy-go-checks / envoy-go-checks-share`, using COUNTED_JOBS' current
 names and the historical names in HISTORICAL_JOB_NAMES. A job-run counts when its conclusion is
 `success`; every other job-run is listed
 with its conclusion. A job-run's wall is its `completed_at` less its `started_at`, in seconds,
 which leaves out the time it queued.
+
+A leg can postdate a run. GitHub creates every leg of a matrix when its run starts, so a run that
+holds legs of a matrix and none numbered as high as a leg ran a smaller matrix, one from before
+the leg was added (envoy-go had five legs until cmd/dispatch's two groups took legs 5 and 6): that
+leg is no job of the run, and every subcommand leaves it out of the run, as no fault. A run that
+holds a higher leg of the matrix and not this one, or no leg of the matrix at all, lacks it as a
+fault, listed `absent` as before. `spread` lists no row for a job that is no job of any of its runs.
 
 `spread` and `factors` read, through gh, each run (`gh api repos/cybermonklabs/legion/actions/
 runs/<id>`: its head_sha, run_attempt and created_at) and every page of 30 of the jobs of its
@@ -123,7 +130,7 @@ postgres_package_wall rising while postgres_package_cpu does not. A Go job-run w
 no row has each ratio UNKNOWN and is listed under `artifacts not read` with the reason.
 `envoy-go-checks` keeps no CPU artifact, so its ratios are UNKNOWN and it is not listed.
 
-`cpu` reads the CPU record of one run: each job of GO_JOBS (legs 1-5, alone, race-impossible, skip
+`cpu` reads the CPU record of one run: each job of GO_JOBS (legs 1-7, alone, race-impossible, skip
 counter and natslive). It downloads each one's
 artifact by its name, `gh run download <run> -R cybermonklabs/legion -n go-test-events-<job id>
 -D <dir>`, into a temporary directory it removes, and parses no artifact list: a download gh
@@ -207,7 +214,7 @@ A failed-jobs rerun also lists copies of jobs that already passed under new ids.
 end match, the smallest id owns the log and artifact. The selected job's id and attempt are
 reported together.
 
-`roundtrips` reads the nine envoy-go jobs. Each Postgres package's CPU row is matched as
+`roundtrips` reads the eleven envoy-go jobs. Each Postgres package's CPU row is matched as
 `cpu --by-invocation` matches it: first to a top-level events file by package and start time,
 then to the skip counter's control step if no events match. The row gives its CPU window, package
 wall, CPU seconds, service and whether another package used that service for at least a tenth of
@@ -338,6 +345,8 @@ COUNTED_JOBS = (
     "envoy-go / envoy-go (leg 3)",
     "envoy-go / envoy-go (leg 4)",
     "envoy-go / envoy-go (leg 5)",
+    "envoy-go / envoy-go (leg 6)",
+    "envoy-go / envoy-go (leg 7)",
     "envoy-go / envoy-go (alone share)",
     "envoy-go / envoy-go (race-impossible share)",
     "envoy-go / envoy-go (skip counter share)",
@@ -345,9 +354,11 @@ COUNTED_JOBS = (
     "envoy-go-checks / envoy-go-checks-share",
 )
 # The Go jobs, the five kinds that run a go command (D11), whose artifacts keep the CPU rows.
-GO_JOBS = COUNTED_JOBS[:9]
+GO_JOBS = COUNTED_JOBS[:11]
 IDLE_ROUNDTRIPS_STEP_PREFIX = "Time round trips to the idle service"
-ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = GO_JOBS[5:]
+ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = GO_JOBS[7:]
+# A matrix leg's job name: `<matrix>(leg <n>)`.
+LEG_NAME = re.compile(r"^(?P<matrix>.*\(leg )(?P<leg>[1-9][0-9]*)\)$")
 # Compare historical runs under the current role names without changing their recorded jobs.
 HISTORICAL_JOB_NAMES = {
     "envoy-go / envoy-go (alone)": ALONE_JOB,
@@ -622,6 +633,20 @@ def read_set(run_ids: list[int]) -> tuple[list[dict], str]:
     return runs, runs[0]["head_sha"]
 
 
+def postdates(name: str, present) -> bool:
+    """Whether the leg `name` came after the run whose job names are `present` (the header).
+
+    GitHub creates every leg of a matrix when its run starts, so a run holding legs of the matrix
+    and none numbered as high as this one ran a smaller matrix, from before the leg was added. A
+    run holding a higher leg, or no leg of the matrix at all, lacks this one as a fault."""
+    leg = LEG_NAME.match(name)
+    if leg is None:
+        return False
+    numbers = [int(other["leg"]) for other in map(LEG_NAME.match, present)
+               if other is not None and other["matrix"] == leg["matrix"]]
+    return bool(numbers) and max(numbers) < int(leg["leg"])
+
+
 def job_runs(
     runs: list[dict], *, names: tuple[str, ...] = COUNTED_JOBS, first_attempt: bool = False,
 ) -> list[dict]:
@@ -633,6 +658,8 @@ def job_runs(
         for name in names:
             job = by_name.get(name)
             if job is None:
+                if postdates(name, by_name):
+                    continue
                 absent = {"run": run, "name": name, "id": None, "conclusion": "absent", "wall": None, "job": None}
                 entries.append(absent)
                 continue
@@ -704,6 +731,8 @@ def spread_command(args: argparse.Namespace) -> int:
     thin = []
     for name in COUNTED_JOBS:
         mine = [e for e in entries if e["name"] == name]
+        if not mine:
+            continue
         others = Counter(e["conclusion"] for e in mine if e["conclusion"] != "success")
         not_counted = ", ".join(f"{conclusion} {count}" for conclusion, count in others.items()) or "-"
         stats = spread_of(mine)
