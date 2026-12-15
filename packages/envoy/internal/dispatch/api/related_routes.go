@@ -277,7 +277,9 @@ var RelatedCheckReasons = []string{
 
 // getRelatedChecks answers GET /api/v1/related-checks: model.RelatedChecksReport over the checks
 // recorded within [from, to), of one project and one source kind when given, of the projects the
-// caller sees (relatedChecksReportOf).
+// caller sees (relatedChecksReportOf). For a caller that does not see every row, a ?project= it
+// does not see, private or held by no row alike, is 404 PROJECT_NOT_FOUND (relatedProjectSeen),
+// so the answer echoes no key of a project hidden from it.
 func (s *server) getRelatedChecks(w http.ResponseWriter, r *http.Request) {
 	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
@@ -289,6 +291,10 @@ func (s *server) getRelatedChecks(w http.ResponseWriter, r *http.Request) {
 	if project := strings.TrimSpace(query.Get("project")); project != "" {
 		if !projectKeyPattern.MatchString(project) {
 			writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
+			return
+		}
+		if !relatedProjectSeen(viewer, project) {
+			s.writeHandlerError(w, r, errProjectNotFound())
 			return
 		}
 		report.Project = &project
@@ -312,6 +318,14 @@ func (s *server) getRelatedChecks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, report)
+}
+
+// relatedProjectSeen is whether a related-checks report may name project to viewer: a viewer that
+// sees every row may name any, as it always could, and any other names only a project it sees
+// (viewerSeesProject). GET /api/v1/related-checks and GET /api/v2/related-check-stats answer 404
+// PROJECT_NOT_FOUND for one it may not, whether a private project or a key no project holds.
+func relatedProjectSeen(viewer model.Viewer, project string) bool {
+	return viewerSeesEveryRow(viewer) || viewerSeesProject(viewer, project)
 }
 
 // relatedChecksReportOf counts into report the checks recorded within [report.From, report.To),

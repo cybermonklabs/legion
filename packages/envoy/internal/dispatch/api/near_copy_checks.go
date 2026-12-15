@@ -272,7 +272,9 @@ func scanNearCopyCheck(row pgx.Row, check *model.NearCopyCheck) error {
 // getNearCopyChecks answers GET /api/v1/near-copy-checks: model.NearCopyChecksPage, the rows of
 // ?project= recorded within [from, to), oldest first, at most ?limit= of them, after the row
 // ?after= names. It reads one more row than the page holds to know whether another page follows.
-// A project the caller does not see answers as one that holds no row (viewerSeesProject).
+// For a caller that does not see every row, a project it does not see (viewerSeesProject), private
+// or held by no row alike, is 404 PROJECT_NOT_FOUND before ?after= is read, so the answer echoes
+// no key of a project hidden from it; a caller that sees every row is answered as before.
 func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
@@ -304,6 +306,10 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	seen := viewerSeesProject(viewer, page.Project)
+	if !seen && !viewerSeesEveryRow(viewer) {
+		s.writeHandlerError(w, r, errProjectNotFound())
+		return
+	}
 	var afterAt *time.Time
 	var afterID *string
 	if raw := strings.TrimSpace(query.Get("after")); raw != "" {

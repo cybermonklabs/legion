@@ -838,8 +838,10 @@ type relatedCheckStatsV2 struct {
 }
 
 // getRelatedCheckStatsV2 answers GET /api/v2/related-check-stats: the counts GET
-// /api/v1/related-checks answers (relatedChecksReportOf), of every project project= names that
-// the caller sees.
+// /api/v1/related-checks answers (relatedChecksReportOf), of every project project= names. For a
+// caller that does not see every row, any project= value it does not see, private or held by no
+// row alike, is 404 PROJECT_NOT_FOUND (relatedProjectSeen), so the answer echoes no key of a
+// project hidden from it.
 func (s *server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) {
 	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
@@ -855,6 +857,12 @@ func (s *server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) 
 		}
 		if !slices.Contains(projects, project) {
 			projects = append(projects, project)
+		}
+	}
+	for _, project := range projects {
+		if !relatedProjectSeen(viewer, project) {
+			s.writeHandlerError(w, r, errProjectNotFound())
+			return
 		}
 	}
 	if query.From != nil && query.To != nil && !query.From.Before(*query.To) {

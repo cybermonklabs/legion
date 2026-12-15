@@ -123,8 +123,10 @@ create trigger route_roster_answer_names_insert
     referencing new table as inserted
     for each statement execute function announce_route_roster();
 
+-- Every update, not only one of sessions: Postgres refuses transition tables on a trigger that
+-- names columns, and the comparison already announces nothing for a rewrite that moves nothing.
 create trigger route_roster_answer_names_update
-    after update of sessions on route_roster
+    after update on route_roster
     referencing old table as deleted new table as inserted
     for each statement execute function announce_route_roster();
 
@@ -152,8 +154,9 @@ create trigger session_projects_filled_answer_names_delete
 
 -- A person is hidden only where a people row holds the login, and the row's member_kind decides
 -- whether a public project reaches it (access.PersonClause, store.PersonSeesProjectSQL), so a
--- write of either moves a decision. The sign-in columns do not, so the update trigger names
--- member_kind alone and an ordinary sign-in announces nothing.
+-- write of either moves a decision. The sign-in columns do not, so an update announces only the
+-- logins whose member_kind it changed, and an ordinary sign-in announces nothing. The update
+-- trigger takes every update, since Postgres refuses transition tables on one that names columns.
 create function announce_people_answer_names() returns trigger language plpgsql as $$
 begin
     if tg_op = 'INSERT' then
@@ -182,6 +185,6 @@ create trigger people_answer_names_delete
     for each statement execute function announce_people_answer_names();
 
 create trigger people_answer_names_update
-    after update of member_kind on people
+    after update on people
     referencing old table as deleted new table as inserted
     for each statement execute function announce_people_answer_names();
