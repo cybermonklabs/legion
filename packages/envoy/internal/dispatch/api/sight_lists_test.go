@@ -24,6 +24,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -650,19 +651,37 @@ func logItems(t *testing.T, body string) []string {
 }
 
 // TestAHeldEventLogPageIsWhatTheWholeLogStartsWith: as sightRestricted and sightOutsider, the event
-// log read in pages of 1 and of 3 events, each after the last event of the page before it, lists
-// exactly the events the read of the whole log in one page lists, in its order, and so does each
-// page of 2 events at every offset of /api/v2. The walk's fixture with its hidden seeds holds
-// message events of HIDDEN's session's conversation, which the held read's cheap pass leaves
-// undecided and its judgment hides from both viewers (readSeenEventLog), so a page that meets one
-// reads on past it.
+// log read in short pages lists exactly the events the read of the whole log in one page lists, in
+// its order: /api/v1's pages of 1 and of 3 events, each after the last event of the page before it,
+// now and at a cut taken before HIDDEN's rows were seeded; and /api/v2's pages of 2 events at every
+// offset, and paged by the last event of the page before, after it in ascending order and before it
+// in descending order (sort=-id). /api/v2 reads no cut (as_of is 400 QUERY_KEY_UNKNOWN there). The walk's fixture with its hidden seeds holds message events of
+// HIDDEN's session's conversation, which the held read's cheap pass leaves undecided and its
+// judgment hides from both viewers (readSeenEventLog), so a page that meets one reads on past it,
+// and an offset counts past it. Each cheap pass reads 2 events here (eventLogPassRows), so a whole
+// read takes several passes, and a late offset several passes that count ids before the page's. At
+// the cut the log lists no event written after it, though the control viewer's log now holds some.
 //
-// Control: end readSeenEventLog after its first round, and a page that met a hidden message event
-// ends short, which the comparison names.
+// Controls: end readSeenEventLog's page rounds after the first, and a page that met a hidden
+// message event ends short; count every event the offset's rounds read as one the viewer sees, and
+// a late offset's page starts too early; move a descending read's after rather than its before,
+// and its pages repeat the newest events; read the cut's pages at the present, and they list the
+// events written after the cut. The comparison names each.
+//
+// It does not run in parallel: it sets eventLogPassRows, which every held read of the log reads.
 func TestAHeldEventLogPageIsWhatTheWholeLogStartsWith(t *testing.T) {
-	t.Parallel()
+	passRows := eventLogPassRows
+	eventLogPassRows = 2
+	t.Cleanup(func() { eventLogPassRows = passRows })
 	tour := newRouteTour(t)
-	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) { seedHiddenReads(t, tour, f) })
+	var cut asof.Cut
+	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) {
+		settleServed(t, tour.served)
+		cut = databaseCut(t, tour.database)
+		awaitDatabasePast(t, tour.database, cut.Time())
+		seedHiddenReads(t, tour, f)
+	})
+	settleServed(t, tour.served)
 	read := func(path, login string) []string {
 		t.Helper()
 		response := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, login)
@@ -684,9 +703,19 @@ func TestAHeldEventLogPageIsWhatTheWholeLogStartsWith(t *testing.T) {
 	}
 	whole := fmt.Sprintf("/api/v1/events/log?limit=%d", maxEventReplay)
 	control := read(whole, sightControl)
-	if len(control) >= maxEventReplay {
-		t.Fatalf("the fixture's log holds %d events, want fewer than one page of %d", len(control), maxEventReplay)
+	if len(control) >= maxEventReplay || len(control) <= 3*eventLogPassRows {
+		t.Fatalf("the fixture's log holds %d events, want more than three passes of %d and fewer than one page of %d",
+			len(control), eventLogPassRows, maxEventReplay)
 	}
+	var newestAtTheCut int64
+	if err := tour.database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events where created_at <= $1`, cut.Time()).Scan(&newestAtTheCut); err != nil {
+		t.Fatalf("read the newest event at the cut: %v", err)
+	}
+	if newest := idOf(control[len(control)-1]).ID; newest <= newestAtTheCut {
+		t.Fatalf("the control viewer's log ends at the event %d, at or before the cut's newest %d: want events written after the cut", newest, newestAtTheCut)
+	}
+	present := func(path string) string { return path }
+	atTheCut := func(path string) string { return withAsOf(t, path, cut) }
 	for _, login := range []string{sightRestricted, sightOutsider} {
 		events := read(whole, login)
 		listed := map[int64]bool{}
@@ -702,26 +731,61 @@ func TestAHeldEventLogPageIsWhatTheWholeLogStartsWith(t *testing.T) {
 		if hiddenMessages == 0 {
 			t.Fatalf("%s's log hides no message event of no issue that %s's lists, so no page reads on past one", login, sightControl)
 		}
-		for _, size := range []int{1, 3} {
-			var paged []string
-			for after := int64(0); ; {
-				page := read(fmt.Sprintf("/api/v1/events/log?after=%d&limit=%d", after, size), login)
-				paged = append(paged, page...)
-				if len(page) < size {
-					break
+		for _, when := range []struct {
+			name string
+			at   func(string) string
+		}{{"now", present}, {"at the cut", atTheCut}} {
+			wholeThen := read(when.at(whole), login)
+			if when.name == "at the cut" {
+				for _, item := range wholeThen {
+					if id := idOf(item).ID; id > newestAtTheCut {
+						t.Errorf("%s's log at the cut lists the event %d, written after the cut's newest %d", login, id, newestAtTheCut)
+					}
 				}
-				after = idOf(page[len(page)-1]).ID
 			}
-			if !slices.Equal(paged, events) {
-				t.Errorf("%s's log in pages of %d lists %d events, the whole log in one page %d: want the same events in the same order",
-					login, size, len(paged), len(events))
+			for _, size := range []int{1, 3} {
+				var paged []string
+				for after := int64(0); ; {
+					page := read(when.at(fmt.Sprintf("/api/v1/events/log?after=%d&limit=%d", after, size)), login)
+					paged = append(paged, page...)
+					if len(page) < size {
+						break
+					}
+					after = idOf(page[len(page)-1]).ID
+				}
+				if !slices.Equal(paged, wholeThen) {
+					t.Errorf("%s's log %s in pages of %d lists %d events, the whole log in one page %d: want the same events in the same order",
+						login, when.name, size, len(paged), len(wholeThen))
+				}
 			}
-		}
-		eventsV2 := read(fmt.Sprintf("/api/v2/events?limit=%d", maxEventReplay), login)
-		for offset := range len(eventsV2) + 1 {
-			page := read(fmt.Sprintf("/api/v2/events?limit=2&offset=%d", offset), login)
-			if want := eventsV2[offset:min(offset+2, len(eventsV2))]; !slices.Equal(page, want) {
-				t.Errorf("%s's /api/v2/events at offset %d lists %d events, want the %d the whole log holds there", login, offset, len(page), len(want))
+			if when.name != "now" {
+				continue
+			}
+			for _, order := range []struct{ sort, cursor string }{{"", "after"}, {"&sort=-id", "before"}} {
+				eventsV2 := read(fmt.Sprintf("/api/v2/events?limit=%d%s", maxEventReplay, order.sort), login)
+				if len(eventsV2) <= 3*eventLogPassRows {
+					t.Fatalf("%s's /api/v2/events%s lists %d events, want more than three passes of %d", login, order.sort, len(eventsV2), eventLogPassRows)
+				}
+				for offset := range len(eventsV2) + 1 {
+					page := read(fmt.Sprintf("/api/v2/events?limit=2&offset=%d%s", offset, order.sort), login)
+					if want := eventsV2[offset:min(offset+2, len(eventsV2))]; !slices.Equal(page, want) {
+						t.Errorf("%s's /api/v2/events%s at offset %d lists %d events, want the %d the whole log holds there",
+							login, order.sort, offset, len(page), len(want))
+					}
+				}
+				var paged []string
+				for cursor := ""; len(paged) <= len(eventsV2); {
+					page := read(fmt.Sprintf("/api/v2/events?limit=2%s%s", order.sort, cursor), login)
+					paged = append(paged, page...)
+					if len(page) < 2 {
+						break
+					}
+					cursor = fmt.Sprintf("&%s=%d", order.cursor, idOf(page[len(page)-1]).ID)
+				}
+				if !slices.Equal(paged, eventsV2) {
+					t.Errorf("%s's /api/v2/events%s paged by %s lists %d events, the whole log in one page %d: want the same events in the same order",
+						login, order.sort, order.cursor, len(paged), len(eventsV2))
+				}
 			}
 		}
 	}

@@ -434,7 +434,7 @@ func measureHeldReads(t *testing.T, runner *benchtime.Runner, subjects benchtime
 		{"a page that ends in published references of no owner", newest - written, newest + written,
 			heldReadPublications(newest, written), nil},
 	} {
-		pass, passArguments := eventLogPage{after: read.after, through: read.through, limit: maxEventReplay}.pass(read.after, nil, seen, maxEventReplay)
+		pass, passArguments := eventLogPage{after: read.after, through: read.through, limit: maxEventReplay}.pass(heldEventColumns, read.after, nil, seen, maxEventReplay)
 		held := []benchtime.Statement{{SQL: pass, Args: passArguments}}
 		if read.undecided != nil {
 			held = append(held, benchtime.Statement{SQL: eventLogJudgment, Args: []any{read.undecided, seen}})
