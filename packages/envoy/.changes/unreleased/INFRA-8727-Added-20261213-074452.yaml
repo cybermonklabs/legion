@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   The topology table declares the `envoy_ci_evidence` bucket: file storage, three replicas,
-  history 1, a 192-hour maximum age, a 960 KiB value limit and 148,805,517,312 bytes per replica.
+  history 1, a 192-hour maximum age, a 960 KiB value limit and 151,960,682,496 bytes per replica.
   `envoy-infra topology apply` provisions it; no serving process gains its stream create or update.
   `natsgrant.WebhookListener`, `WebhookListenerHost` and `Dispatch` gain whole-bucket key writes,
   leader reads and stream info. The webhook listener also holds direct gets and an ordered watch.

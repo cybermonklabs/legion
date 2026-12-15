@@ -81,13 +81,13 @@ const revisionsMaxBytes = 48_424 << 20
 const measureMaxBytes = 1 << 20
 
 // The CI evidence bucket's limits (dispatch://INFRA-8376/artifact/plan-md, D16). Its byte limit is
-// D16's budget ⌈10 × [P(2s + 4,096) + 8,192A + 4,096X + 65,536] ÷ 0.7⌉, rounded up to a whole MiB,
-// with P = X = 2N and A = 3N at the posted N = 107,851 heads and s = 13,905 bytes: a tenfold term of
-// 104,163,151,160 bytes over 0.7 gives 141,911.03 MiB, so 141,912 MiB.
+// D16's budget ⌈10 × [P(2s + 4,096) + 8,192A + 4,096X + 1,024W + 65,536] ÷ 0.7⌉, rounded up to a
+// whole MiB, with P = X = W = 2N and A = 3N at the posted N = 107,851 heads and s = 13,905 bytes: a
+// tenfold term of 106,371,939,640 bytes over 0.7 gives 144,920.27 MiB, so 144,921 MiB.
 const (
 	evidenceMaxAge        = 192 * time.Hour
 	evidenceMaxValueBytes = 960 << 10
-	evidenceMaxBytes      = 141_912 << 20
+	evidenceMaxBytes      = 144_921 << 20
 )
 
 // Store is one row of the table: a stream or a bucket, its declared consumers, its owner and the
@@ -256,7 +256,7 @@ func Declared() []Store {
 				Replicas:     3,
 			},
 			Owner:  "dispatch://INFRA-8376",
-			Source: "dispatch://INFRA-8376/artifact/plan-md@v56, D16; byte limit at N = 107,851 and s = 13,905 from dispatch://INFRA-8727/comment/a9667847-694d-4bbc-859f-178eeb7b94b1",
+			Source: "dispatch://INFRA-8376/artifact/plan-md@v67, D16; byte limit at N = 107,851 and s = 13,905 from dispatch://INFRA-8727/comment/d250a5fa-30ab-4e91-80fc-e0664442f293",
 		},
 	}
 }

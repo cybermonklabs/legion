@@ -180,7 +180,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.Equal(t, 192*time.Hour, got.MaxAge, "age")
 			require.Equal(t, int32(983_040), got.MaxMsgSize, "stored-value bound")
-			require.Equal(t, int64(148_805_517_312), got.MaxBytes, "byte limit")
+			require.Equal(t, int64(151_960_682_496), got.MaxBytes, "byte limit")
 			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
 			require.Zero(t, got.SubjectDeleteMarkerTTL, "subject-delete-marker TTL")
 		}},

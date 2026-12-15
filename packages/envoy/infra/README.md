@@ -5042,7 +5042,7 @@ flag and this section.
 existing stores with their declared settings.
 The table contains `ENVOY_CI_REVISIONS`, its pull durable `dispatch-ci-revisions`, the bucket
 `envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and the bucket `envoy_ci_evidence`.
-The CI evidence bucket keeps one record per key for 192 hours, at three file copies and at most 141,912 MiB a copy, and refuses a value over 960 KiB.
+The CI evidence bucket keeps one record per key for 192 hours, at three file copies and at most 144,921 MiB a copy, and refuses a value over 960 KiB.
 The revisions stream uses interest retention, file storage, three replicas and discard new.
 It has no age limit: its byte limit is a capacity budget, not an expiry.
 Its durable must exist before publication starts, because interest retention keeps no revision

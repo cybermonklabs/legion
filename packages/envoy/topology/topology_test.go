@@ -119,7 +119,7 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndOneDurable(t *testing.T) {
 		{"envoy_ci_evidence history", evidence.History, uint8(1)},
 		{"envoy_ci_evidence age", evidence.TTL, 192 * time.Hour},
 		{"envoy_ci_evidence stored-value bound", evidence.MaxValueSize, int32(983_040)},
-		{"envoy_ci_evidence byte limit", evidence.MaxBytes, int64(148_805_517_312)},
+		{"envoy_ci_evidence byte limit", evidence.MaxBytes, int64(151_960_682_496)},
 		{"envoy_ci_evidence storage", evidence.Storage, nats.FileStorage},
 		{"envoy_ci_evidence replicas", evidence.Replicas, 3},
 		{"envoy_ci_evidence owner", stores[4].Owner, "dispatch://INFRA-8376"},
@@ -252,14 +252,14 @@ func TestTheRevisionsRowNamesEachInputWithItsSource(t *testing.T) {
 }
 
 // The evidence bucket's byte limit is D16's budget, B = ⌈10 × [P(2s + 4,096) + 8,192A + 4,096X +
-// 65,536] ÷ 0.7⌉ bytes rounded up to a whole MiB with P = X = 2N and A = 3N, at the inputs
-// INFRA-8376 posted on dispatch://INFRA-8727.
+// 1,024W + 65,536] ÷ 0.7⌉ bytes rounded up to a whole MiB with P = X = W = 2N and A = 3N, at the
+// inputs INFRA-8376 posted on dispatch://INFRA-8727.
 func TestTheEvidenceLimitIsD16sBudgetAtThePostedInputs(t *testing.T) {
 	t.Parallel()
 	const heads int64 = 107_851
 	budget := func(size int64) int64 {
-		payloads, sent, receipts := 2*heads, 3*heads, 2*heads
-		tenfold := 10 * (payloads*(2*size+4_096) + sent*8_192 + receipts*4_096 + 65_536)
+		payloads, sent, receipts, written := 2*heads, 3*heads, 2*heads, 2*heads
+		tenfold := 10 * (payloads*(2*size+4_096) + sent*8_192 + receipts*4_096 + written*1_024 + 65_536)
 		const denominator = 7 * (1 << 20)
 		return ((tenfold*10 + denominator - 1) / denominator) << 20
 	}
