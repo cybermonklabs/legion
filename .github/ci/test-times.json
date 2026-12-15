@@ -6,7 +6,8 @@
     "pair": ["49384048764", "49384059347", "49384068897"]
   },
   "supplemental_heads": {
-    "49422519350": "9442a79a2f26676e4e068e93942725db4b64e98a"
+    "49422519350": "9442a79a2f26676e4e068e93942725db4b64e98a",
+    "49525277435": "aa397c0b9c1056f06edeef3bd9f5371771f25dab"
   },
   "targets": {
     "//.github/actions/architecture-check:check_test": {
@@ -1241,9 +1242,21 @@
       "uncached_seconds": 45.1,
       "uncached_runs": ["49384068897"]
     },
-    "//packages/dispatch:typecheck": {
-      "uncached_seconds": 282.2,
-      "uncached_runs": ["49384048764"]
+    "//packages/dispatch:typecheck_app": {
+      "uncached_seconds": 56,
+      "uncached_runs": ["49525277435"]
+    },
+    "//packages/dispatch:typecheck_e2e": {
+      "uncached_seconds": 45.7,
+      "uncached_runs": ["49525277435"]
+    },
+    "//packages/dispatch:typecheck_scripts": {
+      "uncached_seconds": 14.1,
+      "uncached_runs": ["49525277435"]
+    },
+    "//packages/dispatch:typecheck_test": {
+      "uncached_seconds": 63.7,
+      "uncached_runs": ["49525277435"]
     },
     "//packages/envoy-client:build": {
       "uncached_seconds": 0.6,
