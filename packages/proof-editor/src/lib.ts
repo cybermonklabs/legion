@@ -115,6 +115,7 @@ import { clipboardPastePlugin } from "./clipboard-paste";
 import type { CodeHighlighter } from "./code-highlighting";
 import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
+import { copySelectionPlugin } from "./copy-selection";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import {
   commentOnSelection,
@@ -916,6 +917,7 @@ async function theConstruction(
     .use(taskFormCommentPlugin)
     .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.scrollerLabels))
     .use(codeHighlightingPlugin(opts.highlightCode))
+    .use(copySelectionPlugin)
     .use(scrollerNamesPlugin(opts.scrollerLabels))
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin

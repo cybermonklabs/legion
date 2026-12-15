@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -183,6 +184,9 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if len(page) > ClaimsPageLimit {
+			t.Errorf("page returned %d claims, above the limit %d", len(page), ClaimsPageLimit)
+		}
 		pages++
 		statements := f.meter.Statements()
 		if len(statements) != 1 {
@@ -191,6 +195,17 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 		pgplan.Require(t, "a page", statements[0], "claims",
 			scans(pgplan.Scan{Index: "claims_project", Key: []string{"project"}, Range: "token", Rows: int64(pgplan.ProjectLegion - len(all))}))
 		for _, measured := range statements[0].Measured {
+			var outer struct {
+				NodeType string  `json:"Node Type"`
+				Rows     float64 `json:"Actual Rows"`
+			}
+			if err := json.Unmarshal(measured.Plan, &outer); err != nil {
+				t.Fatalf("page %d, %s plan: %v", pages, measured.Form, err)
+			}
+			if outer.NodeType != "Limit" || outer.Rows > float64(ClaimsPageLimit+1) {
+				t.Errorf("page %d, %s plan: outer node %q returned %g rows, want a Limit returning at most %d",
+					pages, measured.Form, outer.NodeType, outer.Rows, ClaimsPageLimit+1)
+			}
 			for _, scan := range pgplan.IndexScans(t, measured.Plan, "claims") {
 				if !strings.Contains(scan.IndexCond, "token") {
 					t.Errorf("page %d, %s plan: the scan's condition %q holds no token range", pages, measured.Form, scan.IndexCond)
@@ -364,6 +379,52 @@ func TestRetiredIsTheStateRetired(t *testing.T) {
 	}
 	if wrong := retiredDisagreements(t, st); wrong != 0 {
 		t.Fatalf("after a retry %d claims hold a retired that is not their state's", wrong)
+	}
+}
+
+// The claims of the named issues are those issues' claims alone, in token order, whatever their
+// state, and no claim of another issue or another project; the read of no issue sends no
+// statement, and the transaction form answers what the standalone read answers.
+func TestTheClaimsOfNamedIssuesAreThoseIssuesClaims(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newPlanFixture(t, pgplan.ClaimsFixture, planSeed)
+	want := projectTokens(t, f.st, "legion", "token")
+	want = slices.DeleteFunc(want, func(token claim.Token) bool {
+		return !strings.HasPrefix(string(token), "legion-legion-legion-7-") &&
+			!strings.HasPrefix(string(token), "legion-legion-legion-44-")
+	})
+	if len(want) != 7 {
+		t.Fatalf("the fixture holds %d claims of LEGION-7 and LEGION-44, want 7", len(want))
+	}
+	claims, err := f.st.IssuesClaims(ctx, "legion", []string{planIssue, "LEGION-44"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tokensOf(claims); !slices.Equal(got, want) {
+		t.Errorf("IssuesClaims answered %v, want the two issues' claims in token order %v", got, want)
+	}
+	if err := f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		inTx, err := f.st.IssuesClaimsTx(ctx, tx, "legion", []string{planIssue, "LEGION-44"})
+		if err != nil {
+			return err
+		}
+		if got := tokensOf(inTx); !slices.Equal(got, want) {
+			t.Errorf("IssuesClaimsTx answered %v, want %v", got, want)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if other, err := f.st.IssuesClaims(ctx, "other", []string{planIssue, "LEGION-44"}); err != nil || len(other) != 0 {
+		t.Errorf("IssuesClaims of project other answered %d claims, %v; want none", len(other), err)
+	}
+	f.meter.Reset()
+	if none, err := f.st.IssuesClaims(ctx, "legion", nil); err != nil || len(none) != 0 {
+		t.Errorf("IssuesClaims of no issue answered %d claims, %v; want none", len(none), err)
+	}
+	if statements := f.meter.Statements(); len(statements) != 0 {
+		t.Errorf("IssuesClaims of no issue sent %d statements, want none", len(statements))
 	}
 }
 
