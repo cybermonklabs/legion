@@ -144,7 +144,8 @@ func ciRunOfCopy(check delivery.CopiedCheck) ciRun {
 // and counts nothing. A present-time read-only read derives and serves GitHub's answer with the
 // same GitHub calls as its writer, but sends no statement to ci_heads, ci_head_checks,
 // ci_head_statuses or ci_parity_mismatches. It logs no mismatch, enrolls no head and stores none
-// of its request-local answers. ciParityState.off also leaves out the comparison, for tests.
+// of its request-local answers. ciParityState.off also leaves out the comparison: of the merge
+// bot's gate reads, and for tests.
 // A read at a cut derives no CI answer, compares nothing and writes no parity or enrollment row.
 type ciParity struct {
 	issueKey string
@@ -331,7 +332,8 @@ type ciParityState struct {
 	// line while it is nil, as production's is. Only a test sets it, before its first read.
 	logs *slog.Logger
 	// off leaves the comparison out of every results read: no read of the copy, no count and no
-	// record. Only a test sets it, to read what a results read does without the comparison.
+	// record. The merge bot's gate reader sets it (NewGateReader), and a test sets it to read what a
+	// results read does without the comparison.
 	off bool
 }
 

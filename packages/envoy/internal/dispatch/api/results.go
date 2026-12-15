@@ -795,12 +795,13 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // asks which kind of nothing a check that compared with nothing met (comparisonReader.repositoryOf).
 // An issue with no Verification document answers no check and a nil reader. trees is the
 // request's own reader of the checks' trees, nil for a caller that asked for none (checkBlocksIn);
-// the caller resolves it. Each CI answer it derives from GitHub it also compares with Dispatch's
-// copy of intake's CI evidence, and records what differs without waiting for the record
-// (deriveCIResults, results_ci_parity.go); it serves the answer from GitHub, so both routes compare
-// and neither answers from the copy. At a cut it reads the checks of the Verification document's
-// version then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and compares
-// nothing, and answers a nil reader (results_as_of.go).
+// the caller resolves it. Each CI answer a writer-authorized read derives from GitHub it also
+// compares with Dispatch's copy of intake's CI evidence, and records what differs without waiting
+// for the record (deriveCIResults, results_ci_parity.go); a read-only read and the merge bot's
+// gate read compare nothing. Every read serves the answer from GitHub, never from the copy. At a
+// cut it reads the checks of the Verification document's version then (checkBlocksAtTheCut),
+// reads nothing from GitHub, derives nothing and compares nothing, and answers a nil reader
+// (results_as_of.go).
 func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {

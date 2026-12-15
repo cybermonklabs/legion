@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -78,6 +79,61 @@ func TestAHeadTheCopyLacksIsEnrolledByTheRead(t *testing.T) {
 				"head_absent": {"", "91 completed success"},
 			})
 		})
+	}
+}
+
+// TestTheMergeBotsGateReadComparesNothing: the merge bot's read of an issue's checks at a pull
+// request's head (GateReader.ResultsAt) reads an issue whose check CI proves has a run at one open
+// head that the copy holds differing from GitHub's, and a run at another open head that the copy
+// lacks. It sends no statement to the four CI-copy tables, counts no outcome and leaves those
+// tables as it found them. Control: a writer's read of the same issue on the results route counts
+// the mismatch and the head the copy lacks, and records them.
+func TestTheMergeBotsGateReadComparesNothing(t *testing.T) {
+	t.Parallel()
+	trips := &roundTrips{}
+	raw := storetest.Open(t)
+	rig := newCIParityRigWith(t, func(options *testServerOptions) {
+		options.store = &store.Store{Pool: storetest.Traced(t, raw.Pool, trips, nil)}
+		options.identity = headerIdentity(raw)
+	})
+	issue := rig.issue(t, "A gate read of a difference and a head the copy lacks")
+	const differs, absent = "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7", "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8"
+	rig.open(t, issue, 41, differs)
+	rig.open(t, issue, 42, absent)
+	rig.lists(differs, completedRun(411, ciParityRunName, "success"))
+	rig.lists(absent, completedRun(421, ciParityRunName, "success"))
+	rig.revise(t, ciParityRevision(differs, 1, ciCopiedRun(411, "failure")))
+	gate := NewGateReader(rig.served.deps, nil)
+	before, counted := rig.copyRows(t), rig.outcomes(t)
+	trips.takeBatched()
+	if _, err := gate.ResultsAt(context.WithValue(t.Context(), countedRead{}, true), issue, differs, ciParityRepo, "", 41); err != nil {
+		t.Fatalf("the gate's read of %s at %s: %v", issue, differs, err)
+	}
+	waited := make(chan struct{})
+	go func() {
+		gate.s.detached.Wait()
+		close(waited)
+	}()
+	testwait.Receive(t, "the gate reader's background work", waited)
+	statements, batched := trips.takeBatched()
+	ciStatement := statementOf(`\b(ci_heads|ci_head_checks|ci_head_statuses|ci_parity_mismatches)\b`)
+	for _, statement := range slices.Concat(statements, batched) {
+		if ciStatement.MatchString(statement) {
+			t.Errorf("the gate's read sent %q, want no statement to a CI-copy table", statement)
+		}
+	}
+	if after := rig.copyRows(t); after != before {
+		t.Errorf("the gate's read changed CI-copy tables:\nbefore %v\nafter %v", before, after)
+	}
+	if after := rig.outcomes(t); !maps.Equal(after, counted) {
+		t.Errorf("the gate's read moved the parity counter from %v to %v, want no outcome", counted, after)
+	}
+
+	if writer := rig.read(t, issue); !maps.Equal(writer, map[string]int64{"mismatch": 1, "head_absent": 1}) {
+		t.Fatalf("control: the writer's read counted %v, want one mismatch and one head_absent", writer)
+	}
+	if after := rig.copyRows(t); after == before {
+		t.Fatalf("control: the writer's read left the CI-copy tables as they were, want the mismatch recorded and the absent head enrolled")
 	}
 }
 
