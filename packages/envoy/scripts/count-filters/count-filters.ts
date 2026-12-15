@@ -510,6 +510,35 @@ async function readsOf(person: Person) {
   };
 }
 
+// The Inbox and the replies read are held until a project is private (sightUntilPrivate):
+// nothing holds their rows to the projects their caller sees yet, so while X is private they
+// answer every person 403 RESTRICTED_MEMBER, X's owner included. That hold is checked here, and
+// the reads below are made with X public again, until those reads hold their rows to the caller.
+for (const person of people) {
+  for (const path of [
+    routeUrl("/api/v1/inbox", {}),
+    routeUrl("/api/v1/me/replies", {}, { kind: threadKinds }),
+  ]) {
+    const held = await read(person, path);
+    if (held.status !== 403 || !held.text.includes('"code":"RESTRICTED_MEMBER"')) {
+      fail(
+        "0",
+        `${person.letter}'s read while X is private`,
+        `${held.request} answered ${held.status} ${held.text}`
+      );
+    }
+  }
+}
+pass("0", "while X is private, P's and Q's Inbox and replies reads answer 403 RESTRICTED_MEMBER");
+await seed("make X public again", async () => {
+  const sql = new SQL(databaseUrl);
+  try {
+    await sql`update projects set visibility = 'public' where key = ${projects.X}`;
+  } finally {
+    await sql.close();
+  }
+});
+
 const reads = { P: await readsOf(P), Q: await readsOf(Q) };
 const qIssuesOfX = await read(Q, routeUrl("/api/v2/projects/{key}/issues", { key: projects.X }));
 
@@ -517,7 +546,7 @@ const qIssuesOfX = await read(Q, routeUrl("/api/v2/projects/{key}/issues", { key
 {
   const inbox = reads.Q.inbox;
   const request = `GET ${server}/api/v1/inbox, signed in as Q through the dev sign-in`;
-  const access = `X (${projects.X}) is private, P owns it and is on its access list, and Q is neither`;
+  const access = `X (${projects.X}) is public again, P owns it and is on its access list, and Q is neither`;
   let rows: InboxRow[] | undefined;
   try {
     rows = inbox.status === 200 ? (JSON.parse(inbox.text) as InboxRow[]) : undefined;
