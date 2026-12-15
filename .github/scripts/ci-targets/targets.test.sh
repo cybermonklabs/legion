@@ -1376,6 +1376,20 @@ class HostGo(unittest.TestCase):
         self.assertEqual(len(restoring), 1, legs)
         self.assertIn("//hostgo:h_test", restoring[0])
         self.assertEqual(len(restoring[0]), 2, restoring)
+        self.assertTrue(legs[0][0], f"leg 1 holds no host-go test: {legs}")
+
+    def test_a_class_packed_together_puts_its_host_go_legs_first(self):
+        # Other tests of 1,000, 900 and 800 s and a tagged one of 100 s take three legs together,
+        # the longest 1,000 s. Split, the other three would share two legs, the longest 1,700 s,
+        # beyond 1,000 s plus the 103 s of Go setup a leg saves, so the class packs together.
+        # Longest-first packing puts the tagged test beside the 800 s one on the third leg; the
+        # legs that hold a host-go test go first, so leg 1, whose graph checks run `go list`,
+        # restores the Go caches.
+        rows = {"//plain:a_test": 1000, "//plain:b_test": 900, "//plain:c_test": 800, "//hostgo:h_test": 100}
+        legs = self.selection_of(rows, {"//hostgo:h_test"})
+        self.assertEqual([host for host, _, _ in legs], [True, False, False])
+        self.assertEqual(legs[0][1], ["//hostgo:h_test", "//plain:c_test"])
+        self.assertEqual([seconds for _, _, seconds in legs], [900, 1000, 900])
 
     def test_a_class_with_no_tagged_test_has_no_host_go_leg_and_the_tag_alone_places(self):
         # The control: the same tests untagged take legs that restore nothing; one tagged test takes

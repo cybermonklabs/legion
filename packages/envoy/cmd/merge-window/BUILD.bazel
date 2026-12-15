@@ -26,7 +26,10 @@ go_test(
         "//:go_work",  # keep
     ],
     embed = [":merge-window_lib"],
+    # Its tests build merge-window with the host go in the checkout (cmdtest.Build, with no
+    # ENVOY_TEST_BINARIES), with the runner's module cache.
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],  # keep
