@@ -74,7 +74,7 @@ on:
         type: choice
         options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
         default: default
-      # The merge bot's two inputs (seven inputs in all, of GitHub's 25). merge-bot-staging true,
+      # The merge bot's two inputs (eight inputs in all, of GitHub's 25). merge-bot-staging true,
       # with migration-base and the intent and no job, on a refs/heads/automation/merge-bot/ or
       # refs/heads/gh-readonly-queue/main/ ref, is the bot's merge group: the group route, tested
       # once (ci-route.sh). The description's text is the one cmd/dispatch's merge bot runtime proof
