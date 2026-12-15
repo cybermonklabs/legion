@@ -1124,7 +1124,7 @@ func TestAZeroTaskIDIsRefused(t *testing.T) {
 				return err
 			}},
 			{"MarkSignedOff", func(tx pgx.Tx) error {
-				return store.MarkSignedOff(t.Context(), tx, TaskID{}, place)
+				return store.MarkSignedOff(t.Context(), tx, TaskID{}, place, time.Time{})
 			}},
 			{"TakeSignOff", func(tx pgx.Tx) error {
 				_, err := store.TakeSignOff(t.Context(), tx, TaskID{}, place)
