@@ -32,8 +32,7 @@ sh -c 'printf "Authorization: Bearer %s" "$LEGION_SLACK_BOT_TOKEN" | curl -sS -H
 ```
 
 In a pod, `gh` refuses `GH_TOKEN`, so call GitHub with `curl` that way, under a GitHub profile such as `GITHUB_READ`.
-Your deployment's instructions can name stores that already hold GitHub Actions runs and jobs; a read of such a store spends none of a GitHub profile's calls, which every session of the installation shares.
-Read the store before you read many runs or jobs through a profile such as `GITHUB_READ`.
+Your deployment's instructions can name stores that hold GitHub Actions runs and jobs, and for each the program that reads it, what the store lacks and how many calls a read spends of the GitHub budget of an App's installation, which every session using that installation shares; a read of such a store covers only the days the store holds.
 
 Read the body, not the exit status alone: Slack and many HTTP APIs answer `200` with `"ok": false`.
 Send the body to `jq` straight from `curl` or through `printf '%s'`, never through `echo`, which can turn a `\n` inside a JSON string into a control character.
@@ -81,7 +80,7 @@ Read `skill://agent-secrets/references/exit-status.md` when a run exits with a s
 
 ## Where a name comes from
 
-The broker tells a session no names, but where your cloud credential can read the store, the client's `secret list` lists its secrets (`agent-secrets --help`).
+The broker tells a session no names, but where your cloud credential can read the secret store, the client's `secret list` lists its secrets (`agent-secrets --help`).
 Other names, such as a GitHub profile with a `source`, come from your instructions, your role prompt, a skill or the issue you work on.
 Request a secret only to use it for the work in front of you: every request is recorded against your session with its reason, and can reach a person.
 
