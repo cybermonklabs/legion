@@ -583,7 +583,10 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 	cursorAt := time.Now().UTC().Truncate(time.Second).Add(-6 * time.Hour)
 
 	gh := r4PreparedNewCauseGitHub(t, modes[0])
-	// collectRole answers, for the delivery reconcile, the modes whose pass stored its last_error.
+	// collectRole answers, for the delivery reconcile, the modes whose pass stored its last_error;
+	// for the head it records too each such pass's diagnostic, which the pass's window is held to
+	// where B's database refused the write (r4PreparedNewlyStoredDiagnostic).
+	diagnostics := map[r4PreparedCauseBodyMode]r4PreparedStoredDiagnostic{}
 	var collectRole func(role r4PreparedRole, obs *r4Observation, runModes []r4PreparedCauseBodyMode) map[r4PreparedCauseBodyMode]bool
 	collectRole = func(role r4PreparedRole, obs *r4Observation, runModes []r4PreparedCauseBodyMode) map[r4PreparedCauseBodyMode]bool {
 		if family == githubreads.CIReconcile && len(runModes) > 1 {
@@ -630,8 +633,17 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 			prevAt = at
 			r4PreparedAwaitCauseLine(t, stack, family, mode)
 			r4ObserveWindow(obs, prefix+"pass", window.end(t))
-			if stored := r4PreparedCauseLastError(t, stack, family); stored != nil && (prior == nil || *stored != *prior) {
+			stored := r4PreparedCauseLastError(t, stack, family)
+			if stored != nil && (prior == nil || *stored != *prior) {
 				written[mode] = true
+			}
+			if stored != nil && role.Name == roles.Head.Name {
+				_, failed := r4PreparedReconcileFailures(t, stack.Process)
+				var previous any
+				if prior != nil {
+					previous = *prior
+				}
+				diagnostics[mode] = r4PreparedStoredDiagnostic{Raw: failed, Stored: *stored, Previous: previous}
 			}
 			if dbCause != healthCause {
 				t.Errorf("%s %s (%s): /healthz cause differs from github_read_attempts.cause", role.Name, family, mode)
@@ -711,6 +723,13 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 	}
 	bToH := r4ComparisonConfig{Permitted: permitted, TablePermissions: copied}
 	r4AddEffectCopies(t, &bToH, *left, *hObs, sources, r4EventPayloadError)
+	passes := map[string]r4PreparedStoredDiagnostic{}
+	for mode, d := range diagnostics {
+		stream := string(mode) + "|rejected-write"
+		d.LeftRejected, d.RightRejected = len(left.Logs[stream]) > 0, len(hObs.Logs[stream]) > 0
+		passes["window:"+string(mode)+"|pass"] = d
+	}
+	head := r4PreparedWithoutNewlyStoredDiagnostics(t, left, hObs, passes)
 	var wToB r4ComparisonConfig
 	if bObs == nil {
 		// Production mode runs no B: the head is compared with W, as H's contract expects W's
@@ -718,11 +737,11 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 		if wObs != nil {
 			wObs = r4PreparedCauseRejectedView(t, wObs, hObs, hWritten, modes)
 		}
-		r4PreparedCompare(t, fmt.Sprintf("cause/%s/%s", family, branch), wObs, nil, nil, hObs, wToB, bToH)
+		r4PreparedCompare(t, fmt.Sprintf("cause/%s/%s", family, branch), wObs, nil, nil, head, wToB, bToH)
 		return
 	}
 	baseline := r4PreparedCauseRejectedView(t, bObs, hObs, hWritten, modes)
-	r4PreparedCompare(t, fmt.Sprintf("cause/%s/%s", family, branch), wObs, bObs, baseline, hObs, wToB, bToH)
+	r4PreparedCompare(t, fmt.Sprintf("cause/%s/%s", family, branch), wObs, bObs, baseline, head, wToB, bToH)
 }
 
 // r4PreparedCauseRejectedView is B's observation as H's contract expects it where the database
