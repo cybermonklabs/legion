@@ -3568,9 +3568,9 @@ func waitForTakeOver(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContex
 //
 // What two real processes show here, and one cannot, is the fan-out: one pull request merged
 // after the link is restored is handled exactly once by the two processes' intakes. A second
-// bound subscriber is handed that same envelope and handles it again, which no delivery line
-// reports and which ConsumerInfo.PushBound -- one bool for one subscriber and for two -- cannot
-// say either.
+// bound subscriber is handed that same envelope and handles it again, which no bind line reports
+// and which ConsumerInfo.PushBound -- one bool for one subscriber and for two -- cannot say
+// either.
 //
 // The fake answers the pull request's fetch GitHub's 404, so each handling of the envelope logs
 // one WARN ("process event", naming the envelope's subject) and acknowledges the message
@@ -3735,11 +3735,15 @@ const deliveryEnvelopeHandledWithin = 30 * time.Second
 // deliverySecondHandlingWindow is how long the handling count is watched after it has reached
 // one. A second bound subscriber is handed the envelope at the same moment as the first, so its
 // handling is milliseconds behind; a second of stillness is the margin, not the expectation. No
-// redelivery lands in that second: each handling acknowledges the message, and one left
-// unacknowledged waits out the durable's ack wait before NATS hands it out again
-// (delivery.intakeTuning.ackWait: intakeMaxAckPending x intakeMessageTimeout + intakeAckLanding,
-// five minutes), so the exact count over the second counts first handlings alone
-// (docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md).
+// redelivery lands in that second: a handling takes about 51 ms here (the envelope reaches the
+// intake and its fetch is answered on loopback, as the proof runs of this row measured), so it
+// acknowledges the message well inside the second, and a message left unacknowledged waits out the
+// durable's ack wait before NATS hands it out again (delivery.intakeTuning.ackWait:
+// intakeMaxAckPending x intakeMessageTimeout + intakeAckLanding, five minutes). The one faster
+// path is an acknowledgement whose publish fails, which the intake hands back with a NAK that the
+// server redelivers at once; that needs the process's NATS connection to fail inside this second,
+// and the row's cut is over by then. So the exact count over the second counts first handlings
+// alone (docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md).
 const deliverySecondHandlingWindow = time.Second
 
 // intakeHandlings is how many times the two processes' intakes have handled an envelope on subject
