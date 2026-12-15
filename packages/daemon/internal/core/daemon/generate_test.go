@@ -32,11 +32,12 @@ var (
 )
 
 // sequence is the limits and the events that seed draws, each from the table the events before it
-// made from start.
+// made from start. The events of start obligations come from a stream of their own, so the draws of
+// the others stay as they were.
 func sequence(seed uint64, start daemon.Table) (daemon.Limits, []daemon.TableEvent) {
 	r := rand.New(rand.NewPCG(seed, seed^0x6532))
 	l := genLimits(r)
-	return l, genEvents(r, l, start, sequenceLength)
+	return l, genEvents(r, rand.New(rand.NewPCG(seed, seed^0x6533)), l, start, sequenceLength)
 }
 
 // genLimits draws the composed step's limits: the defaults, or small values (zero and odd ones, so
@@ -64,8 +65,9 @@ func genLimits(r *rand.Rand) daemon.Limits {
 // of ones never opened, by withdrawing events and others; point events of each point before, at and
 // after it; owner checks before and after a work point and of identities with no entry; and events
 // the table does not take, the words of a carried notice and of a restart among them (some after
-// downtime past many points). Runner time never goes back.
-func genEvents(r *rand.Rand, l daemon.Limits, start daemon.Table, n int) []daemon.TableEvent {
+// downtime past many points). After some of them it draws on held an event of a start obligation
+// (genStartEvent). Runner time never goes back.
+func genEvents(r, held *rand.Rand, l daemon.Limits, start daemon.Table, n int) []daemon.TableEvent {
 	t := start
 	at := core.Time(1_700_000_000_000 + r.Int64N(1_000_000))
 	evs := make([]daemon.TableEvent, 0, n)
@@ -73,8 +75,49 @@ func genEvents(r *rand.Rand, l daemon.Limits, start daemon.Table, n int) []daemo
 		e := genEvent(r, t, &at)
 		evs = append(evs, e)
 		t, _ = daemon.StepTable(l, t, e)
+		if e, ok := genStartEvent(held, t, &at); ok {
+			evs = append(evs, e)
+			t, _ = daemon.StepTable(l, t, e)
+		}
 	}
 	return evs
+}
+
+// genStartBys are the withdrawals the workflow core moots a busy agent's held start by.
+var genStartBys = []core.Withdrawal{core.EntrySuperseded, core.TaskStopped, core.TaskWithdrawn, core.NoLongerWanted,
+	core.RunEnd, core.Backlog, core.ProjectPause}
+
+// genStartEvent draws, after one in twelve events, an event of the kind the workflow core opens for a
+// busy agent's held start, as that core sends it: a fresh open under the start bound, or, of a start
+// entry t holds, its close as started or its withdrawal.
+func genStartEvent(r *rand.Rand, t daemon.Table, at *core.Time) (daemon.TableEvent, bool) {
+	if r.IntN(12) != 0 {
+		return daemon.TableEvent{}, false
+	}
+	*at += core.Time(r.Int64N(2_000))
+	var held []daemon.ID
+	for _, e := range t.Entries {
+		if e.ID.Kind == "start" {
+			held = append(held, e.ID)
+		}
+	}
+	if len(held) == 0 || r.IntN(3) == 0 {
+		id := daemon.ID{Kind: "start", Subject: pick(r, genSubjects), Episode: 1}
+		for _, h := range t.Highest {
+			if h.Kind == id.Kind && h.Subject == id.Subject {
+				id.Episode = h.Episode + 1
+			}
+		}
+		return daemon.OpenEvent(*at, core.Open{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode,
+			Owner: pick(r, genOwners[:2]), WorkLimit: core.StartBound}), true
+	}
+	id := pick(r, held)
+	if r.IntN(2) == 0 {
+		return daemon.CloseEvent(*at, core.Close{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode,
+			Outcome: core.Started}), true
+	}
+	return daemon.MootEvent(*at, core.Moot{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode,
+		By: pick(r, genStartBys)}), true
 }
 
 func genEvent(r *rand.Rand, t daemon.Table, at *core.Time) daemon.TableEvent {
