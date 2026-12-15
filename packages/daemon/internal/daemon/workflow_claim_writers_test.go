@@ -21,7 +21,7 @@ func TestAKeyedAgentsLookTaskEndsOnItsClaimWhenItsIssueRunsAgain(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
 	r := newLookEndsRig(t, base)
-	r.seedChildCheck(base.Add(-time.Hour))
+	r.seedChildCheckOf(base.Add(-time.Hour), 0)
 	child := *readIssue(t, r.pool, lookEndsChild)
 	child.Phase = phase.Testing
 	putOutboxIssue(t, r.pool, r.records, child)
@@ -29,6 +29,7 @@ func TestAKeyedAgentsLookTaskEndsOnItsClaimWhenItsIssueRunsAgain(t *testing.T) {
 	putOutboxIssue(t, r.pool, r.records, child)
 	worker := mustClaimToken(t, lookEndsChild, claim.RoleImplementer)
 	seedStepWorker(t, r.pool, lookEndsChild, claim.RoleTester, worker)
+	confirmOutboxNeverMerged(t, r.pool, lookEndsChild)
 
 	r.apply("child-runs-again", intake.DispatchIssue{Key: lookEndsChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "todo", Title: "child", Parent: lookEndsRoot, Rank: "V"})
