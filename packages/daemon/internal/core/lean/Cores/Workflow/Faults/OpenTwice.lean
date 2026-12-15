@@ -28,9 +28,9 @@ def waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since 
     kind := EffectAwaitAgent, owe := owed,
     agentWait := { generation := st.s.generation, since, agent := identity.planned, claimAgent := identity.claim } }
   st := st'
-  let opened : Open :=
-    { kind := "start", subject := startSubject st.s.issue t.id t.«at» step.role, episode := held,
-      owner := st.s.owner, workLimit := Core.StartBound, «until» := 0 }
+  let opened := { (default : Effect).open with
+    kind := "start", subject := startSubject st.s.issue t.id t.«at» step.role, episode := held,
+    owner := st.s.owner, workLimit := Core.StartBound, «until» := 0 }
   st := (emit st { (default : Effect) with kind := EffectOpen, «open» := opened }).2
   st := (emit st { (default : Effect) with kind := EffectOpen, «open» := opened }).2
   let waiter : AgentWaiter :=

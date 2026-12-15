@@ -62,6 +62,9 @@ macro "not_run_end_moot" : tactic => `(tactic| first
 macro "not_run_end_step" : tactic => `(tactic| first
   | exact Or.inl (by (try dsimp only); decide)
   | exact Or.inr (by (try dsimp only); decide)
+  | exact Or.inr (by (try dsimp only); split <;> first | decide | assumption)
+  | exact Or.inr (by (try dsimp only); show ResultPassed ≠ ResultStopped; decide)
+  | exact Or.inr (by (try dsimp only); apply endingOf_not_stopped)
   | exact Or.inr (by (try dsimp only); assumption))
 
 /-- Closes `¬ RunEndEffect f` for an effect the copy builds, whose kind is a literal: no step moot by run end, and
@@ -375,6 +378,9 @@ elab "adds_step" : tactic => withMainContext do
       else if c == ``Workflow.Stepping.mk then `(tactic| refine AddsOwes.mk ?_ rfl rfl)
       else if c == ``Workflow.owe then `(tactic| refine AddsOwes.owe rfl rfl ?_)
       else if c == ``Workflow.mootOwed then `(tactic| refine AddsOwes.mootOwed (by decide) ?_)
+      else if c == ``Workflow.moveOn then
+        `(tactic| refine AddsOwes.moveOn
+          (by first | decide | (dsimp only; decide) | apply endingOf_not_stopped | assumption) ?_)
       else do
         let lemma := mkIdent (Name.str `Workflow.AddsOwes c.componentsRev.head!.toString)
         `(tactic| apply $lemma)
@@ -468,12 +474,24 @@ theorem AddsOwes.passAttested {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : A
   ok_unfold [Workflow.passAttested]
   repeat' adds_step
 
-theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : AddsOwes a (rejoinAttester x ti) := by
+theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
+    AddsOwes a (rejoinAttester x ti) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' adds_step
 
-theorem AddsOwes.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : AddsOwes a x) :
-    AddsOwes a (moveOn x ti c n w) := by
+/-- No step record a step ends with is `stopped` (`NoStop`): `endingOf` ends a step passed, failed or unset. -/
+theorem endingOf_not_stopped (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) :
+    (endingOf s t stands row entry).2.result ≠ ResultStopped := by
+  unfold endingOf
+  dsimp only [Id.run, Id.run_pure, Id.run_bind, pure, bind]
+  repeat' split
+  all_goals (intro hc; exact absurd hc (by simp only [ResultStopped, ResultPassed, ResultFailed]; decide))
+
+theorem AddsOwes.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (hw : w.result ≠ ResultStopped) (h : AddsOwes a x) : AddsOwes a (moveOn x ti c n w) := by
+  have hw' : ({ w with result := ResultPassed } : StepRecord).result ≠ ResultStopped := by
+    show ResultPassed ≠ ResultStopped
+    decide
   ok_unfold [Workflow.moveOn]
   repeat' adds_step
 

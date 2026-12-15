@@ -1,338 +1,61 @@
 import Cores.Workflow.C5
 
 /-!
-# MootAnyBy: a defect withdraws its task's owed tasks as superseded entries
+# MootAnyBy: a moot by a word whose cause the step does not emit
 
-`returnWork` here is the copy's `returnWork` with one change: where a failed step has no step to
-return to, its defect is recorded (`NoStop`: no task stops) and the owed tasks of the task are mooted
-by `Core.EntrySuperseded` beside it, though no step of that task is entered again. `settleRound`,
-`report` and `step` are the copy's, calling it. `refutes` shows that `MootOnlyAtWithdrawal` does not
-hold of this `step`: no matching owe, join or take-merge is emitted, and the pull request is open.
+`step` here is the copy's `step` with one change: where an `AwaitAgent` hands over a start the state
+already holds, so the copy changes nothing (`doc.go`, "AwaitAgent at time t"), this step withdraws
+the state's owed tasks as entry superseded. `refutes` shows that `MootOnlyAtWithdrawal` does not hold
+of it: the moot names an owed task, but the step emits no owe of that task's place and role, no join
+of it, no take-merge and no merge into the issue base, and the event's `agentStart` enters no task.
+
+Until `NoStop` (LEGION 81211bb4, the copy at `57f5eba3`) this fault was planted on the stop path: a
+failed step with no step to return to stopped its task and mooted its owed tasks as entry superseded
+rather than as task stopped. No step stops a task now, and `Core.TaskStopped` is no cause of any
+moot, so the fault moved to a path that changes nothing at all, where no cause can be read into it.
 -/
 
 namespace Workflow.Faults.MootAnyBy
 
-def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) (round : Bool) : Bool × Stepping := Id.run do
-  let mut st := st
-  let t := st.s.tasks.getD ti default
-  if !st.s.attests || implements t || (attestedInputs st.s t t.«at»).length == 0 then
-    return (false, st)
-  let role := (stepAt t t.«at»).1.role
-  let row := rowAt st.s.rows t.id t.«at» role
-  let (entry, _) := entryRun st.s.runs t.id t.«at» role
-  let failed := failedInputs st.s t t.«at» entry.entry
-  if failed.length == 0 then
-    return (true, st)
-  st := waitAttestation st ti
-  for id in failed do
-    let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
-    st := tellInputHead st id a.sourceHead "failed" a.readHead
-  for id in failed do
-    let (ii, _) := taskIndex st.s.tasks id
-    let mut input := st.s.tasks.getD ii default
-    let place := lastImplementation input
-    if input.state != TaskPassed || place == 0 then
-      continue
-    let why : FailedInput := { task := t.id, place := t.«at», input := id, head := input.passedHead,
-                               reviewHead := row.decision.head, reviewBody := row.decision.body }
-    let «from» := input.«at»
-    input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
-    let mut tells : List Effect := []
-    if round then
-      let (counted, told) := countRound st.s input (ownPull input) «from»
-      input := counted
-      tells := told
-    st := { st with s.tasks := putTask st.s.tasks ii input }
-    let owed := st.effects.length
-    st := enter st input true carried "" default
-    st := { st with effects := oweFailedFrom st.effects owed id why }
-    for e in tells do
-      st := (emit st e).2
-  return (true, st)
+open C5Witness
 
-def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String) (round : Bool)
-    (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
-  let (why, isDefect) := defectOf st.s (st.s.tasks.getD ti default) returnTo
-  if isDefect then
-    let t := st.s.tasks.getD ti default
-    -- The planted change: the task's owed tasks are mooted as superseded entries beside the defect,
-    -- though no step of that task is entered again.
-    let st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
-    let st := (emit st { (default : Effect) with
-      kind := EffectRecordDefect, defect := { task := t.id, place := t.«at», why } }).2
-    return moveOn st ti carried ended { worked with result := ResultFailed }
-  let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
-  let (returned, st) := returnAttested st ti carried round
-  if returned then
-    if !waited then
-      return (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultFailed } }).2
-    return st
-  let mut st := st
-  let t := st.s.tasks.getD ti default
-  let (target, again) := returnPlace t returnTo
-  if target == 0 then
-    return st
-  let mut t := { t with wait := "" }
-  let worked := { worked with result := ResultFailed, returnedTo := target }
-  let «from» := t.«at»
-  t := { t with «at» := target, pass := t.pass + 1 }
-  let mut tells : List Effect := []
-  if round || again then
-    let (counted, told) := countRound st.s t st.s.pullRequest «from»
-    t := counted
-    tells := told
-  st := { st with s.tasks := putTask st.s.tasks ti t }
-  st := enter st t true carried reason ended
-  for e in tells do
-    st := (emit st e).2
-  st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
-  return st
-
-def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» : Core.Time) (carried : Handoff)
-    (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
-  let mut st := st
-  let t := st.s.tasks.getD ti default
-  let r := reviewRound st.s t row «at»
-  if r.outcome == .roundRejected then
-    let (returns, st') := rejectedAttestation st t row
-    st := st'
-    if !returns then
-      return st
-    return returnWork st ti 0 carried r.body true ended worked
-  else if r.outcome == .roundApproved then
-    let (approves, st') := approveAttestation st t row
-    st := st'
-    if !approves then
-      return st
-    return moveOn st ti carried ended worked
-  else if r.outcome == .roundStuck then
-    if r.cause == .stuckMergeState then
-      return tellStuckMergeState st t row r
-    let mut stuck := st.s.pullRequest
-    let mut has := st.s.pullRequest.state != ""
-    if r.other > 0 then
-      stuck := st.s.linked.getD (r.other - 1) default
-      has := true
-    if r.cause == .stuckUndecided && has then
-      if row.decision.deferred != default then
-        if deferredFor row stuck then
-          return st
-        st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
-      if reviewedConflictingHead row stuck && owedMergeForward st.s stuck Reviewing then
-        return st
-    if r.stuckAs before then
-      return st
-    let mut topic := ""
-    let reviewer := reviewerClaim st.s t
-    if reviewer != "" && isIssueKey st.s.issue then
-      topic := roleTopicPrefix ++ reviewer
-    st := (emit st { (default : Effect) with
-      kind := EffectNotice
-      notice := { (default : Notice) with
-        to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := byCompletion,
-        why := r.reason, topic } }).2
-  return st
-
-def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
-  let mut st : Stepping := { s, effects := [], «at» }
-  if r.returnTo < 0 then
-    return refuse st 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo)
-  let (a, ok) := appliedOf s.applied r.key
-  if ok then
-    if a.report == r.body then
-      return (s, [])
-    return refuse st 409 "HANDOFF_RETRY_CHANGED" (retryChangedWords s.issue)
-  if r.write == WriteKeyReused then
-    return refuse st 409 "HANDOFF_RETRY_CHANGED" (retryChangedWords s.issue)
-  else if r.write == WriteFailed then
-    return refuse st 502 "DISPATCH_WRITE_FAILED" (writeFailedWords s.issue)
-  if r.serving == 0 then
-    let (ti, found) := taskIndex s.tasks r.task
-    if found then
-      return servesNoRun st (s.tasks.getD ti default) r
-  else if r.serving != s.generation || r.generation != s.generation then
-    let mut reported := r.serving
-    if reported == s.generation then
-      reported := r.generation
-    return refuseSpent st r "HANDOFF_STALE_GENERATION" (staleGenerationWords s.issue s.generation reported)
-  if r.role == Architect then
-    return refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue)
-  let (ti, found) := taskIndex s.tasks (scopeTask s r)
-  if !found then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (noStepOfPlanWords r.role s.issue)
-  let t := s.tasks.getD ti default
-  if t.state == TaskPassed then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue)
-  let stands := standing t
-  let place := rolePlace t r.role
-  let mut row := rowAt s.rows t.id place r.role
-  let (entry, ran) := entryRun s.runs t.id place r.role
-  let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
-  if place == 0 && ran then
-    row := rowAt s.rows entry.task entry.place r.role
-  let mut worker := entry.claim
-  let (_, ok) := stepAt t place
-  if ok && !ran then
-    worker := claimOf s t place
-  if t.id != "" && worker != "" && r.claim != "" && r.claim != worker then
-    return refuse st 409 "HANDOFF_NOT_THE_STEPS_WORKER" (notTheStepsWorkerWords r.claim r.role s.issue worker)
-  if r.entry != 0 && entry.entry != 0 && r.entry != entry.entry then
-    if !runsAt s.tasks stands r.role then
-      return refuse st 409 "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
-    else if r.entry > entry.entry then
-      return refuse st 409 "HANDOFF_STALE_ENTRY" (unraisedEntryWords s.issue r.role stands entry.entry r.entry)
-    let (word, _) := handoffOf stands
-    let clause := behindClause (word != "") r.commit s.pullRequest.head entry.movedBack
-    if clause != "" then
-      let (step, _) := stepAt t entry.place
-      let owed : Owe := { (default : Owe) with
-        claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
-        entry := entry.entry, movedBack := entry.movedBack }
-      if owes s.owed r.claim entry then
-        st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
-      else
-        st := owe st EffectOweEntry owed
-      return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
-  let reported := reportedPhase s r stands
-  let current := reported == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)
-  if !current && !leftItsPhase s t row entry r then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
-  if s.lingers then
-    return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
-  if r.returnTo > 0 then
-    let mut site := stepOfRole t r.role
-    if current then
-      site := t.«at»
-    let words := returnRefusal s.issue t site reported r.returnTo
-    if words != "" then
-      return refuseSpent st r "RETURN_REFUSED" words
-  let (words, fenced) := mergedForwardRefusal s t r reported current
-  if fenced then
-    return refuseSpent st r "HANDOFF_HEAD_MERGED_FORWARD" words
-  let lateReview := current && lateReviewReport s t row entry r
-  let (kept, code, words) := attestationOf s t row entry r current lateReview
-  if code != "" then
-    return refuse st 409 code words
-  let (word, writer) := handoffOf reported
-  let mut word := word
-  let takes := word != "" && writer == r.role
-  if takes && r.body == "" then
-    return refuse st 400 "HANDOFF_REPORT_REQUIRED" (reportRequiredWords r.role reported s.issue word)
-  if !takes && r.body != "" then
-    return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
-  let endsRetro := current && stands == Retro
-  if endsRetro && r.rating == 0 && r.mustRate then
-    return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
-  if !endsRetro && r.rating != 0 then
-    return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
-
-  let before := reviewRound s t row «at»
-  row := { row with reviews := reviewHistory s t row r.role }
-  st := spend st r
-  row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
-  row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
-  row := { row with completed := «at», failedTasks := r.failedTasks }
-  if endsRetro then
-    row := { row with rating := r.rating, reason := r.reason }
-  let deferred := current && technicalReadOwed s t row
-  if deferred then
-    row := { row with decision.deferred := deferredStuck s.pullRequest row }
-  st := { st with s.rows := putRow st.s.rows row }
-  st := { st with s.movedAt := «at» }
-  st := closeOwed st (fun o => o.task == entry.task && o.place == entry.place && o.role == r.role &&
-    o.entry == entry.entry) Core.Advanced
-  if current && s.attests then
-    st := keepAttestations st ti r kept
-  if !current then
-    if r.role == Merger && stands == Verifying && s.mergerOwed then
-      st := { st with s.mergerOwed := false }
-      st := mergerCompleted st r entry
-    if row.record != "" then
-      st := (emit st { (default : Effect) with
-        kind := EffectReportStep
-        step := { (default : StepRecord) with
-          task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
-          record := row.record } }).2
-    return settleStep st
-  if !takes then
-    word := ""
-  let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
-  if lateReview then
-    let (run, _) := reportedRun s r
-    st := tellLateReview st ti run.entry carried row
-    if row.record != "" then
-      st := (emit st { (default : Effect) with
-        kind := EffectReportStep
-        step := { (default : StepRecord) with
-          task := entry.task, place := entry.place, role := r.role,
-          claim := row.claim, entry := entry.entry, record := row.record } }).2
-    return settleStep st
-  let (ended, worked) := endingOf s t stands row entry
-  let pr := s.pullRequest
-  if stands == Planning || stands == Retro then
-    st := moveOn st ti carried ended worked
-  else if stands == Implementing then
-    if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t r.commit pr
-    else if letsImplementationMove pr then
-      st := moveOn st ti carried ended worked
-  else if stands == Testing || stands == StepPhase then
-    if stands == StepPhase then
-      st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
-    if r.verdict == VerdictPass then
-      st := moveOn st ti carried ended worked
-    else if r.verdict == VerdictFail then
-      st := returnWork st ti r.returnTo carried "" (stands == StepPhase && reviewFails t) ended worked
-  else if stands == Reviewing then
-    st := settleRound st ti row before «at» carried ended worked
-  if stands == Retro && r.rating != 0 then
-    st := (emit st { (default : Effect) with
-      kind := EffectRateRetro
-      step := { (default : StepRecord) with
-        task := t.id, place := t.«at», role := worked.role, claim := row.claim, entry := entry.entry, rating := r.rating,
-        reason := r.reason } }).2
-  if deferred then
-    st := (emit st { (default : Effect) with kind := EffectReadMergeState, read := { repo := pr.repo, number := pr.number } }).2
-  return settleStep st
-where
-  /-- Go's `st.settleAttestations(); return st.s, st.effects`. -/
-  settleStep (st : Stepping) : State × List Effect :=
-    let st := settleAttestations st
-    (st.s, st.effects)
+/-- `waiting` (task `a`'s start held for agent `x`), owed task `a`'s implementer step by effect 9. -/
+def heldAndOwed : State := owing waiting (owedAt 2 Implementer "i")
 
 def step (s : State) (e : Event) : State × List Effect :=
-  if e.kind == EventReport then report s e.«at» e.report
-  else if e.kind == EventDelivered then
-    let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) Core.Delivered
-    (st.s, st.effects)
-  else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
-  else (s, [])
+  if e.kind == EventAwaitAgent then
+    let out := Workflow.step s e
+    if out.2.isEmpty then
+      let st := mootOwed { s, effects := [], «at» := e.«at» } (fun _ => true) Core.EntrySuperseded
+      (st.s, st.effects)
+    else out
+  else Workflow.step s e
 
-open C5Witness in
-/-- The auditor's failed step stops task `b` while its implementer's task is owed. -/
+/-- The control: the copy changes nothing where the start is already held, and the fault moots. -/
+theorem unchanged :
+    Workflow.step heldAndOwed heldAgain = (heldAndOwed, []) ∧
+    (step heldAndOwed heldAgain).2.map (·.kind) = [EffectMoot] ∧
+    ((step heldAndOwed heldAgain).2.getD 0 default).moot.by_ = Core.EntrySuperseded ∧
+    ((step heldAndOwed heldAgain).2.getD 0 default).moot.kind = ObligationStep := by
+  decide +kernel
+
 theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   intro h
-  have hno : ∀ g ∈ (step (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)).2,
-      ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectJoin) := by
-    decide
-  have hnoTake : ∀ g ∈ (step (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)).2,
-      g.kind ≠ EffectTakeMerge := by decide
-  obtain ⟨-, ⟨o, -, -, ⟨hb, -⟩ | ⟨_, hcause⟩ | ⟨hb, -⟩⟩ | ⟨hs, -⟩⟩ :=
-    h (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)
-      ((step (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)).2.getD 0 default)
-      (by decide) (by decide)
-  · exact absurd hb (by decide)
-  · rcases hcause with ⟨g, hg, hk⟩ | ⟨⟨g, hg, hk, _, _, _⟩, -⟩ | ⟨hbase, -⟩
-    · exact hno g hg (hk.imp (fun h => h.1) (fun h => h.1))
-    · exact hnoTake g hg hk
-    · have : ¬ MergeBaseCause (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail) o := by
-        simp [MergeBaseCause, EventPull, NewReport, EventReport, EventPullRequest, owing, auditing, at_,
-          PullRequestOpen, PullRequestMerged]
-      exact this hbase
-  · exact absurd hb (by decide)
-  · exact absurd hs (by decide)
+  have hno : ∀ g ∈ (step heldAndOwed heldAgain).2,
+      ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectJoin ∨
+         g.kind = EffectTakeMerge) := by decide +kernel
+  obtain ⟨-, ⟨o, -, -, ⟨-, hcause⟩ | ⟨hb, -⟩⟩ | ⟨hs, -⟩⟩ :=
+    h heldAndOwed heldAgain ((step heldAndOwed heldAgain).2.getD 0 default) (by decide +kernel)
+      (by decide +kernel)
+  · rcases hcause with ⟨g, hg, hk⟩ | ⟨⟨g, hg, hk, -, -, -⟩, -⟩ | ⟨hbase, -⟩
+    · exact hno g hg ((hk.imp (fun h => h.1) (fun h => h.1)).imp id Or.inl)
+    · exact hno g hg (Or.inr (Or.inr hk))
+    · exact absurd hbase.1 (by decide +kernel)
+  · exact absurd hb (by decide +kernel)
+  · exact absurd hs (by decide +kernel)
 
+/-- info: 'Workflow.Faults.MootAnyBy.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms unchanged
 /-- info: 'Workflow.Faults.MootAnyBy.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
 

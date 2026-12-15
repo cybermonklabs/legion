@@ -26,9 +26,9 @@ def twoOwed : State :=
 
 def step (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventDelivered then
+    let named := ((s.owed.filter (·.effect == e.effect)).headD default).task
     let out := Workflow.step s e
-    ({ out.1 with owed := out.1.owed.filter (·.task == (s.owed.filter (·.effect == e.effect)).headD default |>.task) },
-      out.2)
+    ({ out.1 with owed := out.1.owed.filter (·.task == named) }, out.2)
   else Workflow.step s e
 
 /-- The control: the copy closes effect 9 and keeps `b`'s entry; the fault discards it. -/

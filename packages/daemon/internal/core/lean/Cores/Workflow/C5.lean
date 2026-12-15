@@ -2447,8 +2447,9 @@ theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
       refine ⟨by simpa only [emit_eq] using hidx, ?_⟩
       simp only [emit_eq]
       simpa only [returnEnters, hdef, ↓reduceIte] using hent
-    simp only [hra, hq', Bool.false_eq_true, ↓reduceIte]
-    cases round <;> simp only [Bool.false_eq_true, ↓reduceIte, eq_self_iff_true, ite_true]
+    rename_i hnd
+    try simp only [hra, hq', Bool.false_eq_true, ↓reduceIte]
+    cases round <;> try simp only [Bool.false_eq_true, ↓reduceIte, eq_self_iff_true, ite_true]
     all_goals repeat' ok_step2
     all_goals first
       | exact h.lines
@@ -2459,13 +2460,16 @@ theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
       | (unfold MergeEntered
          intro hd
          obtain ⟨-, -, hE⟩ := hrt hd
-         first
+         simp only [returnEnters, hnd, Bool.false_eq_true, ↓reduceIte] at hE
+         repeat' split
+         all_goals first
            | exact hE
            | (rw [(countRound_keeps _ _ _ _).1, (countRound_keeps _ _ _ _).2.1]; exact hE))
       | (unfold StandsIn
          intro hd
          obtain ⟨-, hti, -⟩ := hrt hd
-         exact ⟨ti, stands_put' hti (by first | rfl | rw [(countRound_keeps _ _ _ _).1])⟩)
+         repeat' split
+         all_goals exact ⟨ti, stands_put' hti (by first | rfl | rw [(countRound_keeps _ _ _ _).1])⟩)
       | (exfalso; simp_all)
   · ok_unfold [Workflow.returnWork]
     split
@@ -2475,7 +2479,8 @@ theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
       refine ⟨by simpa only [emit_eq] using hidx, ?_⟩
       simp only [emit_eq]
       simpa only [returnEnters, hdef, ↓reduceIte] using hent
-    simp only [hra, ↓reduceIte, eq_self_iff_true, ite_true]
+    rename_i hnd
+    try simp only [hra, ↓reduceIte, eq_self_iff_true, ite_true]
     repeat' ok_step2
     all_goals first
       | exact (Ok.returnAttested h hin).lines
@@ -2488,7 +2493,8 @@ def SettlesAt (s : State) (e : Event) (st : Stepping) (ti : Nat) : Prop :=
   C5Frames.DistinctTasks s → (e.kind = EventReport ∧ Taken s e.report ∧ st.s.attests = s.attests) ∧
     taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (ti, true) ∧
     C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1) ∧
-    C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id (returnTarget (st.s.tasks.getD ti default))
+    ∀ p : Stepping, p.s.tasks = st.s.tasks →
+      C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id (returnEnters p ti 0)
 
 theorem Ok.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord} (h : Ok s e A st) (hset : SettlesAt s e st ti) :
@@ -2496,13 +2502,18 @@ theorem Ok.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
   have hrej := (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1
   have happ := (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
   ok_unfold [Workflow.settleRound]
+  have htk : (Workflow.rejectedAttestation st (st.s.tasks.getD ti default) row).2.s.tasks = st.s.tasks := by
+    rw [hrej.2]
+  have hret : ReturnsTo s e (Workflow.rejectedAttestation st (st.s.tasks.getD ti default) row).2 ti 0 := by
+    intro hd
+    obtain ⟨hr, hti, -, hrt⟩ := hset hd
+    have hat : (Workflow.rejectedAttestation st (st.s.tasks.getD ti default) row).2.s.attests = st.s.attests := by
+      rw [hrej.2]
+    rw [htk]
+    exact ⟨⟨hr.1, hr.2.1, hat.trans hr.2.2⟩, hti, hrt _ htk⟩
   repeat' ok_step2
   all_goals first
-    | (unfold ReturnsTo
-       intro hd
-       obtain ⟨hr, hti, -, hrt⟩ := hset hd
-       rw [hrej.2]
-       exact ⟨hr, hti, by simpa using hrt⟩)
+    | exact hret
     | (unfold MovesOn
        intro hd
        obtain ⟨-, hti, hmo, -⟩ := hset hd
@@ -2755,14 +2766,40 @@ theorem ReachAt.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he :
     refine Ok.returnWork (Pre.ok hT he hp) fun hd => ?_
     obtain ⟨hti, h1, h2, h3⟩ := pre_src hT hp hd
     refine ⟨⟨he, hT, hp.kept.2.1⟩, hti, Or.inl ⟨he, hT, Or.inl ⟨h1, ?_⟩⟩⟩
+    unfold returnEnters
+    dsimp only
     split
-    · exact Or.inr (Or.inr (returnTarget_congr h3 h2))
-    · exact Or.inr (Or.inl rfl)
+    · exact Or.inl (by rw [h2])
+    · unfold returnPlace
+      dsimp only
+      split
+      · dsimp only
+        exact Or.inr (Or.inl rfl)
+      · split
+        · dsimp only
+          exact Or.inr (Or.inr (Or.inl (returnTarget_congr h3 h2)))
+        · dsimp only
+          exact Or.inr (Or.inr (Or.inr h2))
   | settleRound row before at' c n w hp =>
     refine Ok.settleRound (Pre.ok hT he hp) fun hd => ?_
     obtain ⟨hti, h1, h2, h3⟩ := pre_src hT hp hd
-    exact ⟨⟨he, hT, hp.kept.2.1⟩, hti, Or.inl ⟨he, hT, Or.inl ⟨h1, Or.inl (by rw [h2])⟩⟩,
-      Or.inl ⟨he, hT, Or.inl ⟨h1, Or.inr (Or.inr (returnTarget_congr h3 h2))⟩⟩⟩
+    refine ⟨⟨he, hT, hp.kept.2.1⟩, hti, Or.inl ⟨he, hT, Or.inl ⟨h1, Or.inl (by rw [h2])⟩⟩,
+      fun q hq => Or.inl ⟨he, hT, Or.inl ⟨h1, ?_⟩⟩⟩
+    unfold returnEnters
+    rw [hq]
+    dsimp only
+    split
+    · exact Or.inl (by rw [h2])
+    · unfold returnPlace
+      dsimp only
+      split
+      · rename_i hgt
+        exact absurd hgt (by decide)
+      · split
+        · dsimp only
+          exact Or.inr (Or.inr (Or.inl (returnTarget_congr h3 h2)))
+        · dsimp only
+          exact Or.inr (Or.inr (Or.inr h2))
   | plain f hq _ ih => exact ok_emit ih hq
   | ite _ _ iha ihb => exact ok_ite iha ihb
 
@@ -3014,8 +3051,6 @@ theorem invalidAgentWait_at {s : State} {w : AgentWaiter} (h : invalidAgentWait 
     (s.tasks.getD (taskIndex s.tasks w.task).1 default).«at» = w.place := by
   unfold invalidAgentWait at h
   simp only [Id.run] at h
-  split at h
-  · exact absurd h (by decide)
   split at h
   · exact absurd h (by decide)
   split at h
@@ -4321,6 +4356,24 @@ def freed : State :=
 /-- The work point of task `a`'s held start. -/
 def startPoint : Event := NewWorkPoint 300 "start" (startSubject "L-7" "a" 2 Implementer) 1
 
+
+/-- Task `a`'s implementer start at place 2, as the engine hands it over at an `AwaitAgent`. -/
+def implStart : Owe :=
+  { (default : Owe) with claim := "i", role := Implementer, task := "a", place := 2, phase := Implementing }
+
+/-- The start task `a` holds in `waiting` (episode 1), handed over again. -/
+def heldAgain : Event := NewAwaitAgent 300 (waiting.agentWaiters.getD 0 default).start
+
+/-- Task `a` at place 2, owed its implementer step (entry 1), with an open run of that step of generation 2, which
+generation 3 finds over. -/
+def overRun : State :=
+  { owing (at_ 2) (owedAt 2 Implementer "i") with
+    openRuns := [{ generation := 2, task := "a", place := 2, role := Implementer, claim := "i", entry := 1,
+                   retroOpen := false }] }
+
+/-- A start of task `b` at place 9 about to begin: the settle before it ends `overRun`'s run. -/
+def startingElsewhere : Event := NewSettleStart 300 "b" 9
+
 end C5Witness
 
 open C5Witness
@@ -4367,9 +4420,9 @@ theorem merged_with_owed_refutes_old_moot_contract : ¬ OldMootOnlyAtWithdrawal 
 /--
 Each trigger of C5 (a) occurs: a planner's pass owes the implementer's task (`owe_task`), a stale
 tester's pass owes its current entry again (`owe_entry`), and a busy agent's start is held
-(`await_agent`), each followed by its `Open`; an applied retry and a taken report occur. A failed step
-with no implementing step before it no longer stops its task (`NoStop`): it records its defect
-(`record_defect`, no obligation) and moves on.
+(`await_agent`), each followed by its `Open`; an applied retry and a taken report occur. A failed step with no step
+to return to no longer stops its task (`NoStop`): it records its defect and moves on, and `record_defect` is not a
+trigger (`expects`).
 -/
 theorem open_once_coverage :
     (kinds (step (at_ 1) (NewReport 200 planner)).2).take 2 = [EffectOweTask, EffectOpen] ∧
@@ -4379,7 +4432,6 @@ theorem open_once_coverage :
       [EffectAwaitAgent, EffectOpen] ∧
     (expects (at_ 2)
       ((step (at_ 2) (NewAwaitAgent 300 implStart)).2.getD 0 default)).isSome ∧
-    (kinds (step auditing (NewReport 200 auditorFail)).2).take 1 = [EffectRecordDefect] ∧
     AppliedSame { at_ 1 with applied := [{ key := planner.key, report := planner.body }] } planner ∧
     Taken (at_ 1) planner := by
   decide
@@ -4423,7 +4475,7 @@ theorem moot_only_at_withdrawal_coverage :
       (fun f => f.kind == EffectMoot && f.moot.by_ == Core.EntrySuperseded) ∧
     (step overRun (NewSettle 300)).2.any
       (fun f => f.kind == EffectMoot && f.moot.by_ == Core.RunEnd) := by
-  decide
+  decide +kernel
 
 /--
 A restart occurs while a task is owed: the step must leave the owed task, and the acceptance's
@@ -4474,26 +4526,6 @@ theorem start_point_refutes_old_work_point_contract : ¬ OldWorkPointClosesNothi
   have hr := congrArg (fun r => r.2.length) (h freed startPoint rfl)
   exact absurd hr (by decide)
 
-namespace C5Witness
-
-/-- Task `a`'s implementer start at place 2, as the engine hands it over at an `AwaitAgent`. -/
-def implStart : Owe :=
-  { (default : Owe) with claim := "i", role := Implementer, task := "a", place := 2, phase := Implementing }
-
-/-- The start task `a` holds in `waiting` (episode 1), handed over again. -/
-def heldAgain : Event := NewAwaitAgent 300 (waiting.agentWaiters.getD 0 default).start
-
-/-- Task `a` at place 2, owed its implementer step (entry 1), with an open run of that step of generation 2, which
-generation 3 finds over. -/
-def overRun : State :=
-  { owing (at_ 2) (owedAt 2 Implementer "i") with
-    openRuns := [{ generation := 2, task := "a", place := 2, role := Implementer, claim := "i", entry := 1,
-                   retroOpen := false }] }
-
-/-- A start of task `b` at place 9 about to begin: the settle before it ends `overRun`'s run. -/
-def startingElsewhere : Event := NewSettleStart 300 "b" 9
-
-end C5Witness
 
 /-- An `AwaitAgent` holds the start it is handed: one `await_agent` and exactly one `Open`, a start. -/
 theorem await_agent_coverage :
