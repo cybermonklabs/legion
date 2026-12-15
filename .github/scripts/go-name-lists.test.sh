@@ -10,7 +10,8 @@
 # a `//go:build !race` file; daemon_smoke_test is a tagged wrapper (bazel/go/wrapper.sh --tagged),
 # which runs only its tag's tests. The cases: the fixture passes; rule 2 fails naming a test of
 # agentmodels_omp_test.go the plugin-pack wrapper's -test.run lacks; rule 4 fails naming a test
-# daemon_test's -test.skip takes that no part runs; rule 1 fails naming a name a wrapper's
+# daemon_test's -test.skip takes that no part runs, and one that the only part running it also
+# skips, which passes while that part does not skip it; rule 1 fails naming a name a wrapper's
 # -test.run holds that no test file declares, under the wrapper's public label; rule 3 fails
 # naming the !race file's test once its only plain part is a race build, the tagged wrapper
 # covering none of it; a wrapper whose args name its inner in no $(rootpath) fails by name; a
@@ -98,6 +99,7 @@ PY
 defaults() {
   skip='^(TestA|TestPackOne|TestPackTwo)$$'
   group1_run='^(TestA)$$'
+  group1_skip=
   pack_run='^(TestPackOne|TestPackTwo)$$'
   pack_inner='$(rootpath :daemon_plugin_pack_test_inner)'
   norace_race=auto
@@ -116,8 +118,10 @@ graph() {
       1800 '$(rootpath :daemon_test_inner)' -test.skip "$skip"
     rule "$pkg:daemon_test_inner" go_test on "ci-inner,manual" "$pkg:all_files,//:bazel_pins" -test.skip "$skip"
     rule "$pkg:daemon_group1_test" sh_test - "deadline:1800" "$pkg:daemon_group1_test_inner" \
-      1800 '$(rootpath :daemon_group1_test_inner)' -test.run "$group1_run"
-    rule "$pkg:daemon_group1_test_inner" go_test on "ci-inner,manual" "$pkg:all_files" -test.run "$group1_run"
+      1800 '$(rootpath :daemon_group1_test_inner)' -test.run "$group1_run" \
+      ${group1_skip:+-test.skip} ${group1_skip:+"$group1_skip"}
+    rule "$pkg:daemon_group1_test_inner" go_test on "ci-inner,manual" "$pkg:all_files" -test.run "$group1_run" \
+      ${group1_skip:+-test.skip} ${group1_skip:+"$group1_skip"}
     rule "$pkg:daemon_plugin_pack_test" sh_test - "deadline:900" "$pkg:daemon_plugin_pack_test_inner,//:package.json" \
       900 "$pack_inner" -test.run "$pack_run"
     rule "$pkg:daemon_plugin_pack_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$pack_run"
@@ -179,8 +183,24 @@ skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
 run_check skip
 check "exits 1" "$(is "$status" 1)"
 check "names the skipped test no part runs" \
-  "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestB, which no other go_test target of $dir runs by its -test.run")"
+  "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestB, which no other Go test target of $dir runs by its -test.run without skipping it")"
 check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
+
+echo "case: rule 4 counts a part's run of a name its own -test.skip takes as no run"
+defaults
+skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
+group1_run='^(TestA|TestB)$$'
+run_check run_skip_control
+check "the control: exits 0 while the part runs TestB and does not skip it" "$(is "$status" 0)"
+check "the control says nothing" "$(is "$out" "")"
+group1_skip='^(TestB)$$'
+run_check run_skip
+check "exits 1 once the part skips TestB too" "$(is "$status" 1)"
+check "names daemon_test's skip of TestB, which the part's run no longer covers" \
+  "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestB, which no other Go test target of $dir runs by its -test.run without skipping it")"
+check "names the part's own skip of TestB, which no other target runs" \
+  "$(contains "$out" "^$pkg:daemon_group1_test: its -test.skip takes TestB, which no other Go test target of $dir runs")"
+check "names no other test" "$(is "$(grep -c . <<<"$out")" 2)"
 
 echo "case: rule 1 fails naming a name of a wrapper's -test.run no test file declares"
 defaults
