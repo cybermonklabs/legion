@@ -19,6 +19,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -95,12 +96,24 @@ func TestTheFilteredRoutesEqualTheListenersSubjectMatchOverTenThousandCases(t *t
 	sessions := sessionsHandler(d.registry, d.sessions, nil)
 	const seed = 8474
 	t.Logf("filtered query seed: PCG(%d, 12)", seed)
-	// A session write is setup for the property, not a test of the JetStream request timeout.
-	// Give it the shared wait even under -timeout 0, when testwait.Context has no deadline.
-	writeCtx, cancelWrite := context.WithTimeout(testwait.Context(t), untilGiveUp(t))
+	// A session write and a raw bucket write are setup for the property, not tests of the JetStream
+	// request timeout or the nats.go KV's default 5 s. Give both the shared wait even under
+	// -timeout 0, when testwait.Context has no deadline. The raw bucket is opened through a
+	// JetStream context whose default wait is the same give-up, so its Put, Delete and Remove
+	// (which take no context in the legacy KV API) also wait to it.
+	giveUp := untilGiveUp(t)
+	writeCtx, cancelWrite := context.WithTimeout(testwait.Context(t), giveUp)
 	defer cancelWrite()
+	js, err := d.client.Conn.JetStream(nats.MaxWait(giveUp))
+	if err != nil {
+		t.Fatalf("open the JetStream context with the give-up wait: %v", err)
+	}
+	bucket, err := js.KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatalf("open the interest bucket with the give-up wait: %v", err)
+	}
 	walk := &filteredQueryWalk{
-		t: t, rng: rand.New(rand.NewPCG(seed, 12)), d: d, bucket: rawInterestBucket(t, d.client), clock: sessionClock,
+		t: t, rng: rand.New(rand.NewPCG(seed, 12)), d: d, bucket: bucket, clock: sessionClock,
 		writeCtx: writeCtx, rows: map[string]listenerwire.Interest{}, stamp: time.Now().UnixMilli(),
 	}
 	crowdFrom := filteredQueryCases / 5
