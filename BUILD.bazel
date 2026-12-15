@@ -498,75 +498,13 @@ filegroup(
     ],
 )
 
-# The CI image builds, which image-publish.yaml publishes: each holds its whole build context (a
-# Dockerfile alone, in a directory of its own), and .github/scripts/check-image-trigger-paths.sh
-# holds each image target's data to the files its build reads.
-# keep
-step_test(
-    name = "browser_image",
-    timeout = "long",
-    command = [
-        "docker",
-        "buildx",
-        "build",
-        "--file",
-        ".github/docker/browser.Dockerfile",
-        "--provenance=false",
-        ".github/docker",
-    ],
-    data = [".github/docker/browser.Dockerfile"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
-)
-
-# keep
-step_test(
-    name = "pgvector_textsearch_image",
-    timeout = "long",
-    command = [
-        "docker",
-        "buildx",
-        "build",
-        "--file",
-        ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile",
-        "--platform",
-        "linux/amd64",
-        "--provenance=false",
-        ".github/pgvector-textsearch",
-    ],
-    data = [".github/pgvector-textsearch/pgvector-textsearch.Dockerfile"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
-)
-
-# The same recipe on the arm64 runner; an untagged test belongs to that class.
-# keep
-step_test(
-    name = "pgvector_textsearch_image_arm64",
-    timeout = "long",
-    command = [
-        "docker",
-        "buildx",
-        "build",
-        "--file",
-        ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile",
-        "--platform",
-        "linux/arm64",
-        "--provenance=false",
-        ".github/pgvector-textsearch",
-    ],
-    data = [".github/pgvector-textsearch/pgvector-textsearch.Dockerfile"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)
+# No test builds the images of .github/ci-images.yaml's `built:` rows (.github/docker/browser.Dockerfile
+# and .github/pgvector-textsearch/pgvector-textsearch.Dockerfile). .github/workflows/ci-image-build.yaml,
+# which .github/workflows/image-publish.yaml calls, builds each one and pushes it. Every job runs the
+# image at the digest its row pins, and //.github/scripts:check_ci_images_package (rule 10 of
+# .github/scripts/check-ci-images.sh) refuses a tree whose recipe hash differs from the label of the
+# image at that digest. A build here would download from apt, PGDG and GitHub on every merge group,
+# and no job would run what it built.
 
 # Every workflow, for the harnesses of .github/scripts that read each of them (the workflow file
 # check's and actionlint's among them) and the spec-check guard

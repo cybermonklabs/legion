@@ -884,9 +884,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.providerErrorRunReached = workflow.providerErrorRunReached
 		// The project's pause runs its stops on this runtime's outbox, so
 		// it is built with the workflow, before supervision: the machines are handed its flag, its
-		// stop transaction and its let-out stamp (openSupervision), and the boot loads its flag
-		// before any claim is restored (supervision.start).
-		pauses, err := newProjectPause(ctx, cfg, st, plan.project, workflow, plan.clock, log)
+		// stop transaction and its let-out stamp (openSupervision), the Kubernetes runtime's
+		// repository cache sweep reads its flag through the holder the runtime's factory closed
+		// over (plan.pauseFlag), which newProjectPause fills before the runtime is built, and the
+		// boot loads its flag before any claim is restored (supervision.start).
+		pauses, err := newProjectPause(ctx, cfg, st, plan.project, workflow, plan.clock, log, plan.pauseFlag)
 		if err != nil {
 			workflow.stop()
 			st.Close()
@@ -1929,6 +1931,12 @@ type plan struct {
 	// open hold the one holder. Nil under tmux, whose panes run in no pod, and for a replaced
 	// runtime, which is handed no such reading.
 	launchRounds *launchRounds
+	// pauseFlag is how the Kubernetes runtime's repository cache sweep reads the project's pause
+	// (pauseFlag, prepareSandbox, sandbox.Options.Paused): a pointer, so the factory built before
+	// the workflow opens and the boot that fills it once the pause is built hold the one holder.
+	// Nil under tmux, which keeps no repository cache, and for a replaced runtime, which is handed
+	// no flag.
+	pauseFlag *pauseFlag
 	// taskConfirmed tells the workflow each agent that took its task; nil without a workflow.
 	taskConfirmed func(c supervise.Claim)
 	// launchStarted records actual process starts and their step-run boundaries; nil without a workflow.

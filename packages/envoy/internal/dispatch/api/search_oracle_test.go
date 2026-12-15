@@ -2158,9 +2158,7 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 			t.Fatalf("writing %s wrote %d rows, want %d", step.what, written.RowsAffected(), step.rows)
 		}
 	}
-	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
-		t.Fatalf("analyze the fixture: %v", err)
-	}
+	drainThenAnalyze(t, ctx, database, "analyze")
 }
 
 // statementAnswer is one statement's answer as R3 reads it: every row as text, in the order the
