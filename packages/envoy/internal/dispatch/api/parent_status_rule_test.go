@@ -62,7 +62,7 @@ func TestEveryStatusFallsInOneGroup(t *testing.T) {
 	}
 }
 
-// TestEveryWriteOfAStatusOrAParentKeepsTheRule: with DISPATCH_PARENT_STATUS_RULE on, each writer
+// TestEveryWriteOfAStatusOrAParentKeepsTheRule: with the rule in every project, each writer
 // of an issue's status or parent refuses a write that breaks R24 with 409
 // PARENT_STATUS_CONFLICT, and the refusal names the issue at the other end of the pair. This is
 // true whoever sends the write: a person signed in, a personal token or a broker token. The
@@ -612,7 +612,7 @@ func awaitNoSettlementOwed(t *testing.T, database *store.Store) {
 	})
 }
 
-// TestTheParentStatusRuleWaitsForItsSetting: with DISPATCH_PARENT_STATUS_RULE off, each write
+// TestTheParentStatusRuleWaitsForItsSetting: with the rule in no project, each write
 // that the rule's tests above see refused is taken, on the PATCH, on the create and on the
 // status-change route, whose call with no option writes the status alone and moves no child.
 func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {

@@ -4463,9 +4463,9 @@ const (
 // before the pass began with a rest after each batch, and records its version done,
 // which a later pass reads, running only a retention that finds nothing, so on this row's few
 // stored texts the passes take milliseconds and whether two of them meet is luck; and
-// parent-status-fix is taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row
-// does not set
-// (api.TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess holds what its lease is for).
+// parent-status-repair is taken only at a boot whose DISPATCH_PARENT_STATUS_RULE_PROJECTS names a
+// project, which this row does not set
+// (api.TestTwoStartsTogetherRepairEachIssueOnce holds what its lease is for).
 func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -4573,7 +4573,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 		{"settlement-resumption", "its period is SettlementResumeInterval (1 min), so the window holds several periods, each served once"},
 		{"server-processes", "its pass is one delete on server_processes, which every process's heartbeat writes, so holding it would hold the heartbeats too"},
 		{"text-tree-fill", "its first pass is at each process's start; it counts the source kinds that hold stored texts, walks each by keyset over its primary key with a rest after each batch, and records its version done, which a later pass reads, running only a retention that finds nothing, so on this row's few stored texts whether two passes meet is luck"},
-		{"parent-status-fix", "it is taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row does not set; api.TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess holds its lease"},
+		{"parent-status-repair", "it is taken only at a boot whose DISPATCH_PARENT_STATUS_RULE_PROJECTS names a project, which this row does not set; api.TestTwoStartsTogetherRepairEachIssueOnce holds its lease"},
 	} {
 		if ran := countLease(pair.a, leaseRan, unobserved.lease) + countLease(pair.b, leaseRan, unobserved.lease); ran > 0 {
 			t.Logf("%s ran %d times in the window, which this row does not hold to a count: %s",

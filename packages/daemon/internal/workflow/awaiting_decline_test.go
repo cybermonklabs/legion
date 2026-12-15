@@ -182,7 +182,7 @@ func TestAPersonsDeclineStartsTheWaitingRootAndNamesTheDecline(t *testing.T) {
 		pool, apply := askRig(t)
 		root := awaitingRoot(3)
 		root.HandedOver = true
-		seedIssue(t, pool, root)
+		seedAt(t, pool, root, phase.AwaitingPerson)
 		seedArchitectWorking(t, pool, root)
 		seedQuestion(t, pool, "ask-q", 4)
 
@@ -241,7 +241,7 @@ func TestAPersonsDeclineStartsTheWaitingRootAndNamesTheDecline(t *testing.T) {
 			{name: "with the event in hand", drive: func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact)) {
 				root := awaitingRoot(3)
 				root.HandedOver = true
-				seedIssue(t, pool, root)
+				seedAt(t, pool, root, phase.AwaitingPerson)
 				seedArchitectWorking(t, pool, root)
 				apply("declined", declineOf("ask-other", 8, ""))
 				awaiting := recordedRoot(t, pool).Awaiting
@@ -285,7 +285,7 @@ func TestAPersonsDeclineStartsTheWaitingRootAndNamesTheDecline(t *testing.T) {
 			{name: "with the event in hand", drive: func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact)) {
 				root := awaitingRoot(3)
 				root.HandedOver = true
-				seedIssue(t, pool, root)
+				seedAt(t, pool, root, phase.AwaitingPerson)
 				seedArchitectWorking(t, pool, root)
 				apply("declined", declineOf("ask-q", 8, note))
 				// The decline answered that wait; the architect's second question is the
@@ -293,7 +293,7 @@ func TestAPersonsDeclineStartsTheWaitingRootAndNamesTheDecline(t *testing.T) {
 				next := awaitingRoot(9)
 				next.HandedOver = true
 				next.Awaiting.Ask = "ask-second"
-				seedIssue(t, pool, next)
+				seedAt(t, pool, next, phase.AwaitingPerson)
 
 				apply("replied", replyOf("ask-q", 10))
 
