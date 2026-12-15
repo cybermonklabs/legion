@@ -1,15 +1,16 @@
 /-!
 # The issue tree's state, its relations and the walk that decides them
 
-A state is a finite map from issue id to issue record, kept as an association list: `get` reads an
-id's first entry, and every write of the model keeps the ids it holds (`modify`) or adds a new one in
-front. Each issue has a status, an optional parent, the `legion` label or not, and the count of its
-plan's open steps.
+A state is a finite map from issue id to issue record, kept as an association list (`issues`):
+`get` reads an id's first entry, and every write of the model keeps the ids it holds (`modify`) or
+adds a new one in front (`insert`). Each issue has a status, an optional parent, the `legion` label
+or not, its project, and the count of its plan's open steps. `listed` holds the projects the parent
+rule covers.
 
-`Anc s d a` says that `a` is above `d`: a parent, a parent's parent, and so on. Every rule of the
-design is stated over `Anc`. The walk `up` lists the first ancestors of an issue; `anc_iff_mem_up`
-shows that `fuel s` steps of it find every ancestor, in any state, cycles and dangling links
-included, and so decides each relation for `decide`.
+`Anc s d a` says that `a` is above `d`: a parent, a parent's parent, and so on, through issues of
+any project. Every rule of the design is stated over `Anc`. The walk `up` lists the first
+ancestors of an issue; `anc_iff_mem_up` shows that `fuel s` steps of it find every ancestor, in any
+state, cycles and dangling links included, and so decides each relation for `decide`.
 -/
 
 namespace Tree
@@ -36,17 +37,24 @@ structure Issue where
   status : Status
   parent : Option Id
   label : Bool
+  project : Nat
   /-- The open steps of the issue's plan. -/
   steps : Nat
   deriving DecidableEq, Repr
 
-abbrev State := List (Id × Issue)
+structure State where
+  issues : List (Id × Issue)
+  /-- The projects whose issues the parent rule covers. -/
+  listed : List Nat
+  deriving DecidableEq, Repr
 
-def get : State → Id → Option Issue
+def find : List (Id × Issue) → Id → Option Issue
   | [], _ => none
-  | (j, x) :: s, i => if j = i then some x else get s i
+  | (j, x) :: l, i => if j = i then some x else find l i
 
-def keys (s : State) : List Id := s.map Prod.fst
+def get (s : State) (i : Id) : Option Issue := find s.issues i
+
+def keys (s : State) : List Id := s.issues.map Prod.fst
 
 def parentOf (s : State) (i : Id) : Option Id := (get s i).bind Issue.parent
 
@@ -71,14 +79,28 @@ def Working (s : State) (i : Id) : Prop := (stat s i).map Status.working = some 
 /-- An issue that stops everything at and below it: held, or without the `legion` label. -/
 def Blocks (s : State) (a : Id) : Prop := (get s a).map (fun x => x.status.held || !x.label) = some true
 
-/-- Rule 1: a closed issue has no open issue below it. -/
-def Rule1 (s : State) : Prop := ∀ d a, Anc s d a → Closed s a → ¬ Open s d
+/-- An issue of a listed project. -/
+def Listed (s : State) (i : Id) : Prop :=
+  (get s i).map (fun x => decide (x.project ∈ s.listed)) = some true
+
+/-- A closed issue the parent rule covers: one of a listed project. -/
+def RuleClosed (s : State) (i : Id) : Prop := Listed s i ∧ Closed s i
+
+/-- Rule 1: a closed issue of a listed project has no open issue below it, through issues of any
+project. -/
+def Rule1 (s : State) : Prop := ∀ d a, Anc s d a → RuleClosed s a → ¬ Open s d
 
 /-- Rule 2: Legion runs an issue only when it is in the workflow and no issue at or above it is
 held or lacks the label. -/
 def Runnable (s : State) (i : Id) : Prop := Working s i ∧ ∀ a, AncOrSelf s i a → ¬ Blocks s a
 
 def HasOpenDesc (s : State) (i : Id) : Prop := ∃ d, Anc s d i ∧ Open s d
+
+/-- An issue at or below which an issue is open. -/
+def OpenAtOrBelow (s : State) (i : Id) : Prop := Open s i ∨ HasOpenDesc s i
+
+/-- An issue at or above which a closed issue of a listed project is. -/
+def ClosedAtOrAbove (s : State) (i : Id) : Prop := ∃ a, AncOrSelf s i a ∧ RuleClosed s a
 
 /-- Every parent link names an issue of the state. -/
 def Linked (s : State) : Prop := ∀ c p, parentOf s c = some p → (get s p).isSome = true
@@ -97,24 +119,28 @@ def up (s : State) : Nat → Id → List Id
     | none => []
     | some p => p :: up s k p
 
-def fuel (s : State) : Nat := s.length + 1
+def fuel (s : State) : Nat := s.issues.length + 1
 
 /-- The `k`-th issue up from `i`. -/
 def iter (s : State) : Nat → Id → Option Id
   | 0, i => some i
   | k + 1, i => (parentOf s i).bind (iter s k)
 
-theorem mem_keys_of_get {s : State} {i : Id} {x : Issue} (h : get s i = some x) : i ∈ keys s := by
-  induction s with
-  | nil => simp [get] at h
-  | cons e s ih =>
+theorem mem_of_find {l : List (Id × Issue)} {i : Id} {x : Issue} (h : find l i = some x) :
+    i ∈ l.map Prod.fst := by
+  induction l with
+  | nil => simp [find] at h
+  | cons e l ih =>
     obtain ⟨j, y⟩ := e
-    simp only [get] at h
-    simp only [keys, List.map_cons, List.mem_cons]
+    simp only [find] at h
+    simp only [List.map_cons, List.mem_cons]
     by_cases hj : j = i
     · exact Or.inl hj.symm
     · simp only [hj, ↓reduceIte] at h
       exact Or.inr (ih h)
+
+theorem mem_keys_of_get {s : State} {i : Id} {x : Issue} (h : get s i = some x) : i ∈ keys s :=
+  mem_of_find h
 
 theorem mem_keys_of_parentOf {s : State} {i p : Id} (h : parentOf s i = some p) : i ∈ keys s := by
   unfold parentOf at h
@@ -202,29 +228,30 @@ theorem iter_key {s : State} {k : Nat} {d a : Id} (h : iter s (k + 1) d = some a
 
 /-- A walk longer than the state has issues repeats one, so a shorter walk reaches the same issue. -/
 theorem iter_shortcut {s : State} {k : Nat} {d a : Id} (h : iter s (k + 1) d = some a)
-    (hk : s.length < k) : ∃ k', k' < k ∧ iter s (k' + 1) d = some a := by
+    (hk : s.issues.length < k) : ∃ k', k' < k ∧ iter s (k' + 1) d = some a := by
   let f : Nat → Id := fun m => (iter s (m + 1) d).getD 0
-  have key : ∀ m, m ≤ s.length → ∃ x, iter s (m + 1) d = some x ∧ x ∈ keys s :=
+  have key : ∀ m, m ≤ s.issues.length → ∃ x, iter s (m + 1) d = some x ∧ x ∈ keys s :=
     fun m hm => iter_key h (m + 1) (by omega)
-  have sub : (List.range (s.length + 1)).map f ⊆ keys s := by
+  have sub : (List.range (s.issues.length + 1)).map f ⊆ keys s := by
     intro x hx
     simp only [List.mem_map, List.mem_range] at hx
     obtain ⟨m, hm, rfl⟩ := hx
     obtain ⟨y, hy, hk⟩ := key m (by omega)
     simp only [f, hy, Option.getD_some]
     exact hk
-  have notNodup : ¬ ((List.range (s.length + 1)).map f).Nodup := by
+  have notNodup : ¬ ((List.range (s.issues.length + 1)).map f).Nodup := by
     intro nd
     have := List.Nodup.length_le_of_subset nd sub
     simp [keys] at this
     omega
-  have rep : ∃ a b, a ∈ List.range (s.length + 1) ∧ b ∈ List.range (s.length + 1) ∧ a < b ∧ f a = f b := by
+  have rep : ∃ a b, a ∈ List.range (s.issues.length + 1) ∧ b ∈ List.range (s.issues.length + 1) ∧
+      a < b ∧ f a = f b := by
     apply Classical.byContradiction
     intro hno
     apply notNodup
     unfold List.Nodup
     rw [List.pairwise_map]
-    refine List.Pairwise.imp_of_mem ?_ (List.pairwise_lt_range (n := s.length + 1))
+    refine List.Pairwise.imp_of_mem ?_ (List.pairwise_lt_range (n := s.issues.length + 1))
     intro x y hx hy hxy hf
     exact hno ⟨x, y, hx, hy, hxy, hf⟩
   obtain ⟨x, y, hx, hy, hxy, hf⟩ := rep
@@ -240,12 +267,12 @@ theorem iter_shortcut {s : State} {k : Nat} {d a : Id} (h : iter s (k + 1) d = s
   exact h
 
 theorem iter_bound {s : State} {d a : Id} :
-    ∀ k, iter s (k + 1) d = some a → ∃ k', k' ≤ s.length ∧ iter s (k' + 1) d = some a := by
+    ∀ k, iter s (k + 1) d = some a → ∃ k', k' ≤ s.issues.length ∧ iter s (k' + 1) d = some a := by
   intro k
   induction k using Nat.strongRecOn with
   | _ k ih =>
     intro h
-    by_cases hk : s.length < k
+    by_cases hk : s.issues.length < k
     · obtain ⟨k', hlt, h'⟩ := iter_shortcut h hk
       exact ih k' hlt h'
     · exact ⟨k, by omega, h⟩
@@ -280,6 +307,12 @@ instance (s : State) (i : Id) : Decidable (Working s i) :=
 instance (s : State) (i : Id) : Decidable (Blocks s i) :=
   inferInstanceAs (Decidable ((get s i).map (fun x => x.status.held || !x.label) = some true))
 
+instance (s : State) (i : Id) : Decidable (Listed s i) :=
+  inferInstanceAs (Decidable ((get s i).map (fun x => decide (x.project ∈ s.listed)) = some true))
+
+instance (s : State) (i : Id) : Decidable (RuleClosed s i) :=
+  inferInstanceAs (Decidable (Listed s i ∧ Closed s i))
+
 theorem hasOpenDesc_iff (s : State) (i : Id) :
     HasOpenDesc s i ↔ ∃ d, d ∈ keys s ∧ (Anc s d i ∧ Open s d) := by
   constructor
@@ -290,6 +323,22 @@ theorem hasOpenDesc_iff (s : State) (i : Id) :
 
 instance (s : State) (i : Id) : Decidable (HasOpenDesc s i) :=
   decidable_of_iff _ (hasOpenDesc_iff s i).symm
+
+instance (s : State) (i : Id) : Decidable (OpenAtOrBelow s i) :=
+  inferInstanceAs (Decidable (Open s i ∨ HasOpenDesc s i))
+
+theorem closedAtOrAbove_iff (s : State) (i : Id) :
+    ClosedAtOrAbove s i ↔ RuleClosed s i ∨ ∃ a, a ∈ up s (fuel s) i ∧ RuleClosed s a := by
+  constructor
+  · rintro ⟨a, rfl | ha, hc⟩
+    · exact Or.inl hc
+    · exact Or.inr ⟨a, (anc_iff_mem_up s i a).mp ha, hc⟩
+  · rintro (hc | ⟨a, ha, hc⟩)
+    · exact ⟨i, Or.inl rfl, hc⟩
+    · exact ⟨a, Or.inr ((anc_iff_mem_up s i a).mpr ha), hc⟩
+
+instance (s : State) (i : Id) : Decidable (ClosedAtOrAbove s i) :=
+  decidable_of_iff _ (closedAtOrAbove_iff s i).symm
 
 theorem runnable_iff (s : State) (i : Id) :
     Runnable s i ↔ Working s i ∧ ¬ Blocks s i ∧ ∀ a, a ∈ up s (fuel s) i → ¬ Blocks s a := by
@@ -307,7 +356,7 @@ instance (s : State) (i : Id) : Decidable (Runnable s i) :=
   decidable_of_iff _ (runnable_iff s i).symm
 
 theorem rule1_iff (s : State) :
-    Rule1 s ↔ ∀ d, d ∈ keys s → ∀ a, a ∈ up s (fuel s) d → Closed s a → ¬ Open s d := by
+    Rule1 s ↔ ∀ d, d ∈ keys s → ∀ a, a ∈ up s (fuel s) d → RuleClosed s a → ¬ Open s d := by
   constructor
   · intro h d _ a ha hc
     exact h d a ((anc_iff_mem_up s d a).mpr ha) hc

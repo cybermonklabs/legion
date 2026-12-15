@@ -1,0 +1,151 @@
+import Cores.Tree.Proofs
+
+/-!
+# The tree model's cases: a reachable example of each theorem, and the table for the code's tests
+
+`today` has the shapes of today's data: a closed parent with an open child (one of the 76), a held
+parent with a working child, a closed parent of an unlisted project with an open child, a closed
+grandparent of a listed project above a closed parent of an unlisted project above an open issue,
+and closed chains. Project 1 is listed and project 2 is not. `good` is `today` after the start-up
+repair (`good_eq`). Each example is checked by `decide`, so Dispatch's and the engine's table tests
+can copy the state, the event and the expected result from here.
+-/
+
+namespace Tree.Cases
+
+def iss (st : Status) (p : Option Id) (project : Nat) (steps : Nat := 0) : Issue :=
+  ⟨st, p, true, project, steps⟩
+
+def today : State := ⟨[
+  (1, iss .done none 1),
+  (2, iss .todo (some 1) 1 2),
+  (3, iss .backlog none 1),
+  (4, iss .inProgress (some 3) 1 1),
+  (5, iss .done none 2),
+  (6, iss .todo (some 5) 2 1),
+  (8, iss .done none 1),
+  (9, iss .done (some 8) 2),
+  (10, iss .todo (some 9) 1 1),
+  (11, iss .done (some 12) 1),
+  (12, iss .done none 1),
+  (13, iss .done none 1),
+  (14, iss .done (some 13) 2),
+  (15, iss .done (some 14) 1),
+  (20, iss .todo none 2 1),
+  (21, iss .todo (some 20) 2 1)], [1]⟩
+
+/-- `today` after the repair: issues 1 and 8 reopened to `inProgress` with no open step. -/
+def good : State := ⟨[
+  (1, ⟨.inProgress, none, true, 1, 0⟩),
+  (2, iss .todo (some 1) 1 2),
+  (3, iss .backlog none 1),
+  (4, iss .inProgress (some 3) 1 1),
+  (5, iss .done none 2),
+  (6, iss .todo (some 5) 2 1),
+  (8, ⟨.inProgress, none, true, 1, 0⟩),
+  (9, iss .done (some 8) 2),
+  (10, iss .todo (some 9) 1 1),
+  (11, iss .done (some 12) 1),
+  (12, iss .done none 1),
+  (13, iss .done none 1),
+  (14, iss .done (some 13) 2),
+  (15, iss .done (some 14) 1),
+  (20, iss .todo none 2 1),
+  (21, iss .todo (some 20) 2 1)], [1]⟩
+
+/-! ## Theorem 2: the repair, from today's state -/
+
+theorem today_wf : WF today := by decide
+theorem today_breaks_rule1 : ¬ Rule1 today := by decide
+
+/-- The repair reopens the closed issues of the listed project with an open issue below them (1,
+and 8 through issue 9 of the unlisted project), and nothing else: 5 and 9 of the unlisted project
+stay closed, held 3 and its working child 4 keep their records, and no link changes. -/
+theorem good_eq : repair today = good := by decide
+
+example : Rule1 (repair today) := repair_rule1 today
+example : Rule1 good := good_eq ▸ repair_rule1 today
+example : repair good = good := good_eq ▸ repair_idem today
+example : parentOf good 2 = some 1 ∧ parentOf good 10 = some 9 := by decide
+
+/-- With no project listed, rule 1 asks nothing; listing project 1 and starting reaches it. -/
+example : Rule1 ⟨today.issues, []⟩ ∧ ¬ Rule1 ⟨today.issues, [1]⟩ := by decide
+example : Rule1 (start ⟨today.issues, []⟩ [1]) := start_rule1 _ _
+
+/-- Listing project 2 as well reopens its closed issues with an open issue below them (5 and 9);
+14, with no open issue below it, stays closed. -/
+example : stat (start today [1, 2]) 5 = some .inProgress ∧ stat (start today [1, 2]) 9 = some .inProgress ∧
+    stat (start today [1, 2]) 14 = some .done := by decide
+
+/-! ## The agents: a repaired parent is eligible and holds no slot -/
+
+example : Runnable good 1 ∧ ¬ Slot good 1 ∧ ¬ Agent good 1 0 := by decide
+example : Slot today 2 ∧ Agent today 2 1 ∧ ¬ Agent today 2 2 := by decide
+example : ∀ i, i ∈ keys today → (Slot good i ↔ Slot today i) := by decide
+example (i : Id) (k : Nat) : Agent good i k ↔ Agent today i k := good_eq ▸ repair_agents today i k
+
+/-! ## Theorem 1: each write from `good`, which holds rule 1 -/
+
+theorem good_linked : Linked good := by decide
+theorem good_rule1 : Rule1 good := by decide
+
+/-- A reopen through a closed issue of an unlisted project reopens the closed issue of the listed
+project above it (13) and leaves the unlisted one (14) closed. -/
+example : stat (step good (.setStatus 15 .todo)) 13 = some .inProgress ∧
+    stat (step good (.setStatus 15 .todo)) 14 = some .done ∧
+    stepsOf (step good (.setStatus 15 .todo)) 13 = 0 := by decide
+example : Rule1 (step good (.setStatus 15 .todo)) :=
+  rule1_kept good (.setStatus 15 .todo) good_linked good_rule1
+
+/-- A child's reopen sets its closed parent of the listed project to `inProgress`. -/
+example : stat (step good (.setStatus 11 .todo)) 12 = some .inProgress := by decide
+
+/-- Transition 1: a close with an open issue below, through an unlisted issue, is refused; a close
+of an issue of the unlisted project with an open child is not. -/
+example : apply good (.setStatus 8 .done) = none := by decide
+example : stat (step good (.setStatus 20 .done)) 20 = some .done := by decide
+
+/-- Transition 3: a create of an open issue under a closed issue of the listed project, or under a
+closed issue of the unlisted project that has one above it, is refused. -/
+example : apply good (.create 30 (iss .todo (some 12) 1)) = none := by decide
+example : apply good (.create 30 (iss .todo (some 14) 2)) = none := by decide
+example : (apply good (.create 30 (iss .todo (some 5) 2))).isSome := by decide
+example : (apply good (.create 30 (iss .done (some 12) 1))).isSome := by decide
+
+/-- Transition 3 for a move: an open issue, or an issue with an open issue below it, under a
+closed issue of the listed project is refused; so is a cycle and a missing parent. -/
+example : apply good (.move 2 (some 12)) = none := by decide
+example : apply good (.move 5 (some 12)) = none := by decide
+example : apply good (.move 1 (some 2)) = none := by decide
+example : apply good (.move 2 (some 99)) = none := by decide
+example : (apply good (.move 2 (some 3))).isSome := by decide
+
+/-- Transition 4: a hold of a parent with a child in work is accepted, and so is a status write of
+a working child under a held parent. -/
+example : (apply good (.setStatus 1 .backlog)).isSome := by decide
+example : (apply good (.setStatus 4 .testing)).isSome := by decide
+example : (apply good (.setLabel 1 false)).isSome := by decide
+
+/-! ## Theorems 3 and 4: the engine's set across a hold and its return -/
+
+/-- The hold of 1 stops its child 2 with no status change; the return to `inProgress` restarts it,
+and every record is back. -/
+example : runnableSet good 2 = true ∧
+    engine good (.setStatus 1 .backlog) (runnableSet good) 2 = false ∧
+    stat (step good (.setStatus 1 .backlog)) 2 = some .todo := by decide
+example : run good [.setStatus 1 .backlog, .setStatus 1 .inProgress] = good := by decide
+example : engineRun good [.setStatus 1 .backlog, .setStatus 1 .inProgress] (runnableSet good) 2 = true := by
+  decide
+example (d : Id) : engineRun good [.setStatus 1 .backlog, .setStatus 1 .inProgress] (runnableSet good) d = true ↔
+    Runnable good d := by
+  rw [engine_from_scratch]
+  rw [show run good [.setStatus 1 .backlog, .setStatus 1 .inProgress] = good by decide]
+
+/-- The label's removal stops 2 the same way, and the label back restarts it. -/
+example : engine good (.setLabel 1 false) (runnableSet good) 2 = false := by decide
+example : run good [.setLabel 1 false, .setLabel 1 true] = good := by decide
+
+/-- At Dispatch's start, the engine's step over the repair's rows makes 1 eligible. -/
+example : runnableSet today 1 = false ∧ engineRepair today (runnableSet today) 1 = true := by decide
+
+end Tree.Cases
