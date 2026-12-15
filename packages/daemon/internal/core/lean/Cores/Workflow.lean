@@ -40,6 +40,7 @@ import Cores.Workflow.Faults.SilentAnswers
 import Cores.Workflow.Faults.AwaitDropsOwed
 import Cores.Workflow.Faults.DeliveredDiscards
 import Cores.Workflow.Faults.WithdrawalSilent
+import Cores.Workflow.Faults.AwaitLosesSince
 import Cores.Workflow.C5Starts
 import Cores.Workflow.C5Points
 import Cores.Workflow.Faults.QueueReversed
