@@ -201,6 +201,9 @@ The rows that read the app's real `DD_RUM.addAction` mark keep RUM: each `the ca
 The retention row launches two independent Chromium headless-shell browsers with `--run-all-compositor-stages-before-draw`, one controlled target and GPU process per side.
 A shared GPU controller rejects overlapping external frame requests from separate targets.
 Each target is created with `Target.createTarget(enableBeginFrameControl: true)`.
+Both browsers also get `--disable-blink-features=CompositeBGColorAnimation,CompositeClipPathAnimation`, so a background-color or clip-path animation runs on the main thread rather than as a compositor paint worklet.
+Under frame control such a compositor animation asks for an impl-side invalidation tree on every commit, and Chromium's headless scheduler then deadlocks on a frame in which that tree and a main-frame commit both land: the frame command is never answered ("Another frame is pending").
+Both builds get the same flags, so the comparison is unchanged.
 Both sides share a harness release and identical commanded `HeadlessExperimental.beginFrame` indices and ticks; their actual in-page receipts are recorded separately.
 The interval reported to each compositor is 1,000/60 ms.
 Each pair's paint frame count starts at that common release; recording a receipt never moves this origin.
