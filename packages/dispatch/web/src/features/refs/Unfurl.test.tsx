@@ -58,7 +58,7 @@ test("Unfurl trims terminal punctuation before resolving a GitHub reference", as
   const view = renderUnfurl("https://github.com/owner/repository/issues/1.");
   try {
     await waitFor(() => {
-      expect(githubRest).toHaveBeenCalledWith("/repos/owner/repository/issues/1");
+      expect(githubRest).toHaveBeenCalledWith("repos/owner/repository/issues/1");
     });
     await within(view.container).findByRole("link", { name: "Issue title" });
   } finally {
@@ -69,8 +69,9 @@ test("Unfurl trims terminal punctuation before resolving a GitHub reference", as
 
 // Each row of the shared address table (`@legion/contracts`), which the server's citation reader
 // is held to, as a body of that address alone. An issue or a pull request cards, linked to the
-// address the body wrote, and asks GitHub's issues endpoint, which answers for a pull request
-// too; any other address shows no GitHub card and asks GitHub nothing.
+// address the body wrote, and asks GitHub for it as the issue's own link does
+// (`githubReferenceQuery`): an issue at the issues endpoint and a pull request at the pulls
+// endpoint; any other address shows no GitHub card and asks GitHub nothing.
 for (const { value, address } of GITHUB_ADDRESSES) {
   test(`a body of the address ${value} ${address === null ? "shows no GitHub card" : "shows its GitHub card"}`, async () => {
     const answer = (path: string) => `The answer to ${path}`;
@@ -84,7 +85,8 @@ for (const { value, address } of GITHUB_ADDRESSES) {
         expect(githubRest).not.toHaveBeenCalled();
         return;
       }
-      const path = `/repos/${address.owner}/${address.name}/issues/${address.number}`;
+      const endpoint = address.kind === "pull" ? "pulls" : "issues";
+      const path = `repos/${address.owner}/${address.name}/${endpoint}/${address.number}`;
       // The card is read from the text alone, so it is drawn at once, before GitHub answers.
       const card = within(view.container).getByRole("link");
       // The address the body wrote is the value without the whitespace around it, which the
@@ -802,7 +804,7 @@ test("Unfurl links a GitHub pull request's card to the URL the body wrote", asyn
 
   try {
     await waitFor(() => {
-      expect(githubRest).toHaveBeenCalledWith("/repos/owner/repository/issues/2");
+      expect(githubRest).toHaveBeenCalledWith("repos/owner/repository/pulls/2");
     });
     expect(within(view.container).getByRole("link").getAttribute("href")).toBe(
       "https://github.com/owner/repository/pull/2"
@@ -1108,8 +1110,8 @@ test("a mounted GitHub card refreshes changed content on its own visible interva
   }));
 
 // A repository Dispatch holds no App installation for answers 503 GITHUB_TOKEN_UNAVAILABLE until a
-// person installs the App, so a shown card asks it once: not in a retry, and not on its interval.
-// Any other failure, a GitHub outage, is retried and asked again on the interval.
+// person installs the App, so a shown card asks it once: not on its interval. Any other failure, a
+// GitHub outage, is asked again on the interval.
 for (const [code, status, asksAgain] of [
   ["GITHUB_TOKEN_UNAVAILABLE", 503, false],
   ["GITHUB_UPSTREAM", 502, true],
@@ -1128,12 +1130,13 @@ for (const [code, status, asksAgain] of [
       );
       try {
         await tick(90_000);
-        expect(client.getQueryState(["github", "/repos/acme/widgets/issues/7"])?.status).toBe(
+        expect(client.getQueryState(["github", "repos/acme/widgets/issues/7"])?.status).toBe(
           "error"
         );
         if (asksAgain) {
-          // The first read, its two retries (`queryRetry`), and a read on each interval since.
-          expect(githubRest.mock.calls.length).toBeGreaterThan(3);
+          // The first read and a read on each interval since: the issue's link and its card share
+          // one read, which is not retried at once (`githubReferenceQuery`).
+          expect(githubRest.mock.calls.length).toBeGreaterThan(1);
         } else {
           expect(githubRest).toHaveBeenCalledTimes(1);
         }

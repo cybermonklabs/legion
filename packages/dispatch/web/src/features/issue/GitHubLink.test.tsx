@@ -298,9 +298,9 @@ for (const [code, status, asksAgain] of [
       );
       try {
         await waitFor(() =>
-          expect(
-            client.getQueryState(["github-link", "https://github.com/acme/widgets/pull/7"])?.status
-          ).toBe("error")
+          expect(client.getQueryState(["github", "repos/acme/widgets/pulls/7"])?.status).toBe(
+            "error"
+          )
         );
         await tick(90_000);
         if (asksAgain) {

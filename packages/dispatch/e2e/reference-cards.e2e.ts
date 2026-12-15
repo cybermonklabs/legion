@@ -363,12 +363,12 @@ test("a reply that is only a GitHub pull request shows its card, and one that is
 
 /** Pull request 7 of o/r, written with the slash a copied address often ends in. The fake GitHub
  *  holds it under a title and a body no other row seeds, so a card that reads as them read
- *  GitHub's answer for that pull request: the card asks GitHub's issues read,
- *  `/repos/o/r/issues/7`, which answers for a pull request too and which the fake answers only
- *  for a pull request it was seeded with. */
+ *  GitHub's answer for that pull request: the card asks GitHub's pulls read,
+ *  `/repos/o/r/pulls/7`, as the issue's own link does, and the fake answers it only for a pull
+ *  request it was seeded with. */
 const SLASHED_PULL_REQUEST = "https://github.com/o/r/pull/7/";
 const SLASHED_PULL_TITLE = "Read the address past its last slash";
-const SLASHED_PULL_BODY = "The card reads the pull request through the issues read.";
+const SLASHED_PULL_BODY = "The card reads the pull request through the pulls read.";
 
 // SLOW(>=2s): A load of the Conversation, and the card's GitHub read through Dispatch's proxy.
 test("a Conversation message that is only a GitHub pull request's address ending in a slash shows that pull request's card, as GitHub answers it", async ({

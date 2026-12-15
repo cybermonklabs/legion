@@ -1,12 +1,11 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
-import { parseGitHubAddress } from "@legion/contracts/github-addresses";
+import { type GitHubAddress, parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { referenceSpans, trimReference } from "@legion/contracts/reference-spans";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
-import { api } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
-import { GITHUB } from "../../api/queries";
+import { githubReferenceQuery } from "../../api/queries";
 import { cardHoverBorder } from "../../theme/classes";
 import {
   borderDefault,
@@ -38,11 +37,6 @@ interface UnfurlProps {
    *  cards draw nothing from it: it names the surface a mount draws, which is how the list's
    *  unit test ties each mount to its row (`surface-lists.test.ts`). */
   surface?: DispatchReadingSurface;
-}
-
-interface GitHubIssue {
-  body?: string | null;
-  title?: string;
 }
 
 /** The look of a card's body, two rendered lines of what the target says, formatted, then cut.
@@ -78,8 +72,8 @@ interface DispatchCard {
 }
 
 interface GitHubReference {
+  readonly address: GitHubAddress;
   readonly href: string;
-  readonly path: string;
 }
 
 /** The one card a body of one reference shows: a Dispatch target's, or a GitHub issue's or pull
@@ -136,14 +130,11 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
 }
 
 /** The card of a GitHub issue or pull-request URL the body wrote, `href`, read from GitHub's own
- *  API at `path`. Why it is drawn this way is the reading list's `github-reference-card`
- *  (`DISPATCH_READING_SURFACES`). */
-function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode {
-  const issue = useQuery({
-    ...GITHUB,
-    queryKey: ["github", path],
-    queryFn: async () => (await api.githubRest(path)).json() as Promise<GitHubIssue>,
-  });
+ *  API as every surface reads `address` (`githubReferenceQuery`), so a pull request this page
+ *  also lists in its Details is read once. Why it is drawn this way is the reading list's
+ *  `github-reference-card` (`DISPATCH_READING_SURFACES`). */
+function GitHubUnfurl({ address, href }: GitHubReference): ReactNode {
+  const issue = useQuery(githubReferenceQuery(address));
   return (
     <ReferenceHostIs host="control">
       <a
@@ -203,17 +194,13 @@ function referenceWords(body: string, references: readonly TextReference[]): Ref
   }));
   // Every URL span, `http://` and `https://` alike (a span that is no `dispatch://` one starts
   // with `http`), is read by the web app's one reading of a GitHub address, so a plain `http://`
-  // address and a host in another case card as the issue page reads them. The card asks
-  // GitHub's issues endpoint, which answers for a pull request too.
+  // address and a host in another case card as the issue page reads them.
   for (const span of referenceSpans(body, "http")) {
     const address = parseGitHubAddress(span.value);
     if (address !== undefined) {
       words.push({
         end: span.start + span.value.length,
-        github: {
-          href: span.value,
-          path: `/repos/${address.owner}/${address.name}/issues/${address.number}`,
-        },
+        github: { address, href: span.value },
         start: span.start,
       });
     }
@@ -356,7 +343,7 @@ export function UnfurlRead({
   return (
     <section aria-label="References" className="mt-3 space-y-2">
       {card.dispatch === undefined ? (
-        <GitHubUnfurl href={card.github.href} path={card.github.path} />
+        <GitHubUnfurl address={card.github.address} href={card.github.href} />
       ) : (
         <DispatchUnfurl card={card.dispatch} />
       )}

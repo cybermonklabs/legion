@@ -36,7 +36,7 @@ import {
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import type { CiHeadV2, CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -2706,6 +2706,16 @@ export class DispatchApiClient {
    *  through, so the route table holds no route for what it answers. */
   githubRest(path: string, init: { readonly signal?: AbortSignal } = {}): Promise<Response> {
     return this.response(`/api/github/rest/${path.replace(/^\/+/, "")}`, init);
+  }
+
+  /** `GET /api/v2/ci/heads/{owner}/{repo}/{sha}`: what Dispatch's copy of intake's CI evidence
+   *  holds of commit `sha` of `repo` (`owner/name`), read from the copy alone, so it costs GitHub
+   *  nothing. The `/api/v1` document, which `read` reads routes from, holds no `/api/v2` route, so
+   *  the path and the answer are named here from the `/api/v2` document's. */
+  async getCiHead(repo: string, sha: string): Promise<CiHeadV2> {
+    return this.json<CiHeadV2>(
+      routeUrl("/api/v2/ci/heads/{owner}/{repo}/{sha}", { ...repoParams(repo), sha })
+    );
   }
 
   /** `GET /api/v1/credential-requests?approver=me`: every request the viewer may decide - the

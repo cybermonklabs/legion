@@ -1,4 +1,5 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
+import type { GitHubAddress } from "@legion/contracts/github-addresses";
 
 import {
   infiniteQueryOptions,
@@ -621,7 +622,9 @@ const LIVE = {
  *  (`features/issue/GitHubLink.tsx`) and a reference's GitHub card (`features/refs/Unfurl.tsx`).
  *  No Dispatch event changes GitHub's answer, so `meta.github` keeps the event feed's whole-cache
  *  refresh away from it (`api/query-refresh.ts`), and a shown read asks again on its own
- *  interval instead, which TanStack runs only while the page is visible. The page's `staleTime`
+ *  interval instead, which TanStack runs only while the page is visible. The checks read asks
+ *  Dispatch's copy of the CI evidence before GitHub, and no Dispatch event says that copy
+ *  changed either, so the same interval reads the copy again. The page's `staleTime`
  *  (`APP_QUERY_DEFAULTS`), 30 s like the interval, keeps a remount inside it from asking again. A
  *  repository Dispatch holds no App installation for (`isGitHubTokenUnavailable`) is not asked
  *  again on the interval, and the shared retry rule does not retry it (`isRetryableQueryError`):
@@ -632,6 +635,39 @@ const GITHUB = {
   refetchInterval: (query: { readonly state: { readonly error: unknown } }) =>
     isGitHubTokenUnavailable(query.state.error) ? false : 30_000,
 } as const;
+
+/** What the page draws of a GitHub issue or pull request as GitHub answers it: the issue
+ *  header's link reads its title, its state, and a pull request's merge and head commit; a
+ *  reference's card reads its title and body. */
+export interface GitHubReference {
+  readonly body?: string | null;
+  readonly head?: { readonly sha?: string };
+  readonly merged?: boolean;
+  readonly state: string;
+  readonly title: string;
+}
+
+/** One GitHub issue or pull request, read from GitHub under one key whichever surface draws it,
+ *  so a pull request in the issue's Details and on a card under a post is one read. A pull
+ *  request's address reads the pulls endpoint, whose answer carries the head commit its checks are
+ *  read at, and an issue's the issues endpoint; no address reads nothing. A failed read is not
+ *  retried at once: the interval reads it again (`GITHUB`). */
+export const githubReferenceQuery = (address: GitHubAddress | undefined) => {
+  const endpoint = address?.kind === "pull" ? "pulls" : "issues";
+  const path =
+    address === undefined
+      ? undefined
+      : `repos/${address.owner}/${address.name}/${endpoint}/${address.number}`;
+  return queryOptions({
+    ...GITHUB,
+    queryKey: ["github", path],
+    queryFn:
+      path === undefined
+        ? skipToken
+        : async () => (await api.githubRest(path)).json() as Promise<GitHubReference>,
+    retry: false,
+  });
+};
 
 /** The body each delivery view's kind is answered with: the GET route's it mirrors. */
 interface DeliveryLiveBodies {

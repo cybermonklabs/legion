@@ -56,6 +56,10 @@ generated.
   `DeferredCheck` and `SchedulerState`, `queries.ts`'s `DeliveryLiveBodies`, and
   `reachability.ts`'s `Reachable`** — the page's cache, its refresh scheduler and its
   reachability map.
+- **`queries.ts`'s `GitHubReference`** — what the page reads of GitHub's own answer to an issue
+  or pull request read through Dispatch's GitHub proxy (`githubRest`, `githubReferenceQuery`).
+  The proxy carries GitHub's body through, so no row of the route table answers it and the
+  document holds no shape of it.
 - **A re-export is a hit of the grep and not a declaration of its own.**
   `IdempotencyLandedCode` in `client.ts` is `@legion/contracts`', and `QueryKey`,
   `QueryFunctionContext`, `RefetchOptions` and `RefetchQueryFilters` in `query-client.ts` are

@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  Pull request links use Dispatch’s stored checks when the evidence is complete
+  and settled. If only workflow names are missing, the page asks GitHub for those
+  runs, not the check list. The issue header and link preview share a single read
+  of the same pull request.
+time: 2026-12-15T06:40:59Z
+custom:
+  Issue: INFRA-3663
