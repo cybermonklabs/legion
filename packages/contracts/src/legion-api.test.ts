@@ -78,6 +78,7 @@ import {
   LegionRegisterResponse,
   LegionReleaseRecordsRequest,
   LegionReleaseRecordsResponse,
+  LegionReviewAssignRequest,
   LegionRootCloseRequest,
   LegionSessionActivity,
   LegionSignOffRequest,
@@ -280,6 +281,7 @@ const schemas: Record<string, z.ZodType> = {
   "signoff.json": LegionEmptyResponse,
   "root-close.json": LegionEmptyResponse,
   "child-rerun.json": LegionEmptyResponse,
+  "review-assign.json": LegionEmptyResponse,
   // The owner's plan (contract 219): what register_plan took, and stop_task's empty answer.
   "plan-register.json": LegionPlanRegisterResponse,
   "task-stop.json": LegionEmptyResponse,
@@ -2663,6 +2665,17 @@ test("every request the plugin sends parses and names its required fields", () =
     ],
     ["child", LegionChildRequest, { grantId: "grant-208", issue: "LEGION-209" }],
     [
+      "review assignment",
+      LegionReviewAssignRequest,
+      {
+        grantId: "grant-208",
+        issue: "LEGION-209",
+        repo: "acme/widgets",
+        pullRequest: 42,
+        head: "51de000000000000000000000000000000000042",
+      },
+    ],
+    [
       "register plan",
       LegionPlanRegisterRequest,
       {
@@ -2763,6 +2776,30 @@ test("an escalation rejects empty required fields and a request id that is no UU
     LegionEscalateRequest.safeParse({ ...request, requestId: "escalation-1" }).success
   ).toBeFalse();
   expect(LegionEscalateRequest.safeParse({ ...request, issue: "LEGION-208" }).success).toBeFalse();
+});
+
+// The review-assignment entry: an architect assigns its tree's reviewer one pull request of the
+// issue's repository at a full head. A head that is no full commit ID, no pull request, an empty
+// field and a field the route does not read are each refused.
+test("a review assignment refuses an empty field, a head that is no full commit ID and no pull request", () => {
+  const request = {
+    grantId: "grant-208",
+    issue: "LEGION-209",
+    repo: "acme/widgets",
+    pullRequest: 42,
+    head: "51de000000000000000000000000000000000042",
+  };
+  expect(LegionReviewAssignRequest.safeParse(request).success).toBeTrue();
+  for (const field of ["grantId", "issue", "repo", "head"] as const) {
+    expect(LegionReviewAssignRequest.safeParse({ ...request, [field]: "" }).success).toBeFalse();
+  }
+  for (const head of ["51de0000", "51DE000000000000000000000000000000000042"]) {
+    expect(LegionReviewAssignRequest.safeParse({ ...request, head }).success).toBeFalse();
+  }
+  for (const pullRequest of [0, -1, 4.2]) {
+    expect(LegionReviewAssignRequest.safeParse({ ...request, pullRequest }).success).toBeFalse();
+  }
+  expect(LegionReviewAssignRequest.safeParse({ ...request, reason: "why" }).success).toBeFalse();
 });
 
 // The defect routes (the defect-calls entry): a report names the issue, the defect's text and

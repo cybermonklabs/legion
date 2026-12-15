@@ -552,8 +552,8 @@ type scratchDispatchOptions struct {
 	// root is the checkout whose packages/envoy the server runs in and whose
 	// packages/dispatch/web/dist it serves; empty is four directories above the working directory,
 	// which is this checkout when go test runs the package in its own directory. root does not
-	// choose the binary: unless binary is set, testbuild.EnvoyBinary builds the checkout
-	// testbuild.RootEnv names, else the one holding the working directory.
+	// choose the binary: unless binary is set, testbuild.EnvoyBinary supplies it from Bazel
+	// runfiles, the named prebuilt directory, or the checkout testbuild.RootEnv names.
 	root string
 	// binary is the executable of an archived checkout, or empty to build for this process.
 	binary string

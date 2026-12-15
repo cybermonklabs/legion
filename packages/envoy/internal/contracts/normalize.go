@@ -1220,6 +1220,10 @@ func githubPayload(event string, body map[string]any) string {
 			"merged_at":  nestedString(body, "pull_request", "merged_at"),
 			"merged_by":  nestedString(body, "pull_request", "merged_by", "login"),
 			"updated_at": nestedString(body, "pull_request", "updated_at"),
+			// reason is GitHub's top-level reason for the action, which it sends with dequeued (why
+			// the pull request left the merge queue, MERGE where it left by merging) and with the
+			// auto-merge actions; payloadJSON drops it where GitHub sent none.
+			"reason": stringValue(body["reason"]),
 		}
 		addCappedBody(data, nestedString(body, "pull_request", "body"))
 		// GitHub puts a stack object in the event of a pull request in a stack; with none, the pull
