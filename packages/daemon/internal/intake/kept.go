@@ -542,6 +542,15 @@ func resolveKeptReviews(ctx context.Context, pool store.TxPool, prs []PullReques
 // recordingKey is the context key of a fact's recording (recording).
 type recordingKey struct{}
 
+// withRecording is ctx carrying rec, the recording of the fact whose transaction ctx is the body's
+// context of: a value added to that context, so the context it answers is still in the body's
+// commit scope, and NoteRecorded reads rec from the context the fact's handlers are given. The
+// transaction boundary's guard admits it as a derivation of a body's context (textcheck's
+// contextDerivations).
+func withRecording(ctx context.Context, rec *recording) context.Context {
+	return context.WithValue(ctx, recordingKey{}, rec)
+}
+
 // recording is what ApplyFact keeps of one fact's transaction for its recorders: the identity locks
 // it holds, the point at which it records each pull request, the kept reviews its reads resolved,
 // and the pull requests its handlers recorded (NoteRecorded), whose kept facts it applies after

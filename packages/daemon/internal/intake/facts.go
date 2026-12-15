@@ -3892,7 +3892,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		// The identity locks of the pull requests the fact can keep a fact of or record come
 		// right after the fact lock and before anything the fact reads (kept.go).
 		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution}
-		ctx = context.WithValue(ctx, recordingKey{}, rec)
+		ctx = withRecording(ctx, rec)
 		if err := takePullRequestKeys(ctx, tx, rec, numbers); err != nil {
 			return err
 		}
