@@ -105,6 +105,8 @@ var issuePullRequestReads = []string{"PullRequest", "PullRequestRow"}
 var pullRequestReaders = map[readerSite]pullRequestReader{
 	{file: "internal/admit/admit.go", fn: "Admission.readmit"}: {reads: []string{"PullRequest"}, class: theIssues, part: "P8",
 		test: "TestAReadmittedOrphanCarriesEachTasksPullRequest"},
+	{file: "internal/api/review_assignment.go", fn: "server.assignmentRefusalOf"}: {reads: []string{"PullRequest"}, class: theIssues, part: "P7",
+		test: "TestAnAssignmentIsRefusedWhileTheIssuesOwnPullRequestIsOpen"},
 	{file: "internal/api/handoff_position.go", fn: "server.handoffPosition"}: {reads: []string{"TaskPullRequestRows"}, class: itsAgent, part: "P5",
 		test: "TestACompletionsKeyNamesItsTasksPhase"},
 	{file: "internal/daemon/issue_reads.go", fn: "issueRecord"}: {reads: []string{"TaskPullRequestRows"}, class: itsRead, part: "P5",
