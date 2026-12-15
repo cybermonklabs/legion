@@ -394,6 +394,51 @@ var runEventRows = []traceCase{
 		r.requireOutcome(started, "guid-b", cancel.OutcomeCancelled)
 		r.requireOutcome(destroyed, "guid-b-destroyed", cancel.OutcomeCancelled)
 	}},
+	{"a-replacement-whose-delivery-is-lost-within-30-s-is-cancelled", func(t *testing.T, r *rig) {
+		// The second-event row's world, where CI also dispatched a replacement of c at 2 s, after b's
+		// listing began, and no delivery named it. A whole listing at d's event names the
+		// replacement, unfinished, of an older group of pull request 8, and d's decision cancels it
+		// beside c. CI's own act cannot: it lists only merge_group runs
+		// (.github/scripts/cancel-started-act.sh, `--event merge_group`). So a lost delivery must not
+		// keep the replacement out of d's decision.
+		world := r.twoPullRequests(2900)
+		rep := replacement(2915, world.c, t0.Add(2*time.Second))
+		rep.ListedFrom = rep.CreatedAt
+		r.gh.add(rep)
+		w := r.worker("a", r.db.Pool)
+		r.decideB(w, world)
+		r.clock.Set(t0.Add(10 * time.Second))
+		id := r.record(startedOf("guid-d", world.d))
+		r.drain(w)
+		if posts := r.gh.posts(); !slices.Contains(posts, rep.ID) {
+			t.Fatalf("force-cancels of %v, want c's replacement %d among them: it is unfinished and older than d, and only its delivery is missing", posts, rep.ID)
+		}
+		r.requireOutcome(id, "guid-d", cancel.OutcomeCancelled)
+	}},
+	{"a-refused-hint-is-not-read-again-as-a-recorded-run", func(t *testing.T, r *rig) {
+		// The second-event row's world, with a second hint of d's branch and head at 8 s naming a run
+		// GitHub knows none of. d's pass reads it and GitHub refuses it as d's asking run; d's pass
+		// then takes b's listing and reads the runs recorded since, and the refused run is one of
+		// them. A refused hint is read once.
+		world := r.twoPullRequests(3000)
+		w := r.worker("a", r.db.Pool)
+		r.decideB(w, world)
+		r.clock.Set(t0.Add(8 * time.Second))
+		r.hint(3099, world.d, r.clock.Now())
+		r.clock.Set(t0.Add(10 * time.Second))
+		id := r.record(startedOf("guid-d", world.d))
+		r.drain(w)
+		reads := 0
+		for _, run := range r.runReads("a") {
+			if run == 3099 {
+				reads++
+			}
+		}
+		if reads != 1 {
+			t.Fatalf("the refused hint's run 3099 was read by ID %d times, want once: runs read %v", reads, r.runReads("a"))
+		}
+		r.requireOutcome(id, "guid-d", cancel.OutcomeCancelled)
+	}},
 }
 
 // requireNoHintRead fails the row unless guid's event made no read of a hinted run.
