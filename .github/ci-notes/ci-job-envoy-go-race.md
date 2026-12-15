@@ -30,8 +30,8 @@ It sets `DISPATCH_TEST_DATABASE_URL`, which the Go macros add to the `env_inheri
 The job reads the service settings back and checks the connection ceiling before the tests run.
 An absent database must not turn this proof into skipped tests.
 
-The event store's row, `packages/envoy/cmd/event-store/forced_order_test.go#TestForcedOrderCoverageWaitsForAMessageItsDurablesLeaderHasNotStored`, runs on the linked server and on v2.15.3, on a three-member cluster.
-It holds `stream.apply` on the member that leads the writer's durable, a follower of the stream, after the stream's leader has acknowledged the message, and checks that the writer's coverage check does not cover that message.
+The event store's row, `packages/envoy/cmd/event-store/forced_order_test.go#TestForcedOrderTheWriterStoresAMessageAFollowerHasNotApplied`, runs on the linked server and on v2.15.3, on a three-member cluster.
+It holds `stream.apply` on a follower of the notification stream, after the stream's leader has acknowledged the message to its publisher, and checks that the writer, reading through that follower's member, stores the message and marks through it.
 It needs no service.
 Both targets declare the package's `all_files`, and `forced_order_go_srcs` depends on `event-store_test`, whose visibility admits the scripts package.
 
