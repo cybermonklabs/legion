@@ -4008,7 +4008,11 @@ func unacknowledged(err error, mayHold bool) error {
 // meta leader's $JS.API.STREAM.NAMES filtered by subject within the same run's read limit, reading
 // the server's refusal as it arrives (refusedBy): if the stream is listed, the publish keeps being
 // sent again; if it is absent, or the names read is refused, unanswered, or errors, it falls back
-// to stop after one send. A publish no stream took fails with that answer, which stored nothing.
+// to stop after one send. A STREAM.INFO read the server refuses, which c's own JetStream context
+// names as it arrives (refusalReads), stops it after one send too: the user's grant lacks the read,
+// which no send again changes, and the connection's report of the refusal is the one ERROR line
+// that names the missing permission. A publish no stream took fails with that answer, which stored
+// nothing.
 // Each send is one request (nats.RetryAttempts(0)), so every pause between two sends is the bus
 // loop's, which stops before a send once ctx has ended: nats.go's own loop sends again with a ctx
 // that ended in its pause and answers ctx's error (nats.go v1.55.0 js.go:598-618), which would

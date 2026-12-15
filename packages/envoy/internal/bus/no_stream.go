@@ -47,8 +47,10 @@ import (
 // draws no answer, or fails with any error, the write stops at once as gone. During a leader's
 // first moments the stream's configured subjects capture the subject, so the write is sent again.
 // A stream info read that finds the stream capturing the subject, or draws no answer, says nothing
-// against sending again. A bucket write reads only whether its stream is gone (streamGone), since
-// a bucket's stream captures every key's subject.
+// against sending again. A stored publish whose info read the server refuses stops at once too
+// (streamWillNotTake): the grant lacks the read, which no send again changes. A bucket write reads
+// only whether its stream is gone (streamGone), since a bucket's stream captures every key's
+// subject.
 //
 // Between two sends it waits noStreamPause, which grows with each send, so the writes of every
 // client a recovering cluster has made wait do not all come back at once. No send again starts
@@ -135,17 +137,23 @@ func streamGone(ctx context.Context, owner *Client, read func() error, listed fu
 // not be taken by sending it again (sentAgainWhileNoStream): the read is answered with the
 // stream's configuration, none of whose subjects captures subject (subjectsCapture), or with
 // "stream not found" (streamNotFound) and the meta leader's $JS.API.STREAM.NAMES read (listed,
-// streamAssigned) does not list the stream. A lagging member that has the assignment but has not
-// built its local copy yet can answer STREAM.INFO with "stream not found", so listed tells an
-// applied recreation from a deletion; a refusal, silence, or any error on listed falls back to
-// stop. A narrowed-subject answer never reaches listed. It is the stored path's reading
-// (sendStored). During a stream leader's first moments, which the loop sends again for, the
-// stream's configured subjects capture the subject; during a narrowing, as a hub move's quiesce
-// narrows a role's kept lane, they do not, and the publish is sent once. An info read that draws
-// no answer, or that is answered with any other error, says nothing against sending again. The
-// subjects it reads answer this one question: the deployed subjects the client holds
-// (Client.deployedSubjects, DeployedStreamCaptures) stay as they were, so the publish still fails
-// with its own send's answer, nats.ErrNoStreamResponse.
+// streamAssigned) does not list the stream, or the server refuses the read (ErrPublishDenied, which
+// read names as the client's own JetStream context names a refusal: refusalReads). A lagging member
+// that has the assignment but has not built its local copy yet can answer STREAM.INFO with "stream
+// not found", so listed tells an applied recreation from a deletion; a refusal, silence, or any
+// error on listed falls back to stop. A narrowed-subject answer never reaches listed. It is the
+// stored path's reading (sendStored). During a stream leader's first moments, which the loop sends
+// again for, the stream's configured subjects capture the subject; during a narrowing, as a hub
+// move's quiesce narrows a role's kept lane, they do not, and the publish is sent once. A refused
+// read is a grant that lacks the stream's info, a misconfiguration no send again can change: sent
+// again, the publish would only draw the same refusal until its bound. So it stops after that one
+// send, as for a stream that is gone, and the connection's report of the refusal, one ERROR line
+// naming the refused subject (Connect's AsyncErrorCB), is the one line the publish logs for it.
+// Under such a grant a leader change of the stream fails each publish rather than sending it
+// again. An info read that draws no answer, or that is answered with any other error, says
+// nothing against sending again. The subjects it reads answer this one question: the deployed
+// subjects the client holds (Client.deployedSubjects, DeployedStreamCaptures) stay as they were,
+// so the publish still fails with its own send's answer, nats.ErrNoStreamResponse.
 func streamWillNotTake(ctx context.Context, subject string, owner *Client, read func() (*nats.StreamInfo, error), listed func(context.Context) (bool, error)) bool {
 	limit := readLimitOf(ctx)
 	info, _, answered, err := limitedRead(ctx, limit, read)
@@ -153,6 +161,9 @@ func streamWillNotTake(ctx context.Context, subject string, owner *Client, read 
 		return false
 	}
 	if err != nil {
+		if errors.Is(err, ErrPublishDenied) {
+			return true
+		}
 		if !streamNotFound(err) {
 			return false
 		}

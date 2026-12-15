@@ -10,13 +10,23 @@ body: |-
   provisioned). No session's consumer reads it, and a full CI stream refuses CI events alone. The
   route answers a `workflow_job` 200 only once the stream holds it at a sequence; it answers a full
   stream 503 with `Retry-After: 1`, a refusal 422, and a storage error, a timeout or a route with
-  no CI lane 503, and logs each such delivery's id. A publish that draws "no responders" while
-  `ENVOY_CI_EVENTS` still captures its subject, as during that stream's leader change, is sent
-  again within its bound. It counts each delivery in `envoy_webhook_ci_lane_total{result}` as
-  stored, duplicate, full, refused or failed. Only the webhook listener's NATS user may publish
-  `notifications.ci.>` directly: every other grant built on the listener grant denies it, and
-  `/v1/messages/publish` refuses it by name. A host's shared user, which its sessions hold, may not
-  subscribe to it, and its `notifications.>` subscription receives no CI message.
+  no CI lane 503, and logs each such delivery's id. A publish that draws "no responders" reads
+  `ENVOY_CI_EVENTS`' info, which the webhook listener's grant holds
+  (`$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`): while the stream still captures its subject, as during
+  that stream's leader change, the publish is sent again within its bound, and while the stream is
+  absent it is sent once, so the route answers 503 after that send rather than at the bound. A user
+  whose grant lacks that read has the publish sent once too, and its connection logs the refusal as
+  one ERROR line naming `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`; under such a user a leader change of
+  the stream answers each delivery 503, so the auth service and the hub's rendered users move to
+  this release with the listener or before it. The route counts each delivery in
+  `envoy_webhook_ci_lane_total{result}` as stored, duplicate, full, refused or failed. Only the
+  webhook listener's NATS user may publish `notifications.ci.>`
+  directly: every other grant built on the listener grant denies it, and `/v1/messages/publish`
+  refuses it by name. A host's shared user, which its sessions hold, may not subscribe to it, and
+  its `notifications.>` subscription receives no CI message. These grant changes rewrite the
+  rendered users of every hub with a `listener`, `machineId`, `listenerMachineId` or
+  `dispatchMachineId` user (a `githubWebhook` user's by the stream's info read alone): such a VM hub
+  replaces its VM once at the upgrade, and a clustered hub reloads its users.
 time: 2026-12-15T02:00:00Z
 custom:
     Issue: LINUX-2194

@@ -113,7 +113,9 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 // resume lane added to Dispatch's, the CI lane denied in Host's subscribe alone, and no deny in a
 // session's, the daemon's, the measurement job's, the JetStream reader's, the leader step-down
 // service's, the OSS Verify find-index runner's or the grant of the Job that makes its durable.
-// The webhook listener's grants differ from the listener's in that deny alone.
+// The webhook listener's grants differ from the listener's in that deny and in one publish entry
+// after the listener's: the CI events stream's info, which its CI publish reads after no stream
+// answered.
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		edge, err := natsgrant.Edge(id, []string{"PRIV"})
@@ -137,7 +139,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"WebhookListener":     {natsgrant.Listener(id), natsgrant.WebhookListener(id)},
 			"WebhookListenerHost": {natsgrant.ListenerHost(id), natsgrant.WebhookListenerHost(id)},
 		} {
-			require.Equal(t, pair[0].Publish, pair[1].Publish, "%s(%q) publish", name, id)
+			require.Equal(t, append(slices.Clone(pair[0].Publish), "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"), pair[1].Publish, "%s(%q) publish", name, id)
 			require.Equal(t, pair[0].Subscribe, pair[1].Subscribe, "%s(%q) subscribe", name, id)
 		}
 	}
