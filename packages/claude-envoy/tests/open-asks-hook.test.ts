@@ -1524,14 +1524,16 @@ const JJ_WAIT: CensusEntry = {
  * The CPU time a census row lets the hook's own code use (`Census.cpuMs`, from its entry module's
  * first statement to its exit), over all its threads, user and system together: far over what any
  * path but the pool's used, 0 to 130 ms in every census row with no load added and at most 360 ms
- * beside three other processes of this file's rows (gVisor), so a hook that does seconds of work
- * no timer or clock read shows (Tester4955's m9, a loop of 8e9 turns, about 14 s) fails. Bun's
- * start and its load of every module the hook imports, which a row's child transpiles with no
- * cache, come before that statement and are no work of the hook's: they took 0.3 to 0.9 s of each
- * run's CPU, and whole runs reached 3.6 s on a loaded runner (3,730 ms in one full claude-envoy
- * run), which failed rows here when that start was counted.
+ * beside three other processes of this file's rows (gVisor), about five times that highest, so a
+ * hook that does seconds of work no timer or clock read shows (Tester4955's m9, a loop of 8e9
+ * turns, about 14 s) fails. Bun's start and its load of every module the hook imports, which a
+ * row's child transpiles with no cache, come before that statement and are no work of the hook's:
+ * they took 0.3 to 0.9 s of each run's CPU, and whole runs reached 3.6 s on a loaded runner (3,730
+ * ms in one full claude-envoy run), which failed rows here when that start was counted. The whole
+ * run was held to 2.5 s then, which left the hook's own code 1.6 to 2.2 s once that start took its
+ * share; this holds the hook's own code to no more than that.
  */
-const HOOK_CPU_CEILING_MS = 2_500
+const HOOK_CPU_CEILING_MS = 2_000
 /** The pool route's: its own code used 1,880 to 2,100 ms in every run measured, with no load added
  *  and beside three other processes of this file's rows, about a fifth of this. */
 const POOL_CPU_CEILING_MS = 10_000
