@@ -969,8 +969,11 @@ func (s *Sweeper) hookAttrs() []any {
 	return []any{"hook", s.Hook}
 }
 
-// attrs are the attributes every line about one delivery carries, after the hook's. The GUID, the
-// event and the action are GitHub's text, so each is shown as githubapp.ShownBody shows it.
+// attrs are the attributes every line about one delivery carries, after the hook's. The GUID is
+// the sender's id GitHub gave the delivery (X-GitHub-Delivery), the one intake keys its receipts
+// on, so with the hook and delivered_at it is what the line of a delivery given up names. The
+// GUID, the event and the action are GitHub's text, so each is shown as githubapp.ShownBody shows
+// it.
 func (s *Sweeper) attrs(decision Decision) []any {
 	return append(s.hookAttrs(),
 		"guid", githubapp.ShownBody(decision.GUID),

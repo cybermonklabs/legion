@@ -210,6 +210,28 @@ func TestANamedHooksSweepNamesItsHookOnItsLines(t *testing.T) {
 	}
 }
 
+// A delivery a sweep gives up at GitHub's three-day keep is logged once with its
+// hook, its sender's id and its delivery time. GitHub's sender's id is the X-GitHub-Delivery GUID
+// it sends the delivery under, which intake keys its receipts on and the record holds as the
+// delivery's GUID; the delivery time is that of the attempt the record holds.
+func TestADeliveryGivenUpAtGitHubsKeepIsLoggedWithItsHookSenderIDAndTime(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	other := h.otherHook("other-app")
+	failed := other.webhook.Record(githubapptest.Attempt{GUID: "guid-kept-too-long", Event: "check_run", Payload: []byte(`{}`)},
+		"completed", 7, http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
+	other.webhook.Refuse(failed.ID, http.StatusUnprocessableEntity)
+	other.sweep(h, redeliver.Options{})
+	h.clock.Advance(72 * time.Hour)
+	if got := outcome(other.sweep(h, redeliver.Options{Since: h.clock.Now().Add(-time.Hour)}), "guid-kept-too-long"); got != redeliver.Expired {
+		t.Fatalf("outcome %q 72 hours after the delivery's first failure, want %q", got, redeliver.Expired)
+	}
+	if got := h.logs.count("webhook delivery expired undelivered", " hook=other-app ", " guid=guid-kept-too-long ",
+		" delivered_at="+failed.DeliveredAt.Format(time.RFC3339)+" ", "GitHub keeps a delivery 72 hours"); got != 1 {
+		t.Fatalf("%d give-up lines name the hook, the sender's id and the delivery time, want one:\n%s", got, h.logs)
+	}
+}
+
 // Each App's sweep keeps its own backoff and obeys its own App's limit, so a rate limit one App
 // meets holds that App's sweep alone: the other sweep keeps listing and asking, and neither its
 // backoff nor its App's limit records the first App's.
