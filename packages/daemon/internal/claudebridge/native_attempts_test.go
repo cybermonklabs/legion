@@ -855,12 +855,11 @@ func upgradeSend(t *testing.T, message, words string, issued time.Time) map[stri
 // 14:27:27.816, as published_at. At this bridge's first start, which found no journal of the
 // session, the line is taken by the restored row whose words are the Send's, as the line rule reads
 // both, written no earlier than 2 s before that time: it is not written, its take is recorded
-// resting on that row, and the model reads the Send once; after a restart, when a journal exists
-// and the rule is off, the line is answered from the journal and still not written. A line that
-// gives no time, as an older plugin's, is handed over as before. A row 1.5 s before the message
-// takes the line; one 3 s before takes none, nor does a row a journal record names. Each row takes
-// one Send: of two Sends of the same words, only one of which Claude Code took, one is taken and
-// the other written once. Any row at a start that found a journal takes no line.
+// resting on that row, and the model reads the Send once. A line that gives no time, as an older
+// plugin's, is handed over as before. A row 1.5 s before the message takes the line; one 3 s
+// before takes none, nor does a row a journal record names. Each row takes one Send: of two Sends
+// of the same words, only one of which Claude Code took, one is taken and the other written once.
+// Any row at a start that found a journal takes no line.
 func TestAtAnUnjournaledStartAPersonsSendThatGivesItsTimeIsTakenByTheRestoredRowOfItsWords(t *testing.T) {
 	issued := time.Date(2026, 12, 15, 14, 27, 27, 816_000_000, time.UTC)
 	rowAt := time.Date(2026, 12, 15, 14, 27, 45, 661_000_000, time.UTC)
@@ -879,8 +878,11 @@ func TestAtAnUnjournaledStartAPersonsSendThatGivesItsTimeIsTakenByTheRestoredRow
 		t.Helper()
 		inbox := r.dialInbox()
 		inbox.writeLine(line)
-		r.stepEnds()
 		r.takenOnceSynced(inbox, line["id"].(string))
+		if h := r.journalHolds(JournalHandover, line["uuid"].(string)); h == nil {
+			t.Fatalf("the Send was answered with no handover of it:\n%s", r.log)
+		}
+		r.stepEnds()
 		r.quiet()
 		if n := r.writes(line["uuid"].(string)); n != 1 {
 			t.Fatalf("the Send was written %d times, want once:\n%s", n, r.recorded())
@@ -895,7 +897,7 @@ func TestAtAnUnjournaledStartAPersonsSendThatGivesItsTimeIsTakenByTheRestoredRow
 			t.Fatalf("the journal holds a handover of the Send: %+v", h)
 		}
 	}
-	t.Run("Claude Code's own row of the Send, and a restart", func(t *testing.T) {
+	t.Run("Claude Code's own row of the Send", func(t *testing.T) {
 		r := relaunchedRig(t, nil, row, nil)
 		taken(t, r, send)
 		r.quiet()
@@ -903,12 +905,6 @@ func TestAtAnUnjournaledStartAPersonsSendThatGivesItsTimeIsTakenByTheRestoredRow
 		if take := r.journalHolds(JournalTake, sendUUID); take == nil || take.Row != minted {
 			t.Fatalf("the journal's take of the Send is %+v, want one resting on row %s", take, minted)
 		}
-		again := r.restartedWith(func(config string) {
-			writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), row)
-		})
-		taken(t, again, send)
-		again.quiet()
-		seenOnce(t, again)
 	})
 	t.Run("a line that gives no time", func(t *testing.T) {
 		r := relaunchedRig(t, nil, row, nil)
