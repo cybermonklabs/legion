@@ -45,9 +45,10 @@
 #     place of the default run, K3 and C2; LEGION_E2E_CONTROLLER=1 still wins over it: in a
 #     project that records proven sessions, `legion claude-bridge` reports its session's held
 #     count with a tmux pane's DISPATCH_TOKEN_FILE, the shared agent token, and Dispatch refuses
-#     it 403 HELD_NOT_PROVEN and stores nothing, while the same report with the broker's token
-#     for that session is taken and stored; with the project's proven_sessions off the pane's
-#     report is taken.
+#     it 403 HELD_NOT_PROVEN and stores nothing, on the session route and on an attempt's, and
+#     the live view's reads show neither the session line nor the attempt's held line, while the
+#     same reports with the broker's token for that session are taken, stored and shown; with the
+#     project's proven_sessions off the pane's reports are taken and shown.
 # When a test writes a table, it logs the path under TMPDIR. The script sends go test's output
 # to the terminal and to a log under TMPDIR. It returns go test's failure status. On success,
 # lib/go-tests-passed.sh verifies that each selected test printed its own `--- PASS` line,

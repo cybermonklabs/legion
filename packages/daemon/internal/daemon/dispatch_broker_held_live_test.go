@@ -8,18 +8,24 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -56,34 +62,65 @@ type heldCountBody struct {
 	Reason string            `json:"reason,omitempty"`
 }
 
+// heldAttemptBody is the body the bridge posts for one attempt's hold (claudebridge's
+// heldAttemptBody).
+type heldAttemptBody struct {
+	Actor  map[string]string `json:"actor"`
+	Held   bool              `json:"held"`
+	Reason string            `json:"reason,omitempty"`
+}
+
+// heldNone is how the table writes a held state Dispatch does not hold, and a line the live view
+// does not draw.
+const heldNone = "none"
+
 // TestAPaneBearerProvesNoBridgeSessionToHeldReports answers whether a held report that `legion
 // claude-bridge` sends with a tmux pane's credential proves the bridge's Claude Code session, in a
-// project that records proven sessions. Under tmux the pane's DISPATCH_TOKEN_FILE is the copy of
-// the daemon's dispatch_token_file that boot writes for every pane (runtime.WriteDispatchTokenFile),
-// here the deployment's shared agent token, and the bridge presents it as a bearer
-// (claudeBridgeHeldTransport). In a pod under DISPATCH_TOKEN_BROKER=1 the bridge trades the role's
-// pod identity at the broker for a token naming its session instead, the control. The session is
-// one of P's through the implementer role P's daemon publishes for it on P's issue, one of the
-// ways Dispatch's held rule finds a session's projects (refuseUnprovenHeldReport).
+// project that records proven sessions, and what the live view then shows. Under tmux the pane's
+// DISPATCH_TOKEN_FILE is the copy of the daemon's dispatch_token_file that boot writes for every
+// pane (runtime.WriteDispatchTokenFile), here the deployment's shared agent token, and the bridge
+// presents it as a bearer (claudeBridgeHeldTransport). In a pod under DISPATCH_TOKEN_BROKER=1 the
+// bridge trades the role's pod identity at the broker for a token naming its session instead, the
+// control. The session is one of P's through the implementer role P's daemon publishes for it on
+// P's issue, one of the ways Dispatch's held rule finds a session's projects
+// (refuseUnprovenHeldReport).
 //
 // The bridge built from this checkout runs behind a stand-in Claude Code, and its start-up report
 // of the session's held count, and the report it makes as it ends, are read at the proxy: with P's
 // proven_sessions on, the pane's bearer is refused 403 HELD_NOT_PROVEN, which the bridge prints on
 // the pane, and the broker's token is taken; with it off, the pane's bearer is taken. The bridge's
-// body with a positive count, the report a held Send makes, is then sent under each credential and
-// Dispatch's session_holds row, which the live view's held line reads, read after each: under the
-// proof rule the pane's report stores nothing and the broker's stores its count, and with the rule
-// off the pane's stores its count, so the refusal is the project's proof rule alone.
+// bodies for the session's held count and for one attempt's hold, the reports a held Send makes,
+// are then sent under each credential to the session route and the attempt route. The attempt is
+// a person's direct message to the session, written as sent straight into Dispatch's tables as
+// delivery_held_policy_test.go writes one: the rig's listener takes no send, and Dispatch holds no
+// attempt for a session it could not deliver to that a bridge would hold.
+//
+// After each report the session's session_holds row and the attempt's held_reason are read from
+// the database, and the live view's two reads as the web app makes them, as the person: the
+// session's state (GET /api/v1/agents/states, useAgentStates), whose held_count and held_reason
+// draw the session line while the count is positive and a reason is set
+// (AgentConversationPage.tsx's session-held), and the session's conversations (GET
+// /api/v1/agents/{session_id}/messages, agentMessagesQuery), whose latest attempt's held_reason
+// draws the attempt's held line (AgentRuntimeThread.tsx's storedDeliveryNotice). For a sent attempt
+// with no reply, receipt, withdrawal or reply reason, which the test requires of this one, the
+// view's attemptOutcome is pending while held_reason is set, whose attemptLines carry heldNotice's
+// line, and sent otherwise, which draws none. The states read lists only a session the listener
+// lists, so the rig's listener here lists the bridge's session as live (heldListener).
 func TestAPaneBearerProvesNoBridgeSessionToHeldReports(t *testing.T) {
 	t.Parallel()
-	r := newDispatchBrokerRig(t, 15*time.Minute)
+	var listed atomic.Pointer[string]
+	listener := httptest.NewServer(heldListener(&listed))
+	t.Cleanup(listener.Close)
+	r := newDispatchBrokerRigWith(t, 15*time.Minute, []string{"ENVOY_URL=" + listener.URL})
 	ctx := t.Context()
 	legion := buildProofLegion(t, r.root, t.TempDir())
 	role := r.registeredRole("bridge")
-	route := "/api/v2/agents/" + role.session + "/held-reports"
+	listed.Store(&role.session)
+	sessionRoute := "/api/v2/agents/" + role.session + "/held-reports"
 	paneToken := r.file("pane-dispatch-token", r.dispatch.token)
 	paneEnv := []string{"HOME=" + role.home, "PATH=" + os.Getenv("PATH"), "DISPATCH_URL=" + r.url, "DISPATCH_TOKEN_FILE=" + paneToken}
 	podEnv := r.environment(role, "")
+	const paneCredential, brokerCredential = "pane DISPATCH_TOKEN_FILE (shared agent token)", "broker trade (DISPATCH_TOKEN_BROKER=1)"
 
 	proven := func(on bool) {
 		t.Helper()
@@ -105,7 +142,19 @@ func TestAPaneBearerProvesNoBridgeSessionToHeldReports(t *testing.T) {
 		t.Fatalf("connect to Dispatch's database: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close(ctx) })
-	stored := func() string {
+	message := uuid.NewString()
+	if _, err := db.Exec(ctx, `insert into messages (id, issue_key, author, body, target)
+		values ($1, null, jsonb_build_object('kind', 'user', 'id', $2::text), 'A Send the bridge holds', $3)`,
+		message, r.broker.Operator, "session:"+role.session); err != nil {
+		t.Fatalf("write the person's direct message to %s: %v", role.session, err)
+	}
+	if _, err := db.Exec(ctx, `insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+		values ($1, 1, 'steer', $2, 'sent')`, message, role.session); err != nil {
+		t.Fatalf("write the message's sent attempt to %s: %v", role.session, err)
+	}
+	attemptRoute := "/api/v2/messages/" + message + "/deliveries/1/held-reports"
+
+	storedCount := func() string {
 		t.Helper()
 		var count int
 		var reason *string
@@ -121,18 +170,112 @@ func TestAPaneBearerProvesNoBridgeSessionToHeldReports(t *testing.T) {
 		}
 		return strconv.Itoa(count) + " " + *reason
 	}
+	storedAttempt := func() string {
+		t.Helper()
+		var reason *string
+		if err := db.QueryRow(ctx, `select held_reason from message_deliveries where message_id = $1 and attempt = 1`, message).Scan(&reason); err != nil {
+			t.Fatalf("read the attempt's held_reason: %v", err)
+		}
+		if reason == nil {
+			return heldNone
+		}
+		return *reason
+	}
 
-	columns := []string{"step", "credential", "proven_sessions", "request", "Authorization", "token's session", "status", "code", "session_holds after"}
+	// sessionLine reads the session's state as the live view does, and answers what its session
+	// line shows, with listed false where the read lists no such session.
+	sessionLine := func() (line string, listed bool) {
+		t.Helper()
+		var states struct {
+			Items []struct {
+				SessionID  string  `json:"session_id"`
+				HeldCount  *int    `json:"held_count"`
+				HeldReason *string `json:"held_reason"`
+			} `json:"items"`
+		}
+		if status := r.heldPersonRead("/api/v1/agents/states?id="+url.QueryEscape(role.session), &states); status != http.StatusOK {
+			return fmt.Sprintf("states read answered %d", status), false
+		}
+		for _, item := range states.Items {
+			if item.SessionID != role.session {
+				continue
+			}
+			if item.HeldCount == nil || *item.HeldCount <= 0 || item.HeldReason == nil {
+				return heldNone, true
+			}
+			return strconv.Itoa(*item.HeldCount) + " " + *item.HeldReason, true
+		}
+		return "not listed", false
+	}
+	attemptLine := func() string {
+		t.Helper()
+		var conversations []struct {
+			Message struct {
+				ID         string `json:"id"`
+				Deliveries []struct {
+					Attempt               int     `json:"attempt"`
+					SessionID             string  `json:"session_id"`
+					State                 string  `json:"state"`
+					ReplyID               *string `json:"reply_id"`
+					WriteReceipt          *string `json:"write_receipt"`
+					WriteReceiptExpiredAt *string `json:"write_receipt_expired_at"`
+					WithdrawnAt           *string `json:"withdrawn_at"`
+					ReplyReason           *string `json:"reply_reason"`
+					HeldReason            *string `json:"held_reason"`
+				} `json:"deliveries"`
+			} `json:"message"`
+		}
+		if status := r.heldPersonRead("/api/v1/agents/"+url.PathEscape(role.session)+"/messages", &conversations); status != http.StatusOK {
+			t.Fatalf("the live view's read of %s's conversations answered %d", role.session, status)
+		}
+		for _, conversation := range conversations {
+			if conversation.Message.ID != message {
+				continue
+			}
+			for _, d := range conversation.Message.Deliveries {
+				if d.Attempt != 1 || d.SessionID != role.session {
+					continue
+				}
+				if d.State != "sent" || d.ReplyID != nil || d.WriteReceipt != nil || d.WriteReceiptExpiredAt != nil || d.WithdrawnAt != nil || d.ReplyReason != nil {
+					t.Fatalf("the attempt reads as %+v, want a sent attempt with no reply, receipt, withdrawal or reply reason", d)
+				}
+				if d.HeldReason == nil {
+					return heldNone
+				}
+				return *d.HeldReason
+			}
+		}
+		t.Fatalf("the live view's read of %s's conversations holds no attempt 1 of message %s", role.session, message)
+		return ""
+	}
+	view := func() (string, string) {
+		t.Helper()
+		line, listed := sessionLine()
+		if !listed {
+			t.Fatalf("the live view's states read does not list %s: %s", role.session, line)
+		}
+		return line, attemptLine()
+	}
+	// Dispatch's copy of the listener's list is at most 5 s old, and may predate the listing.
+	testwait.Until(t, "the live view's states read listing "+role.session, func() (string, bool) { return sessionLine() })
+
+	columns := []string{"step", "credential", "proven_sessions", "request", "Authorization", "token's session", "status", "code",
+		"session_holds after", "attempt held_reason after", "live view: session line", "live view: attempt held line"}
 	var rows [][]string
 	row := func(step, credential string, on bool, record proxyRecord) {
 		session := ""
 		if record.Scheme == "DPoP" {
 			session = r.introspect(record.Token).Session
 		}
-		rows = append(rows, []string{step, credential, strconv.FormatBool(on), record.Method + " " + record.Route,
-			record.Scheme, session, strconv.Itoa(record.Status), record.Code, stored()})
+		request, status := "(none)", ""
+		if record.Method != "" {
+			request, status = record.Method+" "+record.Route, strconv.Itoa(record.Status)
+		}
+		line, held := view()
+		rows = append(rows, []string{step, credential, strconv.FormatBool(on), request, record.Scheme, session, status, record.Code,
+			storedCount(), storedAttempt(), line, held})
 	}
-	require := func(step string, record proxyRecord, scheme string, status int, code string) {
+	require := func(step, route string, record proxyRecord, scheme string, status int, code string) {
 		t.Helper()
 		if record.Method != http.MethodPost || record.Route != route || record.Scheme != scheme || record.Status != status || record.Code != code {
 			t.Errorf("%s: %s %s under %s answered %d %q, want POST %s under %s answered %d %q",
@@ -144,12 +287,17 @@ func TestAPaneBearerProvesNoBridgeSessionToHeldReports(t *testing.T) {
 			}
 		}
 	}
-	requireStored := func(step, want string) {
+	requireState := func(step, count, attempt, line, held string) {
 		t.Helper()
-		if got := stored(); got != want {
-			t.Errorf("%s: session_holds holds %q for %s, want %q", step, got, role.session, want)
+		gotLine, gotHeld := view()
+		got := []string{storedCount(), storedAttempt(), gotLine, gotHeld}
+		if want := []string{count, attempt, line, held}; !slices.Equal(got, want) {
+			t.Errorf("%s: session_holds, the attempt's held_reason, the session line and the attempt's held line are %q, want %q", step, got, want)
 		}
 	}
+
+	requireState("before any report", "no row", heldNone, heldNone, heldNone)
+	row("before any report", "", true, proxyRecord{})
 
 	bridge := func(step, credential string, on bool, env []string, scheme string, status int, code string) string {
 		t.Helper()
@@ -157,13 +305,13 @@ func TestAPaneBearerProvesNoBridgeSessionToHeldReports(t *testing.T) {
 		run := startHeldBridge(t, legion, role.session, role.home, env)
 		first := testwait.Until(t, "the "+step+" bridge's start-up held report", func() (proxyRecord, bool) {
 			run.alive("its start-up held report")
-			reports := heldReportsTo(r.proxy.since(mark), route)
+			reports := heldReportsTo(r.proxy.since(mark), sessionRoute)
 			if len(reports) == 0 {
 				return proxyRecord{}, false
 			}
 			return reports[0], true
 		})
-		require(step+", the start-up report", first, scheme, status, code)
+		require(step+", the start-up report", sessionRoute, first, scheme, status, code)
 		if status/100 != 2 {
 			testwait.Eventually(t, "the "+step+" bridge's line naming Dispatch's refusal", func() bool {
 				run.alive("its line naming Dispatch's refusal")
@@ -171,37 +319,41 @@ func TestAPaneBearerProvesNoBridgeSessionToHeldReports(t *testing.T) {
 			})
 		}
 		run.hangUp()
-		reports := heldReportsTo(r.proxy.since(mark), route)
+		reports := heldReportsTo(r.proxy.since(mark), sessionRoute)
 		for i, record := range reports {
-			require(fmt.Sprintf("%s, report %d of %d", step, i+1, len(reports)), record, scheme, status, code)
+			require(fmt.Sprintf("%s, report %d of %d", step, i+1, len(reports)), sessionRoute, record, scheme, status, code)
 			row(fmt.Sprintf("%s, report %d of %d", step, i+1, len(reports)), credential, on, record)
+		}
+		if len(reports) < 2 {
+			t.Errorf("%s: the bridge made %d held reports, want its start-up report and the one it makes as it ends", step, len(reports))
 		}
 		logged := run.logged()
 		if refused := strings.Contains(logged, heldRefusalLine); refused != (status/100 != 2) {
 			t.Errorf("%s: the bridge's pane shows a refusal %t, want %t:\n%s", step, refused, status/100 != 2, logged)
 		}
-		requireStored(step, "no row")
+		requireState(step, "no row", heldNone, heldNone, heldNone)
 		return logged
 	}
 
-	paneRefused := bridge("pane bridge, proof rule on", "pane DISPATCH_TOKEN_FILE (shared agent token)", true, paneEnv, "Bearer", http.StatusForbidden, "HELD_NOT_PROVEN")
+	paneRefused := bridge("pane bridge, proof rule on", paneCredential, true, paneEnv, "Bearer", http.StatusForbidden, "HELD_NOT_PROVEN")
 	for _, want := range []string{"403", "HELD_NOT_PROVEN"} {
 		if !strings.Contains(paneRefused, want) {
 			t.Errorf("the pane bridge's refusal line does not name %s:\n%s", want, paneRefused)
 		}
 	}
-	bridge("pod bridge, proof rule on", "broker trade (DISPATCH_TOKEN_BROKER=1)", true, podEnv, "DPoP", http.StatusOK, "")
+	bridge("pod bridge, proof rule on", brokerCredential, true, podEnv, "DPoP", http.StatusOK, "")
 
 	paneTransport := heldBearerFile{file: paneToken}
 	brokerTransport := r.heldBrokerTransport(role)
-	report := func(transport http.RoundTripper, count int, reason string) proxyRecord {
+	actor := map[string]string{"id": role.session, "kind": "session"}
+	report := func(transport http.RoundTripper, route string, body any) proxyRecord {
 		t.Helper()
-		body, err := json.Marshal(heldCountBody{Actor: map[string]string{"id": role.session, "kind": "session"}, Count: count, Reason: reason})
+		encoded, err := json.Marshal(body)
 		if err != nil {
 			t.Fatal(err)
 		}
 		records := r.during(func() {
-			request, err := http.NewRequestWithContext(ctx, http.MethodPost, r.url+route, bytes.NewReader(body))
+			request, err := http.NewRequestWithContext(ctx, http.MethodPost, r.url+route, bytes.NewReader(encoded))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -218,21 +370,37 @@ func TestAPaneBearerProvesNoBridgeSessionToHeldReports(t *testing.T) {
 		}
 		return reports[0]
 	}
+	const sessionReason, attemptReason = "behind_undecided", "record_unsaved"
+	count := heldCountBody{Actor: actor, Count: 4, Reason: sessionReason}
+	countClear := heldCountBody{Actor: actor, Count: 0}
+	hold := heldAttemptBody{Actor: actor, Held: true, Reason: attemptReason}
+	holdClear := heldAttemptBody{Actor: actor, Held: false}
+	sessionHeld := "4 " + sessionReason
 	steps := []struct {
 		step, credential string
 		on               bool
 		transport        http.RoundTripper
-		count            int
-		reason, scheme   string
+		route            string
+		body             any
+		scheme           string
 		status           int
-		code, stored     string
+		code             string
+		// count and attempt are session_holds and the attempt's held_reason after the step; line
+		// and held what the live view's session line and attempt's held line show then.
+		count, attempt, line, held string
 	}{
-		{"pane bearer, held Send", "pane DISPATCH_TOKEN_FILE (shared agent token)", true, paneTransport, 4, "behind_undecided", "Bearer", http.StatusForbidden, "HELD_NOT_PROVEN", "no row"},
-		{"broker token, held Send", "broker trade (DISPATCH_TOKEN_BROKER=1)", true, brokerTransport, 4, "behind_undecided", "DPoP", http.StatusOK, "", "4 behind_undecided"},
-		{"pane bearer, clear", "pane DISPATCH_TOKEN_FILE (shared agent token)", true, paneTransport, 0, "", "Bearer", http.StatusForbidden, "HELD_NOT_PROVEN", "4 behind_undecided"},
-		{"broker token, clear", "broker trade (DISPATCH_TOKEN_BROKER=1)", true, brokerTransport, 0, "", "DPoP", http.StatusOK, "", "no row"},
-		{"pane bearer, held Send, proof rule off", "pane DISPATCH_TOKEN_FILE (shared agent token)", false, paneTransport, 4, "behind_undecided", "Bearer", http.StatusOK, "", "4 behind_undecided"},
-		{"pane bearer, clear, proof rule off", "pane DISPATCH_TOKEN_FILE (shared agent token)", false, paneTransport, 0, "", "Bearer", http.StatusOK, "", "no row"},
+		{"pane bearer, session count 4", paneCredential, true, paneTransport, sessionRoute, count, "Bearer", http.StatusForbidden, "HELD_NOT_PROVEN", "no row", heldNone, heldNone, heldNone},
+		{"pane bearer, attempt held", paneCredential, true, paneTransport, attemptRoute, hold, "Bearer", http.StatusForbidden, "HELD_NOT_PROVEN", "no row", heldNone, heldNone, heldNone},
+		{"broker token, session count 4", brokerCredential, true, brokerTransport, sessionRoute, count, "DPoP", http.StatusOK, "", sessionHeld, heldNone, sessionHeld, heldNone},
+		{"broker token, attempt held", brokerCredential, true, brokerTransport, attemptRoute, hold, "DPoP", http.StatusOK, "", sessionHeld, attemptReason, sessionHeld, attemptReason},
+		{"pane bearer, session clear", paneCredential, true, paneTransport, sessionRoute, countClear, "Bearer", http.StatusForbidden, "HELD_NOT_PROVEN", sessionHeld, attemptReason, sessionHeld, attemptReason},
+		{"pane bearer, attempt clear", paneCredential, true, paneTransport, attemptRoute, holdClear, "Bearer", http.StatusForbidden, "HELD_NOT_PROVEN", sessionHeld, attemptReason, sessionHeld, attemptReason},
+		{"broker token, session clear", brokerCredential, true, brokerTransport, sessionRoute, countClear, "DPoP", http.StatusOK, "", "no row", attemptReason, heldNone, attemptReason},
+		{"broker token, attempt clear", brokerCredential, true, brokerTransport, attemptRoute, holdClear, "DPoP", http.StatusOK, "", "no row", heldNone, heldNone, heldNone},
+		{"pane bearer, session count 4", paneCredential, false, paneTransport, sessionRoute, count, "Bearer", http.StatusOK, "", sessionHeld, heldNone, sessionHeld, heldNone},
+		{"pane bearer, attempt held", paneCredential, false, paneTransport, attemptRoute, hold, "Bearer", http.StatusOK, "", sessionHeld, attemptReason, sessionHeld, attemptReason},
+		{"pane bearer, session clear", paneCredential, false, paneTransport, sessionRoute, countClear, "Bearer", http.StatusOK, "", "no row", attemptReason, heldNone, attemptReason},
+		{"pane bearer, attempt clear", paneCredential, false, paneTransport, attemptRoute, holdClear, "Bearer", http.StatusOK, "", "no row", heldNone, heldNone, heldNone},
 	}
 	ruleOn := true
 	for _, s := range steps {
@@ -240,15 +408,20 @@ func TestAPaneBearerProvesNoBridgeSessionToHeldReports(t *testing.T) {
 			proven(s.on)
 			ruleOn = s.on
 		}
-		record := report(s.transport, s.count, s.reason)
-		require(s.step, record, s.scheme, s.status, s.code)
-		requireStored(s.step, s.stored)
-		row(fmt.Sprintf("%s (count %d)", s.step, s.count), s.credential, s.on, record)
+		step := s.step
+		if !s.on {
+			step += ", proof rule off"
+		}
+		record := report(s.transport, s.route, s.body)
+		require(step, s.route, record, s.scheme, s.status, s.code)
+		requireState(step, s.count, s.attempt, s.line, s.held)
+		row(step, s.credential, s.on, record)
 	}
-	paneTaken := bridge("pane bridge, proof rule off", "pane DISPATCH_TOKEN_FILE (shared agent token)", false, paneEnv, "Bearer", http.StatusOK, "")
+	paneTaken := bridge("pane bridge, proof rule off", paneCredential, false, paneEnv, "Bearer", http.StatusOK, "")
 
-	p := r.report("Held reports of a tmux pane's bearer and of the broker's token")
-	p.say("Session %s is the implementer of %s, which P's daemon published under its broker token, so P is one of its projects. The pane's DISPATCH_TOKEN_FILE holds the deployment's shared agent token; the pod's bridge trades its role's pod identity at the broker. Each `bridge` step runs `legion claude-bridge` built from this checkout behind a stand-in Claude Code; every other step posts the bridge's own body for the session's held count.", role.session, r.pIssue)
+	p := r.report("Held reports of a tmux pane's bearer and of the broker's token, and what the live view shows")
+	p.say("Session %s is the implementer of %s, which P's daemon published under its broker token, so P is one of its projects. The pane's DISPATCH_TOKEN_FILE holds the deployment's shared agent token; the pod's bridge trades its role's pod identity at the broker. Each `bridge` step runs `legion claude-bridge` built from this checkout behind a stand-in Claude Code; every other step posts the bridge's own body for the session's held count or for attempt 1 of message %s, a person's direct message to the session written as sent.", role.session, r.pIssue, message)
+	p.say("The live view columns are the web app's two reads as the person: GET /api/v1/agents/states?id=%s, whose held_count and held_reason draw the session line while the count is positive, and GET /api/v1/agents/%s/messages, whose attempt's held_reason draws its held line; `none` is no line.", role.session, role.session)
 	p.table("Held reports", columns, rows)
 	p.say("What the pane bridge printed with the proof rule on:")
 	p.quote(paneRefused)
@@ -257,6 +430,49 @@ func TestAPaneBearerProvesNoBridgeSessionToHeldReports(t *testing.T) {
 	p.write("held-proof")
 	// A remote or CI run keeps go test's output and not TMPDIR, and this table is the row's answer.
 	t.Log(p.text.String())
+}
+
+// heldListener stands in for the Envoy listener as rigListener does, but its session list holds
+// the session listed names, once set, as live, as the listener lists a running session.
+func heldListener(listed *atomic.Pointer[string]) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		session := listed.Load()
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/sessions" || session == nil {
+			rigListener(w, r)
+			return
+		}
+		now := time.Now().UnixMilli()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode([]listenerwire.SessionInfo{{
+			SessionID: *session, State: "live", MachineID: "rig-pane", Host: "rig-pane", Dir: "/",
+			Title: "the bridge's session", Capabilities: []string{}, Topics: []string{}, Roles: []string{},
+			UpdatedAt: now, LastSeen: now,
+		}})
+	})
+}
+
+// heldPersonRead is GET path at Dispatch as the person every token of the rig acts for, as the web
+// app reads it with that person's sign-in, outside the proxy. It answers the status, and decodes a
+// 200's body into into.
+func (r *dispatchBrokerRig) heldPersonRead(path string, into any) int {
+	r.t.Helper()
+	request, err := http.NewRequest(http.MethodGet, r.dispatch.base+path, nil)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	request.Header.Set("X-Dispatch-User", r.broker.Operator)
+	response, err := r.direct.Do(request)
+	if err != nil {
+		r.t.Fatalf("Dispatch GET %s: %v", path, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return response.StatusCode
+	}
+	if err := json.NewDecoder(response.Body).Decode(into); err != nil {
+		r.t.Fatalf("decode Dispatch's answer to GET %s: %v", path, err)
+	}
+	return response.StatusCode
 }
 
 // heldReportsTo is every record of records that posts to route.
