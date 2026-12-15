@@ -1006,7 +1006,7 @@ func identifierJudgeR4Window(databaseURL string, before, after identifierEffectS
 		return identifierRowsByColumn(identifierSnapshotRowsOf(snap, table), identifierImageKeyColumn[table])
 	}
 	own := identifierOwnRowsOf(keyed(before, "server_processes"), keyed(after, "server_processes"), keyed(before, "duty_holds"), before.At)
-	own.Stopped, own.Launched = identifierWindowProcesses(processes, window)
+	identifierStackOwn(&own, processes, keyed(after, "server_processes"), window)
 	for _, table := range slices.Sorted(maps.Keys(identifierOwnRowTables)) {
 		found := identifierOwnRowChanges(table, keyed(before, table), keyed(after, table), own, window)
 		if violations = append(violations, found...); len(found) == 0 {
@@ -1373,11 +1373,15 @@ var identifierOwnTimers = map[string]bool{
 
 // identifierOwnRows is whose rows of identifierOwnRowTables a stack's database owns: the registry
 // rows of the Dispatch processes that serve it and the holders those processes hold under, and the
-// processes the stack itself stopped or launched inside the window (identifierWindowProcesses).
+// processes the stack itself launched on it (Processes), with those it stopped or launched inside
+// the window and each registry row live at the window's end that none of them names
+// (identifierStackOwn).
 type identifierOwnRows struct {
 	Instances         map[string]bool
 	Holders           map[string]bool
+	Processes         []identifierStackProcess
 	Stopped, Launched []identifierStackProcess
+	UnnamedLive       []string
 }
 
 // identifierOwnRowsOf is the own rows of a database through a window that starts at start: each
@@ -1520,6 +1524,8 @@ type identifierStackProcess struct {
 	Registered, Deregistered time.Time
 	Holders                  map[string]string
 	Took                     map[string]bool
+	// IntakeTakes is when the process logged taking each intake hold, by hold name.
+	IntakeTakes map[string][]time.Time
 }
 
 // identifierProcessLogLine is one line of a Dispatch process's text log: its time, its message and
@@ -1531,7 +1537,7 @@ var (
 
 // identifierStackProcessOf reads a process's identity from its own log (identifierStackProcess).
 func identifierStackProcessOf(output string) identifierStackProcess {
-	process := identifierStackProcess{Holders: map[string]string{}, Took: map[string]bool{}}
+	process := identifierStackProcess{Holders: map[string]string{}, Took: map[string]bool{}, IntakeTakes: map[string][]time.Time{}}
 	for line := range strings.Lines(output) {
 		parts := identifierProcessLogLine.FindStringSubmatch(strings.TrimRight(line, "\n"))
 		if parts == nil {
@@ -1553,6 +1559,7 @@ func identifierStackProcessOf(output string) identifierStackProcess {
 			process.Holders["search-text-versions-fill"], process.Took["search-text-versions-fill"] = attrs["holder"], true
 		case "dispatch delivery: took the intake's hold":
 			process.Took[attrs["hold"]] = true
+			process.IntakeTakes[attrs["hold"]] = append(process.IntakeTakes[attrs["hold"]], at)
 		}
 	}
 	return process
@@ -1567,22 +1574,73 @@ func (p identifierStackProcess) identifierHoldsAs(name, holder string) bool {
 	return p.Took[name]
 }
 
+// identifierInsideWindow reports whether a process's log time lies in window. The log times are
+// the process's clock, the host's, to the millisecond.
+func identifierInsideWindow(at time.Time, window identifierTimeWindow) bool {
+	return !at.IsZero() && !at.Before(window.Start.Truncate(time.Millisecond)) && !at.After(window.End)
+}
+
 // identifierWindowProcesses is, of the processes a stack launched on a database, each that its own
 // log says deregistered inside the window (stopped) and each that registered inside it (launched).
-// The log times are the process's clock, the host's, to the millisecond.
 func identifierWindowProcesses(processes []identifierStackProcess, window identifierTimeWindow) (stopped, launched []identifierStackProcess) {
-	inside := func(at time.Time) bool {
-		return !at.IsZero() && !at.Before(window.Start.Truncate(time.Millisecond)) && !at.After(window.End)
-	}
 	for _, process := range processes {
-		if inside(process.Deregistered) {
+		if identifierInsideWindow(process.Deregistered, window) {
 			stopped = append(stopped, process)
 		}
-		if inside(process.Registered) {
+		if identifierInsideWindow(process.Registered, window) {
 			launched = append(launched, process)
 		}
 	}
 	return stopped, launched
+}
+
+// identifierStackOwn adds to own the processes the stack launched on the window's database
+// (processes), those it stopped and launched inside the window, and each registry row live at the
+// window's end (live, server_processes rows by instance) that no process's registry line names.
+func identifierStackOwn(own *identifierOwnRows, processes []identifierStackProcess, live map[string]map[string]any, window identifierTimeWindow) {
+	own.Processes = processes
+	own.Stopped, own.Launched = identifierWindowProcesses(processes, window)
+	own.UnnamedLive = nil
+	for _, instance := range slices.Sorted(maps.Keys(live)) {
+		if !slices.ContainsFunc(processes, func(p identifierStackProcess) bool { return p.Instance != "" && p.Instance == instance }) {
+			own.UnnamedLive = append(own.UnnamedLive, instance)
+		}
+	}
+}
+
+// identifierHoldLogsHolder reports whether the take of hold name logs the holder it writes: the
+// outbox's publisher hold and the keyword fill's do, a delivery intake's does not.
+func identifierHoldLogsHolder(name string) bool {
+	return name == "dispatch-outbox" || name == "search-text-versions-fill"
+}
+
+// identifierIntakeTakeExplained answers why the row of intake hold name (old before the window,
+// nil where none was, next after it) is not the take of the process the window launched, nil
+// where it is. An intake takes its hold under a holder of its own (delivery/held_durable.go:305)
+// and logs the take without it (:550), and takeHold (duty/hold.go:64) is the only writer of
+// duty_holds, the same at W 6cece6d2, B d4ead431 and H: so the one taker the stack's processes
+// logged inside the window, on a database whose every live registry row one of them names, wrote
+// the row, under a holder other than the one the row had before.
+func identifierIntakeTakeExplained(name string, old, next map[string]any, own identifierOwnRows, window identifierTimeWindow) error {
+	if len(own.UnnamedLive) > 0 {
+		return fmt.Errorf("live registry rows %v that no process of the stack names", own.UnnamedLive)
+	}
+	var takers []identifierStackProcess
+	for _, process := range own.Processes {
+		if slices.ContainsFunc(process.IntakeTakes[name], func(at time.Time) bool { return identifierInsideWindow(at, window) }) {
+			takers = append(takers, process)
+		}
+	}
+	if len(takers) != 1 {
+		return fmt.Errorf("%d of the stack's processes logged taking %s inside the window, not exactly one", len(takers), name)
+	}
+	if takers[0].Instance == "" || !slices.ContainsFunc(own.Launched, func(p identifierStackProcess) bool { return p.Instance == takers[0].Instance }) {
+		return fmt.Errorf("the process that logged taking %s is not the one the window launched", name)
+	}
+	if old != nil && jsonEqualExact(old["holder"], next["holder"]) {
+		return fmt.Errorf("the holder %v is the one the row had before the window", next["holder"])
+	}
+	return nil
 }
 
 // identifierProcessRowChange judges a row of server_processes or duty_holds that a process the
@@ -1595,16 +1653,21 @@ func identifierWindowProcesses(processes []identifierStackProcess, window identi
 // or lapseHold (:81), which keeps it with expires_at at now(). The outbox ends its hold with
 // Release (outbox/lease.go:522 at W, :526 at B and H), the keyword fill with Release
 // (textversions/run.go:471), and an intake with Release or Lapse (delivery/held_durable.go:671,
-// :734). The keyword fill's hold moves only from the stopped process's logged holder to the
-// launched one's. ok is false for a row no such process wrote, which the renewal rules judge;
-// change names what the row went through, with its process named only as stopped or launched.
+// :734). The keyword fill's and the outbox's holds move only from the stopped process's logged
+// holder to the launched one's; a delivery intake's, whose take logs no holder, only as
+// identifierIntakeTakeExplained allows. ok is false for a row no such process wrote, which the
+// renewal rules judge; change names what the row went through, with its process named only as
+// stopped or launched.
 func identifierProcessRowChange(table, key string, old, next map[string]any, own identifierOwnRows, window identifierTimeWindow) (change string, ok bool, err error) {
 	had, has := old != nil, next != nil
 	stoppedHolds := func(name string, holder any) bool {
 		return slices.ContainsFunc(own.Stopped, func(p identifierStackProcess) bool { return p.identifierHoldsAs(name, fmt.Sprint(holder)) })
 	}
-	launchedHolds := func(name string, holder any) bool {
-		return slices.ContainsFunc(own.Launched, func(p identifierStackProcess) bool { return p.identifierHoldsAs(name, fmt.Sprint(holder)) })
+	launchedTook := func(name string, old, next map[string]any) bool {
+		if identifierHoldLogsHolder(name) {
+			return slices.ContainsFunc(own.Launched, func(p identifierStackProcess) bool { return p.identifierHoldsAs(name, fmt.Sprint(next["holder"])) })
+		}
+		return identifierIntakeTakeExplained(name, old, next, own, window) == nil
 	}
 	inWindow := func(column string, value any, shift time.Duration) error {
 		at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(value))
@@ -1630,13 +1693,13 @@ func identifierProcessRowChange(table, key string, old, next map[string]any, own
 			return "", false, nil
 		}
 		switch {
-		case !had && launchedHolds(key, next["holder"]):
+		case !had && launchedTook(key, nil, next):
 			return "taken by the launched process", true, inWindow("expires_at", next["expires_at"], ttl)
 		case !has && stoppedHolds(key, old["holder"]):
 			return "released by the stopped process", true, nil
 		case !had || !has:
 			return "", false, nil
-		case !jsonEqualExact(old["holder"], next["holder"]) && stoppedHolds(key, old["holder"]) && launchedHolds(key, next["holder"]):
+		case !jsonEqualExact(old["holder"], next["holder"]) && stoppedHolds(key, old["holder"]) && launchedTook(key, old, next):
 			return "taken over from the stopped process by the launched process", true, inWindow("expires_at", next["expires_at"], ttl)
 		case jsonEqualExact(old["holder"], next["holder"]) && jsonEqualExact(old["token"], next["token"]) && !jsonEqualExact(old["expires_at"], next["expires_at"]) && stoppedHolds(key, old["holder"]):
 			return "lapsed by the stopped process", true, inWindow("expires_at", next["expires_at"], 0)
@@ -1741,7 +1804,7 @@ func identifierLaunchedProcesses(databaseURL string) []identifierStackProcess {
 // such write, or names what stayed unexplained.
 func identifierProcessLogsOwed(before, after map[string]map[string]map[string]any, processes []identifierStackProcess, window identifierTimeWindow) []string {
 	var own identifierOwnRows
-	own.Stopped, own.Launched = identifierWindowProcesses(processes, window)
+	identifierStackOwn(&own, processes, after["server_processes"], window)
 	var owed []string
 	for _, table := range []string{"server_processes", "duty_holds"} {
 		for _, key := range sortedMapKeys(before[table], after[table]) {
@@ -2761,8 +2824,10 @@ func TestIdentifierCursorRuleHoldsEachSideToItsOwnLog(t *testing.T) {
 // each named from its own log (identifierStackProcessOf): the stopped process's registry row
 // deleted and its holds taken over by the launched one, the launched one's row inserted, and the
 // fill cursor's holder moving from the one's fill holder to the other's pass. An unregistered
-// process's row, one registered before the window, a hold by a process the stack did not launch,
-// the fill hold or the fill cursor's holder moved to any other holder, and a launched row stamped
+// process's row, one registered before the window, a hold no launched process logged taking, an
+// intake hold a second stack process also logged taking, an intake hold taken while a live registry
+// row no stack process names stands, an intake row left under the stopped process's holder, the
+// fill hold or the fill cursor's holder moved to any other holder, and a launched row stamped
 // outside the window fail; and two sides whose sets of changes differ, one leaving a hold held,
 // compare unequal.
 func TestIdentifierRestartWindowJudgesTheStacksOwnProcesses(t *testing.T) {
@@ -2807,42 +2872,64 @@ func TestIdentifierRestartWindowJudgesTheStacksOwnProcesses(t *testing.T) {
 		}
 		return after
 	}
-	judge := func(after map[string]map[string]map[string]any) (violations, changes []string) {
+	judge := func(before, after map[string]map[string]map[string]any, processes []identifierStackProcess) (violations, changes []string) {
 		own := identifierOwnRowsOf(before["server_processes"], after["server_processes"], before["duty_holds"], start)
-		own.Stopped, own.Launched = identifierWindowProcesses(processes, window)
+		identifierStackOwn(&own, processes, after["server_processes"], window)
 		for _, table := range []string{"server_processes", "duty_holds"} {
 			violations = append(violations, identifierOwnRowChanges(table, before[table], after[table], own, window)...)
 		}
 		changes, found := identifierProcessChanges(before, after, own, window)
 		return append(violations, found...), changes
 	}
+	otherTaker := identifierStackProcessOf(line(-time.Hour, "dispatch: registered this server process", "instance=inst-other") +
+		line(1500*time.Millisecond, "dispatch delivery: took the intake's hold", "name=delivery-jobs hold=delivery-intake-delivery-jobs"))
+	ghost := func(rows map[string]map[string]map[string]any) map[string]map[string]map[string]any {
+		out := maps.Clone(rows)
+		out["server_processes"] = maps.Clone(rows["server_processes"])
+		out["server_processes"]["inst-ghost"] = map[string]any{"instance": "inst-ghost", "started_at": at(-time.Hour), "heartbeat_at": at(-20 * time.Second)}
+		return out
+	}
 	for _, c := range []struct {
-		name  string
-		after map[string]map[string]map[string]any
-		fails bool
+		name      string
+		before    map[string]map[string]map[string]any
+		after     map[string]map[string]map[string]any
+		processes []identifierStackProcess
+		fails     bool
 	}{
-		{"a stop and relaunch inside the window", relaunched(nil), false},
-		{"an unregistered process's row", relaunched(func(after map[string]map[string]map[string]any) {
+		{"a stop and relaunch inside the window", nil, relaunched(nil), nil, false},
+		{"an unregistered process's row", nil, relaunched(func(after map[string]map[string]map[string]any) {
 			after["server_processes"]["inst-stranger"] = map[string]any{"instance": "inst-stranger", "started_at": at(time.Second), "heartbeat_at": at(time.Second)}
-		}), true},
-		{"a process registered before the window", relaunched(func(after map[string]map[string]map[string]any) {
+		}), nil, true},
+		{"a process registered before the window", nil, relaunched(func(after map[string]map[string]map[string]any) {
 			after["server_processes"]["inst-earlier"] = map[string]any{"instance": "inst-earlier", "started_at": at(time.Second), "heartbeat_at": at(time.Second)}
-		}), true},
-		{"a hold by a process the stack did not launch", relaunched(func(after map[string]map[string]map[string]any) {
+		}), nil, true},
+		{"a hold no launched process logged taking", nil, relaunched(func(after map[string]map[string]map[string]any) {
 			after["duty_holds"]["delivery-intake-delivery-events"] = map[string]any{"name": "delivery-intake-delivery-events", "holder": "intake-x", "token": "", "expires_at": at(16 * time.Second)}
-		}), true},
-		{"the fill hold moved to another holder", relaunched(func(after map[string]map[string]map[string]any) {
+		}), nil, true},
+		{"another stack process also logs taking the same intake hold", nil, relaunched(nil), append(slices.Clone(processes), otherTaker), true},
+		{"a live registry row no stack process names", ghost(maps.Clone(before)), ghost(relaunched(nil)), nil, true},
+		{"an intake row under the stopped process's earlier holder", nil, relaunched(func(after map[string]map[string]map[string]any) {
+			after["duty_holds"]["delivery-intake-delivery-jobs"]["holder"] = "intake-old"
+		}), nil, true},
+		{"the fill hold moved to another holder", nil, relaunched(func(after map[string]map[string]map[string]any) {
 			after["duty_holds"]["search-text-versions-fill"]["holder"] = "fill-other"
-		}), true},
-		{"the fill cursor's holder moved to another holder", relaunched(func(after map[string]map[string]map[string]any) {
+		}), nil, true},
+		{"the fill cursor's holder moved to another holder", nil, relaunched(func(after map[string]map[string]map[string]any) {
 			after["search_text_versions_fill"]["1"]["holder"] = "fill-other"
-		}), true},
-		{"a launched row stamped outside the window", relaunched(func(after map[string]map[string]map[string]any) {
+		}), nil, true},
+		{"a launched row stamped outside the window", nil, relaunched(func(after map[string]map[string]map[string]any) {
 			after["server_processes"]["inst-new"]["started_at"] = at(10 * time.Second)
-		}), true},
+		}), nil, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			violations, _ := judge(c.after)
+			was, stack := before, processes
+			if c.before != nil {
+				was = c.before
+			}
+			if c.processes != nil {
+				stack = c.processes
+			}
+			violations, _ := judge(was, c.after, stack)
 			if c.fails != (len(violations) > 0) {
 				t.Errorf("violations=%q, want fails=%t", violations, c.fails)
 			}
@@ -2858,16 +2945,16 @@ func TestIdentifierRestartWindowJudgesTheStacksOwnProcesses(t *testing.T) {
 				nil, nil, &res)
 			return res.Differences
 		}
-		violations, both := judge(relaunched(nil))
+		violations, both := judge(before, relaunched(nil), processes)
 		if len(violations) > 0 || len(both) == 0 {
 			t.Fatalf("a stop and relaunch: violations=%q changes=%q", violations, both)
 		}
 		if differences := compare(both, both); len(differences) > 0 {
 			t.Errorf("equal sets of changes differ: %q", differences)
 		}
-		_, heldOn := judge(relaunched(func(after map[string]map[string]map[string]any) {
+		_, heldOn := judge(before, relaunched(func(after map[string]map[string]map[string]any) {
 			after["duty_holds"]["delivery-intake-delivery-jobs"] = maps.Clone(before["duty_holds"]["delivery-intake-delivery-jobs"])
-		}))
+		}), processes)
 		if differences := compare(both, heldOn); len(differences) == 0 {
 			t.Errorf("a side that left a hold held compared equal: %q against %q", heldOn, both)
 		}
