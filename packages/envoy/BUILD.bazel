@@ -1208,13 +1208,13 @@ step_test(
 # exclusive: its go vet compiles the module's packages for darwin several at once, the dispatch
 # API's among them, and held 11.5 GB in two compiles in a test-x86_64 leg, so it runs alone, as
 # //packages/envoy/infra:go_vet_darwin does.
-# deadline: the two tag sets' longest vet on a runner took 274 s (run 49592958469, its fill holding
-# neither set's objects); the slowest runner measured ran 2.68 times a normal one's test time, so
-# 734 s, and 1.15 times that rounds up to 900 s.
+# deadline: in a test-x86_64 leg no fill holds darwin objects, so each set compiles the module for
+# darwin: 545.8 s with the two tag sets (run 49611523548, job 152793902218). The slowest runner
+# measured ran 2.68 times a normal one, and 1.15 times that keeps 1,800 s.
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
-    deadline = 900,
+    deadline = 1800,
     tags = [
         "exclusive",
         "x86_64",
