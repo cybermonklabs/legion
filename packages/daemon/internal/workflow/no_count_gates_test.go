@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // noGateMoves is how many moves back this proof drives: ten times the review round cap it runs
@@ -100,8 +101,8 @@ func TestNoCountGatesTheWork(t *testing.T) {
 				move, kind, written, mark)
 		}
 		mark = written
-		if start.role != phase.RoleFor(to) || start.stands != to || start.task == "" {
-			t.Fatalf("move %d, %s, wrote the start %+v, want the %s's, carrying a task and naming the %s phase it is for", move, kind, start, phase.RoleFor(to), to)
+		if start.role != recordtest.LineRole(to) || start.stands != to || start.task == "" {
+			t.Fatalf("move %d, %s, wrote the start %+v, want the %s's, carrying a task and naming the %s phase it is for", move, kind, start, recordtest.LineRole(to), to)
 		}
 		if !start.claimable {
 			t.Fatalf("move %d, %s, wrote a start no lane may run: %+v. The issue holds its admission slot, so there is nothing left for its start to wait for",
