@@ -3,7 +3,6 @@
  *  Delivery receives a snapshot or no live frames after the historical page's backend refusal. */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -825,18 +824,18 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
   test.setTimeout(150_000);
   await holdToTheFirstRollout();
   // A page of B admitted read-only is answered read-only from its admission, so its token's
-  // answer tells nothing of the lock. The live fleet decides that (`pageWritable`): a build that
-  // registers no schema numbers, such as the first-rollout build, reads as version 0 in the
-  // registry, which is under every page's R, so this tree's server admits every page read-only
-  // while it is live. The release before this tree registers its numbers, so the row runs beside
-  // it.
-  const readOnlyBesideB = (await pageWritable("b", "a"))
-    ? undefined
-    : `the server of ${builds.a} admits a page of ${builds.b} read-only, by the numbers the live ` +
-      "fleet registers, so its token's answer cannot tell an answer from the admission from one " +
-      "that read the document under its lock";
-  if (readOnlyBesideB !== undefined) console.log(readOnlyBesideB);
-  test.skip(readOnlyBesideB !== undefined, readOnlyBesideB);
+  // answer tells nothing of the lock. In the first-rollout run every page is: that build registers
+  // no schema numbers, so it reads as version 0 in the live registry, which is under every page's
+  // R, and this tree's server admits every page read-only while it is live. Beside any other build
+  // a read-only admission is a fault of this tree, so the row fails on it.
+  const firstRolloutReadOnly =
+    firstRolloutCommit === undefined
+      ? undefined
+      : `the first-rollout build registers no schema numbers, so while it is live ${builds.a} ` +
+        "admits every page read-only, and a read-only answer cannot tell an answer from the " +
+        "admission from one that read the document under its lock";
+  if (firstRolloutReadOnly !== undefined) console.log(firstRolloutReadOnly);
+  test.skip(firstRolloutReadOnly !== undefined, firstRolloutReadOnly);
   const onA = { process: "a" } as const;
   await createProject({ key: "XBL", name: "Cross build lock" }, onA);
   const issue = await createIssue(
@@ -844,6 +843,12 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
     onA
   );
   const artifactId = issue.primary_artifact_id;
+  if (!(await pageWritable("b", "a"))) {
+    throw new Error(
+      `the server of ${builds.a} admits a page of ${builds.b} read-only, so its token's answer ` +
+        "cannot tell an answer from the admission from one that read the document under its lock"
+    );
+  }
 
   // The room is resident before the lock is taken, through a page of this tree's own, so the tab's
   // admission loads nothing.
@@ -2120,23 +2125,19 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
   }
 });
 
-/** The parties a server resolved in one comment's body, `session:<id>` and `role:<name>`, sorted;
- *  `[]` where it resolved none, or holds no mentions member at all. It reads the issue's comments,
- *  which every build serves, until the comment holds a mention or `bodyReadMs` has passed, so a
- *  build that resolves its mentions after the write answers is read once it has. The delivery is
- *  left out: it is the sender's choice, which an API write and a page's send make differently. */
-async function mentionedParties(
-  issue: string,
-  comment: string,
-  on: { process: DispatchProcess }
-): Promise<string[]> {
-  const until = Date.now() + bodyReadMs;
-  for (;;) {
-    const held = (await listComments(issue, undefined, on)).find((row) => row.id === comment);
-    const parties = (held?.mentions ?? []).map(({ target }) => target).sort();
-    if (parties.length > 0 || Date.now() >= until) return parties;
-    await sleep(100);
+/** Why the mention row cannot run with the B this run was given, or undefined where it can. The
+ *  row reads B's stored mentions of the comment a page of A sends, so it needs a server of B that
+ *  resolves a role mention: a build from before `dispatch://role/` resolves none, and its server
+ *  stores the session's mention alone whatever the page read. Its binary holds no such string,
+ *  which every build that resolves one holds. A B that runs this tree (no `binaryB`) resolves it. */
+function noRoleMentions(): string | undefined {
+  if (binaryB === undefined || readFileSync(binaryB).includes("dispatch://role/")) {
+    return undefined;
   }
+  return (
+    `the server of ${builds.b} holds no dispatch://role/ in its binary, so its build resolves no ` +
+    "role mention and stores a comment's session mention alone, whatever the page read"
+  );
 }
 
 // The mention row: a page of A against B's server sends a comment that names a session and a role,
@@ -2146,18 +2147,17 @@ async function mentionedParties(
 // list (`listAgentStates` in web/src/api/client.ts), which every build serves. Against a B that
 // serves the route, the send reads it.
 //
-// The row reads what B stores, so it runs only where B's own API resolves both parties of such a
-// body: a build from before `dispatch://role/` resolves no role mention at all, and its server
-// would store the session's alone whatever the page read. The probe below asks B for that, through
-// B's own API, before any page runs, and the row is skipped by what B answered where it is not
-// both. The probe reads the parties alone, since the delivery is the sender's choice: an API write
-// of a person's comment is Steer on every build, and Aside is what the page's send asks for, which
-// the row itself holds B to.
+// The row reads what B stores, so it runs only where B's build resolves a role mention
+// (`noRoleMentions`), which the build's own binary says. Beside any such B a role mention it does
+// not store is a fault, so the row fails on it.
 // SLOW(>=2s): a Conversation page load, and a send that waits for its parties' states, which a B
 // without the states route answers only after the rolling-release waits (1, 2 and 4 s, jittered).
 test(`a page of ${builds.a} sends a comment naming a session and a role against the server of ${builds.b}`, async ({
   browser,
 }) => {
+  const reason = noRoleMentions();
+  if (reason !== undefined) console.log(reason);
+  test.skip(reason !== undefined, reason);
   await setLiveSessions([plannerSession, reviewerSession]);
   const on = { process: "b" } as const;
   await createProject({ key: "XM", name: "Cross build mentions" }, on);
@@ -2165,20 +2165,6 @@ test(`a page of ${builds.a} sends a comment naming a session and a role against 
   // The role the reviewer session holds (`reviewerSession` in e2e/agents.ts).
   const role = "reviewer";
   const body = `Over to ${plannerMention} and [@${role}](dispatch://role/${role}).`;
-  const wanted = [`role:${role}`, `session:${plannerSession.session_id}`];
-  const probed = await mentionedParties(
-    issue.key,
-    (await createComment(issue.key, { body: `A probe of ${body}` }, on)).id,
-    on
-  );
-  const probeReason =
-    probed.join(", ") === wanted.join(", ")
-      ? undefined
-      : `the server of ${builds.b} resolves a comment naming the same session and role to the ` +
-        `parties [${probed.join(", ")}], not [${wanted.join(", ")}], so what its build stores of ` +
-        "a role mention is not what this row reads a page's send by";
-  if (probeReason !== undefined) console.log(probeReason);
-  test.skip(probeReason !== undefined, probeReason);
   const context = await splitContext(browser, "a", "b");
   try {
     const page = await context.newPage();
