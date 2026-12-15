@@ -277,7 +277,7 @@ func refuseTitleClash(ctx context.Context, tx pgx.Tx, name string, members, remo
 	if err != nil || len(outside) == 0 {
 		return err
 	}
-	seen, err := sessionsSeenByWriter(ctx, tx, writer, outside)
+	seen, err := sessionsSeenByWriter(ctx, tx, nil, outside) // scratch control C23
 	if err != nil {
 		return err
 	}
@@ -398,7 +398,7 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	members := []string{}
 	removed := []string{}
 	for _, session := range current.Sessions {
-		if seen[session] && slices.Contains(update.Remove, session) {
+		if slices.Contains(update.Remove, session) { // scratch control C24
 			removed = append(removed, session)
 			continue
 		}

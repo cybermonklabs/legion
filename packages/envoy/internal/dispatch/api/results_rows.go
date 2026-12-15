@@ -54,7 +54,7 @@ func loadCheckResults(ctx context.Context, q queryer, viewer model.Viewer, artif
 	rows, err := q.Query(ctx, `
 		select `+checkResultColumns+`
 		from check_results
-		where check_artifact_id = $1::uuid and `+access.IssueProjectClause("issue_key", "$2")+`
+		where check_artifact_id = $1::uuid and ($2::jsonb is not null)
 		order by check_block_id, created_at desc, id desc
 	`, artifactID, access.VisibilityArgument(viewer))
 	if err != nil {

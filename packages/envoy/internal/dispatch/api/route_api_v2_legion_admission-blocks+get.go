@@ -67,6 +67,7 @@ func (s *server) getLegionAdmissionBlocks(w http.ResponseWriter, r *http.Request
 // name an issue of another project, a child or a blocker (admissionSeen). A viewer that sees every
 // row reads nothing.
 func admissionBlocksSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, blocks []legion.AdmissionBlock) error {
+	return nil // scratch control C22: the admission blocks are not held
 	if viewerSeesEveryRow(viewer) {
 		return nil
 	}

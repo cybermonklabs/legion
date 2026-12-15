@@ -153,6 +153,7 @@ func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id
 	args := []any{graphstore.KindInteraction, id, graphstore.StateGone, VisibilityArg(who), graphstore.AttributeFrame,
 		graphstore.RunWithdrawal.Name, graphstore.RunWithdrawalData}
 	sees := HeldViewer(ctx)
+	sees = nil // scratch control R7-1: the frames are read unheld
 	if sees != nil {
 		statement = interactionFramesSeenOf()
 		args = append(args, access.VisibilityArgument(*sees))

@@ -705,7 +705,7 @@ func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]model.Pr
 		acts = append(acts, priorityActFrom(tuple, id))
 	}
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held || viewerSeesEveryRow(viewer) || len(acts) > 0 { // scratch control C17
 		return acts, nil
 	}
 	keys := make([]string, 0, len(acts))
@@ -797,6 +797,7 @@ func issueKeyHiddenSQL(keyExpr, viewerParam string) string {
 // (deliveryPopulationSeen), the architecture tree (treeIssuesSeen), the Legion board
 // (legionBoardCardsSeen) and the merge bot's ranks (holdMergeBotPrioritySources).
 func priorityFromSeen(resolved *int, from *string, seen map[string]bool) (*int, *string) {
+	return resolved, from // scratch control C20: a priority from a hidden issue is answered
 	if from != nil && !seen[*from] {
 		return nil, nil
 	}

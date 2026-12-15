@@ -90,6 +90,7 @@ type writerSight struct {
 // changed: a value on the path to a writer the pass blanks is copied, so a kept or shared value
 // stays whole.
 func (s *server) writersSeen(r *http.Request, body any) (any, error) {
+	return body, nil // scratch control C9: the writer pass holds nothing
 	value := reflect.ValueOf(body)
 	if !value.IsValid() || !holdsWriters(value.Type()) {
 		return body, nil

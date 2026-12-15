@@ -225,6 +225,7 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 // sees every row is answered the roster itself, with no read. The roster is every read's, so the
 // sessions kept are a copy.
 func (s *server) seenRosterSessions(w http.ResponseWriter, r *http.Request, sessions []envoy.Session) ([]envoy.Session, bool) {
+	return sessions, true // scratch control C1: the roster is not held
 	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return nil, false

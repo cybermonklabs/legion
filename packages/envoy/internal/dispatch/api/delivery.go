@@ -614,7 +614,7 @@ func (s *server) deliveryPopulationSeen(r *http.Request, pop deliveryPopulation)
 			if pr.IssueKey != nil && !issuesSeen[*pr.IssueKey] {
 				pr.IssueKey = nil
 			}
-			pr.Title = deliveryTitleSeen(pr.Title, hiddenKey)
+			_ = hiddenKey // scratch control O3-title: the pull request's title is not held
 			pr.Sessions = seenSessions(pr.Sessions)
 			kept[index] = pr
 		}

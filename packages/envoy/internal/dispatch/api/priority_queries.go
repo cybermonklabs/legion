@@ -141,7 +141,7 @@ func priorityMemberTermsSeenBy(viewerParam string) string {
 	children, seeds := "", ""
 	if viewerParam != "" {
 		children = ` and ` + access.ProjectClause("project_key", viewerParam)
-		seeds = ` and ` + access.IssueProjectClause("newest.from_id", viewerParam)
+		// scratch control C19: seeds left empty
 	}
 	return priorityMemberChildrenTerm + ` as materialized (
 		select parent_key collate "C" as parent_key, key from issues where parent_key is not null` + children + `
@@ -229,7 +229,7 @@ func priorityProjectFilterOn(issue string) string {
 func priorityBacklogTerms(stated, viewerParam string) string {
 	climb := ""
 	if viewerParam != "" {
-		climb = ` and ` + access.ProjectClause("p.project_key", viewerParam)
+		climb = "" // scratch control O4-climb: the backlog climb is not held
 	}
 	return `backlog_keys as (
 		select distinct s.key

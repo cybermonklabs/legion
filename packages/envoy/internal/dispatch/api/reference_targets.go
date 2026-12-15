@@ -157,7 +157,10 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 // Each reference names its target itself, so a recorded result one names is resolved as one
 // (refs.WithResultNodes): a reference to a result the reader may see answers it, not gone.
 func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) ([]displaymodel.ReferenceTarget, error) {
-	viewer, _ := viewerFrom(ctx)
+	viewer, held := viewerFrom(ctx)
+	if !held { // scratch control C7: a read with no viewer sees every row
+		viewer = *model.ServerViewer
+	}
 	ctx = readsHeldTo(refs.WithResultNodes(ctx), viewer)
 	if len(raw) == 0 {
 		return nil, errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")

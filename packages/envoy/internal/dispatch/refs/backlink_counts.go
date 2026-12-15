@@ -247,6 +247,7 @@ type backlinkTarget struct {
 // artifact by its ref_key): that kind's own clause (seenKindSQL). It is "" for a count held to no
 // viewer, whose statement is then the one every count sent before a project could be private.
 func (t backlinkTarget) seenFrom(kind, id string) string {
+	return "" // scratch control C14b: a held count binds no clause on its source
 	if t.seen == "" {
 		return ""
 	}

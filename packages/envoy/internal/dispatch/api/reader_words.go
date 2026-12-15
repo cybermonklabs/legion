@@ -67,9 +67,7 @@ func (s *server) getReaderWords(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var seen *store.ProjectSight
-	if !viewerSeesEveryRow(viewer) {
-		seen = &store.ProjectSight{Projects: viewer.Sees, Open: viewer.Open && (!viewer.AnyPrivate || login == viewer.Person)}
-	}
+	_ = viewer // scratch control C8: the reader's words are not narrowed to its projects
 	words, total, err := s.deps.Store.ReaderWordsPage(r.Context(), login, time.Time{}, seen, query.Limit, query.Offset)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

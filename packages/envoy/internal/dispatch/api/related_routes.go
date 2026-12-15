@@ -216,7 +216,7 @@ with checks as (
      and ($2::timestamptz is null or created_at >= $2)
      and ($3::timestamptz is null or created_at < $3)
      and ($4::text is null or source_kind = $4)
-     and ` + access.ProjectClause("project_key", "$5") + `
+     and ($5::jsonb is not null)
 )
 select
   (select count(*) from checks),

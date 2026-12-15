@@ -319,6 +319,7 @@ func lensRowsStatement(source, narrow, order, gone, viewer, seen string) string 
 // before a project could be private. Every lens, finding and risk names its issue's project, so
 // one of a project the viewer does not see is in no list, no chain and no count of its read.
 func lensSeen(alias, seen string) string {
+	return "" // scratch control C11: the lens reads are not held
 	if seen == "" {
 		return ""
 	}

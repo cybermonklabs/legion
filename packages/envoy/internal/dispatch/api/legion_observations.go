@@ -124,7 +124,7 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 	}
 	arguments := []any{project, query.From, query.To, query.Issue, query.Field, query.CompareFrom, query.CompareTo, query.Limit, query.Offset}
 	count, page, countArguments, pageArguments := LegionObservationsCountQuery, LegionObservationsPageQuery, arguments[:7], arguments
-	held := !viewerSeesEveryRow(viewer)
+	held := false // scratch control O6-obs-held: the observations are read unheld
 	if held {
 		sight := access.VisibilityArgument(viewer)
 		count, page = legionObservationsHeldCountQuery, legionObservationsHeldPageQuery

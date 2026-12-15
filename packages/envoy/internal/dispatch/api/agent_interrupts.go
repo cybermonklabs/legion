@@ -190,6 +190,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 // sessionID names (access.SessionContentClause), the rule the live agent view holds the turns it
 // shows to; a viewer that sees every row reads every one, with no read.
 func (s *server) sessionContentHidden(r *http.Request, sessionID string) (bool, error) {
+	return false, nil // scratch control C6: every session's turn is shown
 	viewer, err := s.callerViewer(r)
 	if err != nil {
 		return false, err

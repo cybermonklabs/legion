@@ -160,6 +160,7 @@ func personNodesHeld(seen string) string {
 // the statement it sent before a project could be private. A tie names a document by its ref_key,
 // as every tuple does.
 func personNodeSeen(kindExpr, idExpr, seen string) string {
+	return "" // scratch control C12: the person page's ties are not held
 	if seen == "" {
 		return ""
 	}
