@@ -13,7 +13,10 @@
  *  - `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`, which is the `shard`
  *    and `alone` jobs' path and an issue pod's: those two jobs of that workflow run in a
  *    container that carries PostgreSQL 18 with `vector`, where there are Postgres binaries and
- *    no Docker socket, and they name that installation's directory.
+ *    no Docker socket, and they name that installation's directory. The multiprocess-witness
+ *    target (`//packages/dispatch:e2e_multiprocess_witness`) names the `bin` of the PostgreSQL
+ *    tree Bazel pins (`//bazel/postgres:postgres`), a declared input of the target, so its
+ *    result keys on the server's bytes and needs no Docker.
  *
  *  Both keep the stack's data under the run's own temporary directory, which the pool makes and
  *  removes (`e2e/harness-pool.ts`), and both serve on a unix socket in a directory of the stack's
@@ -119,17 +122,17 @@ function positiveWholeNumber(text: string): number | undefined {
   return Number.isSafeInteger(value) ? value : undefined;
 }
 /** A stack's server. Its data dies with the run and its database is 46 MB with a working set of
- *  one scenario's rows, so each setting here but the first gives up something only a database that
- *  outlives its run can use. What each costs if the database were real is on its own line.
+ *  one scenario's rows, so each setting here but the first two gives up something only a database
+ *  that outlives its run can use. What each costs if the database were real is on its own line.
  *  Measured in an issue pod over two stacks and 58 rows of `inbox` and `search`, none of them moves
  *  the reset's own median (51.5 ms before, 52.0 ms after): they take work off a stack's server that
- *  this pod's two cores were not short of, and the runner's four are.
- *
- *  The browser, worker and pinned pgvector-textsearch images preload pg_textsearch via their
- *  postgresql.conf.sample. A shared_preload_libraries override must include it.
- *  If an installation's postgresql.conf.sample lacks this preload, its server may start, but
- *  Dispatch's migrations fail. */
+ *  this pod's two cores were not short of, and the runner's four are. */
 const settings = [
+  // pg_textsearch, whose extension Dispatch's migrations create, loads only at a server's start.
+  // The browser, worker and pinned pgvector-textsearch images preload it through their
+  // postgresql.conf.sample; the PostgreSQL tree Bazel pins (//bazel/postgres:postgres) carries no
+  // such sample, so every stack's server names it here, as bazel/postgres/pg_server.sh does.
+  "shared_preload_libraries=pg_textsearch",
   // pg_textsearch's segment compression, off as production's Cloud SQL flag sets it. The
   // harness sets it for every stack even when an image's sample leaves it on: 1.5.1 cannot read
   // a compressed posting block near a segment's end, and an index holding one refuses every

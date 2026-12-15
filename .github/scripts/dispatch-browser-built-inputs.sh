@@ -2,26 +2,29 @@
 # Run a Dispatch browser target's command with the builds Bazel made for it, from its runfiles.
 #
 #   .github/scripts/dispatch-browser-built-inputs.sh --web-dist <runfile> --binaries <runfile> \
-#     [--legacy-web-build <runfile>] -- <command> [<argument>...]
+#     [--legacy-web-build <runfile>] [--postgres <runfile>] -- <command> [<argument>...]
 #
 # Each <runfile> is a path under the test's runfiles, as a BUILD file's $(rlocationpath) writes
 # it: --web-dist //packages/dispatch:web_dist, this tree's web app; --binaries
-# //packages/envoy:dispatch_e2e_binaries, the directory of the suite's Go programs; and, for a
+# //packages/envoy:dispatch_e2e_binaries, the directory of the suite's Go programs; for a
 # full-lane shard, --legacy-web-build //packages/dispatch:legacy_web_dist, the historical web
-# app's `web/` with its `COMMIT` beside it. The script exports what the harness reads in their
-# place, each an absolute path:
+# app's `web/` with its `COMMIT` beside it; and, for a target that starts its stacks' Postgres
+# from the tree Bazel pins, --postgres //bazel/postgres:bin_postgres, whose directory holds that
+# tree's initdb and pg_ctl. The script exports what the harness reads in their place, each an
+# absolute path:
 #   DISPATCH_E2E_WEB_DIST         the web dist (packages/dispatch/e2e/harness-processes.ts)
 #   DISPATCH_E2E_SERVER_BIN       the server (e2e/run-server.sh)
 #   DISPATCH_E2E_ISSUER_BIN       the sign-in issuer (e2e/run-signin-issuer.sh)
 #   DISPATCH_E2E_BROKER_BIN_DIR   the broker's commands and natsd (e2e/run-broker.sh, e2e/harness-bus.ts)
 #   DISPATCH_E2E_PG_CONNECTIONS   what the binaries' `connections` prints (e2e/harness-postgres.ts)
 #   DISPATCH_E2E_LEGACY_WEB_DIST  the historical web dist, with --legacy-web-build (e2e/legacy-web-dist.ts)
+#   DISPATCH_E2E_PG_BIN           the Postgres binaries' directory, with --postgres (e2e/harness-postgres.ts)
 # Because the target declares each of them, its action key holds their bytes, and no job builds,
 # uploads or downloads them outside Bazel.
 set -euo pipefail
 
 usage() {
-  echo "dispatch-browser-built-inputs.sh: usage: --web-dist <runfile> --binaries <runfile> [--legacy-web-build <runfile>] -- <command> [<argument>...]" >&2
+  echo "dispatch-browser-built-inputs.sh: usage: --web-dist <runfile> --binaries <runfile> [--legacy-web-build <runfile>] [--postgres <runfile>] -- <command> [<argument>...]" >&2
   exit 2
 }
 
@@ -32,13 +35,14 @@ resolve() {
   printf '%s/%s' "$runfiles" "$1"
 }
 
-web_dist= binaries= legacy=
+web_dist= binaries= legacy= postgres=
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   [ "$#" -ge 2 ] || usage
   case $1 in
     --web-dist) web_dist=$(resolve "$2") ;;
     --binaries) binaries=$(resolve "$2") ;;
     --legacy-web-build) legacy=$(resolve "$2") ;;
+    --postgres) postgres=$(resolve "$2") ;;
     *) usage ;;
   esac
   shift 2
@@ -57,4 +61,5 @@ export DISPATCH_E2E_ISSUER_BIN=$binaries/dev-oidc-issuer
 export DISPATCH_E2E_BROKER_BIN_DIR=$binaries
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
 [ -z "$legacy" ] || export DISPATCH_E2E_LEGACY_WEB_DIST=$legacy/web
+[ -z "$postgres" ] || export DISPATCH_E2E_PG_BIN=${postgres%/*}
 exec "$@"
