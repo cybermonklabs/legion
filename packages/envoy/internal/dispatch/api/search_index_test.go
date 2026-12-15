@@ -860,6 +860,7 @@ type planNode struct {
 	RecheckCond string     `json:"Recheck Cond,omitempty"`
 	Filter      string     `json:"Filter,omitempty"`
 	JoinFilter  string     `json:"Join Filter,omitempty"`
+	JoinType    string     `json:"Join Type,omitempty"`
 	SubplanName string     `json:"Subplan Name,omitempty"`
 	Plans       []planNode `json:"Plans,omitempty"`
 }

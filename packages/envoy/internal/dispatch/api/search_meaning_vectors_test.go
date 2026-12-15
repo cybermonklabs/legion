@@ -700,6 +700,46 @@ func TestTheVectorArmsWalkTheirProjectsGraph(t *testing.T) {
 	}
 }
 
+// TestNoVectorWalkPlansAnAntiJoin holds each vector arm's walk, planned under the statement's own
+// settings, to no anti join: an anti join in the walk, over a table without statistics, is the
+// estimate that made the planner give up the document arm's graph walk for a read of every window
+// of the partition, sorted, on the production-shaped copy (meaningVectorDocumentLive). The control
+// writes the document arm's deleted test as a bare not exists, as it stood before, and its walk
+// plans an anti join.
+func TestNoVectorWalkPlansAnAntiJoin(t *testing.T) {
+	t.Parallel()
+	w := newVectorArmWorld(t, "VANT")
+	graphs(t, w.database)
+	ctx := context.Background()
+	parameters := searchParameters{text: "index test", project: "VANT", limit: searchDefaultLimit, viewer: everyProjectViewer}
+	arguments := append(presentMeaningArguments(t, ctx, w.database, parameters, queryVector(), w.embedder.Identity()), []string{"VANT"})
+	settings := searchScanSettings(searchMeaningScan, searchStatementBound)
+	antiJoinIn := func(statement, arm string) (bool, string) {
+		t.Helper()
+		root, planJSON := planTreeOf(t, w.database, statement, arguments, settings...)
+		alias := "meaning_" + arm + "_walk"
+		walk := root.find(func(node planNode) bool { return node.SubplanName == "CTE "+alias || node.Alias == alias })
+		if walk == nil {
+			t.Fatalf("the plan has no %s walk:\n%s", arm, planString(t, planJSON))
+		}
+		return walk.find(func(node planNode) bool { return node.JoinType == "Anti" }) != nil, planString(t, planJSON)
+	}
+	statement := parameters.kinds.statements().vectors.meaningScoped
+	deleted := "not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)"
+	if neutral := meaningVectorTestNeutral(deleted); strings.Count(statement, neutral) != 1 {
+		t.Fatalf("the statement holds the document arm's neutral deleted test %d times, want 1", strings.Count(statement, neutral))
+	}
+	bare := strings.Replace(statement, meaningVectorTestNeutral(deleted), deleted, 1)
+	if anti, plan := antiJoinIn(bare, "document"); !anti {
+		t.Fatalf("control: with the deleted test written bare the document walk plans no anti join:\n%s", plan)
+	}
+	for _, arm := range []string{"document", "comment"} {
+		if anti, plan := antiJoinIn(statement, arm); anti {
+			t.Errorf("the %s arm's walk plans an anti join:\n%s", arm, plan)
+		}
+	}
+}
+
 // TestAWarmProjectsKeywordCandidateReadsNoneOfItsOwnWindows holds the own-window legs to leaving a
 // warm project's documents and comments to the vector arms (searchOwnWindowLegs): a search whose
 // words the comment and the document hold reads none of their windows through

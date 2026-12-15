@@ -155,9 +155,16 @@ var meaningVectorCommentReads = `
 // keyword arms read it), the reader may see its node (refs.VisibleKind, one read of graph_nodes by
 // its key), and the reader may see every block the window covers (meaningVectorBlocksSeen), with
 // the acting credential at seen.
+//
+// The deleted test is written in meaningVectorTestNeutral's form. A bare not exists becomes an
+// anti join, and over an artifact_deletions without statistics (empty, as production's is) the
+// planner took it to pass 80 of 17,490 INFRA document windows, gave up the graph walk for a read
+// of every window sorted by distance, and ran every test of the walk on all of them: 798 ms of
+// the arm's 1,328 on the production-shaped copy. Inside the expression it stays one probe of
+// artifact_deletions' key for each window the walk reaches.
 func meaningVectorDocumentLive(seen string) string {
 	return `a.kind = 'doc' and ` + meaningVectorTestNeutral("a.project_key = v.project_key") + `
-     and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+     and ` + meaningVectorTestNeutral("not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)") + `
      and ` + refs.VisibleKind("artifact", "a.ref_key", seen) + `
      and ` + meaningVectorBlocksSeen(refs.BlockNodeKind, "a.ref_key", seen)
 }
