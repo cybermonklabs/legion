@@ -24,12 +24,13 @@ var sessionNamed = regexp.MustCompile(`(?i)session|actor|writer`)
 //   - (a) a string, *string or []string field whose Go name or JSON key says session, actor or
 //     writer and that carries no `sight` tag: `sight:"session"` where it holds a session's id,
 //     which the pass blanks for a caller who does not see that session, `sight:"session:<Field>"`
-//     where it holds one only while its sibling string field <Field> holds "session", and
+//     where it holds one only while its sibling string field <Field> holds "session",
+//     `sight:"target"` where it holds a route target, which names a session as "session:<id>", and
 //     `sight:"-"` where it holds none;
 //   - (b) an embedded pointer to an unexported struct type that holds a model.Actor or a session
 //     tagged field, which the pass does not follow;
-//   - (c) a `sight` tag of any other value, on a field that holds no string, or naming a sibling
-//     the struct holds no string field of.
+//   - (c) a `sight` tag of any other value, on a field that holds no string and is no map keyed by
+//     one, or naming a sibling the struct holds no string field of.
 //
 // Each fault names the route the walk first reached it from and the field's path there.
 func TestEverySessionStringOfAnAnswerIsTagged(t *testing.T) {
@@ -170,24 +171,24 @@ func holdsString(typ reflect.Type) bool {
 	return false
 }
 
-// sessionTag is whether a sight tag says its field can hold a session's id: `session`, or
-// `session:<Field>`.
+// sessionTag is whether a sight tag says its field can hold a session's id: `session`,
+// `session:<Field>`, or `target`.
 func sessionTag(tag string) bool {
-	return tag == "session" || strings.HasPrefix(tag, "session:")
+	return tag == "session" || tag == "target" || strings.HasPrefix(tag, "session:")
 }
 
 // sightTagProblem is what is wrong with the sight tag tag of typ's field, "" for a tag the pass
-// reads: `-` on any field, and `session` or `session:<Field>` on a field that holds text, the
-// second naming a string field of typ itself.
+// reads: `-` on any field, and `session`, `session:<Field>` or `target` on a field that holds text
+// or is a map keyed by text, `session:<Field>` naming a string field of typ itself.
 func sightTagProblem(typ reflect.Type, field reflect.StructField, tag string) string {
 	if tag == "-" {
 		return ""
 	}
 	if !sessionTag(tag) {
-		return `is none of "-", "session" and "session:<Field>"`
+		return `is none of "-", "session", "session:<Field>" and "target"`
 	}
-	if !holdsString(field.Type) {
-		return "is on a field that holds no string"
+	if !holdsString(field.Type) && (field.Type.Kind() != reflect.Map || field.Type.Key().Kind() != reflect.String) {
+		return "is on a field that holds no string and is no map keyed by one"
 	}
 	sibling, named := strings.CutPrefix(tag, "session:")
 	if !named {
