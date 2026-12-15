@@ -20,9 +20,9 @@ import "github.com/sjawhar/envoy/internal/dispatch/model"
 // Both endpoints that read it build on this fragment, or on unreadDirectRepliesOfRootCTE below,
 // rather than on a predicate of their own: `GET /api/v1/me/agents/state` counts its rows per
 // session (`unread_replies`), and `GET /api/v1/agents/{session_id}/messages` unions its roots into
-// the conversation window, or with `root` reads the one conversation. The two disagreeing is
-// exactly LEGION-301's overflow defect - a reply counted, never shown, then marked read by a
-// watermark that only moves forward - so one edit has to move both. The root form shares the
+// the conversation window, or with `root` reads the one conversation. If the two disagree, a
+// reply is counted, never shown, then marked read by a watermark that only moves forward, so one
+// edit has to move both. The root form shares the
 // filter and the relations it ends in, but spells its own direct_roots and walk: a change to the
 // walk is made in both constants.
 //

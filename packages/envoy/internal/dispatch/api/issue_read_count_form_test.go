@@ -35,17 +35,17 @@ func TestTheIssueReadForNoCountSendsNoCountStatement(t *testing.T) {
 
 	counted := countedGet(t, handler, path)
 	_, countedStatements := counter.takeBatched()
-	countedSettings := counter.takeSetCommands()
+	countedSettings := counter.takeSetCommands() + batchLocalSettings(countedStatements)
 	uncounted := countedGet(t, handler, path+"?referenced_by_count=none")
 	_, uncountedStatements := counter.takeBatched()
-	uncountedSettings := counter.takeSetCommands()
+	uncountedSettings := counter.takeSetCommands() + batchLocalSettings(uncountedStatements)
 	if counted.Code != http.StatusOK || uncounted.Code != http.StatusOK {
 		t.Fatalf("read the issue: status %d with no form and %d with none: %s %s",
 			counted.Code, uncounted.Code, counted.Body.String(), uncounted.Body.String())
 	}
-	t.Logf("executed SET command tags: counted=%d no-count=%d", countedSettings, uncountedSettings)
+	t.Logf("batch-local settings applied: counted=%d no-count=%d", countedSettings, uncountedSettings)
 	if countedSettings != 2 || uncountedSettings != 0 {
-		t.Errorf("the counted read ran %d SET commands and the no-count read ran %d; want 2 and 0",
+		t.Errorf("the counted read applied %d batch-local settings and the no-count read applied %d; want 2 and 0",
 			countedSettings, uncountedSettings)
 	}
 	if !slices.ContainsFunc(countedStatements, issueCountStatement) {
@@ -99,4 +99,16 @@ func TestTheIssueReadRefusesAnyCountFormButNone(t *testing.T) {
 			t.Errorf("GET ?%s answered %d %s; want 400 INVALID_QUERY", query, response.Code, response.Body.String())
 		}
 	}
+}
+
+// batchLocalSettings counts the batch-local settings queueBatchLocalSetting queued among a
+// batch's statements, which apply a setting as a SET LOCAL does but end in no SET command tag.
+func batchLocalSettings(statements []string) int {
+	count := 0
+	for _, statement := range statements {
+		if statement == batchLocalSetting {
+			count++
+		}
+	}
+	return count
 }

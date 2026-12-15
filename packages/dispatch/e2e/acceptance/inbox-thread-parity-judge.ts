@@ -233,9 +233,8 @@ function row(...cells: [Cell, Cell, Cell, Cell, Cell, Cell]): Record<Column, Cel
  *  cannot raise the bar and a control fails only on frames it drew later; it counts toward the
  *  caps in every pairing. Content that differs fails the candidate's kind in its pairings, is the
  *  harness's fault in base/base, and leaves a control's count as a pair with no usable answer
- *  does (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6). A chosen seeded
- *  pair with no usable answer ends the run
- *  (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461). A hook count the build
+ *  does. A chosen seeded pair is the control's evidence of power, so one that is not a clean
+ *  frame measurement ends the run. A hook count the build
  *  does not explain is a build fault in the candidate's pairings and a control that does not do
  *  what it claims in the controls'. */
 export const SCORING: Record<PairState, Record<Column, Cell>> = {
@@ -662,9 +661,7 @@ export interface JudgeReport {
   /** The seeded positive control: each pair its seed chose, with the hook's own count of the
    *  draws it held there, the pair's first paint frames and its state; how many chosen pairs
    *  painted exactly one frame later than their partner, and how many two or more frames later,
-   *  a count that decides nothing
-   *  (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461); and the unchosen
-   *  pairs the hook delayed. */
+   *  a count that decides nothing; and the unchosen pairs the hook delayed. */
   seeded: {
     seed: number;
     oneIn: number;

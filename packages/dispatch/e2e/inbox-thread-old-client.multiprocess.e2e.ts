@@ -1101,7 +1101,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     };
     // The row's record from the stages and updates so far. An update that cannot be measured
     // ends the row, but must not take the earlier pairs' records, and their content results,
-    // with it (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6). `row` holds
+    // with it. `row` holds
     // the row's own failures after its pairs, which the judge reads on each pair.
     const row: RowResult = { content: [], checks: [] };
     const writeRetention = async (): Promise<SelectedConversationProof> => {
@@ -1303,7 +1303,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         );
         // What each page drew after the update, where it is not the frozen oracle's, is the
         // pair's content result: the row records it and goes on, so the judge reads it apart
-        // from a crash (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6). A
+        // from a crash. A
         // disagreement with no drawn difference is the oracle's read holding nothing to compare,
         // which the pair records as its oracle failure, and the row goes on. The pair enters the
         // record only once both stages were read: a crash before then leaves it out.

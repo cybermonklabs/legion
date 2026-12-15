@@ -682,8 +682,7 @@ export function conversationStageDifferences(
 
 /** The differences of `stage` in what the page drew of the conversation, against a frozen oracle
  *  read that holds something to compare it with: the content result a retention update records
- *  for its pair (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6). An oracle
- *  read that was refused, not admitted, failed, or answered for another reader or conversation
+ *  for its pair. An oracle read that was refused, not admitted, failed, or answered for another reader or conversation
  *  gives no content result: its pair has no usable answer. An oracle message with no rendered
  *  words is the oracle's fault, not the page's; every other difference is in what the page drew. */
 export function stageContentDifferences(
