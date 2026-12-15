@@ -5692,7 +5692,7 @@ func OpenStepWorkers(issue record.Issue, stored *record.StoredPlan, rows []recor
 			row, _ = record.StepRowOf(rows, run.Role, run.Ref.Task().String(), run.Ref.Place().Place)
 			row.Issue = issue.Key
 		} else {
-			token, err = placeClaim(s, step.Phase)
+			token, err = placeClaim(s, s.workPhase())
 			row = phaseRowIn(rows, issue, s.walk, step.Role)
 		}
 		if err != nil {
