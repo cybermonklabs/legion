@@ -817,6 +817,7 @@ test("unknown event types refresh only their issue over eight events per minute"
     await expect(page.getByRole("button", { name: "Reload", exact: true })).toBeVisible();
     await expect.poll(() => quietFor(0)).toBe(true);
     expect(gets, "an unknown event with no identifiers starts no reads").toEqual([]);
+    const summary = `/api/v1/issues/${changed.key}/summary`;
     const rows: { event: number; at: number; reads: string[] }[] = [];
     for (let index = 0; index < 8; index += 1) {
       // Each write lands seven and a half seconds after the one before on the page's clock,
@@ -828,8 +829,17 @@ test("unknown event types refresh only their issue over eight events per minute"
         `the window before event ${index} closed inside the cadence`
       ).toBeLessThan(due);
       // Every second write falls on the next credential tick, which the jump fires and which is
-      // answered before the window opens.
-      const poll = (due - polledAt) % CREDENTIAL_POLL_INTERVAL_MS === 0 ? credentialPoll() : null;
+      // answered before the window opens. A tick that is not due there says a read updated the
+      // credential query since the last one, which no event may start.
+      const poll =
+        (due - polledAt) % CREDENTIAL_POLL_INTERVAL_MS === 0
+          ? credentialPoll().catch((cause: unknown) => {
+              throw new Error(
+                `no credential poll fell due at event ${index}'s write; reads so far: ${JSON.stringify(gets)}`,
+                { cause }
+              );
+            })
+          : null;
       await page.clock.pauseAt(due);
       if (poll !== null) {
         expect((await poll).ok(), `the credential poll at event ${index}`).toBe(true);
@@ -846,9 +856,14 @@ test("unknown event types refresh only their issue over eight events per minute"
       await page.clock.resume();
       await expect(changedReference(`Changed reference ${index}`)).toBeVisible();
       await expect.poll(() => quietFor(0)).toBe(true);
-      rows.push({ event: index, at, reads: gets.slice(start) });
+      const row = { event: index, at, reads: gets.slice(start) };
+      rows.push(row);
+      // Printed before it is checked, so a build that reads more prints what it read.
+      console.log(JSON.stringify({ compatibility: shapeName, id: rewritten[index], ...row }));
+      expect(row.reads, `event ${index}'s window reads ${summary} and nothing else`).toEqual([
+        summary,
+      ]);
     }
-    console.log(JSON.stringify({ compatibility: shapeName, events: rewritten, rows }));
     // The page's own clock, which its refresh timers read, saw the writes at the cadence.
     for (let index = 1; index < rows.length; index += 1) {
       expect(rows[index].at - rows[index - 1].at).toBe(cadenceMs);
@@ -866,8 +881,7 @@ test("unknown event types refresh only their issue over eight events per minute"
       unrelatedReads,
       "unknown events must not traverse unrelated summaries, asks or comments"
     ).toEqual([]);
-    expect(gets.filter((path) => path === `/api/v1/issues/${changed.key}/summary`)).toHaveLength(8);
-    for (const row of rows) expect(row.reads).toEqual([`/api/v1/issues/${changed.key}/summary`]);
+    expect(gets.filter((path) => path === summary)).toHaveLength(8);
     await expect(page.getByRole("button", { name: "Reload", exact: true })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath("unknown-event-reload.png") });
     // A rotation resumes from the unchanged real server id. A subsequent known event still lands.
