@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -74,9 +75,10 @@ func TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection(t *t
 		return n
 	}
 
-	// A foreign session holds the fact lock, as a long fact does, so every count queues behind it.
-	locker := databaseSession(t, dsn, "legion late-count test fact lock holder")
-	lockTx, err := locker.Begin(ctx)
+	// A long fact holds the fact lock, so every count queues behind it. It is a transaction of the
+	// store's own pool, counted in facts as every fact's is (the fact lock refuses any other); the
+	// pool keeps poolConns-1 connections for the counts, more than counts.
+	lockTx, err := st.Pool().BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the fact lock holder's transaction: %v", err)
 	}
@@ -201,7 +203,7 @@ func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 	}
 	key := record.LaunchKey{Claim: agent, Generation: 2}
 	final := record.LaunchRead{Totals: shimwire.Totals{SetModel: "model", Counts: []shimwire.ModelCount{{Model: "model", Calls: 2}}}}
-	fact, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	fact, err := st.Pool().BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
