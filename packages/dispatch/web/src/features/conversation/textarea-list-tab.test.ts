@@ -3289,6 +3289,10 @@ for (const [key, before, after] of [
   ["Shift+Tab", "- a\n  |- [r]: /u\n    - |b", "- a\n- |[r]: /u\n  - |b"],
   ["Shift+Tab", "- a\n  - |[r]: /u\n\n    - b", "- a\n- |[r]: /u\n\n  - b"],
   ["Shift+Tab", "> - a\n>   |- [r]: /u\n>     - b", "> - a\n> - |[r]: /u\n>   - b"],
+  ["Tab", "- [r]: /u|\n|  - b", "- [r]: /u|\n|  - b"],
+  ["Shift+Tab", "- [r]: /u|\n|  - b", "- [r]: /u|\n|  - b"],
+  ["Tab", "- a\n- [r]: /u|\n|  - b", "- a\n  - [r]: /u|\n    - |b"],
+  ["Shift+Tab", "- a\n  - [r]: /u|\n|    - b", "- a\n- [r]: /u|\n  - |b"],
 ] as const) {
   test(`${key} on the marker line of an item that opens with a reference definition acts on the item: ${JSON.stringify(before)}`, () => {
     const { from, text, to } = selectionMarks(before);

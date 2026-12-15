@@ -27,6 +27,7 @@ import {
   itemWordsPlace,
   type List,
   type ListMarker,
+  lineEndAt,
   lineStart,
   markerLine,
   needsSpaceAt,
@@ -172,8 +173,8 @@ function toItemWords(
  *  touches the item's one place only where it reaches it from an earlier line, as the editor's
  *  crosses that paragraph, and one that starts on that line, at the block's start or inside it,
  *  does not. A reference definition that opens the item on its marker line, a list item line
- *  there (`blockLines`), stands where the item's words would: a selection that holds part of it
- *  touches the item, as a caret on that line stands in it. */
+ *  there (`blockLines`), stands where the item's words would: a selection that holds part of it,
+ *  or that starts on that line after it, touches the item, as a caret on that line stands in it. */
 function touchesItem(
   text: string,
   item: Item,
@@ -192,6 +193,14 @@ function touchesItem(
       : undefined;
   // An empty task's box alone, `[ ]` or `[x]` (`empty`), is no words; `[X]` alone is the item's.
   const opensWithWords = firstEnd !== undefined && !(head.empty && firstEnd <= head.end);
+  if (
+    opening?.type === "definition" &&
+    firstEnd !== undefined &&
+    from >= lineStart(text, head.at) &&
+    from <= lineEndAt(text, head.at)
+  ) {
+    return true;
+  }
   if (!opensWithWords) {
     const end = head.empty
       ? wordsPlace(text, head, head.end, item)
