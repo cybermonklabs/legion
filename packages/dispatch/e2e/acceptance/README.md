@@ -907,10 +907,10 @@ inputs are, how it reads an answer, when a signal ends it, and what its three te
 a caller with no credential: every `routing.Mount` row, as `envoy-dispatch mounted-paths` prints
 them (or the file `CENSUS_MOUNTED_PATHS` names), and every row the deployment's `GET /api/v1` and
 `GET /api/v2` mark public, each asked once with no cookie and no token. An answer passes as a
-refusal (a 4xx, 501 or 503), a redirect, the static shell, a public row or a health probe
-(`/healthz`, `/livez`); any other 2xx is a FAIL, and no answer, or another 5xx, leaves the run
-UNKNOWN. A 2xx names its body by its SHA-256 and a redirect its target without its query, so two
-runs of one release, at a private origin and a public one, print alike. It needs bash 3.2 or
+refusal (a 4xx, 501 or 503), a redirect, the static shell, a public row or a process probe
+(`/healthz`, `/livez`, `/metrics`); any other 2xx is a FAIL, and no answer, or another 5xx, leaves
+the run UNKNOWN. A 2xx names its body by its SHA-256 and a redirect its target without its query,
+so two runs of one release, at a private origin and a public one, print alike. It needs bash 3.2 or
 later, curl, jq and `sha256sum` or `shasum`, and reads PASS (exit 0), FAIL (exit 1) or UNKNOWN
 (exit 2):
 

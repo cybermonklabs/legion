@@ -11,7 +11,9 @@
 #                   nowhere (the dashboard's page, which every browser route serves);
 #   a public row    a 2xx to a row the deployment's own index, GET /api/v1 or GET /api/v2, marks
 #                   `"auth": "public"`: the route index, its schemas, the OpenAPI document;
-#   a health probe  a 2xx from GET /healthz or GET /livez, which say whether the process serves.
+#   a process probe a 2xx from GET /healthz, /livez or /metrics, which report on the process and
+#                   label no project, issue or person; a front door that keeps /metrics from the
+#                   internet shows here as that path's refusal.
 # Any other 2xx is a FAIL: the deployment answered a caller with no credential, outside every
 # class above. Another 5xx, no answer, or a 2xx whose body did not arrive whole is UNKNOWN for that
 # path: it showed nothing either way.
@@ -62,10 +64,10 @@ census_judge() {
     2[0-9][0-9])
       case $2 in
         public) printf 'ok\t%s, a public row of the route index\n' "$1" ;;
-        probe) printf 'ok\t%s, a health probe\n' "$1" ;;
+        probe) printf 'ok\t%s, a process probe\n' "$1" ;;
         shell) printf 'ok\t%s, the static shell\n' "$1" ;;
         cut) printf 'UNKNOWN\t%s, its body cut short\n' "$1" ;;
-        *) printf 'FAIL\t%s to a caller with no credential, and it is no public row, health probe or the static shell\n' "$1" ;;
+        *) printf 'FAIL\t%s to a caller with no credential, and it is no public row, process probe or the static shell\n' "$1" ;;
       esac
       ;;
     3[0-9][0-9]) printf 'ok\t%s, a redirect\n' "$1" ;;
@@ -205,7 +207,7 @@ census_main() {
     class=other
     if grep -q -x -F -e "$method $path" "$work/public"; then
       class=public
-    elif [ "$method" = GET ] && { [ "$path" = /healthz ] || [ "$path" = /livez ]; }; then
+    elif [ "$method" = GET ] && { [ "$path" = /healthz ] || [ "$path" = /livez ] || [ "$path" = /metrics ]; }; then
       class=probe
     fi
     digest=''
@@ -258,7 +260,7 @@ EOF
   [ "$unread" -lt "$asked" ] || census_unknown "none of the $asked paths gave an answer a rule reads"
   [ "$unread" -eq 0 ] ||
     census_unknown "$unread of $asked paths gave no answer a rule reads, the first: $first_unread"
-  printf 'PASS: each of the %s paths answered a caller with no credential with a refusal, a redirect, the static shell, a public row or a health probe\n' "$asked"
+  printf 'PASS: each of the %s paths answered a caller with no credential with a refusal, a redirect, the static shell, a public row or a process probe\n' "$asked"
   exit 0
 }
 

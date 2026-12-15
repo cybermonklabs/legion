@@ -24,14 +24,14 @@ function run(argv: readonly string[]) {
 describe("the rule for one answer", () => {
   const cases: { status: string; kind: string; verdict: string; why: string }[] = [
     { status: "200", kind: "public", verdict: "ok", why: "200, a public row of the route index" },
-    { status: "200", kind: "probe", verdict: "ok", why: "200, a health probe" },
+    { status: "200", kind: "probe", verdict: "ok", why: "200, a process probe" },
     { status: "200", kind: "shell", verdict: "ok", why: "200, the static shell" },
     { status: "200", kind: "cut", verdict: "UNKNOWN", why: "200, its body cut short" },
     ...["200", "201", "204"].map((status) => ({
       status,
       kind: "other",
       verdict: "FAIL",
-      why: `${status} to a caller with no credential, and it is no public row, health probe or the static shell`,
+      why: `${status} to a caller with no credential, and it is no public row, process probe or the static shell`,
     })),
     ...["301", "302", "307"].map((status) => ({
       status,
